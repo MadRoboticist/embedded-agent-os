@@ -5,6 +5,7 @@ import time
 from typing import Dict
 try:
     from .drivers import HardwareDrivers
+    from .pwm_motor import DifferentialPWM
     from .safety import EmergencyStop, Watchdog
     REAL = True
 except Exception:
@@ -18,6 +19,10 @@ class HardwareInterface:
         if REAL:
             try:
                 self.drivers = HardwareDrivers()
+                try:
+                    self.drivers.motors = DifferentialPWM()
+                except Exception:
+                    pass
                 self.estop = EmergencyStop()
                 self.watchdog = Watchdog(timeout=20.0, callback=self._on_watchdog)
                 print("[HW] Drivers + safety ready:", self.drivers.status())
@@ -27,7 +32,7 @@ class HardwareInterface:
     def _on_watchdog(self):
         print("[HW] Watchdog fired — stopping motors")
         if self.drivers and self.drivers.motors:
-            self.drivers.motors.set_speeds(0, 0)
+            self.drivers.motors.stop()
 
     def observe(self) -> Dict:
         if self.watchdog:
@@ -63,15 +68,15 @@ class HardwareInterface:
             if name in ("move_forward", "forward"):
                 self.drivers.motors.set_speeds(0.5, 0.5)
                 time.sleep(0.3)
-                self.drivers.motors.set_speeds(0, 0)
+                self.drivers.motors.stop()
                 return True
             if name in ("turn", "rotate"):
                 self.drivers.motors.set_speeds(0.4, -0.4)
                 time.sleep(0.3)
-                self.drivers.motors.set_speeds(0, 0)
+                self.drivers.motors.stop()
                 return True
             if name in ("stop", "halt"):
-                self.drivers.motors.set_speeds(0, 0)
+                self.drivers.motors.stop()
                 return True
         time.sleep(0.05)
         return True
