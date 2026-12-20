@@ -1,31 +1,37 @@
 # Embedded Agent OS
 
-Buildroot external tree for a minimal Linux image whose primary service is the agentic adaptive LLM.
+Buildroot external tree that produces a minimal Linux image whose primary
+userspace service is the agentic adaptive LLM.
 
-## Ready-to-use fragments
-- `external/configs/raspberrypi4_agent_defconfig`
-- `external/configs/beaglebone_agent_defconfig`
-- `external/configs/agent_minimal_defconfig`
-- `external/configs/agent_debug_defconfig`
-
-## Hardware drivers (in overlay)
-Installed to `/opt/agent/hardware/`:
-- GPIO, I2C, Serial, Camera
-- LiDAR (serial)
-- IMU (MPU6050-style I2C)
-- GPS (NMEA serial)
-- Motor controller
-
-The agent auto-updates these drivers from GitHub when online.
-
-## Quick Build (Raspberry Pi 4 example)
+## One-command builds
 ```bash
 git clone https://github.com/buildroot/buildroot.git
 cd buildroot
-make BR2_EXTERNAL=/path/to/embedded-agent-os/external raspberrypi4_64_defconfig
-# Merge the agent fragment (or enable package in menuconfig)
-make BR2_EXTERNAL=/path/to/embedded-agent-os/external menuconfig
+
+# Raspberry Pi 4 (64-bit)
+make BR2_EXTERNAL=/path/to/embedded-agent-os/external raspberrypi4_64_agent_defconfig
+make
+
+# Raspberry Pi Zero 2 W
+make BR2_EXTERNAL=/path/to/embedded-agent-os/external raspberrypi0_2w_agent_defconfig
+make
+
+# BeagleBone Black
+make BR2_EXTERNAL=/path/to/embedded-agent-os/external beaglebone_agent_defconfig
+make
+
+# ODROID-XU4
+make BR2_EXTERNAL=/path/to/embedded-agent-os/external odroidxu4_agent_defconfig
 make
 ```
 
-See `external/board/` for board notes.
+Flash the resulting image under `output/images/` and boot.
+The agent starts automatically and can update/rollback itself.
+
+## Included
+- Agent package + init script
+- Rootfs overlay with drivers, planner, occupancy grid, safety, self-update
+- Full defconfigs for Pi 4, Pi Zero 2 W, BeagleBone, ODROID-XU4
+- OS-level A/B update with health check and rollback
+
+See `TODO.md` for remaining items.
