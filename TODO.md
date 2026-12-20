@@ -40,6 +40,7 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 - [ ] Offline queue: remember needed packages/drivers and fetch them next time internet appears
 
 ## Observability
+- [x] Base GUI (web) with keyboard/mouse — agent can rewrite it
 - [ ] Simple status endpoint or serial console summary (pose, plan, battery, last update)
 - [ ] Structured logging the agent can later query for self-diagnosis
 

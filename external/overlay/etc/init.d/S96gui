@@ -1,0 +1,11 @@
+#!/bin/sh
+# Start the base GUI
+case "$1" in
+  start)
+    echo "Starting Agent GUI..."
+    python3 /opt/agent/gui/server.py >> /var/log/gui.log 2>&1 &
+    ;;
+  stop)
+    killall -q python3 2>/dev/null
+    ;;
+esac
