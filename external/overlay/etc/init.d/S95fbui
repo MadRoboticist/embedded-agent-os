@@ -1,0 +1,11 @@
+#!/bin/sh
+# Start framebuffer GUI on HDMI
+case "$1" in
+  start)
+    echo "Starting framebuffer UI..."
+    python3 /opt/agent/gui/fb_ui.py >> /var/log/fbui.log 2>&1 &
+    ;;
+  stop)
+    killall -q python3 2>/dev/null
+    ;;
+esac

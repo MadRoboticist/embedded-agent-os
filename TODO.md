@@ -41,6 +41,7 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 
 ## Observability
 - [x] Base GUI (web) with keyboard/mouse — agent can rewrite it
+- [x] Basic graphical UI on HDMI/framebuffer with keyboard and mouse
 - [ ] Simple status endpoint or serial console summary (pose, plan, battery, last update)
 - [ ] Structured logging the agent can later query for self-diagnosis
 
