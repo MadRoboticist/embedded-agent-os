@@ -10,9 +10,9 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 - [x] Persistent log of every self-modification (what changed, why, confidence, outcome) stored in the knowledge base / hard-drive
 
 ## Hardware & Sensing
-- [ ] Occupancy grid / simple mapping from LiDAR, stored on hard-drive
+- [x] Occupancy grid / simple mapping from LiDAR, stored on hard-drive
 - [ ] Hardware PWM motor control (replace on/off GPIO)
-- [ ] Emergency-stop GPIO + software watchdog
+- [x] Emergency-stop GPIO + software watchdog
 - [ ] Real camera frame capture (libcamera / OpenCV)
 - [ ] Microphone + TTS pipeline
 - [ ] Better LiDAR protocol parsers (RPLidar, YDLidar, etc.)
@@ -26,7 +26,7 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 - [ ] Read-only root with overlayfs or A/B update slots so the agent can update the system safely
 
 ## Planning & Agency
-- [ ] A* or sampling-based planner on the occupancy grid
+- [x] A* or sampling-based planner on the occupancy grid
 - [ ] Multi-goal / mission queue
 - [ ] Temporal plan learning: store successful trajectories and fine-tune on them
 - [ ] Agent can re-train its own motion policy and hot-swap the weights
