@@ -26,11 +26,19 @@ make
 ```
 
 Flash the resulting image under `output/images/` and boot.
-The agent starts automatically and can update/rollback itself.
+The agent starts automatically, discovers hardware, and can update/rollback itself.
+
+## Kernel fragments
+Located in `external/configs/kernel/`.
+Merge into your kernel config with:
+```bash
+scripts/kconfig/merge_config.sh .config /path/to/embedded-agent-os/external/configs/kernel/agent_hw.fragment
+```
 
 ## Included
-- Agent package + init script
+- Agent package + init scripts
 - Rootfs overlay with drivers, planner, occupancy grid, safety, self-update
+- First-boot wake-up with Grok/Internet-assisted hardware discovery
 - Full defconfigs for Pi 4, Pi Zero 2 W, BeagleBone, ODROID-XU4
 - OS-level A/B update with health check and rollback
 

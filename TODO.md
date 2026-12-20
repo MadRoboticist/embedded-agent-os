@@ -20,8 +20,9 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 
 ## OS Image & Boot
 - [x] First-boot self-discovery and autonomous wake-up
+- [x] Grok/Internet-assisted hardware self-discovery
 - [x] Full ready-to-build defconfigs for Raspberry Pi 4, Pi Zero 2, BeagleBone, ODROID, Jetson TX2
-- [ ] Kernel config fragments (camera, I2C, SPI, PWM, USB-serial)
+- [x] Kernel config fragments (camera, I2C, SPI, PWM, USB-serial)
 - [ ] Systemd unit file (in addition to SysV init)
 - [ ] Auto-mount USB hard-drive and prefer it for models / knowledge / maps
 - [ ] Read-only root with overlayfs or A/B update slots so the agent can update the system safely
