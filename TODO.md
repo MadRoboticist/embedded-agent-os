@@ -19,6 +19,7 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 - [ ] IMU calibration and orientation filter
 
 ## OS Image & Boot
+- [x] First-boot self-discovery and autonomous wake-up
 - [x] Full ready-to-build defconfigs for Raspberry Pi 4, Pi Zero 2, BeagleBone, ODROID, Jetson TX2
 - [ ] Kernel config fragments (camera, I2C, SPI, PWM, USB-serial)
 - [ ] Systemd unit file (in addition to SysV init)
