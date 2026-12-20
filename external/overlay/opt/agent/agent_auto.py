@@ -1,36 +1,42 @@
 #!/usr/bin/env python3
 """
-Thin autonomous entry that the wake-up path can call.
-Loads mission.json and runs a simple explore loop using existing modules.
+Autonomous mode: uses discovery results and can trigger self-improvement.
 """
 import json
 import time
 from pathlib import Path
 
 def main():
+    status_path = Path("/var/lib/agent/wake_status.json")
     mission_path = Path("/opt/agent/mission.json")
-    if mission_path.exists():
-        mission = json.loads(mission_path.read_text())
-        print(f"[auto] Mission: {mission.get('goal')}")
-    else:
-        mission = {"goal": "observe and report"}
+    status = json.loads(status_path.read_text()) if status_path.exists() else {}
+    mission = json.loads(mission_path.read_text()) if mission_path.exists() else {}
+
+    print(f"[auto] Mission: {mission.get('goal', 'observe')}")
+    print(f"[auto] Missing at boot: {status.get('missing', [])}")
 
     try:
         from hardware.interface import HardwareInterface
         hw = HardwareInterface()
     except Exception as e:
-        print("[auto] Hardware import failed:", e)
+        print("[auto] HW import failed:", e)
         hw = None
 
-    print("[auto] Beginning self-discovery loop")
-    for i in range(5):
+    advice_file = Path("/var/lib/agent/hardware_advice.txt")
+    if advice_file.exists():
+        print("[auto] Hardware advice available — can be applied via self_os")
+        try:
+            from self_os import SelfOS
+            print("[auto] SelfOS ready for follow-up improvements")
+        except Exception:
+            pass
+
+    for i in range(6):
         if hw:
             obs = hw.observe()
-            print(f"[auto] Cycle {i+1}: estop={obs.get('estop')} drivers={obs.get('drivers')}")
-        else:
-            print(f"[auto] Cycle {i+1}: no hardware")
+            print(f"[auto] {i+1}: estop={obs.get('estop')} lidar={len(obs.get('lidar_ranges',[]))} gps_fix={obs.get('gps',{}).get('fix')}")
         time.sleep(2)
-    print("[auto] Baseline discovery complete. Agent ready.")
+    print("[auto] Discovery loop finished. System is self-aware and ready.")
 
 if __name__ == "__main__":
     main()
