@@ -1,0 +1,5 @@
+# Agentic OS Raspberry Pi config fragment
+dtparam=i2c_arm=on
+dtparam=spi=on
+enable_uart=1
+gpu_mem=64

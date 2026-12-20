@@ -1,46 +1,31 @@
 #!/bin/sh
-#
-# Agentic OS main service with OS-level update check
-#
-
 AGENT_DIR=/opt/agent
 LOG=/var/log/agent.log
 PIDFILE=/var/run/agent.pid
 
 case "$1" in
   start)
-	echo "Starting Agentic OS..."
-	if [ -f $AGENT_DIR/os_update.py ]; then
-		python3 -c "from os_update import OSUpdate; OSUpdate().boot_check()" >> $LOG 2>&1
-	fi
-	if [ -x $AGENT_DIR/check_update.sh ]; then
-		$AGENT_DIR/check_update.sh >> $LOG 2>&1 &
-	fi
-	cd $AGENT_DIR
-	python3 agent.py >> $LOG 2>&1 &
-	echo $! > $PIDFILE
-	;;
+    echo "Starting Agentic OS..."
+    if [ -f $AGENT_DIR/os_update.py ]; then
+      python3 -c "from os_update import OSUpdate; OSUpdate().boot_check()" >> $LOG 2>&1
+    fi
+    if [ -x $AGENT_DIR/check_update.sh ]; then
+      $AGENT_DIR/check_update.sh >> $LOG 2>&1 &
+    fi
+    cd $AGENT_DIR
+    if [ -f mission.json ]; then
+      python3 agent_auto.py >> $LOG 2>&1 &
+    else
+      python3 agent.py >> $LOG 2>&1 &
+    fi
+    echo $! > $PIDFILE
+    ;;
   stop)
-	if [ -f $PIDFILE ]; then
-		kill $(cat $PIDFILE) 2>/dev/null
-		rm -f $PIDFILE
-	fi
-	killall -q python3 2>/dev/null
-	;;
-  restart)
-	$0 stop
-	sleep 1
-	$0 start
-	;;
-  status)
-	if [ -f $PIDFILE ] && kill -0 $(cat $PIDFILE) 2>/dev/null; then
-		echo "agent running (pid $(cat $PIDFILE))"
-	else
-		echo "agent not running"
-	fi
-	;;
-  *)
-	echo "Usage: $0 {start|stop|restart|status}"
-	exit 1
+    [ -f $PIDFILE ] && kill $(cat $PIDFILE) 2>/dev/null
+    rm -f $PIDFILE
+    killall -q python3 2>/dev/null
+    ;;
+  restart) $0 stop; sleep 1; $0 start ;;
+  *) echo "Usage: $0 {start|stop|restart}" ;;
 esac
 exit 0
