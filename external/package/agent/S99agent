@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Agentic OS main service
+# Agentic OS main service with OS-level update check
 #
 
 AGENT_DIR=/opt/agent
@@ -10,7 +10,9 @@ PIDFILE=/var/run/agent.pid
 case "$1" in
   start)
 	echo "Starting Agentic OS..."
-	# Fetch updates if online (non-blocking)
+	if [ -f $AGENT_DIR/os_update.py ]; then
+		python3 -c "from os_update import OSUpdate; OSUpdate().boot_check()" >> $LOG 2>&1
+	fi
 	if [ -x $AGENT_DIR/check_update.sh ]; then
 		$AGENT_DIR/check_update.sh >> $LOG 2>&1 &
 	fi

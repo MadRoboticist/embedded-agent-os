@@ -32,9 +32,9 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 - [ ] Agent can re-train its own motion policy and hot-swap the weights
 
 ## Update & Recovery
-- [ ] Signed or hashed updates before apply
-- [ ] Automatic rollback if the new agent fails to start or health-check fails
-- [ ] Agent can download and stage a new rootfs or kernel when it decides the OS itself needs an upgrade
+- [x] Signed or hashed updates before apply
+- [x] Automatic rollback if the new agent fails to start or health-check fails
+- [x] Agent can download and stage a new rootfs or kernel when it decides the OS itself needs an upgrade
 - [ ] Offline queue: remember needed packages/drivers and fetch them next time internet appears
 
 ## Observability
