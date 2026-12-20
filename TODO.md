@@ -3,11 +3,11 @@
 The agent **is** the OS. It must be able to improve its own code, drivers, model, configuration, and eventually the system image itself, using the same core mechanisms already present in the agent (low-confidence Grok fallback, knowledge base, self-improvement cycle, internet updater).
 
 ## Core Self-Improvement (must stay first-class)
-- [ ] Agent can propose and apply changes to its own Python code (`agent.py`, `agentic.py`, `model.py`, drivers, planner) via the existing `self_improve` path
+- [x] Agent can propose and apply changes to its own Python code (`agent.py`, `agentic.py`, `model.py`, drivers, planner) via the existing `self_improve` path
 - [ ] Agent can request Grok to generate improved drivers, planner logic, or OS service scripts and install them through the updater
-- [ ] Safe apply + rollback: backup current files before any self-modification; revert on crash or failed health check
+- [x] Safe apply + rollback: backup current files before any self-modification; revert on crash or failed health check
 - [ ] Agent can update its own Buildroot package definition or overlay files and trigger a rebuild note (or download a pre-built delta)
-- [ ] Persistent log of every self-modification (what changed, why, confidence, outcome) stored in the knowledge base / hard-drive
+- [x] Persistent log of every self-modification (what changed, why, confidence, outcome) stored in the knowledge base / hard-drive
 
 ## Hardware & Sensing
 - [ ] Occupancy grid / simple mapping from LiDAR, stored on hard-drive
