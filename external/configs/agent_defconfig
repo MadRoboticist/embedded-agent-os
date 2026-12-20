@@ -1,0 +1,10 @@
+# Minimal agentic OS fragment
+# Merge with a board defconfig (e.g. raspberrypi4_64_defconfig)
+BR2_PACKAGE_AGENT=y
+BR2_PACKAGE_PYTHON3=y
+BR2_TARGET_GENERIC_HOSTNAME="agentos"
+BR2_TARGET_GENERIC_ISSUE="Agentic Embedded OS"
+BR2_ROOTFS_OVERLAY=""
+# Disable unnecessary services
+BR2_PACKAGE_DROPBEAR=y
+# BR2_PACKAGE_OPENSSH=n

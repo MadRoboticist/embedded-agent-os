@@ -1,0 +1,8 @@
+config BR2_PACKAGE_AGENT
+	bool "agentic adaptive LLM"
+	select BR2_PACKAGE_PYTHON3
+	select BR2_PACKAGE_PYTHON_PYTORCH if BR2_PACKAGE_PYTHON_PYTORCH
+	help
+	  Agentic open-weights LLM bot with temporal planning,
+	  motion control, and optional hard-drive memory.
+	  Becomes the primary userspace service.

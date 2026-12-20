@@ -1,0 +1,25 @@
+#!/bin/sh
+#
+# Start the agentic system as the main service
+#
+
+case "$1" in
+  start)
+	echo "Starting agentic OS..."
+	cd /opt/agent
+	# Prefer CPU-only torch if present; otherwise pure python fallback
+	python3 agent.py > /var/log/agent.log 2>&1 &
+	;;
+  stop)
+	killall python3 2>/dev/null
+	;;
+  restart|reload)
+	"$0" stop
+	"$0" start
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+
+exit 0
