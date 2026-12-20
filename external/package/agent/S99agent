@@ -10,6 +10,10 @@ PIDFILE=/var/run/agent.pid
 case "$1" in
   start)
 	echo "Starting Agentic OS..."
+	# Fetch updates if online (non-blocking)
+	if [ -x $AGENT_DIR/check_update.sh ]; then
+		$AGENT_DIR/check_update.sh >> $LOG 2>&1 &
+	fi
 	cd $AGENT_DIR
 	python3 agent.py >> $LOG 2>&1 &
 	echo $! > $PIDFILE
