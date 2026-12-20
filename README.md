@@ -1,48 +1,40 @@
 # Embedded Agent OS
 
-Buildroot external tree that produces a minimal Linux image where the
-**agentic adaptive LLM** (from [embedded-adaptive-llm-bot](https://github.com/MadRoboticist/embedded-adaptive-llm-bot))
-is the primary userspace service.
+Buildroot external tree that builds a minimal Linux image whose primary
+userspace service is the **agentic adaptive LLM**.
 
-## Targets
-Raspberry Pi, ODROID, BeagleBone, Jetson TX2, and other embedded Linux boards
-supported by Buildroot.
+Source of the agent: https://github.com/MadRoboticist/embedded-adaptive-llm-bot
 
-## Quick Build
+## Features in this tree
+- `package/agent` — clones and installs the agent to `/opt/agent`
+- Init script `S99agent` starts it at boot and logs to `/var/log/agent.log`
+- Rootfs overlay (`overlay/`) with motd and profile helpers
+- Config fragments for minimal and debug images
+- Board notes (starting with Raspberry Pi)
+
+## Quick Start
 ```bash
-# 1. Get Buildroot
 git clone https://github.com/buildroot/buildroot.git
 cd buildroot
 
-# 2. Point to this external tree
-make BR2_EXTERNAL=/path/to/embedded-agent-os/external menuconfig
-# or
+# Example for Raspberry Pi 4 64-bit
 make BR2_EXTERNAL=/path/to/embedded-agent-os/external raspberrypi4_64_defconfig
-# then enable the agent package and adjust as needed
+make BR2_EXTERNAL=/path/to/embedded-agent-os/external menuconfig
+# Enable: Target packages → Agentic OS packages → agentic adaptive LLM
+# Optionally set rootfs overlay if not already in the fragment
 
-# 3. Build
 make
 ```
 
-The resulting image boots into a system that starts `/opt/agent/agent.py`
-via the init script `S99agent`.
+Flash the resulting `output/images/sdcard.img` (or equivalent) and boot.
+The agent starts automatically.
 
-## Structure
-```
-external/
-  Config.in
-  external.mk
-  external.desc
-  package/agent/          # packages the agent repo
-  configs/agent_defconfig # fragment to merge
-```
-
-## Notes
-- The agent package clones the latest `main` of the bot repo at build time.
-- For production, pin a commit or use a local path.
-- Hardware drivers are still stubs; replace `hardware/interface.py` logic
-  with real board support (GPIO, I2C, camera, etc.) inside the image.
-- Optional USB hard-drive memory works the same way once a drive is mounted.
+## Next extensions (easy to add)
+- Real hardware drivers in an overlay or post-build script
+- Kernel config fragments for camera, I2C, SPI, GPIO
+- systemd unit instead of SysV init (if you enable systemd)
+- Pinned agent version instead of `main`
+- Additional packages (networking helpers, storage tools, etc.)
 
 ## License
 MIT

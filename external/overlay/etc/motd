@@ -1,0 +1,7 @@
+
+  Agentic Embedded OS
+  -------------------
+  Primary service: agent (see /var/log/agent.log)
+  Hardware interface: /opt/agent/hardware/interface.py
+  Optional USB memory: plug in a drive and it will be used automatically
+

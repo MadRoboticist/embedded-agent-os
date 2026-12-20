@@ -1,25 +1,40 @@
 #!/bin/sh
 #
-# Start the agentic system as the main service
+# Agentic OS main service
 #
+
+AGENT_DIR=/opt/agent
+LOG=/var/log/agent.log
+PIDFILE=/var/run/agent.pid
 
 case "$1" in
   start)
-	echo "Starting agentic OS..."
-	cd /opt/agent
-	# Prefer CPU-only torch if present; otherwise pure python fallback
-	python3 agent.py > /var/log/agent.log 2>&1 &
+	echo "Starting Agentic OS..."
+	cd $AGENT_DIR
+	python3 agent.py >> $LOG 2>&1 &
+	echo $! > $PIDFILE
 	;;
   stop)
-	killall python3 2>/dev/null
+	if [ -f $PIDFILE ]; then
+		kill $(cat $PIDFILE) 2>/dev/null
+		rm -f $PIDFILE
+	fi
+	killall -q python3 2>/dev/null
 	;;
-  restart|reload)
-	"$0" stop
-	"$0" start
+  restart)
+	$0 stop
+	sleep 1
+	$0 start
+	;;
+  status)
+	if [ -f $PIDFILE ] && kill -0 $(cat $PIDFILE) 2>/dev/null; then
+		echo "agent running (pid $(cat $PIDFILE))"
+	else
+		echo "agent not running"
+	fi
 	;;
   *)
-	echo "Usage: $0 {start|stop|restart}"
+	echo "Usage: $0 {start|stop|restart|status}"
 	exit 1
 esac
-
 exit 0
