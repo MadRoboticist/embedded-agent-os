@@ -11,7 +11,7 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 
 ## Hardware & Sensing
 - [x] Occupancy grid / simple mapping from LiDAR, stored on hard-drive
-- [ ] Hardware PWM motor control (replace on/off GPIO)
+- [x] Hardware PWM motor control (replace on/off GPIO)
 - [x] Emergency-stop GPIO + software watchdog
 - [ ] Real camera frame capture (libcamera / OpenCV)
 - [ ] Microphone + TTS pipeline
@@ -24,7 +24,7 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 - [x] Full ready-to-build defconfigs for Raspberry Pi 4, Pi Zero 2, BeagleBone, ODROID, Jetson TX2
 - [x] Kernel config fragments (camera, I2C, SPI, PWM, USB-serial)
 - [ ] Systemd unit file (in addition to SysV init)
-- [ ] Auto-mount USB hard-drive and prefer it for models / knowledge / maps
+- [x] Auto-mount USB hard-drive and prefer it for models / knowledge / maps
 - [ ] Read-only root with overlayfs or A/B update slots so the agent can update the system safely
 
 ## Planning & Agency

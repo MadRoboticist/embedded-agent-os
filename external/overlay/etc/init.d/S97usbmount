@@ -1,0 +1,17 @@
+#!/bin/sh
+# Auto-mount USB storage and export path for the agent
+case "$1" in
+  start)
+    echo "Checking for USB storage..."
+    mkdir -p /mnt/usb
+    DEV=$(lsblk -ln -o NAME,TYPE,TRAN | awk '$2=="part" && $3=="usb" {print "/dev/"$1; exit}')
+    if [ -n "$DEV" ]; then
+      mount "$DEV" /mnt/usb 2>/dev/null && echo "Mounted $DEV on /mnt/usb"
+      mkdir -p /var/lib/agent
+      echo "/mnt/usb" > /var/lib/agent/usb_mount
+    fi
+    ;;
+  stop)
+    umount /mnt/usb 2>/dev/null
+    ;;
+esac
