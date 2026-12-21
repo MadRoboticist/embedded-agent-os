@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Agent OS main entry point (CLI).
-Logs everything useful, maintains a task queue and current task,
-and can be driven from the split-screen layout.
+Runs with root privileges, logs everything, maintains task queue,
+and can self-install GPU/PyTorch/CUDA for the local TinyLLM.
 """
 import os
 import sys
@@ -56,14 +56,6 @@ def add_to_queue(task):
     q.append({"task": task, "added": time.time()})
     save_json(QUEUE_FILE, q)
 
-def pop_queue():
-    q = load_json(QUEUE_FILE, [])
-    if not q:
-        return None
-    item = q.pop(0)
-    save_json(QUEUE_FILE, q)
-    return item.get("task")
-
 def get_key():
     k = os.environ.get("XAI_API_KEY", "").strip()
     if k:
@@ -77,7 +69,10 @@ def probe_world():
         "online": subprocess.call("ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1", shell=True) == 0,
         "cpu_temp": "?",
         "gpu": "none",
-        "torch": False
+        "torch": False,
+        "cuda": False,
+        "root": os.geteuid() == 0,
+        "l4t": "unknown"
     }
     try:
         t = Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()
@@ -85,9 +80,15 @@ def probe_world():
     except Exception:
         pass
     try:
+        if Path("/etc/nv_tegra_release").exists():
+            info["l4t"] = Path("/etc/nv_tegra_release").read_text().strip()[:80]
+    except Exception:
+        pass
+    try:
         import torch
-        info["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu-only"
         info["torch"] = True
+        info["cuda"] = torch.cuda.is_available()
+        info["gpu"] = torch.cuda.get_device_name(0) if info["cuda"] else "cpu-only"
     except Exception:
         pass
     return info
@@ -100,6 +101,26 @@ def try_load_bot():
         log(f"AdaptiveBot load failed: {e}")
         return None
 
+def run_setup_gpu():
+    """Run the root GPU/PyTorch setup script and log results."""
+    script = "/opt/agent-os/setup-gpu.sh"
+    if not Path(script).exists():
+        say("setup-gpu.sh missing. Re-run the install script.")
+        return
+    set_current("setup-gpu (PyTorch/CUDA)")
+    say("Starting GPU/PyTorch setup (root). This can take a while...")
+    say("Log: /opt/agent-os/logs/setup-gpu.log")
+    try:
+        # Always invoke with sudo so it works even if not already root
+        subprocess.check_call(["sudo", "bash", script])
+        say("Setup script finished. Check log for details.")
+    except Exception as e:
+        say(f"Setup failed: {e}")
+    clear_current()
+    # Re-probe
+    info = probe_world()
+    say(f"After setup — torch={info['torch']} cuda={info['cuda']} gpu={info['gpu']}")
+
 def process_command(line, bot, info, goal_ref):
     low = line.lower().strip()
     if not low:
@@ -109,13 +130,16 @@ def process_command(line, bot, info, goal_ref):
         clear_current()
         sys.exit(0)
     if low == "help":
-        say("Commands: status | observe | goal <text> | queue <task> | agent <goal> | chat <query> | pushlogs | quit")
+        say("Commands: status | observe | goal <text> | queue <task> | agent <goal> | chat <query> | setupgpu | pushlogs | quit")
         return
     if low == "status":
         say(f"Goal: {goal_ref[0] or 'none'}")
-        say(f"World: {json.dumps(info)}")
-        say(f"Local model: {'yes' if bot else 'no'}")
-        say(f"Grok: {'yes' if get_key() else 'no'}")
+        say(f"Root: {info.get('root')} | L4T: {info.get('l4t','?')[:40]}")
+        say(f"torch={info.get('torch')} cuda={info.get('cuda')} gpu={info.get('gpu')}")
+        say(f"Grok: {'yes' if get_key() else 'no'} | online={info.get('online')}")
+        return
+    if low == "setupgpu" or low == "installtorch" or low == "setup":
+        run_setup_gpu()
         return
     if low == "observe":
         if bot and hasattr(bot, "hardware"):
@@ -154,7 +178,7 @@ def process_command(line, bot, info, goal_ref):
             say("Agentic layer not available.")
         clear_current()
         return
-    # Default: chat / answer
+    # Default: chat
     set_current(f"chat: {line[:40]}")
     if bot:
         try:
@@ -163,11 +187,10 @@ def process_command(line, bot, info, goal_ref):
         except Exception as e:
             say(f"Error: {e}")
     else:
-        say("Local model offline. Install torch or set Grok key.")
+        say("Local model offline. Type 'setupgpu' to install PyTorch/CUDA, or set Grok key.")
     clear_current()
 
 def main():
-    # Init files
     if not QUEUE_FILE.exists():
         save_json(QUEUE_FILE, [])
     clear_current()
@@ -179,16 +202,19 @@ def main():
 
     info = probe_world()
     log("=== Agent OS starting ===")
-    say(f"Hello. Agent OS on {info['hostname']}.")
-    say(f"Temp={info['cpu_temp']} online={info['online']} gpu={info['gpu']}")
-    if info["torch"]:
-        say("Local open-weights model available. Grok used only on low confidence.")
+    say(f"Hello. Agent OS on {info['hostname']} (root={info['root']}).")
+    say(f"L4T: {info['l4t'][:60]}")
+    say(f"Temp={info['cpu_temp']} online={info['online']} torch={info['torch']} cuda={info['cuda']}")
+    if info["torch"] and info["cuda"]:
+        say("Local open-weights model ready on GPU. Grok used only on low confidence.")
+    elif info["torch"]:
+        say("Torch present but CUDA not available. Type 'setupgpu' to try fixing.")
     else:
-        say("Local model not loaded (torch missing).")
+        say("Local model not loaded. Type 'setupgpu' to install PyTorch/CUDA for the GPU.")
     if get_key():
         say("Grok fallback ready.")
     else:
-        say("No Grok key set.")
+        say("No Grok key set (optional).")
 
     bot = try_load_bot()
     goal_ref = [""]
@@ -201,10 +227,8 @@ def main():
         except Exception:
             pass
 
-    say("Ready. Split-screen panes show output / input / queue / current task.")
-    say("Type commands in the input pane or here. 'help' for list.")
+    say("Ready. Commands: help | status | setupgpu | goal <text> | agent <goal> | pushlogs")
 
-    # Background thread that drains the FIFO for the input pane
     def fifo_reader():
         while True:
             try:
@@ -219,7 +243,6 @@ def main():
 
     threading.Thread(target=fifo_reader, daemon=True).start()
 
-    # Also accept direct stdin (when run alone)
     while True:
         try:
             line = input("you> ").strip()

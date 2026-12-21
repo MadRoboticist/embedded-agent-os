@@ -1,12 +1,12 @@
 #!/bin/bash
-# Install Agent OS (CLI, 4-pane tmux, logging, auto-start with skip).
+# Install Agent OS (CLI, 4-pane tmux, logging, auto-start with skip, root GPU setup).
 set -e
 echo "=== Installing Agent OS ==="
 
 sudo apt-get update
 sudo apt-get install -y python3 python3-pip git tmux \
     python3-serial i2c-tools python3-smbus \
-    v4l-utils alsa-utils python3-venv
+    v4l-utils alsa-utils python3-venv sudo
 
 python3 -m pip install --user requests || true
 
@@ -25,10 +25,11 @@ if [ -d /tmp/agent-os-src/external/overlay/opt/agent ]; then
     cp -a /tmp/agent-os-src/external/overlay/opt/agent/* /opt/agent-os/
 fi
 
-# Scripts
+# Scripts (including GPU setup)
 cp /tmp/agent-os-src/jetson-native/agent-os-wrapper.sh /opt/agent-os/
 cp /tmp/agent-os-src/jetson-native/agent-os-tmux.sh /opt/agent-os/
 cp /tmp/agent-os-src/jetson-native/push-logs.sh /opt/agent-os/
+cp /tmp/agent-os-src/jetson-native/setup-gpu.sh /opt/agent-os/
 chmod +x /opt/agent-os/*.sh /opt/agent-os/os_agent.py 2>/dev/null || true
 
 # Rescue
@@ -36,9 +37,13 @@ cp /tmp/agent-os-src/jetson-native/rescue-agent-os.sh /opt/agent-os/ 2>/dev/null
 sudo cp /tmp/agent-os-src/jetson-native/rescue-agent-os.sh /usr/local/bin/rescue-agent-os 2>/dev/null || true
 sudo chmod +x /usr/local/bin/rescue-agent-os 2>/dev/null || true
 
+# Allow the agent user to run the setup script without password (optional convenience)
+echo "$USER ALL=(ALL) NOPASSWD: /opt/agent-os/setup-gpu.sh" | sudo tee /etc/sudoers.d/agent-os >/dev/null || true
+sudo chmod 440 /etc/sudoers.d/agent-os || true
+
 sudo tee /etc/systemd/system/agent-os.service > /dev/null << 'SERVICE'
 [Unit]
-Description=Agent OS (4-pane CLI)
+Description=Agent OS (4-pane CLI, root)
 After=network.target
 
 [Service]
@@ -62,15 +67,9 @@ sudo systemctl set-default multi-user.target
 
 echo ""
 echo "=== Installed ==="
-echo "Boots into 4-pane tmux:"
-echo "  1) agent output"
-echo "  2) your input"
-echo "  3) task queue"
-echo "  4) current running task"
+echo "Agent runs as root and can install GPU deps."
+echo "In the input pane type: setupgpu"
+echo "to detect the Jetson and attempt PyTorch/CUDA install."
 echo ""
-echo "Skip while loading: press any key in the 8s window, or"
-echo "  Ctrl+Alt+F2 then: sudo systemctl stop agent-os"
-echo "  or: sudo touch /opt/agent-os/SKIP_AGENT"
-echo ""
-echo "Push logs to repo:  /opt/agent-os/push-logs.sh"
-echo "  (or type 'pushlogs' in the agent)"
+echo "4-pane: output | input | queue | current task"
+echo "Skip boot: keypress in 8s, or Ctrl+Alt+F2 + systemctl stop agent-os"
