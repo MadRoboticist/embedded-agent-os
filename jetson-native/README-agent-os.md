@@ -1,45 +1,44 @@
 # Local Agent OS install (Jetson TX1) — CLI only
 
-The agent runs in the **command line**. No GUI is started or forced.
-It introduces itself, uses the local open-weights model when available,
-and falls back to Grok only on low confidence.
+The agent is the primary system and starts automatically on boot (command line).
+You can interrupt it while it is loading to drop to a normal shell for maintenance.
 
 ## Install
 ```bash
 curl -sL https://raw.githubusercontent.com/MadRoboticist/embedded-agent-os/main/jetson-native/install-agent-os.sh | bash
+sudo reboot
 ```
 
-The system boots to a normal multi-user login shell. The agent is **not** auto-started.
+## Skip during boot (what you asked for)
+While it is loading you can stop it from entering the Agent OS:
 
-## Run the agent
-```bash
-cd /opt/agent-os
-python3 os_agent.py
-```
+1. **Keypress** — on the console, press any key during the 8-second countdown.
+2. **Another TTY** — Ctrl+Alt+F2 (or F3…), log in, then:
+   ```bash
+   sudo systemctl stop agent-os
+   ```
+3. **Permanent skip flag** (create before reboot or from another TTY):
+   ```bash
+   sudo touch /opt/agent-os/SKIP_AGENT
+   ```
+   Remove the file and reboot (or `systemctl start agent-os`) to enter the agent again.
 
-Commands inside the agent: `help`, `status`, `observe`, `goal <text>`, `agent <goal>`, `chat <query>`, `quit`.
+After skipping you have a normal command-line login so you can `git pull`, edit files, etc.
 
-Optional background service (logs only):
+## Run / re-enter the agent
 ```bash
 sudo systemctl start agent-os
-journalctl -u agent-os -f
+# or directly:
+cd /opt/agent-os && python3 os_agent.py
 ```
 
-## Rescue — back to plain command line
+## Full rescue (disable auto-start)
 ```bash
 sudo rescue-agent-os
 sudo reboot
 ```
 
-Or from any TTY:
-```bash
-curl -sL https://raw.githubusercontent.com/MadRoboticist/embedded-agent-os/main/jetson-native/rescue-agent-os.sh | sudo bash
-sudo reboot
-```
-
-This stops/disables the agent services and leaves you at a normal login prompt. No desktop is involved.
-
 ## Notes
+- CLI only. No GUI is started.
 - Set `XAI_API_KEY` or `~/.xai_key` for Grok fallback.
-- Local TinyLLM needs a Jetson-compatible PyTorch + optional `models/tiny_llm.pt`.
-- GUI is intentionally disabled until the agent can create and manage one properly.
+- Local TinyLLM needs Jetson-compatible PyTorch.
