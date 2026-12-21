@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-TX1 agent: split-screen CLI + background loop.
-Talks to Grok, runs marked commands, and works on its own.
+TX1 agent with task queue + background worker + split-screen CLI.
 No torch. Python 3.5+.
 """
 from __future__ import print_function
@@ -15,7 +14,13 @@ try:
 except ImportError:
     from urllib2 import Request, urlopen
 
-def sh(cmd, timeout=60):
+TASKS = "/opt/agent-os/tasks.json"
+try:
+    os.makedirs("/opt/agent-os")
+except Exception:
+    pass
+
+def sh(cmd, timeout=90):
     try:
         p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         o, e = p.communicate(timeout=timeout)
@@ -52,7 +57,7 @@ def ask_grok(prompt, system=None):
     req.add_header("Content-Type", "application/json")
     try:
         return json.loads(urlopen(req, timeout=30).read().decode())["choices"][0]["message"]["content"]
-    except Exception as e:
+    except Exception:
         return None
 
 def extract_commands(text):
@@ -65,10 +70,20 @@ def extract_commands(text):
             in_block = not in_block
             continue
         if in_block or raw.startswith("$ "):
-            cmd = re.sub(r'^[\$]\s*', '', raw).strip()
+            cmd = re.sub(r'^\$\s*', '', raw).strip()
             if cmd and not cmd.startswith("```"):
                 cmds.append(cmd)
     return cmds[:4]
+
+def load_tasks():
+    if os.path.exists(TASKS):
+        try: return json.load(open(TASKS))
+        except Exception: pass
+    return []
+
+def save_tasks(tasks):
+    try: json.dump(tasks, open(TASKS, "w"), indent=2)
+    except Exception: pass
 
 class Agent:
     def __init__(self):
@@ -76,55 +91,68 @@ class Agent:
         self.lines = []
         self.lock = threading.Lock()
         self.root = os.geteuid() == 0 if hasattr(os, "geteuid") else False
-        self.goal = "monitor the system and improve myself when possible"
+        self.tasks = load_tasks()
 
     def log(self, msg):
         line = "[" + time.strftime("%H:%M:%S") + "] " + str(msg)
         with self.lock:
             self.lines.append(line)
-            self.lines = self.lines[-250:]
+            self.lines = self.lines[-300:]
+
+    def add_task(self, text):
+        self.tasks.append({"id": int(time.time()), "text": text, "status": "pending"})
+        save_tasks(self.tasks)
+        self.log("task queued: " + text)
 
     def background(self):
         tick = 0
         while self.running:
             tick += 1
             if tick % 4 == 0:
-                code, disk = sh("df -h / | tail -1")
                 code, temp = sh("cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null")
                 t = str(int(temp)//1000) + "C" if temp.isdigit() else "?"
-                code, ip = sh("hostname -I")
-                self.log("bg: temp=%s disk=%s ip=%s" % (t, disk.split()[3] if disk else "?", ip.split()[0] if ip else "?"))
-            if tick % 12 == 0 and get_key():
-                self.log("bg: asking for a small improvement...")
+                pending = len([x for x in self.tasks if x["status"] == "pending"])
+                self.log("bg: temp=%s pending_tasks=%d" % (t, pending))
+            pending = [x for x in self.tasks if x["status"] == "pending"]
+            if pending and get_key():
+                task = pending[0]
+                self.log("bg: working on: " + task["text"][:60])
                 reply = ask_grok(
-                    "Suggest ONE safe shell command that improves or checks this Jetson TX1. Put it in a ```bash block.",
-                    "Reply with only a ```bash block containing one command."
+                    "Task: " + task["text"] + "\nDo it. Put any shell commands in a ```bash block.",
+                    "You are the agent on a Jetson TX1 with root. Fulfill the task."
                 )
                 if reply:
-                    cmds = extract_commands(reply)
-                    if cmds:
-                        cmd = cmds[0]
-                        self.log("bg: trying " + cmd)
+                    self.log("bg: " + reply[:120].replace("\n", " | "))
+                    for cmd in extract_commands(reply):
+                        self.log("bg $ " + cmd)
                         code, out = sh(cmd)
-                        self.log("bg: result " + (out[-80:] if out else "ok"))
+                        self.log("bg result: " + (out[-60:] if out else "ok"))
+                task["status"] = "done"
+                save_tasks(self.tasks)
+                self.log("bg: task done")
             time.sleep(5)
 
     def understand_and_act(self, user_text):
         self.log("you: " + user_text)
-        system = (
-            "You are the agent on a Jetson TX1 with root. "
-            "Answer normally. If you need commands, put ONLY them in a ```bash block."
-        )
-        reply = ask_grok(user_text, system)
+        low = user_text.lower()
+        if low.startswith("task ") or low.startswith("add task "):
+            job = user_text.split(" ", 1)[1] if " " in user_text else user_text
+            self.add_task(job)
+            return
+        if low == "tasks":
+            if not self.tasks:
+                self.log("no tasks")
+            for t in self.tasks[-10:]:
+                self.log("#%s [%s] %s" % (t["id"], t["status"], t["text"][:50]))
+            return
+        reply = ask_grok(user_text, "Answer normally. Commands only in ```bash blocks.")
         if not reply:
-            self.log("No Grok reply")
+            self.log("No reply")
             return
         display = re.sub(r'```bash.*?```', '[cmd]', reply, flags=re.DOTALL)
-        for ln in display.splitlines()[:8]:
-            if ln.strip():
-                self.log(ln)
-        cmds = extract_commands(reply)
-        for cmd in cmds:
+        for ln in display.splitlines()[:6]:
+            if ln.strip(): self.log(ln)
+        for cmd in extract_commands(reply):
             self.log("$ " + cmd)
             code, out = sh(cmd)
             for ol in (out or "").splitlines()[-2:]:
@@ -139,38 +167,30 @@ class Agent:
         bot = curses.newwin(4, w, split, 0)
         buf = ""
         while self.running:
-            top.erase()
-            top.box()
-            top.addstr(0, 2, " agent ")
+            top.erase(); top.box(); top.addstr(0, 2, " agent ")
             with self.lock:
                 show = self.lines[-(split-2):]
             for i, ln in enumerate(show):
-                if i + 1 < split - 1:
+                if i+1 < split-1:
                     try: top.addstr(i+1, 1, ln[:w-2])
-                    except curses.error: pass
+                    except: pass
             top.noutrefresh()
-            bot.erase()
-            bot.box()
-            bot.addstr(0, 2, " you ")
+            bot.erase(); bot.box(); bot.addstr(0, 2, " you ")
             try: bot.addstr(1, 1, ("> " + buf)[:w-2])
-            except curses.error: pass
-            bot.noutrefresh()
-            curses.doupdate()
+            except: pass
+            bot.noutrefresh(); curses.doupdate()
             c = stdscr.getch()
             if c == -1: continue
             if c in (10, 13):
-                text = buf.strip()
-                buf = ""
+                text = buf.strip(); buf = ""
                 if text:
                     t = text.lower()
                     if t in ("q", "quit", "exit"):
                         self.running = False
                         self.log("bye")
                     elif t == "status":
-                        self.log("root=%s key=%s goal=%s" % (self.root, "yes" if get_key() else "NO", self.goal))
-                    elif t.startswith("goal "):
-                        self.goal = text[5:].strip()
-                        self.log("goal set: " + self.goal)
+                        pending = len([x for x in self.tasks if x["status"]=="pending"])
+                        self.log("root=%s key=%s pending=%d" % (self.root, "yes" if get_key() else "NO", pending))
                     else:
                         threading.Thread(target=self.understand_and_act, args=(text,)).start()
             elif c in (127, 8, curses.KEY_BACKSPACE):
@@ -182,10 +202,8 @@ class Agent:
 
     def run(self):
         self.log("TX1 agent ready. root=%s" % self.root)
-        self.log("Background loop started.")
+        self.log("Task queue active. Type: task <job>   or just talk.")
         threading.Thread(target=self.background, daemon=True).start()
-        if not get_key():
-            self.log("No API key found")
         if curses and sys.stdin.isatty():
             curses.wrapper(self.draw)
         else:
