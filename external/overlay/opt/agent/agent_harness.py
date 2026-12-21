@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Split-screen Agent OS.
-Shows Grok errors. Conversational.
+Finds API key from environment or ~/.xai_key.
 """
 from __future__ import print_function
 import os, sys, time, json, threading, subprocess, curses
@@ -39,10 +39,22 @@ class Harness:
         except Exception:
             pass
 
-    def grok(self, prompt):
+    def get_key(self):
         key = os.environ.get("XAI_API_KEY", "").strip()
+        if key:
+            return key
+        for path in ("/home/ubuntu/.xai_key", os.path.expanduser("~/.xai_key"), "/etc/xai_key"):
+            if os.path.exists(path):
+                try:
+                    return open(path).read().strip()
+                except Exception:
+                    pass
+        return ""
+
+    def grok(self, prompt):
+        key = self.get_key()
         if not key:
-            return "No XAI_API_KEY set."
+            return "No API key found in env or ~/.xai_key"
         model = os.environ.get("XAI_MODEL", "grok-beta")
         data = json.dumps({
             "model": model,
@@ -139,7 +151,7 @@ class Harness:
             self.log("Bye")
             return
         if t == "status":
-            self.log("goal=" + (self.state.get("goal") or "none") + " key=" + ("yes" if os.environ.get("XAI_API_KEY") else "NO"))
+            self.log("goal=" + (self.state.get("goal") or "none") + " key=" + ("yes" if self.get_key() else "NO"))
             return
         if t.startswith("goal "):
             self.state["goal"] = text[5:].strip()
