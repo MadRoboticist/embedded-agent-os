@@ -1,55 +1,60 @@
 #!/usr/bin/env python3
-"""
-Interactive CLI agent that can talk to Grok when XAI_API_KEY is set.
-Compatible with Python 3.5+.
-"""
 from __future__ import print_function
 import os
 import sys
 import time
 import json
-from pathlib import Path
 
 def load_mission():
-    for p in [Path("/opt/agent-os/mission.json"), Path("/opt/agent/mission.json")]:
-        if p.exists():
+    paths = ["/opt/agent-os/mission.json", "/opt/agent/mission.json", "mission.json"]
+    for p in paths:
+        if os.path.exists(p):
             try:
-                return json.loads(p.read_text()).get("goal", "")
+                with open(p) as f:
+                    return json.load(f).get("goal", "")
             except Exception:
                 pass
     return ""
 
 def save_mission(goal):
     mission = {"goal": goal, "mode": "cli", "created": time.time()}
-    for p in [Path("/opt/agent-os/mission.json"), Path("/opt/agent/mission.json"), Path("mission.json")]:
+    paths = ["/opt/agent-os/mission.json", "/opt/agent/mission.json", "mission.json"]
+    for p in paths:
         try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps(mission, indent=2))
+            d = os.path.dirname(p)
+            if d and not os.path.exists(d):
+                os.makedirs(d)
+            with open(p, "w") as f:
+                json.dump(mission, f, indent=2)
             return True
         except Exception:
             continue
     return False
 
 def ask_grok(prompt):
-    key = os.getenv("XAI_API_KEY")
+    key = os.environ.get("XAI_API_KEY", "")
     if not key:
         return None
     try:
         import requests
-        resp = requests.post(
-            "https://api.x.ai/v1/chat/completions",
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-            json={
-                "model": "grok-4",
-                "messages": [
-                    {"role": "system", "content": "You are Grok helping an embedded agent OS on a Jetson TX1. Be concise and practical."},
-                    {"role": "user", "content": prompt}
-                ],
-                "temperature": 0.3,
-                "max_tokens": 512
-            },
-            timeout=45
-        )
+    except ImportError:
+        return "(requests not installed — run: pip3 install requests)"
+    try:
+        url = "https://api.x.ai/v1/chat/completions"
+        headers = {
+            "Authorization": "Bearer " + key,
+            "Content-Type": "application/json"
+        }
+        data = {
+            "model": "grok-4",
+            "messages": [
+                {"role": "system", "content": "You are Grok helping an embedded agent on a Jetson TX1. Be concise."},
+                {"role": "user", "content": prompt}
+            ],
+            "temperature": 0.3,
+            "max_tokens": 512
+        }
+        resp = requests.post(url, headers=headers, json=data, timeout=45)
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"]
     except Exception as e:
@@ -61,37 +66,37 @@ def simple_reply(text):
         return "Say something."
     if t in ("quit", "exit", "bye"):
         return "__QUIT__"
-    if t.startswith("goal ") or t.startswith("set goal "):
-        parts = text.split(" ", 2)
-        goal = parts[-1] if len(parts) > 1 else ""
+    if t.startswith("goal "):
+        goal = text[5:].strip()
         if save_mission(goal):
             return "Goal set: " + goal
         return "Could not save goal."
-    if "help" in t:
-        return "Commands: status | goal <text> | quit\nAnything else is sent to Grok if XAI_API_KEY is set."
-    if "status" in t:
-        grok = "yes" if os.getenv("XAI_API_KEY") else "no"
-        return "CLI agent running. Grok connected: " + grok + ". Goal: " + (load_mission() or "none")
-    grok_reply = ask_grok(text)
-    if grok_reply:
-        return grok_reply
-    current = load_mission() or "none"
-    return "Heard: " + text + "\n(No XAI_API_KEY set — local reply only. Goal: " + current + ")"
+    if t == "help":
+        return "Commands: status | goal <text> | quit. Other text goes to Grok if key is set."
+    if t == "status":
+        has_key = "yes" if os.environ.get("XAI_API_KEY") else "no"
+        return "Grok connected: " + has_key + ". Goal: " + (load_mission() or "none")
+    grok = ask_grok(text)
+    if grok:
+        return grok
+    return "Heard: " + text + " (no API key or Grok unavailable)"
 
 def main():
     print("Agent OS CLI")
-    if os.getenv("XAI_API_KEY"):
+    if os.environ.get("XAI_API_KEY"):
         print("Grok connected.")
     else:
-        print("No XAI_API_KEY — local replies only.")
-    print("Type plain text. 'help' for commands, 'quit' to exit.")
+        print("No XAI_API_KEY set.")
+    print("Type text. help / status / goal ... / quit")
     print("")
     while True:
         try:
-            line = input("you> ").strip()
+            line = input("you> ")
         except (EOFError, KeyboardInterrupt):
-            print("\nBye.")
+            print("")
+            print("Bye.")
             break
+        line = line.strip()
         reply = simple_reply(line)
         if reply == "__QUIT__":
             print("Bye.")
