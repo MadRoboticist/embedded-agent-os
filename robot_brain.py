@@ -1,139 +1,168 @@
 #!/usr/bin/env python3
 """
-Agent for TX1 with monitor + keyboard + internet.
-Understands natural language via Grok, executes with root.
-No torch. No large libraries. Add sensors/motors later.
-Python 3.5+. Run as root: python3 robot_brain.py
+TX1 agent: split-screen CLI, natural language via Grok, root execution.
+No torch. Python 3.5+.
 """
 from __future__ import print_function
 import os, sys, time, json, subprocess, threading, re
+try:
+    import curses
+except ImportError:
+    curses = None
 try:
     from urllib.request import Request, urlopen
 except ImportError:
     from urllib2 import Request, urlopen
 
-def sh(cmd, timeout=60):
+def sh(cmd, timeout=90):
     try:
         p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         o, e = p.communicate(timeout=timeout)
         return p.returncode, (o + e).decode("utf-8", "ignore").strip()
     except subprocess.TimeoutExpired:
-        p.kill()
+        try: p.kill()
+        except Exception: pass
         return 1, "timeout"
     except Exception as ex:
         return 1, str(ex)
 
 def get_key():
     k = os.environ.get("XAI_API_KEY", "").strip()
-    if k:
-        return k
-    p = os.path.expanduser("~/.xai_key")
-    if os.path.exists(p):
-        return open(p).read().strip()
+    if k: return k
+    for p in (os.path.expanduser("~/.xai_key"), "/root/.xai_key", "/home/ubuntu/.xai_key"):
+        if os.path.exists(p):
+            try: return open(p).read().strip()
+            except Exception: pass
     return ""
 
 def ask_grok(prompt, system=None):
     key = get_key()
-    if not key:
-        return None
+    if not key: return None
     messages = []
-    if system:
-        messages.append({"role": "system", "content": system})
+    if system: messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
     data = json.dumps({
         "model": os.environ.get("XAI_MODEL", "grok-4"),
         "messages": messages,
-        "max_tokens": 600
+        "max_tokens": 500
     }).encode()
     req = Request("https://api.x.ai/v1/chat/completions", data=data)
     req.add_header("Authorization", "Bearer " + key)
     req.add_header("Content-Type", "application/json")
     try:
-        resp = urlopen(req, timeout=40)
-        return json.loads(resp.read().decode())["choices"][0]["message"]["content"]
+        return json.loads(urlopen(req, timeout=40).read().decode())["choices"][0]["message"]["content"]
     except Exception as e:
-        return "Grok error: " + str(e)[:120]
+        return "Grok error: " + str(e)[:100]
 
 def extract_commands(text):
-    if not text:
-        return []
+    if not text: return []
     cmds = []
     for line in text.splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or line.startswith("```"):
-            continue
+        if not line or line.startswith("#") or line.startswith("```"): continue
         line = re.sub(r'^[\$>]\s*', '', line)
         if line and not line.lower().startswith("agent"):
             cmds.append(line)
-    return cmds[:8]
+    return cmds[:6]
 
 class Agent:
     def __init__(self):
         self.running = True
-        self.history = []
+        self.lines = []
+        self.lock = threading.Lock()
         self.root = os.geteuid() == 0 if hasattr(os, "geteuid") else False
 
-    def say(self, msg):
-        print("agent>", msg)
-        self.history.append("agent: " + msg)
-        self.history = self.history[-40:]
+    def log(self, msg):
+        line = "[" + time.strftime("%H:%M:%S") + "] " + str(msg)
+        with self.lock:
+            self.lines.append(line)
+            self.lines = self.lines[-200:]
 
     def understand_and_act(self, user_text):
-        self.history.append("you: " + user_text)
-        context = "\n".join(self.history[-10:])
+        self.log("you: " + user_text)
         system = (
-            "You are the agent running on a Jetson TX1 with root access, monitor, and keyboard. "
-            "The user just typed a request. Reply with the shell commands needed to fulfill it, one per line. "
-            "If no command is needed, reply with a short answer. "
-            "You may change any file, install packages, write code, modify the system. "
-            "Be concise."
+            "You are the agent on a Jetson TX1 with root. "
+            "User typed a request. Reply with shell commands to fulfill it, one per line. "
+            "If no command needed, give a short answer. You can change anything."
         )
-        prompt = "Recent context:\n" + context + "\n\nUser request: " + user_text
-        reply = ask_grok(prompt, system)
+        reply = ask_grok(user_text, system)
         if not reply:
-            self.say("No response from Grok. Is the key set?")
+            self.log("No Grok reply (key missing?)")
             return
-        self.say(reply[:300])
+        for ln in reply.splitlines()[:8]:
+            self.log(ln)
         cmds = extract_commands(reply)
-        if not cmds:
-            return
-        self.say("Executing " + str(len(cmds)) + " command(s)...")
         for cmd in cmds:
-            self.say("$ " + cmd)
+            self.log("$ " + cmd)
             code, out = sh(cmd)
-            short = out[-200:] if out else "(no output)"
-            self.say("  -> " + short)
+            for ol in (out or "(no output)").splitlines()[-4:]:
+                self.log("  " + ol)
             if code != 0:
-                self.say("  (exit " + str(code) + ")")
+                self.log("  exit " + str(code))
 
-    def status(self):
-        code, out = sh("df -h / | tail -1")
-        disk = out
-        code, temp = sh("cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null")
-        t = str(int(temp)//1000) + "C" if temp.isdigit() else "?"
-        self.say("root=%s  temp=%s" % (self.root, t))
-        self.say("disk: " + disk)
-        self.say("key: " + ("yes" if get_key() else "NO"))
+    def draw(self, stdscr):
+        curses.curs_set(1)
+        stdscr.timeout(200)
+        h, w = stdscr.getmaxyx()
+        split = h - 4
+        top = curses.newwin(split, w, 0, 0)
+        bot = curses.newwin(4, w, split, 0)
+        buf = ""
+        while self.running:
+            top.erase()
+            top.box()
+            top.addstr(0, 2, " agent ")
+            with self.lock:
+                show = self.lines[-(split-2):]
+            for i, ln in enumerate(show):
+                if i + 1 < split - 1:
+                    try: top.addstr(i+1, 1, ln[:w-2])
+                    except curses.error: pass
+            top.noutrefresh()
+            bot.erase()
+            bot.box()
+            bot.addstr(0, 2, " you ")
+            try: bot.addstr(1, 1, ("> " + buf)[:w-2])
+            except curses.error: pass
+            bot.noutrefresh()
+            curses.doupdate()
+            c = stdscr.getch()
+            if c == -1: continue
+            if c in (10, 13):
+                text = buf.strip()
+                buf = ""
+                if text:
+                    t = text.lower()
+                    if t in ("q", "quit", "exit"):
+                        self.running = False
+                        self.log("bye")
+                    elif t == "status":
+                        self.log("root=%s key=%s" % (self.root, "yes" if get_key() else "NO"))
+                    else:
+                        threading.Thread(target=self.understand_and_act, args=(text,)).start()
+            elif c in (127, 8, curses.KEY_BACKSPACE):
+                buf = buf[:-1]
+            elif 32 <= c <= 126:
+                buf += chr(c)
+            elif c == 3:
+                self.running = False
 
     def run(self):
-        self.say("TX1 agent ready. Root: " + str(self.root))
-        self.say("Talk to me. Commands: status | quit")
+        self.log("TX1 agent ready. root=%s" % self.root)
         if not get_key():
-            self.say("No API key. Put it in ~/.xai_key")
-        while self.running:
-            try:
-                line = input("you> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                break
-            if not line:
-                continue
-            if line in ("q", "quit", "exit"):
-                self.say("bye")
-                break
-            if line == "status":
-                self.status()
-                continue
-            self.understand_and_act(line)
+            self.log("No API key found")
+        if curses and sys.stdin.isatty():
+            curses.wrapper(self.draw)
+        else:
+            self.log("No TTY — plain mode")
+            while self.running:
+                try:
+                    line = input("you> ")
+                except (EOFError, KeyboardInterrupt):
+                    break
+                if line.strip().lower() in ("q", "quit"):
+                    break
+                self.understand_and_act(line.strip())
 
 if __name__ == "__main__":
     Agent().run()
