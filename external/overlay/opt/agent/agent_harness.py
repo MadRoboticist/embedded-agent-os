@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Split-screen Agent OS.
-Finds API key from environment or ~/.xai_key.
+Set model with: model <name>
+Default: grok-4
 """
 from __future__ import print_function
 import os, sys, time, json, threading, subprocess, curses
@@ -16,7 +17,7 @@ os.makedirs("/var/lib/agent", exist_ok=True)
 
 class Harness:
     def __init__(self):
-        self.state = {"steps_done": [], "goal": "", "integrated": False}
+        self.state = {"steps_done": [], "goal": "", "integrated": False, "model": ""}
         if os.path.exists(STATE):
             try:
                 self.state = json.load(open(STATE))
@@ -55,7 +56,7 @@ class Harness:
         key = self.get_key()
         if not key:
             return "No API key found in env or ~/.xai_key"
-        model = os.environ.get("XAI_MODEL", "grok-beta")
+        model = self.state.get("model") or os.environ.get("XAI_MODEL", "grok-4")
         data = json.dumps({
             "model": model,
             "messages": [
@@ -95,7 +96,7 @@ class Harness:
             steps.append("mods")
             self.save()
         self.state["integrated"] = True
-        self.log("Ready — type anything")
+        self.log("Ready — type anything. model <name> to switch.")
         while self.running:
             time.sleep(2)
 
@@ -151,12 +152,17 @@ class Harness:
             self.log("Bye")
             return
         if t == "status":
-            self.log("goal=" + (self.state.get("goal") or "none") + " key=" + ("yes" if self.get_key() else "NO"))
+            self.log("goal=" + (self.state.get("goal") or "none") + " model=" + (self.state.get("model") or "grok-4") + " key=" + ("yes" if self.get_key() else "NO"))
             return
         if t.startswith("goal "):
             self.state["goal"] = text[5:].strip()
             self.save()
             self.log("Goal: " + self.state["goal"])
+            return
+        if t.startswith("model "):
+            self.state["model"] = text[6:].strip()
+            self.save()
+            self.log("Model set to: " + self.state["model"])
             return
         self.log("you: " + text)
         reply = self.grok(text)
