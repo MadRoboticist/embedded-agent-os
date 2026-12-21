@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Agent that can ask Grok for help and try to get torch working.
+Agent that asks Grok, extracts commands, and runs them.
 Python 3.5+. Run: python3 agent.py
 """
 from __future__ import print_function
-import os, sys, time, json, subprocess
+import os, sys, time, json, subprocess, threading, re
 try:
     from urllib.request import Request, urlopen
 except ImportError:
@@ -14,96 +14,103 @@ def sh(cmd):
     try:
         p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         o, e = p.communicate()
-        text = (o + e).decode("utf-8", "ignore")
-        return p.returncode, text.strip()
+        return p.returncode, (o + e).decode("utf-8", "ignore").strip()
     except Exception as ex:
         return 1, str(ex)
 
 def get_key():
     k = os.environ.get("XAI_API_KEY", "").strip()
-    if k:
-        return k
+    if k: return k
     p = os.path.expanduser("~/.xai_key")
-    if os.path.exists(p):
-        return open(p).read().strip()
-    return ""
+    return open(p).read().strip() if os.path.exists(p) else ""
 
 def ask_grok(prompt):
     key = get_key()
     if not key:
-        return "No API key. Put it in ~/.xai_key"
-    model = os.environ.get("XAI_MODEL", "grok-4")
+        return None
     data = json.dumps({
-        "model": model,
+        "model": os.environ.get("XAI_MODEL", "grok-4"),
         "messages": [
-            {"role": "system", "content": "Help get Jetson TX1 Ubuntu Python 3.5 working. Short commands."},
+            {"role": "system", "content": "Reply with shell commands only, one per line."},
             {"role": "user", "content": prompt}
         ],
-        "max_tokens": 400
+        "max_tokens": 300
     }).encode()
     req = Request("https://api.x.ai/v1/chat/completions", data=data)
     req.add_header("Authorization", "Bearer " + key)
     req.add_header("Content-Type", "application/json")
     try:
-        resp = urlopen(req, timeout=30)
-        return json.loads(resp.read().decode())["choices"][0]["message"]["content"]
-    except Exception as e:
-        return "Grok error: " + str(e)[:150]
+        return json.loads(urlopen(req, timeout=25).read().decode())["choices"][0]["message"]["content"]
+    except Exception:
+        return None
 
-def torch_status():
-    code, out = sh("python3 -c 'import torch; print(torch.__version__)'")
-    if code == 0:
-        return "torch ok: " + out.split("\n")[-1]
-    return "torch missing"
+def extract_commands(text):
+    if not text:
+        return []
+    cmds = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("```"):
+            continue
+        line = re.sub(r'^[\$>]\s*', '', line)
+        if line:
+            cmds.append(line)
+    return cmds[:5]
+
+def torch_ok():
+    c, _ = sh("python3 -c 'import torch'")
+    return c == 0
 
 class Agent:
     def __init__(self):
         self.running = True
+        self.goal = "install torch"
 
     def say(self, msg):
-        print("agent>", msg)
+        print(time.strftime("%H:%M:%S"), msg)
 
-    def handle(self, line):
-        line = line.strip()
-        if not line:
-            return
-        low = line.lower()
-        if low in ("quit", "exit", "q"):
-            self.running = False
-            self.say("bye")
-            return
-        if low == "status":
-            self.say(torch_status())
-            self.say("key: " + ("yes" if get_key() else "no"))
-            return
-        if low in ("fix torch", "install torch", "get torch"):
-            self.say("Asking Grok...")
-            self.say(ask_grok("Python 3.5 Jetson TX1. pip broken. How to install torch? Exact commands."))
-            self.say("Trying install...")
-            code, out = sh("python3 -m pip install --user 'pip<21' 2>&1 | tail -3")
-            self.say(out[-150:])
-            code, out = sh("python3 -m pip install --user torch==1.7.1 2>&1 | tail -5")
-            self.say(out[-200:])
-            self.say(torch_status())
-            return
-        if low.startswith("ask "):
-            self.say(ask_grok(line[4:]))
-            return
-        if low.startswith("run "):
-            code, out = sh(line[4:])
-            self.say(out[-400:] if out else "(no output)")
-            return
-        self.say(ask_grok(line))
+    def act_on_goal(self):
+        while self.running:
+            if "torch" in self.goal.lower() and not torch_ok():
+                self.say("Torch missing. Asking Grok...")
+                reply = ask_grok("Install PyTorch on Jetson TX1 Python 3.5. Commands only.")
+                if not reply:
+                    self.say("No Grok reply")
+                    time.sleep(15)
+                    continue
+                self.say("Got: " + reply[:120].replace("\n", " | "))
+                for cmd in extract_commands(reply):
+                    self.say("Run: " + cmd)
+                    code, out = sh(cmd)
+                    self.say("  " + (out[-100:] if out else "done"))
+                self.say("Torch now: " + ("yes" if torch_ok() else "no"))
+            else:
+                c, temp = sh("cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null")
+                t = str(int(temp)//1000) if temp.isdigit() else "?"
+                self.say("temp=%s torch=%s" % (t, "yes" if torch_ok() else "no"))
+            time.sleep(12)
 
-    def run(self):
-        self.say("ready. status | fix torch | ask ... | run ... | quit")
-        self.say(torch_status())
+    def cli(self):
+        self.say("Started. Goal: " + self.goal)
+        self.say("status | goal <text> | quit")
         while self.running:
             try:
-                line = input("you> ")
+                line = input("you> ").strip()
             except (EOFError, KeyboardInterrupt):
+                self.running = False
                 break
-            self.handle(line)
+            if line in ("q", "quit"):
+                self.running = False
+                break
+            if line == "status":
+                self.say("goal=%s torch=%s" % (self.goal, "yes" if torch_ok() else "no"))
+            elif line.startswith("goal "):
+                self.goal = line[5:].strip()
+                self.say("Goal: " + self.goal)
+
+    def run(self):
+        threading.Thread(target=self.act_on_goal).start()
+        self.cli()
 
 if __name__ == "__main__":
     Agent().run()
