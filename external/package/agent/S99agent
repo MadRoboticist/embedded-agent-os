@@ -7,25 +7,31 @@ case "$1" in
   start)
     echo "Starting Agentic OS..."
     if [ -f $AGENT_DIR/os_update.py ]; then
-      python3 -c "from os_update import OSUpdate; OSUpdate().boot_check()" >> $LOG 2>&1
+      python3 -c "from os_update import OSUpdate; OSUpdate().boot_check()" >> $LOG 2>&1 || true
     fi
     if [ -x $AGENT_DIR/check_update.sh ]; then
       $AGENT_DIR/check_update.sh >> $LOG 2>&1 &
     fi
-    cd $AGENT_DIR
-    if [ -f mission.json ]; then
+    cd $AGENT_DIR || exit 0
+    if [ -f mission.json ] && [ -f agent_auto.py ]; then
       python3 agent_auto.py >> $LOG 2>&1 &
-    else
+    elif [ -f agent.py ]; then
       python3 agent.py >> $LOG 2>&1 &
+    else
+      echo "No agent entry point found" >> $LOG
     fi
     echo $! > $PIDFILE
     ;;
   stop)
-    [ -f $PIDFILE ] && kill $(cat $PIDFILE) 2>/dev/null
-    rm -f $PIDFILE
-    killall -q python3 2>/dev/null
+    if [ -f $PIDFILE ]; then
+      kill $(cat $PIDFILE) 2>/dev/null || true
+      rm -f $PIDFILE
+    fi
     ;;
-  restart) $0 stop; sleep 1; $0 start ;;
-  *) echo "Usage: $0 {start|stop|restart}" ;;
+  restart)
+    $0 stop
+    sleep 1
+    $0 start
+    ;;
 esac
 exit 0
