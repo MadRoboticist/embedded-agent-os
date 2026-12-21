@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Agent OS main entry point (CLI).
-Runs with root privileges, logs everything, maintains task queue,
-and can self-install GPU/PyTorch/CUDA for the local TinyLLM.
+Input is plain English. The agent interprets intent, runs with root,
+logs everything, maintains a task queue, and can self-install GPU/PyTorch.
 """
 import os
 import sys
@@ -102,7 +102,6 @@ def try_load_bot():
         return None
 
 def run_setup_gpu():
-    """Run the root GPU/PyTorch setup script and log results."""
     script = "/opt/agent-os/setup-gpu.sh"
     if not Path(script).exists():
         say("setup-gpu.sh missing. Re-run the install script.")
@@ -111,75 +110,113 @@ def run_setup_gpu():
     say("Starting GPU/PyTorch setup (root). This can take a while...")
     say("Log: /opt/agent-os/logs/setup-gpu.log")
     try:
-        # Always invoke with sudo so it works even if not already root
         subprocess.check_call(["sudo", "bash", script])
-        say("Setup script finished. Check log for details.")
+        say("Setup script finished. Check the log for details.")
     except Exception as e:
         say(f"Setup failed: {e}")
     clear_current()
-    # Re-probe
     info = probe_world()
     say(f"After setup — torch={info['torch']} cuda={info['cuda']} gpu={info['gpu']}")
 
-def process_command(line, bot, info, goal_ref):
-    low = line.lower().strip()
-    if not low:
+def interpret(text):
+    """Turn plain English into an intent."""
+    t = text.lower().strip()
+    if any(w in t for w in ("quit", "exit", "bye", "shutdown", "stop the agent")):
+        return "quit", None
+    if any(w in t for w in ("help", "what can you do", "commands", "how do i")):
+        return "help", None
+    if any(w in t for w in ("status", "how are you", "what's your status", "system status", "are you ready")):
+        return "status", None
+    if any(w in t for w in ("setup gpu", "install torch", "install pytorch", "enable cuda", "use the gpu", "setupgpu", "get pytorch working")):
+        return "setupgpu", None
+    if any(w in t for w in ("observe", "what do you see", "sensors", "look around", "hardware status")):
+        return "observe", None
+    if any(w in t for w in ("push logs", "upload logs", "pushlogs", "send logs")):
+        return "pushlogs", None
+    if t.startswith("goal ") or "set goal" in t or "my goal is" in t or "i want you to" in t:
+        # extract the goal phrase
+        for prefix in ("goal ", "set goal to ", "set goal ", "my goal is ", "i want you to "):
+            if t.startswith(prefix) or prefix in t:
+                goal = text.split(prefix, 1)[-1].strip() if prefix in t.lower() else text[5:].strip()
+                return "goal", goal
+        return "goal", text
+    if "queue" in t or "add task" in t or "remember to" in t:
+        task = text
+        for prefix in ("queue ", "add task ", "remember to "):
+            if t.startswith(prefix):
+                task = text[len(prefix):].strip()
+                break
+        return "queue", task
+    if any(w in t for w in ("do it", "run agent", "execute", "go ahead", "start working", "agent ")):
+        goal = text
+        if t.startswith("agent "):
+            goal = text[6:].strip()
+        return "agent", goal
+    # Default: treat as a question / chat
+    return "chat", text
+
+def process_input(line, bot, info, goal_ref):
+    if not line.strip():
         return
-    if low in ("quit", "exit", "bye"):
+    intent, arg = interpret(line)
+
+    if intent == "quit":
         say("Shutting down.")
         clear_current()
         sys.exit(0)
-    if low == "help":
-        say("Commands: status | observe | goal <text> | queue <task> | agent <goal> | chat <query> | setupgpu | pushlogs | quit")
+    if intent == "help":
+        say("Just talk to me in plain English.")
+        say("Examples: 'what's your status?', 'install pytorch so you can use the GPU', 'set a goal to explore the room', 'queue a task to check the camera', 'push the logs'.")
         return
-    if low == "status":
+    if intent == "status":
         say(f"Goal: {goal_ref[0] or 'none'}")
         say(f"Root: {info.get('root')} | L4T: {info.get('l4t','?')[:40]}")
         say(f"torch={info.get('torch')} cuda={info.get('cuda')} gpu={info.get('gpu')}")
         say(f"Grok: {'yes' if get_key() else 'no'} | online={info.get('online')}")
         return
-    if low == "setupgpu" or low == "installtorch" or low == "setup":
+    if intent == "setupgpu":
+        say("Understood — I'll try to install PyTorch/CUDA so I can use the GPU.")
         run_setup_gpu()
         return
-    if low == "observe":
+    if intent == "observe":
         if bot and hasattr(bot, "hardware"):
             obs = bot.hardware.observe()
-            say(f"Observation: {json.dumps(obs, default=str)[:400]}")
+            say(f"Here's what I see: {json.dumps(obs, default=str)[:400]}")
         else:
-            say(f"Basic: {json.dumps(info)}")
+            say(f"Basic probe: {json.dumps(info)}")
         return
-    if low.startswith("goal "):
-        goal_ref[0] = line[5:].strip()
+    if intent == "goal":
+        goal_ref[0] = arg or line
         Path("/opt/agent-os/mission.json").write_text(json.dumps({"goal": goal_ref[0], "updated": time.time()}, indent=2))
         say(f"Goal set: {goal_ref[0]}")
         return
-    if low.startswith("queue "):
-        task = line[6:].strip()
-        add_to_queue(task)
-        say(f"Queued: {task}")
+    if intent == "queue":
+        add_to_queue(arg or line)
+        say(f"Queued: {arg or line}")
         return
-    if low == "pushlogs":
-        say("Pushing logs to repo...")
+    if intent == "pushlogs":
+        say("Pushing logs to the repo...")
         subprocess.call(["/opt/agent-os/push-logs.sh"])
         return
-    if low.startswith("agent ") or low == "agent":
-        g = line[6:].strip() or goal_ref[0]
+    if intent == "agent":
+        g = arg or goal_ref[0]
         if not g:
-            say("No goal.")
+            say("I don't have a goal yet. Tell me what you want me to do.")
             return
         set_current(f"agentic: {g}")
-        say(f"Running agentic cycle for: {g}")
+        say(f"Working on: {g}")
         if bot and hasattr(bot, "agentic"):
             try:
                 bot.agentic.run(g, max_steps=4)
             except Exception as e:
                 say(f"Agentic error: {e}")
         else:
-            say("Agentic layer not available.")
+            say("Agentic layer not fully available yet.")
         clear_current()
         return
-    # Default: chat
-    set_current(f"chat: {line[:40]}")
+
+    # Default: plain English question → local model (Grok on low confidence)
+    set_current(f"thinking: {line[:40]}")
     if bot:
         try:
             ans = bot.answer(line)
@@ -187,7 +224,7 @@ def process_command(line, bot, info, goal_ref):
         except Exception as e:
             say(f"Error: {e}")
     else:
-        say("Local model offline. Type 'setupgpu' to install PyTorch/CUDA, or set Grok key.")
+        say("I don't have my local model loaded yet. You can say 'install pytorch so you can use the GPU' and I'll try to set it up.")
     clear_current()
 
 def main():
@@ -202,17 +239,16 @@ def main():
 
     info = probe_world()
     log("=== Agent OS starting ===")
-    say(f"Hello. Agent OS on {info['hostname']} (root={info['root']}).")
+    say(f"Hello. I'm the Agent OS on {info['hostname']} (root={info['root']}).")
+    say("Talk to me in plain English in the input pane.")
     say(f"L4T: {info['l4t'][:60]}")
     say(f"Temp={info['cpu_temp']} online={info['online']} torch={info['torch']} cuda={info['cuda']}")
     if info["torch"] and info["cuda"]:
-        say("Local open-weights model ready on GPU. Grok used only on low confidence.")
-    elif info["torch"]:
-        say("Torch present but CUDA not available. Type 'setupgpu' to try fixing.")
+        say("Local open-weights model is ready on the GPU. I'll use Grok only when I'm not confident.")
     else:
-        say("Local model not loaded. Type 'setupgpu' to install PyTorch/CUDA for the GPU.")
+        say("Local model isn't ready yet. You can say 'install pytorch so you can use the GPU' and I'll try.")
     if get_key():
-        say("Grok fallback ready.")
+        say("Grok fallback is available.")
     else:
         say("No Grok key set (optional).")
 
@@ -227,7 +263,7 @@ def main():
         except Exception:
             pass
 
-    say("Ready. Commands: help | status | setupgpu | goal <text> | agent <goal> | pushlogs")
+    say("Ready. Just type what you want.")
 
     def fifo_reader():
         while True:
@@ -237,7 +273,7 @@ def main():
                         line = line.strip()
                         if line:
                             log(f"you> {line}")
-                            process_command(line, bot, info, goal_ref)
+                            process_input(line, bot, info, goal_ref)
             except Exception:
                 time.sleep(0.5)
 
@@ -251,7 +287,7 @@ def main():
             clear_current()
             break
         if line:
-            process_command(line, bot, info, goal_ref)
+            process_input(line, bot, info, goal_ref)
 
 if __name__ == "__main__":
     main()
