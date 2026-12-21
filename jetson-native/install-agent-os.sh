@@ -37,6 +37,11 @@ fi
 # Ensure os_agent is executable and preferred
 chmod +x /opt/agent-os/os_agent.py || true
 
+# Install the rescue script to a well-known location
+cp /tmp/agent-os-src/jetson-native/rescue-agent-os.sh /opt/agent-os/rescue-agent-os.sh 2>/dev/null || true
+sudo cp /tmp/agent-os-src/jetson-native/rescue-agent-os.sh /usr/local/bin/rescue-agent-os 2>/dev/null || true
+sudo chmod +x /usr/local/bin/rescue-agent-os /opt/agent-os/rescue-agent-os.sh 2>/dev/null || true
+
 mkdir -p /opt/agent-os/session
 cat > /opt/agent-os/session/agent-session.sh << 'SESSION'
 #!/bin/bash
@@ -114,3 +119,12 @@ echo "- Web UI at http://localhost:8080"
 echo "- Core agent also runs headless via agent-os-core.service"
 echo ""
 echo "Set XAI_API_KEY for Grok fallback. For full local model on TX1/TX2, ensure torch + models/tiny_llm.pt."
+echo ""
+echo "=== RESCUE PATH ==="
+echo "To return to normal Ubuntu desktop at any time:"
+echo "  sudo rescue-agent-os"
+echo "  or"
+echo "  sudo /opt/agent-os/rescue-agent-os.sh"
+echo "  or from any TTY / recovery shell:"
+echo "  curl -sL https://raw.githubusercontent.com/MadRoboticist/embedded-agent-os/main/jetson-native/rescue-agent-os.sh | sudo bash"
+echo "Then: sudo reboot"

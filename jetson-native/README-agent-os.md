@@ -19,6 +19,7 @@ sudo reboot
 - Systemd service `agent-os.service` launches that session on boot
 - Headless core service `agent-os-core.service` also runs the full agent
 - Default target set to graphical
+- Rescue script installed to `/usr/local/bin/rescue-agent-os` and `/opt/agent-os/rescue-agent-os.sh`
 
 ## After reboot
 - The TX1 boots into the Agent OS
@@ -32,9 +33,34 @@ sudo reboot
 You can run the adaptive LLM bot on the TX2 and point the TX1 agent at it later (or share the model files).
 The local-first design already prefers the open-weights model.
 
-## Uninstall / return to normal Ubuntu desktop
+## Rescue / return to normal Ubuntu desktop
+
+**Always available.** You can get back to a standard Ubuntu desktop at any time.
+
+### From a running system (if you can open a terminal or switch TTY)
 ```bash
-sudo systemctl disable agent-os.service agent-os-core.service
-sudo systemctl set-default graphical.target
-# then log in normally or start the regular desktop
+sudo rescue-agent-os
+# or
+sudo /opt/agent-os/rescue-agent-os.sh
+sudo reboot
 ```
+
+### From recovery mode, single-user, or a TTY (Ctrl+Alt+F2, etc.)
+```bash
+curl -sL https://raw.githubusercontent.com/MadRoboticist/embedded-agent-os/main/jetson-native/rescue-agent-os.sh | sudo bash
+sudo reboot
+```
+
+### What the rescue script does
+- Disables and stops `agent-os.service` and `agent-os-core.service`
+- Sets the default target back to the normal graphical desktop
+- Removes the custom `~/.xinitrc` if it points at the agent session
+- Leaves the agent code in `/opt/agent-os` so you can re-install later if desired
+
+### Getting a shell if the desktop is stuck
+- Switch to another virtual terminal: **Ctrl+Alt+F2** (or F3, F4…)
+- Log in with your normal username/password
+- Run the rescue command above
+- On Jetson TX1 you can also use the Force Recovery button + reset to enter recovery mode if needed, then boot normally and rescue.
+
+After the rescue reboot you should see the normal Ubuntu desktop or login screen.
