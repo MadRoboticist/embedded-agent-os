@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-TX1 agent: split-screen CLI, natural language via Grok, root execution.
+TX1 agent: split-screen, talks to Grok, only runs clearly marked commands.
 No torch. Python 3.5+.
 """
 from __future__ import print_function
@@ -57,13 +57,17 @@ def ask_grok(prompt, system=None):
 def extract_commands(text):
     if not text: return []
     cmds = []
+    in_block = False
     for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or line.startswith("```"): continue
-        line = re.sub(r'^[\$>]\s*', '', line)
-        if line and not line.lower().startswith("agent"):
-            cmds.append(line)
-    return cmds[:6]
+        raw = line.strip()
+        if raw.startswith("```"):
+            in_block = not in_block
+            continue
+        if in_block or raw.startswith("$ ") or raw.startswith("# "):
+            cmd = re.sub(r'^[\$#]\s*', '', raw).strip()
+            if cmd and not cmd.startswith("```"):
+                cmds.append(cmd)
+    return cmds[:5]
 
 class Agent:
     def __init__(self):
@@ -81,24 +85,30 @@ class Agent:
     def understand_and_act(self, user_text):
         self.log("you: " + user_text)
         system = (
-            "You are the agent on a Jetson TX1 with root. "
-            "User typed a request. Reply with shell commands to fulfill it, one per line. "
-            "If no command needed, give a short answer. You can change anything."
+            "You are the agent on a Jetson TX1 with root access. "
+            "Answer the user normally. "
+            "If you need to run shell commands, put ONLY the commands inside a ```bash block. "
+            "Do not put explanations inside the block. "
+            "Example:\n```bash\nls /tmp\n```"
         )
         reply = ask_grok(user_text, system)
         if not reply:
             self.log("No Grok reply (key missing?)")
             return
-        for ln in reply.splitlines()[:8]:
-            self.log(ln)
+        display = re.sub(r'```bash.*?```', '[commands]', reply, flags=re.DOTALL)
+        for ln in display.splitlines()[:10]:
+            if ln.strip():
+                self.log(ln)
         cmds = extract_commands(reply)
-        for cmd in cmds:
-            self.log("$ " + cmd)
-            code, out = sh(cmd)
-            for ol in (out or "(no output)").splitlines()[-4:]:
-                self.log("  " + ol)
-            if code != 0:
-                self.log("  exit " + str(code))
+        if cmds:
+            self.log("Running %d command(s)..." % len(cmds))
+            for cmd in cmds:
+                self.log("$ " + cmd)
+                code, out = sh(cmd)
+                for ol in (out or "(no output)").splitlines()[-3:]:
+                    self.log("  " + ol)
+                if code != 0:
+                    self.log("  exit " + str(code))
 
     def draw(self, stdscr):
         curses.curs_set(1)
@@ -154,7 +164,7 @@ class Agent:
         if curses and sys.stdin.isatty():
             curses.wrapper(self.draw)
         else:
-            self.log("No TTY — plain mode")
+            self.log("No TTY")
             while self.running:
                 try:
                     line = input("you> ")
