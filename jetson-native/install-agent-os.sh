@@ -40,13 +40,15 @@ cp /tmp/agent-os-src/jetson-native/rescue-agent-os.sh /opt/agent-os/ 2>/dev/null
 sudo cp /tmp/agent-os-src/jetson-native/rescue-agent-os.sh /usr/local/bin/rescue-agent-os 2>/dev/null || true
 sudo chmod +x /usr/local/bin/rescue-agent-os 2>/dev/null || true
 
-# Allow the agent user to run the setup script without password (optional convenience)
+# Allow the agent user to run the setup script without password
 echo "$USER ALL=(ALL) NOPASSWD: /opt/agent-os/setup-gpu.sh" | sudo tee /etc/sudoers.d/agent-os >/dev/null || true
 sudo chmod 440 /etc/sudoers.d/agent-os || true
 
+# Service does NOT claim tty1 (avoids fighting getty). Agent runs in background.
+# Attach the 4-pane view manually from the shell.
 sudo tee /etc/systemd/system/agent-os.service > /dev/null << 'SERVICE'
 [Unit]
-Description=Agent OS (4-pane CLI, root)
+Description=Agent OS (background)
 After=network.target
 
 [Service]
@@ -57,8 +59,6 @@ ExecStart=/opt/agent-os/agent-os-wrapper.sh
 Restart=on-failure
 RestartSec=15
 User=root
-StandardInput=tty
-TTYPath=/dev/tty1
 
 [Install]
 WantedBy=multi-user.target
@@ -70,9 +70,10 @@ sudo systemctl set-default multi-user.target
 
 echo ""
 echo "=== Installed ==="
-echo "Agent runs as root and can install GPU deps."
-echo "In the input pane type: setupgpu"
-echo "to detect the Jetson and attempt PyTorch/CUDA install."
+echo "Agent runs in the background on boot."
+echo "To see the 4-pane view, log in and run:"
+echo "  sudo /opt/agent-os/agent-os-tmux.sh"
 echo ""
-echo "4-pane: output | input | queue | current task"
-echo "Skip boot: keypress in 8s, or Ctrl+Alt+F2 + systemctl stop agent-os"
+echo "In the input pane just type plain English."
+echo "Skip / stop: sudo systemctl stop agent-os"
+echo "Full rescue: sudo rescue-agent-os && sudo reboot"

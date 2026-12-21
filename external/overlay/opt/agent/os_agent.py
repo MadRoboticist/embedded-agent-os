@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
 Agent OS main entry point (CLI).
-Input is plain English. The agent interprets intent, runs with root,
-logs everything, maintains a task queue, and can self-install GPU/PyTorch.
+Input is plain English. Runs with root, logs everything,
+maintains a task queue, and can self-install GPU/PyTorch.
+Stays alive even when stdin is not a terminal (service mode).
 """
 import os
 import sys
@@ -27,8 +28,11 @@ INPUT_FIFO = LOG_DIR / "input.fifo"
 def log(msg, also_print=True):
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {msg}"
-    with open(AGENT_LOG, "a") as f:
-        f.write(line + "\n")
+    try:
+        with open(AGENT_LOG, "a") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
     if also_print:
         print(line)
         sys.stdout.flush()
@@ -43,7 +47,10 @@ def load_json(path, default):
         return default
 
 def save_json(path, data):
-    path.write_text(json.dumps(data, indent=2))
+    try:
+        path.write_text(json.dumps(data, indent=2))
+    except Exception:
+        pass
 
 def set_current(task):
     save_json(CURRENT_FILE, {"task": task, "updated": time.time(), "status": "running"})
@@ -119,7 +126,6 @@ def run_setup_gpu():
     say(f"After setup — torch={info['torch']} cuda={info['cuda']} gpu={info['gpu']}")
 
 def interpret(text):
-    """Turn plain English into an intent."""
     t = text.lower().strip()
     if any(w in t for w in ("quit", "exit", "bye", "shutdown", "stop the agent")):
         return "quit", None
@@ -134,10 +140,9 @@ def interpret(text):
     if any(w in t for w in ("push logs", "upload logs", "pushlogs", "send logs")):
         return "pushlogs", None
     if t.startswith("goal ") or "set goal" in t or "my goal is" in t or "i want you to" in t:
-        # extract the goal phrase
         for prefix in ("goal ", "set goal to ", "set goal ", "my goal is ", "i want you to "):
-            if t.startswith(prefix) or prefix in t:
-                goal = text.split(prefix, 1)[-1].strip() if prefix in t.lower() else text[5:].strip()
+            if prefix in t:
+                goal = text[t.find(prefix) + len(prefix):].strip()
                 return "goal", goal
         return "goal", text
     if "queue" in t or "add task" in t or "remember to" in t:
@@ -152,7 +157,6 @@ def interpret(text):
         if t.startswith("agent "):
             goal = text[6:].strip()
         return "agent", goal
-    # Default: treat as a question / chat
     return "chat", text
 
 def process_input(line, bot, info, goal_ref):
@@ -163,7 +167,7 @@ def process_input(line, bot, info, goal_ref):
     if intent == "quit":
         say("Shutting down.")
         clear_current()
-        sys.exit(0)
+        os._exit(0)
     if intent == "help":
         say("Just talk to me in plain English.")
         say("Examples: 'what's your status?', 'install pytorch so you can use the GPU', 'set a goal to explore the room', 'queue a task to check the camera', 'push the logs'.")
@@ -215,7 +219,6 @@ def process_input(line, bot, info, goal_ref):
         clear_current()
         return
 
-    # Default: plain English question → local model (Grok on low confidence)
     set_current(f"thinking: {line[:40]}")
     if bot:
         try:
@@ -279,15 +282,21 @@ def main():
 
     threading.Thread(target=fifo_reader, daemon=True).start()
 
-    while True:
-        try:
-            line = input("you> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            say("Shutting down.")
-            clear_current()
-            break
-        if line:
-            process_input(line, bot, info, goal_ref)
+    # Only read stdin if we actually have a terminal. Otherwise stay alive on the FIFO.
+    if sys.stdin.isatty():
+        while True:
+            try:
+                line = input("you> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                say("Shutting down.")
+                clear_current()
+                break
+            if line:
+                process_input(line, bot, info, goal_ref)
+    else:
+        say("Running in service mode (no terminal). Input via FIFO / tmux panes.")
+        while True:
+            time.sleep(60)
 
 if __name__ == "__main__":
     main()
