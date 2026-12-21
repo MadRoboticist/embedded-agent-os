@@ -1,167 +1,109 @@
 #!/usr/bin/env python3
 """
-Local agent: talk, give tasks, it rewrites its own behavior.
+Agent that can ask Grok for help and try to get torch working.
 Python 3.5+. Run: python3 agent.py
 """
 from __future__ import print_function
-import os, sys, time, json, subprocess, threading
-
-HOME = "/opt/agent-os"
+import os, sys, time, json, subprocess
 try:
-    os.makedirs(HOME)
-except Exception:
-    pass
-BEHAVIOR = HOME + "/behavior.py"
-STATE = HOME + "/state.json"
-TASKS = HOME + "/tasks.json"
+    from urllib.request import Request, urlopen
+except ImportError:
+    from urllib2 import Request, urlopen
 
 def sh(cmd):
     try:
         p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         o, e = p.communicate()
-        return (o + e).decode("utf-8", "ignore").strip()
-    except Exception:
-        return ""
+        text = (o + e).decode("utf-8", "ignore")
+        return p.returncode, text.strip()
+    except Exception as ex:
+        return 1, str(ex)
 
-def observe():
-    d = {}
+def get_key():
+    k = os.environ.get("XAI_API_KEY", "").strip()
+    if k:
+        return k
+    p = os.path.expanduser("~/.xai_key")
+    if os.path.exists(p):
+        return open(p).read().strip()
+    return ""
+
+def ask_grok(prompt):
+    key = get_key()
+    if not key:
+        return "No API key. Put it in ~/.xai_key"
+    model = os.environ.get("XAI_MODEL", "grok-4")
+    data = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "Help get Jetson TX1 Ubuntu Python 3.5 working. Short commands."},
+            {"role": "user", "content": prompt}
+        ],
+        "max_tokens": 400
+    }).encode()
+    req = Request("https://api.x.ai/v1/chat/completions", data=data)
+    req.add_header("Authorization", "Bearer " + key)
+    req.add_header("Content-Type", "application/json")
     try:
-        d["temp"] = int(open("/sys/class/thermal/thermal_zone0/temp").read()) // 1000
-    except Exception:
-        d["temp"] = -1
-    ips = sh("hostname -I").split()
-    d["ip"] = ips[0] if ips else "?"
-    return d
+        resp = urlopen(req, timeout=30)
+        return json.loads(resp.read().decode())["choices"][0]["message"]["content"]
+    except Exception as e:
+        return "Grok error: " + str(e)[:150]
 
-def load_behavior():
-    if not os.path.exists(BEHAVIOR):
-        open(BEHAVIOR, "w").write("def act(obs):\n    return 'monitor'\n")
-    if HOME not in sys.path:
-        sys.path.insert(0, HOME)
-    if "behavior" in sys.modules:
-        del sys.modules["behavior"]
-    import behavior
-    return behavior
-
-def load_state():
-    if os.path.exists(STATE):
-        try:
-            return json.load(open(STATE))
-        except Exception:
-            pass
-    return {"gen": 0, "rewrites": 0, "tasks_done": 0}
-
-def save_state(st):
-    json.dump(st, open(STATE, "w"))
-
-def load_tasks():
-    if os.path.exists(TASKS):
-        try:
-            return json.load(open(TASKS))
-        except Exception:
-            pass
-    return []
-
-def save_tasks(tasks):
-    json.dump(tasks, open(TASKS, "w"))
-
-def rewrite(note):
-    code = (
-        "def act(obs):\n"
-        "    t = obs.get('temp', 0)\n"
-        "    if t > 55:\n"
-        "        return 'hot'\n"
-        "    return 'ok'\n"
-        "# last rewrite: %s\n" % note
-    )
-    open(BEHAVIOR, "w").write(code)
+def torch_status():
+    code, out = sh("python3 -c 'import torch; print(torch.__version__)'")
+    if code == 0:
+        return "torch ok: " + out.split("\n")[-1]
+    return "torch missing"
 
 class Agent:
     def __init__(self):
-        self.state = load_state()
-        self.tasks = load_tasks()
-        self.behavior = load_behavior()
         self.running = True
 
     def say(self, msg):
         print("agent>", msg)
 
-    def background(self):
-        while self.running:
-            obs = observe()
-            action = self.behavior.act(obs)
-            self.state["gen"] += 1
-            if self.tasks:
-                task = self.tasks.pop(0)
-                result = self.do_task(task, obs)
-                self.state["tasks_done"] += 1
-                self.say("did: %s -> %s" % (task, result))
-                save_tasks(self.tasks)
-            if self.state["gen"] % 15 == 0:
-                rewrite("gen %d" % self.state["gen"])
-                self.behavior = load_behavior()
-                self.state["rewrites"] += 1
-                self.say("rewrote behavior (#%d)" % self.state["rewrites"])
-            save_state(self.state)
-            time.sleep(2)
-
-    def do_task(self, task, obs):
-        t = task.lower()
-        if "temp" in t:
-            return "temp=%sC" % obs["temp"]
-        if "ip" in t:
-            return "ip=%s" % obs["ip"]
-        if "rewrite" in t or "improve" in t:
-            rewrite(task)
-            self.behavior = load_behavior()
-            self.state["rewrites"] += 1
-            return "rewrote"
-        if t.startswith("run "):
-            return sh(t[4:])[:300]
-        return "noted"
-
     def handle(self, line):
         line = line.strip()
         if not line:
             return
-        if line in ("quit", "exit", "q"):
+        low = line.lower()
+        if low in ("quit", "exit", "q"):
             self.running = False
             self.say("bye")
             return
-        if line == "status":
-            self.say("gen=%d rewrites=%d done=%d pending=%d" % (
-                self.state["gen"], self.state["rewrites"], self.state["tasks_done"], len(self.tasks)))
+        if low == "status":
+            self.say(torch_status())
+            self.say("key: " + ("yes" if get_key() else "no"))
             return
-        if line == "help":
-            self.say("status | task <job> | rewrite | quit   or just type a job")
+        if low in ("fix torch", "install torch", "get torch"):
+            self.say("Asking Grok...")
+            self.say(ask_grok("Python 3.5 Jetson TX1. pip broken. How to install torch? Exact commands."))
+            self.say("Trying install...")
+            code, out = sh("python3 -m pip install --user 'pip<21' 2>&1 | tail -3")
+            self.say(out[-150:])
+            code, out = sh("python3 -m pip install --user torch==1.7.1 2>&1 | tail -5")
+            self.say(out[-200:])
+            self.say(torch_status())
             return
-        if line.startswith("task "):
-            job = line[5:].strip()
-            self.tasks.append(job)
-            save_tasks(self.tasks)
-            self.say("queued: " + job)
+        if low.startswith("ask "):
+            self.say(ask_grok(line[4:]))
             return
-        if line == "rewrite":
-            rewrite("manual")
-            self.behavior = load_behavior()
-            self.state["rewrites"] += 1
-            self.say("rewrote")
+        if low.startswith("run "):
+            code, out = sh(line[4:])
+            self.say(out[-400:] if out else "(no output)")
             return
-        self.tasks.append(line)
-        save_tasks(self.tasks)
-        self.say("queued: " + line)
+        self.say(ask_grok(line))
 
     def run(self):
-        self.say("ready. type help")
-        threading.Thread(target=self.background).start()
+        self.say("ready. status | fix torch | ask ... | run ... | quit")
+        self.say(torch_status())
         while self.running:
             try:
                 line = input("you> ")
             except (EOFError, KeyboardInterrupt):
                 break
             self.handle(line)
-        save_state(self.state)
-        save_tasks(self.tasks)
 
 if __name__ == "__main__":
     Agent().run()
