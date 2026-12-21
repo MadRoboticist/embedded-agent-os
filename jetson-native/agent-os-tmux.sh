@@ -1,7 +1,7 @@
 #!/bin/bash
 # 4-pane tmux split screen for Agent OS:
 # 1) agent output
-# 2) user input
+# 2) user input (plain English)
 # 3) task queue
 # 4) current running task
 set -e
@@ -21,9 +21,9 @@ tmux kill-session -t "$SESSION" 2>/dev/null || true
 tmux new-session -d -s "$SESSION" -n main \
     "tail -n 50 -f ${LOG_DIR}/agent.log || true"
 
-# Split for user input (right)
+# Split for user input (right) — plain English
 tmux split-window -h -t "$SESSION" \
-    "echo '=== YOUR INPUT ==='; echo 'Type commands and press Enter. They go to the agent.'; echo 'Examples: help | status | goal explore | queue map the room | agent explore | pushlogs'; while true; do read -r line; echo \"$line\" > ${LOG_DIR}/input.fifo; done"
+    "echo '=== YOUR INPUT (plain English) ==='; echo 'Just type what you want and press Enter.'; echo 'Examples:'; echo '  what is your status?'; echo '  install pytorch so you can use the GPU'; echo '  set a goal to explore the room'; echo '  queue a task to check the camera'; echo '  push the logs'; while true; do read -r line; echo \"$line\" > ${LOG_DIR}/input.fifo; done"
 
 # Split bottom-left for task queue
 tmux select-pane -t "$SESSION":0.0
