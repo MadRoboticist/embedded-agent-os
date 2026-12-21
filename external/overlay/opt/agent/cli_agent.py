@@ -39,7 +39,7 @@ def ask_grok(prompt):
     key = os.environ.get("XAI_API_KEY", "").strip()
     if not key:
         return None
-    model = os.environ.get("XAI_MODEL", "grok-2-latest")
+    model = os.environ.get("XAI_MODEL", "grok-beta")
     url = "https://api.x.ai/v1/chat/completions"
     payload = {
         "model": model,
@@ -82,7 +82,7 @@ def simple_reply(text):
         return "Commands: status | goal <text> | quit. Other text goes to Grok."
     if t == "status":
         has = "yes" if os.environ.get("XAI_API_KEY") else "no"
-        model = os.environ.get("XAI_MODEL", "grok-2-latest")
+        model = os.environ.get("XAI_MODEL", "grok-beta")
         return "Grok: " + has + " model=" + model + " goal=" + (load_mission() or "none")
     reply = ask_grok(text)
     if reply:
@@ -92,7 +92,7 @@ def simple_reply(text):
 def main():
     print("Agent OS CLI")
     if os.environ.get("XAI_API_KEY"):
-        print("Grok connected. Model: " + os.environ.get("XAI_MODEL", "grok-2-latest"))
+        print("Grok connected. Model: " + os.environ.get("XAI_MODEL", "grok-beta"))
     else:
         print("No XAI_API_KEY set.")
     print("Type text. help / status / goal ... / quit")
