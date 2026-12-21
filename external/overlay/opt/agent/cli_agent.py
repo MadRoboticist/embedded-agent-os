@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
+"""CLI agent that talks to Grok. Uses only the Python 3.5 stdlib (no requests)."""
 from __future__ import print_function
 import os
 import sys
 import time
 import json
+try:
+    from urllib.request import Request, urlopen
+    from urllib.error import URLError, HTTPError
+except ImportError:
+    from urllib2 import Request, urlopen, URLError, HTTPError
 
 def load_mission():
-    paths = ["/opt/agent-os/mission.json", "/opt/agent/mission.json", "mission.json"]
-    for p in paths:
+    for p in ("/opt/agent-os/mission.json", "/opt/agent/mission.json", "mission.json"):
         if os.path.exists(p):
             try:
                 with open(p) as f:
@@ -18,8 +23,7 @@ def load_mission():
 
 def save_mission(goal):
     mission = {"goal": goal, "mode": "cli", "created": time.time()}
-    paths = ["/opt/agent-os/mission.json", "/opt/agent/mission.json", "mission.json"]
-    for p in paths:
+    for p in ("/opt/agent-os/mission.json", "/opt/agent/mission.json", "mission.json"):
         try:
             d = os.path.dirname(p)
             if d and not os.path.exists(d):
@@ -35,28 +39,23 @@ def ask_grok(prompt):
     key = os.environ.get("XAI_API_KEY", "")
     if not key:
         return None
+    url = "https://api.x.ai/v1/chat/completions"
+    data = json.dumps({
+        "model": "grok-4",
+        "messages": [
+            {"role": "system", "content": "You are Grok helping an embedded agent on a Jetson TX1. Be concise."},
+            {"role": "user", "content": prompt}
+        ],
+        "temperature": 0.3,
+        "max_tokens": 512
+    }).encode("utf-8")
+    req = Request(url, data=data)
+    req.add_header("Authorization", "Bearer " + key)
+    req.add_header("Content-Type", "application/json")
     try:
-        import requests
-    except ImportError:
-        return "(requests not installed — run: pip3 install requests)"
-    try:
-        url = "https://api.x.ai/v1/chat/completions"
-        headers = {
-            "Authorization": "Bearer " + key,
-            "Content-Type": "application/json"
-        }
-        data = {
-            "model": "grok-4",
-            "messages": [
-                {"role": "system", "content": "You are Grok helping an embedded agent on a Jetson TX1. Be concise."},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.3,
-            "max_tokens": 512
-        }
-        resp = requests.post(url, headers=headers, json=data, timeout=45)
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+        resp = urlopen(req, timeout=45)
+        body = resp.read().decode("utf-8")
+        return json.loads(body)["choices"][0]["message"]["content"]
     except Exception as e:
         return "(Grok call failed: " + str(e) + ")"
 
@@ -74,12 +73,12 @@ def simple_reply(text):
     if t == "help":
         return "Commands: status | goal <text> | quit. Other text goes to Grok if key is set."
     if t == "status":
-        has_key = "yes" if os.environ.get("XAI_API_KEY") else "no"
-        return "Grok connected: " + has_key + ". Goal: " + (load_mission() or "none")
-    grok = ask_grok(text)
-    if grok:
-        return grok
-    return "Heard: " + text + " (no API key or Grok unavailable)"
+        has = "yes" if os.environ.get("XAI_API_KEY") else "no"
+        return "Grok connected: " + has + ". Goal: " + (load_mission() or "none")
+    reply = ask_grok(text)
+    if reply:
+        return reply
+    return "Heard: " + text + " (no API key)"
 
 def main():
     print("Agent OS CLI")
