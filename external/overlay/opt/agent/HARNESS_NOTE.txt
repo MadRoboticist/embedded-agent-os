@@ -1,0 +1,9 @@
+On startup the harness now tries:
+1. Fix pip (apt or get-pip)
+2. Install torch==1.7.1 if missing
+
+Pull and run:
+  git pull
+  sudo -E python3 external/overlay/opt/agent/agent_harness.py
+
+It will log the results of its own setup attempts.
