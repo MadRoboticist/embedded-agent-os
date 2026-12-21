@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
-Local self-improving Agent OS CLI.
-Local commands first. Falls back to Grok when it has no answer.
+Proactive Agent OS CLI.
+- Starts by integrating itself into the OS
+- Can speak without being prompted
+- Asks the user when it needs a decision
+- Local actions + Grok fallback
 """
 from __future__ import print_function
 import os
@@ -16,6 +19,17 @@ except ImportError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, "/opt/agent-os")
 sys.path.insert(0, "/opt/agent")
+
+def say(msg):
+    print("agent> " + msg)
+    print("")
+
+def ask_user(question):
+    say(question)
+    try:
+        return input("you> ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
 
 def load_mission():
     for p in ("/opt/agent-os/mission.json", "/opt/agent/mission.json", "mission.json"):
@@ -47,51 +61,58 @@ def ask_grok(prompt):
         return None
     model = os.environ.get("XAI_MODEL", "grok-beta")
     url = "https://api.x.ai/v1/chat/completions"
-    payload = {
+    data = json.dumps({
         "model": model,
         "messages": [
-            {"role": "system", "content": "You are Grok assisting a local self-improving agent OS on a Jetson TX1. Be concise and practical."},
+            {"role": "system", "content": "You are Grok helping a self-improving agent OS integrate into a Jetson TX1. Be concise."},
             {"role": "user", "content": prompt}
         ],
         "temperature": 0.3,
-        "max_tokens": 400
-    }
-    data = json.dumps(payload).encode("utf-8")
+        "max_tokens": 300
+    }).encode("utf-8")
     req = Request(url, data=data)
     req.add_header("Authorization", "Bearer " + key)
     req.add_header("Content-Type", "application/json")
     try:
-        resp = urlopen(req, timeout=40)
-        body = json.loads(resp.read().decode("utf-8"))
-        return body["choices"][0]["message"]["content"]
+        resp = urlopen(req, timeout=30)
+        return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
     except Exception:
         return None
 
-def local_status():
-    lines = ["Agent OS (local + Grok fallback)", "Goal: " + (load_mission() or "none")]
-    for name in ("os_hardware", "self_os"):
+def integrate():
+    say("Starting OS integration...")
+    missing = []
+    for mod in ("os_hardware", "self_os"):
         try:
-            __import__(name)
-            lines.append(name + ": yes")
+            __import__(mod)
+            say(mod + " is available.")
         except Exception:
-            lines.append(name + ": no")
-    lines.append("Grok: " + ("yes" if os.environ.get("XAI_API_KEY") else "no"))
-    return "\n".join(lines)
+            missing.append(mod)
+            say(mod + " is missing.")
+    if missing:
+        ans = ask_user("Some modules are missing (" + ", ".join(missing) + "). Continue anyway? (yes/no)")
+        if ans.lower() not in ("y", "yes"):
+            say("Stopping. Fix modules and restart.")
+            return
+    if not load_mission():
+        goal = ask_user("What should my first goal be? (Enter to skip)")
+        if goal:
+            save_mission(goal)
+            say("Goal saved: " + goal)
+    say("Integration check done. I will ask when I need input.")
+    say("Type help anytime.")
 
 def handle(text):
     t = text.lower().strip()
     if t in ("quit", "exit", "bye"):
         return "__QUIT__"
     if t == "help":
-        return (
-            "Local: status | goal <text> | improve <file> <goal> | hw status | hw dtoverlay <n> | hw modprobe <m>\n"
-            "Anything else: answered locally if possible, otherwise asked to Grok."
-        )
+        return "status | goal <text> | improve <file> <goal> | hw status | hw dtoverlay <n> | hw modprobe <m>"
     if t == "status":
-        return local_status()
+        return "Goal: " + (load_mission() or "none") + " | Grok: " + ("yes" if os.environ.get("XAI_API_KEY") else "no")
     if t.startswith("goal "):
-        goal = text[5:].strip()
-        return "Goal set: " + goal if save_mission(goal) else "Could not save goal."
+        g = text[5:].strip()
+        return "Goal set: " + g if save_mission(g) else "Could not save."
     if t.startswith("improve "):
         parts = text.split(" ", 2)
         if len(parts) < 3:
@@ -99,7 +120,7 @@ def handle(text):
         try:
             from self_os import SelfOS
             ok = SelfOS().request_improvement(parts[1], parts[2])
-            return "Improvement applied." if ok else "Improvement failed."
+            return "Done." if ok else "Failed."
         except Exception as e:
             return "self_os: " + str(e)
     if t.startswith("hw "):
@@ -113,18 +134,16 @@ def handle(text):
                 return str(hw.add_dtoverlay(sub.split(" ", 1)[1]))
             if sub.lower().startswith("modprobe "):
                 return str(hw.load_module(sub.split(" ", 1)[1]))
-            return "hw: status | dtoverlay <name> | modprobe <mod>"
+            return "hw status | dtoverlay <n> | modprobe <m>"
         except Exception as e:
-            return "os_hardware: " + str(e)
-    grok = ask_grok(text)
-    if grok:
-        return grok
-    return "No local answer and Grok unavailable."
+            return "hw error: " + str(e)
+    g = ask_grok(text)
+    return g if g else "No local answer and Grok unavailable."
 
 def main():
-    print("Agent OS CLI")
-    print("Local commands + Grok fallback. Type help.")
+    print("Agent OS — proactive CLI")
     print("")
+    integrate()
     while True:
         try:
             line = input("you> ").strip()
@@ -135,10 +154,9 @@ def main():
             continue
         reply = handle(line)
         if reply == "__QUIT__":
-            print("Bye.")
+            say("Bye.")
             break
-        print("agent> " + reply)
-        print("")
+        say(reply)
 
 if __name__ == "__main__":
     main()
