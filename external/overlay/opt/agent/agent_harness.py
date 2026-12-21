@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-Split-screen Agent OS.
-Set model with: model <name>
-Default: grok-4
+Agent OS harness that actually integrates.
+Worker performs real steps and logs them. Conversation still works.
 """
 from __future__ import print_function
 import os, sys, time, json, threading, subprocess, curses
@@ -20,7 +19,7 @@ class Harness:
         self.state = {"steps_done": [], "goal": "", "integrated": False, "model": ""}
         if os.path.exists(STATE):
             try:
-                self.state = json.load(open(STATE))
+                self.state.update(json.load(open(STATE)))
             except Exception:
                 pass
         self.running = True
@@ -32,7 +31,7 @@ class Harness:
     def log(self, msg):
         with self.lock:
             self.lines.append("[" + time.strftime("%H:%M:%S") + "] " + msg)
-            self.lines = self.lines[-150:]
+            self.lines = self.lines[-200:]
 
     def save(self):
         try:
@@ -41,13 +40,13 @@ class Harness:
             pass
 
     def get_key(self):
-        key = os.environ.get("XAI_API_KEY", "").strip()
-        if key:
-            return key
-        for path in ("/home/ubuntu/.xai_key", os.path.expanduser("~/.xai_key"), "/etc/xai_key"):
-            if os.path.exists(path):
+        k = os.environ.get("XAI_API_KEY", "").strip()
+        if k:
+            return k
+        for p in ("/home/ubuntu/.xai_key", os.path.expanduser("~/.xai_key")):
+            if os.path.exists(p):
                 try:
-                    return open(path).read().strip()
+                    return open(p).read().strip()
                 except Exception:
                     pass
         return ""
@@ -55,54 +54,66 @@ class Harness:
     def grok(self, prompt):
         key = self.get_key()
         if not key:
-            return "No API key found in env or ~/.xai_key"
-        model = self.state.get("model") or os.environ.get("XAI_MODEL", "grok-4")
+            return "No API key."
+        model = self.state.get("model") or "grok-4"
         data = json.dumps({
             "model": model,
-            "messages": [
-                {"role": "system", "content": "You are Grok on a Jetson TX1 agent. Be brief."},
-                {"role": "user", "content": prompt}
-            ],
-            "max_tokens": 200
-        }).encode("utf-8")
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 150
+        }).encode()
         req = Request("https://api.x.ai/v1/chat/completions", data=data)
         req.add_header("Authorization", "Bearer " + key)
         req.add_header("Content-Type", "application/json")
         try:
-            resp = urlopen(req, timeout=25)
-            return json.loads(resp.read().decode())["choices"][0]["message"]["content"]
-        except HTTPError as e:
-            body = ""
-            try:
-                body = e.read().decode()[:250]
-            except Exception:
-                pass
-            return "API error " + str(e.code) + ": " + body
+            return json.loads(urlopen(req, timeout=20).read().decode())["choices"][0]["message"]["content"]
         except Exception as e:
-            return "Grok failed: " + str(e)
+            return "Grok: " + str(e)[:120]
+
+    def sh(self, cmd):
+        try:
+            r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
+            return r.returncode == 0, (r.stdout + r.stderr).strip()[:100]
+        except Exception as e:
+            return False, str(e)
 
     def work(self):
-        self.log("Worker on")
+        self.log("Integration worker started")
         steps = self.state.setdefault("steps_done", [])
-        if "dirs" not in steps:
-            os.makedirs("/opt/agent-os", exist_ok=True)
-            self.log("Dirs ready")
-            steps.append("dirs")
+
+        actions = [
+            ("dirs", "mkdir -p /opt/agent-os /var/lib/agent /etc/modules-load.d", "Created base directories"),
+            ("i2c", "modprobe i2c-dev", "Loaded i2c-dev"),
+            ("spi", "modprobe spidev", "Loaded spidev"),
+            ("persist", "bash -c 'echo -e \"i2c-dev\\nspidev\" > /etc/modules-load.d/agent-os.conf'", "Persisted modules"),
+            ("hostname", "hostname", "Checked hostname"),
+            ("ip", "hostname -I", "Checked IP"),
+            ("usb", "lsusb", "Scanned USB devices"),
+            ("video", "ls /dev/video* 2>/dev/null || true", "Checked for cameras"),
+            ("i2cbus", "ls /dev/i2c-* 2>/dev/null || true", "Checked I2C buses"),
+        ]
+
+        for name, cmd, desc in actions:
+            if name in steps:
+                continue
+            ok, out = self.sh(cmd)
+            self.log(desc + " -> " + ("ok" if ok else "fail") + (" " + out if out else ""))
+            steps.append(name)
             self.save()
-        if "mods" not in steps:
-            for m in ("i2c-dev",):
-                subprocess.call(["modprobe", m], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                self.log("tried modprobe " + m)
-            steps.append("mods")
-            self.save()
+            time.sleep(0.4)
+
         self.state["integrated"] = True
-        self.log("Ready — type anything. model <name> to switch.")
+        self.save()
+        self.log("Core integration steps finished. Monitoring.")
+
         while self.running:
-            time.sleep(2)
+            ok, out = self.sh("hostname -I")
+            if out:
+                self.log("IP: " + out)
+            time.sleep(30)
 
     def draw(self, stdscr):
         curses.curs_set(1)
-        stdscr.timeout(150)
+        stdscr.timeout(200)
         h, w = stdscr.getmaxyx()
         split = h - 4
         top = curses.newwin(split, w, 0, 0)
@@ -111,13 +122,13 @@ class Harness:
         while self.running:
             top.erase()
             top.box()
-            top.addstr(0, 2, " Agent ")
+            top.addstr(0, 2, " Agent OS integrating ")
             with self.lock:
                 show = self.lines[-(split-2):]
             for i, ln in enumerate(show):
-                if i+1 < split-1:
+                if i + 1 < split - 1:
                     try:
-                        top.addstr(i+1, 1, ln[:w-2])
+                        top.addstr(i + 1, 1, ln[:w-2])
                     except curses.error:
                         pass
             top.noutrefresh()
@@ -147,26 +158,28 @@ class Harness:
         if not text:
             return
         t = text.lower()
-        if t in ("quit", "exit", "q"):
+        if t in ("q", "quit", "exit"):
             self.running = False
             self.log("Bye")
             return
         if t == "status":
-            self.log("goal=" + (self.state.get("goal") or "none") + " model=" + (self.state.get("model") or "grok-4") + " key=" + ("yes" if self.get_key() else "NO"))
+            self.log("steps=" + ",".join(self.state.get("steps_done", [])) +
+                     " goal=" + (self.state.get("goal") or "-") +
+                     " model=" + (self.state.get("model") or "grok-4"))
             return
         if t.startswith("goal "):
             self.state["goal"] = text[5:].strip()
             self.save()
-            self.log("Goal: " + self.state["goal"])
+            self.log("Goal set: " + self.state["goal"])
             return
         if t.startswith("model "):
             self.state["model"] = text[6:].strip()
             self.save()
-            self.log("Model set to: " + self.state["model"])
+            self.log("Model: " + self.state["model"])
             return
         self.log("you: " + text)
-        reply = self.grok(text)
-        for line in (reply or "(empty)").splitlines():
+        ans = self.grok(text)
+        for line in ans.splitlines():
             self.log(line)
 
     def start(self):
