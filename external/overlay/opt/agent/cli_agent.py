@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI agent that talks to Grok. Uses only the Python 3.5 stdlib (no requests)."""
+"""CLI agent — stdlib only, Python 3.5 safe, better API errors."""
 from __future__ import print_function
 import os
 import sys
@@ -36,19 +36,21 @@ def save_mission(goal):
     return False
 
 def ask_grok(prompt):
-    key = os.environ.get("XAI_API_KEY", "")
+    key = os.environ.get("XAI_API_KEY", "").strip()
     if not key:
         return None
+    model = os.environ.get("XAI_MODEL", "grok-2-latest")
     url = "https://api.x.ai/v1/chat/completions"
-    data = json.dumps({
-        "model": "grok-4",
+    payload = {
+        "model": model,
         "messages": [
             {"role": "system", "content": "You are Grok helping an embedded agent on a Jetson TX1. Be concise."},
             {"role": "user", "content": prompt}
         ],
         "temperature": 0.3,
         "max_tokens": 512
-    }).encode("utf-8")
+    }
+    data = json.dumps(payload).encode("utf-8")
     req = Request(url, data=data)
     req.add_header("Authorization", "Bearer " + key)
     req.add_header("Content-Type", "application/json")
@@ -56,6 +58,12 @@ def ask_grok(prompt):
         resp = urlopen(req, timeout=45)
         body = resp.read().decode("utf-8")
         return json.loads(body)["choices"][0]["message"]["content"]
+    except HTTPError as e:
+        try:
+            err_body = e.read().decode("utf-8")
+        except Exception:
+            err_body = ""
+        return "(API error " + str(e.code) + ": " + err_body[:300] + ")"
     except Exception as e:
         return "(Grok call failed: " + str(e) + ")"
 
@@ -71,10 +79,11 @@ def simple_reply(text):
             return "Goal set: " + goal
         return "Could not save goal."
     if t == "help":
-        return "Commands: status | goal <text> | quit. Other text goes to Grok if key is set."
+        return "Commands: status | goal <text> | quit. Other text goes to Grok."
     if t == "status":
         has = "yes" if os.environ.get("XAI_API_KEY") else "no"
-        return "Grok connected: " + has + ". Goal: " + (load_mission() or "none")
+        model = os.environ.get("XAI_MODEL", "grok-2-latest")
+        return "Grok: " + has + " model=" + model + " goal=" + (load_mission() or "none")
     reply = ask_grok(text)
     if reply:
         return reply
@@ -83,7 +92,7 @@ def simple_reply(text):
 def main():
     print("Agent OS CLI")
     if os.environ.get("XAI_API_KEY"):
-        print("Grok connected.")
+        print("Grok connected. Model: " + os.environ.get("XAI_MODEL", "grok-2-latest"))
     else:
         print("No XAI_API_KEY set.")
     print("Type text. help / status / goal ... / quit")
