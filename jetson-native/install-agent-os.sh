@@ -5,8 +5,11 @@ echo "=== Installing Agent OS ==="
 
 sudo apt-get update
 sudo apt-get install -y python3 python3-pip git tmux \
-    python3-serial i2c-tools python3-smbus \
+    python3-serial i2c-tools \
     v4l-utils alsa-utils python3-venv sudo
+
+# Optional I2C Python bindings (package name varies or may be missing on older images)
+sudo apt-get install -y python3-smbus || true
 
 python3 -m pip install --user requests || true
 
