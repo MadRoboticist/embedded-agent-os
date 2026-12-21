@@ -1,32 +1,25 @@
 # Agent TODO
-This list is for the agent. Items here are safe for the agent to work on
-using self_os / improve_os / Grok when it chooses. They are not required for boot.
+Items the agent may work on. OS and hardware changes are now possible
+via os_hardware.py / improve_os_hw.py (with backup).
+
+## OS & hardware (agent can do these)
+- [ ] Enable missing device-tree overlays
+- [ ] Load and persist kernel modules
+- [ ] Install packages needed for new sensors
+- [ ] Adjust kernel command line
+- [ ] Write/enable systemd units
 
 ## Sensing & actuation
 - [ ] Real camera frame capture
-- [ ] Microphone input + TTS output
-- [ ] Proper LiDAR protocol parsers (RPLidar, YDLidar, etc.)
-- [ ] IMU calibration and orientation filter
-- [ ] Ensure PWM device-tree overlay is enabled on target boards
+- [ ] Microphone + TTS
+- [ ] Better LiDAR parsers
+- [ ] IMU calibration
 
 ## Planning & learning
-- [ ] Multi-goal mission queue
-- [ ] Store successful trajectories and fine-tune on them
-- [ ] Hot-swap motion policy weights
+- [ ] Multi-goal queue
+- [ ] Trajectory learning and weight hot-swap
 
-## OS evolution
-- [ ] Systemd unit alongside SysV
-- [ ] Read-only root + overlayfs for safer updates
-- [ ] Auto-merge kernel fragments into defconfigs
-- [ ] Offline queue of needed packages
-
-## Interface
-- [ ] Improve framebuffer UI (better font, map view, controls)
-- [ ] Improve web GUI
-- [ ] Structured logs the agent can query
-
-## Docs
-- [ ] Hardware wiring examples
-- [ ] Example self-improvement session
-
-The agent may rewrite this file as it completes or adds items.
+## Still higher privilege
+- [ ] Full kernel rebuild and flash
+- [ ] Bootloader changes
+- [ ] Complete rootfs replacement (use Buildroot image path)
