@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
 Agent OS main entry point (CLI). Python 3.5 compatible (Ubuntu 16.04 / Jetson TX1).
-Input is plain English. Runs with root, logs everything,
-maintains a task queue, and can self-install GPU/PyTorch.
+Input is plain English. Uses a simple file (not FIFO) so input always arrives.
 Responds even if AdaptiveBot fails to load.
 """
 import os
@@ -23,7 +22,7 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 AGENT_LOG = LOG_DIR / "agent.log"
 QUEUE_FILE = LOG_DIR / "queue.json"
 CURRENT_FILE = LOG_DIR / "current.json"
-INPUT_FIFO = LOG_DIR / "input.fifo"
+INPUT_FILE = LOG_DIR / "input.txt"
 
 def log(msg, also_print=True):
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -111,14 +110,14 @@ def try_load_bot():
 
 def simple_reply(text, info):
     t = text.lower()
-    if "status" in t or "how are you" in t or "what is going on" in t or "hello" in t or "hi" in t:
-        return "I'm the Agent OS on {}. Local model not loaded (Python 3.5 / no torch). Online={}. Temp={}.".format(
+    if any(w in t for w in ("status", "how are you", "what is going on", "hello", "hi", "wtf")):
+        return "I'm the Agent OS on {}. Local model not loaded. Online={}. Temp={}.".format(
             info.get("hostname"), info.get("online"), info.get("cpu_temp"))
-    if "exit" in t or "quit" in t or "bye" in t:
+    if any(w in t for w in ("exit", "quit", "bye")):
         return "EXIT"
     if "help" in t:
         return "Just type plain English. Try: status, install pytorch, set a goal, push logs, exit."
-    return "Got it: '{}'. Local brain is offline right now. Say 'status' or 'install pytorch so you can use the GPU'.".format(text)
+    return "Got it: '{}'. Local brain is offline. Say 'status' or 'install pytorch so you can use the GPU'.".format(text)
 
 def process_input(line, bot, info, goal_ref):
     if not line.strip():
@@ -126,7 +125,7 @@ def process_input(line, bot, info, goal_ref):
     log("received: " + line)
     t = line.lower().strip()
 
-    if t in ("quit", "exit", "bye") or "exit" in t or "quit" in t:
+    if any(w in t for w in ("quit", "exit", "bye")):
         say("Shutting down.")
         clear_current()
         os._exit(0)
@@ -139,7 +138,6 @@ def process_input(line, bot, info, goal_ref):
         except Exception as e:
             say("Bot error: {}".format(e))
 
-    # Fallback simple replies
     reply = simple_reply(line, info)
     if reply == "EXIT":
         say("Shutting down.")
@@ -151,11 +149,11 @@ def main():
     if not QUEUE_FILE.exists():
         save_json(QUEUE_FILE, [])
     clear_current()
-    if not INPUT_FIFO.exists():
-        try:
-            os.mkfifo(str(INPUT_FIFO))
-        except Exception:
-            pass
+    # Clear any old input
+    try:
+        INPUT_FILE.write_text("")
+    except Exception:
+        pass
 
     info = probe_world()
     log("=== Agent OS starting ===")
@@ -174,26 +172,23 @@ def main():
 
     say("Ready. Just type what you want.")
 
-    def fifo_reader():
-        log("FIFO reader started")
-        while True:
-            try:
-                with open(str(INPUT_FIFO), "r") as f:
-                    for line in f:
+    # Poll the input file
+    last_size = 0
+    while True:
+        try:
+            if INPUT_FILE.exists():
+                data = INPUT_FILE.read_text()
+                if len(data) > last_size:
+                    new = data[last_size:]
+                    last_size = len(data)
+                    for line in new.splitlines():
                         line = line.strip()
                         if line:
                             log("you> " + line)
                             process_input(line, bot, info, goal_ref)
-            except Exception as e:
-                log("FIFO error: {}".format(e))
-                time.sleep(0.5)
-
-    threading.Thread(target=fifo_reader, daemon=True).start()
-
-    # Service mode: stay alive
-    say("Running in service mode. Input via the you> pane.")
-    while True:
-        time.sleep(30)
+        except Exception as e:
+            log("input error: {}".format(e))
+        time.sleep(0.3)
 
 if __name__ == "__main__":
     main()
