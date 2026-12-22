@@ -1,7 +1,7 @@
 #!/bin/bash
 # 4-pane tmux split screen for Agent OS:
 # 1) agent output
-# 2) user input (plain English)  <-- focused on attach
+# 2) user input (plain English)  <-- always focused on attach
 # 3) task queue
 # 4) current running task
 set -e
@@ -44,9 +44,20 @@ tmux split-window -v -t "$SESSION":0.1 \
 # Layout
 tmux select-layout -t "$SESSION" tiled
 
-# Focus the input pane. After the splits above it is pane 1.
-# Confirm by selecting the pane whose command contains 'YOUR INPUT' or just hard-select 1.
-tmux select-pane -t "$SESSION":0.1
+# Find and focus the input pane (the one running the 'you>' prompt loop)
+INPUT_PANE=$(tmux list-panes -t "$SESSION" -F '#{pane_index} #{pane_current_command} #{pane_pid}' | while read -r idx cmd pid; do
+    if ps -p "$pid" -o args= 2>/dev/null | grep -q "YOUR INPUT\|you>"; then
+        echo "$idx"
+        break
+    fi
+done)
+
+if [ -n "$INPUT_PANE" ]; then
+    tmux select-pane -t "$SESSION":0.$INPUT_PANE
+else
+    # Fallback: pane 1 is usually the input after the splits above
+    tmux select-pane -t "$SESSION":0.1
+fi
 
 # Attach (cursor will be in the input pane)
 tmux attach -t "$SESSION"
