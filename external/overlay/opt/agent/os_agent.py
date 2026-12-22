@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Agent OS (Python 3.5). Polls a world-writable input.txt.
+Agent OS (Python 3.5). Polls input.txt and actually does useful things.
 """
 import os
 import sys
@@ -19,6 +19,7 @@ AGENT_LOG = LOG_DIR / "agent.log"
 QUEUE_FILE = LOG_DIR / "queue.json"
 CURRENT_FILE = LOG_DIR / "current.json"
 INPUT_FILE = LOG_DIR / "input.txt"
+GOAL_FILE = LOG_DIR / "goal.txt"
 
 def log(msg):
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -44,7 +45,7 @@ def ensure_input_file():
         pass
 
 def probe():
-    info = {"hostname": "unknown", "online": False, "cpu_temp": "?", "torch": False}
+    info = {"hostname": "unknown", "online": False, "cpu_temp": "?", "torch": False, "root": os.geteuid() == 0}
     try:
         info["hostname"] = subprocess.getoutput("hostname").strip() or "unknown"
     except Exception:
@@ -58,26 +59,90 @@ def probe():
         info["cpu_temp"] = "{}C".format(int(t) // 1000)
     except Exception:
         pass
+    try:
+        import torch
+        info["torch"] = True
+    except Exception:
+        pass
     return info
 
-def simple_reply(text, info):
-    t = text.lower()
-    if any(w in t for w in ("hello", "hi", "hey", "status", "are you", "wtf", "fuck")):
-        return "I'm here. Agent OS on {}. Temp={} online={}.".format(
-            info.get("hostname"), info.get("cpu_temp"), info.get("online"))
-    if any(w in t for w in ("exit", "quit", "bye")):
-        return "EXIT"
-    return "Got: '{}'. Local model offline. Try 'hello' or 'status'.".format(text)
+def run(cmd):
+    try:
+        out = subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT, universal_newlines=True, timeout=30)
+        return out.strip() or "(done)"
+    except subprocess.CalledProcessError as e:
+        return "error: " + (e.output or str(e)).strip()[:200]
+    except Exception as e:
+        return "error: " + str(e)
+
+def handle(line, info):
+    t = line.lower().strip()
+
+    if t in ("exit", "quit", "bye", "shutdown"):
+        say("Stopping agent.")
+        os._exit(0)
+
+    if any(w in t for w in ("status", "how are you", "what is going on", "hello", "hi", "hey")):
+        say("Agent OS on {} (root={}). Temp={} online={} torch={}.".format(
+            info["hostname"], info["root"], info["cpu_temp"], info["online"], info["torch"]))
+        if GOAL_FILE.exists():
+            say("Current goal: " + GOAL_FILE.read_text().strip())
+        else:
+            say("No goal set. Say 'set goal <something>'.")
+        return
+
+    if t.startswith("set goal"):
+        goal = line.split(" ", 2)[-1] if " " in line else ""
+        if goal:
+            GOAL_FILE.write_text(goal)
+            say("Goal set: " + goal)
+        else:
+            say("Usage: set goal <what you want>")
+        return
+
+    if "goal" in t:
+        if GOAL_FILE.exists():
+            say("Goal: " + GOAL_FILE.read_text().strip())
+        else:
+            say("No goal set.")
+        return
+
+    if any(w in t for w in ("install pytorch", "install torch", "setup gpu", "get pytorch")):
+        say("Starting GPU/PyTorch setup. This will take a while.")
+        # Placeholder - real setup script goes here later
+        say("(setup not fully implemented yet - will add CUDA/PyTorch detection)")
+        return
+
+    if "push logs" in t or "upload logs" in t:
+        say("Pushing logs...")
+        out = run("cd /opt/agent-os && bash push-logs.sh 2>&1 | tail -5")
+        say(out)
+        return
+
+    if t.startswith("run "):
+        cmd = line[4:].strip()
+        if cmd:
+            say("Running: " + cmd)
+            say(run(cmd))
+        return
+
+    if "help" in t:
+        say("Commands: status, set goal <text>, goal, run <shell cmd>, push logs, install pytorch, exit")
+        say("Or just type plain English and I'll try to help.")
+        return
+
+    # Default: acknowledge and suggest
+    say("Heard: '{}'".format(line))
+    say("Local model offline. Try 'status', 'set goal ...', or 'run <command>'.")
 
 def main():
     ensure_input_file()
     info = probe()
     log("=== Agent OS starting ===")
-    say("Hello. Agent OS on {}.".format(info["hostname"]))
-    say("Temp={} online={}".format(info["cpu_temp"], info["online"]))
-    say("Ready. Type in the input pane.")
+    say("Agent OS on {} (root={}).".format(info["hostname"], info["root"]))
+    say("Temp={} online={} torch={}".format(info["cpu_temp"], info["online"], info["torch"]))
+    say("Ready. Type in the input pane. Try 'status' or 'help'.")
 
-    # Remember how much we've already read
     try:
         last = INPUT_FILE.stat().st_size
     except Exception:
@@ -97,13 +162,8 @@ def main():
                     if not line:
                         continue
                     log("you> " + line)
-                    reply = simple_reply(line, info)
-                    if reply == "EXIT":
-                        say("Shutting down.")
-                        os._exit(0)
-                    say(reply)
+                    handle(line, info)
             elif size < last:
-                # file was truncated
                 last = 0
         except Exception as e:
             log("poll error: {}".format(e))
