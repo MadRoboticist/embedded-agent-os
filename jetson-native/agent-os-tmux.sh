@@ -9,6 +9,12 @@ SESSION="agentos"
 LOG_DIR="/opt/agent-os/logs"
 mkdir -p "$LOG_DIR"
 
+# Ensure FIFO exists
+if [ ! -p "${LOG_DIR}/input.fifo" ]; then
+    rm -f "${LOG_DIR}/input.fifo"
+    mkfifo "${LOG_DIR}/input.fifo"
+fi
+
 if ! command -v tmux >/dev/null; then
     echo "tmux not installed. Run: sudo apt-get install -y tmux"
     exit 1
@@ -21,9 +27,9 @@ tmux kill-session -t "$SESSION" 2>/dev/null || true
 tmux new-session -d -s "$SESSION" -n main \
     "tail -n 50 -f ${LOG_DIR}/agent.log || true"
 
-# Split for user input (right) — plain English
+# Split for user input (right) — always show a prompt
 tmux split-window -h -t "$SESSION" \
-    "echo '=== YOUR INPUT (plain English) ==='; echo 'Just type what you want and press Enter.'; echo 'Examples:'; echo '  what is your status?'; echo '  install pytorch so you can use the GPU'; echo '  set a goal to explore the room'; echo '  queue a task to check the camera'; echo '  push the logs'; while true; do read -r line; echo \"$line\" > ${LOG_DIR}/input.fifo; done"
+    "echo '=== YOUR INPUT (plain English) ==='; echo 'Type below and press Enter.'; echo ''; while true; do printf 'you> '; read -r line || break; [ -n \"$line\" ] && echo \"$line\" > ${LOG_DIR}/input.fifo; done"
 
 # Split bottom-left for task queue
 tmux select-pane -t "$SESSION":0.0
@@ -35,8 +41,9 @@ tmux select-pane -t "$SESSION":0.1
 tmux split-window -v -t "$SESSION" \
     "echo '=== CURRENT TASK ==='; while true; do clear; echo '=== CURRENT TASK ==='; cat ${LOG_DIR}/current.json 2>/dev/null || echo '{\"status\": \"idle\"}'; sleep 1; done"
 
-# Even layout
+# Even layout and select the input pane
 tmux select-layout -t "$SESSION" tiled
+tmux select-pane -t "$SESSION":0.1
 
 # Attach
 tmux attach -t "$SESSION"
