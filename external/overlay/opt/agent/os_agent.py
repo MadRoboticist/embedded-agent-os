@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """
-Agent OS (Python 3.5). Polls input.txt and actually does useful things.
+Agent OS (Python 3.5). Can run detection and setup steps.
 """
 import os
 import sys
 import time
-import json
 import subprocess
 from pathlib import Path
 from datetime import datetime
@@ -16,8 +15,6 @@ sys.path.insert(0, "/opt/agent-os")
 LOG_DIR = Path("/opt/agent-os/logs")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 AGENT_LOG = LOG_DIR / "agent.log"
-QUEUE_FILE = LOG_DIR / "queue.json"
-CURRENT_FILE = LOG_DIR / "current.json"
 INPUT_FILE = LOG_DIR / "input.txt"
 GOAL_FILE = LOG_DIR / "goal.txt"
 
@@ -44,6 +41,16 @@ def ensure_input_file():
     except Exception:
         pass
 
+def run(cmd, timeout=60):
+    try:
+        out = subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT,
+                                      universal_newlines=True, timeout=timeout)
+        return out.strip() or "(done)"
+    except subprocess.CalledProcessError as e:
+        return "error: " + (e.output or str(e)).strip()[:400]
+    except Exception as e:
+        return "error: " + str(e)
+
 def probe():
     info = {"hostname": "unknown", "online": False, "cpu_temp": "?", "torch": False, "root": os.geteuid() == 0}
     try:
@@ -66,15 +73,6 @@ def probe():
         pass
     return info
 
-def run(cmd):
-    try:
-        out = subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT, universal_newlines=True, timeout=30)
-        return out.strip() or "(done)"
-    except subprocess.CalledProcessError as e:
-        return "error: " + (e.output or str(e)).strip()[:200]
-    except Exception as e:
-        return "error: " + str(e)
-
 def handle(line, info):
     t = line.lower().strip()
 
@@ -82,13 +80,11 @@ def handle(line, info):
         say("Stopping agent.")
         os._exit(0)
 
-    if any(w in t for w in ("status", "how are you", "what is going on", "hello", "hi", "hey")):
+    if any(w in t for w in ("status", "hello", "hi", "hey", "how are you")):
         say("Agent OS on {} (root={}). Temp={} online={} torch={}.".format(
             info["hostname"], info["root"], info["cpu_temp"], info["online"], info["torch"]))
         if GOAL_FILE.exists():
-            say("Current goal: " + GOAL_FILE.read_text().strip())
-        else:
-            say("No goal set. Say 'set goal <something>'.")
+            say("Goal: " + GOAL_FILE.read_text().strip())
         return
 
     if t.startswith("set goal"):
@@ -100,23 +96,19 @@ def handle(line, info):
             say("Usage: set goal <what you want>")
         return
 
-    if "goal" in t:
-        if GOAL_FILE.exists():
-            say("Goal: " + GOAL_FILE.read_text().strip())
-        else:
-            say("No goal set.")
+    if "detect" in t or "probe" in t or "what hardware" in t or "gpu status" in t:
+        say("Running hardware detection...")
+        out = run("bash /opt/agent-os/setup-gpu.sh", timeout=30)
+        # show last part
+        lines = out.splitlines()
+        say("\n".join(lines[-25:]) if lines else out)
         return
 
-    if any(w in t for w in ("install pytorch", "install torch", "setup gpu", "get pytorch")):
-        say("Starting GPU/PyTorch setup. This will take a while.")
-        # Placeholder - real setup script goes here later
-        say("(setup not fully implemented yet - will add CUDA/PyTorch detection)")
-        return
-
-    if "push logs" in t or "upload logs" in t:
-        say("Pushing logs...")
-        out = run("cd /opt/agent-os && bash push-logs.sh 2>&1 | tail -5")
-        say(out)
+    if any(w in t for w in ("install pytorch", "install torch", "setup gpu", "get pytorch", "fix model")):
+        say("Starting detection first, then will attempt install path.")
+        out = run("bash /opt/agent-os/setup-gpu.sh", timeout=30)
+        say("Detection done. Check /opt/agent-os/logs/setup-gpu.log for full output.")
+        say("Next step depends on L4T/CUDA version found.")
         return
 
     if t.startswith("run "):
@@ -127,13 +119,11 @@ def handle(line, info):
         return
 
     if "help" in t:
-        say("Commands: status, set goal <text>, goal, run <shell cmd>, push logs, install pytorch, exit")
-        say("Or just type plain English and I'll try to help.")
+        say("Try: status, detect, set goal <text>, run <cmd>, install pytorch, exit")
         return
 
-    # Default: acknowledge and suggest
     say("Heard: '{}'".format(line))
-    say("Local model offline. Try 'status', 'set goal ...', or 'run <command>'.")
+    say("Local model not loaded. Say 'detect' to see hardware, or 'run <command>' to execute something.")
 
 def main():
     ensure_input_file()
@@ -141,7 +131,7 @@ def main():
     log("=== Agent OS starting ===")
     say("Agent OS on {} (root={}).".format(info["hostname"], info["root"]))
     say("Temp={} online={} torch={}".format(info["cpu_temp"], info["online"], info["torch"]))
-    say("Ready. Type in the input pane. Try 'status' or 'help'.")
+    say("Ready. Type 'detect' or 'status'.")
 
     try:
         last = INPUT_FILE.stat().st_size
