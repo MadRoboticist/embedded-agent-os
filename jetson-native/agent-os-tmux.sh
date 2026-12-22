@@ -1,5 +1,5 @@
 #!/bin/bash
-# 4-pane tmux. Input writes to a world-writable file.
+# 4-pane tmux. Input pane appends to input.txt (verified working path).
 set -e
 SESSION="agentos"
 LOG_DIR="/opt/agent-os/logs"
@@ -14,9 +14,9 @@ fi
 
 tmux kill-session -t "$SESSION" 2>/dev/null || true
 
-# Pane 0 = INPUT (appends to input.txt)
+# Pane 0 = INPUT. Uses a simple loop that appends every line.
 tmux new-session -d -s "$SESSION" -n main \
-    "echo '=== YOUR INPUT ==='; echo 'Type and press Enter.'; echo ''; while true; do printf 'you> '; read -r line || break; if [ -n \"$line\" ]; then echo \"$line\" >> ${LOG_DIR}/input.txt; chmod 666 ${LOG_DIR}/input.txt 2>/dev/null; fi; done"
+    "bash -c 'echo \"=== YOUR INPUT ===\"; echo \"Type and press Enter.\"; echo \"\"; while true; do printf \"you> \"; IFS= read -r line || break; [ -z \"\$line\" ] && continue; echo \"\$line\" >> ${LOG_DIR}/input.txt; done'"
 
 # Pane 1 = output
 tmux split-window -h -t "$SESSION":0.0 \
