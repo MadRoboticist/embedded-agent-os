@@ -27,9 +27,9 @@ tmux kill-session -t "$SESSION" 2>/dev/null || true
 tmux new-session -d -s "$SESSION" -n main \
     "tail -n 50 -f ${LOG_DIR}/agent.log || true"
 
-# Pane 1: user input (right of output)
+# Pane 1: user input (right) — non-blocking write so it never freezes
 tmux split-window -h -t "$SESSION":0.0 \
-    "echo '=== YOUR INPUT (plain English) ==='; echo 'Type below and press Enter.'; echo ''; while true; do printf 'you> '; read -r line || break; [ -n \"$line\" ] && echo \"$line\" > ${LOG_DIR}/input.fifo; done"
+    "echo '=== YOUR INPUT (plain English) ==='; echo 'Type below and press Enter.'; echo 'Detach: Ctrl-b then d'; echo ''; while true; do printf 'you> '; read -r line || break; if [ -n \"$line\" ]; then echo \"$line\" > ${LOG_DIR}/input.fifo & fi; done"
 
 # Pane 2: task queue (below output)
 tmux select-pane -t "$SESSION":0.0
@@ -44,20 +44,8 @@ tmux split-window -v -t "$SESSION":0.1 \
 # Layout
 tmux select-layout -t "$SESSION" tiled
 
-# Find and focus the input pane (the one running the 'you>' prompt loop)
-INPUT_PANE=$(tmux list-panes -t "$SESSION" -F '#{pane_index} #{pane_current_command} #{pane_pid}' | while read -r idx cmd pid; do
-    if ps -p "$pid" -o args= 2>/dev/null | grep -q "YOUR INPUT\|you>"; then
-        echo "$idx"
-        break
-    fi
-done)
+# Focus the input pane
+tmux select-pane -t "$SESSION":0.1
 
-if [ -n "$INPUT_PANE" ]; then
-    tmux select-pane -t "$SESSION":0.$INPUT_PANE
-else
-    # Fallback: pane 1 is usually the input after the splits above
-    tmux select-pane -t "$SESSION":0.1
-fi
-
-# Attach (cursor will be in the input pane)
+# Attach
 tmux attach -t "$SESSION"
