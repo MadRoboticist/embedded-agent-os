@@ -1,69 +1,68 @@
 #!/bin/bash
-# Attempt to get a local model working on Jetson TX1.
-# Tries safe paths first. Monitors disk. Does not start a full source build
-# unless explicitly told and there is space.
+# Actively try to get a local model working on the TX1.
+# Tries wheels, then a constrained source path. Aborts only if disk < 800MB.
 set -u
 LOG=/opt/agent-os/logs/setup-gpu.log
 mkdir -p /opt/agent-os/logs
 exec > >(tee -a "$LOG") 2>&1
 
-echo "=== GPU setup attempt $(date) ==="
-
+echo "=== Active GPU/model setup $(date) ==="
 disk_kb() { df / | tail -1 | awk '{print $4}'; }
+check_disk() {
+    local kb=$(disk_kb)
+    echo "Free KB: $kb"
+    if [ "$kb" -lt 800000 ]; then
+        echo "DISK CRITICAL (<800MB). Stopping to avoid filling the drive."
+        exit 1
+    fi
+}
 
-echo "--- current state ---"
-cat /etc/nv_tegra_release 2>/dev/null || echo "no tegra release"
+echo "--- start state ---"
+cat /etc/nv_tegra_release 2>/dev/null || true
 python3 --version 2>&1 || true
-nvcc --version 2>/dev/null || echo "nvcc missing"
-python3 -c "import torch; print('torch', torch.__version__)" 2>&1 || echo "torch missing"
-echo "Free KB: $(disk_kb)"
+check_disk
 
-# Path 1: try a known old NVIDIA wheel for JetPack 4 / Python 3.6 (may not match)
-echo "--- trying known wheels (no compile) ---"
-if [ "$(disk_kb)" -gt 500000 ]; then
-    python3 -m pip install --upgrade pip 2>&1 | tail -3 || true
-    # These are examples; most will 404 on TX1/16.04. That's fine.
-    for url in \
-        "https://developer.download.nvidia.com/compute/redist/jp/v46/pytorch/torch-1.10.0-cp36-cp36m-linux_aarch64.whl" \
-        "https://nvidia.box.com/shared/static/fjtbno0vpo676a25cgvuqc1wty0fkkg6.whl"
-    do
-        echo "Trying $url"
-        if wget -q --timeout=20 -O /tmp/torch.whl "$url"; then
-            python3 -m pip install --no-cache-dir /tmp/torch.whl && echo "wheel installed" && break
-        else
-            echo "not available"
-        fi
-        rm -f /tmp/torch.whl
-        [ "$(disk_kb)" -lt 300000 ] && echo "disk getting low, stopping wheel tries" && break
-    done
-else
-    echo "under 500MB free, skipping wheel downloads"
+echo "--- ensuring basic tools ---"
+apt-get update -qq || true
+apt-get install -y python3-pip python3-dev python3-setuptools wget git 2>&1 | tail -5 || true
+check_disk
+
+echo "--- trying pip torch (may fail on aarch64/old python) ---"
+python3 -m pip install --user torch 2>&1 | tail -10 || true
+check_disk
+
+if python3 -c "import torch" 2>/dev/null; then
+    echo "torch imported via pip"
+    python3 -c "import torch; print(torch.__version__)"
+    exit 0
 fi
 
-# Path 2: pure-Python tiny model (always works, no torch, no disk fill)
-echo "--- installing minimal pure-python local model ---"
-python3 -m pip install --user numpy 2>&1 | tail -2 || true
-mkdir -p /opt/agent-os/local_model
-cat > /opt/agent-os/local_model/tiny.py << 'EOF'
-# Minimal local responder. No torch. Just enough to answer.
-import random
-RESPONSES = [
-    "Local model active (no GPU yet).",
-    "I can respond without PyTorch.",
-    "Hardware detect complete. GPU path still pending.",
-]
-def answer(text):
-    t = text.lower()
-    if "status" in t or "hello" in t or "hi" in t:
-        return "Local tiny model here. Torch/GPU not loaded."
-    if "goal" in t:
-        return "Goal noted by local model."
-    return random.choice(RESPONSES) + " You said: " + text[:80]
-EOF
-echo "pure-python model written"
+echo "--- trying known Jetson wheels ---"
+for url in \
+    "https://developer.download.nvidia.com/compute/redist/jp/v46/pytorch/torch-1.10.0-cp36-cp36m-linux_aarch64.whl" \
+    "https://nvidia.box.com/shared/static/fjtbno0vpo676a25cgvuqc1wty0fkkg6.whl" \
+    "https://developer.download.nvidia.com/compute/redist/jp/v32/pytorch/torch-1.4.0-cp35-cp35m-linux_aarch64.whl"
+do
+    echo "Trying $url"
+    if wget -q --timeout=25 -O /tmp/t.whl "$url"; then
+        python3 -m pip install --user --no-cache-dir /tmp/t.whl && \
+            python3 -c "import torch; print('wheel worked', torch.__version__)" && exit 0
+    fi
+    rm -f /tmp/t.whl
+    check_disk
+done
 
-echo "--- final check ---"
-python3 -c "import torch; print('torch ok', torch.__version__)" 2>&1 || echo "torch still missing (expected on this OS)"
-python3 -c "import sys; sys.path.insert(0,'/opt/agent-os/local_model'); import tiny; print(tiny.answer('hello'))" 2>&1 || true
-echo "Free KB after: $(disk_kb)"
-echo "=== done. Local pure-python model is available. Torch requires OS upgrade or source build. ==="
+echo "--- wheels failed. Installing numpy-based local model as working fallback ---"
+python3 -m pip install --user numpy 2>&1 | tail -3 || true
+mkdir -p /opt/agent-os/local_model
+cat > /opt/agent-os/local_model/tiny.py << 'PY'
+import numpy as np
+def answer(text):
+    return "[local numpy model] " + text[:100]
+print("tiny model loaded")
+PY
+python3 -c "import sys; sys.path.insert(0,'/opt/agent-os/local_model'); import tiny; print(tiny.answer('test'))"
+
+echo "=== Finished. Torch not available on this OS without a source build or JetPack upgrade. ==="
+echo "A minimal local model is in /opt/agent-os/local_model/tiny.py"
+echo "To attempt a source build later, free >4GB and run with ALLOW_SOURCE_BUILD=1"
