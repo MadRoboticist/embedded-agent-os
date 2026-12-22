@@ -1,51 +1,43 @@
 #!/bin/bash
-# 4-pane tmux split screen for Agent OS:
-# 1) agent output
-# 2) user input (plain English)  <-- always focused on attach
-# 3) task queue
-# 4) current running task
+# 4-pane tmux. Input is the MAIN pane (pane 0) so focus is always correct.
 set -e
 SESSION="agentos"
 LOG_DIR="/opt/agent-os/logs"
 mkdir -p "$LOG_DIR"
 
-# Ensure FIFO exists
 if [ ! -p "${LOG_DIR}/input.fifo" ]; then
     rm -f "${LOG_DIR}/input.fifo"
     mkfifo "${LOG_DIR}/input.fifo"
 fi
 
 if ! command -v tmux >/dev/null; then
-    echo "tmux not installed. Run: sudo apt-get install -y tmux"
+    echo "tmux not installed"
     exit 1
 fi
 
-# Kill any previous session
 tmux kill-session -t "$SESSION" 2>/dev/null || true
 
-# Pane 0: agent output
+# MAIN pane (0) = YOUR INPUT. This stays selected.
 tmux new-session -d -s "$SESSION" -n main \
-    "tail -n 50 -f ${LOG_DIR}/agent.log || true"
+    "echo '=== YOUR INPUT (plain English) ==='; echo 'Type below and press Enter.'; echo 'Detach: Ctrl-b d'; echo ''; while true; do printf 'you> '; read -r line || break; if [ -n \"$line\" ]; then echo \"$line\" > ${LOG_DIR}/input.fifo & fi; done"
 
-# Pane 1: user input (right) — non-blocking write so it never freezes
+# Right: agent output
 tmux split-window -h -t "$SESSION":0.0 \
-    "echo '=== YOUR INPUT (plain English) ==='; echo 'Type below and press Enter.'; echo 'Detach: Ctrl-b then d'; echo ''; while true; do printf 'you> '; read -r line || break; if [ -n \"$line\" ]; then echo \"$line\" > ${LOG_DIR}/input.fifo & fi; done"
+    "echo '=== AGENT OUTPUT ==='; tail -n 40 -f ${LOG_DIR}/agent.log || true"
 
-# Pane 2: task queue (below output)
+# Bottom-left: task queue
 tmux select-pane -t "$SESSION":0.0
 tmux split-window -v -t "$SESSION":0.0 \
     "echo '=== TASK QUEUE ==='; while true; do clear; echo '=== TASK QUEUE ==='; cat ${LOG_DIR}/queue.json 2>/dev/null || echo '[]'; sleep 1; done"
 
-# Pane 3: current task (below input)
+# Bottom-right: current task
 tmux select-pane -t "$SESSION":0.1
 tmux split-window -v -t "$SESSION":0.1 \
     "echo '=== CURRENT TASK ==='; while true; do clear; echo '=== CURRENT TASK ==='; cat ${LOG_DIR}/current.json 2>/dev/null || echo '{\"status\": \"idle\"}'; sleep 1; done"
 
-# Layout
 tmux select-layout -t "$SESSION" tiled
 
-# Focus the input pane
-tmux select-pane -t "$SESSION":0.1
+# Force focus back to the input pane (pane 0)
+tmux select-pane -t "$SESSION":0.0
 
-# Attach
 tmux attach -t "$SESSION"
