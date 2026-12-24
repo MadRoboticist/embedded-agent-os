@@ -45,10 +45,18 @@ HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TX1 Local Agent</title>
 <style>
+* { box-sizing: border-box; }
 body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-system, system-ui, sans-serif; }
-.wrap { max-width: 720px; margin: 0 auto; padding: 8px; }
+.wrap { display: flex; flex-direction: column; gap: 10px; padding: 10px; min-height: 100vh; }
+.left { display: flex; flex-direction: column; min-width: 0; }
+.right { display: flex; flex-direction: column; min-width: 0; }
+@media (min-width: 720px) {
+  .wrap { flex-direction: row; align-items: stretch; height: 100vh; overflow: hidden; }
+  .left { flex: 1.25; overflow-y: auto; }
+  .right { flex: 1; min-height: 0; }
+}
 .video { position: relative; background: #000; border-radius: 10px; overflow: hidden; }
-.video img { width: 100%; display: block; }
+.video img { width: 100%; max-height: 75vh; object-fit: contain; display: block; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .pill { background: #1b2129; border: 1px solid #2c3642; border-radius: 999px; padding: 4px 10px; font-size: 13px; }
 .pill.ok { border-color: #2e7d4f; color: #9be7b5; }
@@ -56,11 +64,11 @@ body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-syste
 .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
 select, input, textarea { background: #171c22; color: #eee; border: 1px solid #33404d; border-radius: 8px; padding: 10px; font-size: 16px; }
 select { flex: 1; }
-input { flex: 1; }
-button { background: #263241; color: #fff; border: 1px solid #3a4a5c; border-radius: 8px; padding: 10px 12px; font-size: 15px; }
+input { flex: 1; min-width: 0; }
+button { background: #263241; color: #fff; border: 1px solid #3a4a5c; border-radius: 8px; padding: 10px 12px; font-size: 15px; white-space: nowrap; }
 button.grok { background: #3a2a55; border-color: #6b4fa0; }
 button.good { background: #1e3d2c; }
-#chat { background: #12161b; border-radius: 10px; padding: 8px; min-height: 160px; max-height: 45vh; overflow-y: auto; }
+#chat { background: #12161b; border-radius: 10px; padding: 8px; flex: 1; min-height: 200px; overflow-y: auto; }
 .msg { margin: 6px 0; padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; line-height: 1.35; }
 .you { background: #1d2a3a; margin-left: 18%; }
 .bot { background: #1a1f26; margin-right: 12%; }
@@ -69,25 +77,29 @@ button.good { background: #1e3d2c; }
 .small { font-size: 12px; color: #8b98a5; }
 </style></head>
 <body><div class="wrap">
-<div class="video"><img id="cam" src="/video_feed" alt="camera"></div>
-<div class="pills">
-  <span class="pill" id="detPill">detections: ...</span>
-  <span class="pill" id="fpsPill">fps: ...</span>
-  <span class="pill" id="llmPill">local LLM: ...</span>
-  <span class="pill" id="idxPill">index: ...</span>
+<div class="left">
+  <div class="video"><img id="cam" src="/video_feed" alt="camera"></div>
+  <div class="pills">
+    <span class="pill" id="detPill">detections: ...</span>
+    <span class="pill" id="fpsPill">fps: ...</span>
+    <span class="pill" id="llmPill">local LLM: ...</span>
+    <span class="pill" id="idxPill">index: ...</span>
+  </div>
+  <div class="small" id="detStatus"></div>
 </div>
-<div class="small" id="detStatus"></div>
-<div class="row">
-  <label class="small" for="idx">Weight index</label>
-  <select id="idx" onchange="switchIndex()"></select>
+<div class="right">
+  <div class="row">
+    <label class="small" for="idx">Weight index</label>
+    <select id="idx" onchange="switchIndex()"></select>
+  </div>
+  <div id="chat"></div>
+  <div class="row">
+    <input id="msg" placeholder="Ask the local agent..." autocomplete="off">
+    <button onclick="send(false)">Send</button>
+    <button class="grok" onclick="send(true)">Ask Grok</button>
+  </div>
+  <div class="small">Replies come from the local model. Grok is only used when you tap Ask Grok or start a message with /grok.</div>
 </div>
-<div id="chat"></div>
-<div class="row">
-  <input id="msg" placeholder="Ask the local agent..." autocomplete="off">
-  <button onclick="send(false)">Send</button>
-  <button class="grok" onclick="send(true)">Ask Grok</button>
-</div>
-<div class="small">Replies come from the local model. Grok is only used when you tap Ask Grok or start a message with /grok.</div>
 </div>
 <script>
 var last = null;
