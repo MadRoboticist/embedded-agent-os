@@ -6,18 +6,29 @@
 # Usage: bash jetson-native/setup_vlm.sh
 set -euo pipefail
 
-export PATH="/usr/local/cuda/bin:/opt/cmake-3.28.6/bin:/usr/local/bin:${PATH}"
+LLAMA_TAG="b5488"
+CMAKE_VER="3.28.6"
+SSD_ROOT=""
+if mountpoint -q /mnt/ssd 2>/dev/null; then
+    SSD_ROOT="/mnt/ssd"
+    sudo mkdir -p "$SSD_ROOT/build" "$SSD_ROOT/opt"
+    sudo chown -R "$USER:$USER" "$SSD_ROOT/build" "$SSD_ROOT/opt"
+    BUILD_DIR="${LLAMA_BUILD_DIR:-$SSD_ROOT/build/llama-vlm-${LLAMA_TAG}}"
+    CMAKE_DIR="$SSD_ROOT/opt/cmake-${CMAKE_VER}"
+else
+    BUILD_DIR="${LLAMA_BUILD_DIR:-$HOME/llama-vlm-${LLAMA_TAG}}"
+    CMAKE_DIR="/opt/cmake-${CMAKE_VER}"
+fi
+
+export PATH="/usr/local/cuda/bin:${CMAKE_DIR}/bin:/opt/cmake-${CMAKE_VER}/bin:/usr/local/bin:${PATH}"
 export LD_LIBRARY_PATH="/usr/local/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
 
-LLAMA_TAG="b5488"
-BUILD_DIR="${LLAMA_BUILD_DIR:-$HOME/llama-vlm-${LLAMA_TAG}}"
 MODELS_DIR="${AGENT_WEIGHTS_ROOT:-$HOME/ssd-weights}/models"
 
 SMOL_MODEL_NAME="SmolVLM-500M-Instruct-Q8_0.gguf"
 SMOL_MODEL_URL="https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/${SMOL_MODEL_NAME}"
 SMOL_MMPROJ_NAME="mmproj-SmolVLM-500M-Instruct-f16.gguf"
 SMOL_MMPROJ_URL="https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/${SMOL_MMPROJ_NAME}"
-CMAKE_VER="3.28.6"
 CMAKE_URL="https://github.com/Kitware/CMake/releases/download/v${CMAKE_VER}/cmake-${CMAKE_VER}-linux-aarch64.tar.gz"
 
 echo "============================================================"
@@ -25,8 +36,10 @@ echo " TX1 VLM Setup: llama.cpp ${LLAMA_TAG} (CUDA 10.2 sm_53) + SmolVLM-500M"
 echo "============================================================"
 
 # 1. Disk space & swap checks
-AVAIL_MB="$(df -Pm "$HOME" | awk 'NR==2 {print $4}')"
-echo "Free disk space in $HOME: ${AVAIL_MB} MB"
+mkdir -p "$(dirname "$BUILD_DIR")" "$MODELS_DIR"
+AVAIL_MB="$(df -Pm "$(dirname "$BUILD_DIR")" | awk 'NR==2 {print $4}')"
+echo "Build dir: $BUILD_DIR (${AVAIL_MB} MB free)"
+echo "Models dir: $MODELS_DIR ($(df -Pm "$MODELS_DIR" | awk 'NR==2 {print $4}') MB free)"
 if [ "${AVAIL_MB:-0}" -lt 1500 ]; then
     echo "ERROR: Need at least 1500 MB free (3000 MB recommended) to build llama.cpp and download SmolVLM."
     exit 1
@@ -79,17 +92,19 @@ PY
 
 CMAKE_BIN="$(command -v cmake || true)"
 if [ -z "$CMAKE_BIN" ] || ! cmake_ok "$CMAKE_BIN"; then
-    if cmake_ok "/opt/cmake-${CMAKE_VER}/bin/cmake"; then
+    if cmake_ok "${CMAKE_DIR}/bin/cmake"; then
+        CMAKE_BIN="${CMAKE_DIR}/bin/cmake"
+    elif cmake_ok "/opt/cmake-${CMAKE_VER}/bin/cmake"; then
         CMAKE_BIN="/opt/cmake-${CMAKE_VER}/bin/cmake"
     else
         echo ""
-        echo "=== Installing prebuilt CMake ${CMAKE_VER} (aarch64) ==="
-        TMP_TGZ="/tmp/cmake-${CMAKE_VER}-linux-aarch64.tar.gz"
+        echo "=== Installing prebuilt CMake ${CMAKE_VER} (aarch64) into ${CMAKE_DIR} ==="
+        TMP_TGZ="$(dirname "$BUILD_DIR")/cmake-${CMAKE_VER}-linux-aarch64.tar.gz"
         curl -fL --retry 3 -o "$TMP_TGZ" "$CMAKE_URL"
-        sudo mkdir -p "/opt/cmake-${CMAKE_VER}"
-        sudo tar -xzf "$TMP_TGZ" --strip-components=1 -C "/opt/cmake-${CMAKE_VER}"
+        mkdir -p "${CMAKE_DIR}" 2>/dev/null || sudo mkdir -p "${CMAKE_DIR}"
+        tar -xzf "$TMP_TGZ" --strip-components=1 -C "${CMAKE_DIR}" 2>/dev/null || sudo tar -xzf "$TMP_TGZ" --strip-components=1 -C "${CMAKE_DIR}"
         rm -f "$TMP_TGZ"
-        CMAKE_BIN="/opt/cmake-${CMAKE_VER}/bin/cmake"
+        CMAKE_BIN="${CMAKE_DIR}/bin/cmake"
         sudo ln -sf "$CMAKE_BIN" /usr/local/bin/cmake
     fi
 fi
