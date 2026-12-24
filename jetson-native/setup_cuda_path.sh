@@ -1,22 +1,30 @@
 #!/bin/bash
-# Add CUDA to PATH and LD_LIBRARY_PATH for this session and persist it.
+# Set up CUDA 10.2 path for this TX1 (JetPack 4.x).
 set -e
 
-CUDA_BIN=/usr/local/cuda/bin
-CUDA_LIB=/usr/local/cuda/lib64
+CUDA_DIR=/usr/local/cuda-10.2
 
-if [ -d "$CUDA_BIN" ]; then
-    if ! grep -q "/usr/local/cuda/bin" ~/.bashrc 2>/dev/null; then
-        echo "export PATH=/usr/local/cuda/bin:\$PATH" >> ~/.bashrc
-        echo "export LD_LIBRARY_PATH=/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-}" >> ~/.bashrc
-        echo "Added CUDA to ~/.bashrc"
-    else
-        echo "CUDA already in ~/.bashrc"
-    fi
-    export PATH=/usr/local/cuda/bin:$PATH
-    export LD_LIBRARY_PATH=/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}
-    echo "CUDA path set for this session"
-    nvcc --version || echo "nvcc still not found"
-else
-    echo "CUDA bin directory not found at $CUDA_BIN"
+if [ ! -d "$CUDA_DIR" ]; then
+    echo "CUDA 10.2 not found at $CUDA_DIR"
+    exit 1
 fi
+
+# Create the usual /usr/local/cuda symlink if missing
+if [ ! -e /usr/local/cuda ]; then
+    sudo ln -s "$CUDA_DIR" /usr/local/cuda
+    echo "Created /usr/local/cuda -> $CUDA_DIR"
+fi
+
+# Add to bashrc if not already there
+if ! grep -q "/usr/local/cuda/bin" ~/.bashrc 2>/dev/null; then
+    echo 'export PATH=/usr/local/cuda/bin:$PATH' >> ~/.bashrc
+    echo 'export LD_LIBRARY_PATH=/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}' >> ~/.bashrc
+    echo "Added CUDA to ~/.bashrc"
+fi
+
+# Apply for this session
+export PATH=/usr/local/cuda/bin:$PATH
+export LD_LIBRARY_PATH=/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}
+
+echo "CUDA ready:"
+nvcc --version
