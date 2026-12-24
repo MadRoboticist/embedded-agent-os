@@ -1,22 +1,57 @@
 # Working RTL8852BE (rtw89) WiFi on HP 255 15.6" G10
 
 **Hardware:** HP 255 15.6-inch G10 Notebook PC  
-**OS:** Ubuntu 18.04.6 (dual-boot)  
-**Kernel:** 5.15.220-0515220-generic (mainline)  
+**OS:** Ubuntu 18.04.6 (dual-boot with Windows)  
+**Original kernel:** Ubuntu 18.04 stock (4.15 series)  
+**Final kernel:** 5.15.220-0515220-generic (mainline)  
 **Chipset:** Realtek RTL8852BE (PCI ID 10ec:b852)  
 **Date verified:** 2026-12-23
 
 ## Why this matters
 This laptop is used to flash Jetson TX1 boards. JetPack / SDK Manager downloads are large (~24 GB). USB tethering was not viable for that volume of data. Without working onboard WiFi the only practical path to get the Jetson flash files was blocked. Getting a stable WiFi driver on this machine was the critical blocker for the TX1 work.
 
-## Problem
-Stock Ubuntu 18.04 + mainline 5.15 kernel has no working driver for the RTL8852BE. The mainline `lwfinger/rtw89` builds load but hang the system on any real use (`ip link`, `dmesg`, etc.).
+## Full path from stock 18.04
+
+### 1. Install mainline kernel 5.15.220
+Stock Ubuntu 18.04 does not have a usable rtw89 driver. The mainline 5.15 series is the oldest that the working out-of-tree drivers support.
+
+```bash
+cd /tmp
+wget https://kernel.ubuntu.com/mainline/v5.15.220/amd64/linux-image-unsigned-5.15.220-0515220-generic_5.15.220-0515220.202609030015_amd64.deb
+wget https://kernel.ubuntu.com/mainline/v5.15.220/amd64/linux-modules-5.15.220-0515220-generic_5.15.220-0515220.202609030015_amd64.deb
+wget https://kernel.ubuntu.com/mainline/v5.15.220/amd64/linux-headers-5.15.220-0515220_5.15.220-0515220.202609030015_all.deb
+wget https://kernel.ubuntu.com/mainline/v5.15.220/amd64/linux-headers-5.15.220-0515220-generic_5.15.220-0515220.202609030015_amd64.deb
+sudo dpkg -i linux-*.deb
+```
+
+(Header packages may fail on dependency; the image + modules are enough to boot. Headers are installed later inside the chroot for building the driver.)
+
+### 2. AMD GPU firmware boot hang (green_sardine_sdma.bin)
+After installing the mainline kernel the machine hung on boot with:
+```
+Failed to load firmware "amdgpu/green_sardine_sdma.bin"
+```
+Temporary recovery: at the GRUB menu press `e` on the 5.15 kernel entry and append to the `linux` line:
+```
+nomodeset modprobe.blacklist=amdgpu
+```
+Then boot (Ctrl+X or F10).
+
+Permanent fix once inside:
+```bash
+sudo apt install -y linux-firmware
+# or manually copy the missing blob from the linux-firmware git tree
+sudo update-initramfs -u
+```
+
+### 3. Problem with the driver
+Once on 5.15.220, the mainline `lwfinger/rtw89` builds load but hang the system on any real use (`ip link`, `dmesg`, etc.).
 
 ## Solution that worked
 Use the **a5a5aa555oo/rtw89** fork (explicitly maintained for kernels 5.15–6.5 and tested with RTL8852BE).
 
 ### Prerequisites
-- Mainline kernel 5.15.220 already installed and booting (with AMD GPU firmware fixed if needed).
+- Mainline kernel 5.15.220 already installed and booting (AMD GPU firmware fixed).
 - WiFi modules currently blacklisted or not loaded so the system is stable.
 - Firmware already present in `/lib/firmware/rtw89/` (see notes below).
 
@@ -95,4 +130,4 @@ wget https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
 sudo cp rtw8852b_fw*.bin /lib/firmware/rtw89/
 ```
 
-This sequence produced a stable, usable WiFi interface, which unblocked downloading the large JetPack packages needed to flash the Jetson TX1.
+This sequence (kernel upgrade + AMD firmware recovery + a5a5aa555oo driver) produced a stable, usable WiFi interface, which unblocked downloading the large JetPack packages needed to flash the Jetson TX1.
