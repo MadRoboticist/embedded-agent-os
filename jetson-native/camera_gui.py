@@ -18,40 +18,43 @@ FRAME = "/tmp/gui_frame.jpg"
 PORT = 8080
 
 def capture_loop():
+    # Continuous pipeline writes frames; we just keep it alive
+    cmd = [
+        "gst-launch-1.0", "-e",
+        "nvarguscamerasrc", "sensor-id=0", "!",
+        "video/x-raw(memory:NVMM),width=640,height=480,framerate=15/1", "!",
+        "nvvidconv", "!",
+        "jpegenc", "!",
+        "multifilesink", "location=" + FRAME, "max-files=1"
+    ]
     while True:
-        cmd = [
-            "gst-launch-1.0", "-e",
-            "nvarguscamerasrc", "sensor-id=0", "num-buffers=1", "!",
-            "video/x-raw(memory:NVMM),width=640,height=480,framerate=30/1", "!",
-            "nvvidconv", "!", "jpegenc", "!",
-            "filesink", "location=" + FRAME
-        ]
         try:
-            subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.call(cmd)
         except Exception:
             pass
-        time.sleep(0.5)
+        time.sleep(1)
 
 HTML = """<!DOCTYPE html>
 <html><head><title>TX1 Agent</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 body { font-family: sans-serif; margin: 10px; background: #111; color: #eee; }
-img { max-width: 100%; border: 1px solid #444; }
+img { max-width: 100%; border: 1px solid #444; background: #222; }
 #chat { height: 200px; overflow-y: auto; border: 1px solid #444; padding: 8px; margin: 10px 0; }
 input { width: 70%; padding: 8px; }
 button { padding: 8px 16px; }
 </style></head><body>
 <h3>TX1 Agent</h3>
-<img id="cam" src="/frame.jpg?t=0">
+<img id="cam" src="/frame.jpg?t=0" onerror="this.style.display='none'" onload="this.style.display='block'">
 <div id="chat"></div>
 <input id="msg" placeholder="type a message...">
 <button onclick="send()">Send</button>
 <script>
 function refresh() {
-  document.getElementById('cam').src = '/frame.jpg?t=' + Date.now();
+  var img = document.getElementById('cam');
+  img.src = '/frame.jpg?t=' + Date.now();
 }
-setInterval(refresh, 1000);
+setInterval(refresh, 500);
 function send() {
   var t = document.getElementById('msg').value;
   if (!t) return;
@@ -83,6 +86,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/frame"):
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             if os.path.exists(FRAME):
                 with open(FRAME, "rb") as f:
