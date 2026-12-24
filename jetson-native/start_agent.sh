@@ -1,5 +1,6 @@
 #!/bin/bash
-# Start the local llama-server (GPU) and the TX1 agent web UI.
+# Start the local llama-server (SmolVLM-500M VLM if installed, else Qwen2.5-0.5B)
+# and the TX1 agent web UI.
 # Usage: bash jetson-native/start_agent.sh
 set -uo pipefail
 
@@ -8,9 +9,11 @@ ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT"
 
 export LD_LIBRARY_PATH="/usr/local/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
+export ENABLE_YOLO="${ENABLE_YOLO:-0}"
 
-MODEL="$HOME/ssd-weights/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-INDEX="$HOME/ssd-weights/index.json"
+MODELS_DIR="${AGENT_WEIGHTS_ROOT:-$HOME/ssd-weights}/models"
+FALLBACK_MODEL="$MODELS_DIR/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+INDEX="${AGENT_WEIGHTS_ROOT:-$HOME/ssd-weights}/index.json"
 LLAMA_BIN="${LLAMA_SERVER:-/usr/local/bin/llama-server}"
 LLAMA_LOG="${LLAMA_LOG:-/tmp/llama-server-agent.log}"
 LLAMA_PID=""
@@ -33,14 +36,50 @@ health_ok() {
     curl -fs -o /dev/null --max-time 2 http://127.0.0.1:8080/health
 }
 
-if [ ! -f "$MODEL" ]; then
-    echo "Model not found: $MODEL"
-    echo "Run: bash jetson-native/setup_local_llm.sh"
-    exit 1
-fi
 if [ ! -x "$LLAMA_BIN" ]; then
     echo "llama-server not found: $LLAMA_BIN"
     exit 1
+fi
+
+HELP="$("$LLAMA_BIN" --help 2>&1 || true)"
+
+# Auto-detect SmolVLM-500M + mmproj + --mmproj support
+SMOL_MODEL=""
+for cand in "$MODELS_DIR"/SmolVLM-500M-Instruct-Q8_0.gguf "$MODELS_DIR"/SmolVLM-500M-Instruct-*.gguf; do
+    if [ -f "$cand" ]; then
+        SMOL_MODEL="$cand"
+        break
+    fi
+done
+
+SMOL_MMPROJ=""
+for cand in "$MODELS_DIR"/mmproj-SmolVLM-500M-Instruct-f16.gguf "$MODELS_DIR"/mmproj-SmolVLM-500M-Instruct-*.gguf; do
+    if [ -f "$cand" ]; then
+        SMOL_MMPROJ="$cand"
+        break
+    fi
+done
+
+USE_VLM=0
+if [ -n "$SMOL_MODEL" ] && [ -n "$SMOL_MMPROJ" ] && echo "$HELP" | grep -q -- "--mmproj"; then
+    USE_VLM=1
+    MODEL="$SMOL_MODEL"
+    CTX_SIZE=2048
+    export AGENT_VLM_MODE=1
+    export AGENT_MODEL_LABEL="SmolVLM-500M"
+    echo "VLM mode enabled: $(basename "$SMOL_MODEL") + $(basename "$SMOL_MMPROJ")"
+else
+    MODEL="$FALLBACK_MODEL"
+    CTX_SIZE=1024
+    export AGENT_VLM_MODE=0
+    export AGENT_MODEL_LABEL="Qwen-0.5B"
+    if [ ! -f "$MODEL" ]; then
+        echo "Model not found: $MODEL"
+        echo "Run: bash jetson-native/setup_vlm.sh  (for SmolVLM-500M VLM)"
+        echo "  or bash jetson-native/setup_local_llm.sh  (for Qwen2.5-0.5B)"
+        exit 1
+    fi
+    echo "Fallback LLM mode: $(basename "$MODEL") (run bash jetson-native/setup_vlm.sh for SmolVLM-500M)"
 fi
 
 python3 "$HERE/weight_index.py" >/dev/null || true
@@ -49,7 +88,6 @@ if health_ok; then
     echo "llama-server already running on 127.0.0.1:8080; reusing it."
 else
     LORA_ARGS=()
-    HELP="$("$LLAMA_BIN" --help 2>&1 || true)"
     if echo "$HELP" | grep -q -- "--lora"; then
         while IFS= read -r p; do
             [ -n "$p" ] || continue
@@ -92,11 +130,17 @@ PY
         fi
     fi
 
+    MMPROJ_ARGS=()
+    if [ "$USE_VLM" -eq 1 ]; then
+        MMPROJ_ARGS=(--mmproj "$SMOL_MMPROJ")
+    fi
+
     echo "Starting llama-server..."
     "$LLAMA_BIN" \
         -m "$MODEL" \
+        ${MMPROJ_ARGS[@]+"${MMPROJ_ARGS[@]}"} \
         -ngl 99 \
-        -c 1024 \
+        -c "$CTX_SIZE" \
         -b 256 \
         --no-mmap \
         --host 127.0.0.1 \

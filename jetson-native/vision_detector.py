@@ -41,6 +41,7 @@ CSI_PIPELINE = (
     "appsink drop=1 max-buffers=1 sync=false"
 )
 
+ENABLE_YOLO = os.environ.get("ENABLE_YOLO", "0") == "1"
 CONF_THRESH = float(os.environ.get("DETECTOR_CONF", "0.35"))
 NMS_THRESH = float(os.environ.get("DETECTOR_NMS", "0.45"))
 
@@ -339,8 +340,9 @@ class VisionSystem(object):
         self.camera_ok = False
         self.camera_source = None
         self.camera_error = ""
+        self.yolo_enabled = ENABLE_YOLO
         self.detector_ok = False
-        self.detector_status = "not started"
+        self.detector_status = "YOLO disabled (VLM vision mode)" if not self.yolo_enabled else "not started"
         self.capture_fps = 0.0
         self.detect_fps = 0.0
         self.running = False
@@ -351,10 +353,16 @@ class VisionSystem(object):
         t1 = threading.Thread(target=self._capture_loop)
         t1.daemon = True
         t1.start()
-        t2 = threading.Thread(target=self._detect_loop)
-        t2.daemon = True
-        t2.start()
-        self._threads = [t1, t2]
+        threads = [t1]
+        if self.yolo_enabled:
+            t2 = threading.Thread(target=self._detect_loop)
+            t2.daemon = True
+            t2.start()
+            threads.append(t2)
+        else:
+            self.detector_ok = False
+            self.detector_status = "YOLO disabled (VLM vision mode)"
+        self._threads = threads
 
     def stop(self):
         self.running = False
@@ -501,12 +509,31 @@ class VisionSystem(object):
         with self.lock:
             return self.latest_jpeg
 
+    def get_latest_raw_jpeg(self, max_width=512, quality=80):
+        """Return a clean, resized JPEG of the newest raw camera frame for VLM input."""
+        with self.lock:
+            frame = None if self.latest_frame is None else self.latest_frame.copy()
+        if frame is None:
+            return None
+        try:
+            import cv2
+        except Exception:
+            return None
+        h, w = frame.shape[:2]
+        if max_width and w > int(max_width):
+            scale = float(max_width) / float(w)
+            nh = max(1, int(round(h * scale)))
+            frame = cv2.resize(frame, (int(max_width), nh), interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+        return jpg.tobytes() if ok else None
+
     def get_latest_detections(self):
         with self.lock:
             dets = list(self.detections)
         return {
             "detections": dets,
             "status": self.detector_status if self.camera_ok or self.detector_ok else (self.camera_error or self.detector_status),
+            "yolo_enabled": self.yolo_enabled,
             "detector_ok": self.detector_ok,
             "camera_ok": self.camera_ok,
             "camera_source": self.camera_source,

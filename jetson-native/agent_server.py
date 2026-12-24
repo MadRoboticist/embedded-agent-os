@@ -2,10 +2,11 @@
 """
 TX1 local agent web UI + API on port 8888.
 
-  GET  /              mobile-friendly dark UI
+  GET  /              mobile-friendly dark UI (camera left, chat right)
   GET  /video_feed    MJPEG stream
-  GET  /api/status    detections, indices, llama health, detector status
-  POST /api/chat      local indexed-weights agent; Grok only if ask_grok or /grok
+  GET  /api/status    camera, VLM/LLM health, indices, active overlays
+  POST /api/chat      local indexed-weights VLM/LLM; Grok only if ask_grok or /grok
+  POST /api/overlay   set or clear live SVG video overlays
   POST /api/feedback  save good / correction examples
   POST /api/index     switch active index or add a new one
 
@@ -28,10 +29,13 @@ import agent_router
 import vision_detector
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
+MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
 
 VISION = None
 HISTORY = []
 HISTORY_LOCK = threading.Lock()
+OVERLAYS = []
+OVERLAY_LOCK = threading.Lock()
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -55,9 +59,11 @@ body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-syste
   .left { flex: 1.25; overflow-y: auto; }
   .right { flex: 1; min-height: 0; }
 }
-.video { position: relative; background: #000; border-radius: 10px; overflow: hidden; }
-.video img { width: 100%; max-height: 75vh; object-fit: contain; display: block; }
-.pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.video { position: relative; background: #000; border-radius: 10px; overflow: hidden; display: flex; justify-content: center; align-items: center; }
+.video-stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+.video-stage img { width: 100%; max-height: 75vh; object-fit: contain; display: block; }
+.video-stage svg#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
 .pill { background: #1b2129; border: 1px solid #2c3642; border-radius: 999px; padding: 4px 10px; font-size: 13px; }
 .pill.ok { border-color: #2e7d4f; color: #9be7b5; }
 .pill.warn { border-color: #8a6d1f; color: #f0d27a; }
@@ -65,7 +71,8 @@ body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-syste
 select, input, textarea { background: #171c22; color: #eee; border: 1px solid #33404d; border-radius: 8px; padding: 10px; font-size: 16px; }
 select { flex: 1; }
 input { flex: 1; min-width: 0; }
-button { background: #263241; color: #fff; border: 1px solid #3a4a5c; border-radius: 8px; padding: 10px 12px; font-size: 15px; white-space: nowrap; }
+button { background: #263241; color: #fff; border: 1px solid #3a4a5c; border-radius: 8px; padding: 10px 12px; font-size: 15px; white-space: nowrap; cursor: pointer; }
+button.mini { padding: 4px 10px; font-size: 13px; border-radius: 999px; }
 button.grok { background: #3a2a55; border-color: #6b4fa0; }
 button.good { background: #1e3d2c; }
 #chat { background: #12161b; border-radius: 10px; padding: 8px; flex: 1; min-height: 200px; overflow-y: auto; }
@@ -78,12 +85,18 @@ button.good { background: #1e3d2c; }
 </style></head>
 <body><div class="wrap">
 <div class="left">
-  <div class="video"><img id="cam" src="/video_feed" alt="camera"></div>
+  <div class="video">
+    <div class="video-stage">
+      <img id="cam" src="/video_feed" alt="camera">
+      <svg id="overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+    </div>
+  </div>
   <div class="pills">
-    <span class="pill" id="detPill">detections: ...</span>
+    <span class="pill" id="modelPill">model: ...</span>
     <span class="pill" id="fpsPill">fps: ...</span>
-    <span class="pill" id="llmPill">local LLM: ...</span>
+    <span class="pill" id="ovPill">overlays: 0</span>
     <span class="pill" id="idxPill">index: ...</span>
+    <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
   </div>
   <div class="small" id="detStatus"></div>
 </div>
@@ -94,7 +107,7 @@ button.good { background: #1e3d2c; }
   </div>
   <div id="chat"></div>
   <div class="row">
-    <input id="msg" placeholder="Ask the local agent..." autocomplete="off">
+    <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
     <button onclick="send(false)">Send</button>
     <button class="grok" onclick="send(true)">Ask Grok</button>
   </div>
@@ -104,10 +117,95 @@ button.good { background: #1e3d2c; }
 <script>
 var last = null;
 var manualIndex = "";
+var lastOverlaySig = "";
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, function(c) {
-    return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
   });
+}
+function svgEl(tag, attrs) {
+  var el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (var k in attrs) {
+    if (attrs.hasOwnProperty(k)) el.setAttribute(k, String(attrs[k]));
+  }
+  return el;
+}
+function drawTag(svg, x, y, text, color) {
+  if (!text) return;
+  var padX = 8, h = 30;
+  var w = Math.max(48, text.length * 13 + padX * 2);
+  var rx = Math.max(4, Math.min(1000 - w - 4, x));
+  var ry = Math.max(4, Math.min(1000 - h - 4, y));
+  svg.appendChild(svgEl("rect", {
+    x: rx, y: ry, width: w, height: h, rx: 6,
+    fill: "rgba(13,15,18,0.82)", stroke: color, "stroke-width": 2
+  }));
+  var t = svgEl("text", {
+    x: rx + padX, y: ry + 21, fill: "#ffffff",
+    "font-size": 20, "font-family": "-apple-system,system-ui,sans-serif", "font-weight": "600"
+  });
+  t.textContent = text;
+  svg.appendChild(t);
+}
+function renderOverlays(items) {
+  items = Array.isArray(items) ? items : [];
+  var sig = JSON.stringify(items);
+  if (sig === lastOverlaySig) return;
+  lastOverlaySig = sig;
+  var svg = document.getElementById("overlay");
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  var defs = svgEl("defs", {});
+  items.forEach(function(it, idx) {
+    var col = it.color || "#38bdf8";
+    if (it.type === "arrow") {
+      var m = svgEl("marker", {
+        id: "ah-" + idx, markerWidth: 10, markerHeight: 10,
+        refX: 8, refY: 5, orient: "auto", markerUnits: "strokeWidth"
+      });
+      m.appendChild(svgEl("path", { d: "M0,1 L9,5 L0,9 z", fill: col }));
+      defs.appendChild(m);
+    }
+  });
+  svg.appendChild(defs);
+  items.forEach(function(it, idx) {
+    var col = it.color || "#38bdf8";
+    if (it.type === "box") {
+      svg.appendChild(svgEl("rect", {
+        x: it.x, y: it.y, width: it.w, height: it.h, rx: 8,
+        fill: col, "fill-opacity": 0.14, stroke: col, "stroke-width": 4
+      }));
+      if (it.label) drawTag(svg, it.x, it.y - 34, it.label, col);
+    } else if (it.type === "circle") {
+      svg.appendChild(svgEl("circle", {
+        cx: it.x, cy: it.y, r: it.r,
+        fill: col, "fill-opacity": 0.14, stroke: col, "stroke-width": 4
+      }));
+      if (it.label) drawTag(svg, it.x - it.r, it.y - it.r - 34, it.label, col);
+    } else if (it.type === "arrow") {
+      svg.appendChild(svgEl("line", {
+        x1: it.x1, y1: it.y1, x2: it.x2, y2: it.y2,
+        stroke: col, "stroke-width": 5, "stroke-linecap": "round",
+        "marker-end": "url(#ah-" + idx + ")"
+      }));
+      if (it.label) drawTag(svg, (it.x1 + it.x2) / 2, (it.y1 + it.y2) / 2 - 34, it.label, col);
+    } else if (it.type === "label") {
+      drawTag(svg, it.x, it.y, it.label || "", col);
+    }
+  });
+  var pill = document.getElementById("ovPill");
+  if (pill) {
+    pill.innerText = "overlays: " + items.length;
+    pill.className = "pill" + (items.length ? " ok" : "");
+  }
+}
+function clearOverlay() {
+  fetch('/api/overlay', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({clear: true})
+  }).then(function(r){ return r.json(); }).then(function(res) {
+    renderOverlays(res.overlays || []);
+  }).catch(function(){});
 }
 function addMsg(role, text, meta) {
   var chat = document.getElementById('chat');
@@ -120,17 +218,22 @@ function addMsg(role, text, meta) {
 }
 function refresh() {
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
-    var dets = s.detections || [];
-    var counts = {};
-    dets.forEach(function(d){ counts[d.label] = (counts[d.label] || 0) + 1; });
-    var parts = Object.keys(counts).map(function(k){ return counts[k] > 1 ? counts[k] + ' ' + k : k; });
-    document.getElementById('detPill').innerText = parts.length ? parts.join(', ') : 'no objects';
+    var mp = document.getElementById('modelPill');
+    var prefix = s.vlm_mode ? 'VLM: ' : 'LLM: ';
+    var lbl = s.model_label || (s.vlm_mode ? 'SmolVLM-500M' : 'Qwen-0.5B');
+    mp.innerText = prefix + lbl + (s.llama_ok ? '' : ' (offline)');
+    mp.className = 'pill ' + (s.llama_ok ? 'ok' : 'warn');
     document.getElementById('fpsPill').innerText = 'cam ' + (s.camera_fps || 0) + ' fps' + (s.detector_ok ? ' / det ' + (s.detect_fps || 0) + ' fps' : '');
-    var llm = document.getElementById('llmPill');
-    llm.innerText = s.llama_ok ? 'local LLM: ready' : 'local LLM: offline';
-    llm.className = 'pill ' + (s.llama_ok ? 'ok' : 'warn');
     document.getElementById('idxPill').innerText = 'index: ' + (s.active_index || '-');
-    document.getElementById('detStatus').innerText = s.detector_status || '';
+    if (s.yolo_enabled && s.detections && s.detections.length) {
+      var counts = {};
+      s.detections.forEach(function(d){ counts[d.label] = (counts[d.label] || 0) + 1; });
+      var parts = Object.keys(counts).map(function(k){ return counts[k] > 1 ? counts[k] + ' ' + k : k; });
+      document.getElementById('detStatus').innerText = 'YOLO: ' + parts.join(', ');
+    } else {
+      document.getElementById('detStatus').innerText = s.camera_ok ? (s.vlm_mode ? 'Live VLM vision ready' : 'Camera live (fallback LLM mode)') : (s.detector_status || 'Waiting for camera...');
+    }
+    renderOverlays(s.overlays || []);
     var sel = document.getElementById('idx');
     var names = (s.indices || []).map(function(i){ return i.id; });
     if (sel.options.length !== names.length + 1) {
@@ -163,9 +266,13 @@ function send(grok) {
     .then(function(r){ return r.json(); })
     .then(function(res) {
       pending.childNodes[0].nodeValue = res.reply || res.error || '(no reply)';
+      if (res.overlays && res.overlays.length) {
+        renderOverlays(res.overlays);
+      }
       var meta = document.createElement('div');
       meta.className = 'meta';
-      meta.innerText = (res.source || '') + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '');
+      var ovNote = (res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '';
+      meta.innerText = (res.source || '') + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote;
       pending.appendChild(meta);
       last = {prompt: t.replace(/^[/]grok\s*/i, ''), response: res.reply || '', index: res.index || ''};
       var fb = document.createElement('div');
@@ -217,6 +324,23 @@ def _json_body(handler):
     return data if isinstance(data, dict) else {}
 
 
+def set_overlays(items):
+    norm = []
+    if isinstance(items, list):
+        for it in items:
+            n = agent_router._normalize_overlay_item(it)
+            if n is not None:
+                norm.append(n)
+    with OVERLAY_LOCK:
+        OVERLAYS[:] = norm
+        return list(OVERLAYS)
+
+
+def get_overlays():
+    with OVERLAY_LOCK:
+        return list(OVERLAYS)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -255,6 +379,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/chat":
             self._chat(data)
             return
+        if path == "/api/overlay":
+            self._overlay(data)
+            return
         if path == "/api/feedback":
             self._feedback(data)
             return
@@ -290,16 +417,36 @@ class Handler(BaseHTTPRequestHandler):
         ask = bool(data.get("ask_grok"))
         override = data.get("index") or None
         dets = VISION.get_latest_detections() if VISION else None
+        img = VISION.get_latest_raw_jpeg(max_width=512, quality=80) if VISION else None
         with HISTORY_LOCK:
             hist = list(HISTORY)
-        result = agent_router.handle_chat(text, ask_grok_flag=ask, index_override=override,
-                                          detections=dets, history=hist)
+        result = agent_router.handle_chat(
+            text,
+            ask_grok_flag=ask,
+            index_override=override,
+            detections=dets,
+            history=hist,
+            image_jpeg=img,
+        )
+        if result.get("overlays"):
+            set_overlays(result["overlays"])
         if result.get("reply"):
             with HISTORY_LOCK:
                 HISTORY.append({"role": "user", "content": text})
                 HISTORY.append({"role": "assistant", "content": result["reply"]})
                 del HISTORY[:-8]
         self._json(result)
+
+    def _overlay(self, data):
+        if data.get("clear"):
+            ov = set_overlays([])
+            self._json({"ok": True, "overlays": ov})
+            return
+        if "overlays" in data and isinstance(data.get("overlays"), list):
+            ov = set_overlays(data["overlays"])
+            self._json({"ok": True, "overlays": ov})
+            return
+        self._json({"ok": True, "overlays": get_overlays()})
 
     def _feedback(self, data):
         kind = data.get("type") or "good"
@@ -350,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
 def status():
     dets = VISION.get_latest_detections() if VISION else {
         "detections": [], "status": "vision not started", "detector_ok": False,
-        "camera_ok": False, "camera_fps": 0, "detect_fps": 0,
+        "yolo_enabled": False, "camera_ok": False, "camera_fps": 0, "detect_fps": 0,
     }
     active = weight_index.get_active() or {}
     indices = []
@@ -368,6 +515,9 @@ def status():
         "indices": indices,
         "llama_ok": weight_index.llama_health(),
         "loaded_loras": weight_index.get_lora_adapters(),
+        "vlm_mode": agent_router.VLM_MODE,
+        "model_label": MODEL_LABEL,
+        "overlays": get_overlays(),
     })
     return out
 
@@ -378,7 +528,7 @@ def main():
     VISION = vision_detector.get_vision()
     VISION.start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print("TX1 agent UI on port %d" % PORT)
+    print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

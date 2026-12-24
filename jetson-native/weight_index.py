@@ -59,13 +59,31 @@ STARTER_INDICES = [
     {
         "id": "vision_scene",
         "name": "vision_scene",
-        "description": "Questions about what the camera sees: objects, people, the scene.",
+        "description": "Questions about what the camera sees: objects, people, tools, parts, text, or the scene.",
         "path": "",
         "system_prompt": (
-            "You are the vision voice of a Jetson TX1 robot. You are given a list of "
-            "objects detected by the onboard camera detector. Describe what is in view "
-            "using only that list. If the list is empty or missing, say you do not see "
-            "anything recognized. Keep it to one to three sentences."
+            "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. "
+            "Answer clearly in one to three sentences based on what you actually see. "
+            "Whenever pointing something out on the video helps answer the user, append a single line at the very end:\n"
+            "OVERLAY: [{\"type\":\"box\",\"x\":250,\"y\":300,\"w\":200,\"h\":150,\"label\":\"item\",\"color\":\"#38bdf8\"}]\n"
+            "Supported overlay shapes in normalized 0..1000 image coordinates: "
+            "box (x,y,w,h), circle (x,y,r), arrow (x1,y1,x2,y2), label (x,y,label). "
+            "Only include OVERLAY if pointing something out helps."
+        ),
+        "tools": ["camera"],
+        "scale": 1.0,
+    },
+    {
+        "id": "vision_overlay",
+        "name": "vision_overlay",
+        "description": "Pointing out, highlighting, circling, locating, or labeling things directly on the live camera video.",
+        "path": "",
+        "system_prompt": (
+            "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. "
+            "Answer in one or two short sentences and ALWAYS append a single OVERLAY line at the very end "
+            "highlighting what the user asked about in normalized 0..1000 coordinates (0,0 top-left; 1000,1000 bottom-right):\n"
+            "OVERLAY: [{\"type\":\"box\",\"x\":250,\"y\":300,\"w\":200,\"h\":150,\"label\":\"item\",\"color\":\"#38bdf8\"}]\n"
+            "Supported shapes: box (x,y,w,h), circle (x,y,r), arrow (x1,y1,x2,y2), label (x,y,label)."
         ),
         "tools": ["camera"],
         "scale": 1.0,
@@ -84,7 +102,6 @@ STARTER_INDICES = [
         "scale": 1.0,
     },
 ]
-
 
 def _examples_path(index_id):
     return os.path.join(DATASETS_DIR, index_id + ".jsonl")
