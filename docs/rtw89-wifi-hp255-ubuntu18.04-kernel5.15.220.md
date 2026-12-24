@@ -6,6 +6,9 @@
 **Chipset:** Realtek RTL8852BE (PCI ID 10ec:b852)  
 **Date verified:** 2026-12-23
 
+## Why this matters
+This laptop is used to flash Jetson TX1 boards. JetPack / SDK Manager downloads are large (~24 GB). USB tethering was not viable for that volume of data. Without working onboard WiFi the only practical path to get the Jetson flash files was blocked. Getting a stable WiFi driver on this machine was the critical blocker for the TX1 work.
+
 ## Problem
 Stock Ubuntu 18.04 + mainline 5.15 kernel has no working driver for the RTL8852BE. The mainline `lwfinger/rtw89` builds load but hang the system on any real use (`ip link`, `dmesg`, etc.).
 
@@ -92,4 +95,4 @@ wget https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
 sudo cp rtw8852b_fw*.bin /lib/firmware/rtw89/
 ```
 
-This sequence produced a stable, usable WiFi interface.
+This sequence produced a stable, usable WiFi interface, which unblocked downloading the large JetPack packages needed to flash the Jetson TX1.
