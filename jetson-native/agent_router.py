@@ -8,8 +8,9 @@ Two-pass indexed-weights agent for the Jetson TX1 (VLM + overlay capable).
             live camera JPEG (when VLM mode is active) or detector summary.
             Extracts any OVERLAY: [...] JSON block for live video drawing.
 
-Grok (xAI) is called ONLY when the user explicitly asks: message starts with
-"/grok" or the caller passes ask_grok=True (the "Ask Grok" button).
+Grok (xAI) and Claude (Anthropic) are called ONLY when the user explicitly asks:
+message starts with "/grok" or "/claude", or the caller passes ask_grok=True
+or ask_claude=True (the "Ask Grok" / "Ask Claude" buttons).
 
 Python 3.6 compatible. Stdlib only.
 """
@@ -31,6 +32,9 @@ XAI_KEY_PATH = os.path.expanduser("~/.config/agent/xai_key")
 XAI_URL = "https://api.x.ai/v1/chat/completions"
 XAI_MODEL = os.environ.get("XAI_MODEL", "grok-3")
 XAI_VISION_MODEL = os.environ.get("XAI_VISION_MODEL", "grok-2-vision-1212")
+ANTHROPIC_KEY_PATH = os.path.expanduser("~/.config/agent/anthropic_key")
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-20250514")
 
 # llama-server handles one slot on the TX1; serialize route/swap/execute.
 LLM_LOCK = threading.RLock()
@@ -240,6 +244,19 @@ def strip_grok_prefix(text):
     t = (text or "").strip()
     if t.lower().startswith("/grok"):
         t = t[5:].lstrip(" :,-")
+    return t
+
+
+def wants_claude(text, ask_claude=False):
+    if ask_claude:
+        return True
+    return (text or "").strip().lower().startswith("/claude")
+
+
+def strip_claude_prefix(text):
+    t = (text or "").strip()
+    if t.lower().startswith("/claude"):
+        t = t[7:].lstrip(" :,-")
     return t
 
 
@@ -456,15 +473,112 @@ def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=N
     return parse_overlays(raw_reply)
 
 
+def _get_anthropic_key():
+    env_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    if env_key:
+        return env_key
+    if os.path.exists(ANTHROPIC_KEY_PATH):
+        with open(ANTHROPIC_KEY_PATH) as f:
+            key = f.read().strip()
+        if key:
+            return key
+    raise RuntimeError(
+        "No Anthropic API key found. Set ANTHROPIC_API_KEY or save it with: "
+        "mkdir -p ~/.config/agent && echo 'sk-ant-...' > ~/.config/agent/anthropic_key && chmod 600 ~/.config/agent/anthropic_key"
+    )
+
+
+def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg=None):
+    """Explicit-only Anthropic Messages API call. Caller must have checked wants_claude()."""
+    key = _get_anthropic_key()
+    attach_img = bool(image_jpeg)
+    system = (
+        "You are helping a small robot running on a Jetson TX1. "
+        "Answer briefly and practically."
+    )
+    if use_vision or attach_img:
+        system = system + "\n" + OVERLAY_INSTRUCTIONS
+
+    messages = []
+    if history:
+        for h in history[-6:]:
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
+                role = h["role"]
+                content_str = str(h["content"])[:800]
+                if messages and messages[-1]["role"] == role:
+                    messages[-1]["content"] = messages[-1]["content"] + "\n" + content_str
+                else:
+                    messages.append({"role": role, "content": content_str})
+        if messages and messages[0]["role"] != "user":
+            messages = messages[1:]
+
+    user_text = text
+    det_list = (detections or {}).get("detections") if isinstance(detections, dict) else detections
+    if det_list:
+        user_text += "\n[" + _detections_text(detections) + "]"
+    elif use_vision and not attach_img:
+        user_text += "\n[" + _detections_text(detections) + "]"
+
+    if attach_img:
+        b64 = base64.b64encode(image_jpeg).decode("ascii")
+        user_content = [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/jpeg",
+                    "data": b64,
+                },
+            },
+            {"type": "text", "text": user_text},
+        ]
+    else:
+        user_content = user_text
+
+    if messages and messages[-1]["role"] == "user":
+        messages.append({"role": "assistant", "content": "Understood."})
+    messages.append({"role": "user", "content": user_content})
+
+    data = {
+        "model": CLAUDE_MODEL,
+        "max_tokens": 512,
+        "system": system,
+        "messages": messages,
+        "temperature": 0.3,
+    }
+    headers = {
+        "x-api-key": key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    result = _post_json(ANTHROPIC_URL, data, headers=headers, timeout=60)
+    blocks = result.get("content") or []
+    parts = []
+    for b in blocks:
+        if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
+            parts.append(b["text"])
+    raw_reply = "\n".join(parts).strip()
+    if not raw_reply:
+        raise RuntimeError("unexpected Anthropic reply: %s" % str(result)[:200])
+    return parse_overlays(raw_reply)
+
+
 def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
-                history=None, image_jpeg=None, vlm_mode=None):
+                history=None, image_jpeg=None, vlm_mode=None, ask_claude_flag=False):
     """Full loop. Returns a dict suitable for JSON."""
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
     text = (text or "").strip()
-    explicit_grok = wants_grok(text, ask_grok_flag)
-    clean = strip_grok_prefix(text) if explicit_grok else text
+    explicit_claude = wants_claude(text, ask_claude_flag)
+    explicit_grok = (not explicit_claude) and wants_grok(text, ask_grok_flag)
+    explicit_cloud = explicit_claude or explicit_grok
+    if explicit_claude:
+        clean = strip_claude_prefix(text)
+    elif explicit_grok:
+        clean = strip_grok_prefix(text)
+    else:
+        clean = text
     if not clean:
-        clean = "What do you see?" if explicit_grok else ""
+        clean = "What do you see?" if explicit_cloud else ""
     if not clean:
         return {"reply": "", "overlays": [], "error": "empty message"}
 
@@ -476,13 +590,43 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 uv = ("camera" in (entry.get("tools") or [])) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
                 decision = {"index": entry["id"], "use_vision": uv, "method": "manual"}
             else:
-                decision = keyword_route(clean) if explicit_grok else route(clean)
+                decision = keyword_route(clean) if explicit_cloud else route(clean)
         else:
-            decision = keyword_route(clean) if explicit_grok else route(clean)
+            decision = keyword_route(clean) if explicit_cloud else route(clean)
 
         index_id = decision["index"]
         use_vision = bool(decision.get("use_vision"))
         weight_index.set_active_quiet(index_id)
+
+        if explicit_claude:
+            claude_vision = use_vision or bool(image_jpeg) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+            try:
+                reply, overlays = ask_claude(clean, detections, claude_vision, history, image_jpeg=image_jpeg)
+                source = "claude"
+                error = None
+            except Exception as e:
+                reply = "Claude request failed: %s" % e
+                overlays = []
+                source = "claude"
+                error = str(e)
+            weight_index.log_example(index_id, {
+                "type": "claude",
+                "prompt": clean,
+                "response": reply,
+                "overlays": overlays,
+                "use_vision": claude_vision,
+                "detections": _detections_text(detections) if claude_vision else "",
+            })
+            return {
+                "reply": reply,
+                "overlays": overlays,
+                "source": source,
+                "index": index_id,
+                "use_vision": claude_vision,
+                "vlm_mode": is_vlm,
+                "route_method": decision.get("method"),
+                "error": error,
+            }
 
         if explicit_grok:
             grok_vision = use_vision or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)

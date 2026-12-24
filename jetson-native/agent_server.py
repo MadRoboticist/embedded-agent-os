@@ -5,7 +5,7 @@ TX1 local agent web UI + API on port 8888.
   GET  /              mobile-friendly dark UI (camera left, chat right)
   GET  /video_feed    MJPEG stream
   GET  /api/status    camera, VLM/LLM health, indices, active overlays
-  POST /api/chat      local indexed-weights VLM/LLM; Grok only if ask_grok or /grok
+  POST /api/chat      local indexed-weights VLM/LLM; Grok/Claude only if explicit
   POST /api/overlay   set or clear live SVG video overlays
   POST /api/feedback  save good / correction examples
   POST /api/index     switch active index or add a new one
@@ -74,6 +74,7 @@ input { flex: 1; min-width: 0; }
 button { background: #263241; color: #fff; border: 1px solid #3a4a5c; border-radius: 8px; padding: 10px 12px; font-size: 15px; white-space: nowrap; cursor: pointer; }
 button.mini { padding: 4px 10px; font-size: 13px; border-radius: 999px; }
 button.grok { background: #3a2a55; border-color: #6b4fa0; }
+button.claude { background: #3f2e1f; border-color: #9c6b3b; }
 button.good { background: #1e3d2c; }
 #chat { background: #12161b; border-radius: 10px; padding: 8px; flex: 1; min-height: 200px; overflow-y: auto; }
 .msg { margin: 6px 0; padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; line-height: 1.35; }
@@ -108,10 +109,11 @@ button.good { background: #1e3d2c; }
   <div id="chat"></div>
   <div class="row">
     <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
-    <button onclick="send(false)">Send</button>
-    <button class="grok" onclick="send(true)">Ask Grok</button>
+    <button onclick="send('local')">Send</button>
+    <button class="grok" onclick="send('grok')">Ask Grok</button>
+    <button class="claude" onclick="send('claude')">Ask Claude</button>
   </div>
-  <div class="small">Replies come from the local model. Grok is only used when you tap Ask Grok or start a message with /grok.</div>
+  <div class="small">Replies come from the local model. Grok and Claude are only used when you tap their button or start a message with /grok or /claude.</div>
 </div>
 </div>
 <script>
@@ -254,15 +256,18 @@ function switchIndex() {
   fetch('/api/index', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({index: v})})
     .then(function(r){ return r.json(); }).then(function(){ refresh(); });
 }
-function send(grok) {
+function send(target) {
   var inp = document.getElementById('msg');
   var t = inp.value.trim();
   if (!t) return;
   inp.value = '';
+  var askGrok = (target === 'grok' || target === true);
+  var askClaude = (target === 'claude');
   addMsg('you', t);
-  var pending = addMsg('bot', grok ? 'Asking Grok...' : 'Thinking locally...');
+  var waitTxt = askClaude ? 'Asking Claude...' : (askGrok ? 'Asking Grok...' : 'Thinking locally...');
+  var pending = addMsg('bot', waitTxt);
   fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({message: t, ask_grok: !!grok, index: manualIndex || null})})
+    body: JSON.stringify({message: t, ask_grok: askGrok, ask_claude: askClaude, index: manualIndex || null})})
     .then(function(r){ return r.json(); })
     .then(function(res) {
       pending.childNodes[0].nodeValue = res.reply || res.error || '(no reply)';
@@ -274,7 +279,7 @@ function send(grok) {
       var ovNote = (res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '';
       meta.innerText = (res.source || '') + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote;
       pending.appendChild(meta);
-      last = {prompt: t.replace(/^[/]grok\s*/i, ''), response: res.reply || '', index: res.index || ''};
+      last = {prompt: t.replace(/^[/](grok|claude)\s*/i, ''), response: res.reply || '', index: res.index || ''};
       var fb = document.createElement('div');
       fb.className = 'fb';
       var g = document.createElement('button');
@@ -303,7 +308,7 @@ function feedback(kind, item, fb) {
     .then(function(res){ fb.innerHTML = '<span class="small">' + esc(res.saved ? 'Saved for ' + res.index : (res.error || 'not saved')) + '</span>'; });
 }
 document.getElementById('msg').addEventListener('keypress', function(e) {
-  if (e.key === 'Enter' || e.keyCode === 13) send(false);
+  if (e.key === 'Enter' || e.keyCode === 13) send('local');
 });
 refresh();
 setInterval(refresh, 1500);
@@ -415,6 +420,7 @@ class Handler(BaseHTTPRequestHandler):
     def _chat(self, data):
         text = str(data.get("message") or data.get("text") or "")
         ask = bool(data.get("ask_grok"))
+        ask_claude = bool(data.get("ask_claude"))
         override = data.get("index") or None
         dets = VISION.get_latest_detections() if VISION else None
         img = VISION.get_latest_raw_jpeg(max_width=512, quality=80) if VISION else None
@@ -423,6 +429,7 @@ class Handler(BaseHTTPRequestHandler):
         result = agent_router.handle_chat(
             text,
             ask_grok_flag=ask,
+            ask_claude_flag=ask_claude,
             index_override=override,
             detections=dets,
             history=hist,
