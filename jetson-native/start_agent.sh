@@ -70,9 +70,21 @@ except Exception:
 seen = set()
 for e in data.get("adapters", []):
     p = (e.get("path") or "").strip()
-    if p and p not in seen:
-        seen.add(p)
-        print(os.path.expanduser(p))
+    if not p or p in seen:
+        continue
+    seen.add(p)
+    full = os.path.expanduser(p)
+    if not os.path.isfile(full):
+        continue
+    try:
+        with open(full, "rb") as f:
+            magic = f.read(4)
+    except Exception:
+        magic = b""
+    if magic != b"GGUF":
+        sys.stderr.write("Skipping non-GGUF adapter in index: %s\n" % full)
+        continue
+    print(full)
 PY
 )
         if [ "${#LORA_ARGS[@]}" -gt 0 ] && echo "$HELP" | grep -q -- "--lora-init-without-apply"; then
