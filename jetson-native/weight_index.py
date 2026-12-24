@@ -2,49 +2,427 @@
 """
 Weight index for a tiny local model on Jetson TX1.
 
-Idea: keep a small base model resident, store many small adapters
-(or weight deltas) on the SSD, and switch between them by context.
-Grok can be asked to produce a new adapter when needed.
+Idea: keep a small base model resident in llama-server, store many small
+LoRA adapters (task weight sets) on the SSD, and switch between them by index.
+
+index.json layout (backwards compatible with the original
+{"adapters": [...], "active": ...}):
+
+{
+  "version": 2,
+  "active": "general",
+  "adapters": [
+    {
+      "id": "vision_scene",
+      "name": "vision_scene",
+      "description": "...",
+      "path": "",                       # optional LoRA .gguf
+      "system_prompt": "...",
+      "tools": ["camera"],
+      "examples_file": ".../datasets/vision_scene.jsonl",
+      "scale": 1.0
+    }
+  ]
+}
+
+Python 3.6 compatible. Stdlib only.
 """
 import os
 import json
 import time
+import threading
+import urllib.request
+import urllib.error
 
-INDEX_ROOT = os.path.expanduser("~/ssd-weights")  # or /mnt/ssd/weights
+INDEX_ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", "~/ssd-weights"))
 INDEX_FILE = os.path.join(INDEX_ROOT, "index.json")
+DATASETS_DIR = os.path.join(INDEX_ROOT, "datasets")
+ADAPTERS_DIR = os.path.join(INDEX_ROOT, "adapters")
+
+LLAMA_URL = os.environ.get("LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
+
+_LOCK = threading.RLock()
+
+STARTER_INDICES = [
+    {
+        "id": "general",
+        "name": "general",
+        "description": "Everyday conversation and general questions.",
+        "path": "",
+        "system_prompt": (
+            "You are a small local assistant running on a Jetson TX1 robot. "
+            "Answer briefly and clearly, in one to three sentences."
+        ),
+        "tools": [],
+        "scale": 1.0,
+    },
+    {
+        "id": "vision_scene",
+        "name": "vision_scene",
+        "description": "Questions about what the camera sees: objects, people, the scene.",
+        "path": "",
+        "system_prompt": (
+            "You are the vision voice of a Jetson TX1 robot. You are given a list of "
+            "objects detected by the onboard camera detector. Describe what is in view "
+            "using only that list. If the list is empty or missing, say you do not see "
+            "anything recognized. Keep it to one to three sentences."
+        ),
+        "tools": ["camera"],
+        "scale": 1.0,
+    },
+    {
+        "id": "robot_control",
+        "name": "robot_control",
+        "description": "Robot movement and control requests: drive, turn, stop, motors, arms.",
+        "path": "",
+        "system_prompt": (
+            "You are the control helper of a Jetson TX1 robot. Restate the requested "
+            "action as a short, clear command plan. You cannot move hardware yet, so say "
+            "what you would do. Keep it to one to three sentences."
+        ),
+        "tools": ["camera"],
+        "scale": 1.0,
+    },
+]
+
+
+def _examples_path(index_id):
+    return os.path.join(DATASETS_DIR, index_id + ".jsonl")
+
+
+def _slug(name):
+    out = []
+    for ch in str(name).strip().lower():
+        if ch.isalnum() or ch in ("_", "-"):
+            out.append(ch)
+        elif ch.isspace():
+            out.append("_")
+    return "".join(out) or "index"
+
+
+def _normalize_entry(entry):
+    """Fill in fields that older index entries may not have."""
+    name = entry.get("name") or entry.get("id") or "unnamed"
+    entry.setdefault("name", name)
+    entry.setdefault("id", _slug(name))
+    entry.setdefault("description", "")
+    entry.setdefault("path", "")
+    entry.setdefault("system_prompt", "")
+    entry.setdefault("tools", [])
+    entry.setdefault("scale", 1.0)
+    if not entry.get("examples_file"):
+        entry["examples_file"] = _examples_path(entry["id"])
+    return entry
+
+
+def _starter(spec):
+    entry = dict(spec)
+    entry["tools"] = list(spec.get("tools", []))
+    entry["examples_file"] = _examples_path(entry["id"])
+    entry["added"] = time.time()
+    return entry
+
+
+def _write(data):
+    os.makedirs(INDEX_ROOT, exist_ok=True)
+    tmp = INDEX_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, INDEX_FILE)
+
+
+def _read():
+    with open(INDEX_FILE) as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {"adapters": [], "active": None}
+    if not isinstance(data.get("adapters"), list):
+        data["adapters"] = []
+    return data
+
 
 def ensure_index():
-    os.makedirs(INDEX_ROOT, exist_ok=True)
-    if not os.path.exists(INDEX_FILE):
-        with open(INDEX_FILE, "w") as f:
-            json.dump({"adapters": [], "active": None}, f, indent=2)
+    """Create index.json with starter indices if missing, and upgrade old entries."""
+    with _LOCK:
+        os.makedirs(INDEX_ROOT, exist_ok=True)
+        os.makedirs(DATASETS_DIR, exist_ok=True)
+        os.makedirs(ADAPTERS_DIR, exist_ok=True)
+        if not os.path.exists(INDEX_FILE):
+            data = {
+                "version": 2,
+                "active": "general",
+                "adapters": [_starter(s) for s in STARTER_INDICES],
+            }
+            _write(data)
+            return
+        data = _read()
+        changed = False
+        for entry in data["adapters"]:
+            before = json.dumps(entry, sort_keys=True)
+            _normalize_entry(entry)
+            if json.dumps(entry, sort_keys=True) != before:
+                changed = True
+        ids = set(e.get("id") for e in data["adapters"])
+        names = set(e.get("name") for e in data["adapters"])
+        for spec in STARTER_INDICES:
+            if spec["id"] not in ids and spec["name"] not in names:
+                data["adapters"].append(_starter(spec))
+                changed = True
+        if not data.get("active"):
+            data["active"] = data["adapters"][0]["id"] if data["adapters"] else None
+            changed = True
+        if data.get("version") != 2:
+            data["version"] = 2
+            changed = True
+        if changed:
+            _write(data)
+
 
 def list_adapters():
     ensure_index()
-    with open(INDEX_FILE) as f:
-        return json.load(f)
+    with _LOCK:
+        return _read()
 
-def add_adapter(name, path, description=""):
-    ensure_index()
+
+def list_indices():
+    return list_adapters().get("adapters", [])
+
+
+def get_index(index_id):
+    if not index_id:
+        return None
+    for entry in list_indices():
+        if entry.get("id") == index_id or entry.get("name") == index_id:
+            return entry
+    return None
+
+
+def get_active():
     data = list_adapters()
-    data["adapters"].append({
-        "name": name,
-        "path": path,
-        "description": description,
-        "added": time.time()
-    })
-    with open(INDEX_FILE, "w") as f:
-        json.dump(data, f, indent=2)
-    print("Added adapter:", name)
+    entry = get_index(data.get("active"))
+    if entry is None:
+        entries = data.get("adapters", [])
+        entry = entries[0] if entries else None
+    return entry
+
+
+def add_adapter(name, path, description="", system_prompt="", tools=None):
+    ensure_index()
+    with _LOCK:
+        data = _read()
+        index_id = _slug(name)
+        for entry in data["adapters"]:
+            if entry.get("id") == index_id:
+                entry["path"] = path or entry.get("path", "")
+                if description:
+                    entry["description"] = description
+                if system_prompt:
+                    entry["system_prompt"] = system_prompt
+                if tools is not None:
+                    entry["tools"] = list(tools)
+                _write(data)
+                print("Updated adapter:", name)
+                return entry
+        entry = _normalize_entry({
+            "id": index_id,
+            "name": name,
+            "path": path or "",
+            "description": description,
+            "system_prompt": system_prompt,
+            "tools": list(tools or []),
+            "added": time.time(),
+        })
+        data["adapters"].append(entry)
+        _write(data)
+        print("Added adapter:", name)
+        return entry
+
 
 def set_active(name):
-    data = list_adapters()
-    data["active"] = name
-    with open(INDEX_FILE, "w") as f:
-        json.dump(data, f, indent=2)
-    print("Active adapter:", name)
+    entry = set_active_quiet(name)
+    data = _read()
+    print("Active adapter:", data["active"])
+    return entry
+
+
+def set_active_quiet(name):
+    list_adapters()
+    entry = get_index(name)
+    with _LOCK:
+        data = _read()
+        data["active"] = entry["id"] if entry else name
+        _write(data)
+    return entry
+
+
+# ---------------------------------------------------------------- llama-server
+
+def _http_json(method, url, payload=None, timeout=10):
+    body = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers)
+    req.get_method = lambda: method
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+    if not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def llama_health(base_url=None, timeout=3):
+    base = (base_url or LLAMA_URL).rstrip("/")
+    try:
+        req = urllib.request.Request(base + "/health")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.getcode() == 200
+    except Exception:
+        return False
+
+
+def get_lora_adapters(base_url=None, timeout=5):
+    """GET /lora-adapters -> [{"id": 0, "path": "...", "scale": 0.0}, ...]. [] on failure."""
+    base = (base_url or LLAMA_URL).rstrip("/")
+    try:
+        result = _http_json("GET", base + "/lora-adapters", timeout=timeout)
+    except Exception:
+        return []
+    if isinstance(result, list):
+        return result
+    return []
+
+
+def _same_path(a, b):
+    if not a or not b:
+        return False
+    a = os.path.realpath(os.path.expanduser(a))
+    b = os.path.realpath(os.path.expanduser(b))
+    return a == b or os.path.basename(a) == os.path.basename(b)
+
+
+def lora_request_for(index_id, base_url=None, loaded=None):
+    """Build the [{"id", "scale"}] list that activates index_id's LoRA and disables others.
+
+    If the index has no LoRA file loaded, every loaded adapter gets scale 0.0
+    so the base weights run.
+    """
+    if loaded is None:
+        loaded = get_lora_adapters(base_url)
+    entry = get_index(index_id) if index_id else None
+    want_path = ""
+    scale = 1.0
+    if entry:
+        want_path = os.path.expanduser(entry.get("path") or "")
+        try:
+            scale = float(entry.get("scale", 1.0))
+        except (TypeError, ValueError):
+            scale = 1.0
+    has_file = bool(want_path) and os.path.isfile(want_path)
+    request = []
+    matched = False
+    for item in loaded:
+        use = has_file and _same_path(item.get("path", ""), want_path)
+        if use:
+            matched = True
+        request.append({"id": item.get("id"), "scale": scale if use else 0.0})
+    return request, matched
+
+
+def apply_index_weights(index_id, base_url=None, timeout=10):
+    """POST /lora-adapters so llama-server runs index_id's weights.
+
+    Returns a dict: {"ok": bool, "lora_applied": bool, "detail": str, "request": [...]}
+    Never raises; if llama-server is down it reports ok=False.
+    """
+    base = (base_url or LLAMA_URL).rstrip("/")
+    loaded = get_lora_adapters(base)
+    request, matched = lora_request_for(index_id, base, loaded)
+    if not loaded:
+        return {"ok": True, "lora_applied": False, "detail": "no LoRA adapters loaded; base weights", "request": []}
+    try:
+        _http_json("POST", base + "/lora-adapters", request, timeout=timeout)
+    except Exception as e:
+        return {"ok": False, "lora_applied": False, "detail": "lora switch failed: %s" % e, "request": request}
+    if matched:
+        detail = "LoRA for %s active" % index_id
+    else:
+        detail = "no LoRA file for %s; base weights" % index_id
+    return {"ok": True, "lora_applied": matched, "detail": detail, "request": request}
+
+
+def apply_base_weights(base_url=None):
+    """Set every loaded LoRA to scale 0.0 (master/base weights)."""
+    return apply_index_weights(None, base_url)
+
+
+# ---------------------------------------------------------------- datasets
+
+def log_example(index_id, record):
+    """Append one JSON record to datasets/<index_id>.jsonl."""
+    index_id = _slug(index_id or "general")
+    os.makedirs(DATASETS_DIR, exist_ok=True)
+    rec = dict(record)
+    rec.setdefault("time", time.strftime("%Y-%m-%dT%H:%M:%S"))
+    rec.setdefault("index", index_id)
+    path = _examples_path(index_id)
+    with _LOCK:
+        with open(path, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    return path
+
+
+def load_examples(index_id):
+    path = _examples_path(_slug(index_id or "general"))
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+    return out
+
+
+def recent_corrections(index_id, limit=3):
+    """Last few high-signal records: user corrections first, then 'good' confirmations."""
+    records = load_examples(index_id)
+    corrections = [r for r in records if r.get("type") == "correction" and r.get("correction")]
+    goods = [r for r in records if r.get("type") == "good" and r.get("response")]
+    picked = corrections[-limit:]
+    if len(picked) < limit:
+        picked = goods[-(limit - len(picked)):] + picked
+    return picked
+
+
+def few_shot_messages(index_id, limit=3):
+    msgs = []
+    for r in recent_corrections(index_id, limit):
+        prompt = (r.get("prompt") or "").strip()
+        if not prompt:
+            continue
+        if r.get("type") == "correction":
+            answer = (r.get("correction") or "").strip()
+        else:
+            answer = (r.get("response") or "").strip()
+        if not answer:
+            continue
+        msgs.append({"role": "user", "content": prompt})
+        msgs.append({"role": "assistant", "content": answer})
+    return msgs
+
 
 if __name__ == "__main__":
     ensure_index()
     print("Weight index root:", INDEX_ROOT)
     print(json.dumps(list_adapters(), indent=2))
+    print("Loaded LoRA adapters on llama-server:", json.dumps(get_lora_adapters()))
