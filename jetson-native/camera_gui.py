@@ -32,18 +32,7 @@ def capture_loop():
             pass
         time.sleep(0.5)
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path.startswith("/frame"):
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.end_headers()
-            if os.path.exists(FRAME):
-                with open(FRAME, "rb") as f:
-                    self.wfile.write(f.read())
-            return
-        # main page
-        html = """<!DOCTYPE html>
+HTML = """<!DOCTYPE html>
 <html><head><title>TX1 Agent</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -77,14 +66,8 @@ document.getElementById('msg').addEventListener('keypress', function(e) {
 });
 </script>
 </body></html>"""
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
-        self.end_headers()
-        self.wfile.write(html.encode())
 
-    def do_GET_chat(self):
-        pass
-
+class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/chat"):
             q = urllib.parse.urlparse(self.path).query
@@ -105,12 +88,10 @@ document.getElementById('msg').addEventListener('keypress', function(e) {
                 with open(FRAME, "rb") as f:
                     self.wfile.write(f.read())
             return
-        # page
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        html = open(__file__).read().split('html = """')[1].split('"""')[0]
-        self.wfile.write(html.encode())
+        self.wfile.write(HTML.encode())
 
 def main():
     t = threading.Thread(target=capture_loop, daemon=True)
