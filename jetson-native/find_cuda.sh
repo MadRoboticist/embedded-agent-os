@@ -1,20 +1,18 @@
 #!/bin/bash
 # Find where CUDA is actually installed on this Jetson.
-echo "=== Looking for nvcc ==="
-find /usr -name nvcc 2>/dev/null
-find /opt -name nvcc 2>/dev/null
+echo "=== dpkg files for cuda-nvcc ==="
+dpkg -L cuda-nvcc-10-2 2>/dev/null | grep -E 'nvcc$|/bin/' | head -20
 
 echo
-echo "=== CUDA directories ==="
-ls -ld /usr/local/cuda* 2>/dev/null || echo "no /usr/local/cuda*"
-ls -ld /usr/local/cuda/bin 2>/dev/null || true
+echo "=== find nvcc anywhere ==="
+find /usr /opt /home -name nvcc -type f 2>/dev/null
 
 echo
-echo "=== CUDA packages ==="
-dpkg -l | grep -i cuda | head -15
+echo "=== /usr/local contents ==="
+ls -ld /usr/local/cuda* 2>/dev/null || echo "no cuda* under /usr/local"
+ls /usr/local/cuda-10.2/bin/ 2>/dev/null | head -10 || true
 
 echo
-echo "=== Common Jetson CUDA paths ==="
-ls /usr/local/cuda-10.2/bin/nvcc 2>/dev/null && echo "found /usr/local/cuda-10.2"
-ls /usr/local/cuda/bin/nvcc 2>/dev/null && echo "found /usr/local/cuda"
-ls /usr/bin/nvcc 2>/dev/null && echo "found /usr/bin/nvcc"
+echo "=== which / type ==="
+which nvcc 2>/dev/null || echo "nvcc not in PATH"
+type nvcc 2>/dev/null || true
