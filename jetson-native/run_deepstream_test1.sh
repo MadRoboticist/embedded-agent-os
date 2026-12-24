@@ -1,6 +1,8 @@
 #!/bin/bash
-# Build and run the simplest DeepStream sample (deepstream-test1) if possible.
+# Build and run the simplest DeepStream sample (deepstream-test1).
 set -e
+
+export CUDA_VER=10.2
 
 DS=$(ls -d /opt/nvidia/deepstream/deepstream-6.0 2>/dev/null || ls -d /opt/nvidia/deepstream/deepstream* | head -1)
 if [ -z "$DS" ]; then
@@ -18,12 +20,11 @@ fi
 
 cd "$TEST1"
 if [ ! -f deepstream-test1-app ]; then
-    echo "Building deepstream-test1..."
+    echo "Building deepstream-test1 (CUDA_VER=$CUDA_VER)..."
     make
 fi
 
 echo "Running deepstream-test1 (Ctrl-C to stop)..."
-# Default config is usually dstest1_config.yml or similar
 CONFIG=$(ls *.txt *.yml 2>/dev/null | head -1)
 if [ -n "$CONFIG" ]; then
     ./deepstream-test1-app "$CONFIG"
