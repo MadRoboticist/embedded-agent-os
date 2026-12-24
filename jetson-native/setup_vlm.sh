@@ -213,12 +213,66 @@ if "CUDA_R_16BF" not in src:
 with open(cuda_h, "w") as f:
     f.write(src)
 print("Patched:", cuda_h)
+
+# Patch 3: ggml/src/ggml-cpu/ggml-cpu-impl.h (GCC 8.4 aarch64 lacks vld1q_*_x2/_x4)
+impl_h = os.path.join(root, "ggml", "src", "ggml-cpu", "ggml-cpu-impl.h")
+with open(impl_h, "r") as f:
+    src = f.read()
+
+old_vld = """#define ggml_vld1q_s16_x2 vld1q_s16_x2
+#define ggml_vld1q_u8_x2  vld1q_u8_x2
+#define ggml_vld1q_u8_x4  vld1q_u8_x4
+#define ggml_vld1q_s8_x2  vld1q_s8_x2
+#define ggml_vld1q_s8_x4  vld1q_s8_x4"""
+
+new_vld = """inline static int16x8x2_t ggml_vld1q_s16_x2(const int16_t * ptr) {
+    int16x8x2_t res;
+    res.val[0] = vld1q_s16(ptr + 0);
+    res.val[1] = vld1q_s16(ptr + 8);
+    return res;
+}
+inline static uint8x16x2_t ggml_vld1q_u8_x2(const uint8_t * ptr) {
+    uint8x16x2_t res;
+    res.val[0] = vld1q_u8(ptr + 0);
+    res.val[1] = vld1q_u8(ptr + 16);
+    return res;
+}
+inline static uint8x16x4_t ggml_vld1q_u8_x4(const uint8_t * ptr) {
+    uint8x16x4_t res;
+    res.val[0] = vld1q_u8(ptr + 0);
+    res.val[1] = vld1q_u8(ptr + 16);
+    res.val[2] = vld1q_u8(ptr + 32);
+    res.val[3] = vld1q_u8(ptr + 48);
+    return res;
+}
+inline static int8x16x2_t ggml_vld1q_s8_x2(const int8_t * ptr) {
+    int8x16x2_t res;
+    res.val[0] = vld1q_s8(ptr + 0);
+    res.val[1] = vld1q_s8(ptr + 16);
+    return res;
+}
+inline static int8x16x4_t ggml_vld1q_s8_x4(const int8_t * ptr) {
+    int8x16x4_t res;
+    res.val[0] = vld1q_s8(ptr + 0);
+    res.val[1] = vld1q_s8(ptr + 16);
+    res.val[2] = vld1q_s8(ptr + 32);
+    res.val[3] = vld1q_s8(ptr + 48);
+    return res;
+}"""
+
+if old_vld in src:
+    src = src.replace(old_vld, new_vld, 1)
+    with open(impl_h, "w") as f:
+        f.write(src)
+    print("Patched:", impl_h)
+else:
+    print("Already patched:", impl_h)
 PY
 
 # 6. Configure and compile llama-server + llama-mtmd-cli (live output, -j2 for 4 GB RAM)
 echo ""
 echo "=== Configuring CMake (CUDA sm_53, gcc-8, CUDA C++14) ==="
-rm -rf build
+if [ ! -f build/CMakeCache.txt ]; then
 "$CMAKE_BIN" -B build \
     -DGGML_CUDA=ON \
     -DCMAKE_CUDA_ARCHITECTURES=53 \
@@ -231,6 +285,7 @@ rm -rf build
     -DGGML_NATIVE=OFF \
     -DLLAMA_CURL=OFF \
     -DBUILD_SHARED_LIBS=ON
+fi
 
 echo ""
 echo "=== Compiling llama-server & llama-mtmd-cli (-j2, ~20-35 min on TX1) ==="
