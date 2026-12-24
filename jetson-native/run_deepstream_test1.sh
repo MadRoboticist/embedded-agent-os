@@ -13,21 +13,19 @@ fi
 TEST1="$DS/sources/apps/sample_apps/deepstream-test1"
 if [ ! -d "$TEST1" ]; then
     echo "deepstream-test1 not found at $TEST1"
-    echo "Available samples:"
-    ls "$DS/sources/apps/sample_apps/"
     exit 1
 fi
 
 cd "$TEST1"
 if [ ! -f deepstream-test1-app ]; then
     echo "Building deepstream-test1 (CUDA_VER=$CUDA_VER)..."
-    make
+    sudo -E make
 fi
 
 echo "Running deepstream-test1 (Ctrl-C to stop)..."
 CONFIG=$(ls *.txt *.yml 2>/dev/null | head -1)
 if [ -n "$CONFIG" ]; then
-    ./deepstream-test1-app "$CONFIG"
+    sudo ./deepstream-test1-app "$CONFIG"
 else
-    ./deepstream-test1-app
+    sudo ./deepstream-test1-app
 fi
