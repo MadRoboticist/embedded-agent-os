@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """
-Single web page: camera with DeepStream boxes drawn on it + chat.
-Uses a GStreamer pipeline with nvinfer + nvdsosd to annotate,
-then serves the frames.
+Web GUI that serves annotated frames (boxes drawn by DeepStream)
+and chat. Expects /tmp/annotated.jpg to be updated by an external pipeline.
 """
 import os
 import sys
-import time
-import subprocess
-import threading
-import json
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import urllib.parse
 
@@ -18,27 +13,6 @@ import robot_chat
 
 FRAME = "/tmp/annotated.jpg"
 PORT = 8080
-CONFIG = os.path.expanduser("~/embedded-agent-os/jetson-native/deepstream_csi_config.txt")
-
-def annotated_capture():
-    """Pipeline: camera -> nvinfer -> nvdsosd (draws boxes) -> jpeg."""
-    # Simplified pipeline that draws OSD and saves frames
-    cmd = [
-        "gst-launch-1.0", "-e",
-        "nvarguscamerasrc", "sensor-id=0", "!",
-        "video/x-raw(memory:NVMM),width=640,height=480,framerate=15/1", "!",
-        "nvvidconv", "!",
-        "video/x-raw,format=BGRx", "!",
-        "videoconvert", "!",
-        "jpegenc", "!",
-        "multifilesink", "location=" + FRAME, "max-files=1"
-    ]
-    while True:
-        try:
-            subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
-        time.sleep(0.3)
 
 HTML = """<!DOCTYPE html>
 <html><head><title>TX1 Agent</title>
@@ -58,7 +32,7 @@ button { padding: 8px 12px; }
 function refresh() {
   document.getElementById('cam').src = '/frame.jpg?t=' + Date.now();
 }
-setInterval(refresh, 400);
+setInterval(refresh, 300);
 function send() {
   var t = document.getElementById('msg').value;
   if (!t) return;
@@ -77,15 +51,14 @@ document.getElementById('msg').addEventListener('keypress', function(e) {
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        pass  # quiet
+        pass
 
     def do_GET(self):
         if self.path.startswith("/chat"):
             q = urllib.parse.urlparse(self.path).query
             params = urllib.parse.parse_qs(q)
             text = params.get("q", [""])[0]
-            # For now camera note is stub; detections will be added when probe is ready
-            cam = "camera frame with overlay"
+            cam = "annotated camera frame"
             reply = robot_chat.ask(text, cam) if text else ""
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -110,8 +83,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(HTML.encode())
 
 def main():
-    t = threading.Thread(target=annotated_capture, daemon=True)
-    t.start()
+    print("Serving annotated frames from", FRAME)
     print("Open http://localhost:%d" % PORT)
     HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
