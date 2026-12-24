@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Inventory what vision / JetPack components are available on this TX1."""
+"""Inventory what vision / JetPack components are available on this TX1.
+Python 3.6 compatible.
+"""
 import os
 import subprocess
 import sys
 
 def run(cmd):
     try:
-        return subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT, text=True).strip()
+        out = subprocess.check_output(cmd, shell=True, stderr=subprocess.STDOUT)
+        return out.decode("utf-8", errors="replace").strip()
     except Exception as e:
-        return f"(failed: {e})"
+        return "(failed: %s)" % e
 
 print("=== L4T / JetPack ===")
 print(run("cat /etc/nv_tegra_release 2>/dev/null || echo 'no nv_tegra_release'"))
@@ -27,8 +30,12 @@ try:
     import cv2
     print("cv2 version:", cv2.__version__)
     print("cv2 path:", cv2.__file__)
-    print("CUDA devices:", cv2.cuda.getCudaEnabledDeviceCount() if hasattr(cv2, 'cuda') else 'no cuda module')
-    print("GStreamer:", "yes" if "GStreamer" in cv2.getBuildInformation() else "no")
+    if hasattr(cv2, "cuda"):
+        print("CUDA devices:", cv2.cuda.getCudaEnabledDeviceCount())
+    else:
+        print("CUDA devices: no cuda module")
+    info = cv2.getBuildInformation()
+    print("GStreamer:", "yes" if "GStreamer" in info else "no")
 except Exception as e:
     print("cv2 import failed:", e)
 
