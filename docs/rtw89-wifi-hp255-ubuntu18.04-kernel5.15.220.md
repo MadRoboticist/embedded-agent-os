@@ -15,6 +15,7 @@ Use the **a5a5aa555oo/rtw89** fork (explicitly maintained for kernels 5.15–6.5
 ### Prerequisites
 - Mainline kernel 5.15.220 already installed and booting (with AMD GPU firmware fixed if needed).
 - WiFi modules currently blacklisted or not loaded so the system is stable.
+- Firmware already present in `/lib/firmware/rtw89/` (see notes below).
 
 ### Full rebuild sequence (jammy chroot)
 
@@ -79,6 +80,16 @@ nmcli device wifi connect "YourSSID" password "YourPassword"
 - Keep a permanent copy in `~/rtw89-a5/` so you never lose them on reboot.
 - If the system hangs on next boot, add to GRUB linux line:  
   `modprobe.blacklist=rtw89pci,rtw89core,rtw_8852be,rtw_8852b,rtw89_8852be_git,rtw89_core_git`
-- Firmware (`rtw8852b_fw.bin`) was already present; no extra firmware download was required for this build.
+
+### Firmware
+Earlier in the troubleshooting we downloaded and installed the required firmware. These files were already present when the final working driver was loaded, so no additional download was needed at the successful step. If they are missing on a fresh system, place them with:
+
+```bash
+sudo mkdir -p /lib/firmware/rtw89
+cd /tmp
+wget https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw89/rtw8852b_fw.bin
+wget https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw89/rtw8852b_fw-1.bin
+sudo cp rtw8852b_fw*.bin /lib/firmware/rtw89/
+```
 
 This sequence produced a stable, usable WiFi interface.
