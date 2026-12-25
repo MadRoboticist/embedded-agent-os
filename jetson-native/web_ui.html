@@ -638,6 +638,35 @@ function tmSpark(hist) {
   if (line.length > 1) parts.push('<polyline points="' + line.join(' ') + '" fill="none" stroke="#f0b35a" stroke-width="1.8"></polyline>');
   svg.innerHTML = parts.join('');
 }
+function tmDataLabel(j) {
+  if (!j) return '\u2014';
+  var mode = j.data_mode;
+  var vis = (j.visual_samples != null) ? Number(j.visual_samples) : null;
+  var tot = (j.total_samples != null) ? Number(j.total_samples) : ((j.num_samples != null) ? Number(j.num_samples) : null);
+  if (!mode && vis != null && tot != null) {
+    mode = (tot > 0 && vis === tot) ? 'images' : (vis === 0 ? 'text' : 'mixed');
+  }
+  if (mode === 'text') return 'Text only';
+  if (mode === 'images') return 'Images only' + (tot != null ? ' (' + tot + ')' : '');
+  if (mode === 'mixed') return 'Images + text (' + (vis != null ? vis : '?') + '/' + (tot != null ? tot : '?') + ')';
+  return '\u2014';
+}
+function tmAvgStep(j) {
+  if (!j) return '\u2014';
+  var a = (j.avg_step_s != null) ? Number(j.avg_step_s) : null;
+  var step = Number(j.step || 0);
+  if ((a == null || isNaN(a)) && step > 0 && j.elapsed_s != null && Number(j.elapsed_s) > 0) {
+    a = Number(j.elapsed_s) / step;
+  }
+  if (a == null || isNaN(a) || step <= 0) return '\u2014';
+  if (a >= 120) {
+    var m = Math.floor(a / 60);
+    var sec = Math.round(a - m * 60);
+    if (sec === 60) { m += 1; sec = 0; }
+    return m + 'm ' + sec + 's';
+  }
+  return (Math.round(a * 10) / 10) + 's';
+}
 function renderTrainingMonitor(t) {
   var pill = document.getElementById('tmState');
   if (!pill || !t) return;
@@ -682,7 +711,9 @@ function renderTrainingMonitor(t) {
       tmCell('Sample loss', sample) +
       tmCell('Grad norm', tmNum(j.grad_norm)) +
       tmCell('LR / Rank', ra) +
-      tmCell('Elapsed', el);
+      tmCell('Elapsed', el) +
+      tmCell('Data', tmDataLabel(j)) +
+      tmCell('Avg / step', tmAvgStep(j));
   } else {
     grid.innerHTML = '';
   }

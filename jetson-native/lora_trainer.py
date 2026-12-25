@@ -77,6 +77,35 @@ def _num(x):
         return None
 
 
+def training_data_info(samples):
+    """Classify a built sample batch as text-only, images-only, or mixed."""
+    samples = list(samples or [])
+    total = len(samples)
+    visual = sum(1 for sm in samples if isinstance(sm, dict) and sm.get("image_emb"))
+    if total > 0 and visual == total:
+        mode = "images"
+    elif visual == 0:
+        mode = "text"
+    else:
+        mode = "mixed"
+    return {"visual_samples": visual, "total_samples": total, "data_mode": mode}
+
+
+def average_step_seconds(elapsed, step):
+    """Average seconds per completed optimizer step, or None before step 1."""
+    try:
+        step = int(step or 0)
+    except (TypeError, ValueError):
+        step = 0
+    if step <= 0 or elapsed is None:
+        return None
+    try:
+        elapsed = max(0.0, float(elapsed))
+    except (TypeError, ValueError):
+        return None
+    return round(elapsed / float(step), 1)
+
+
 def record_progress(job, pr, hp=None, num_samples=None, elapsed=None):
     """Copy trainer progress into the job, with a Python fallback for older binaries.
 
@@ -168,7 +197,8 @@ def last_done_job():
         keys = ("job_id", "kind", "provider", "index", "state", "message", "step", "steps", "loss",
                 "loss_start", "loss_history", "sample_idx", "num_samples", "pass_num", "pass_avg",
                 "pass1_avg", "prev_pass_avg", "grad_norm", "lr", "rank", "alpha", "started", "finished",
-                "error", "resumes", "source", "zoom_retry", "crop_box", "accum", "passes")
+                "error", "resumes", "source", "zoom_retry", "crop_box", "accum", "passes",
+                "visual_samples", "total_samples", "data_mode", "avg_step_s")
         out = dict((k, best.get(k)) for k in keys)
         try:
             end = best.get("finished_ts") or time.time()
@@ -1198,6 +1228,16 @@ def install_lora(index_id, trained_tmp):
 
 # ------------------------------------------------------------------ training
 
+def _train_elapsed_for_avg(pr, train_started_ts):
+    """Prefer tx1-lora-train's own elapsed_s from progress.json, else our clock."""
+    if isinstance(pr, dict) and pr.get("elapsed_s") is not None:
+        try:
+            return max(0.0, float(pr.get("elapsed_s")))
+        except (TypeError, ValueError):
+            pass
+    return max(0.0, time.time() - train_started_ts)
+
+
 def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     """Run the real trainer for one index, install the adapter, reload llama-server.
 
@@ -1251,6 +1291,10 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         return _canceled_result(index_id)
     if not samples:
         return {"ok": False, "error": "no usable tokenized samples"}
+    data_info = training_data_info(samples)
+    if job:
+        # Show what kind of data this job trains on right away (from step 0).
+        update_job(job, avg_step_s=None, **data_info)
     samples_path = os.path.join(TRAIN_DIR, "%s_samples.json" % index_id)
     with open(samples_path, "w") as f:
         json.dump({"samples": samples}, f)
@@ -1302,6 +1346,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     log_path = os.path.join(TRAIN_DIR, "%s_train.log" % index_id)
     with open(log_path, "w") as log:
         t_start = time.time()
+        train_started_ts = t_start  # training-step clock (excludes tokenizing / web lookup)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
         track_process(proc, "trainer")
         if stop_requested(job):
@@ -1317,6 +1362,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                     with open(progress) as f:
                         pr = json.load(f)
                     record_progress(job, pr, hp, len(samples), elapsed)
+                    update_job(job, avg_step_s=average_step_seconds(
+                        _train_elapsed_for_avg(pr, train_started_ts), pr.get("step")))
                     update_job(job, accum=eff_accum,
                                message="Training LoRA weights on TX1 (step %s/%s \u00b7 %s, loss %s -> %s, %ds)..." % (
                                    pr.get("step", 0), pr.get("steps", hp["steps"]), accum_note,
@@ -1336,7 +1383,10 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     if job:
         try:
             with open(progress) as f:
-                record_progress(job, json.load(f), hp, len(samples), int(time.time() - t_start))
+                pr_final = json.load(f)
+            record_progress(job, pr_final, hp, len(samples), int(time.time() - t_start))
+            update_job(job, avg_step_s=average_step_seconds(
+                _train_elapsed_for_avg(pr_final, train_started_ts), pr_final.get("step") or job.get("step")))
         except Exception:
             pass
     if stop_requested(job):
@@ -1405,6 +1455,27 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         "loaded_by_server": loaded,
         "reason": reason,
     }
+    result.update(data_info)
+    final_step = (job.get("step") if job else None) or summary.get("steps") or hp["steps"]
+    # Use the trainer's own step clock only (not saving / reloading time).
+    final_elapsed = summary.get("seconds")
+    if final_elapsed is None:
+        try:
+            with open(progress) as f:
+                final_elapsed = json.load(f).get("elapsed_s")
+        except Exception:
+            final_elapsed = None
+    if final_elapsed is None and job and job.get("avg_step_s") is not None:
+        result["avg_step_s"] = job.get("avg_step_s")
+    else:
+        if final_elapsed is None:
+            try:
+                final_elapsed = max(0.0, time.time() - train_started_ts)
+            except NameError:
+                final_elapsed = None
+        result["avg_step_s"] = average_step_seconds(final_elapsed, final_step)
+    if job:
+        update_job(job, avg_step_s=result["avg_step_s"], **data_info)
     if batch_info is not None:
         result["batch"] = batch_info
         result["num_samples"] = len(samples)
