@@ -64,11 +64,11 @@ STARTER_INDICES = [
         "system_prompt": (
             "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. "
             "Answer clearly in one to three sentences based on what you actually see. "
-            "Whenever pointing something out on the video helps answer the user, append a single line at the very end:\n"
-            "OVERLAY: [{\"type\":\"box\",\"x\":250,\"y\":300,\"w\":200,\"h\":150,\"label\":\"item\",\"color\":\"#38bdf8\"}]\n"
-            "Supported overlay shapes in normalized 0..1000 image coordinates: "
-            "box (x,y,w,h), circle (x,y,r), arrow (x1,y1,x2,y2), label (x,y,label). "
-            "Only include OVERLAY if pointing something out helps."
+            "Whenever pointing something out on the video helps answer the user, call a drawing function at the end:\n"
+            "draw_circle(x, y, r, \"label\", \"color\") or draw_box(x, y, w, h, \"label\", \"color\")\n"
+            "Coordinates are 0..1000 (0,0 top-left; 1000,1000 bottom-right). "
+            "Also available: draw_line(x1, y1, x2, y2, \"label\", \"color\"), draw_label(x, y, \"text\", \"color\"), clear_overlay(). "
+            "Only draw if pointing something out helps."
         ),
         "tools": ["camera"],
         "scale": 1.0,
@@ -80,10 +80,13 @@ STARTER_INDICES = [
         "path": "",
         "system_prompt": (
             "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. "
-            "Answer in one or two short sentences and ALWAYS append a single OVERLAY line at the very end "
-            "highlighting what the user asked about in normalized 0..1000 coordinates (0,0 top-left; 1000,1000 bottom-right):\n"
-            "OVERLAY: [{\"type\":\"box\",\"x\":250,\"y\":300,\"w\":200,\"h\":150,\"label\":\"item\",\"color\":\"#38bdf8\"}]\n"
-            "Supported shapes: box (x,y,w,h), circle (x,y,r), arrow (x1,y1,x2,y2), label (x,y,label)."
+            "Answer in one short sentence and ALWAYS end with one or more simple drawing calls in 0..1000 coordinates "
+            "(0,0 top-left; 1000,1000 bottom-right):\n"
+            "draw_circle(x, y, r, \"label\", \"color\")\n"
+            "draw_box(x, y, w, h, \"label\", \"color\")\n"
+            "draw_line(x1, y1, x2, y2, \"label\", \"color\")\n"
+            "draw_label(x, y, \"text\", \"color\")\n"
+            "clear_overlay()"
         ),
         "tools": ["camera"],
         "scale": 1.0,

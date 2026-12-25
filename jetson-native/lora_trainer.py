@@ -77,6 +77,31 @@ def trainer_binary():
     return None
 
 
+def img_embed_binary():
+    env = os.environ.get("AGENT_IMG_EMBED_BIN")
+    cands = [env] if env else []
+    cands += [
+        os.path.join(HERE, "lora", "tx1-img-embed"),
+        "/usr/local/bin/tx1-img-embed",
+    ]
+    for p in cands:
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def mmproj_path():
+    env = os.environ.get("AGENT_MMPROJ_MODEL")
+    if env and os.path.isfile(env):
+        return env
+    models_dir = os.path.join(INDEX_ROOT, "models")
+    if os.path.isdir(models_dir):
+        files = sorted(f for f in os.listdir(models_dir) if f.endswith(".gguf") and "mmproj" in f.lower())
+        if files:
+            return os.path.join(models_dir, files[0])
+    return None
+
+
 def base_model_path():
     env = os.environ.get("AGENT_BASE_MODEL")
     if env and os.path.isfile(os.path.expanduser(env)):
@@ -137,16 +162,22 @@ def training_pairs(index_id, limit=64):
             target = r.get("response") or ""
         elif kind in ("correction", "teacher_correction"):
             target = r.get("correction") or r.get("corrected_reply") or ""
-        elif kind == "fix_model_example":
-            target = r.get("ideal_reply") or ""
+        elif kind in ("fix_model_example", "web_learn_example"):
+            target = r.get("ideal_reply") or r.get("response") or ""
         target = (target or "").strip()
         if not target:
             continue
-        key = (prompt, target)
+        img_emb = (r.get("image_emb") or "").strip()
+        key = (prompt, target, img_emb)
         if key in seen:
             continue
         seen.add(key)
-        pairs.append({"prompt": prompt, "reply": target, "source": r.get("source") or kind})
+        item = {"prompt": prompt, "reply": target, "source": r.get("source") or kind}
+        if img_emb and os.path.isfile(img_emb):
+            item["image_emb"] = img_emb
+            if r.get("image_pos") is not None:
+                item["image_pos"] = int(r.get("image_pos"))
+        pairs.append(item)
     return pairs[-limit:]
 
 
@@ -208,7 +239,25 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
             loss_from = max(1, loss_from - drop)
         if len(ft) <= loss_from:
             continue
-        samples.append({"tokens": ft, "loss_from": loss_from})
+        sm = {"tokens": ft, "loss_from": loss_from}
+        img_emb = (p.get("image_emb") or "").strip()
+        if img_emb and os.path.isfile(img_emb):
+            sm["image_emb"] = img_emb
+            if p.get("image_pos") is not None:
+                ipos = int(p.get("image_pos"))
+            else:
+                # Place visual prefix embeddings right after the system/user header.
+                hdr = "<|im_start|>" + (("System: " + system.strip() + "<end_of_utterance>\n") if system else "") + "User:"
+                try:
+                    ipos = len(tokenize(hdr, base_url))
+                except Exception:
+                    ipos = 1
+            if ipos < 0:
+                ipos = 0
+            if ipos > loss_from:
+                ipos = loss_from
+            sm["image_pos"] = ipos
+        samples.append(sm)
     return samples
 
 

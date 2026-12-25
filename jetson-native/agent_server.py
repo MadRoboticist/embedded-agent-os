@@ -29,6 +29,8 @@ sys.path.insert(0, HERE)
 import weight_index
 import lora_trainer
 import agent_router
+import local_agent
+import web_trainer
 import vision_detector
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
@@ -306,6 +308,12 @@ function renderOverlays(items) {
         "marker-end": "url(#ah-" + idx + ")"
       }));
       if (it.label) drawTag(svg, (it.x1 + it.x2) / 2, (it.y1 + it.y2) / 2 - 34, it.label, col);
+    } else if (it.type === "line") {
+      svg.appendChild(svgEl("line", {
+        x1: it.x1, y1: it.y1, x2: it.x2, y2: it.y2,
+        stroke: col, "stroke-width": 4, "stroke-linecap": "round"
+      }));
+      if (it.label) drawTag(svg, (it.x1 + it.x2) / 2, (it.y1 + it.y2) / 2 - 34, it.label, col);
     } else if (it.type === "label") {
       drawTag(svg, it.x, it.y, it.label || "", col);
     }
@@ -389,8 +397,17 @@ function send(target) {
     .then(function(r){ return r.json(); })
     .then(function(res) {
       pending.childNodes[0].nodeValue = res.reply || res.error || '(no reply)';
-      if (res.overlays && res.overlays.length) {
+      if (res.clear_overlay) {
+        renderOverlays([]);
+      } else if (res.overlays && res.overlays.length) {
         renderOverlays(res.overlays);
+      }
+      if (res.train_job_id) {
+        var learnNote = document.createElement('div');
+        learnNote.className = 'meta';
+        learnNote.innerText = 'Web training job started...';
+        pending.appendChild(learnNote);
+        pollLearnJob(res.train_job_id, learnNote);
       }
       var meta = document.createElement('div');
       meta.className = 'meta';
@@ -411,6 +428,19 @@ function send(target) {
       refresh();
     })
     .catch(function(e){ pending.childNodes[0].nodeValue = 'Request failed: ' + e; });
+}
+function pollLearnJob(jobId, note) {
+  fetch('/api/train/status?job=' + encodeURIComponent(jobId))
+    .then(function(r){ return r.json(); })
+    .then(function(st) {
+      if (st && st.message) note.innerText = st.message;
+      if (!st || st.state === 'done' || st.state === 'failed') {
+        refresh();
+        return;
+      }
+      setTimeout(function(){ pollLearnJob(jobId, note); }, 1500);
+    })
+    .catch(function(){ setTimeout(function(){ pollLearnJob(jobId, note); }, 2500); });
 }
 function postJSON(url, body) {
   return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
@@ -653,6 +683,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models":
             self._models(data)
             return
+        if path == "/api/learn":
+            self._learn(data)
+            return
         self._json({"error": "not found"}, 404)
 
     def _stream(self):
@@ -686,19 +719,34 @@ class Handler(BaseHTTPRequestHandler):
         img = VISION.get_latest_raw_jpeg(max_width=512, quality=80) if VISION else None
         with HISTORY_LOCK:
             hist = list(HISTORY)
-        result = agent_router.handle_chat(
-            text,
-            ask_grok_flag=ask,
-            ask_claude_flag=ask_claude,
-            index_override=override,
-            detections=dets,
-            history=hist,
-            image_jpeg=img,
-            grok_model=data.get("grok_model") or None,
-            claude_model=data.get("claude_model") or None,
-            model=data.get("model") or None,
+        explicit_cloud = (
+            agent_router.wants_claude(text, ask_claude)
+            or agent_router.wants_grok(text, ask)
         )
-        if result.get("overlays"):
+        if explicit_cloud:
+            result = agent_router.handle_chat(
+                text,
+                ask_grok_flag=ask,
+                ask_claude_flag=ask_claude,
+                index_override=override,
+                detections=dets,
+                history=hist,
+                image_jpeg=img,
+                grok_model=data.get("grok_model") or None,
+                claude_model=data.get("claude_model") or None,
+                model=data.get("model") or None,
+            )
+        else:
+            result = local_agent.handle_local_chat(
+                text,
+                index_override=override,
+                detections=dets,
+                history=hist,
+                image_jpeg=img,
+            )
+        if result.get("clear_overlay"):
+            set_overlays([])
+        elif result.get("overlays"):
             set_overlays(result["overlays"])
         if result.get("reply"):
             with HISTORY_LOCK:
@@ -794,6 +842,19 @@ class Handler(BaseHTTPRequestHandler):
                 HISTORY.append({"role": "assistant", "content": result["reply"]})
                 del HISTORY[:-8]
         self._json(result)
+
+    def _learn(self, data):
+        topic = str(data.get("topic") or data.get("query") or "").strip()
+        if not topic:
+            self._json({"ok": False, "error": "topic is required"}, 400)
+            return
+        query = str(data.get("query") or topic).strip()
+        include_images = bool(data.get("include_images", True))
+        image_count = int(data.get("image_count") or 6)
+        res = web_trainer.start_web_learn_job(
+            topic, query=query, include_images=include_images, image_count=image_count
+        )
+        self._json(res, 200 if res.get("ok") else 400)
 
     def _models(self, data):
         """Save Grok/Claude model picks. Does not call either API."""

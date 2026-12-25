@@ -221,7 +221,8 @@ VISION_WORDS = [
 OVERLAY_WORDS = [
     "highlight", "point", "point out", "point to", "circle", "arrow",
     "draw", "overlay", "mark", "label", "where is", "where's", "locate",
-    "find the", "show where", "box around", "put a box",
+    "find the", "show where", "box around", "put a box", "outline",
+    "clear overlay", "clear the overlay", "erase overlay", "remove overlay",
 ]
 ROBOT_WORDS = [
     "drive", "move", "turn", "stop", "forward", "backward", "reverse",
@@ -230,13 +231,54 @@ ROBOT_WORDS = [
 ]
 
 OVERLAY_INSTRUCTIONS = (
-    "Whenever pointing something out on the video helps answer the user, append a single line at the very end:\n"
-    'OVERLAY: [{"type":"box","x":250,"y":300,"w":200,"h":150,"label":"item","color":"#38bdf8"}]\n'
-    "Supported shapes in normalized 0..1000 image coordinates (0,0 top-left; 1000,1000 bottom-right): "
-    "box (x,y,w,h), circle (x,y,r), arrow (x1,y1,x2,y2), label (x,y,label)."
+    "To draw on the live video, call simple drawing functions at the end of your reply in 0..1000 coordinates "
+    "(0,0 top-left; 1000,1000 bottom-right):\n"
+    'draw_circle(x, y, r, "label", "color")\n'
+    'draw_box(x, y, w, h, "label", "color")\n'
+    'draw_line(x1, y1, x2, y2, "label", "color")\n'
+    'draw_label(x, y, "text", "color")\n'
+    "clear_overlay()"
+)
+
+# Compact GBNF grammar for llama-server /v1/chat/completions when drawing is requested.
+# Allows an optional short sentence followed by one or more drawing function calls.
+_GBNF_DEF = "::" + "="
+DRAWING_GBNF = (
+    'root ' + _GBNF_DEF + ' (sentence "\\n")? calls\n'
+    'sentence ' + _GBNF_DEF + ' [^\\n()]+\n'
+    'calls ' + _GBNF_DEF + ' call ("\\n" call)*\n'
+    'call ' + _GBNF_DEF + ' draw-box | draw-circle | draw-line | draw-arrow | draw-label | clear-overlay\n'
+    'draw-box ' + _GBNF_DEF + ' "draw_box(" num "," ws num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
+    'draw-circle ' + _GBNF_DEF + ' "draw_circle(" num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
+    'draw-line ' + _GBNF_DEF + ' "draw_line(" num "," ws num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
+    'draw-arrow ' + _GBNF_DEF + ' "draw_arrow(" num "," ws num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
+    'draw-label ' + _GBNF_DEF + ' "draw_label(" num "," ws num "," ws str ("," ws str)? ")"\n'
+    'clear-overlay ' + _GBNF_DEF + ' "clear_overlay()"\n'
+    'num ' + _GBNF_DEF + ' [0-9]+ ("." [0-9]+)?\n'
+    'str ' + _GBNF_DEF + ' "\\\"" [^"\\n]* "\\\""\n'
+    'ws ' + _GBNF_DEF + ' " "?\n'
 )
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+_NAMED_COLORS = {
+    "red": "#ef4444",
+    "green": "#22c55e",
+    "lime": "#84cc16",
+    "blue": "#38bdf8",
+    "cyan": "#22d3ee",
+    "yellow": "#facc15",
+    "orange": "#f97316",
+    "purple": "#a855f7",
+    "pink": "#ec4899",
+    "magenta": "#e879f9",
+    "white": "#f8fafc",
+    "black": "#0f172a",
+}
+_DRAW_CALL_RE = re.compile(
+    r"\b(draw_box|draw_circle|draw_line|draw_arrow|draw_label|clear_overlay)\s*\(([^\)\n]*)\)",
+    re.I,
+)
+_XML_OVERLAY_RE = re.compile(r"<overlay>(.*?)</overlay>", re.I | re.S)
 
 
 def _clamp(val, lo=0.0, hi=1000.0):
@@ -252,8 +294,13 @@ def _clamp(val, lo=0.0, hi=1000.0):
 
 
 def _clean_color(val, default="#38bdf8"):
-    if isinstance(val, str) and _HEX_COLOR_RE.match(val.strip()):
-        return val.strip()
+    if isinstance(val, str):
+        s = val.strip()
+        if _HEX_COLOR_RE.match(s):
+            return s
+        named = _NAMED_COLORS.get(s.lower())
+        if named:
+            return named
     return default
 
 
@@ -261,6 +308,19 @@ def _clean_label(val):
     if val is None:
         return ""
     return str(val).strip()[:48]
+
+
+def _maybe_scale_unit(vals):
+    """If all numeric coordinates are in 0..1 (fractional), scale to 0..1000."""
+    nums = []
+    for v in vals:
+        try:
+            nums.append(float(v))
+        except (TypeError, ValueError):
+            return vals
+    if nums and all(0.0 <= n <= 1.0 for n in nums) and any(0.0 < n < 1.0 for n in nums):
+        return [n * 1000.0 for n in nums]
+    return vals
 
 
 def _normalize_overlay_item(item):
@@ -271,41 +331,48 @@ def _normalize_overlay_item(item):
         kind = "box"
     elif kind in ("text", "tag"):
         kind = "label"
-    if kind not in ("box", "circle", "arrow", "label"):
+    if kind not in ("box", "circle", "arrow", "line", "label"):
         return None
 
     color = _clean_color(item.get("color"))
     label = _clean_label(item.get("label") or item.get("text"))
 
     if kind == "box":
-        x = _clamp(item.get("x"))
-        y = _clamp(item.get("y"))
-        w = _clamp(item.get("w"), 1.0, 1000.0)
-        h = _clamp(item.get("h"), 1.0, 1000.0)
+        raw = _maybe_scale_unit([item.get("x"), item.get("y"), item.get("w"), item.get("h")])
+        x = _clamp(raw[0])
+        y = _clamp(raw[1])
+        w = _clamp(raw[2], 1.0, 1000.0)
+        h = _clamp(raw[3], 1.0, 1000.0)
         if None in (x, y, w, h):
             return None
         return {"type": "box", "x": x, "y": y, "w": w, "h": h, "label": label, "color": color}
 
     if kind == "circle":
-        x = _clamp(item.get("x") if item.get("x") is not None else item.get("cx"))
-        y = _clamp(item.get("y") if item.get("y") is not None else item.get("cy"))
-        r = _clamp(item.get("r") if item.get("r") is not None else item.get("radius"), 2.0, 500.0)
+        rx = item.get("x") if item.get("x") is not None else item.get("cx")
+        ry = item.get("y") if item.get("y") is not None else item.get("cy")
+        rr = item.get("r") if item.get("r") is not None else item.get("radius")
+        raw = _maybe_scale_unit([rx, ry, rr])
+        x = _clamp(raw[0])
+        y = _clamp(raw[1])
+        r = _clamp(raw[2], 2.0, 500.0)
         if None in (x, y, r):
             return None
         return {"type": "circle", "x": x, "y": y, "r": r, "label": label, "color": color}
 
-    if kind == "arrow":
-        x1 = _clamp(item.get("x1"))
-        y1 = _clamp(item.get("y1"))
-        x2 = _clamp(item.get("x2"))
-        y2 = _clamp(item.get("y2"))
+    if kind in ("arrow", "line"):
+        raw = _maybe_scale_unit([item.get("x1"), item.get("y1"), item.get("x2"), item.get("y2")])
+        x1 = _clamp(raw[0])
+        y1 = _clamp(raw[1])
+        x2 = _clamp(raw[2])
+        y2 = _clamp(raw[3])
         if None in (x1, y1, x2, y2):
             return None
-        return {"type": "arrow", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "label": label, "color": color}
+        return {"type": kind, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "label": label, "color": color}
 
     if kind == "label":
-        x = _clamp(item.get("x"))
-        y = _clamp(item.get("y"))
+        raw = _maybe_scale_unit([item.get("x"), item.get("y")])
+        x = _clamp(raw[0])
+        y = _clamp(raw[1])
         if None in (x, y) or not label:
             return None
         return {"type": "label", "x": x, "y": y, "label": label, "color": color}
@@ -323,52 +390,257 @@ def _try_decode_json(snippet):
                 obj, end = decoder.raw_decode(cleaned, pos)
                 return obj, cleaned[end:]
             except ValueError:
-                pass
-    return None, ""
+                continue
+    return None, snippet
+
+
+def _split_call_args(arg_str):
+    """Split a function call argument list respecting single/double quotes."""
+    args = []
+    cur = []
+    quote = None
+    esc = False
+    for ch in arg_str:
+        if esc:
+            cur.append(ch)
+            esc = False
+            continue
+        if ch == "\\" and quote:
+            esc = True
+            continue
+        if quote:
+            if ch == quote:
+                quote = None
+            else:
+                cur.append(ch)
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            continue
+        if ch == ",":
+            args.append("".join(cur).strip())
+            cur = []
+            continue
+        cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail or args:
+        args.append(tail)
+    return [a for a in args if a != ""]
+
+
+def _parse_call_args(arg_str):
+    pos = []
+    kw = {}
+    for tok in _split_call_args(arg_str):
+        m = re.match(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.*)$", tok)
+        if m:
+            val = m.group(2).strip().strip('"').strip("'")
+            kw[m.group(1).lower()] = val
+        else:
+            pos.append(tok.strip().strip('"').strip("'"))
+    return pos, kw
+
+
+def _draw_call_to_overlay(fn, arg_str):
+    fn = fn.lower()
+    if fn == "clear_overlay":
+        return {"_clear": True}
+    pos, kw = _parse_call_args(arg_str)
+
+    def get_arg(idx, *names):
+        for n in names:
+            if n in kw:
+                return kw[n]
+        if idx < len(pos):
+            return pos[idx]
+        return None
+
+    if fn == "draw_box":
+        item = {
+            "type": "box",
+            "x": get_arg(0, "x"),
+            "y": get_arg(1, "y"),
+            "w": get_arg(2, "w", "width"),
+            "h": get_arg(3, "h", "height"),
+            "label": get_arg(4, "label", "text") or "",
+            "color": get_arg(5, "color") or "",
+        }
+        return _normalize_overlay_item(item)
+
+    if fn == "draw_circle":
+        item = {
+            "type": "circle",
+            "x": get_arg(0, "x", "cx"),
+            "y": get_arg(1, "y", "cy"),
+            "r": get_arg(2, "r", "radius"),
+            "label": get_arg(3, "label", "text") or "",
+            "color": get_arg(4, "color") or "",
+        }
+        return _normalize_overlay_item(item)
+
+    if fn in ("draw_line", "draw_arrow"):
+        item = {
+            "type": "line" if fn == "draw_line" else "arrow",
+            "x1": get_arg(0, "x1"),
+            "y1": get_arg(1, "y1"),
+            "x2": get_arg(2, "x2"),
+            "y2": get_arg(3, "y2"),
+            "label": get_arg(4, "label", "text") or "",
+            "color": get_arg(5, "color") or "",
+        }
+        return _normalize_overlay_item(item)
+
+    if fn == "draw_label":
+        item = {
+            "type": "label",
+            "x": get_arg(0, "x"),
+            "y": get_arg(1, "y"),
+            "label": get_arg(2, "text", "label") or "",
+            "color": get_arg(3, "color") or "",
+        }
+        return _normalize_overlay_item(item)
+
+    return None
+
+
+def _extract_raw_json_overlays(text):
+    """Extract raw JSON object/array blocks that represent valid overlay items."""
+    overlays = []
+    decoder = json.JSONDecoder()
+    # First check fenced json blocks, then raw top-level objects/arrays.
+    out_parts = []
+    idx = 0
+    n = len(text)
+    while idx < n:
+        ch = text[idx]
+        if ch in ("{", "["):
+            # Try decoding from idx
+            snippet = re.sub(r",\s*([}\]])", r"\1", text[idx:])
+            try:
+                obj, rel_end = decoder.raw_decode(snippet, 0)
+            except ValueError:
+                out_parts.append(ch)
+                idx += 1
+                continue
+            raw_items = obj if isinstance(obj, list) else ([obj] if isinstance(obj, dict) else [])
+            found = []
+            for it in raw_items:
+                norm = _normalize_overlay_item(it)
+                if norm is not None:
+                    found.append(norm)
+            if found:
+                overlays.extend(found)
+                # Advance past the decoded JSON in original text
+                try:
+                    _, orig_end = decoder.raw_decode(text, idx)
+                except ValueError:
+                    orig_end = idx + rel_end
+                idx = orig_end
+                continue
+        out_parts.append(ch)
+        idx += 1
+    cleaned = "".join(out_parts)
+    # Clean up empty markdown code fences left behind after stripping JSON
+    cleaned = re.sub(r"```[a-zA-Z]*\s*```", "", cleaned)
+    return cleaned, overlays
+
+
+def parse_overlays_ex(text):
+    """Extract overlays from draw_*() calls, <overlay> tags, OVERLAY: JSON, or raw JSON.
+
+    Returns (clean_text, overlays, cleared).
+    """
+    if not text:
+        return "", [], False
+
+    work = text
+    overlays = []
+    cleared = False
+
+    # 1. <overlay>...</overlay> XML blocks (can contain JSON or draw_* calls)
+    def _sub_xml(m):
+        inner = m.group(1) or ""
+        found_any = False
+        obj, _ = _try_decode_json(inner)
+        if obj is not None:
+            raw_items = obj if isinstance(obj, list) else ([obj] if isinstance(obj, dict) else [])
+            for it in raw_items:
+                norm = _normalize_overlay_item(it)
+                if norm is not None:
+                    overlays.append(norm)
+                    found_any = True
+        for cm in _DRAW_CALL_RE.finditer(inner):
+            res = _draw_call_to_overlay(cm.group(1), cm.group(2))
+            if res is not None:
+                if res.get("_clear"):
+                    cleared_holder[0] = True
+                else:
+                    overlays.append(res)
+                found_any = True
+        return "" if found_any else m.group(0)
+
+    cleared_holder = [False]
+    work = _XML_OVERLAY_RE.sub(_sub_xml, work)
+    if cleared_holder[0]:
+        cleared = True
+
+    # 2. OVERLAY: [...] / OVERLAY: {...}
+    m = re.search(r"(?:```[a-zA-Z]*\s*)?OVERLAY\s*:\s*", work, re.I)
+    if m:
+        start_idx = m.start()
+        tail = work[m.end():]
+        fence_m = re.match(r"```[a-zA-Z]*\s*", tail)
+        tail_offset = fence_m.end() if fence_m else 0
+        sub = tail[tail_offset:]
+        obj, after_json = _try_decode_json(sub)
+        if obj is not None:
+            raw_items = obj if isinstance(obj, list) else ([obj] if isinstance(obj, dict) else [])
+            for it in raw_items:
+                norm = _normalize_overlay_item(it)
+                if norm is not None:
+                    overlays.append(norm)
+            close_m = re.match(r"\s*```", after_json)
+            consumed_after = close_m.end() if close_m else 0
+            before = work[:start_idx].rstrip()
+            after = after_json[consumed_after:].lstrip()
+            work = (before + "\n" + after) if (before and after) else (before or after)
+
+    # 3. Function-call drawing syntax: draw_box(...), draw_circle(...), draw_line(...), draw_arrow(...), draw_label(...), clear_overlay()
+    def _sub_call(cm):
+        res = _draw_call_to_overlay(cm.group(1), cm.group(2))
+        if res is None:
+            return cm.group(0)
+        if res.get("_clear"):
+            cleared_holder[0] = True
+        else:
+            overlays.append(res)
+        return ""
+
+    work = _DRAW_CALL_RE.sub(_sub_call, work)
+    if cleared_holder[0]:
+        cleared = True
+
+    # 4. Raw JSON object or array fallback (when model forgets OVERLAY: prefix)
+    work, raw_ov = _extract_raw_json_overlays(work)
+    if raw_ov:
+        overlays.extend(raw_ov)
+
+    # Tidy leftover punctuation/fences/blank lines
+    work = re.sub(r"```[a-zA-Z]*\s*```", "", work)
+    lines = [ln.rstrip() for ln in work.splitlines()]
+    lines = [ln for ln in lines if ln.strip() not in ("", ";")]
+    clean = "\n".join(lines).strip()
+    if not clean:
+        if overlays:
+            clean = "Highlighted on the video."
+        elif cleared:
+            clean = "Cleared the video overlay."
+    return clean, overlays, cleared
 
 
 def parse_overlays(text):
-    """Extract OVERLAY: [...] JSON block from a model reply and strip it from display text.
-
-    Tolerant of markdown code fences, single-object responses, and minor trailing commas.
-    Returns (clean_text, normalized_overlays).
-    """
-    if not text:
-        return "", []
-
-    m = re.search(r"(?:```[a-zA-Z]*\s*)?OVERLAY\s*:\s*", text, re.I)
-    if not m:
-        return text.strip(), []
-
-    start_idx = m.start()
-    tail = text[m.end():]
-    fence_m = re.match(r"```[a-zA-Z]*\s*", tail)
-    tail_offset = fence_m.end() if fence_m else 0
-    sub = tail[tail_offset:]
-
-    obj, after_json = _try_decode_json(sub)
-    if obj is None:
-        return text.strip(), []
-
-    raw_items = obj if isinstance(obj, list) else ([obj] if isinstance(obj, dict) else [])
-    overlays = []
-    for it in raw_items:
-        norm = _normalize_overlay_item(it)
-        if norm is not None:
-            overlays.append(norm)
-
-    close_m = re.match(r"\s*```", after_json)
-    consumed_after = close_m.end() if close_m else 0
-
-    before = text[:start_idx].rstrip()
-    after = after_json[consumed_after:].lstrip()
-    if before and after:
-        clean = before + "\n" + after
-    else:
-        clean = before or after
-    clean = clean.strip()
-    if not clean and overlays:
-        clean = "Highlighted on the video."
+    """Backwards-compatible wrapper returning (clean_text, overlays)."""
+    clean, overlays, _ = parse_overlays_ex(text)
     return clean, overlays
 
 
@@ -389,7 +661,7 @@ def _post_json(url, payload, headers=None, timeout=120):
         raise RuntimeError("HTTP %s from %s %s" % (e.code, url, detail))
 
 
-def llama_chat(messages, lora=None, max_tokens=220, temperature=0.4, timeout=180):
+def llama_chat(messages, lora=None, max_tokens=220, temperature=0.4, timeout=180, grammar=None):
     payload = {
         "messages": messages,
         "max_tokens": max_tokens,
@@ -399,7 +671,16 @@ def llama_chat(messages, lora=None, max_tokens=220, temperature=0.4, timeout=180
     }
     if lora is not None:
         payload["lora"] = lora
-    result = _post_json(LLAMA_URL + "/v1/chat/completions", payload, timeout=timeout)
+    if grammar:
+        payload["grammar"] = grammar
+    try:
+        result = _post_json(LLAMA_URL + "/v1/chat/completions", payload, timeout=timeout)
+    except RuntimeError:
+        if not grammar:
+            raise
+        # Graceful fallback if llama-server rejects grammar on multimodal requests.
+        payload.pop("grammar", None)
+        result = _post_json(LLAMA_URL + "/v1/chat/completions", payload, timeout=timeout)
     try:
         return (result["choices"][0]["message"]["content"] or "").strip()
     except (KeyError, IndexError, TypeError):
@@ -901,6 +1182,16 @@ def apply_auto_index(text, decision):
     ids = [e.get("id") for e in entries]
     distinctive = distinctive_tokens(text)
     kw_early = keyword_route(text)
+    # Explicit drawing / overlay requests always stay on vision_overlay instead of
+    # spawning bogus auto-indices like "produce_json_small".
+    if kw_early.get("index") == "vision_overlay":
+        decision["index"] = "vision_overlay"
+        decision["use_vision"] = True
+        if decision.get("method") not in ("model", "model+keywords", "manual"):
+            decision["method"] = "keywords"
+        weight_index.note_usage("vision_overlay")
+        return decision
+
     starter_early = kw_early.get("index") in ("vision_scene", "vision_overlay", "robot_control")
     if starter_early and distinctive and all(
         t in GENERIC_SCENE_OBJECTS or _stem(t) in GENERIC_SCENE_OBJECTS for t in distinctive
@@ -1106,8 +1397,14 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
             user_content = text + "\n[" + _detections_text(detections) + "]"
 
     messages.append({"role": "user", "content": user_content})
-    raw_reply = llama_chat(messages, lora=request, max_tokens=220, temperature=0.4)
-    reply, overlays = parse_overlays(raw_reply)
+    use_grammar = None
+    if index_id == "vision_overlay" and os.environ.get("AGENT_DRAW_GRAMMAR", "1") != "0":
+        use_grammar = DRAWING_GBNF
+    raw_reply = llama_chat(messages, lora=request, max_tokens=220, temperature=0.4, grammar=use_grammar)
+    reply, overlays, cleared = parse_overlays_ex(raw_reply)
+    swap = dict(swap or {})
+    swap["raw_reply"] = raw_reply
+    swap["clear_overlay"] = cleared
     return reply, swap, overlays
 
 
@@ -1402,6 +1699,8 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 "auto_created_description": decision.get("auto_created_description"),
             "weights": swap.get("detail"),
             "lora_applied": swap.get("lora_applied", False),
+            "clear_overlay": bool(swap.get("clear_overlay", False)),
+            "raw_reply": swap.get("raw_reply", ""),
             "error": error,
         }
 

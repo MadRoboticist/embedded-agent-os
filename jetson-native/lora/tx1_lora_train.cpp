@@ -739,16 +739,30 @@ struct Run {
     int T;
 };
 
-static void forward(Model & m, const std::vector<int> & toks, Run & run) {
-    int T = (int)toks.size();
+static void forward(Model & m, const std::vector<int> & toks, Run & run,
+                    const float * img_emb = NULL, int n_img = 0, int img_pos = 0) {
+    int NT = (int)toks.size();
+    int V = (img_emb && n_img > 0) ? n_img : 0;
+    int ipos = V > 0 ? img_pos : 0;
+    if (ipos < 0) ipos = 0;
+    if (ipos > NT) ipos = NT;
+    int T = NT + V;
     int E = m.n_embd;
     run.T = T;
     run.x.assign((size_t)T * E, 0.f);
     size_t erb = row_bytes(m.tok_embd->type, E);
-    for (int t = 0; t < T; t++) {
+    for (int t = 0; t < ipos; t++) {
         int id = toks[t];
         if (id < 0 || id >= m.n_vocab) die("token id out of range");
         dequant_row(m.tok_embd->type, m.tok_embd->data + erb * id, &run.x[(size_t)t * E], E);
+    }
+    if (V > 0) {
+        memcpy(&run.x[(size_t)ipos * E], img_emb, (size_t)V * E * sizeof(float));
+    }
+    for (int t = ipos; t < NT; t++) {
+        int id = toks[t];
+        if (id < 0 || id >= m.n_vocab) die("token id out of range");
+        dequant_row(m.tok_embd->type, m.tok_embd->data + erb * id, &run.x[(size_t)(t + V) * E], E);
     }
     int HD = m.head_dim;
     int NH = m.n_head, NKV = m.n_head_kv;
@@ -863,7 +877,7 @@ static void logits_at(Model & m, const float * xf, float * logits) {
 }
 
 // ------------------------------------------------------------------ backward
-static void backward(Model & m, const std::vector<int> & toks, int loss_from, Run & run, double * loss_out, int * nloss_out) {
+static void backward(Model & m, const std::vector<int> & toks, int loss_from, Run & run, double * loss_out, int * nloss_out, int n_img = 0) {
     int T = run.T;
     int E = m.n_embd;
     int FF = m.n_ff;
@@ -872,8 +886,9 @@ static void backward(Model & m, const std::vector<int> & toks, int loss_from, Ru
     int grp = NH / NKV;
     float ascale = 1.0f / sqrtf((float)HD);
 
+    int eff_loss_from = loss_from + n_img;
     std::vector<int> pos;
-    for (int t = 0; t + 1 < T; t++) if (t + 1 >= loss_from) pos.push_back(t);
+    for (int t = 0; t + 1 < T; t++) if (t + 1 >= eff_loss_from) pos.push_back(t);
     int NP = (int)pos.size();
     if (NP == 0) die("sample has no target tokens");
 
@@ -917,7 +932,7 @@ static void backward(Model & m, const std::vector<int> & toks, int loss_from, Ru
         for (int ci = 0; ci < C; ci++) {
             int pi = p0 + ci;
             int t = pos[pi];
-            int target = toks[t + 1];
+            int target = toks[(t + 1) - n_img];
             float * lg = &lg_all[(size_t)ci * n_vocab];
             float mx = lg[0];
             for (int v = 1; v < n_vocab; v++) if (lg[v] > mx) mx = lg[v];
@@ -1210,7 +1225,14 @@ static void write_lora(Model & m, const std::string & path, float alpha) {
 }
 
 // ------------------------------------------------------------------ samples (JSON written by lora_trainer.py)
-struct Sample { std::vector<int> toks; int loss_from; };
+struct Sample {
+    std::vector<int> toks;
+    int loss_from;
+    std::vector<float> img_emb;
+    int n_img;
+    int img_pos;
+    Sample() : loss_from(0), n_img(0), img_pos(0) {}
+};
 
 static std::string read_file(const std::string & p) {
     FILE * f = fopen(p.c_str(), "rb");
@@ -1223,10 +1245,54 @@ static std::string read_file(const std::string & p) {
     return s;
 }
 
-static std::vector<Sample> load_samples(const std::string & path, int max_tokens) {
+static std::string parse_json_string(const std::string & s, size_t start, size_t limit) {
+    size_t q1 = s.find('"', start);
+    if (q1 == std::string::npos || q1 >= limit) return "";
+    std::string out;
+    for (size_t i = q1 + 1; i < limit; i++) {
+        char c = s[i];
+        if (c == '\\' && i + 1 < limit) {
+            char nxt = s[++i];
+            if (nxt == 'n') out += '\n';
+            else if (nxt == 't') out += '\t';
+            else if (nxt == 'r') out += '\r';
+            else out += nxt;
+        } else if (c == '"') {
+            break;
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+static void load_img_emb(const std::string & emb_path, int n_embd, std::vector<float> & out, int & n_img) {
+    out.clear();
+    n_img = 0;
+    if (emb_path.empty()) return;
+    FILE * f = fopen(emb_path.c_str(), "rb");
+    if (!f) die("cannot open image_emb " + emb_path);
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    size_t row_sz = (size_t)n_embd * sizeof(float);
+    if (sz <= 0 || ((size_t)sz % row_sz) != 0) {
+        fclose(f);
+        die("image_emb size is not a multiple of n_embd*4: " + emb_path);
+    }
+    n_img = (int)((size_t)sz / row_sz);
+    out.resize((size_t)n_img * n_embd);
+    if (fread(&out[0], 1, (size_t)sz, f) != (size_t)sz) {
+        fclose(f);
+        die("short read on image_emb " + emb_path);
+    }
+    fclose(f);
+}
+
+static std::vector<Sample> load_samples(const std::string & path, int max_tokens, int n_embd) {
     std::string s = read_file(path);
     std::vector<Sample> out;
-    // Minimal parser for {"samples":[{"tokens":[1,2],"loss_from":3}, ...]}
+    // Minimal parser for {"samples":[{"tokens":[1,2],"loss_from":3,"image_emb":"...","image_pos":0}, ...]}
     size_t p = s.find("\"samples\"");
     if (p == std::string::npos) die("samples file missing \"samples\"");
     p = s.find('[', p);
@@ -1237,14 +1303,19 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
         size_t endarr = s.find(']', p);
         if (obj == std::string::npos) break;
         if (endarr != std::string::npos && endarr < obj) break;
+        size_t objend = s.find('}', obj);
+        if (objend == std::string::npos) break;
         size_t tp = s.find("\"tokens\"", obj);
         size_t lp = s.find("\"loss_from\"", obj);
-        size_t objend = s.find('}', obj);
+        size_t ep = s.find("\"image_emb\"", obj);
+        size_t pp = s.find("\"image_pos\"", obj);
         if (tp == std::string::npos || tp > objend) die("sample missing tokens");
         size_t a = s.find('[', tp);
         size_t b = s.find(']', a);
         Sample sm;
         sm.loss_from = 0;
+        sm.n_img = 0;
+        sm.img_pos = 0;
         size_t q = a + 1;
         while (q < b) {
             while (q < b && (s[q] == ' ' || s[q] == ',' || s[q] == '\n' || s[q] == '\r' || s[q] == '\t')) q++;
@@ -1252,22 +1323,59 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
             sm.toks.push_back(atoi(s.c_str() + q));
             while (q < b && s[q] != ',') q++;
         }
-        if (lp != std::string::npos) {
+        if (lp != std::string::npos && lp < objend) {
             size_t c = s.find(':', lp);
-            sm.loss_from = atoi(s.c_str() + c + 1);
+            if (c != std::string::npos && c < objend) sm.loss_from = atoi(s.c_str() + c + 1);
         }
         if (sm.loss_from < 1) sm.loss_from = 1;
-        if ((int)sm.toks.size() > max_tokens) {
-            // keep the tail (assistant answer) by dropping prefix tokens
-            int drop = (int)sm.toks.size() - max_tokens;
-            sm.toks.erase(sm.toks.begin(), sm.toks.begin() + drop);
-            sm.loss_from -= drop;
-            if (sm.loss_from < 1) sm.loss_from = 1;
+        if (ep != std::string::npos && ep < objend) {
+            size_t c = s.find(':', ep);
+            if (c != std::string::npos && c < objend) {
+                std::string emb_path = parse_json_string(s, c + 1, objend);
+                if (!emb_path.empty()) {
+                    load_img_emb(emb_path, n_embd, sm.img_emb, sm.n_img);
+                }
+            }
+        }
+        if (pp != std::string::npos && pp < objend) {
+            size_t c = s.find(':', pp);
+            if (c != std::string::npos && c < objend) sm.img_pos = atoi(s.c_str() + c + 1);
+        }
+        if (sm.img_pos < 0) sm.img_pos = 0;
+        if (sm.img_pos > sm.loss_from) sm.img_pos = sm.loss_from;
+
+        // Enforce total sequence length (toks + n_img) <= max_tokens while preserving target tokens
+        int total_len = (int)sm.toks.size() + sm.n_img;
+        if (total_len > max_tokens) {
+            int excess = total_len - max_tokens;
+            // First trim text prefix tokens before loss_from (keeping at least 1 prefix token)
+            int max_drop_txt = sm.loss_from - 1;
+            int drop_txt = excess < max_drop_txt ? excess : max_drop_txt;
+            if (drop_txt > 0) {
+                sm.toks.erase(sm.toks.begin(), sm.toks.begin() + drop_txt);
+                sm.loss_from -= drop_txt;
+                sm.img_pos -= drop_txt;
+                if (sm.img_pos < 0) sm.img_pos = 0;
+                if (sm.img_pos > sm.loss_from) sm.img_pos = sm.loss_from;
+                excess -= drop_txt;
+            }
+            // If still over max_tokens, trim excess image tokens from the end
+            if (excess > 0 && sm.n_img > 0) {
+                int keep_img = sm.n_img - excess;
+                if (keep_img < 0) keep_img = 0;
+                sm.n_img = keep_img;
+                sm.img_emb.resize((size_t)sm.n_img * n_embd);
+                excess = ((int)sm.toks.size() + sm.n_img) - max_tokens;
+            }
+            // If still over max_tokens, trim tail tokens
+            if (excess > 0 && (int)sm.toks.size() > sm.loss_from + 1) {
+                int new_sz = (int)sm.toks.size() - excess;
+                if (new_sz <= sm.loss_from) new_sz = sm.loss_from + 1;
+                sm.toks.resize((size_t)new_sz);
+            }
         }
         if ((int)sm.toks.size() > sm.loss_from) out.push_back(sm);
-        p = b + 1;
-        size_t next = s.find('}', p - 1);
-        if (next != std::string::npos) p = next + 1;
+        p = objend + 1;
     }
     return out;
 }
@@ -1277,7 +1385,7 @@ static void print_top(Model & m, std::vector<Sample> & samples) {
         Sample & sm = samples[si];
         std::vector<int> prefix(sm.toks.begin(), sm.toks.begin() + sm.loss_from);
         Run run;
-        forward(m, prefix, run);
+        forward(m, prefix, run, sm.n_img ? &sm.img_emb[0] : NULL, sm.n_img, sm.img_pos);
         std::vector<float> lg(m.n_vocab);
         logits_at(m, &run.xf[(size_t)(run.T - 1) * m.n_embd], &lg[0]);
         float mx = lg[0];
@@ -1314,17 +1422,19 @@ static double eval_loss(Model & m, std::vector<Sample> & samples) {
     int n = 0;
     for (size_t i = 0; i < samples.size(); i++) {
         Run run;
-        forward(m, samples[i].toks, run);
+        const Sample & sm = samples[i];
+        forward(m, sm.toks, run, sm.n_img ? &sm.img_emb[0] : NULL, sm.n_img, sm.img_pos);
         int T = run.T;
+        int eff_lf = sm.loss_from + sm.n_img;
         std::vector<float> lg(m.n_vocab);
         for (int t = 0; t + 1 < T; t++) {
-            if (t + 1 < samples[i].loss_from) continue;
+            if (t + 1 < eff_lf) continue;
             logits_at(m, &run.xf[(size_t)t * m.n_embd], &lg[0]);
             float mx = lg[0];
             for (int v = 1; v < m.n_vocab; v++) if (lg[v] > mx) mx = lg[v];
             double sum = 0;
             for (int v = 0; v < m.n_vocab; v++) sum += exp((double)lg[v] - mx);
-            tot += -(((double)lg[samples[i].toks[t + 1]] - mx) - log(sum));
+            tot += -(((double)lg[sm.toks[(t + 1) - sm.n_img]] - mx) - log(sum));
             n++;
         }
     }
@@ -1503,7 +1613,7 @@ int main(int argc, char ** argv) {
                 m.loras.size(), m.min_lora_layer, hi, m.n_layer);
     }
 
-    std::vector<Sample> samples = load_samples(samples_path, max_tokens);
+    std::vector<Sample> samples = load_samples(samples_path, max_tokens, m.n_embd);
     if (samples.empty()) die("no usable training samples");
     fprintf(stderr, "tx1-lora-train: %zu samples, rank=%d alpha=%.2f lr=%g steps=%d resumed=%s targets=%s\n",
             samples.size(), rank, alpha, lr, steps, resumed ? "yes" : "no", targets.c_str());
@@ -1527,10 +1637,10 @@ int main(int argc, char ** argv) {
             Sample & sm = samples[cursor % samples.size()];
             cursor++;
             Run run;
-            forward(m, sm.toks, run);
+            forward(m, sm.toks, run, sm.n_img ? &sm.img_emb[0] : NULL, sm.n_img, sm.img_pos);
             double l = 0;
             int nl = 0;
-            backward(m, sm.toks, sm.loss_from, run, &l, &nl);
+            backward(m, sm.toks, sm.loss_from, run, &l, &nl, sm.n_img);
             step_loss += l;
         }
         if (accum > 1) {
