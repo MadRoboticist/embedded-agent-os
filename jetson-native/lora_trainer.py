@@ -922,19 +922,23 @@ def _alive(pid):
     return _pid_alive(pid) and not _proc_state_dead(pid)
 
 
-def signal_trainers(sig, scan=False):
-    """Send SIGSTOP or SIGCONT to running trainers. scan also finds ones by name in /proc."""
-    if scan:
-        pids = _collect(_TRAINER_PROCS, "tx1-lora-train")[0] + _collect(_EMBED_PROCS, "tx1-img-embed")[0]
-    else:
-        with _PROC_LOCK:
-            pids = [p.pid for p in _TRAINER_PROCS + _EMBED_PROCS if p.poll() is None]
-    for pid in pids:
-        try:
-            os.kill(pid, sig)
-        except OSError:
-            pass
-    return pids
+def stop_for_motion():
+    """End running trainer processes so motion gets their CPU, GPU and RAM.
+
+    The training thread sees motion_stopped, waits for the robot to finish, and starts the
+    process again. With --state the trainer continues after its last finished step.
+    """
+    with _PROC_LOCK:
+        procs = [p for p in _TRAINER_PROCS + _EMBED_PROCS if p.poll() is None]
+    for p in procs:
+        p.motion_stopped = True
+    if procs:
+        _terminate_pids([p.pid for p in procs], 3.0, procs)
+    return len(procs)
+
+
+def stopped_for_motion(proc):
+    return bool(getattr(proc, "motion_stopped", False)) and proc.returncode != 0
 
 
 def _terminate_pids(pids, wait_s, procs=()):
@@ -946,7 +950,6 @@ def _terminate_pids(pids, wait_s, procs=()):
         try:
             os.kill(pid, signal.SIGTERM)
             signaled.append(pid)
-            os.kill(pid, signal.SIGCONT)   # one frozen by motion_priority could not exit
         except OSError:
             pass
     deadline = time.time() + wait_s
@@ -1279,7 +1282,14 @@ def _train_elapsed_for_avg(pr, train_started_ts):
     return max(0.0, time.time() - train_started_ts)
 
 
-def _wait_for_motion(job):
+def _remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def wait_for_motion(job):
     """Wait here while the robot is moving."""
     if motion_priority.held():
         if job:
@@ -1293,7 +1303,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     Returns a result dict. Never reports success unless the trainer wrote a file.
     """
     index_id = (weight_index.get_index(index_id) or {}).get("id") or index_id or "general"
-    _wait_for_motion(job)
+    wait_for_motion(job)
     if stop_requested(job):
         return _canceled_result(index_id)
     binary = trainer_binary()
@@ -1382,6 +1392,13 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         cmd += ["--shuffle"]
     if init:
         cmd += ["--init", init]
+    state = os.path.join(TRAIN_DIR, "%s_state.bin" % index_id)
+    _remove_file(state)
+    if _trainer_supports_flag(binary, "--state"):
+        cmd += ["--state", state]
+    else:
+        print("tx1-lora-train is an older build: training interrupted by motion starts over. "
+              "Run: bash jetson-native/setup_lora_trainer.sh")
     # TRT policy: idle -> pause TRT so training gets the RAM; user active -> keep TRT
     # awake unless free RAM is under AGENT_TRT_MIN_FREE_MB.
     try:
@@ -1396,57 +1413,61 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                    message="Training LoRA weights on TX1 (step 0/%d, %s)%s..." % (
                        hp["steps"], accum_note,
                        ", continuing from current adapter" if init else ", fresh adapter on base weights"))
-    _wait_for_motion(job)
+    wait_for_motion(job)
     log_path = os.path.join(TRAIN_DIR, "%s_train.log" % index_id)
     with open(log_path, "w") as log:
         t_start = time.time()
         train_started_ts = t_start  # training-step clock (excludes tokenizing / web lookup)
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
-        track_process(proc, "trainer")
-        _TRAIN_PROC_MODE[0] = train_mode
-        if stop_requested(job):
-            _terminate_pids([proc.pid], 1.5, [proc])
-        while proc.poll() is None:
+        while True:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
+            track_process(proc, "trainer")
+            _TRAIN_PROC_MODE[0] = train_mode
             if stop_requested(job):
                 _terminate_pids([proc.pid], 1.5, [proc])
-                break
-            time.sleep(1.0)
-            if motion_priority.held():
-                if job:
-                    update_job(job, message=motion_priority.MESSAGE)
-                waited = 1.0 + motion_priority.wait_until_clear(
-                    lambda: stop_requested(job) or proc.poll() is not None)
-                t_start += waited      # keep the hold out of the step times
-                train_started_ts += waited
-                continue
-            try:
-                import trt_detector
-                # User arrived mid-run: yield CPU (nice) and let TRT wake if RAM allows.
-                if trt_detector.is_user_active() and _TRAIN_PROC_MODE[0] != "active":
-                    _renice_trainer(proc, active_train_nice())
-                    _TRAIN_PROC_MODE[0] = "active"
-                trt_detector.apply_trt_policy(True)
-            except Exception:
-                pass
-            elapsed = int(time.time() - t_start)
-            if job:
+            while proc.poll() is None:
+                if stop_requested(job):
+                    _terminate_pids([proc.pid], 1.5, [proc])
+                    break
+                time.sleep(1.0)
                 try:
-                    with open(progress) as f:
-                        pr = json.load(f)
-                    record_progress(job, pr, hp, len(samples), elapsed)
-                    update_job(job, avg_step_s=average_step_seconds(
-                        _train_elapsed_for_avg(pr, train_started_ts), pr.get("step")))
-                    update_job(job, accum=eff_accum,
-                               message="Training LoRA weights on TX1 (step %s/%s \u00b7 %s, loss %s -> %s, %ds)..." % (
-                                   pr.get("step", 0), pr.get("steps", hp["steps"]), accum_note,
-                                   _fmt(pr.get("loss_start")), _fmt(pr.get("loss")), elapsed))
+                    import trt_detector
+                    # User arrived mid-run: yield CPU (nice) and let TRT wake if RAM allows.
+                    if trt_detector.is_user_active() and _TRAIN_PROC_MODE[0] != "active":
+                        _renice_trainer(proc, active_train_nice())
+                        _TRAIN_PROC_MODE[0] = "active"
+                    trt_detector.apply_trt_policy(True)
                 except Exception:
-                    update_job(job, steps=hp["steps"], accum=eff_accum,
-                               message="Training LoRA weights on TX1 (step 0/%d, %s, %ds)%s..." % (
-                                   hp["steps"], accum_note, elapsed,
-                                   ", continuing from current adapter" if init else ", fresh adapter on base weights"))
-        stdout = proc.stdout.read().decode("utf-8", "replace")
-        untrack_process(proc, "trainer")
+                    pass
+                elapsed = int(time.time() - t_start)
+                if job:
+                    try:
+                        with open(progress) as f:
+                            pr = json.load(f)
+                        record_progress(job, pr, hp, len(samples), elapsed)
+                        update_job(job, avg_step_s=average_step_seconds(
+                            _train_elapsed_for_avg(pr, train_started_ts), pr.get("step")))
+                        update_job(job, accum=eff_accum,
+                                   message="Training LoRA weights on TX1 (step %s/%s \u00b7 %s, loss %s -> %s, %ds)..." % (
+                                       pr.get("step", 0), pr.get("steps", hp["steps"]), accum_note,
+                                       _fmt(pr.get("loss_start")), _fmt(pr.get("loss")), elapsed))
+                    except Exception:
+                        update_job(job, steps=hp["steps"], accum=eff_accum,
+                                   message="Training LoRA weights on TX1 (step 0/%d, %s, %ds)%s..." % (
+                                       hp["steps"], accum_note, elapsed,
+                                       ", continuing from current adapter" if init else ", fresh adapter on base weights"))
+            stdout = proc.stdout.read().decode("utf-8", "replace")
+            untrack_process(proc, "trainer")
+            if not stopped_for_motion(proc) or stop_requested(job):
+                break
+            stopped_at = time.time()
+            wait_for_motion(job)
+            if stop_requested(job):
+                break
+            print("[motion] training starts again")
+            waited = time.time() - stopped_at
+            t_start += waited          # keep the wait out of the step times
+            train_started_ts += waited
+    _remove_file(state)
     try:
         import trt_detector
         # Training finished: TRT resumes automatically.
@@ -1507,7 +1528,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         return {"ok": False, "rejected": True, "index": index_id, "error": "new LoRA rejected: %s" % bad,
                 "loss_start": summary.get("loss_start"), "loss_end": summary.get("loss_end"),
                 "kept_existing": current_lora(index_id)}
-    _wait_for_motion(job)      # reloading llama-server would take the motion planner away
+    wait_for_motion(job)      # reloading llama-server would take the motion planner away
     if stop_requested(job):
         return _canceled_result(index_id)
     if job:

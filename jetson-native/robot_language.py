@@ -18,7 +18,7 @@ import re
 MAX_STEP_S = 10.0
 MAX_PLAN_S = 30.0
 DEFAULT_S = 1.0
-ARM_POWER = 0.5
+ARM_POWER = [0.5]      # used when no power is named; follows the Arm power slider
 
 _NUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
         "eight": 8, "nine": 9, "ten": 10, "a couple": 2, "a couple of": 2, "a few": 3, "half a": 0.5}
@@ -53,8 +53,14 @@ _BACK = re.compile(r"^(?:%s(?: %s)? (?:straight )?(?:backwards?|back|in reverse)
 _TURN = re.compile(r"^(?:turn|rotate|spin|pivot|go|steer|move)(?: %s)? (?:to (?:the|your) )?(left|right)$" % _WHEELS)
 _WHEELS_ONLY = re.compile(r"^(?:move|spin|turn|run|roll) %s$" % _WHEELS)
 _TEST = re.compile(r"^(?:test|check|exercise|try)(?: out)? %s$" % _WHEELS)
-_ARM_L = re.compile(r"^(?:move|swing|run) (?:your |the )?left arm (?:to (?:the|your) )?(left|right)$")
-_ARM_R = re.compile(r"^(?:move|run) (?:your |the )?right arm (up|down)$")
+_WHICH = r"(?:(?:your|the|my|his|her|its|their|both|both your|both of your) )?(?:(left|right) )?arms?(?: motors?)?"
+_ARM_UP = r"up|upwards?|right|forwards?|out"
+_ARM_DOWN = r"down|downwards?|left|back|backwards?|in"
+_ARM_GO = re.compile(r"^(?:move|swing|run|put|bring|raise|lift|lower|drop|turn) %s (?:to (?:the|your) )?(?:(%s)|(%s))$"
+                     % (_WHICH, _ARM_UP, _ARM_DOWN))
+_ARM_RAISE = re.compile(r"^(?:raise|lift|extend) (?:up )?%s$" % _WHICH)
+_ARM_LOWER = re.compile(r"^(?:lower|drop|retract|put down) %s$" % _WHICH)
+_ARM_TEST = re.compile(r"^(?:test|check|exercise|try|move|run|wave|wiggle|use)(?: out)? %s$" % _WHICH)
 _WAIT = re.compile(r"^(?:wait|pause|hold still)$")
 _END = re.compile(r"^(?:stop|halt)$")
 
@@ -64,7 +70,7 @@ _NEGATED = re.compile(r"\b(?:don'?t|do not|never|without|not|stop)\b")
 _MEASURE = re.compile(r"(?:\b%s ?(?:feet|foot|ft|inch(?:es)?|in|meters?|metres?|m|cm|yards?|degrees?|deg|turns?|times)\b"
                       r"|\d ?°|\b(?:all the way )?around\b|\bin a circle\b)" % _N)
 _MOTION = re.compile(r"^(?:(?:drive|move|roll|reverse|rotate|spin|pivot|creep|scoot|inch|nudge|steer|advance|veer"
-                     r"|swing|wiggle)\b|back (?:up|off|away)\b"
+                     r"|swing|wiggle|raise|lower|lift|wave|extend|retract)\b|back (?:up|off|away)\b"
                      r"|(?:go|head|turn)(?: \w+){0,2} (?:forwards?|ahead|straight|back(?:wards?)?|left|right|around)\b"
                      r"|(?:raise|lower|lift|turn|test) (?:your|the|his|her|its|their) (?:left |right )?(?:arms?|wheels)\b)")
 
@@ -134,15 +140,26 @@ def _clause(text):
         for say, f, t in (("drive forward", v, 0.0), ("back up", -v, 0.0), ("turn left", 0.0, -v), ("turn right", 0.0, v)):
             out += [_step(say + how, seconds, f, t), _step("wait", 0.5)]
         return out[:-1]
-    a = ARM_POWER if speed is None else speed
-    how = " at %d%%" % round(a * 100)
-    m = _ARM_L.match(text)
+    a = ARM_POWER[0] if speed is None else speed
+    for regex in (_ARM_GO, _ARM_RAISE, _ARM_LOWER):
+        m = regex.match(text)
+        if m:
+            up = bool(m.group(2)) if regex is _ARM_GO else regex is _ARM_RAISE
+            word = (m.group(2) or m.group(3)) if regex is _ARM_GO else "up" if up else "down"
+            return [_arm(m.group(1), word, a if up else -a, seconds)]
+    m = _ARM_TEST.match(text)
     if m:
-        return [_step("move the left arm %s%s" % (m.group(1), how), seconds, left=a if m.group(1) == "right" else -a)]
-    m = _ARM_R.match(text)
-    if m:
-        return [_step("move the right arm %s%s" % (m.group(1), how), seconds, right=a if m.group(1) == "up" else -a)]
+        out = []
+        for side in ([m.group(1)] if m.group(1) else ["left", "right"]):
+            out += [_arm(side, "up", a, seconds), _step("wait", 0.5), _arm(side, "down", -a, seconds), _step("wait", 0.5)]
+        return out[:-1]
     return None
+
+
+def _arm(side, word, power, seconds):
+    """side is "left", "right" or None for both."""
+    return _step("move %s %s at %d%%" % ("the %s arm" % side if side else "both arms", word, round(abs(power) * 100)),
+                 seconds, left=power if side != "right" else None, right=power if side != "left" else None)
 
 
 def _plan(text):
@@ -220,13 +237,13 @@ def parse(text):
 GRAMMAR = r'''root ::= "none" | step (", then " step)? (", then " step)? (", then " step)?
 step ::= move speed? time | arm speed? time | "wait" time
 move ::= "drive forward" | "drive backward" | "turn left" | "turn right"
-arm ::= "move left arm left" | "move left arm right" | "move right arm up" | "move right arm down"
+arm ::= "move left arm up" | "move left arm down" | "move right arm up" | "move right arm down"
 speed ::= " at 25%" | " at 50%" | " at 75%" | " at 100%"
 time ::= " for " ("0.5" | "1" | "2" | "3" | "4" | "5") " seconds"
 '''
 
 _SYSTEM = ("Rewrite the user's request as robot commands. Use only these: drive forward, drive backward, "
-           "turn left, turn right, move left arm left, move left arm right, move right arm up, "
+           "turn left, turn right, move left arm up, move left arm down, move right arm up, "
            "move right arm down, wait. Each ends with a time, such as: for 1 seconds. "
            "Join them with: , then. If the request is not one of these movements, answer: none")
 _SHOTS = (

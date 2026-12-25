@@ -280,6 +280,18 @@ for t, want in (
     check("plan: %s" % t, got == want, c)
 c = P("move your left arm left, then move the right arm up at 80% for 2 seconds") or {}
 check("arm phrases", [(s["left"], s["right"], s["seconds"]) for s in c.get("steps", [])] == [(-0.5, None, 1), (None, 0.8, 2)], c)
+for t, want in (("raise your left arm", [(.5, None)]), ("Twisty, lift your arms", [(.5, .5)]), ("lower the right arm", [(None, -.5)]),
+                ("move your left arm up", [(.5, None)]), ("move both arms down", [(-.5, -.5)]),
+                ("move your left arm", [(.5, None), (None, None), (-.5, None)]),
+                ("test your arms", [(.5, None), (None, None), (-.5, None), (None, None), (None, .5), (None, None), (None, -.5)]),
+                ("wave your right arm", [(None, .5), (None, None), (None, -.5)])):
+    c = P(t) or {}
+    check("arms: %s" % t, [(s["left"], s["right"]) for s in c.get("steps", [])] == want, c)
+rl.ARM_POWER[0] = 1.0
+check("chat follows the arm power slider", P("raise your left arm")["steps"][0]["left"] == 1.0)
+rl.ARM_POWER[0] = 0.5
+check("arm power is limited", svc.set_arm_power(500)["arm_power"] == 100 and svc.set_arm_power(50)["arm_power"] == 50
+      and not svc.set_arm_power("x")["ok"])
 for t in ("drive forward if the path is clear", "drive forward until I say stop", "drive forward two feet",
           "turn left 90 degrees", "spin around", "drive forward for 60 seconds", "drive forward at 200%",
           "drive forward at 0%", "drive forward but don't turn", "drive forward for 10 seconds, " * 3 + "back up"):
@@ -295,65 +307,57 @@ for bad in ("none", "", "Sure! I will drive forward.", "drive forward for 99 sec
     check("model reply rejected: %r" % bad, rl.translate("x", lambda m, g: bad) is None)
 for q, a in rl._SHOTS:
     check("example answer is valid: %s" % q, a == "none" or rl._plan(a), a)
-moves = ("drive forward", "drive backward", "turn left", "turn right", "move left arm left", "move left arm right",
+moves = ("drive forward", "drive backward", "turn left", "turn right", "move left arm up", "move left arm down",
          "move right arm up", "move right arm down")
 check("every grammar phrase parses", all(rl._plan(m + s + " for 0.5 seconds") for m in moves
                                          for s in ("", " at 25%", " at 100%")))
 
-# ---- training hold, with a real process
+# ---- training stops for the agent's own motion (test_trainer_stop.py covers the trainer itself)
 import subprocess
 import lora_trainer
 import motion_priority
-
-fake = os.path.join(tempfile.mkdtemp(), "tx1-lora-train")
-os.symlink("/bin/sleep", fake)
-proc = subprocess.Popen([fake, "60"])
-lora_trainer.track_process(proc)
-
-
-def pstate():
-    return open("/proc/%d/stat" % proc.pid).read().rsplit(")", 1)[1].split()[0]
-
-
 import trt_detector
+
+
+def trainer():
+    p = subprocess.Popen(["sleep", "60"])
+    lora_trainer.track_process(p)
+    return p
+
+
 motion_priority.HOLD_S = 0.6
 motion_priority.start(svc.agent_moving)
+proc = trainer()
 time.sleep(0.3)
-check("trainer runs while the robot is still", pstate() == "S" and not motion_priority.held(), pstate())
-time.sleep(0.4)
+check("trainer runs while the robot is still", proc.poll() is None and not motion_priority.held())
 svc.arm()
-svc.run_plan([step("a", 1.0, 1)])
-check("motion freezes the trainer", wait(lambda: pstate() == "T", 0.5), pstate())
-check("motion pauses the detector", wait(lambda: trt_detector.daemon_status().get("paused"), 0.5), trt_detector.daemon_status())
-check("hold is reported", svc.status()["training_hold"])
-ran = []
-job = lora_trainer.submit_job("general", "fix_model", lambda j: ran.append(1))
-time.sleep(0.8)
-check("still frozen near the end of the plan", pstate() == "T" and not ran)
-check("trainer continues after the hold", wait(lambda: pstate() == "S", 2.5) and not svc.agent_moving(), pstate())
-check("a queued job starts after the hold", wait(lambda: ran, 2.5))
-wait(lambda: not lora_trainer.training_busy())
-trt_detector.apply_trt_policy(False)      # the perception loop does this twice a second
-check("detector may run again", wait(lambda: not trt_detector.daemon_status().get("paused"), 1.0))
 mega.st.update(x=0, y=40, source="xbox")
 svc.move(1, 0, 1)
 time.sleep(0.4)
-check("people driving does not freeze training", pstate() == "S" and not motion_priority.held())
+check("people driving does not stop training", proc.poll() is None and not motion_priority.held())
 mega.st.update(x=0, y=0, source="idle")
 svc.halt()
+svc.run_plan([step("a", 1.0, 1)])
+check("agent motion stops the trainer", wait(lambda: proc.poll() is not None, 0.5) and lora_trainer.stopped_for_motion(proc))
+check("motion pauses the detector", wait(lambda: trt_detector.daemon_status().get("paused"), 0.5), trt_detector.daemon_status())
+check("hold is reported", svc.status()["training_hold"])
+late = trainer()
+check("a trainer that starts late is stopped too", wait(lambda: late.poll() is not None, 0.5))
+ran = []
+lora_trainer.submit_job("general", "fix_model", lambda j: ran.append(1))
+time.sleep(0.5)
+check("no job starts during motion", not ran)
+check("a queued job starts after the hold", wait(lambda: ran, 4) and not svc.agent_moving())
+wait(lambda: not lora_trainer.training_busy())
+trt_detector.apply_trt_policy(False)      # the perception loop does this twice a second
+check("detector may run again", wait(lambda: not trt_detector.daemon_status().get("paused"), 1.0))
 motion_priority.HOLD_S = 30
 svc.run_plan([step("a", 5, 1)])
-wait(lambda: pstate() == "T")
+wait(motion_priority.held)
 svc.move(1, 0, 0.2)
-check("taking over frees training at once", wait(lambda: pstate() == "S", 0.5), pstate())
+check("taking over ends the hold at once", wait(lambda: not motion_priority.held(), 0.5))
 svc.resume()
 svc.halt()
-svc.run_plan([step("a", 5, 1)])
-wait(lambda: pstate() == "T")
-t0 = time.time()
-lora_trainer._terminate_pids([proc.pid], 1.5, [proc])
-check("a frozen trainer can be canceled cleanly", proc.poll() == -15 and time.time() - t0 < 1.0, proc.poll())
-lora_trainer.untrack_process(proc)
 motion_priority.stop()
 check("stopping releases the hold", not motion_priority.held())
 svc.disarm()

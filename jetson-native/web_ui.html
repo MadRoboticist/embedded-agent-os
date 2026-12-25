@@ -275,7 +275,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       </div>
       <div class="robotSlide">
         <label class="small" for="robotArmPower">Arm power <span id="robotArmPct">50%</span></label>
-        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" oninput="document.getElementById('robotArmPct').innerText = this.value + '%'">
+        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet(this.value)">
       </div>
     </div>
   </div>
@@ -2108,6 +2108,12 @@ function robotArm() {
   }).catch(robotOffline);
 }
 function robotRelease() { robotToken = null; robotPost('disarm').then(robotPoll).catch(robotOffline); }
+var robotArmPowerBusy = false;
+function robotArmPowerShow(v, dragging) { if (dragging) robotArmPowerBusy = true; document.getElementById('robotArmPct').innerText = v + '%'; }
+function robotArmPowerSet(v) {
+  var done = function() { robotArmPowerBusy = false; };
+  robotPost('arm_power', {percent: +v}).then(done, function() { robotOffline(); done(); });
+}
 var robotDialBusy = false;   // the slider is being moved or saved, so polls must not reset it
 function robotDialShow(v) { document.getElementById('robotDialNum').innerText = v + ' / 14'; }
 function robotDialDrag() { robotDialBusy = true; robotDialShow(document.getElementById('robotDial').value); }
@@ -2137,6 +2143,10 @@ function renderRobot(s) {
   document.getElementById('robotResumeBtn').style.display = s.agent_paused ? '' : 'none';
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
+  if (!robotArmPowerBusy && s.arm_power) {
+    document.getElementById('robotArmPower').value = s.arm_power;
+    robotArmPowerShow(s.arm_power);
+  }
   if (!robotDialBusy) {
     document.getElementById('robotDial').value = s.dial;
     robotDialShow(s.dial);

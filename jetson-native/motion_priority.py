@@ -5,8 +5,8 @@ Gives the TX1 to motion while the agent moves the robot by itself.
 People driving with the Xbox, the built-in joystick or the web controls do not trigger this.
 
 From the moment a motion is asked for until HOLD_S after the last movement:
-  - running trainer processes are frozen in place (SIGSTOP), so they use no CPU or GPU
-    but keep their memory and progress. They continue afterwards.
+  - running trainer processes save their progress and exit, which frees their CPU, GPU and
+    RAM. The training thread starts them again afterwards and they continue where they were.
   - no new training job starts, and a finished one waits before reloading llama-server.
   - the object detector and idle camera learning are paused.
 llama-server keeps running because it plans motion. The camera stream keeps running.
@@ -16,7 +16,6 @@ ROBOT_TRAIN_HOLD sets HOLD_S (seconds, default 15).
 Python 3.6 compatible.
 """
 import os
-import signal
 import threading
 import time
 
@@ -25,7 +24,7 @@ try:
 except ValueError:
     HOLD_S = 15.0
 
-MESSAGE = "On hold while the agent moves the robot"
+MESSAGE = "Stopped while the agent moves the robot. Continues from its last step afterwards"
 
 _LOCK = threading.Lock()
 _HELD = threading.Event()
@@ -67,9 +66,7 @@ def wait_until_clear(stop):
 def _watch(is_moving):
     import lora_trainer
     import trt_detector
-    # A crash while holding would leave a frozen trainer behind.
-    lora_trainer.signal_trainers(signal.SIGCONT, scan=True)
-    frozen = False
+    applied = False
     while not _QUIT.is_set():
         try:
             if is_moving():
@@ -80,14 +77,13 @@ def _watch(is_moving):
                 hold = _HELD.is_set()
             if hold:
                 # Repeated, because a trainer may have been starting when the hold began.
-                lora_trainer.signal_trainers(signal.SIGSTOP, scan=not frozen)
-                if not frozen:
-                    frozen = True
-                    print("[motion] training on hold")
+                if lora_trainer.stop_for_motion():
+                    print("[motion] training stopped")
+                if not applied:
+                    applied = True
                     trt_detector.pause_daemon()
-            elif frozen:
-                frozen = False
-                lora_trainer.signal_trainers(signal.SIGCONT, scan=True)
+            elif applied:
+                applied = False
                 trt_detector.apply_trt_policy(lora_trainer.training_busy())
                 print("[motion] training may continue")
         except Exception as e:
@@ -95,8 +91,6 @@ def _watch(is_moving):
         _WAKE.wait(0.1)
         _WAKE.clear()
     _HELD.clear()
-    if frozen:
-        lora_trainer.signal_trainers(signal.SIGCONT, scan=True)
 
 
 def start(is_moving):

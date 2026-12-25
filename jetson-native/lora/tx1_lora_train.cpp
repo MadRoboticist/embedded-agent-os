@@ -25,6 +25,8 @@
 #include <string>
 #include <vector>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -1481,6 +1483,8 @@ static void usage() {
         "  --no-shuffle         keep fixed sample order\n"
         "  --seed N\n"
         "  --progress FILE      write JSON progress after each step\n"
+        "  --state FILE         on SIGTERM save the last finished step here and exit 75;\n"
+        "                       continue from it if it exists\n"
         "  --eval-only          only report loss with the given weights\n");
 }
 
@@ -1528,8 +1532,95 @@ static void write_progress(const std::string & path, const std::string & body) {
     rename(tmp.c_str(), path.c_str());
 }
 
+// ------------------------------------------------------------------ stop and continue
+// Everything the training loop needs to continue after step `step`.
+struct TrainState {
+    int step;
+    double loss_start, last_loss, pass_sum, prev_pass_avg, pass1_avg;
+    int pass_count, pass_cur;
+    long elapsed;
+};
+
+static const int EXIT_STOPPED = 75;
+
+static struct {
+    pthread_mutex_t lock;     // held while weights, optimizer state and st change together
+    std::string path;
+    uint64_t key;             // identifies the run; a state from another run is ignored
+    Model * m;                // NULL until there is something to save
+    TrainState st;
+    time_t t0;
+    sigset_t sigs;
+} g_stop = { PTHREAD_MUTEX_INITIALIZER, "", 0, NULL, TrainState(), 0, sigset_t() };
+
+static void state_vectors(Model & m, std::vector<std::vector<float> *> & v) {
+    for (size_t i = 0; i < m.loras.size(); i++) {
+        LoRA & lo = m.loras[i];
+        v.push_back(&lo.A); v.push_back(&lo.B);
+        v.push_back(&lo.mA); v.push_back(&lo.vA);
+        v.push_back(&lo.mB); v.push_back(&lo.vB);
+    }
+}
+
+static bool save_state() {
+    std::string tmp = g_stop.path + ".tmp";
+    FILE * f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    TrainState st = g_stop.st;
+    st.elapsed = (long)(time(NULL) - g_stop.t0);
+    bool ok = fwrite("TX1STAT1", 1, 8, f) == 8 && fwrite(&g_stop.key, sizeof(g_stop.key), 1, f) == 1 &&
+              fwrite(&st, sizeof(st), 1, f) == 1;
+    std::vector<std::vector<float> *> v;
+    state_vectors(*g_stop.m, v);
+    for (size_t i = 0; ok && i < v.size(); i++) ok = fwrite(&(*v[i])[0], sizeof(float), v[i]->size(), f) == v[i]->size();
+    ok = fclose(f) == 0 && ok;
+    return ok && rename(tmp.c_str(), g_stop.path.c_str()) == 0;
+}
+
+// Returns false, leaving m unchanged, unless the file is complete and from this run.
+static bool load_state(Model & m, const std::string & path, uint64_t key, TrainState & st) {
+    FILE * f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[8];
+    uint64_t k = 0;
+    TrainState got;
+    bool ok = fread(magic, 1, 8, f) == 8 && memcmp(magic, "TX1STAT1", 8) == 0 &&
+              fread(&k, sizeof(k), 1, f) == 1 && k == key && fread(&got, sizeof(got), 1, f) == 1;
+    std::vector<std::vector<float> *> v;
+    state_vectors(m, v);
+    std::vector<std::vector<float> > data(v.size());
+    for (size_t i = 0; ok && i < v.size(); i++) {
+        data[i].resize(v[i]->size());
+        ok = fread(&data[i][0], sizeof(float), data[i].size(), f) == data[i].size();
+    }
+    ok = ok && fgetc(f) == EOF;
+    fclose(f);
+    if (!ok) return false;
+    for (size_t i = 0; i < v.size(); i++) v[i]->swap(data[i]);
+    st = got;
+    return true;
+}
+
+// Waits for SIGTERM. The step in progress is dropped, so this takes milliseconds.
+static void * stop_thread(void *) {
+    int sig = 0;
+    sigwait(&g_stop.sigs, &sig);
+    pthread_mutex_lock(&g_stop.lock);
+    if (g_stop.m && g_stop.st.step > 0 && !save_state()) {
+        fprintf(stderr, "tx1-lora-train: could not save %s\n", g_stop.path.c_str());
+        _exit(1);
+    }
+    _exit(EXIT_STOPPED);
+}
+
+static uint64_t fnv(uint64_t h, const void * p, size_t n) {
+    const unsigned char * c = (const unsigned char *)p;
+    for (size_t i = 0; i < n; i++) h = (h ^ c[i]) * 1099511628211ULL;
+    return h;
+}
+
 int main(int argc, char ** argv) {
-    std::string model, samples_path, out, init, progress, targets = "q,k,v,o";
+    std::string model, samples_path, out, init, progress, state_path, targets = "q,k,v,o";
     int rank = 8, steps = 12, accum = 4, max_tokens = 256, threads = 0, lora_layers = 0;
     float alpha = -1, lr = 2e-4f;
     bool eval_only = false;
@@ -1553,6 +1644,7 @@ int main(int argc, char ** argv) {
         else if (a == "--lora-layers") { lora_layers = atoi(v.c_str()); i++; }
         else if (a == "--seed") { rng_state = (uint64_t)atoll(v.c_str()) | 1; i++; }
         else if (a == "--progress") { progress = v; i++; }
+        else if (a == "--state") { state_path = v; i++; }
         else if (a == "--shuffle") { shuffle_samples = true; }
         else if (a == "--no-shuffle") { shuffle_samples = false; }
         else if (a == "--eval-only") { eval_only = true; }
@@ -1560,6 +1652,15 @@ int main(int argc, char ** argv) {
         else { usage(); return 1; }
     }
     if (model.empty() || samples_path.empty() || (!eval_only && out.empty())) { usage(); return 1; }
+    if (!state_path.empty()) {
+        // Before any other thread exists, so that all of them inherit the blocked SIGTERM.
+        g_stop.path = state_path;
+        sigemptyset(&g_stop.sigs);
+        sigaddset(&g_stop.sigs, SIGTERM);
+        pthread_sigmask(SIG_BLOCK, &g_stop.sigs, NULL);
+        pthread_t th;
+        if (pthread_create(&th, NULL, stop_thread, NULL) != 0) die("cannot start the stop thread");
+    }
 #ifdef _OPENMP
     if (threads > 0) omp_set_num_threads(threads);
 #endif
@@ -1671,7 +1772,30 @@ int main(int argc, char ** argv) {
     int step = 0;
     size_t cursor = 0;
     time_t t0 = time(NULL);
-    for (step = 1; step <= steps; step++) {
+    int first_step = 1;
+    if (!state_path.empty()) {
+        uint64_t key = 14695981039346656037ULL;
+        std::string all = read_file(samples_path) + model + "|" + init;
+        for (size_t i = 0; i < m.loras.size(); i++) all += "|" + m.loras[i].name;
+        key = fnv(key, all.data(), all.size());
+        int ints[5] = {rank, steps, accum, max_tokens, shuffle_samples ? 1 : 0};
+        float floats[2] = {alpha, lr};
+        key = fnv(fnv(key, ints, sizeof(ints)), floats, sizeof(floats));
+        TrainState st = TrainState();
+        if (load_state(m, state_path, key, st)) {
+            first_step = st.step + 1;
+            cursor = (size_t)st.step * (size_t)accum;
+            loss_start = st.loss_start; last_loss = st.last_loss;
+            pass_sum = st.pass_sum; pass_count = st.pass_count; pass_cur = st.pass_cur;
+            prev_pass_avg = st.prev_pass_avg; pass1_avg = st.pass1_avg;
+            t0 -= st.elapsed;
+            fprintf(stderr, "tx1-lora-train: continuing after step %d/%d\n", st.step, steps);
+        }
+        pthread_mutex_lock(&g_stop.lock);
+        g_stop.key = key; g_stop.t0 = t0; g_stop.st = st; g_stop.m = &m;
+        pthread_mutex_unlock(&g_stop.lock);
+    }
+    for (step = first_step; step <= steps; step++) {
         double step_loss = 0;
         for (int a = 0; a < accum; a++) {
             size_t cur_pass = cursor / samples.size();
@@ -1709,6 +1833,7 @@ int main(int argc, char ** argv) {
                 for (size_t j = 0; j < m.loras[i].gB.size(); j++) m.loras[i].gB[j] *= f;
             }
         }
+        pthread_mutex_lock(&g_stop.lock);
         for (size_t i = 0; i < m.loras.size(); i++) {
             LoRA & lo = m.loras[i];
             adamw(lo.A, lo.gA, lo.mA, lo.vA, lr, 0.9f, 0.999f, 1e-8f, 0.0f, step);
@@ -1735,6 +1860,11 @@ int main(int argc, char ** argv) {
                 if (pass_cur == 1) pass1_avg = prev_pass_avg;
             }
         }
+        g_stop.st.step = step;
+        g_stop.st.loss_start = loss_start; g_stop.st.last_loss = last_loss;
+        g_stop.st.pass_sum = pass_sum; g_stop.st.pass_count = pass_count; g_stop.st.pass_cur = pass_cur;
+        g_stop.st.prev_pass_avg = prev_pass_avg; g_stop.st.pass1_avg = pass1_avg;
+        pthread_mutex_unlock(&g_stop.lock);
         fprintf(stderr, "tx1-lora-train: step %d/%d loss %.4f grad_norm %.4f elapsed %lds\n",
                 step, steps, last_loss, gn, (long)(time(NULL) - t0));
         fflush(stderr);

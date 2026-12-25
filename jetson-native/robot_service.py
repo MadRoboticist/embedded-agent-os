@@ -327,6 +327,7 @@ class RobotService(object):
                 "step": self._plan_step["say"] if self._plan_step else None, "steps_left": len(self._plan),
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial,
+                "arm_power": int(round(robot_language.ARM_POWER[0] * 100)),
                 "stat": dict(self._stat) if fresh else None,
             }
 
@@ -469,6 +470,15 @@ class RobotService(object):
             self._set_arms(want.get("left"), want.get("right"), now + seconds)
         self._wake.set()
         return {"ok": True, "seconds": seconds}
+
+    def set_arm_power(self, percent):
+        """Arm power for chat commands that do not name one, and for the web buttons."""
+        try:
+            percent = int(percent)
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "percent must be a number"}
+        robot_language.ARM_POWER[0] = robot_base.clamp_int(percent, 10, 100) / 100.0
+        return {"ok": True, "arm_power": int(round(robot_language.ARM_POWER[0] * 100))}
 
     def set_dial(self, dial):
         """Wheelbase speed dial, 0 to 14, as LB and RB set it on the Xbox."""

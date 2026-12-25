@@ -16,7 +16,7 @@ TX1 local agent web UI + API on port 8888.
   GET  /api/conversation[?id=]   full saved conversation (default: active)
   POST /api/conversations/new|select|rename|delete   manage saved conversations
   GET  /api/robot/status    robot base link, telemetry, and why it cannot move
-  POST /api/robot/estop|clear_estop|arm|disarm|heartbeat|move|arms|halt|resume|dial   (see robot_service.py)
+  POST /api/robot/estop|clear_estop|arm|disarm|heartbeat|move|arms|halt|resume|arm_power|dial   (see robot_service.py)
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
@@ -363,6 +363,8 @@ class Handler(BaseHTTPRequestHandler):
             res = svc.heartbeat(data.get("token"))
         elif action == "arms":
             res = svc.arms(data.get("left"), data.get("right"), data.get("seconds", 0.5))
+        elif action == "arm_power":
+            res = svc.set_arm_power(data.get("percent"))
         elif action == "dial":
             res = svc.set_dial(data.get("dial"))
         elif action == "halt":

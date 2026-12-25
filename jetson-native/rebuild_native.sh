@@ -10,8 +10,8 @@ CXX="${CXX:-g++}"
 LORA_SRC="$HERE/lora/tx1_lora_train.cpp"
 LORA_OUT="/usr/local/bin/tx1-lora-train"
 if [ -f "$LORA_SRC" ]; then
-    echo "+ $CXX -std=c++11 -O3 -fopenmp -march=native $LORA_SRC -o /tmp/tx1-lora-train -lm"
-    $CXX -std=c++11 -O3 -fopenmp -march=native "$LORA_SRC" -o /tmp/tx1-lora-train -lm
+    echo "+ $CXX -std=c++11 -O3 -fopenmp -pthread -march=native $LORA_SRC -o /tmp/tx1-lora-train -lm"
+    $CXX -std=c++11 -O3 -fopenmp -pthread -march=native "$LORA_SRC" -o /tmp/tx1-lora-train -lm
     sudo install -m 0755 /tmp/tx1-lora-train "$LORA_OUT"
     rm -f /tmp/tx1-lora-train
     echo "OK: installed $LORA_OUT"

@@ -256,6 +256,7 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
         "--out", out_path,
         "--threads", str(threads),
     ]
+    lora_trainer.wait_for_motion(job)
     if lora_trainer.stop_requested(job):
         return {"ok": False, "canceled": True, "out": out_path, "error": "canceled"}
     proc = None
@@ -284,6 +285,8 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
     finally:
         if proc is not None:
             lora_trainer.untrack_process(proc, "embed")
+    if lora_trainer.stopped_for_motion(proc) and not lora_trainer.stop_requested(job):
+        return encode_image_embedding(image_path=image_path, out_path=out_path, timeout=timeout, job=job)
     if proc.returncode != 0 or not os.path.isfile(out_path):
         return {"ok": False, "out": out_path, "error": (proc.stderr_text or "").strip()[-300:] or ("exit %s" % proc.returncode)}
     info = {"ok": True, "out": out_path, "error": None}
