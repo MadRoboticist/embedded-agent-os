@@ -1749,6 +1749,27 @@ def maybe_idle_maintenance(now=None):
     return res
 
 
+
+def maybe_idle_router_training(now=None):
+    """Idle time: train the router first when it is due. Returns True if a job was queued."""
+    now = time.time() if now is None else now
+    if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
+        return False
+    if trt_detector.is_user_active(now) or lora_trainer.training_busy():
+        return False
+    if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
+        return False
+    needed, reason = agent_router.router_needs_idle_training(now=now, user_active=False)
+    if not needed:
+        return False
+    job = agent_router.start_idle_router_training(now=now)
+    if job:
+        IDLE_STATE["last_router_train_reason"] = reason
+        IDLE_STATE["last_note"] = "Idle router training queued (%s)" % reason
+        return True
+    return False
+
+
 def _idle_loop():
     poll = max(0.2, _env_float("AGENT_IDLE_LEARN_POLL", 5))
     while not IDLE_STOP.is_set() and not SHUTTING_DOWN.is_set():
@@ -1756,10 +1777,16 @@ def _idle_loop():
             maybe_resume_restored_queue()
         except Exception as e:
             IDLE_STATE["last_note"] = "Queue resume check error: %s" % str(e)[:120]
+        router_started = False
         try:
-            idle_learn_tick()
+            router_started = maybe_idle_router_training()
         except Exception as e:
-            IDLE_STATE["last_note"] = "Idle watcher error: %s" % str(e)[:120]
+            IDLE_STATE["last_note"] = "Idle router check error: %s" % str(e)[:120]
+        if not router_started:
+            try:
+                idle_learn_tick()
+            except Exception as e:
+                IDLE_STATE["last_note"] = "Idle watcher error: %s" % str(e)[:120]
         try:
             maybe_idle_maintenance()
         except Exception:

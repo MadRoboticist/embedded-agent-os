@@ -3464,6 +3464,7 @@ def maybe_train_router(force=False):
             res = lora_trainer.run_training("router", pairs=pairs, job=job, reason="router auto training")
             if res.get("ok"):
                 mark_router_examples_trained()
+                record_router_catalog_sig()
                 lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res,
                                         message="Router LoRA training done: loss %s -> %s" % (
                                             lora_trainer._fmt(res.get("loss_start")),
@@ -3492,3 +3493,216 @@ def note_route_for_training(text, decision, source="route"):
         return record_routing_example(text, idx, bool(decision.get("use_vision")), source=source)
     except Exception:
         return None
+
+
+# ------------------------------------------------------------------ idle router training (cross-index balanced batch)
+
+def _router_env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def router_catalog_signature():
+    """Stable signature of the non-router index catalog."""
+    import hashlib
+    ids = sorted(set(str(e.get("id")) for e in weight_index.list_indices()
+                     if e.get("id") and e.get("id") != "router"))
+    return hashlib.sha1("|".join(ids).encode("utf-8")).hexdigest()[:16]
+
+
+def _router_has_lora():
+    entry = weight_index.get_index("router") or {}
+    for key in ("path", "lora_path"):
+        p = entry.get(key) or ""
+        if p and os.path.isfile(os.path.expanduser(str(p))):
+            return True
+    return False
+
+
+def _infer_use_vision(entry, rec):
+    iid = entry.get("id")
+    if iid in ("vision_scene", "vision_overlay"):
+        return True
+    if "camera" in (entry.get("tools") or []):
+        return True
+    if rec.get("image_emb") or rec.get("image_path") or rec.get("had_image"):
+        return True
+    return False
+
+
+def _dataset_prompt_groups(exclude_norms):
+    """Per-index lists of (prompt, use_vision) from real logged user prompts, newest first."""
+    groups = {}
+    order = []
+    seen = set(exclude_norms)
+    for entry in weight_index.list_indices():
+        iid = entry.get("id")
+        if not iid or iid == "router":
+            continue
+        recs = weight_index.load_examples(iid)
+        items = []
+        for rec in reversed(recs):
+            prompt = (rec.get("prompt") or "").strip()
+            if len(prompt) < 3:
+                continue
+            norm = normalize_route_text(prompt)
+            if not norm or len(norm) < 3 or norm in seen:
+                continue
+            seen.add(norm)
+            items.append((prompt, _infer_use_vision(entry, rec)))
+        if items:
+            groups[iid] = items
+            order.append(iid)
+    return groups, order
+
+
+def build_router_training_pairs(max_pairs=24):
+    """Balanced router batch: logged routes/corrections + real prompts from every index.
+
+    Logged routing examples come first (corrections and newer ones first), then
+    prompts sampled round-robin across all non-router index datasets.
+    """
+    out = []
+    seen = set()
+    logged = [r for r in _router_records() if r.get("type") == "router_example"
+              and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
+    logged.sort(key=lambda r: (1 if r.get("corrected") else 0, float(r.get("updated") or 0.0)), reverse=True)
+    logged_pairs = []
+    for r in logged:
+        norm = r.get("norm") or normalize_route_text(r.get("prompt"))
+        if not norm or norm in seen:
+            continue
+        try:
+            tgt = json.loads(r["ideal_reply"]).get("index")
+        except (ValueError, AttributeError):
+            tgt = r.get("target_index")
+        if not tgt or tgt == "router" or weight_index.get_index(tgt) is None:
+            continue
+        seen.add(norm)
+        logged_pairs.append({"prompt": r["prompt"].strip(), "reply": r["ideal_reply"].strip(),
+                             "source": r.get("source") or "route", "target_index": tgt})
+    # Balance logged routes across targets too.
+    groups = {}
+    order = []
+    for p in logged_pairs:
+        t = p["target_index"]
+        if t not in groups:
+            groups[t] = []
+            order.append(t)
+        groups[t].append(p)
+    while len(out) < max_pairs and any(groups[t] for t in order):
+        for t in order:
+            if groups[t] and len(out) < max_pairs:
+                out.append(groups[t].pop(0))
+    if len(out) >= max_pairs:
+        return out
+    dgroups, dorder = _dataset_prompt_groups(seen)
+    while len(out) < max_pairs and any(dgroups[t] for t in dorder):
+        for t in dorder:
+            if dgroups[t] and len(out) < max_pairs:
+                prompt, uv = dgroups[t].pop(0)
+                out.append({"prompt": prompt, "reply": json.dumps({"index": t, "use_vision": bool(uv)}),
+                            "source": "index_dataset", "target_index": t})
+    return out
+
+
+def record_router_catalog_sig():
+    sig = router_catalog_signature()
+    with weight_index._LOCK:
+        data = weight_index._read()
+        for e in data.get("adapters", []):
+            if e.get("id") == "router":
+                e["router_catalog_sig"] = sig
+                e["router_idle_trained_at"] = time.time()
+                break
+        weight_index._write(data)
+    return sig
+
+
+_ROUTER_IDLE_LAST_ATTEMPT = [0.0]
+_ROUTER_IDLE_LAST_SIG = [None]
+
+
+def router_idle_cooldown_s():
+    return max(0.0, float(_router_env_int("AGENT_ROUTER_IDLE_COOLDOWN_S", 1800)))
+
+
+def router_needs_idle_training(now=None, user_active=None):
+    """Whether the router should train now during idle time. Returns (needed, reason)."""
+    now = time.time() if now is None else float(now)
+    if user_active is None:
+        try:
+            import trt_detector
+            user_active = trt_detector.is_user_active(now)
+        except Exception:
+            user_active = False
+    if user_active:
+        return False, "user_active"
+    if lora_trainer.training_busy():
+        return False, "training"
+    if _router_job_pending():
+        return False, "router_queued"
+    if not lora_trainer.trainer_binary():
+        return False, "no_trainer"
+    weight_index.ensure_router_index()
+    entry = weight_index.get_index("router") or {}
+    min_pairs = max(1, _router_env_int("AGENT_ROUTER_MIN_IDLE_PAIRS", 4))
+    min_new = max(1, _router_env_int("AGENT_ROUTER_IDLE_MIN_NEW", 2))
+    sig = router_catalog_signature()
+    last = float(_ROUTER_IDLE_LAST_ATTEMPT[0] or 0.0)
+    if last and now - last < router_idle_cooldown_s():
+        # During cooldown only retry if something actually changed (new routes or catalog).
+        if router_pending_count() < min_new and sig == _ROUTER_IDLE_LAST_SIG[0]:
+            return False, "cooldown"
+    pairs = None
+    if not _router_has_lora():
+        pairs = build_router_training_pairs()
+        if len(pairs) >= min_pairs:
+            return True, "no_router_lora"
+    if router_pending_count() >= min_new:
+        return True, "new_routes"
+    stored = entry.get("router_catalog_sig")
+    if _router_has_lora() and stored != sig:
+        if pairs is None:
+            pairs = build_router_training_pairs()
+        if len(pairs) >= min_pairs:
+            return True, "catalog_changed"
+    return False, "up_to_date"
+
+
+def start_idle_router_training(now=None):
+    """Queue a low-priority router training job on the balanced cross-index batch."""
+    now = time.time() if now is None else float(now)
+    if _router_job_pending() or lora_trainer.shutdown_requested():
+        return None
+    pairs = build_router_training_pairs()
+    if len(pairs) < 2:
+        return None
+    _ROUTER_IDLE_LAST_ATTEMPT[0] = now
+    _ROUTER_IDLE_LAST_SIG[0] = router_catalog_signature()
+
+    def worker(job):
+        try:
+            res = lora_trainer.run_training("router", pairs=pairs, job=job, reason="router idle training")
+            if res.get("ok"):
+                mark_router_examples_trained()
+                record_router_catalog_sig()
+                lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res,
+                                        message="Idle router LoRA training done: loss %s -> %s" % (
+                                            lora_trainer._fmt(res.get("loss_start")),
+                                            lora_trainer._fmt(res.get("loss_end"))))
+            elif lora_trainer.job_canceled(job) or lora_trainer.shutdown_requested():
+                lora_trainer.update_job(job, state="canceled", finished=lora_trainer._now(),
+                                        message="Idle router training canceled")
+            else:
+                lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=res.get("error"),
+                                        message="Idle router LoRA training failed: %s" % res.get("error"))
+        except Exception as e:
+            lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=str(e),
+                                    message="Idle router training failed: %s" % e)
+
+    job, _q, _p = lora_trainer.submit_job("router", "router_train", worker, source="router")
+    job["idle_router"] = True
+    return job

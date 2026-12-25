@@ -607,6 +607,41 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
     return tr
 
 
+
+def resolve_idle_camera_target_index(topic):
+    """Pick where idle camera learning trains.
+
+    Ask the router whether the topic belongs to an existing specialized index
+    (not general / vision_scene / vision_overlay / router). Otherwise fall back to
+    vision_scene so idle learning never creates single-object silos.
+    """
+    fallback = "vision_scene" if weight_index.get_index("vision_scene") is not None else None
+    topic = (topic or "").strip()
+    if not topic:
+        return fallback
+    try:
+        import agent_router
+        decision = agent_router.route("what do you know about %s that the camera sees?" % topic)
+    except Exception:
+        return fallback
+    if not isinstance(decision, dict):
+        return fallback
+    idx = decision.get("index")
+    if not idx or idx in ("router", "general", "vision_scene", "vision_overlay"):
+        return fallback
+    entry = weight_index.get_index(idx)
+    if entry is None:
+        return fallback
+    idx = entry.get("id")
+    try:
+        import agent_router
+        agent_router.record_routing_example(
+            "what do you know about %s that the camera sees?" % topic, idx, True,
+            source="route:idle_camera")
+    except Exception:
+        pass
+    return idx
+
 def start_web_learn_job(topic, query=None, include_images=True, image_count=6, hparams=None,
                         source="directed", target_index=None, camera_jpeg=None,
                         camera_image_path=None):
@@ -619,8 +654,8 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
     source = "idle_camera" if source == "idle_camera" else "directed"
     # Consolidate idle camera visual learning into vision_scene so overnight
     # learning actually improves live scene answers instead of dead-end silos.
-    if target_index is None and source == "idle_camera" and weight_index.get_index("vision_scene") is not None:
-        target_index = "vision_scene"
+    if target_index is None and source == "idle_camera":
+        target_index = resolve_idle_camera_target_index(topic)
     if target_index and weight_index.get_index(target_index) is not None:
         entry, created = weight_index.get_index(target_index), False
     else:

@@ -2585,6 +2585,7 @@ def _rebuild_router(spec):
             res = run_training("router", pairs=pairs, job=job, reason="router auto training (restored)")
             if res.get("ok"):
                 agent_router.mark_router_examples_trained()
+                agent_router.record_router_catalog_sig()
             _finish_train_result(job, res, "Router LoRA training done", "Router LoRA training failed")
         except Exception as e:
             update_job(job, state="error", finished=_now(), error=str(e),
