@@ -527,6 +527,18 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
 
     source = "idle_camera" if source == "idle_camera" else "directed"
     job, queued, pos = lora_trainer.submit_job(index_id, "web_learn", _worker, source=source)
+    # Keep enough info on the job to rebuild it after a restart.
+    try:
+        with lora_trainer.TRAIN_LOCK:
+            job["topic"] = topic
+            job["query"] = (query or topic).strip()
+            job["include_images"] = bool(include_images)
+            job["image_count"] = int(image_count or 6)
+            if isinstance(hparams, dict):
+                job["hparams"] = dict(hparams)
+        lora_trainer.save_queue()
+    except Exception:
+        pass
     return {
         "ok": True,
         "job_id": job["job_id"],

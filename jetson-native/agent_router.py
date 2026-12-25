@@ -3114,6 +3114,19 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
     before, _ = lora_trainer.scheduler_snapshot()
     job, queued, pos = lora_trainer.submit_job(index_id, "fix_model", worker)
     job["provider"] = provider
+    # Keep the fix request so a job interrupted before its examples were
+    # generated can be rebuilt after a restart.
+    try:
+        with lora_trainer.TRAIN_LOCK:
+            job["prompt"] = prompt
+            job["bad_reply"] = bad_reply
+            if model:
+                job["model"] = model
+            if not job.get("source"):
+                job["source"] = "fix_model"
+        lora_trainer.save_queue()
+    except Exception:
+        pass
     out = {"ok": True, "async": True, "job_id": job["job_id"], "job": job["job_id"],
            "mode": "model", "provider": provider, "index": index_id,
            "queued": bool(queued), "queue_position": pos,

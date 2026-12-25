@@ -620,7 +620,11 @@ function renderTrainingMonitor(t) {
   var j = act;
   var label = 'Idle', cls = 'pill';
   if (act) { label = 'Training'; cls = 'pill warn'; }
-  else if (queued.length) { label = 'Queued'; cls = 'pill warn'; j = queued[0]; }
+  else if (queued.length) {
+    var nRest = t.pending_restored || 0;
+    label = nRest ? ('Queued (' + queued.length + ' \u00b7 resumes when idle)') : 'Queued';
+    cls = 'pill warn'; j = queued[0];
+  }
   else if (t.last_done) {
     j = t.last_done;
     label = j.state === 'done' ? 'Done' : (j.state === 'canceled' ? 'Canceled' : 'Failed');
@@ -659,7 +663,7 @@ function renderTrainingMonitor(t) {
   var q = document.getElementById('tmQueue');
   if (queued.length) {
     q.innerText = 'Queue (' + queued.length + '): ' + queued.map(function(x, i){
-      return '#' + (i + 1) + ' ' + tmKind(x) + ' on ' + (x.index || '-') + (x.message && x.message.indexOf('Paused') === 0 ? ' (paused, will resume)' : '');
+      return '#' + (i + 1) + ' ' + tmKind(x) + ' on ' + (x.index || '-') + (x.message && x.message.indexOf('Paused') === 0 ? ' (paused, will resume)' : '') + (x.restored && t.queue_held ? ' (restored, resumes when idle)' : '');
     }).join(' \u00b7 ');
   } else {
     q.innerText = '';
@@ -1947,7 +1951,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(*custom_class_enrich(label, data))
             return
         if path == "/api/train/cancel":
-            clear_all = bool(data.get("all"))
+            clear_all = bool(data.get("all")) or bool(data.get("clear_queue"))
             self._json(lora_trainer.cancel_active_training(
                 reason="Training canceled from the UI",
                 cancel_queued=clear_all,
@@ -2057,6 +2061,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _chat(self, data):
         note_activity()
+        CHAT_INFLIGHT[0] += 1
+        try:
+            return self._chat_inner(data)
+        finally:
+            CHAT_INFLIGHT[0] = max(0, CHAT_INFLIGHT[0] - 1)
+            note_activity()
+
+    def _chat_inner(self, data):
         text = str(data.get("message") or data.get("text") or "")
         ask = bool(data.get("ask_grok"))
         ask_claude = bool(data.get("ask_claude"))
@@ -2842,6 +2854,14 @@ def status():
     })
     out.update(context_status())
     out["training"] = lora_trainer.job_status()
+    if isinstance(out["training"], dict):
+        try:
+            held = lora_trainer.queue_held()
+            out["training"]["queue_held"] = held
+            out["training"]["pending_restored"] = lora_trainer.restored_pending_count() if held else 0
+        except Exception:
+            out["training"]["queue_held"] = False
+            out["training"]["pending_restored"] = 0
     out["training_busy"] = lora_trainer.training_busy()
     out["auto_train_every"] = lora_trainer.auto_train_every()
     out.update(idle_status_fields())
@@ -3133,6 +3153,7 @@ def _annotate_zoom_job(job_id, crop_box):
                 if crop_box:
                     job["crop_box"] = [crop_box.get("x"), crop_box.get("y"),
                                        crop_box.get("w"), crop_box.get("h")]
+        lora_trainer.save_queue()
     except Exception:
         pass
 
@@ -3236,9 +3257,47 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
     return "started_zoomed" if zoom_used else "started"
 
 
+CHAT_INFLIGHT = [0]
+
+
+def queue_resume_idle_seconds():
+    return max(0.0, _env_float("AGENT_QUEUE_RESUME_IDLE_SECONDS", 15))
+
+
+def maybe_resume_restored_queue(now=None, llama_ok=None):
+    """Start restored training jobs once the agent is idle and llama-server is healthy.
+
+    Returns a short reason string (for tests/status).
+    """
+    now = time.time() if now is None else now
+    if not lora_trainer.queue_held():
+        return "not_held"
+    if SHUTTING_DOWN.is_set() or lora_trainer.shutdown_requested():
+        return "shutdown"
+    active, _queued = lora_trainer.scheduler_snapshot()
+    if active is not None:
+        return "training"
+    if CHAT_INFLIGHT[0] > 0:
+        return "chat_busy"
+    if now - LAST_ACTIVITY_TS[0] < queue_resume_idle_seconds():
+        return "active"
+    healthy = llama_ok() if llama_ok is not None else weight_index.llama_health()
+    if not healthy:
+        return "llama_down"
+    # Re-check chat right before releasing.
+    if CHAT_INFLIGHT[0] > 0 or time.time() - LAST_ACTIVITY_TS[0] < queue_resume_idle_seconds():
+        return "active"
+    lora_trainer.resume_pending_queue()
+    return "resumed"
+
+
 def _idle_loop():
     poll = max(0.2, _env_float("AGENT_IDLE_LEARN_POLL", 5))
     while not IDLE_STOP.is_set() and not SHUTTING_DOWN.is_set():
+        try:
+            maybe_resume_restored_queue()
+        except Exception as e:
+            IDLE_STATE["last_note"] = "Queue resume check error: %s" % str(e)[:120]
         try:
             idle_learn_tick()
         except Exception as e:
@@ -3270,6 +3329,12 @@ def stop_idle_watcher(wait_s=3.0):
 def main():
     global VISION, SERVER
     weight_index.ensure_index()
+    try:
+        restored = lora_trainer.restore_persisted_queue()
+        if restored.get("count"):
+            print("Restored %d training job(s) from last session; they resume when idle." % restored["count"])
+    except Exception as e:
+        print("training queue restore failed: %s" % e)
     try:
         _load_history_from_store()
     except Exception as e:

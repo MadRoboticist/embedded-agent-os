@@ -396,7 +396,13 @@ _FIX_BATCH_HINT = [None]
 
 
 def set_fix_batch_hint(focus_pairs=None, new_count=None):
-    _FIX_BATCH_HINT[0] = {"focus_pairs": list(focus_pairs or []), "new_count": new_count}
+    hint = {"focus_pairs": list(focus_pairs or []), "new_count": new_count}
+    _FIX_BATCH_HINT[0] = hint
+    # Remember the hint on the running fix job so a shutdown can persist it.
+    with TRAIN_LOCK:
+        running = _RUNNING_JOB[0]
+        if running is not None and running.get("kind") == "fix_model":
+            running["fix_batch_hint"] = _json_safe(hint)
 
 
 def _pair_key(p):
@@ -773,6 +779,12 @@ def cancel_all_processes(stop_llama=True):
     - SIGTERM, wait ~1.5 s, SIGKILL any tx1-lora-train / tx1-img-embed.
     - If stop_llama: SIGTERM, wait ~3 s, SIGKILL llama-server and remove the pid file.
     """
+    # Persist the running/paused/queued jobs first so the next start can resume
+    # them when idle. The in-memory jobs are still marked canceled below.
+    try:
+        prepare_shutdown_persist()
+    except Exception:
+        pass
     _SHUTDOWN_EVENT.set()
     canceled_jobs = []
     with TRAIN_LOCK:
@@ -786,7 +798,9 @@ def cancel_all_processes(stop_llama=True):
                 job["finished"] = _now()
                 canceled_jobs.append(job.get("job_id"))
         del _HIGH_Q[:]
+        del _MED_Q[:]
         del _LOW_Q[:]
+        _QUEUE_HOLD[0] = False
 
     trainer_pids, trainer_procs = _collect(_TRAINER_PROCS, "tx1-lora-train")
     embed_pids, embed_procs = _collect(_EMBED_PROCS, "tx1-img-embed")
@@ -825,6 +839,10 @@ def cancel_active_training(reason="Training canceled", cancel_queued=False, wait
         if running is not None and running.get("state") in ("queued", "running"):
             targets.append(running)
             kill = True
+        elif _QUEUE_HOLD[0]:
+            # Nothing running because restored jobs are waiting for idle resume:
+            # Cancel clears those waiting jobs.
+            cancel_queued = True
         if cancel_queued:
             for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q):
                 if j.get("state") == "queued":
@@ -841,8 +859,11 @@ def cancel_active_training(reason="Training canceled", cancel_queued=False, wait
             j["finished"] = _now()
             j["finished_ts"] = time.time()
             canceled.append({"job_id": j.get("job_id"), "kind": j.get("kind"), "index": j.get("index")})
+        if cancel_queued:
+            _QUEUE_HOLD[0] = False
     if kill:
         _kill_training_procs()
+    save_queue()
     deadline = time.time() + max(0.0, float(wait_s))
     while time.time() < deadline:
         with TRAIN_LOCK:
@@ -1264,8 +1285,15 @@ def submit_job(index_id, kind, runner, source=None):
     job["priority_level"] = level
     job["source"] = source
     job["priority"] = {0: "high", 1: "medium", 2: "low"}[level]
+    job["queued_at"] = _now()
     with _SCHED_CV:
+        _FIFO_SEQ[0] += 1
+        job["fifo_seq"] = _FIFO_SEQ[0]
         job["state"] = "queued"
+        # A new job releases restored jobs that were waiting for idle resume.
+        _QUEUE_HOLD[0] = False
+        if not _SHUTDOWN_EVENT.is_set():
+            _PERSIST_FROZEN[0] = False
         _RUNNERS[job["job_id"]] = runner
         if level == 0:
             _HIGH_Q.append(job)
@@ -1309,6 +1337,7 @@ def submit_job(index_id, kind, runner, source=None):
             pos = 0
         elif running is not None:
             queued = True
+    save_queue()
     return job, queued, pos
 
 
@@ -1350,7 +1379,7 @@ def _scheduler_loop():
             while True:
                 if _SHUTDOWN_EVENT.is_set():
                     return
-                job = _next_job_locked()
+                job = None if _QUEUE_HOLD[0] else _next_job_locked()
                 if job is not None:
                     break
                 _SCHED_CV.wait(1.0)
@@ -1361,6 +1390,7 @@ def _scheduler_loop():
             _RUNNING_JOB[0] = job
             _ACTIVE_JOB[0] = job["job_id"]
             runner = _RUNNERS.get(job["job_id"])
+        save_queue()
         try:
             if runner is not None:
                 runner(job)
@@ -1391,12 +1421,13 @@ def _scheduler_loop():
                 _RUNNERS.pop(job["job_id"], None)
             _RUNNING_JOB[0] = None
             _SCHED_CV.notify_all()
+        save_queue()
 
 
 def scheduler_snapshot():
     with TRAIN_LOCK:
         running = _RUNNING_JOB[0]
-        queued = [j for j in list(_HIGH_Q) + list(_LOW_Q) if j.get("state") == "queued"]
+        queued = [j for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q) if j.get("state") == "queued"]
         def pub(j):
             d = dict(j)
             d.pop("_runner", None)
@@ -1417,3 +1448,398 @@ def wait_for_job(job_id, timeout=60):
             return st
         time.sleep(0.05)
     return job_status(job_id)
+
+
+# ------------------------------------------------------------------ persistent training queue
+
+PERSIST_VERSION = 1
+_PERSIST_LOCK = threading.RLock()
+_PERSIST_FROZEN = [False]     # set once a clean shutdown snapshot is written
+_PERSIST_ENABLED = [True]
+_QUEUE_HOLD = [False]         # restored jobs wait until resume_pending_queue()
+_FIFO_SEQ = [0]
+_JOB_REBUILDERS = {}
+
+_SPEC_KEYS = ("kind", "priority_level", "index", "provider", "source", "topic", "query",
+              "include_images", "image_count", "steps", "lr", "rank", "alpha",
+              "zoom_retry", "crop_box", "fix_batch_hint", "prompt", "bad_reply",
+              "model", "hparams", "resumes", "queued_at", "fifo_seq", "job_id",
+              "was_running", "step")
+
+
+def _weights_root():
+    base = getattr(weight_index, "BASE_DIR", None)
+    return base or weight_index.INDEX_ROOT
+
+
+def queue_path():
+    override = os.environ.get("AGENT_TRAINING_QUEUE_PATH")
+    if override:
+        return os.path.expanduser(override)
+    return os.path.join(_weights_root(), "training_queue.json")
+
+
+def queue_max():
+    return max(1, _env_int("AGENT_TRAINING_QUEUE_MAX", 50))
+
+
+def _json_safe(v, depth=0):
+    if depth > 6:
+        return None
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, dict):
+        out = {}
+        for k, x in v.items():
+            try:
+                out[str(k)] = _json_safe(x, depth + 1)
+            except Exception:
+                pass
+        return out
+    if isinstance(v, (list, tuple)):
+        return [_json_safe(x, depth + 1) for x in v]
+    try:
+        return str(v)
+    except Exception:
+        return None
+
+
+def job_to_spec(job, was_running=False):
+    spec = {}
+    for k in _SPEC_KEYS:
+        if k in job and job.get(k) is not None:
+            spec[k] = _json_safe(job.get(k))
+    spec["kind"] = job.get("kind") or "auto_incremental"
+    try:
+        spec["priority_level"] = int(job.get("priority_level", priority_level_for(job.get("kind"), job.get("source"))))
+    except (TypeError, ValueError):
+        spec["priority_level"] = priority_level_for(job.get("kind"), job.get("source"))
+    spec["priority"] = spec["priority_level"]
+    if not spec.get("queued_at"):
+        spec["queued_at"] = job.get("started") or _now()
+    spec["resumes"] = int(job.get("resumes") or 0)
+    if was_running:
+        spec["was_running"] = True
+    else:
+        spec.pop("was_running", None)
+    return spec
+
+
+def _pending_specs_locked():
+    """Specs for the running job + every queued/paused job, in priority/FIFO order."""
+    running = _RUNNING_JOB[0]
+    levels = {0: [], 1: [], 2: []}
+    if running is not None and running.get("state") in ("queued", "running") \
+            and not running.get("cancel_requested"):
+        lvl = int(running.get("priority_level", 2) or 0)
+        levels[max(0, min(2, lvl))].append(job_to_spec(running, was_running=True))
+    for lvl, q in ((0, _HIGH_Q), (1, _MED_Q), (2, _LOW_Q)):
+        for j in q:
+            if j.get("state") == "queued" and not j.get("cancel_requested"):
+                levels[lvl].append(job_to_spec(j))
+    specs = levels[0] + levels[1] + levels[2]
+    return specs[:queue_max()]
+
+
+def _write_specs(specs, path=None):
+    path = path or queue_path()
+    d = os.path.dirname(os.path.abspath(path))
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    payload = {"version": PERSIST_VERSION, "saved_at": _now(), "jobs": specs}
+    with open(tmp, "w") as f:
+        json.dump(payload, f, indent=1, sort_keys=True)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, path)
+
+
+def save_queue(force=False):
+    """Atomically persist the pending training queue. Never raises."""
+    if not _PERSIST_ENABLED[0]:
+        return False
+    with _PERSIST_LOCK:
+        if _PERSIST_FROZEN[0] and not force:
+            return False
+        try:
+            with TRAIN_LOCK:
+                specs = _pending_specs_locked()
+            _write_specs(specs)
+            return True
+        except Exception as e:
+            try:
+                sys.stderr.write("training queue save failed: %s\n" % e)
+            except Exception:
+                pass
+            return False
+
+
+def load_persisted_specs(path=None):
+    """Read saved job specs. Missing file -> []. Corrupt file -> [] with a warning."""
+    path = path or queue_path()
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (IOError, OSError, ValueError) as e:
+        sys.stderr.write("WARNING: ignoring unreadable training queue %s: %s\n" % (path, e))
+        return []
+    if isinstance(data, dict):
+        jobs = data.get("jobs")
+    else:
+        jobs = data
+    if not isinstance(jobs, list):
+        sys.stderr.write("WARNING: ignoring malformed training queue %s\n" % path)
+        return []
+    out = []
+    for s in jobs:
+        if isinstance(s, dict) and s.get("kind"):
+            out.append(s)
+    return out
+
+
+def register_job_rebuilder(kind, fn):
+    """Register a factory spec -> runner(job) used to rebuild restored jobs."""
+    _JOB_REBUILDERS[kind] = fn
+
+
+def _rebuild_web(spec):
+    topic = (spec.get("topic") or spec.get("query") or "").strip()
+    if not topic:
+        return None
+    query = spec.get("query") or topic
+    include_images = spec.get("include_images", True)
+    try:
+        image_count = int(spec.get("image_count") or 6)
+    except (TypeError, ValueError):
+        image_count = 6
+    hparams = spec.get("hparams") if isinstance(spec.get("hparams"), dict) else None
+
+    def worker(job):
+        import web_trainer
+        try:
+            web_trainer.run_web_learn(topic, query=query, include_images=bool(include_images),
+                                      image_count=image_count, job=job, hparams=hparams)
+        except Exception as e:
+            update_job(job, state="failed", error=str(e), message="Web learning crashed: %s" % e)
+    return worker
+
+
+def _finish_train_result(job, res, ok_msg, fail_msg):
+    if res.get("ok"):
+        update_job(job, state="done", finished=_now(), result=res, message=ok_msg)
+    elif job_canceled(job) or _SHUTDOWN_EVENT.is_set():
+        update_job(job, state="canceled", finished=_now(), message="Training canceled")
+    elif res.get("paused"):
+        pass
+    else:
+        update_job(job, state="error", finished=_now(), error=res.get("error"),
+                   message="%s: %s" % (fail_msg, res.get("error")))
+
+
+def _rebuild_auto(spec):
+    index_id = spec.get("index") or "general"
+
+    def worker(job):
+        try:
+            res = run_training(index_id, job=job, reason="auto incremental (restored)")
+            _finish_train_result(job, res, "Incremental LoRA training done: loss %s -> %s" % (
+                _fmt(res.get("loss_start")), _fmt(res.get("loss_end"))), "Incremental LoRA training failed")
+        except Exception as e:
+            update_job(job, state="error", finished=_now(), error=str(e), message="Training failed: %s" % e)
+    return worker
+
+
+def _rebuild_fix(spec):
+    index_id = spec.get("index") or "general"
+    hint = spec.get("fix_batch_hint") if isinstance(spec.get("fix_batch_hint"), dict) else None
+    prompt = spec.get("prompt")
+    bad_reply = spec.get("bad_reply")
+    provider = spec.get("provider")
+    # Interrupted mid-training, or examples already logged: retrain locally (no API cost).
+    try:
+        step = int(spec.get("step") or 0)
+    except (TypeError, ValueError):
+        step = 0
+    local_only = bool(hint) or step > 0 or not (prompt and provider) \
+        or spec.get("source") == "review_queue"
+
+    def worker(job):
+        try:
+            if not local_only:
+                import agent_router
+                res = agent_router.fix_model(provider, prompt, bad_reply or "", index_id,
+                                             None, None, model=spec.get("model"), job=job)
+                if not res.get("ok"):
+                    update_job(job, state="error", error=res.get("error"),
+                               message=res.get("error") or "Fix model failed", result=res,
+                               finished=_now())
+                return
+            if hint:
+                set_fix_batch_hint(focus_pairs=hint.get("focus_pairs"), new_count=hint.get("new_count"))
+            res = run_training(index_id, job=job, reason="fix model (restored)")
+            _finish_train_result(job, res, "Restored Fix model training done for index '%s'." % index_id,
+                                 "Restored Fix model training failed")
+        except Exception as e:
+            update_job(job, state="error", finished=_now(), error=str(e),
+                       message="Fix model failed: %s" % e)
+    return worker
+
+
+_DEFAULT_REBUILDERS = {
+    "web_learn": _rebuild_web,
+    "auto_incremental": _rebuild_auto,
+    "fix_model": _rebuild_fix,
+}
+
+
+def rebuild_persisted_job(spec):
+    kind = spec.get("kind")
+    fn = _JOB_REBUILDERS.get(kind) or _DEFAULT_REBUILDERS.get(kind)
+    if fn is None:
+        return None
+    try:
+        return fn(spec)
+    except Exception as e:
+        sys.stderr.write("WARNING: could not rebuild restored %s job: %s\n" % (kind, e))
+        return None
+
+
+def _spec_sort_key(item):
+    i, s = item
+    try:
+        lvl = int(s.get("priority_level", s.get("priority", 2)))
+    except (TypeError, ValueError):
+        lvl = 2
+    try:
+        seq = int(s.get("fifo_seq"))
+    except (TypeError, ValueError):
+        seq = i
+    return (max(0, min(2, lvl)), 0 if s.get("was_running") else 1, seq, i)
+
+
+def _dedupe_key(s):
+    kind = s.get("kind")
+    if kind == "web_learn":
+        return (kind, s.get("index"), (s.get("topic") or s.get("query") or "").strip().lower(), s.get("source"))
+    if kind == "auto_incremental":
+        return (kind, s.get("index"))
+    return None
+
+
+def queue_held():
+    return bool(_QUEUE_HOLD[0])
+
+
+def restored_pending_count():
+    with TRAIN_LOCK:
+        n = 0
+        for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q):
+            if j.get("state") == "queued" and j.get("restored"):
+                n += 1
+        return n
+
+
+def restore_persisted_queue(path=None, hold=True):
+    """Load saved jobs into the pending queues as restored jobs.
+
+    With hold=True (default) the scheduler does not start them until
+    resume_pending_queue() is called (idle auto-resume) or a new job is submitted.
+    """
+    specs = load_persisted_specs(path)
+    ordered = [s for _, s in sorted(enumerate(specs), key=_spec_sort_key)]
+    restored = []
+    skipped = []
+    seen = set()
+    limit = queue_max()
+    with _SCHED_CV:
+        for s in ordered:
+            if len(restored) >= limit:
+                skipped.append(s)
+                continue
+            dk = _dedupe_key(s)
+            if dk is not None:
+                if dk in seen:
+                    skipped.append(s)
+                    continue
+                seen.add(dk)
+            runner = rebuild_persisted_job(s)
+            if runner is None:
+                skipped.append(s)
+                continue
+            kind = s.get("kind")
+            index_id = s.get("index") or "general"
+            job = new_job(index_id, kind, s.get("source"))
+            try:
+                lvl = int(s.get("priority_level", s.get("priority")))
+            except (TypeError, ValueError):
+                lvl = priority_level_for(kind, s.get("source"))
+            lvl = max(0, min(2, lvl))
+            job["priority_level"] = lvl
+            job["priority"] = {0: "high", 1: "medium", 2: "low"}[lvl]
+            job["source"] = s.get("source")
+            for k in ("provider", "topic", "query", "include_images", "image_count", "zoom_retry",
+                      "crop_box", "fix_batch_hint", "prompt", "bad_reply", "model", "hparams",
+                      "queued_at"):
+                if s.get(k) is not None:
+                    job[k] = s.get(k)
+            try:
+                job["resumes"] = int(s.get("resumes") or 0)
+            except (TypeError, ValueError):
+                job["resumes"] = 0
+            _FIFO_SEQ[0] += 1
+            job["fifo_seq"] = _FIFO_SEQ[0]
+            job["restored"] = True
+            job["restored_from"] = s.get("job_id")
+            job["state"] = "queued"
+            job["message"] = "Restored from last session - resumes when idle"
+            _RUNNERS[job["job_id"]] = runner
+            _queue_for_level(lvl).append(job)
+            restored.append(job["job_id"])
+        if restored and hold:
+            _QUEUE_HOLD[0] = True
+        if restored:
+            _ACTIVE_JOB[0] = (_RUNNING_JOB[0] or {}).get("job_id") if _RUNNING_JOB[0] else None
+    if skipped:
+        sys.stderr.write("training queue restore: skipped %d saved job(s)\n" % len(skipped))
+    if restored:
+        save_queue()
+    return {"ok": True, "restored": restored, "count": len(restored), "skipped": len(skipped),
+            "held": bool(_QUEUE_HOLD[0])}
+
+
+def resume_pending_queue():
+    """Release restored jobs so the scheduler drains them in priority order."""
+    with _SCHED_CV:
+        was_held = _QUEUE_HOLD[0]
+        _QUEUE_HOLD[0] = False
+        pending = len([j for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q) if j.get("state") == "queued"])
+        if pending and not _SHUTDOWN_EVENT.is_set():
+            _ensure_worker_locked()
+        _SCHED_CV.notify_all()
+    return {"ok": True, "released": bool(was_held), "pending": pending}
+
+
+def prepare_shutdown_persist():
+    """Snapshot running + paused + queued jobs before a clean shutdown stops them."""
+    with _PERSIST_LOCK:
+        if _PERSIST_FROZEN[0]:
+            return False
+        ok = False
+        try:
+            with TRAIN_LOCK:
+                specs = _pending_specs_locked()
+            if _PERSIST_ENABLED[0]:
+                _write_specs(specs)
+                ok = True
+        except Exception as e:
+            sys.stderr.write("training queue shutdown save failed: %s\n" % e)
+        _PERSIST_FROZEN[0] = True
+        return ok
