@@ -183,8 +183,238 @@ def _clean_detection(d):
     return out
 
 
+# ------------------------------------------------------------------ persistent daemon
+
+_DAEMON_PROC = [None]
+_DAEMON_BINARY = [""]
+_DAEMON_ENGINE = [""]
+_DAEMON_SUPPORTED = [True]   # Flipped to False if binary rejects --daemon
+_DAEMON_HELP_CACHE = {}      # binary path -> bool
+_DAEMON_PAUSED = [False]
+_DAEMON_FRAMES = [0]
+_DAEMON_LAST_MS = [None]
+
+
+def daemon_enabled():
+    val = str(os.environ.get("AGENT_TRT_DAEMON", "1")).strip().lower()
+    return val not in ("0", "false", "no", "off")
+
+
+def _stop_daemon_locked():
+    proc = _DAEMON_PROC[0]
+    _DAEMON_PROC[0] = None
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.write(b"QUIT\n")
+                    proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def _read_line_timeout(proc, timeout):
+    """Read one line from proc.stdout with a bounded timeout (Python 3.6 safe)."""
+    import select
+    fd = proc.stdout.fileno()
+    deadline = time.time() + float(timeout)
+    buf = b""
+    while True:
+        rem = deadline - time.time()
+        if rem <= 0:
+            return None, True
+        r, _, _ = select.select([fd], [], [], min(0.25, rem))
+        if not r:
+            if proc.poll() is not None:
+                return (buf if buf else None), False
+            continue
+        ch = os.read(fd, 1)
+        if not ch:
+            return (buf if buf else None), False
+        buf += ch
+        if ch == b"\n":
+            return buf, False
+
+
+def _binary_supports_daemon(binary):
+    if not binary:
+        return False
+    if binary in _DAEMON_HELP_CACHE:
+        return _DAEMON_HELP_CACHE[binary]
+    ok = False
+    try:
+        p = subprocess.Popen([binary, "--help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = p.communicate(timeout=3.0)
+        txt = ((out or b"") + b"\n" + (err or b"")).decode("utf-8", "replace")
+        ok = "--daemon" in txt
+    except Exception:
+        ok = False
+    _DAEMON_HELP_CACHE[binary] = ok
+    return ok
+
+
+def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start_timeout=15.0):
+    if not daemon_enabled() or _DAEMON_PAUSED[0] or not _DAEMON_SUPPORTED[0]:
+        return None
+    if not _binary_supports_daemon(binary):
+        return None
+    proc = _DAEMON_PROC[0]
+    if proc is not None and proc.poll() is None and _DAEMON_BINARY[0] == binary and _DAEMON_ENGINE[0] == engine:
+        return proc
+    _stop_daemon_locked()
+    cmd = [binary, "--engine", engine, "--daemon",
+           "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
+           "--max-det", str(int(max_det))]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return None
+    line, timed_out = _read_line_timeout(proc, start_timeout)
+    if timed_out or not line:
+        err_tail = ""
+        try:
+            if proc.poll() is not None and proc.stderr:
+                err_tail = proc.stderr.read().decode("utf-8", "replace")
+        except Exception:
+            pass
+        _DAEMON_PROC[0] = proc
+        _stop_daemon_locked()
+        low = (err_tail + " " + (line or b"").decode("utf-8", "replace")).lower()
+        if "unknown argument" in low or "--daemon" in low or "missing value" in low:
+            _DAEMON_SUPPORTED[0] = False
+        return None
+    text = line.decode("utf-8", "replace").strip()
+    try:
+        ready = json.loads(text)
+    except ValueError:
+        ready = None
+    if isinstance(ready, dict) and ready.get("ready"):
+        _DAEMON_PROC[0] = proc
+        _DAEMON_BINARY[0] = binary
+        _DAEMON_ENGINE[0] = engine
+        return proc
+    low = text.lower()
+    if "unknown argument" in low or "--daemon" in low or "missing value" in low:
+        _DAEMON_SUPPORTED[0] = False
+    _DAEMON_PROC[0] = proc
+    _stop_daemon_locked()
+    return None
+
+
+def start_daemon(timeout=15.0):
+    """Explicitly start the persistent tx1-detect daemon if available."""
+    binary = find_binary()
+    engine = find_engine()
+    if not binary or not engine:
+        return False
+    with _LOCK:
+        _DAEMON_PAUSED[0] = False
+        return _ensure_daemon_locked(binary, engine, start_timeout=timeout) is not None
+
+
+def stop_daemon():
+    """Stop the persistent tx1-detect daemon and free all GPU/CUDA memory."""
+    with _LOCK:
+        _stop_daemon_locked()
+
+
+def pause_daemon():
+    """Pause and stop the daemon (e.g. while LoRA training needs the 4 GB RAM)."""
+    with _LOCK:
+        _DAEMON_PAUSED[0] = True
+        _stop_daemon_locked()
+
+
+def resume_daemon():
+    """Allow the daemon to start again on the next detection call."""
+    with _LOCK:
+        _DAEMON_PAUSED[0] = False
+
+
+def reset_daemon_support():
+    """Reset cached --daemon capability flag (used by tests or after rebuild)."""
+    with _LOCK:
+        _DAEMON_SUPPORTED[0] = True
+        _DAEMON_HELP_CACHE.clear()
+
+
+def daemon_status():
+    with _LOCK:
+        proc = _DAEMON_PROC[0]
+        running = bool(proc is not None and proc.poll() is None)
+        avail = bool(find_binary() and find_engine())
+        if not avail:
+            mode = "unavailable"
+        elif _DAEMON_PAUSED[0]:
+            mode = "paused"
+        elif running:
+            mode = "daemon"
+        elif daemon_enabled() and _DAEMON_SUPPORTED[0]:
+            mode = "daemon_idle"
+        else:
+            mode = "oneshot"
+        return {
+            "running": running,
+            "supported": bool(_DAEMON_SUPPORTED[0]),
+            "enabled": daemon_enabled(),
+            "paused": bool(_DAEMON_PAUSED[0]),
+            "mode": mode,
+            "frames": int(_DAEMON_FRAMES[0]),
+            "last_ms": _DAEMON_LAST_MS[0],
+        }
+
+
+def _detect_via_daemon_locked(proc, tmp_path, conf, iou, max_det, timeout):
+    req = json.dumps({
+        "image": tmp_path,
+        "conf": round(float(conf), 4),
+        "iou": round(float(iou), 4),
+        "max_det": int(max_det),
+    }) + "\n"
+    try:
+        proc.stdin.write(req.encode("utf-8"))
+        proc.stdin.flush()
+    except Exception:
+        _stop_daemon_locked()
+        return None
+    line, timed_out = _read_line_timeout(proc, timeout)
+    if timed_out or not line:
+        _stop_daemon_locked()
+        return None
+    try:
+        data = json.loads(line.decode("utf-8", "replace").strip())
+    except ValueError:
+        _stop_daemon_locked()
+        return None
+    if not isinstance(data, dict):
+        _stop_daemon_locked()
+        return None
+    return data
+
+
 def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply_custom=True):
-    """Run tx1-detect once on a JPEG. Serialized so two calls never share the GPU."""
+    """Run tx1-detect on a JPEG (persistent daemon when available, else one-shot)."""
     if not jpeg_bytes:
         return _fail("no camera frame")
     binary = find_binary()
@@ -201,46 +431,58 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
             fd, tmp_path = tempfile.mkstemp(prefix="tx1_detect_", suffix=".jpg")
             with os.fdopen(fd, "wb") as f:
                 f.write(jpeg_bytes)
-            cmd = [binary, "--engine", engine, "--image", tmp_path,
-                   "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
-                   "--max-det", str(int(max_det))]
-            try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            except OSError as e:
-                return _fail("could not start tx1-detect: %s" % e)
-            try:
-                out, err = proc.communicate(timeout=timeout)
-            except TypeError:
-                # Python < 3.3 has no timeout argument; not expected on the TX1.
-                out, err = proc.communicate()
-            except subprocess.TimeoutExpired:
+            data = None
+            used_daemon = False
+            if daemon_enabled() and not _DAEMON_PAUSED[0] and _DAEMON_SUPPORTED[0]:
+                dproc = _ensure_daemon_locked(binary, engine, conf=conf, iou=iou, max_det=max_det,
+                                              start_timeout=min(15.0, float(timeout)))
+                if dproc is not None:
+                    data = _detect_via_daemon_locked(dproc, tmp_path, conf, iou, max_det, timeout)
+                    if data is not None:
+                        used_daemon = True
+            if data is None:
+                cmd = [binary, "--engine", engine, "--image", tmp_path,
+                       "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
+                       "--max-det", str(int(max_det))]
                 try:
-                    proc.kill()
-                except Exception:
-                    pass
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                except OSError as e:
+                    return _fail("could not start tx1-detect: %s" % e)
                 try:
-                    proc.communicate()
-                except Exception:
-                    pass
-                return _fail("tx1-detect timed out after %.0fs" % float(timeout))
-            text = (out or b"").decode("utf-8", "replace").strip()
-            line = ""
-            for ln in reversed(text.splitlines()):
-                if ln.strip().startswith("{"):
-                    line = ln.strip()
-                    break
-            if not line:
-                tail = (err or b"").decode("utf-8", "replace").strip().splitlines()
-                return _fail("tx1-detect returned no JSON (exit %s)%s" % (
-                    proc.returncode, (": " + tail[-1][:160]) if tail else ""))
-            try:
-                data = json.loads(line)
-            except ValueError:
-                return _fail("tx1-detect returned malformed JSON")
-            if not isinstance(data, dict):
-                return _fail("tx1-detect returned malformed JSON")
-            if proc.returncode != 0 or not data.get("ok"):
-                return _fail(str(data.get("error") or ("tx1-detect exited %s" % proc.returncode)))
+                    out, err = proc.communicate(timeout=timeout)
+                except TypeError:
+                    # Python < 3.3 has no timeout argument; not expected on the TX1.
+                    out, err = proc.communicate()
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.communicate()
+                    except Exception:
+                        pass
+                    return _fail("tx1-detect timed out after %.0fs" % float(timeout))
+                text = (out or b"").decode("utf-8", "replace").strip()
+                line = ""
+                for ln in reversed(text.splitlines()):
+                    if ln.strip().startswith("{"):
+                        line = ln.strip()
+                        break
+                if not line:
+                    tail = (err or b"").decode("utf-8", "replace").strip().splitlines()
+                    return _fail("tx1-detect returned no JSON (exit %s)%s" % (
+                        proc.returncode, (": " + tail[-1][:160]) if tail else ""))
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    return _fail("tx1-detect returned malformed JSON")
+                if not isinstance(data, dict):
+                    return _fail("tx1-detect returned malformed JSON")
+                if proc.returncode != 0 or not data.get("ok"):
+                    return _fail(str(data.get("error") or ("tx1-detect exited %s" % proc.returncode)))
+            elif not data.get("ok"):
+                return _fail(str(data.get("error") or "tx1-detect daemon error"))
             dets = []
             for d in data.get("detections") or []:
                 c = _clean_detection(d)
@@ -254,9 +496,11 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
                 elapsed = float(elapsed)
             except (TypeError, ValueError):
                 elapsed = round((time.time() - t0) * 1000.0, 1)
+            _DAEMON_FRAMES[0] += 1
+            _DAEMON_LAST_MS[0] = round(elapsed, 1)
             return {"ok": True, "detections": dets, "elapsed_ms": elapsed,
                     "width": data.get("width"), "height": data.get("height"),
-                    "available": True}
+                    "available": True, "daemon": used_daemon}
         finally:
             if tmp_path:
                 try:

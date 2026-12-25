@@ -662,6 +662,15 @@ VISION_WORDS = [
     "see", "seeing", "look", "looking", "camera", "video", "frame", "view",
     "detect", "detected", "object", "objects", "visible", "scene", "watch",
     "in front", "around you", "what is there", "what's there", "who is",
+    "what is that", "what's that", "whats that", "what is this", "what's this", "whats this",
+    "zoom", "zoom in", "look closer", "closer look", "close up",
+    "path", "ahead", "clear", "obstacle", "obstacles", "blocking", "blocked",
+    "in the way", "way clear", "free space", "corridor",
+    "how far", "distance", "far away", "how close", "nearby", "nearest", "closest",
+    "moved", "moving", "motion", "did anything move", "anything move", "something move",
+    "what moved", "changed",
+    "on the left", "on the right", "to the left", "to the right",
+    "in the center", "in the middle", "on the floor", "on the ground",
     "picture", "image", "show me", "holding", "desk", "table", "room",
     "read", "text", "sign", "color", "wearing",
 ]
@@ -673,11 +682,17 @@ OVERLAY_WORDS = [
     "detect everything", "video overlay",
     "clear overlay", "clear the overlay", "erase overlay", "remove overlay",
 ]
-ROBOT_WORDS = [
-    "drive", "move", "turn", "stop", "forward", "backward", "reverse",
+# Explicit robot motion / actuator commands (checked before general scene words so
+# "drive forward if the path is clear" routes to robot_control WITH use_vision=True,
+# while scene-motion questions like "did anything move?" route to vision_scene).
+ROBOT_ACTION_WORDS = [
+    "drive", "turn", "stop", "forward", "backward", "reverse",
     "motor", "motors", "wheel", "wheels", "rotate", "navigate", "go to",
     "arm", "grip", "gripper", "steer", "speed up", "slow down",
+    "move forward", "move backward", "move back", "move left", "move right",
+    "back up",
 ]
+ROBOT_WORDS = ROBOT_ACTION_WORDS + ["move"]
 
 OVERLAY_INSTRUCTIONS = (
     "To draw on the live video, call simple drawing functions at the end of your reply in 0..1000 coordinates "
@@ -686,20 +701,22 @@ OVERLAY_INSTRUCTIONS = (
     'draw_box(x, y, w, h, "label", "color")\n'
     'draw_line(x1, y1, x2, y2, "label", "color")\n'
     'draw_label(x, y, "text", "color")\n'
-    "clear_overlay()"
+    "clear_overlay()\n"
+    "none()  (call none() if the requested object is not visible)"
 )
 
 # Strict GBNF grammar for llama-server /v1/chat/completions when drawing is requested.
-# The reply MUST begin directly with a drawing call (no prose prefix: an optional
-# free-text sentence let SmolVLM-500M ramble until max_tokens without ever drawing),
-# coordinates are limited to 0..1000, labels/colors are short quoted strings, and a
-# reply holds 1 to 4 calls.
+# The reply MUST begin directly with a drawing call (or none() when the object is
+# absent, so SmolVLM-500M is never forced to hallucinate a bounding box), coordinates
+# are limited to 0..1000, labels/colors are short quoted strings, and a reply holds
+# 1 to 4 calls.
 _GBNF_DEF = "::" + "="
 DRAWING_GBNF = (
     'root' + _GBNF_DEF +" " + 'ws? calls ws?\n'
-    'calls' + _GBNF_DEF + ' call (sep call){0,3}\n'
+    'calls' + _GBNF_DEF + ' none-call | call (sep call){0,3}\n'
     'sep' + _GBNF_DEF +" " + '[ \\t\\n;]+\n'
     'call' + _GBNF_DEF +" " + 'draw-box | draw-circle | draw-line | draw-arrow | draw-label | clear-overlay\n'
+    'none-call' + _GBNF_DEF +" " + '"none(" ws? ")" | "not_found(" ws? ")"\n'
     'draw-box' + _GBNF_DEF +" " + '"draw_box(" args4 opt-label ")"\n'
     'draw-circle' + _GBNF_DEF +" " + '"draw_circle(" num ws "," ws num ws "," ws num opt-label ")"\n'
     'draw-line' + _GBNF_DEF +" " + '"draw_line(" args4 opt-label ")"\n'
@@ -729,7 +746,7 @@ _NAMED_COLORS = {
     "black": "#0f172a",
 }
 _DRAW_CALL_RE = re.compile(
-    r"\b(draw_box|draw_circle|draw_line|draw_arrow|draw_label|clear_overlay)\s*\(([^\)\n]*)\)",
+    r"\b(draw_box|draw_circle|draw_line|draw_arrow|draw_label|clear_overlay|none|not_found)\s*\(([^\)\n]*)\)",
     re.I,
 )
 _XML_OVERLAY_RE = re.compile(r"<overlay>(.*?)</overlay>", re.I | re.S)
@@ -902,6 +919,8 @@ def _draw_call_to_overlay(fn, arg_str):
     fn = fn.lower()
     if fn == "clear_overlay":
         return {"_clear": True}
+    if fn in ("none", "not_found"):
+        return {"_none": True}
     pos, kw = _parse_call_args(arg_str)
 
     def get_arg(idx, *names):
@@ -1063,12 +1082,16 @@ def parse_overlays_ex(text):
             work = (before + "\n" + after) if (before and after) else (before or after)
 
     # 3. Function-call drawing syntax: draw_box(...), draw_circle(...), draw_line(...), draw_arrow(...), draw_label(...), clear_overlay()
+    none_holder = [False]
+
     def _sub_call(cm):
         res = _draw_call_to_overlay(cm.group(1), cm.group(2))
         if res is None:
             return cm.group(0)
         if res.get("_clear"):
             cleared_holder[0] = True
+        elif res.get("_none"):
+            none_holder[0] = True
         else:
             overlays.append(res)
         return ""
@@ -1092,6 +1115,8 @@ def parse_overlays_ex(text):
             clean = "Highlighted on the video."
         elif cleared:
             clean = "Cleared the video overlay."
+        elif none_holder[0]:
+            clean = "I don't see that in the current camera view."
     return clean, overlays, cleared
 
 
@@ -1195,6 +1220,8 @@ def keyword_route(text):
     ids = [e.get("id") for e in weight_index.list_indices()]
     if _has_word(text, OVERLAY_WORDS) and "vision_overlay" in ids:
         return {"index": "vision_overlay", "use_vision": True, "method": "keywords"}
+    if _has_word(text, ROBOT_ACTION_WORDS) and "robot_control" in ids:
+        return {"index": "robot_control", "use_vision": _has_word(text, VISION_WORDS), "method": "keywords"}
     if _has_word(text, VISION_WORDS) and "vision_scene" in ids:
         return {"index": "vision_scene", "use_vision": True, "method": "keywords"}
     if _has_word(text, ROBOT_WORDS) and "robot_control" in ids:
@@ -1338,6 +1365,12 @@ GENERIC_SCENE_OBJECTS = set([
     "people", "laptop", "phone", "book", "books", "keyboard", "mouse",
     "dog", "cat", "car", "box", "boxes", "bag", "door", "window",
     "screen", "monitor", "mug", "pen", "pencil", "hand", "hands",
+    "path", "ahead", "clear", "obstacle", "obstacles", "blocking", "blocked",
+    "way", "distance", "far", "close", "closer", "left", "right", "center",
+    "middle", "floor", "ground", "wall", "ceiling", "move", "moved", "moving",
+    "motion", "zoom", "corridor", "space", "free", "safe", "hazard", "changed",
+    "nearby", "nearest", "closest", "couch", "sofa", "bed", "lamp", "shelf",
+    "cabinet", "counter", "sink", "stove", "fridge", "tv", "remote", "fan",
 ])
 
 TASK_LABELS = {
@@ -1665,6 +1698,10 @@ def is_followup(text):
     norm = _normalize_utterance(raw)
     if not norm:
         return False
+    # Direct questions ("what is that?", "what is on the left?") are not follow-up refinements.
+    for qlead in ("what ", "whats ", "what's ", "where ", "wheres ", "where's ", "who ", "how far", "is there ", "are there ", "is the ", "did "):
+        if norm.startswith(qlead):
+            return False
     if norm in FOLLOWUP_PHRASES or norm in CHITCHAT_PHRASES:
         return True
     toks = _tokens(norm)
@@ -1714,18 +1751,6 @@ def apply_auto_index(text, decision):
     entries = weight_index.list_indices()
     ids = [e.get("id") for e in entries]
     distinctive = distinctive_tokens(text)
-    # Short follow-ups / refinements stay on the previous non-general index
-    # instead of minting something like "close_quite_try".
-    prev = previous_conversation_index()
-    if prev and is_followup(text):
-        decision["index"] = prev
-        prev_entry = weight_index.get_index(prev) or {}
-        if prev == "vision_overlay" or prev == "vision_scene" or "camera" in (prev_entry.get("tools") or []):
-            decision["use_vision"] = True
-        decision["method"] = "followup"
-        weight_index.note_usage(prev)
-        return decision
-
     kw_early = keyword_route(text)
     # Explicit drawing / overlay requests always stay on vision_overlay instead of
     # spawning bogus auto-indices like "produce_json_small".
@@ -1736,6 +1761,22 @@ def apply_auto_index(text, decision):
             decision["method"] = "keywords"
         weight_index.note_usage("vision_overlay")
         return decision
+
+    # Short follow-ups / refinements stay on the previous non-general index
+    # instead of minting something like "close_quite_try".
+    # Never let a clear visual question (e.g. "what is on the left?") be
+    # hijacked onto a non-visual index with use_vision=False.
+    prev = previous_conversation_index()
+    if prev and is_followup(text):
+        prev_entry = weight_index.get_index(prev) or {}
+        prev_visual = prev in ("vision_overlay", "vision_scene")
+        if not kw_early.get("use_vision") or prev_visual:
+            decision["index"] = prev
+            if prev_visual or kw_early.get("use_vision"):
+                decision["use_vision"] = True
+            decision["method"] = "followup"
+            weight_index.note_usage(prev)
+            return decision
 
     starter_early = kw_early.get("index") in ("vision_scene", "vision_overlay", "robot_control")
     if starter_early and distinctive and all(
@@ -2072,12 +2113,18 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     messages = [{"role": "system", "content": system}]
     messages.extend(weight_index.few_shot_messages(index_id, 3))
 
+    sg_text = ""
+    if isinstance(detections, dict) and detections.get("scene_graph"):
+        sg_text = str(detections.get("scene_graph") or "").strip()
+
     data_uri = _image_data_uri(image_jpeg) if (is_vlm and use_vision) else None
     if data_uri:
         user_text = text
         det_list = (detections or {}).get("detections") if isinstance(detections, dict) else detections
+        if sg_text:
+            user_text = user_text + "\n" + sg_text
         if det_list or (isinstance(detections, dict) and detections.get("trt_context")):
-            user_text = text + "\n[" + _detections_text(detections) + "]"
+            user_text = user_text + "\n[" + _detections_text(detections) + "]"
         user_content = [
             {"type": "image_url", "image_url": {"url": data_uri}},
             {"type": "text", "text": user_text},
@@ -2085,9 +2132,11 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     else:
         user_content = text
         if use_vision:
-            user_content = text + "\n[" + _detections_text(detections) + "]"
+            if sg_text:
+                user_content = user_content + "\n" + sg_text
+            user_content = user_content + "\n[" + _detections_text(detections) + "]"
         elif isinstance(detections, dict) and detections.get("trt_context"):
-            user_content = text + "\n[" + _detections_text(detections) + "]"
+            user_content = user_content + "\n[" + _detections_text(detections) + "]"
 
     user_msg = {"role": "user", "content": user_content}
     use_grammar = None
@@ -2812,6 +2861,38 @@ def _call_fix_provider(provider, system, user_text, image_jpeg, max_tokens, mode
                              model=model)
 
 
+def _save_and_embed_snapshot(index_id, image_jpeg, tag="fix"):
+    """Save a camera JPEG snapshot for Fix output / Fix model and encode its visual embedding.
+
+    Returns (image_path, emb_path). Never raises; falls back gracefully when
+    tx1-img-embed or mmproj is unavailable.
+    """
+    if not image_jpeg or not isinstance(image_jpeg, (bytes, bytearray)):
+        return "", ""
+    try:
+        root = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", weight_index.INDEX_ROOT))
+        img_dir = os.path.join(root, "fix_images")
+        if not os.path.isdir(img_dir):
+            os.makedirs(img_dir)
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(index_id or "general")).strip("_") or "general"
+        fname = "%s_%s_%d.jpg" % (slug, tag, int(time.time() * 1000))
+        img_path = os.path.join(img_dir, fname)
+        with open(img_path, "wb") as f:
+            f.write(bytes(image_jpeg))
+    except (IOError, OSError):
+        return "", ""
+    emb_path = ""
+    try:
+        if lora_trainer.img_embed_binary() and lora_trainer.mmproj_path():
+            import web_trainer
+            er = web_trainer.encode_image_embedding(img_path)
+            if er.get("ok") and er.get("out"):
+                emb_path = er["out"]
+    except Exception:
+        emb_path = ""
+    return img_path, emb_path
+
+
 def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
     """Ask Grok/Claude for the corrected answer to a reply rated Bad.
 
@@ -2857,7 +2938,10 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         return {"ok": False, "mode": "output", "provider": provider, "index": index_id,
                 "error": "%s returned an empty correction." % _provider_label(provider)}
     source = "%s_fix_output" % provider
-    path = weight_index.record_example(index_id, {
+    snap_path, snap_emb = ("", "")
+    if image_jpeg:
+        snap_path, snap_emb = _save_and_embed_snapshot(index_id, image_jpeg, tag="fix_output")
+    rec = {
         "type": "teacher_correction",
         "source": source,
         "provider": provider,
@@ -2869,7 +2953,12 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         "correction": corrected,
         "overlays": overlays,
         "had_image": bool(image_jpeg),
-    })
+    }
+    if snap_path:
+        rec["image_path"] = snap_path
+    if snap_emb:
+        rec["image_emb"] = snap_emb
+    path = weight_index.record_example(index_id, rec)
     job = None
     auto_err = None
     try:
@@ -2963,9 +3052,14 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
     if detections is not None and _index_is_visual(entry, prompt):
         lines.append(_detections_text(detections))
     lines.append("Bad local reply: %s" % (bad_reply or "(empty)"))
+    snap_path, snap_emb = ("", "")
     if image_jpeg:
+        snap_path, snap_emb = _save_and_embed_snapshot(index_id, image_jpeg, tag="fix_model")
         lines.append("The attached image is the live camera snapshot at the time of the request.")
-        lines.append("The trainer learns from text, so describe the relevant visible scene inside the example prompts when it matters.")
+        if snap_emb:
+            lines.append("The camera image embedding will be trained directly alongside each visual example.")
+        else:
+            lines.append("Describe the relevant visible scene concisely inside the example prompts when it matters.")
     try:
         used_model = model or resolve_call_model(provider, with_image=bool(image_jpeg))
         raw = _call_fix_provider(provider, system, "\n".join(lines), image_jpeg, 4096, used_model, json_mode=True)
@@ -2995,7 +3089,9 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
 
     source = "%s_fix_model_batch" % provider
     for p in pairs:
-        weight_index.record_example(index_id, {
+        if snap_emb:
+            p["image_emb"] = snap_emb
+        rec = {
             "type": "fix_model_example",
             "source": source,
             "provider": provider,
@@ -3004,7 +3100,12 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
             "ideal_reply": p["reply"],
             "failed_prompt": prompt,
             "bad_reply": bad_reply,
-        })
+        }
+        if snap_path:
+            rec["image_path"] = snap_path
+        if snap_emb:
+            rec["image_emb"] = snap_emb
+        weight_index.record_example(index_id, rec)
     weight_index.record_example(index_id, {
         "type": "model_fix",
         "source": "%s_fix_model" % provider,

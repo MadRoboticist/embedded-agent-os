@@ -1309,6 +1309,7 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
         size_t lp = s.find("\"loss_from\"", obj);
         size_t ep = s.find("\"image_emb\"", obj);
         size_t pp = s.find("\"image_pos\"", obj);
+        size_t sp = s.find("\"sys_len\"", obj);
         if (tp == std::string::npos || tp > objend) die("sample missing tokens");
         size_t a = s.find('[', tp);
         size_t b = s.find(']', a);
@@ -1341,37 +1342,48 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
             size_t c = s.find(':', pp);
             if (c != std::string::npos && c < objend) sm.img_pos = atoi(s.c_str() + c + 1);
         }
+        int sys_len = 0;
+        if (sp != std::string::npos && sp < objend) {
+            size_t c = s.find(':', sp);
+            if (c != std::string::npos && c < objend) sys_len = atoi(s.c_str() + c + 1);
+        }
+        if (sys_len < 0) sys_len = 0;
         if (sm.img_pos < 0) sm.img_pos = 0;
         if (sm.img_pos > sm.loss_from) sm.img_pos = sm.loss_from;
+        if (sys_len > sm.loss_from) sys_len = sm.loss_from;
 
-        // Enforce total sequence length (toks + n_img) <= max_tokens while preserving target tokens
+        // Safe truncation: preserve the system prompt [0..protect_end) and the full
+        // visual embedding span; trim user-prompt body first, then reply tail.
         int total_len = (int)sm.toks.size() + sm.n_img;
         if (total_len > max_tokens) {
             int excess = total_len - max_tokens;
-            // First trim text prefix tokens before loss_from (keeping at least 1 prefix token)
-            int max_drop_txt = sm.loss_from - 1;
-            int drop_txt = excess < max_drop_txt ? excess : max_drop_txt;
-            if (drop_txt > 0) {
-                sm.toks.erase(sm.toks.begin(), sm.toks.begin() + drop_txt);
-                sm.loss_from -= drop_txt;
-                sm.img_pos -= drop_txt;
-                if (sm.img_pos < 0) sm.img_pos = 0;
-                if (sm.img_pos > sm.loss_from) sm.img_pos = sm.loss_from;
-                excess -= drop_txt;
+            int protect_end = sys_len > sm.img_pos ? sys_len : sm.img_pos;
+            // Keep at least 4 boundary tokens before loss_from (e.g. <end_of_utterance>\nAssistant:)
+            int trim_end = sm.loss_from - 4;
+            if (trim_end > protect_end) {
+                int avail = trim_end - protect_end;
+                int drop_u = excess < avail ? excess : avail;
+                if (drop_u > 0) {
+                    sm.toks.erase(sm.toks.begin() + protect_end, sm.toks.begin() + protect_end + drop_u);
+                    sm.loss_from -= drop_u;
+                    excess -= drop_u;
+                }
             }
-            // If still over max_tokens, trim excess image tokens from the end
-            if (excess > 0 && sm.n_img > 0) {
-                int keep_img = sm.n_img - excess;
+            // Next trim tail reply tokens while keeping at least 4 target tokens
+            if (excess > 0 && (int)sm.toks.size() > sm.loss_from + 4) {
+                int avail_r = (int)sm.toks.size() - (sm.loss_from + 4);
+                int drop_r = excess < avail_r ? excess : avail_r;
+                if (drop_r > 0) {
+                    sm.toks.resize((size_t)((int)sm.toks.size() - drop_r));
+                    excess -= drop_r;
+                }
+            }
+            // Only trim image tokens as a last resort if n_img alone overflows max_tokens
+            if (excess > 0 && sm.n_img > 0 && (int)sm.toks.size() + sm.n_img > max_tokens) {
+                int keep_img = max_tokens - (int)sm.toks.size();
                 if (keep_img < 0) keep_img = 0;
                 sm.n_img = keep_img;
                 sm.img_emb.resize((size_t)sm.n_img * n_embd);
-                excess = ((int)sm.toks.size() + sm.n_img) - max_tokens;
-            }
-            // If still over max_tokens, trim tail tokens
-            if (excess > 0 && (int)sm.toks.size() > sm.loss_from + 1) {
-                int new_sz = (int)sm.toks.size() - excess;
-                if (new_sz <= sm.loss_from) new_sz = sm.loss_from + 1;
-                sm.toks.resize((size_t)new_sz);
             }
         }
         if ((int)sm.toks.size() > sm.loss_from) out.push_back(sm);
@@ -1460,11 +1472,13 @@ static void usage() {
         "  --alpha F            LoRA alpha (default = rank)\n"
         "  --lr F               AdamW learning rate (default 2e-4)\n"
         "  --steps N            optimizer steps (default 12)\n"
-        "  --accum N            samples per optimizer step (default 1)\n"
+        "  --accum N            samples per optimizer step (default 4)\n"
         "  --max-tokens N       truncate samples to N tokens (default 256)\n"
         "  --targets LIST       comma list of q,k,v,o,gate,up,down (default q,k,v,o)\n"
         "  --threads N          OpenMP threads\n"
         "  --lora-layers N      train LoRA only on the top N layers (default 0 = all layers)\n"
+        "  --shuffle            shuffle sample order each pass (default on)\n"
+        "  --no-shuffle         keep fixed sample order\n"
         "  --seed N\n"
         "  --progress FILE      write JSON progress after each step\n"
         "  --eval-only          only report loss with the given weights\n");
@@ -1516,10 +1530,11 @@ static void write_progress(const std::string & path, const std::string & body) {
 
 int main(int argc, char ** argv) {
     std::string model, samples_path, out, init, progress, targets = "q,k,v,o";
-    int rank = 8, steps = 12, accum = 1, max_tokens = 256, threads = 0, lora_layers = 0;
+    int rank = 8, steps = 12, accum = 4, max_tokens = 256, threads = 0, lora_layers = 0;
     float alpha = -1, lr = 2e-4f;
     bool eval_only = false;
     bool top = false;
+    bool shuffle_samples = true;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         std::string v = (i + 1 < argc) ? argv[i + 1] : "";
@@ -1538,6 +1553,8 @@ int main(int argc, char ** argv) {
         else if (a == "--lora-layers") { lora_layers = atoi(v.c_str()); i++; }
         else if (a == "--seed") { rng_state = (uint64_t)atoll(v.c_str()) | 1; i++; }
         else if (a == "--progress") { progress = v; i++; }
+        else if (a == "--shuffle") { shuffle_samples = true; }
+        else if (a == "--no-shuffle") { shuffle_samples = false; }
         else if (a == "--eval-only") { eval_only = true; }
         else if (a == "--top") { top = true; }
         else { usage(); return 1; }
@@ -1634,6 +1651,22 @@ int main(int argc, char ** argv) {
     int pass_cur = 1;
     double prev_pass_avg = -1.0;
     double pass1_avg = -1.0;
+    std::vector<size_t> order(samples.size());
+    for (size_t i = 0; i < samples.size(); i++) order[i] = i;
+    uint64_t shuf_seed = rng_state;
+    auto shuffle_pass = [&](size_t pass_idx) {
+        for (size_t i = 0; i < order.size(); i++) order[i] = i;
+        if (!shuffle_samples || order.size() <= 1) return;
+        uint64_t st = shuf_seed ^ ((uint64_t)(pass_idx + 1) * 0x9e3779b97f4a7c15ULL);
+        for (size_t i = order.size() - 1; i > 0; i--) {
+            st = st * 6364136223846793005ULL + 1442695040888963407ULL;
+            size_t j = (size_t)((st >> 33) % (i + 1));
+            size_t tmp = order[i];
+            order[i] = order[j];
+            order[j] = tmp;
+        }
+    };
+    size_t shuffled_pass_idx = (size_t)-1;
     size_t last_sample_idx = 0;
     int step = 0;
     size_t cursor = 0;
@@ -1641,7 +1674,12 @@ int main(int argc, char ** argv) {
     for (step = 1; step <= steps; step++) {
         double step_loss = 0;
         for (int a = 0; a < accum; a++) {
-            last_sample_idx = cursor % samples.size();
+            size_t cur_pass = cursor / samples.size();
+            if (cur_pass != shuffled_pass_idx) {
+                shuffle_pass(cur_pass);
+                shuffled_pass_idx = cur_pass;
+            }
+            last_sample_idx = order[cursor % samples.size()];
             Sample & sm = samples[last_sample_idx];
             cursor++;
             Run run;

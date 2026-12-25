@@ -119,7 +119,10 @@ def backend():
 
 
 def _decode_rgb(data):
-    """Return list of rows of (r, g, b) tuples, plus (w, h); or (None, None)."""
+    """Decode and letterbox-pad to WORK_SIDE x WORK_SIDE (preserving aspect ratio).
+
+    Returns (rows, (WORK_SIDE, WORK_SIDE)) or (None, None).
+    """
     if not data or not isinstance(data, (bytes, bytearray)):
         return None, None
     data = bytes(data)
@@ -130,8 +133,16 @@ def _decode_rgb(data):
             img = None
         if img is not None and getattr(img, "size", 0) > 0:
             try:
-                small = cv2.resize(img, (WORK_SIDE, WORK_SIDE), interpolation=cv2.INTER_AREA)
-                rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+                h, w = img.shape[:2]
+                scale = float(WORK_SIDE) / float(max(1, h, w))
+                nw = max(1, min(WORK_SIDE, int(round(w * scale))))
+                nh = max(1, min(WORK_SIDE, int(round(h * scale))))
+                resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+                canvas = np.full((WORK_SIDE, WORK_SIDE, 3), 128, dtype=np.uint8)
+                x0 = (WORK_SIDE - nw) // 2
+                y0 = (WORK_SIDE - nh) // 2
+                canvas[y0:y0 + nh, x0:x0 + nw] = resized
+                rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
                 rows = [[(int(p[0]), int(p[1]), int(p[2])) for p in row] for row in rgb.tolist()]
                 return rows, (WORK_SIDE, WORK_SIDE)
             except Exception:
@@ -141,9 +152,15 @@ def _decode_rgb(data):
             im = Image.open(io.BytesIO(data))
             im.load()
             im = im.convert("RGB")
+            w, h = im.size
+            scale = float(WORK_SIDE) / float(max(1, h, w))
+            nw = max(1, min(WORK_SIDE, int(round(w * scale))))
+            nh = max(1, min(WORK_SIDE, int(round(h * scale))))
             resample = getattr(Image, "BOX", 4)
-            im = im.resize((WORK_SIDE, WORK_SIDE), resample)
-            px = list(im.getdata())
+            resized = im.resize((nw, nh), resample)
+            canvas = Image.new("RGB", (WORK_SIDE, WORK_SIDE), (128, 128, 128))
+            canvas.paste(resized, ((WORK_SIDE - nw) // 2, (WORK_SIDE - nh) // 2))
+            px = list(canvas.getdata())
             rows = []
             for y in range(WORK_SIDE):
                 rows.append([tuple(int(c) for c in px[y * WORK_SIDE + x][:3]) for x in range(WORK_SIDE)])
@@ -539,12 +556,18 @@ def relabel_detections(full_frame_jpeg, detections, min_score=None):
                 orig_conf = float(d.get("conf", 0.0))
             except (TypeError, ValueError):
                 orig_conf = 0.0
-            nd["coco_label"] = d.get("coco_label") or d.get("label")
-            nd["label"] = m["label"]
-            nd["custom_class"] = True
-            nd["custom_score"] = m["score"]
-            nd["det_conf"] = round(orig_conf, 3)
-            nd["conf"] = round(max(orig_conf, float(m["score"])), 3)
+            # Guard high-confidence COCO detections against low-margin custom matches.
+            thr = default_threshold() if min_score is None else float(min_score)
+            required = thr
+            if orig_conf >= 0.70:
+                required = min(0.96, max(thr + 0.08, orig_conf + 0.05))
+            if float(m["score"]) >= required:
+                nd["coco_label"] = d.get("coco_label") or d.get("label")
+                nd["label"] = m["label"]
+                nd["custom_class"] = True
+                nd["custom_score"] = m["score"]
+                nd["det_conf"] = round(orig_conf, 3)
+                nd["conf"] = round(max(orig_conf, float(m["score"])), 3)
         out.append(nd)
     return out
 

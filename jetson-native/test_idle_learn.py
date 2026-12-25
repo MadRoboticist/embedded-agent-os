@@ -381,6 +381,8 @@ try:
     st = json.loads(get("/api/status"))
     check("status idle_last_topic", st.get("idle_last_topic") == "desk lamp", st.get("idle_last_topic"))
     agent_server.IDLE_STATE["last_job_ts"] = 0.0
+    # Simulate training completion (idle_learned is marked only after training succeeds)
+    web_trainer.record_idle_learned("desk lamp")
     reason = agent_server.idle_learn_tick(llama_ok=lambda: True, grab_frame=lambda: b"jpeg",
                                           describe=lambda jpg: "desk lamp")
     check("idle tick skips recently learned topic", reason == "all_recent" and len(idle_started) == 1, reason)

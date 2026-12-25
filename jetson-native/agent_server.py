@@ -42,6 +42,7 @@ import zoom_crop
 import review_queue
 import trt_detector
 import custom_classes
+import scene_graph
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -53,6 +54,9 @@ HISTORY_MAX = 200
 LAST_CONTEXT = {"context_messages": 0, "history_messages_used": 0}
 OVERLAYS = []
 OVERLAY_LOCK = threading.Lock()
+SCENE_GRAPH = scene_graph.SceneGraph()
+PERCEPTION_STOP = threading.Event()
+PERCEPTION_THREAD = [None]
 SERVER = None
 SHUTTING_DOWN = threading.Event()
 
@@ -497,7 +501,15 @@ function renderTrtPill(s) {
   if (!pill) return;
   var t = s && s.trt_detector ? s.trt_detector : null;
   if (t && t.available) {
-    pill.innerText = 'TRT: on-demand';
+    var dmode = t.daemon && t.daemon.mode ? t.daemon.mode : '';
+    var sg = s && s.scene_graph ? s.scene_graph : null;
+    if (dmode === 'daemon' && sg) {
+      pill.innerText = 'TRT: daemon · ' + (sg.track_count || 0) + ' trk · ' + (sg.free_space || 'clear');
+    } else if (dmode === 'paused') {
+      pill.innerText = 'TRT: paused (training)';
+    } else {
+      pill.innerText = 'TRT: on-demand';
+    }
     pill.style.color = '#4ade80';
     pill.style.opacity = '0.85';
   } else {
@@ -1840,6 +1852,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self._json(status())
             return
+        if path == "/api/scene_graph":
+            snap = SCENE_GRAPH.snapshot()
+            try:
+                snap["daemon"] = trt_detector.daemon_status()
+            except Exception:
+                snap["daemon"] = {"running": False, "mode": "unavailable"}
+            snap["summary"] = SCENE_GRAPH.prompt_summary()
+            self._json(snap)
+            return
         if path == "/api/review-queue":
             self._json(review_queue.list_items())
             return
@@ -2081,6 +2102,10 @@ class Handler(BaseHTTPRequestHandler):
         override = data.get("index") or None
         dets = VISION.get_latest_detections() if VISION else None
         img = VISION.get_latest_raw_jpeg(max_width=512, quality=80) if VISION else None
+        sg_summary = SCENE_GRAPH.prompt_summary()
+        if sg_summary:
+            dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
+            dets["scene_graph"] = sg_summary
         req_cid = data.get("conversation_id") or None
         conv = conversation_store.resolve(req_cid)
         if conv is None:
@@ -2226,6 +2251,10 @@ class Handler(BaseHTTPRequestHandler):
                         "error": res.get("error") or "detection failed"})
             return
         dets = res.get("detections") or []
+        try:
+            SCENE_GRAPH.update(dets, frame_jpeg=jpg)
+        except Exception:
+            pass
         overlays = trt_detector.detections_to_overlays(dets)
         set_overlays(overlays)
         self._json({"ok": True, "available": True, "detections": dets, "overlays": overlays,
@@ -2567,7 +2596,7 @@ def review_train(item, description, illegible=False, index_id=None):
             "review_item": item_id,
             "image_path": label_path,
         }
-        if emb and (i == 0 or illegible):
+        if emb:
             rec["image_emb"] = emb
         weight_index.record_example(index_id, rec)
 
@@ -2577,7 +2606,7 @@ def review_train(item, description, illegible=False, index_id=None):
             focus = []
             for pr in pairs:
                 fp = {"prompt": pr["prompt"], "reply": pr["reply"], "source": source}
-                if emb and (pr is pairs[0] or illegible):
+                if emb:
                     fp["image_emb"] = emb
                 focus.append(fp)
             lora_trainer.set_fix_batch_hint(focus_pairs=focus, new_count=len(focus))
@@ -2871,10 +2900,22 @@ def status():
     except Exception:
         out["custom_classes_count"] = 0
     try:
-        out["trt_detector"] = trt_detector.status()
+        trt_st = trt_detector.status()
+        trt_st["daemon"] = trt_detector.daemon_status()
+        out["trt_detector"] = trt_st
     except Exception as e:
         out["trt_detector"] = {"available": False, "binary": None, "engine": None,
                                "model": "yolov5n", "error": str(e)[:120]}
+    try:
+        sg_snap = SCENE_GRAPH.snapshot()
+        out["scene_graph"] = {
+            "track_count": sg_snap.get("track_count", 0),
+            "free_space": (sg_snap.get("free_space") or {}).get("status", "clear"),
+            "moving": bool((sg_snap.get("motion") or {}).get("moving")),
+            "fps": sg_snap.get("fps", 0.0),
+        }
+    except Exception:
+        out["scene_graph"] = {"track_count": 0, "free_space": "clear", "moving": False, "fps": 0.0}
     out.update(agent_router.model_selection_status())
     try:
         out.update(conversation_store.status_fields())
@@ -2934,6 +2975,7 @@ def _signal_shutdown(signum, frame):
     SHUTTING_DOWN.set()
 
     def _cleanup_and_exit():
+        stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
             lora_trainer.cancel_all_processes(stop_llama=True)
@@ -3240,7 +3282,14 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
     # Re-check right before submitting: the user may have started chatting/training.
     if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return "active"
-    res = web_trainer.start_web_learn_job(topic, query=topic, include_images=True, source="idle_camera")
+    cam_crop = (z_info.get("crop") if (zoom_used and z_info.get("crop")) else jpg)
+    try:
+        res = web_trainer.start_web_learn_job(
+            topic, query=topic, include_images=True, source="idle_camera",
+            camera_jpeg=cam_crop)
+    except TypeError:
+        # Test stubs with the legacy signature (topic, query=..., include_images=..., source=...)
+        res = web_trainer.start_web_learn_job(topic, query=topic, include_images=True, source="idle_camera")
     if not res.get("ok"):
         IDLE_STATE["last_note"] = "Could not start idle learning: %s" % (res.get("error") or "")
         return "start_failed"
@@ -3253,7 +3302,7 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
         IDLE_STATE["last_note"] = "Idle camera (zoomed): %s" % topic
     else:
         IDLE_STATE["last_note"] = "Idle camera learning: %s" % topic
-    web_trainer.record_idle_learned(topic)
+    # Note: 24h idle_learned mark is recorded inside run_web_learn ONLY after training succeeds.
     return "started_zoomed" if zoom_used else "started"
 
 
@@ -3326,6 +3375,80 @@ def stop_idle_watcher(wait_s=3.0):
         t.join(wait_s)
     return not (t is not None and t.is_alive())
 
+
+def perception_hz():
+    return max(0.2, min(10.0, _env_float("AGENT_PERCEPTION_HZ", 2.0)))
+
+
+def perception_tick(grab_frame=None, detect_fn=None):
+    """One System 1 perception step: run TRT detector (if not training) + update SceneGraph."""
+    if SHUTTING_DOWN.is_set() or PERCEPTION_STOP.is_set() or lora_trainer.shutdown_requested():
+        return "shutdown"
+    if lora_trainer.training_busy():
+        try:
+            trt_detector.pause_daemon()
+        except Exception:
+            pass
+        return "training_paused"
+    try:
+        trt_detector.resume_daemon()
+    except Exception:
+        pass
+    jpg = (grab_frame or _grab_camera_jpeg)()
+    if not jpg:
+        return "no_frame"
+    dets = []
+    if detect_fn is not None:
+        res = detect_fn(jpg)
+        if isinstance(res, dict) and res.get("ok"):
+            dets = res.get("detections") or []
+    elif trt_detector.is_available():
+        res = trt_detector.detect_jpeg(jpg, timeout=5.0)
+        if res.get("ok"):
+            dets = res.get("detections") or []
+    SCENE_GRAPH.update(dets, frame_jpeg=jpg)
+    return "ok"
+
+
+def _perception_loop():
+    while not PERCEPTION_STOP.is_set() and not SHUTTING_DOWN.is_set():
+        t0 = time.time()
+        try:
+            st = perception_tick()
+        except Exception:
+            st = "error"
+        period = 1.0 / perception_hz()
+        if st in ("training_paused", "no_frame", "error"):
+            period = max(period, 1.5)
+        wait = max(0.05, period - (time.time() - t0))
+        PERCEPTION_STOP.wait(wait)
+
+
+def start_perception_loop():
+    if str(os.environ.get("AGENT_PERCEPTION_ENABLED", "1")).strip().lower() in ("0", "false", "no", "off"):
+        return None
+    t = PERCEPTION_THREAD[0]
+    if t is not None and t.is_alive():
+        return t
+    PERCEPTION_STOP.clear()
+    t = threading.Thread(target=_perception_loop, name="system1-perception")
+    t.daemon = True
+    PERCEPTION_THREAD[0] = t
+    t.start()
+    return t
+
+
+def stop_perception_loop(wait_s=2.0):
+    PERCEPTION_STOP.set()
+    t = PERCEPTION_THREAD[0]
+    if t is not None and t.is_alive() and t is not threading.current_thread():
+        t.join(wait_s)
+    try:
+        trt_detector.stop_daemon()
+    except Exception:
+        pass
+    return not (t is not None and t.is_alive())
+
 def main():
     global VISION, SERVER
     weight_index.ensure_index()
@@ -3341,6 +3464,7 @@ def main():
         print("conversation store load failed: %s" % e)
     VISION = vision_detector.get_vision()
     VISION.start()
+    start_perception_loop()
     start_idle_watcher()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
@@ -3355,6 +3479,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
             lora_trainer.cancel_all_processes(stop_llama=True)

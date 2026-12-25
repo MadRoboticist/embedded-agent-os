@@ -346,6 +346,11 @@ def tokenize(text, base_url=None, timeout=30):
 def build_samples(index_id, pairs, base_url=None, max_tokens=256):
     entry = weight_index.get_index(index_id) or {}
     system = entry.get("system_prompt") or ""
+    hdr = "<|im_start|>" + (("System: " + system.strip() + "<end_of_utterance>\n") if system else "") + "User:"
+    try:
+        sys_len = len(tokenize(hdr, base_url))
+    except Exception:
+        sys_len = 1
     samples = []
     for p in pairs:
         pre = format_chat(system, p["prompt"])
@@ -360,25 +365,39 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
             while n < len(pt) and n < len(ft) and pt[n] == ft[n]:
                 n += 1
             loss_from = max(1, n)
+
+        protect_end = min(max(1, sys_len), max(1, loss_from - 1))
+        # Safe truncation: NEVER drop the system prompt from the front. Trim the
+        # middle of the user prompt first (keeping the Assistant: boundary), then
+        # the reply tail (keeping at least 4 target tokens).
         if len(ft) > max_tokens:
-            drop = len(ft) - max_tokens
-            ft = ft[drop:]
-            loss_from = max(1, loss_from - drop)
+            excess = len(ft) - max_tokens
+            trim_end = loss_from - 4
+            if trim_end > protect_end:
+                avail = trim_end - protect_end
+                drop_u = min(excess, avail)
+                if drop_u > 0:
+                    ft = ft[:protect_end] + ft[protect_end + drop_u:]
+                    loss_from -= drop_u
+                    excess -= drop_u
+            if excess > 0 and len(ft) > loss_from + 4:
+                avail_r = len(ft) - (loss_from + 4)
+                drop_r = min(excess, avail_r)
+                if drop_r > 0:
+                    ft = ft[:-drop_r]
+                    excess -= drop_r
+            if excess > 0 and len(ft) > max_tokens:
+                ft = ft[:max_tokens]
         if len(ft) <= loss_from:
             continue
-        sm = {"tokens": ft, "loss_from": loss_from}
+        sm = {"tokens": ft, "loss_from": loss_from, "sys_len": protect_end}
         img_emb = (p.get("image_emb") or "").strip()
         if img_emb and os.path.isfile(img_emb):
             sm["image_emb"] = img_emb
             if p.get("image_pos") is not None:
                 ipos = int(p.get("image_pos"))
             else:
-                # Place visual prefix embeddings right after the system/user header.
-                hdr = "<|im_start|>" + (("System: " + system.strip() + "<end_of_utterance>\n") if system else "") + "User:"
-                try:
-                    ipos = len(tokenize(hdr, base_url))
-                except Exception:
-                    ipos = 1
+                ipos = protect_end
             if ipos < 0:
                 ipos = 0
             if ipos > loss_from:
@@ -386,6 +405,35 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
             sm["image_pos"] = ipos
         samples.append(sm)
     return samples
+
+
+def mix_replay_pairs(index_id, new_pairs, replay_max=None):
+    """Mix a small diverse sample of older saved examples into a training batch
+    so incremental/web training does not catastrophically forget prior knowledge.
+    """
+    new_list = list(new_pairs or [])
+    if replay_max is None:
+        replay_max = max(0, _env_int("AGENT_TRAIN_REPLAY_MAX", 4))
+    if replay_max <= 0 or not new_list:
+        return new_list
+    try:
+        archive = training_pairs(index_id, limit=64)
+    except Exception:
+        return new_list
+    seen = set(_pair_key(p) for p in new_list)
+    older = [p for p in archive if _pair_key(p) not in seen]
+    if not older:
+        return new_list
+    # Prefer visual older examples first, then spread across archive
+    older_vis = [p for p in older if p.get("image_emb") and os.path.isfile(p.get("image_emb"))]
+    older_txt = [p for p in older if p not in older_vis]
+    pool = older_vis + older_txt
+    if len(pool) <= replay_max:
+        picked = pool
+    else:
+        step = float(len(pool)) / float(replay_max)
+        picked = [pool[int(i * step)] for i in range(replay_max)]
+    return new_list + picked
 
 
 # ------------------------------------------------------------------ fix_model batch selection
@@ -960,16 +1008,54 @@ def restart_llama_server(timeout=240):
     return {"ok": False, "restarted": False, "detail": "llama-server did not become healthy after restart"}
 
 
+_LOADED_LORA_MTIME = {}
+_TRAINER_FLAG_CACHE = {}
+
+
+def _trainer_supports_flag(binary, flag):
+    """Check whether the compiled tx1-lora-train binary supports a CLI flag."""
+    key = (binary, flag)
+    if key in _TRAINER_FLAG_CACHE:
+        return _TRAINER_FLAG_CACHE[key]
+    ok = False
+    try:
+        proc = subprocess.Popen([binary, "--help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = proc.communicate(timeout=5)
+        text = ((out or b"") + b"\n" + (err or b"")).decode("utf-8", "replace")
+        ok = flag in text
+    except Exception:
+        ok = False
+    _TRAINER_FLAG_CACHE[key] = ok
+    return ok
+
+
 def _loaded_paths():
     return [a.get("path", "") for a in weight_index.get_lora_adapters()]
 
 
-def ensure_lora_loaded(path):
-    """Make sure llama-server has this LoRA file loaded (restart if it is new or rewritten)."""
-    for p in _loaded_paths():
-        if weight_index._same_path(p, path):
-            return restart_llama_server()
-    return restart_llama_server()
+def ensure_lora_loaded(path, weights_changed=None):
+    """Make sure llama-server has this LoRA file loaded.
+
+    Skips restarting llama-server when the adapter is already loaded AND its
+    weights on disk have not changed. When a new adapter is created or its
+    weights on disk were updated, restarts llama-server (b5488 has no hot
+    reload-from-disk endpoint).
+    """
+    real = os.path.realpath(path) if path else ""
+    try:
+        mtime = os.path.getmtime(real) if real and os.path.isfile(real) else None
+    except OSError:
+        mtime = None
+    already_loaded = any(weight_index._same_path(p, path) for p in _loaded_paths())
+    if already_loaded:
+        if weights_changed is False:
+            return {"ok": True, "restarted": False, "detail": "adapter already loaded; weights unchanged"}
+        if weights_changed is None and mtime is not None and _LOADED_LORA_MTIME.get(real) == mtime:
+            return {"ok": True, "restarted": False, "detail": "adapter already loaded with current mtime"}
+    res = restart_llama_server()
+    if res.get("ok") and real and mtime is not None:
+        _LOADED_LORA_MTIME[real] = mtime
+    return res
 
 
 # ------------------------------------------------------------------ index bookkeeping
@@ -1047,6 +1133,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         hp["steps"] = fix_model_steps(len(pairs), hp.get("steps"))
         batch_info = {"archive_pairs": archive_len, "batch_pairs": len(pairs),
                       "newest_first": True, "passes": round(hp["steps"] / float(len(pairs)), 2)}
+    elif "web_learn" in (reason or "").lower():
+        pairs = mix_replay_pairs(index_id, pairs)
     os.makedirs(TRAIN_DIR, exist_ok=True)
     os.makedirs(LORAS_DIR, exist_ok=True)
 
@@ -1074,17 +1162,26 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     if os.path.exists(progress):
         os.remove(progress)
     threads = _env_int("AGENT_TRAIN_THREADS", 4)
+    req_accum = max(1, _env_int("AGENT_TRAIN_ACCUM", 4))
+    eff_accum = min(req_accum, max(1, len(samples)))
     cmd = [binary, "--model", model, "--samples", samples_path, "--out", out_tmp,
            "--rank", str(hp["rank"]), "--alpha", str(hp["alpha"]), "--lr", repr(hp["lr"]),
            "--steps", str(hp["steps"]), "--threads", str(threads), "--progress", progress,
            "--max-tokens", str(_env_int("AGENT_TRAIN_MAX_TOKENS", 192)),
-           "--accum", "1",
-           # Top-N layer LoRA: only the last N layers get adapters (0 = all layers).
-           # When resuming, the trainer keeps whatever layers the existing adapter has.
-           "--lora-layers", str(max(0, _env_int("AGENT_LORA_LAYERS", 8))),
+           "--accum", str(eff_accum),
            "--targets", os.environ.get("AGENT_LORA_TARGETS", "q,k,v,o")]
+    if _trainer_supports_flag(binary, "--lora-layers"):
+        cmd += ["--lora-layers", str(max(0, _env_int("AGENT_LORA_LAYERS", 8)))]
+    if _trainer_supports_flag(binary, "--shuffle"):
+        cmd += ["--shuffle"]
     if init:
         cmd += ["--init", init]
+    # Pause the persistent TensorRT detector daemon so CUDA/RAM are free on 4 GB TX1.
+    try:
+        import trt_detector
+        trt_detector.pause_daemon()
+    except Exception:
+        pass
     if job:
         update_job(job, steps=hp["steps"],
                    message="Training LoRA weights on TX1 (step 0/%d)%s..." % (
@@ -1117,6 +1214,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                                    ", continuing from current adapter" if init else ", fresh adapter on base weights"))
         stdout = proc.stdout.read().decode("utf-8", "replace")
         untrack_process(proc, "trainer")
+    try:
+        import trt_detector
+        trt_detector.resume_daemon()
+    except Exception:
+        pass
         if job:
             try:
                 with open(progress) as f:
@@ -1463,7 +1565,8 @@ _JOB_REBUILDERS = {}
 _SPEC_KEYS = ("kind", "priority_level", "index", "provider", "source", "topic", "query",
               "include_images", "image_count", "steps", "lr", "rank", "alpha",
               "zoom_retry", "crop_box", "fix_batch_hint", "prompt", "bad_reply",
-              "model", "hparams", "resumes", "queued_at", "fifo_seq", "job_id",
+              "model", "hparams", "target_index", "camera_image_path",
+              "resumes", "queued_at", "fifo_seq", "job_id",
               "was_running", "step")
 
 
@@ -1621,12 +1724,19 @@ def _rebuild_web(spec):
     except (TypeError, ValueError):
         image_count = 6
     hparams = spec.get("hparams") if isinstance(spec.get("hparams"), dict) else None
+    target_index = spec.get("target_index") or spec.get("index") or None
+    camera_image_path = spec.get("camera_image_path") or None
+    mark_idle = (spec.get("source") == "idle_camera")
 
     def worker(job):
         import web_trainer
         try:
-            web_trainer.run_web_learn(topic, query=query, include_images=bool(include_images),
-                                      image_count=image_count, job=job, hparams=hparams)
+            web_trainer.run_web_learn(
+                topic, query=query, include_images=bool(include_images),
+                image_count=image_count, job=job, hparams=hparams,
+                target_index=target_index, camera_image_path=camera_image_path,
+                mark_idle_learned=mark_idle,
+            )
         except Exception as e:
             update_job(job, state="failed", error=str(e), message="Web learning crashed: %s" % e)
     return worker
