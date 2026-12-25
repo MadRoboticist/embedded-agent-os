@@ -30,7 +30,10 @@ See `README-agent-os.md` for full details.
 - **Losing the Xbox** while the agent is driving does not stop the base.
 - **Arm motors:** hold the buttons in the Robot panel. They match the Xbox right stick: left/right is the left arm, up/down is the right arm. Arm power sets how hard they run. They work without the wheelbase.
 - **Agent speed:** the slider sets the wheelbase speed dial (0 to 14) used while the agent drives, like LB and RB on the Xbox.
-- **Chat:** "drive forward", "turn left for 2 seconds", "back up", "stop" and "e-stop" run directly, without the language model. Motions last at most 3 seconds.
+- **Chat commands:** "drive forward", "turn left for 2 seconds", "back up slowly, then turn right", "move your wheels", "test your wheels", "move your right arm up", "stop", "e-stop". These run at once, without the language model. A step lasts 1 second unless you say otherwise, at most 10, and a plan at most 30. "stop" ends a plan at any point.
+- **Other wording** ("scoot ahead a touch") goes to the local model. It shows how it read the request and waits for "go".
+- **Not supported yet:** distances, angles, destinations and conditions ("if the path is clear"). It says so and does not move.
+- **While the robot moves,** by chat, web UI, Xbox or the built-in joystick, training is frozen and the object detector and idle learning are paused. They continue 15 seconds after the last movement. The camera stream and llama-server keep running.
 - Nothing checks for obstacles.
 
 | Variable | Default | Meaning |
@@ -38,6 +41,7 @@ See `README-agent-os.md` for full details.
 | `ROBOT_BASE` | 1 | 0 disables the robot base |
 | `ROBOT_PORT` | found automatically | needed if the Mega is a `ttyUSB` device |
 | `ROBOT_MAX_SPEED` | 100 | percent used for a full-speed agent command |
+| `ROBOT_TRAIN_HOLD` | 15 | seconds training stays on hold after the last movement |
 | `ROBOT_DIAL` | 0 | agent speed dial at startup, at most 14 |
 
 Starting the agent opens the port, which resets the Mega. Xbox control pauses for about 2 seconds.

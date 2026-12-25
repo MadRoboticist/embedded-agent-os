@@ -45,6 +45,8 @@ import review_queue
 import trt_detector
 import custom_classes
 import scene_graph
+import motion_priority
+import robot_language
 import robot_service
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
@@ -373,17 +375,17 @@ class Handler(BaseHTTPRequestHandler):
         self._json(res)
 
     def _robot_chat(self, data):
-        """Run "stop", "drive forward" and similar directly, without the language model."""
+        """Answer the message here if it is about moving the robot. See robot_language.py."""
         svc = robot_service.SERVICE
         if svc is None:
             return False
         text = str(data.get("message") or data.get("text") or "")
-        cmd = robot_service.parse_command(text)
-        if cmd is None:
+        reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")))
+        if reply is None:
             return False
         note_activity()
-        result = {"reply": robot_service.run_command(svc, cmd), "index": "robot_control",
-                  "route_method": "direct command", "source": "robot base", "overlays": []}
+        result = {"reply": reply, "index": "robot_control",
+                  "route_method": how, "source": "robot base", "overlays": []}
         try:
             conv = conversation_store.resolve(data.get("conversation_id") or None)
             if conv is not None:
@@ -1455,6 +1457,50 @@ def idle_learn_cooldown():
 
 
 
+ROBOT_PENDING = [None]     # (steps, expiry) waiting for "go"
+ROBOT_CONFIRM_S = 30.0
+
+
+def _robot_model(messages, grammar):
+    """The local model with every adapter off. Raises RuntimeError if it is unavailable."""
+    if not agent_router.LLM_LOCK.acquire(timeout=10):
+        raise RuntimeError("busy")
+    try:
+        return agent_router.llama_chat(messages, lora=web_trainer._base_lora_request(), max_tokens=80,
+                                       temperature=0.0, timeout=30, grammar=grammar)
+    finally:
+        agent_router.LLM_LOCK.release()
+
+
+def robot_chat_reply(svc, text, for_api=False):
+    """Returns (reply, how), or (None, None) if the message is not for the robot."""
+    pending, ROBOT_PENDING[0] = ROBOT_PENDING[0], None
+    if pending is not None and time.monotonic() < pending[1]:
+        yes = robot_language.answer(text)
+        if yes is not None:
+            if not yes:
+                return "OK, I won't move.", "direct command"
+            return robot_service.run_command(svc, {"cmd": "plan", "steps": pending[0]}), "confirmed plan"
+    cmd = robot_language.parse(text)
+    if cmd is None or (cmd["cmd"] in ("ask", "refuse") and for_api):
+        return None, None
+    if cmd["cmd"] != "ask":
+        return robot_service.run_command(svc, cmd), "direct command"
+    why = svc.why_blocked()
+    if why:
+        return why, "direct command"
+    motion_priority.note_motion()      # clear the TX1 for planning
+    try:
+        steps = robot_language.translate(cmd["text"], _robot_model)
+    except Exception as e:
+        print("[robot] planning failed: %s" % e)
+        return "The local model isn't available to work that out. " + robot_language.EXAMPLE, "local planner"
+    if not steps:
+        return "I couldn't turn that into a movement, so I didn't move. " + robot_language.EXAMPLE, "local planner"
+    ROBOT_PENDING[0] = (steps, time.monotonic() + ROBOT_CONFIRM_S)
+    return ("I think you mean: %s. Say \"go\" to do it or \"cancel\"." % robot_language.describe(steps)), "local planner"
+
+
 USER_INPUT_PATHS = set([
     "/api/chat", "/api/detect", "/api/feedback", "/api/fix", "/api/learn", "/api/index",
     "/api/overlay", "/api/train/cancel", "/api/review-queue",
@@ -1677,6 +1723,8 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
+    if motion_priority.held():
+        return "motion"
     if not agent_router.get_idle_auto_learn():
         return "disabled"
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
@@ -1817,7 +1865,7 @@ def maybe_idle_maintenance(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or lora_trainer.shutdown_requested():
         return None
-    if trt_detector.is_user_active(now) or lora_trainer.training_busy():
+    if trt_detector.is_user_active(now) or lora_trainer.training_busy() or motion_priority.held():
         return None
     res = weight_index.idle_maintenance(now=now)
     if res and (res.get("merged") or res.get("pruned")):
@@ -1831,7 +1879,7 @@ def maybe_idle_router_training(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or lora_trainer.training_busy():
+    if trt_detector.is_user_active(now) or lora_trainer.training_busy() or motion_priority.held():
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return False
@@ -1900,6 +1948,8 @@ def perception_tick(grab_frame=None, detect_fn=None):
     """One System 1 perception step: run TRT detector (if not training) + update SceneGraph."""
     if SHUTTING_DOWN.is_set() or PERCEPTION_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
+    if motion_priority.held():
+        return "motion"
     if lora_trainer.training_busy():
         try:
             pol = trt_detector.apply_trt_policy(True)

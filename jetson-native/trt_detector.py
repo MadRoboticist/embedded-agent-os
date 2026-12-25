@@ -16,6 +16,8 @@ import tempfile
 import threading
 import time
 
+import motion_priority
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_NAME = "yolov5n"
 SETUP_HINT = "run: bash jetson-native/setup_detector.sh"
@@ -872,10 +874,13 @@ def ram_ok_for_trt(mem_mb=None):
 def trt_should_pause(training, now=None, mem_mb=None):
     """Decide whether TRT should be paused. Returns (pause, reason).
 
+    - robot moving: always paused.
     - not training: never paused by this policy.
     - training + idle user: pause so the trainer gets the RAM and CPU.
     - training + active user: keep TRT awake unless free RAM < AGENT_TRT_MIN_FREE_MB.
     """
+    if motion_priority.held():
+        return True, "motion"
     if not training:
         return False, ""
     if is_user_active(now):

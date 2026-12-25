@@ -20,7 +20,6 @@ ROBOT_MAX_SPEED (percent, default 100) and ROBOT_DIAL (starting speed dial, defa
 Python 3.6 compatible.
 """
 import os
-import re
 import sys
 import threading
 import time
@@ -29,13 +28,15 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "external", "overlay", "opt", "agent", "hardware"))
 
+import motion_priority
 import robot_base
+import robot_language
 
 PERIOD_S = 0.05
 STAT_STALE_S = 1.0
 OPERATOR_TIMEOUT_S = 3.0
 REOPEN_S = 2.0
-MAX_MOVE_S = 3.0
+MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in robot_language
 MIN_FIRMWARE = 4
 
 
@@ -62,6 +63,9 @@ class RobotService(object):
         self._stat_at = 0.0
         self._motion = None        # (x, y, end time)
         self._arms = {}            # "left" / "right": (packet byte, end time)
+        self._plan = []            # steps still to run, see robot_language
+        self._plan_step = None     # the step running now
+        self._plan_until = 0.0
         self._enable = False       # web arm requested or active
         self._confirmed = False    # the Mega has granted that request
         self._token = None
@@ -145,6 +149,7 @@ class RobotService(object):
             now = time.monotonic()
             self._stat, self._stat_at = stat, base.status_time
             self._update(now)
+            self._advance(now)
             x = y = 0
             if self._motion is not None:
                 if now >= self._motion[2]:
@@ -174,14 +179,53 @@ class RobotService(object):
             self._note = "Share handed control to the agent"
         if self._confirmed and now - self._heartbeat_at > OPERATOR_TIMEOUT_S:
             self._release("Stopped: the page that armed the base went away")
-        if self._blocked(now):
+        blocked = self._blocked(now)
+        if blocked:
             self._arms.clear()
-        if self._motion is not None and self._drive_blocked(now):
+        drive_blocked = self._drive_blocked(now)
+        if self._motion is not None and drive_blocked:
             self._motion = None
+        if self._plan_step is not None or self._plan:
+            why = blocked or (drive_blocked if self._drives(self._plan + [self._plan_step]) else None)
+            if why:
+                self._motion = None
+                self._arms.clear()
+                self._drop_plan()
+                self._note = "Plan stopped early. " + why
+
+    @staticmethod
+    def _drives(steps):
+        return any(s and (s["forward"] or s["turn"]) for s in steps)
+
+    def _drop_plan(self):
+        self._plan = []
+        self._plan_step = None
+
+    def _advance(self, now):
+        """Start the next plan step when the current one is over."""
+        if self._plan_step is not None and now < self._plan_until:
+            return
+        if not self._plan:
+            self._plan_step = None
+            return
+        s = self._plan_step = self._plan.pop(0)
+        end = self._plan_until = now + s["seconds"]
+        self._motion = None
+        self._arms.clear()
+        if s["forward"] or s["turn"]:
+            self._motion = (int(round(s["forward"] * self.max_speed)), int(round(s["turn"] * self.max_speed)), end)
+        self._set_arms(s["left"], s["right"], end)
+
+    def _set_arms(self, left, right, end):
+        # The stick's Y axis reads low when pushed up.
+        for side, v in (("left", left), ("right", None if right is None else -right)):
+            if v is not None:
+                self._arms[side] = (robot_base.ARM_STOP + int(round(v * 127)), end)
 
     def _release(self, note):
         self._motion = None
         self._arms.clear()
+        self._drop_plan()
         self._enable = self._confirmed = False
         self._token = None
         if note:
@@ -238,6 +282,19 @@ class RobotService(object):
             time.sleep(0.02)
         return False
 
+    def moving(self):
+        """True while anything drives the base or the arms, the Xbox and built-in joystick included."""
+        with self._lock:
+            if self._motion is not None or self._arms or self._plan or self._plan_step is not None:
+                return True
+            if self._link_problem(time.monotonic()) is not None:
+                return False
+            st = self._stat
+            if st.get("x") or st.get("y"):
+                return True
+            # The right stick runs the arms and does not show up in x and y.
+            return st.get("source") == "xbox" and any(abs((st.get(k) or 128) - 128) > 20 for k in ("rh", "rv"))
+
     def status(self):
         with self._lock:
             now = time.monotonic()
@@ -246,7 +303,9 @@ class RobotService(object):
                 "ok": True, "link": self._link, "fresh": fresh,
                 "blocked": self._blocked(now),
                 "drive_blocked": self._drive_blocked(now), "armed": self._confirmed,
-                "moving": self._motion is not None or bool(self._arms), "estop_pending": self._estop_since is not None,
+                "moving": self._motion is not None or bool(self._arms) or self._plan_step is not None,
+                "step": self._plan_step["say"] if self._plan_step else None, "steps_left": len(self._plan),
+                "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial,
                 "stat": dict(self._stat) if fresh else None,
             }
@@ -338,9 +397,28 @@ class RobotService(object):
             p = self._drive_blocked(now)
             if p:
                 return {"ok": False, "error": p}
+            self._drop_plan()
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
+        motion_priority.note_motion()
         self._wake.set()
         return {"ok": True, "seconds": seconds}
+
+    def run_plan(self, steps):
+        """Run steps from robot_language one after another, replacing whatever is running."""
+        with self._lock:
+            now = time.monotonic()
+            p = self._drive_blocked(now) if self._drives(steps) else self._blocked(now)
+            if p:
+                return {"ok": False, "error": p}
+            self._drop_plan()
+            self._plan = [dict(s) for s in steps]
+        motion_priority.note_motion()
+        self._wake.set()
+        return {"ok": True}
+
+    def why_blocked(self):
+        with self._lock:
+            return self._blocked(time.monotonic())
 
     def arms(self, left=None, right=None, seconds=0.5):
         """Run the arm motors at -1..1 of full power. None leaves that arm as it is.
@@ -361,10 +439,9 @@ class RobotService(object):
             p = self._blocked(now)
             if p:
                 return {"ok": False, "error": p}
-            for side, v in want.items():
-                # The stick's Y axis reads low when pushed up.
-                step = int(round((v if side == "left" else -v) * 127))
-                self._arms[side] = (robot_base.ARM_STOP + step, now + seconds)
+            self._drop_plan()
+            self._set_arms(want.get("left"), want.get("right"), now + seconds)
+        motion_priority.note_motion()
         self._wake.set()
         return {"ok": True, "seconds": seconds}
 
@@ -383,60 +460,24 @@ class RobotService(object):
         with self._lock:
             self._motion = None
             self._arms.clear()
+            self._drop_plan()
             p = self._link_problem(time.monotonic())
         self._wake.set()
         return {"ok": False, "error": p} if p else {"ok": True, "message": "Stopped."}
 
 
-# ----------------------------------------------------------------- chat commands
-
-_LEAD = r"^(?:(?:please|robot|hey robot|ok|now)[, ]+)*"
-_TAIL = r"(?:[, ]+(?:please|now|robot))*[.! ]*$"
-_FOR = r"(?: for (?:(\d+(?:\.\d+)?)|a|one) ?(?:s|secs?|seconds?))?"
-_ESTOP_RE = re.compile(_LEAD + r"(?:e[- ]?stop|emergency stop)" + _TAIL, re.I)
-_STOP_RE = re.compile(_LEAD + r"(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right))?" + _TAIL, re.I)
-_MOVE_RE = re.compile(
-    _LEAD + r"(?:(?:drive|go|move|roll) (forwards?|ahead|backwards?|back|in reverse)|(back up|reverse)"
-    r"|(?:turn|rotate|spin) (left|right))" + _FOR + _TAIL, re.I)
-
-
-def parse_command(text):
-    """Whole-message robot commands only. Returns None for anything else.
-
-    "drive forward if the path is clear" is not a match: the condition would be ignored.
-    """
-    text = re.sub(r"\s+", " ", str(text or "")).strip()
-    if _ESTOP_RE.match(text):
-        return {"cmd": "estop"}
-    if _STOP_RE.match(text):
-        return {"cmd": "halt"}
-    m = _MOVE_RE.match(text)
-    if not m:
-        return None
-    line, back, side, secs = m.groups()
-    out = {"cmd": "move", "forward": 0.0, "turn": 0.0, "seconds": float(secs or 1)}
-    if side:
-        out["turn"] = -1.0 if side.lower() == "left" else 1.0
-        out["say"] = "Turning %s" % side.lower()
-    elif back or not line.lower().startswith(("forward", "ahead")):
-        out["forward"] = -1.0
-        out["say"] = "Backing up"
-    else:
-        out["forward"] = 1.0
-        out["say"] = "Driving forward"
-    return out
-
-
 def run_command(service, cmd):
-    """Carry out a parsed command. Returns the chat reply."""
+    """Carry out a command from robot_language.parse(). Returns the chat reply."""
+    if cmd["cmd"] == "refuse":
+        return cmd["why"]
     if cmd["cmd"] == "estop":
         res = service.estop()
     elif cmd["cmd"] == "halt":
         res = service.halt()
     else:
-        res = service.move(cmd["forward"], cmd["turn"], cmd["seconds"])
+        res = service.run_plan(cmd["steps"])
         if res["ok"]:
-            return "%s for %g s." % (cmd["say"], res["seconds"])
+            return "%s." % robot_language.describe(cmd["steps"])
     return res.get("message") or res.get("error")
 
 
@@ -450,9 +491,11 @@ def start():
         return None
     if SERVICE is None:
         SERVICE = RobotService().start()
+        motion_priority.start(SERVICE.moving)
     return SERVICE
 
 
 def stop():
+    motion_priority.stop()
     if SERVICE is not None:
         SERVICE.stop()

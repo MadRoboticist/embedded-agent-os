@@ -185,20 +185,138 @@ mega.silent = False
 check("pending E-stop lands when the Mega returns", wait(lambda: not svc.status()["estop_pending"]))
 svc.clear_estop()
 
-# ---- chat phrases
-P = robot_service.parse_command
-for t in ("stop", "Stop!", "please stop", "stop moving", "robot, stop now", "halt", "whoa"):
+# ---- plans
+def step(say, secs, f=0.0, t=0.0, left=None, right=None):
+    return {"say": say, "seconds": secs, "forward": f, "turn": t, "left": left, "right": right}
+
+
+svc.arm()
+del mega.sent[:]
+check("plan starts", svc.run_plan([step("a", 0.3, 0.5), step("wait", 0.2), step("b", 0.3, 0, -1), step("c", 0.2, left=1.0)])["ok"])
+check("plan shows its step", wait(lambda: svc.status()["step"] == "a" and svc.status()["steps_left"] == 3, 0.3), svc.status())
+check("plan reaches the arm step", wait(lambda: mega.arms == (255, 128)))
+check("plan ends", wait(lambda: not svc.moving() and mega.arms == (128, 128)) and svc.status()["step"] is None)
+order = [v for n, v in enumerate(mega.sent) if n == 0 or mega.sent[n - 1] != v]
+check("plan steps ran in order", [v for v in order if v != (0, 0)] == [(50, 0), (0, -100)] and (0, 0) in order[1:-1], order)
+svc.run_plan([step("a", 5, 1), step("b", 5, -1)])
+time.sleep(0.15)
+svc.halt()
+time.sleep(0.2)
+check("halt drops the whole plan", mega.sent[-1] == (0, 0) and not svc.moving())
+svc.run_plan([step("a", 0.2, 1), step("b", 5, -1)])
+time.sleep(0.1)
+mega.st["connected"] = 0
+time.sleep(0.4)
+check("losing the wheelbase ends the plan", not svc.moving() and "stopped early" in svc.status()["note"], svc.status()["note"])
+mega.st["connected"] = 1
+time.sleep(0.15)
+check("the plan does not come back", not svc.moving() and mega.sent[-1] == (0, 0))
+svc.run_plan([step("a", 5, 1), step("b", 5, -1)])
+time.sleep(0.1)
+mega.st["autonomy"] = 0
+check("losing control ends the plan", wait(lambda: not svc.moving()))
+check("plan refused without control", not svc.run_plan([step("a", 1, 1)])["ok"])
+mega.st.update(x=0, y=40)
+check("Xbox driving counts as moving", wait(svc.moving))
+mega.st.update(x=0, y=0, source="xbox", rh=200, rv=128)
+check("Xbox arms count as moving", wait(svc.moving))
+mega.st.update(rh=126, rv=126)
+check("a resting Xbox does not", wait(lambda: not svc.moving()))
+mega.st["source"] = "idle"
+
+# ---- language
+import robot_language as rl
+
+P = rl.parse
+for t in ("stop", "Stop!", "please stop", "stop moving", "robot, stop now", "halt", "whoa", "Twisty stop",
+          "stop your wheels"):
     check("halt: %s" % t, (P(t) or {}).get("cmd") == "halt", P(t))
 for t in ("e-stop", "estop", "Emergency stop!"):
     check("estop: %s" % t, (P(t) or {}).get("cmd") == "estop", P(t))
-for t, f, r, s in (("drive forward", 1, 0, 1), ("move forward for 2 seconds", 1, 0, 2), ("back up", -1, 0, 1),
-                   ("go back", -1, 0, 1), ("reverse for 1.5s", -1, 0, 1.5), ("turn left", 0, -1, 1),
-                   ("Please turn right for a second.", 0, 1, 1)):
+F, B, L, R = (1, 0), (-1, 0), (0, -1), (0, 1)
+for t, want in (
+        ("drive forward", [F + (1,)]), ("move forward for 2 seconds", [F + (2,)]), ("back up", [B + (1,)]),
+        ("go back", [B + (1,)]), ("reverse for 1.5s", [B + (1.5,)]), ("turn left", [L + (1,)]),
+        ("Please turn right for a second.", [R + (1,)]), ("Twisty, move your wheels", [F + (1,)]),
+        ("Can you move your wheels?", [F + (1,)]), ("spin your wheels backwards", [B + (1,)]),
+        ("hey twisty can you please drive forward for half a second", [F + (0.5,)]),
+        ("drive forward slowly for 2 seconds, then turn left", [(0.35, 0, 2), L + (1,)]),
+        ("slowly drive forward at 20% for three seconds", None),
+        ("drive forward at 20 percent for three seconds", [(0.2, 0, 3)]),
+        ("back up at half speed and then wait 2 seconds and turn right a little", [(-0.5, 0, 1), (0, 0, 2), R + (0.5,)]),
+        ("I want you to drive straight ahead for 1.5 seconds. Then stop.", [F + (1.5,)]),
+        ("turn left and then stop", [L + (1,)]), ("turn to the right fast", [R + (1,)]),
+        ("test your wheels", [F + (1,), (0, 0, .5), B + (1,), (0, 0, .5), L + (1,), (0, 0, .5), R + (1,)])):
     c = P(t) or {}
-    check("move: %s" % t, (c.get("forward"), c.get("turn"), c.get("seconds")) == (f, r, s), c)
-for t in ("drive forward if the path is clear", "don't stop", "stop training", "how do I drive forward",
-          "what is an e-stop?", "turn left and then stop", "go to the kitchen", "", None):
+    got = [(s["forward"], s["turn"], s["seconds"]) for s in c.get("steps", [])] or None
+    check("plan: %s" % t, got == want, c)
+c = P("move your left arm left, then move the right arm up at 80% for 2 seconds") or {}
+check("arm phrases", [(s["left"], s["right"], s["seconds"]) for s in c.get("steps", [])] == [(-0.5, None, 1), (None, 0.8, 2)], c)
+for t in ("drive forward if the path is clear", "drive forward until I say stop", "drive forward two feet",
+          "turn left 90 degrees", "spin around", "drive forward for 60 seconds", "drive forward at 200%",
+          "drive forward at 0%", "drive forward but don't turn", "drive forward for 10 seconds, " * 3 + "back up"):
+    check("refused with a reason: %s" % t[:45], (P(t) or {}).get("cmd") == "refuse", P(t))
+for t in ("don't stop", "stop training", "how do I drive forward", "what is an e-stop?", "go to the kitchen",
+          "turn on the light", "don't drive forward", "did anything move?", "why did you turn left?", "right",
+          "go", "yes", "head of state", "turn the volume up", "/grok drive forward", "back in the day", "", None):
     check("not a command: %s" % t, P(t) is None, P(t))
+for t in ("scoot ahead a touch", "drive toward the door", "move a hair to the left and creep back"):
+    check("goes to the model: %s" % t, (P(t) or {}).get("cmd") == "ask", P(t))
+check("model reply is parsed", len(rl.translate("x", lambda m, g: "drive forward at 25% for 0.5 seconds, then turn left for 1 seconds")) == 2)
+for bad in ("none", "", "Sure! I will drive forward.", "drive forward for 99 seconds"):
+    check("model reply rejected: %r" % bad, rl.translate("x", lambda m, g: bad) is None)
+for q, a in rl._SHOTS:
+    check("example answer is valid: %s" % q, a == "none" or rl._plan(a), a)
+moves = ("drive forward", "drive backward", "turn left", "turn right", "move left arm left", "move left arm right",
+         "move right arm up", "move right arm down")
+check("every grammar phrase parses", all(rl._plan(m + s + " for 0.5 seconds") for m in moves
+                                         for s in ("", " at 25%", " at 100%")))
+
+# ---- training hold, with a real process
+import subprocess
+import lora_trainer
+import motion_priority
+
+fake = os.path.join(tempfile.mkdtemp(), "tx1-lora-train")
+os.symlink("/bin/sleep", fake)
+proc = subprocess.Popen([fake, "60"])
+lora_trainer.track_process(proc)
+
+
+def pstate():
+    return open("/proc/%d/stat" % proc.pid).read().rsplit(")", 1)[1].split()[0]
+
+
+import trt_detector
+motion_priority.HOLD_S = 0.6
+motion_priority.start(svc.moving)
+time.sleep(0.3)
+check("trainer runs while the robot is still", pstate() == "S" and not motion_priority.held(), pstate())
+time.sleep(0.4)
+svc.arm()
+svc.run_plan([step("a", 1.0, 1)])
+check("motion freezes the trainer", wait(lambda: pstate() == "T", 0.5), pstate())
+check("motion pauses the detector", wait(lambda: trt_detector.daemon_status().get("paused"), 0.5), trt_detector.daemon_status())
+check("hold is reported", svc.status()["training_hold"])
+ran = []
+job = lora_trainer.submit_job("general", "fix_model", lambda j: ran.append(1))
+time.sleep(0.8)
+check("still frozen near the end of the plan", pstate() == "T" and not ran)
+check("trainer continues after the hold", wait(lambda: pstate() == "S", 2.5) and not svc.moving(), pstate())
+check("a queued job starts after the hold", wait(lambda: ran, 2.5))
+wait(lambda: not lora_trainer.training_busy())
+trt_detector.apply_trt_policy(False)      # the perception loop does this twice a second
+check("detector may run again", wait(lambda: not trt_detector.daemon_status().get("paused"), 1.0))
+svc.run_plan([step("a", 0.5, 1)])
+wait(lambda: pstate() == "T")
+t0 = time.time()
+lora_trainer._terminate_pids([proc.pid], 1.5, [proc])
+check("a frozen trainer can be canceled cleanly", proc.poll() == -15 and time.time() - t0 < 1.0, proc.poll())
+lora_trainer.untrack_process(proc)
+motion_priority.stop()
+check("stopping releases the hold", not motion_priority.held())
+svc.disarm()
+time.sleep(0.5)
 
 # ---- HTTP
 import agent_server
@@ -230,10 +348,41 @@ t0 = time.time()
 code, res = post("/api/chat", {"message": "stop"})
 check("chat stop bypasses the model", res.get("route_method") == "direct command" and res["reply"] == "Stopped."
       and time.time() - t0 < 1.0, res)
-check("chat drive", post("/api/chat", {"message": "drive forward"})[1]["reply"] == "Driving forward for 1 s.")
+check("chat drive", post("/api/chat", {"message": "drive forward"})[1]["reply"] == "Drive forward for 1 s.")
 check("chat E-stop", post("/api/chat", {"message": "e-stop"})[1]["reply"] == "E-stop is active.")
 check("E-stop accepts any content type", post("/api/robot/estop", {}, "text/plain")[1]["ok"])
 check("unknown action", post("/api/robot/nope", {})[0] == 404)
+svc.clear_estop()
+svc.arm()
+
+
+def say(text, **kw):
+    return post("/api/chat", dict({"message": text}, **kw))[1]
+
+
+asked = []
+agent_server._robot_model = lambda m, g: asked.append(m[-1]["content"]) or "drive forward at 25% for 0.5 seconds"
+res = say("scoot ahead a touch")
+check("loose wording asks first", "Say \"go\"" in res["reply"] and not svc.moving() and asked == ["scoot ahead a touch"], res)
+check("go runs it", say("go")["reply"] == "Drive forward at 25% for 0.5 s." and wait(lambda: (25, 0) in mega.sent[-8:]))
+svc.halt()
+say("scoot ahead a touch")
+check("cancel", "won't move" in say("cancel")["reply"] and agent_server.ROBOT_PENDING[0] is None)
+say("scoot ahead a touch")
+say("stop")
+check("stop also cancels a waiting plan", agent_server.ROBOT_PENDING[0] is None and not svc.moving())
+
+
+def down(m, g):
+    raise RuntimeError("down")
+
+
+agent_server._robot_model = down
+check("no model, no motion", "isn't available" in say("scoot ahead a touch")["reply"] and not svc.moving())
+svc.disarm()
+time.sleep(0.5)
+n = len(asked)
+check("not armed is said before asking the model", "Arm" in say("scoot ahead a touch")["reply"] and len(asked) == n)
 server.shutdown()
 
 svc.stop()

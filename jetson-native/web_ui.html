@@ -2141,7 +2141,7 @@ function renderRobot(s) {
   }
   var pad = document.querySelectorAll('#robotPanel button.hold');
   for (var i = 0; i < pad.length; i++) pad[i].disabled = !!(pad[i].getAttribute('data-arm') ? s.blocked : s.drive_blocked);
-  robotMsg(s.drive_blocked || s.note);
+  robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || s.note) + (s.training_hold ? ' | training on hold' : ''));
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
   document.getElementById('robotPads').innerText = !s.fresh ? '' :
     'Wheelbase ' + (st.connected ? 'on' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +

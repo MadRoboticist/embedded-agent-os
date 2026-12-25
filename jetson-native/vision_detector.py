@@ -15,6 +15,8 @@ import os
 import time
 import threading
 
+import motion_priority
+
 WEIGHTS_ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", "~/ssd-weights"))
 ENGINE_PATH = os.environ.get("DETECTOR_ENGINE", os.path.join(WEIGHTS_ROOT, "vision", "detector.engine"))
 
@@ -523,6 +525,9 @@ class VisionSystem(object):
         count = 0
         t0 = time.time()
         while self.running:
+            if motion_priority.held():
+                time.sleep(0.1)
+                continue
             with self.lock:
                 frame = None if self.latest_frame is None else self.latest_frame.copy()
                 seq = self.frame_seq

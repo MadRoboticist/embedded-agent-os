@@ -29,6 +29,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import motion_priority
 import weight_index
 
 INDEX_ROOT = weight_index.INDEX_ROOT
@@ -921,6 +922,21 @@ def _alive(pid):
     return _pid_alive(pid) and not _proc_state_dead(pid)
 
 
+def signal_trainers(sig, scan=False):
+    """Send SIGSTOP or SIGCONT to running trainers. scan also finds ones by name in /proc."""
+    if scan:
+        pids = _collect(_TRAINER_PROCS, "tx1-lora-train")[0] + _collect(_EMBED_PROCS, "tx1-img-embed")[0]
+    else:
+        with _PROC_LOCK:
+            pids = [p.pid for p in _TRAINER_PROCS + _EMBED_PROCS if p.poll() is None]
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+    return pids
+
+
 def _terminate_pids(pids, wait_s, procs=()):
     """SIGTERM each pid, wait up to wait_s, then SIGKILL survivors. Returns pids signaled."""
     signaled = []
@@ -930,6 +946,7 @@ def _terminate_pids(pids, wait_s, procs=()):
         try:
             os.kill(pid, signal.SIGTERM)
             signaled.append(pid)
+            os.kill(pid, signal.SIGCONT)   # one frozen by motion_priority could not exit
         except OSError:
             pass
     deadline = time.time() + wait_s
@@ -1262,12 +1279,21 @@ def _train_elapsed_for_avg(pr, train_started_ts):
     return max(0.0, time.time() - train_started_ts)
 
 
+def _wait_for_motion(job):
+    """Wait here while the robot is moving."""
+    if motion_priority.held():
+        if job:
+            update_job(job, message=motion_priority.MESSAGE)
+        motion_priority.wait_until_clear(lambda: stop_requested(job))
+
+
 def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     """Run the real trainer for one index, install the adapter, reload llama-server.
 
     Returns a result dict. Never reports success unless the trainer wrote a file.
     """
     index_id = (weight_index.get_index(index_id) or {}).get("id") or index_id or "general"
+    _wait_for_motion(job)
     if stop_requested(job):
         return _canceled_result(index_id)
     binary = trainer_binary()
@@ -1370,6 +1396,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                    message="Training LoRA weights on TX1 (step 0/%d, %s)%s..." % (
                        hp["steps"], accum_note,
                        ", continuing from current adapter" if init else ", fresh adapter on base weights"))
+    _wait_for_motion(job)
     log_path = os.path.join(TRAIN_DIR, "%s_train.log" % index_id)
     with open(log_path, "w") as log:
         t_start = time.time()
@@ -1384,6 +1411,14 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                 _terminate_pids([proc.pid], 1.5, [proc])
                 break
             time.sleep(1.0)
+            if motion_priority.held():
+                if job:
+                    update_job(job, message=motion_priority.MESSAGE)
+                waited = 1.0 + motion_priority.wait_until_clear(
+                    lambda: stop_requested(job) or proc.poll() is not None)
+                t_start += waited      # keep the hold out of the step times
+                train_started_ts += waited
+                continue
             try:
                 import trt_detector
                 # User arrived mid-run: yield CPU (nice) and let TRT wake if RAM allows.
@@ -1472,6 +1507,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         return {"ok": False, "rejected": True, "index": index_id, "error": "new LoRA rejected: %s" % bad,
                 "loss_start": summary.get("loss_start"), "loss_end": summary.get("loss_end"),
                 "kept_existing": current_lora(index_id)}
+    _wait_for_motion(job)      # reloading llama-server would take the motion planner away
+    if stop_requested(job):
+        return _canceled_result(index_id)
     if job:
         update_job(job, message="Saving new LoRA weights (previous adapter backed up to .bak)...")
     dest, backup = install_lora(index_id, out_tmp)
@@ -1736,7 +1774,7 @@ def _scheduler_loop():
             while True:
                 if _SHUTDOWN_EVENT.is_set():
                     return
-                job = None if _QUEUE_HOLD[0] else _next_job_locked()
+                job = None if _QUEUE_HOLD[0] or motion_priority.held() else _next_job_locked()
                 if job is not None:
                     break
                 _SCHED_CV.wait(1.0)
