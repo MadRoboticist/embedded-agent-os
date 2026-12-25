@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_router
 import weight_index
 import web_trainer
+import zoom_crop
 
 _TOOL_CALL_RE = re.compile(
     r"\b(web_search|fetch_images|learn_index)\s*\(([^\)\n]*)\)",
@@ -219,7 +220,149 @@ def execute_tool(call):
     return {"ok": False, "tool": name, "error": "unknown tool"}
 
 
+# ------------------------------------------------------------------ zoom-in inspection (local only)
+
+_ZOOM_REQUEST_RE = re.compile(
+    r"\b(?:zoom\s*(?:in|into|closer)|look\s+closer|look\s+closely|closer\s+look|"
+    r"inspect\s+closely|take\s+a\s+closer\s+look|what(?:'s|\s+is)\s+that|whats\s+that)\b",
+    re.I,
+)
+_ZOOM_CALL_RE = re.compile(r"\bzoom_inspect\s*\(([^)\n]*)\)", re.I)
+_UNCERTAIN_RE = re.compile(
+    r"(?:hard\s+to\s+(?:tell|see|make\s+out)|too\s+small|can(?:'|no)?t\s+(?:quite\s+)?(?:make\s+out|tell|see)|"
+    r"cannot\s+(?:make\s+out|tell|see)|unclear|not\s+sure\s+(?:what|if)|unable\s+to\s+(?:tell|identify|see)|"
+    r"difficult\s+to\s+(?:see|tell|identify)|blurry|not\s+clear)",
+    re.I,
+)
+
+
+def wants_zoom_inspect(text):
+    """True when the user explicitly asks to zoom / look closer / asks 'what is that?'."""
+    s = (text or "").strip()
+    if not s:
+        return False
+    if s.lower().startswith("/zoom"):
+        return True
+    return bool(_ZOOM_REQUEST_RE.search(s))
+
+
+def reply_signals_uncertainty(reply):
+    return bool(_UNCERTAIN_RE.search(reply or ""))
+
+
+def _box_from_overlays(overlays):
+    for it in overlays or []:
+        if isinstance(it, dict) and it.get("type") == "box":
+            try:
+                # Overlay boxes use the 0..1000 draw_box convention.
+                vals = [float(it["x"]) / 10.0, float(it["y"]) / 10.0,
+                        float(it["w"]) / 10.0, float(it["h"]) / 10.0]
+            except (KeyError, TypeError, ValueError):
+                continue
+            b = zoom_crop.parse_box_coords("draw_box(%s, %s, %s, %s)" % tuple(vals), fallback=False)
+            if b:
+                return b
+    return None
+
+
+def _choose_zoom_box(user_text, res, image_jpeg, locate=None):
+    raw = (res or {}).get("raw_reply") or (res or {}).get("reply") or ""
+    m = _ZOOM_CALL_RE.search(raw)
+    if m and re.search(r"\d", m.group(1)):
+        b = zoom_crop.parse_box_coords("zoom_inspect(%s)" % m.group(1), fallback=False)
+        if b:
+            return b
+    b = zoom_crop.parse_box_coords(raw, fallback=False) if "draw_box" in raw.lower() else None
+    if b:
+        return b
+    b = _box_from_overlays((res or {}).get("overlays"))
+    if b:
+        return b
+    # User may have typed coordinates, e.g. "zoom in on 10, 20, 30, 40".
+    if re.search(r"\d", user_text or ""):
+        b = zoom_crop.parse_box_coords(user_text, fallback=False)
+        if b:
+            return b
+    locate_fn = locate or web_trainer.locate_camera_object
+    try:
+        with agent_router.LLM_LOCK:
+            located = locate_fn(image_jpeg) or ""
+    except Exception:
+        located = ""
+    return zoom_crop.parse_box_coords(located)
+
+
+def zoom_inspect(image_jpeg, box, question=None, describe_zoom=None):
+    """Crop box (percentages) from the live frame and ask ONLY the local SmolVLM."""
+    crop, used = zoom_crop.crop_jpeg_region(image_jpeg, box["x"], box["y"], box["w"], box["h"])
+    if not crop:
+        return None, None
+    try:
+        with agent_router.LLM_LOCK:
+            if describe_zoom is not None:
+                answer = describe_zoom(crop)
+            else:
+                answer = web_trainer.describe_zoomed_crop(crop, question=question)
+    except Exception:
+        answer = None
+    return (answer or "").strip() or None, used
+
+
+def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
+    """Add a zoom-in local retry when asked or when the local answer is uncertain.
+
+    Returns res unchanged (no extra model call) for confident normal answers.
+    """
+    if not isinstance(res, dict):
+        return res
+    raw = res.get("raw_reply") or res.get("reply") or ""
+    explicit = wants_zoom_inspect(text)
+    model_asked = bool(_ZOOM_CALL_RE.search(raw))
+    uncertain = reply_signals_uncertainty(res.get("reply") or raw)
+    if not (explicit or model_asked or uncertain):
+        return res
+    if res.get("tool_used") or res.get("train_job_id"):
+        return res
+    if not image_jpeg:
+        if explicit:
+            res["zoom_retry"] = False
+            res["zoom_note"] = "No camera frame to zoom into."
+        return res
+    box = _choose_zoom_box(text, res, image_jpeg, locate=locate)
+    answer, used = zoom_inspect(image_jpeg, box, question=text, describe_zoom=describe_zoom)
+    if not used:
+        res["zoom_note"] = "Could not crop the camera frame."
+        return res
+    label = "zoom"
+    overlay = zoom_crop.box_pct_to_overlay(used, label=label)
+    overlays = [o for o in (res.get("overlays") or []) if not (isinstance(o, dict) and o.get("dashed"))]
+    overlays.append(overlay)
+    res["overlays"] = overlays
+    res["zoom_retry"] = True
+    res["zoom_box"] = [used["x"], used["y"], used["w"], used["h"]]
+    res["zoom_reason"] = "requested" if explicit else ("model" if model_asked else "uncertain")
+    res["tool_used"] = res.get("tool_used") or "zoom_inspect"
+    if answer:
+        cleaned = _ZOOM_CALL_RE.sub("", answer).strip()
+        if cleaned:
+            res["zoom_reply"] = cleaned
+            res["reply"] = cleaned
+    return res
+
+
 def handle_local_chat(text, index_override=None, detections=None, history=None,
+                      image_jpeg=None, vlm_mode=None, zoom_locate=None, zoom_describe=None):
+    res = _handle_local_chat_core(text, index_override=index_override, detections=detections,
+                                  history=history, image_jpeg=image_jpeg, vlm_mode=vlm_mode)
+    if isinstance(res, dict) and res.get("route_method") != "local_tool":
+        try:
+            res = maybe_zoom_inspect(text, res, image_jpeg, locate=zoom_locate, describe_zoom=zoom_describe)
+        except Exception as e:
+            res["zoom_note"] = "Zoom inspection failed: %s" % str(e)[:120]
+    return res
+
+
+def _handle_local_chat_core(text, index_override=None, detections=None, history=None,
                       image_jpeg=None, vlm_mode=None):
     """Run local-only chat with direct triggers and a bounded 2-step VLM tool loop."""
     clean = (text or "").strip()

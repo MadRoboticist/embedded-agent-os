@@ -797,7 +797,10 @@ def _normalize_overlay_item(item):
         h = _clamp(raw[3], 1.0, 1000.0)
         if None in (x, y, w, h):
             return None
-        return {"type": "box", "x": x, "y": y, "w": w, "h": h, "label": label, "color": color}
+        box_item = {"type": "box", "x": x, "y": y, "w": w, "h": h, "label": label, "color": color}
+        if item.get("dashed"):
+            box_item["dashed"] = True
+        return box_item
 
     if kind == "circle":
         rx = item.get("x") if item.get("x") is not None else item.get("cx")

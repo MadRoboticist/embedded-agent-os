@@ -38,6 +38,7 @@ import local_agent
 import conversation_store
 import web_trainer
 import vision_detector
+import zoom_crop
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -393,10 +394,12 @@ function renderOverlays(items) {
   items.forEach(function(it, idx) {
     var col = it.color || "#38bdf8";
     if (it.type === "box") {
-      svg.appendChild(svgEl("rect", {
+      var boxAttrs = {
         x: it.x, y: it.y, width: it.w, height: it.h, rx: 8,
         fill: col, "fill-opacity": 0.14, stroke: col, "stroke-width": 4
-      }));
+      };
+      if (it.dashed) boxAttrs["stroke-dasharray"] = "14 9";
+      svg.appendChild(svgEl("rect", boxAttrs));
       if (it.label) drawTag(svg, it.x, it.y - 34, it.label, col);
     } else if (it.type === "circle") {
       svg.appendChild(svgEl("circle", {
@@ -459,7 +462,10 @@ function tmKind(j) {
   if (!j) return '';
   var k = j.kind || 'training';
   if (k === 'fix_model') return 'Fix model' + (j.provider ? ' (' + providerLabel(j.provider) + ')' : '');
-  if (k === 'web_learn') return j.source === 'idle_camera' ? 'Idle camera web training' : 'Web training';
+  if (k === 'web_learn') {
+    if (j.source === 'idle_camera') return j.zoom_retry ? 'Idle camera (zoomed) web training' : 'Idle camera web training';
+    return 'Web training';
+  }
   if (k === 'auto_incremental') return 'Auto incremental training';
   return k;
 }
@@ -601,7 +607,7 @@ function renderIdleLearn(s) {
   var info = document.getElementById('idleLearnInfo');
   if (info) {
     var bits = [];
-    if (s.idle_last_topic) bits.push('last camera topic: ' + s.idle_last_topic);
+    if (s.idle_last_topic) bits.push('last camera topic: ' + (s.idle_last_zoom ? '(zoomed) ' : '') + s.idle_last_topic);
     if (IDLE_LEARN_ON && s.idle_next_in_s != null && !(s.training && s.training.active)) bits.push('next check in ~' + s.idle_next_in_s + 's');
     info.innerText = bits.join(' \u00b7 ');
   }
@@ -2208,6 +2214,7 @@ def idle_status_fields():
         "idle_auto_learn": bool(enabled),
         "idle_next_in_s": int(round(nxt)) if enabled else None,
         "idle_last_topic": IDLE_STATE.get("last_topic"),
+        "idle_last_zoom": bool(IDLE_STATE.get("last_zoom_retry")),
         "idle_note": IDLE_STATE.get("last_note") or "",
     }
 
@@ -2223,8 +2230,71 @@ def _grab_camera_jpeg():
     return jpg or None
 
 
-def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None):
-    """One idle-watcher check. Returns a short reason string (for tests/status)."""
+def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real=True):
+    """Zoom-in local retry: locate the main object, crop it, ask local SmolVLM again.
+
+    Returns (topic, crop_box, note). topic is None when the zoom did not find a
+    fresh, specific object. Only local llama-server calls are made.
+    """
+    locate_fn = locate if locate is not None else (web_trainer.locate_camera_object if allow_real else None)
+    zoom_fn = describe_zoom if describe_zoom is not None else (web_trainer.describe_zoomed_crop if allow_real else None)
+    if zoom_fn is None:
+        # A test injected only the wide-frame describe(); do not reach the real model.
+        return None, None, "zoom retry unavailable"
+    raw_box = ""
+    if locate_fn is not None:
+        if not agent_router.LLM_LOCK.acquire(False):
+            return None, None, "llm busy"
+        try:
+            raw_box = locate_fn(jpg) or ""
+        except Exception:
+            raw_box = ""
+        finally:
+            agent_router.LLM_LOCK.release()
+    box = zoom_crop.parse_box_coords(raw_box)
+    crop, used = zoom_crop.crop_jpeg_region(jpg, box["x"], box["y"], box["w"], box["h"])
+    if not crop and not box.get("fallback"):
+        box = zoom_crop.parse_box_coords("")
+        crop, used = zoom_crop.crop_jpeg_region(jpg, box["x"], box["y"], box["w"], box["h"])
+    if not crop:
+        return None, None, "could not crop camera frame"
+    if not agent_router.LLM_LOCK.acquire(False):
+        return None, None, "llm busy"
+    try:
+        text = zoom_fn(crop) or ""
+    except Exception as e:
+        return None, used, "zoom look failed: %s" % str(e)[:100]
+    finally:
+        agent_router.LLM_LOCK.release()
+    cands = [c for c in web_trainer.parse_camera_topics(text) if not web_trainer.is_vague_topic(c)]
+    topic = web_trainer.pick_idle_topic(cands, now=now) if cands else None
+    if not topic:
+        return None, used, "zoom retry found nothing new"
+    return topic, used, ""
+
+
+def _annotate_zoom_job(job_id, crop_box):
+    """Attach zoom metadata to a submitted idle job so the Training Monitor can show it."""
+    try:
+        with lora_trainer.TRAIN_LOCK:
+            job = lora_trainer._JOBS.get(job_id)
+            if job is not None:
+                job["zoom_retry"] = True
+                if crop_box:
+                    job["crop_box"] = [crop_box.get("x"), crop_box.get("y"),
+                                       crop_box.get("w"), crop_box.get("h")]
+    except Exception:
+        pass
+
+
+def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
+                   locate=None, describe_zoom=None):
+    """One idle-watcher check. Returns a short reason string (for tests/status).
+
+    Stage 1: local SmolVLM names objects in the wide frame.
+    Stage 2 (only when stage 1 is empty, vague, or already learned in 24h):
+    zoom into the main object and ask the local SmolVLM again.
+    """
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
@@ -2256,13 +2326,34 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None):
         agent_router.LLM_LOCK.release()
     IDLE_STATE["last_check_ts"] = now
     candidates = web_trainer.parse_camera_topics(text)
-    if not candidates:
-        IDLE_STATE["last_note"] = "No clear objects in view"
-        return "no_topics"
-    topic = web_trainer.pick_idle_topic(candidates, now=now)
+    specific = [c for c in candidates if not web_trainer.is_vague_topic(c)]
+    topic = web_trainer.pick_idle_topic(specific, now=now) if specific else None
+    zoom_used = False
+    crop_box = None
     if not topic:
-        IDLE_STATE["last_note"] = "Already learned what the camera sees recently"
-        return "all_recent"
+        if not candidates:
+            miss = "no_topics"
+            IDLE_STATE["last_note"] = "No clear objects in view"
+        elif not specific:
+            miss = "no_topics"
+            IDLE_STATE["last_note"] = "Only vague objects in view"
+        else:
+            miss = "all_recent"
+            IDLE_STATE["last_note"] = "Already learned what the camera sees recently"
+        # Stage 2: zoom-in local retry (still only the local SmolVLM).
+        if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
+            return "active"
+        z_topic, crop_box, z_note = _idle_stage2_zoom(
+            jpg, describe_zoom=describe_zoom, locate=locate, now=now,
+            allow_real=(describe is None or describe_zoom is not None or locate is not None))
+        if z_note == "llm busy":
+            return "llm_busy"
+        if not z_topic:
+            if z_note:
+                IDLE_STATE["last_note"] = IDLE_STATE["last_note"] + "; " + z_note
+            return miss
+        topic = z_topic
+        zoom_used = True
     # Re-check right before submitting: the user may have started chatting/training.
     if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return "active"
@@ -2270,11 +2361,17 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None):
     if not res.get("ok"):
         IDLE_STATE["last_note"] = "Could not start idle learning: %s" % (res.get("error") or "")
         return "start_failed"
+    if zoom_used:
+        _annotate_zoom_job(res.get("job_id"), crop_box)
     IDLE_STATE["last_job_ts"] = time.time()
     IDLE_STATE["last_topic"] = topic
-    IDLE_STATE["last_note"] = "Idle camera learning: %s" % topic
+    IDLE_STATE["last_zoom_retry"] = bool(zoom_used)
+    if zoom_used:
+        IDLE_STATE["last_note"] = "Idle camera (zoomed): %s" % topic
+    else:
+        IDLE_STATE["last_note"] = "Idle camera learning: %s" % topic
     web_trainer.record_idle_learned(topic)
-    return "started"
+    return "started_zoomed" if zoom_used else "started"
 
 
 def _idle_loop():

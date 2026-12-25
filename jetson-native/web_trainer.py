@@ -673,3 +673,64 @@ def describe_camera_objects(image_jpeg, timeout=90):
         {"role": "user", "content": content},
     ]
     return agent_router.llama_chat(messages, max_tokens=24, temperature=0.2, timeout=timeout)
+
+
+# ------------------------------------------------------------------ zoom-in local retry
+
+# Vague / generic answers that mean the wide-frame look did not identify a
+# specific object, so a zoomed-in local retry is worth trying.
+IDLE_VAGUE_WORDS = set([
+    "table", "tables", "surface", "surfaces", "blurry", "blur", "desk", "counter",
+    "unknown object", "some object", "an object", "not sure", "unsure", "cannot tell",
+    "can't tell", "hard to tell", "too small", "furniture", "indoors room",
+])
+
+LOCATE_OBJECT_PROMPT = (
+    "Give the bounding box of the main or most unfamiliar object in this camera image. "
+    "Reply with only draw_box(x, y, w, h) where x, y is the top-left corner and "
+    "x, y, w, h are percentages from 0 to 100."
+)
+
+ZOOM_NAME_PROMPT = (
+    "This is a zoomed-in close-up of one object. Name the exact object in 1 to 4 words."
+)
+
+
+def is_vague_topic(topic):
+    t = _normalize_topic(topic)
+    if not t:
+        return True
+    if t in IDLE_GENERIC_WORDS or t in IDLE_VAGUE_WORDS:
+        return True
+    words = [w for w in t.split() if w not in ("a", "an", "the")]
+    return bool(words) and all(w in IDLE_GENERIC_WORDS or w in IDLE_VAGUE_WORDS for w in words)
+
+
+def _local_image_question(image_jpeg, prompt, max_tokens=32, timeout=90):
+    """Ask ONLY the local llama-server (SmolVLM) about an image. Never calls a cloud API."""
+    if not image_jpeg:
+        return ""
+    content = [
+        {"type": "image_url", "image_url": {"url": agent_router._image_data_uri(image_jpeg)}},
+        {"type": "text", "text": prompt},
+    ]
+    messages = [
+        {"role": "system", "content": "You look closely at images. Answer briefly."},
+        {"role": "user", "content": content},
+    ]
+    return agent_router.llama_chat(messages, max_tokens=max_tokens, temperature=0.2, timeout=timeout)
+
+
+def locate_camera_object(image_jpeg, timeout=90):
+    """Ask the local SmolVLM for the box of the main/unfamiliar object (raw text)."""
+    return _local_image_question(image_jpeg, LOCATE_OBJECT_PROMPT, max_tokens=32, timeout=timeout)
+
+
+def describe_zoomed_crop(image_jpeg, timeout=90, question=None):
+    """Ask the local SmolVLM to name the object in a zoomed-in crop."""
+    prompt = ZOOM_NAME_PROMPT
+    if question:
+        prompt = ("This is a zoomed-in close-up of part of the camera view. "
+                  "Look closely and answer the user's question in one or two short sentences. "
+                  "User's question: %s" % str(question).strip()[:300])
+    return _local_image_question(image_jpeg, prompt, max_tokens=24 if not question else 90, timeout=timeout)

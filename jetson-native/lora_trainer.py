@@ -165,7 +165,7 @@ def last_done_job():
         keys = ("job_id", "kind", "provider", "index", "state", "message", "step", "steps", "loss",
                 "loss_start", "loss_history", "sample_idx", "num_samples", "pass_num", "pass_avg",
                 "pass1_avg", "prev_pass_avg", "grad_norm", "lr", "rank", "alpha", "started", "finished",
-                "error", "resumes")
+                "error", "resumes", "source", "zoom_retry", "crop_box")
         out = dict((k, best.get(k)) for k in keys)
         try:
             end = best.get("finished_ts") or time.time()
