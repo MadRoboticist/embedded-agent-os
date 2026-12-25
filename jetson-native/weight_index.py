@@ -141,10 +141,13 @@ def _starter(spec):
 
 
 def _write(data):
+    """Atomically replace index.json (temp file + fsync + os.replace)."""
     os.makedirs(INDEX_ROOT, exist_ok=True)
     tmp = INDEX_FILE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, INDEX_FILE)
 
 
@@ -380,7 +383,7 @@ def apply_base_weights(base_url=None):
 # ---------------------------------------------------------------- datasets
 
 def log_example(index_id, record):
-    """Append one JSON record to datasets/<index_id>.jsonl."""
+    """Append one JSON record to datasets/<index_id>.jsonl and refresh example_count."""
     index_id = _slug(index_id or "general")
     os.makedirs(DATASETS_DIR, exist_ok=True)
     rec = dict(record)
@@ -390,6 +393,7 @@ def log_example(index_id, record):
     with _LOCK:
         with open(path, "a") as f:
             f.write(json.dumps(rec) + "\n")
+        _sync_example_count(index_id)
     return path
 
 
@@ -437,6 +441,243 @@ def few_shot_messages(index_id, limit=3):
         msgs.append({"role": "assistant", "content": answer})
     return msgs
 
+
+
+# ---------------------------------------------------------------- auto indices
+
+MAX_AUTO_INDICES = int(os.environ.get("AGENT_MAX_AUTO_INDICES", "32"))
+DEFAULT_MIN_EXAMPLES_FOR_LORA = 25
+MAX_INDEX_ID_LEN = 32
+
+
+def _iso_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _count_examples_unlocked(index_id):
+    path = _examples_path(_slug(index_id or "general"))
+    if not os.path.exists(path):
+        return 0
+    n = 0
+    with open(path) as f:
+        for line in f:
+            if line.strip():
+                n += 1
+    return n
+
+
+def _sync_example_count(index_id):
+    """Update stored example_count for index_id from its dataset file. Caller holds _LOCK."""
+    if not os.path.exists(INDEX_FILE):
+        return 0
+    try:
+        data = _read()
+    except Exception:
+        return 0
+    count = _count_examples_unlocked(index_id)
+    changed = False
+    for entry in data.get("adapters", []):
+        if entry.get("id") == index_id or entry.get("name") == index_id:
+            if entry.get("example_count") != count:
+                entry["example_count"] = count
+                changed = True
+            break
+    if changed:
+        _write(data)
+    return count
+
+
+def _clean_keywords(keywords):
+    out = []
+    seen = set()
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    for kw in keywords or []:
+        k = str(kw).strip().lower()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        out.append(k)
+    return out
+
+
+def _unique_id(base, existing_ids):
+    base = _slug(base).replace("-", "_")
+    base = re_sub_underscores(base)
+    if not base:
+        base = "task"
+    if len(base) > MAX_INDEX_ID_LEN:
+        base = base[:MAX_INDEX_ID_LEN].rstrip("_")
+    if base not in existing_ids:
+        return base
+    n = 2
+    while True:
+        suffix = "_%d" % n
+        trimmed = base[:MAX_INDEX_ID_LEN - len(suffix)].rstrip("_")
+        candidate = trimmed + suffix
+        if candidate not in existing_ids:
+            return candidate
+        n += 1
+
+
+def re_sub_underscores(text):
+    out = []
+    prev_us = False
+    for ch in text:
+        if ch == "_":
+            if prev_us:
+                continue
+            prev_us = True
+            out.append(ch)
+        else:
+            prev_us = False
+            out.append(ch)
+    return "".join(out).strip("_")
+
+
+def _touch_dataset(index_id):
+    os.makedirs(DATASETS_DIR, exist_ok=True)
+    path = _examples_path(index_id)
+    if not os.path.exists(path):
+        with open(path, "a"):
+            pass
+    return path
+
+
+def create_index(index_id, description="", keywords=None, system_prompt="",
+                 overlay_hint="", tools=None, auto_created=True,
+                 min_examples_for_lora=None, source_prompt=""):
+    """Create a task index and save index.json atomically.
+
+    Returns the entry dict. If the id already exists, returns the existing entry
+    (keywords are merged) and does not duplicate it.
+    New auto indices start with no LoRA (path "", lora_path None) so they use
+    the base model until enough examples accumulate.
+    """
+    ensure_index()
+    if min_examples_for_lora is None:
+        min_examples_for_lora = DEFAULT_MIN_EXAMPLES_FOR_LORA
+    try:
+        min_examples_for_lora = int(min_examples_for_lora)
+    except (TypeError, ValueError):
+        min_examples_for_lora = DEFAULT_MIN_EXAMPLES_FOR_LORA
+    with _LOCK:
+        data = _read()
+        existing_ids = set()
+        for entry in data["adapters"]:
+            existing_ids.add(entry.get("id"))
+            existing_ids.add(entry.get("name"))
+        wanted = _slug(index_id).replace("-", "_")
+        wanted = re_sub_underscores(wanted)[:MAX_INDEX_ID_LEN].rstrip("_") or "task"
+        for entry in data["adapters"]:
+            if entry.get("id") == wanted or entry.get("name") == wanted:
+                merged = _clean_keywords(list(entry.get("keywords") or []) + list(keywords or []))
+                if merged != list(entry.get("keywords") or []):
+                    entry["keywords"] = merged
+                    _write(data)
+                return entry
+        index_id = _unique_id(wanted, existing_ids)
+        path = _touch_dataset(index_id)
+        entry = {
+            "id": index_id,
+            "name": index_id,
+            "description": description or ("Task requests about %s." % index_id.replace("_", " ")),
+            "path": "",
+            "lora_path": None,
+            "system_prompt": system_prompt or (
+                "You are the %s specialist of a Jetson TX1 robot. "
+                "Answer briefly and practically, in one to three sentences."
+                % index_id.replace("_", " ")
+            ),
+            "overlay_hint": overlay_hint or "",
+            "tools": list(tools or []),
+            "keywords": _clean_keywords(keywords),
+            "examples_file": path,
+            "scale": 1.0,
+            "auto_created": bool(auto_created),
+            "created_at": _iso_now(),
+            "added": time.time(),
+            "example_count": _count_examples_unlocked(index_id),
+            "min_examples_for_lora": min_examples_for_lora,
+            "usage_count": 0,
+        }
+        if source_prompt:
+            entry["created_from"] = str(source_prompt)[:240]
+        data["adapters"].append(entry)
+        _write(data)
+        return entry
+
+
+def record_example(index_id, record):
+    """Log one interaction/correction/teacher example and update example_count."""
+    return log_example(index_id, record)
+
+
+def note_usage(index_id, extra_keywords=None):
+    """Increment usage_count and optionally merge keywords on an existing index."""
+    if not index_id:
+        return None
+    ensure_index()
+    with _LOCK:
+        data = _read()
+        found = None
+        for entry in data["adapters"]:
+            if entry.get("id") == index_id or entry.get("name") == index_id:
+                found = entry
+                break
+        if found is None:
+            return None
+        try:
+            found["usage_count"] = int(found.get("usage_count") or 0) + 1
+        except (TypeError, ValueError):
+            found["usage_count"] = 1
+        if extra_keywords:
+            merged = _clean_keywords(list(found.get("keywords") or []) + list(extra_keywords))
+            # Keep keyword lists bounded so one index does not absorb everything.
+            found["keywords"] = merged[:24]
+        _write(data)
+        return found
+
+
+def index_progress(entry):
+    """Public progress fields for one index."""
+    index_id = entry.get("id") or entry.get("name") or "general"
+    count = _count_examples_unlocked(index_id)
+    try:
+        minimum = int(entry.get("min_examples_for_lora") or DEFAULT_MIN_EXAMPLES_FOR_LORA)
+    except (TypeError, ValueError):
+        minimum = DEFAULT_MIN_EXAMPLES_FOR_LORA
+    lora = entry.get("path") or entry.get("lora_path") or ""
+    has_lora = bool(lora) and os.path.isfile(os.path.expanduser(str(lora)))
+    return {
+        "example_count": count,
+        "min_examples_for_lora": minimum,
+        "ready_for_lora": (count >= minimum) and (not has_lora),
+        "auto_created": bool(entry.get("auto_created")),
+        "usage_count": int(entry.get("usage_count") or 0) if str(entry.get("usage_count") or "0").isdigit() else 0,
+        "keywords": list(entry.get("keywords") or []),
+        "lora_path": entry.get("lora_path", None) if entry.get("lora_path", None) else (entry.get("path") or None),
+    }
+
+
+def list_ready_for_training():
+    """Indices whose logged examples have reached min_examples_for_lora and have no LoRA yet."""
+    ready = []
+    for entry in list_indices():
+        prog = index_progress(entry)
+        if prog["ready_for_lora"]:
+            item = dict(entry)
+            item.update(prog)
+            ready.append(item)
+    return ready
+
+
+def count_auto_indices():
+    n = 0
+    for entry in list_indices():
+        if entry.get("auto_created"):
+            n += 1
+    return n
 
 if __name__ == "__main__":
     ensure_index()

@@ -360,6 +360,514 @@ def route(text):
     return parsed
 
 
+
+
+# ---------------------------------------------------------------- auto index creation
+# Deterministic, zero-latency classification so routing stays snappy on the TX1.
+# Optional: set AGENT_AUTO_INDEX_LLM=1 to let the local router suggest an id,
+# with this deterministic path as the fallback.
+
+STOPWORDS = set([
+    "a", "an", "the", "and", "or", "but", "if", "then", "so", "to", "of", "in",
+    "on", "at", "for", "from", "by", "with", "about", "into", "over", "after",
+    "before", "is", "are", "was", "were", "be", "been", "being", "am", "do",
+    "does", "did", "doing", "can", "could", "would", "should", "will", "shall",
+    "may", "might", "must", "i", "me", "my", "we", "our", "you", "your", "it",
+    "its", "this", "that", "these", "those", "there", "here", "what", "which",
+    "who", "whom", "whose", "why", "how", "when", "where", "please", "just",
+    "very", "really", "also", "too", "any", "some", "all", "not", "no", "yes",
+    "ok", "okay", "hi", "hey", "hello", "thanks", "thank", "tell", "say",
+    "said", "know", "think", "want", "need", "like", "get", "got", "make",
+    "let", "lets", "us", "me", "now", "right", "currently", "still", "again",
+    "up", "down", "out", "off", "than", "as", "have", "has", "had", "having",
+])
+
+CHITCHAT_PHRASES = set([
+    "hi", "hello", "hey", "thanks", "thank you", "thank you so much", "ok",
+    "okay", "yes", "no", "bye", "goodbye", "good morning", "good night",
+    "good evening", "good afternoon", "how are you", "how are you doing",
+    "how's it going", "hows it going", "what's up", "whats up", "sup", "yo",
+    "who are you", "what is your name", "what's your name", "whats your name",
+    "tell me a joke", "cool", "nice", "great", "sure", "fine", "alright",
+    "good", "lol", "haha", "what can you do", "help", "never mind",
+    "nevermind", "sounds good", "got it", "see you", "later",
+])
+
+CHITCHAT_WORDS = set([
+    "hi", "hello", "hey", "thanks", "thank", "ok", "okay", "yes", "no", "bye",
+    "goodbye", "morning", "night", "evening", "afternoon", "cool", "nice",
+    "great", "sure", "fine", "alright", "lol", "haha", "sup", "yo", "please",
+    "good", "well", "doing", "going",
+])
+
+GENERIC_TOPIC_WORDS = set([
+    "joke", "jokes", "weather", "time", "date", "day", "today", "name",
+    "story", "help", "question", "questions", "thing", "things", "stuff",
+    "something", "anything", "everything", "one", "way", "bit", "lot",
+])
+
+WEAK_NOUNS = set([
+    "machine", "machines", "device", "part", "parts", "item", "items",
+    "object", "objects", "area", "side", "top", "bottom", "left",
+])
+
+# Everyday objects a camera question may name. These are not a new task domain
+# by themselves when the request already matches vision/overlay/robot.
+GENERIC_SCENE_OBJECTS = set([
+    "cup", "cups", "bottle", "bottles", "chair", "chairs", "person",
+    "people", "laptop", "phone", "book", "books", "keyboard", "mouse",
+    "dog", "cat", "car", "box", "boxes", "bag", "door", "window",
+    "screen", "monitor", "mug", "pen", "pencil", "hand", "hands",
+])
+
+TASK_LABELS = {
+    "inspect": "inspection",
+    "inspecting": "inspection",
+    "inspection": "inspection",
+    "calibrate": "calibration",
+    "calibrating": "calibration",
+    "calibration": "calibration",
+    "check": "check",
+    "checking": "check",
+    "diagnose": "diagnosis",
+    "diagnosing": "diagnosis",
+    "diagnosis": "diagnosis",
+    "measure": "measurement",
+    "measuring": "measurement",
+    "measurement": "measurement",
+    "align": "alignment",
+    "alignment": "alignment",
+    "tune": "tuning",
+    "tuning": "tuning",
+    "setup": "setup",
+    "configure": "setup",
+    "configuration": "setup",
+    "program": "programming",
+    "programming": "programming",
+    "solder": "soldering",
+    "soldering": "soldering",
+    "soldered": "soldering",
+}
+
+STARTER_KEYWORDS = {
+    "general": [
+        "hello", "thanks", "joke", "weather", "conversation", "chat",
+    ],
+    "vision_scene": [
+        "see", "seeing", "look", "looking", "camera", "video", "frame", "view",
+        "detect", "detected", "object", "objects", "visible", "scene", "watch",
+        "picture", "image", "desk", "table", "room", "text", "sign", "color",
+        "wearing", "holding", "front",
+    ],
+    "vision_overlay": [
+        "highlight", "point", "circle", "arrow", "draw", "overlay", "mark",
+        "label", "locate", "where",
+    ],
+    "robot_control": [
+        "drive", "move", "turn", "stop", "forward", "backward", "reverse",
+        "motor", "motors", "wheel", "wheels", "rotate", "navigate", "steer",
+        "gripper", "grip", "arm", "speed",
+    ],
+}
+
+_TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9]*")
+
+
+def _normalize_utterance(text):
+    t = (text or "").strip().lower()
+    t = re.sub(r"[^a-z0-9'\s]+", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def _stem(word):
+    w = (word or "").lower()
+    for suf in ("ing", "ed", "es"):
+        if len(w) > len(suf) + 3 and w.endswith(suf):
+            return w[:-len(suf)]
+    if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def _tokens(text):
+    return [m.group(0).lower() for m in _TOKEN_RE.finditer(text or "")]
+
+
+def is_chitchat(text):
+    norm = _normalize_utterance(text)
+    if not norm:
+        return True
+    if norm in CHITCHAT_PHRASES:
+        return True
+    toks = _tokens(norm)
+    if not toks:
+        return True
+    content = []
+    for t in toks:
+        if t in STOPWORDS or t in CHITCHAT_WORDS:
+            continue
+        content.append(t)
+    if not content:
+        return True
+    if all(t in GENERIC_TOPIC_WORDS or t in CHITCHAT_WORDS for t in content):
+        return True
+    # Very short generic questions with no domain noun.
+    if len(toks) <= 2 and all(
+        t in STOPWORDS or t in CHITCHAT_WORDS or t in GENERIC_TOPIC_WORDS or t in ("what", "why", "how", "huh")
+        for t in toks
+    ):
+        return True
+    return False
+
+
+def _starter_vocab():
+    vocab = set()
+    for words in STARTER_KEYWORDS.values():
+        for w in words:
+            vocab.add(w)
+            vocab.add(_stem(w))
+    for w in VISION_WORDS + OVERLAY_WORDS + ROBOT_WORDS:
+        for part in w.split():
+            vocab.add(part)
+            vocab.add(_stem(part))
+    return vocab
+
+
+def content_tokens(text):
+    out = []
+    for t in _tokens(text):
+        if t in STOPWORDS or t in CHITCHAT_WORDS or len(t) < 3:
+            continue
+        if t in GENERIC_TOPIC_WORDS:
+            continue
+        out.append(t)
+    return out
+
+
+def distinctive_tokens(text):
+    vocab = _starter_vocab()
+    out = []
+    seen = set()
+    for t in content_tokens(text):
+        st = _stem(t)
+        if t in vocab or st in vocab:
+            continue
+        if t in WEAK_NOUNS or st in WEAK_NOUNS:
+            continue
+        if t in seen or st in seen:
+            continue
+        seen.add(t)
+        seen.add(st)
+        out.append(t)
+    return out
+
+
+def _index_keyword_set(entry):
+    words = set()
+    index_id = str(entry.get("id") or "")
+    for part in re.split(r"[_\-\s]+", index_id.lower()):
+        if part:
+            words.add(part)
+            words.add(_stem(part))
+    for kw in entry.get("keywords") or []:
+        for part in str(kw).lower().split():
+            words.add(part)
+            words.add(_stem(part))
+    for part in _tokens(entry.get("description") or ""):
+        if part not in STOPWORDS and len(part) >= 3:
+            words.add(part)
+            words.add(_stem(part))
+    starter = STARTER_KEYWORDS.get(entry.get("id"))
+    if starter:
+        for w in starter:
+            words.add(w)
+            words.add(_stem(w))
+    return words
+
+
+def _similarity(tokens, entry):
+    if not tokens:
+        return 0.0
+    keys = _index_keyword_set(entry)
+    if not keys:
+        return 0.0
+    hits = 0
+    for t in tokens:
+        st = _stem(t)
+        if t in keys or st in keys:
+            hits += 1
+            continue
+        for k in keys:
+            if len(st) >= 4 and len(k) >= 4 and (st in k or k in st):
+                hits += 1
+                break
+    return float(hits) / float(len(tokens))
+
+
+def _best_existing(tokens, entries, auto_only=False):
+    best = None
+    best_score = 0.0
+    for entry in entries:
+        if entry.get("id") == "router":
+            continue
+        if auto_only and not entry.get("auto_created"):
+            continue
+        score = _similarity(tokens, entry)
+        if score > best_score:
+            best_score = score
+            best = entry
+    return best, best_score
+
+
+def _task_label(text):
+    for t in _tokens(text):
+        if t in TASK_LABELS:
+            return TASK_LABELS[t]
+    return ""
+
+
+def propose_index_id(text, tokens=None):
+    if tokens is None:
+        tokens = distinctive_tokens(text)
+    nouns = []
+    for t in tokens:
+        if t in TASK_LABELS and TASK_LABELS[t] == t:
+            # keep domain-like task words such as soldering as nouns too
+            nouns.append(t)
+        elif t not in TASK_LABELS:
+            nouns.append(_stem(t) if len(_stem(t)) >= 3 else t)
+    # Prefer original distinctive order, deduped.
+    clean_nouns = []
+    for n in nouns:
+        n = re.sub(r"[^a-z0-9]+", "", n.lower())
+        if n and n not in clean_nouns:
+            clean_nouns.append(n)
+    task = _task_label(text)
+    parts = []
+    if clean_nouns and task and task not in clean_nouns:
+        parts = clean_nouns[:2] + [task]
+    elif clean_nouns:
+        parts = clean_nouns[:3]
+    elif task:
+        parts = [task]
+    else:
+        parts = ["task"]
+    index_id = "_".join(parts)
+    index_id = weight_index.re_sub_underscores(index_id)
+    if len(index_id) > 32:
+        index_id = index_id[:32].rstrip("_")
+    return index_id or "task"
+
+
+def _visual_request(text):
+    return (
+        _has_word(text, VISION_WORDS)
+        or _has_word(text, OVERLAY_WORDS)
+        or _has_word(text, ["inspect", "inspection", "pcb", "board", "solder", "soldering", "camera"])
+    )
+
+
+def _system_prompt_for(index_id, visual):
+    topic = index_id.replace("_", " ")
+    prompt = (
+        "You are the %s specialist of a Jetson TX1 robot. "
+        "Answer briefly and practically about %s, in one to three sentences."
+        % (topic, topic)
+    )
+    if visual:
+        prompt = prompt + "\n" + OVERLAY_INSTRUCTIONS
+    return prompt
+
+
+def _maybe_llm_proposal(text):
+    """Optional local-LLM suggestion. Disabled unless AGENT_AUTO_INDEX_LLM=1."""
+    if os.environ.get("AGENT_AUTO_INDEX_LLM", "0") != "1":
+        return None
+    system = (
+        "Propose a new skill index for this user request. "
+        'Reply with only JSON: {"id": "snake_case", "description": "...", "keywords": ["..."]}'
+    )
+    try:
+        reply = llama_chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": text}],
+            max_tokens=80,
+            temperature=0.0,
+            timeout=20,
+        )
+    except Exception:
+        return None
+    m = re.search(r"\{.*?\}", reply or "", re.S)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    idx = obj.get("id")
+    if not isinstance(idx, str) or not idx.strip():
+        return None
+    kws = obj.get("keywords") if isinstance(obj.get("keywords"), list) else []
+    desc = obj.get("description") if isinstance(obj.get("description"), str) else ""
+    return {"id": idx.strip(), "description": desc.strip(), "keywords": kws}
+
+
+def apply_auto_index(text, decision):
+    """Decide existing match vs chitchat vs new auto index.
+
+    Mutates/returns a decision dict and adds:
+      auto_created_index, auto_created_id, auto_created_description
+    """
+    decision = dict(decision or {})
+    decision["auto_created_index"] = False
+    decision["auto_created_id"] = None
+    decision["auto_created_description"] = None
+
+    entries = weight_index.list_indices()
+    ids = [e.get("id") for e in entries]
+    distinctive = distinctive_tokens(text)
+    kw_early = keyword_route(text)
+    starter_early = kw_early.get("index") in ("vision_scene", "vision_overlay", "robot_control")
+    if starter_early and distinctive and all(
+        t in GENERIC_SCENE_OBJECTS or _stem(t) in GENERIC_SCENE_OBJECTS for t in distinctive
+    ):
+        distinctive = []
+
+    # (b) chitchat / generic small talk stays in general, unless it clearly
+    # matched a non-general index already via keywords.
+    if is_chitchat(text) and not distinctive:
+        if decision.get("index") not in ("vision_scene", "vision_overlay", "robot_control"):
+            fallback = "general" if "general" in ids else (ids[0] if ids else "general")
+            decision["index"] = fallback
+            decision["use_vision"] = False
+            decision["method"] = decision.get("method") or "chitchat"
+        return decision
+
+    # Match against auto-created / custom indices first so later related
+    # requests reuse the minted index instead of creating duplicates.
+    best_auto, auto_score = _best_existing(distinctive or content_tokens(text), entries, auto_only=True)
+    if best_auto is not None and auto_score >= 0.34:
+        decision["index"] = best_auto["id"]
+        decision["method"] = "auto_index_reuse"
+        if "camera" in (best_auto.get("tools") or []) or _visual_request(text):
+            decision["use_vision"] = True
+        weight_index.note_usage(best_auto["id"], distinctive)
+        return decision
+
+    # Also reuse a custom (non-starter, non-auto) index on keyword overlap.
+    custom = []
+    starters = set(["general", "vision_scene", "vision_overlay", "robot_control", "router"])
+    for e in entries:
+        if e.get("id") not in starters and not e.get("auto_created"):
+            custom.append(e)
+    best_custom, custom_score = _best_existing(distinctive or content_tokens(text), custom, auto_only=False)
+    if best_custom is not None and custom_score >= 0.5:
+        decision["index"] = best_custom["id"]
+        decision["method"] = "keywords"
+        weight_index.note_usage(best_custom["id"], distinctive)
+        return decision
+
+    kw = keyword_route(text)
+    starter_hit = kw.get("index") in ("vision_scene", "vision_overlay", "robot_control")
+
+    # A camera/robot request that only names an everyday object stays on that
+    # starter index instead of minting something like "cup".
+    if starter_hit and distinctive and all(
+        t in GENERIC_SCENE_OBJECTS or _stem(t) in GENERIC_SCENE_OBJECTS for t in distinctive
+    ):
+        distinctive = []
+
+    # (a) strong starter match and no uncovered domain tokens.
+    if starter_hit and not distinctive:
+        decision["index"] = kw["index"]
+        decision["use_vision"] = bool(kw.get("use_vision")) or bool(decision.get("use_vision"))
+        if decision.get("method") not in ("model", "model+keywords", "manual"):
+            decision["method"] = "keywords"
+        weight_index.note_usage(decision["index"])
+        return decision
+
+    # If the model/keywords already picked a non-general index and there is
+    # no distinctive uncovered topic, keep that choice.
+    if not distinctive:
+        if decision.get("index") and decision.get("index") != "general":
+            weight_index.note_usage(decision.get("index"))
+            return decision
+        fallback = "general" if "general" in ids else (ids[0] if ids else "general")
+        decision["index"] = fallback
+        decision["method"] = decision.get("method") or "keywords"
+        return decision
+
+    # (c) real domain request not covered by existing indices.
+    # Guard: merge into a similar auto index even at a slightly lower score
+    # when any distinctive token overlaps.
+    if best_auto is not None and auto_score > 0.0:
+        decision["index"] = best_auto["id"]
+        decision["method"] = "auto_index_reuse"
+        if "camera" in (best_auto.get("tools") or []) or _visual_request(text):
+            decision["use_vision"] = True
+        weight_index.note_usage(best_auto["id"], distinctive)
+        return decision
+
+    if weight_index.count_auto_indices() >= weight_index.MAX_AUTO_INDICES:
+        # Cap reached: do not mint more. Prefer closest auto index, else general.
+        if best_auto is not None and auto_score > 0.0:
+            decision["index"] = best_auto["id"]
+            decision["method"] = "auto_index_cap"
+            return decision
+        fallback = "general" if "general" in ids else (ids[0] if ids else "general")
+        decision["index"] = fallback
+        decision["method"] = "auto_index_cap"
+        decision["auto_index_capped"] = True
+        return decision
+
+    proposed = propose_index_id(text, distinctive)
+    suggestion = _maybe_llm_proposal(text)
+    description = "Task requests about %s." % proposed.replace("_", " ")
+    keywords = list(distinctive)
+    task = _task_label(text)
+    if task and task not in keywords:
+        keywords.append(task)
+    if suggestion:
+        proposed = suggestion.get("id") or proposed
+        if suggestion.get("description"):
+            description = suggestion["description"]
+        for kwrd in suggestion.get("keywords") or []:
+            if isinstance(kwrd, str) and kwrd.strip():
+                keywords.append(kwrd.strip().lower())
+
+    # If proposed id already exists, reuse it.
+    existing = weight_index.get_index(weight_index._slug(proposed).replace("-", "_"))
+    if existing is not None:
+        decision["index"] = existing["id"]
+        decision["method"] = "auto_index_reuse"
+        weight_index.note_usage(existing["id"], keywords)
+        return decision
+
+    visual = _visual_request(text)
+    overlay_hint = ""
+    if visual:
+        overlay_hint = "Draw boxes, circles, arrows, or labels on the live video when pointing helps."
+    entry = weight_index.create_index(
+        proposed,
+        description=description,
+        keywords=keywords,
+        system_prompt=_system_prompt_for(proposed, visual),
+        overlay_hint=overlay_hint,
+        tools=["camera"] if visual else [],
+        auto_created=True,
+        source_prompt=text,
+    )
+    decision["index"] = entry["id"]
+    decision["use_vision"] = bool(visual) or bool(decision.get("use_vision"))
+    decision["method"] = "auto_index"
+    decision["auto_created_index"] = True
+    decision["auto_created_id"] = entry["id"]
+    decision["auto_created_description"] = entry.get("description") or description
+    weight_index.note_usage(entry["id"])
+    return decision
+
 def _detections_text(detections):
     if detections is None:
         return "Camera detections are unavailable."
@@ -594,6 +1102,15 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
         else:
             decision = keyword_route(clean) if explicit_cloud else route(clean)
 
+        manual = bool(index_override) and decision.get("method") == "manual"
+        if not manual:
+            decision = apply_auto_index(clean, decision)
+        else:
+            decision = dict(decision)
+            decision["auto_created_index"] = False
+            decision["auto_created_id"] = None
+            decision["auto_created_description"] = None
+
         index_id = decision["index"]
         use_vision = bool(decision.get("use_vision"))
         weight_index.set_active_quiet(index_id)
@@ -625,6 +1142,9 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 "use_vision": claude_vision,
                 "vlm_mode": is_vlm,
                 "route_method": decision.get("method"),
+                "auto_created_index": bool(decision.get("auto_created_index")),
+                "auto_created_id": decision.get("auto_created_id"),
+                "auto_created_description": decision.get("auto_created_description"),
                 "error": error,
             }
 
@@ -655,6 +1175,9 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 "use_vision": grok_vision,
                 "vlm_mode": is_vlm,
                 "route_method": decision.get("method"),
+                "auto_created_index": bool(decision.get("auto_created_index")),
+                "auto_created_id": decision.get("auto_created_id"),
+                "auto_created_description": decision.get("auto_created_description"),
                 "error": error,
             }
 
@@ -685,6 +1208,9 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
             "use_vision": use_vision,
             "vlm_mode": is_vlm,
             "route_method": decision.get("method"),
+                "auto_created_index": bool(decision.get("auto_created_index")),
+                "auto_created_id": decision.get("auto_created_id"),
+                "auto_created_description": decision.get("auto_created_description"),
             "weights": swap.get("detail"),
             "lora_applied": swap.get("lora_applied", False),
             "error": error,

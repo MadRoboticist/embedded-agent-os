@@ -83,6 +83,7 @@ button.good { background: #1e3d2c; }
 .meta { font-size: 12px; color: #9aa7b4; margin-top: 4px; }
 .fb { display: flex; gap: 6px; margin-top: 6px; }
 .small { font-size: 12px; color: #8b98a5; }
+.newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
 </style></head>
 <body><div class="wrap">
 <div class="left">
@@ -279,6 +280,14 @@ function send(target) {
       var ovNote = (res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '';
       meta.innerText = (res.source || '') + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote;
       pending.appendChild(meta);
+      if (res.auto_created_index) {
+        var badge = document.createElement('span');
+        badge.className = 'newidx';
+        var nid = res.auto_created_id || res.index || '';
+        badge.innerText = 'New index created: ' + nid;
+        if (res.auto_created_description) badge.title = res.auto_created_description;
+        pending.appendChild(badge);
+      }
       last = {prompt: t.replace(/^[/](grok|claude)\s*/i, ''), response: res.reply || '', index: res.index || ''};
       var fb = document.createElement('div');
       fb.className = 'fb';
@@ -375,6 +384,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/status":
             self._json(status())
+            return
+        if path == "/api/indices":
+            self._json({"indices": index_summaries()})
             return
         self._json({"error": "not found"}, 404)
 
@@ -473,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
             if not rec["correction"].strip():
                 self._json({"saved": False, "error": "empty correction"}, 400)
                 return
-        path = weight_index.log_example(index_id, rec)
+        path = weight_index.record_example(index_id, rec)
         self._json({"saved": True, "index": index_id, "path": path})
 
     def _index(self, data):
@@ -501,20 +513,34 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "active_index": entry["id"], "weights": swap})
 
 
+
+def index_summaries():
+    summaries = []
+    for e in weight_index.list_indices():
+        prog = weight_index.index_progress(e)
+        summaries.append({
+            "id": e.get("id"),
+            "name": e.get("name"),
+            "description": e.get("description"),
+            "has_lora": bool(e.get("path")) and os.path.isfile(os.path.expanduser(e.get("path") or "")),
+            "auto_created": prog["auto_created"],
+            "example_count": prog["example_count"],
+            "min_examples_for_lora": prog["min_examples_for_lora"],
+            "ready_for_lora": prog["ready_for_lora"],
+            "usage_count": prog["usage_count"],
+            "keywords": prog["keywords"],
+            "examples_file": e.get("examples_file"),
+        })
+    return summaries
+
+
 def status():
     dets = VISION.get_latest_detections() if VISION else {
         "detections": [], "status": "vision not started", "detector_ok": False,
         "yolo_enabled": False, "camera_ok": False, "camera_fps": 0, "detect_fps": 0,
     }
     active = weight_index.get_active() or {}
-    indices = []
-    for e in weight_index.list_indices():
-        indices.append({
-            "id": e.get("id"),
-            "name": e.get("name"),
-            "description": e.get("description"),
-            "has_lora": bool(e.get("path")) and os.path.isfile(os.path.expanduser(e.get("path") or "")),
-        })
+    indices = index_summaries()
     out = dict(dets)
     out["detector_status"] = dets.get("status", "")
     out.update({
