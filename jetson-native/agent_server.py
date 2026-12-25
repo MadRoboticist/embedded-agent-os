@@ -28,6 +28,7 @@ import time
 import socket
 import socketserver
 import threading
+from urllib.parse import parse_qs, unquote, urlparse
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -169,13 +170,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/train/status":
             job = None
             if "?" in self.path:
-                from urllib.parse import parse_qs
                 q = parse_qs(self.path.split("?", 1)[1])
                 job = (q.get("job") or [None])[0]
             self._json(lora_trainer.job_status(job))
             return
         if path == "/api/status":
             self._json(status())
+            return
+        if path == "/api/drives":
+            rec = drive_recorder.RECORDER
+            self._json({"ok": True, "drives": rec.list() if rec else []})
+            return
+        if path == "/api/drives/frame":
+            rec, q = drive_recorder.RECORDER, parse_qs(urlparse(self.path).query)
+            img = rec.frame(q.get("id", [""])[0], q.get("f", [""])[0]) if rec else None
+            if img is None:
+                self._json({"ok": False, "error": "frame not found"}, 404)
+            else:
+                self._send(200, img, "image/jpeg")
             return
         if path == "/api/speech/status":
             self._json(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None})
@@ -228,7 +240,6 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/conversations/"):
                 cid = path[len("/api/conversations/"):].strip("/") or None
             elif "?" in self.path:
-                from urllib.parse import parse_qs, unquote
                 q = parse_qs(self.path.split("?", 1)[1])
                 cid = (q.get("id") or [None])[0]
                 if cid:
@@ -250,6 +261,11 @@ class Handler(BaseHTTPRequestHandler):
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
         if path.startswith("/api/robot/"):
             self._robot(path[len("/api/robot/"):], data)
+            return
+        if path == "/api/drives":
+            rec = drive_recorder.RECORDER
+            self._json(rec.act(data.get("action"), data.get("ids")) if rec
+                       else {"ok": False, "error": "The recorder is not running."})
             return
         if path == "/api/speech":
             lis = speech.LISTENER

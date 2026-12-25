@@ -110,6 +110,13 @@ def drive(seconds, **k):
     time.sleep(seconds)
 
 
+def queue_new():
+    """The operator queues every new drive."""
+    wait(lambda: not rec.status()["recording"], 3)
+    return rec.act("queue", [d["id"] for d in rec.list() if d["state"] == "new"])
+
+
+state = lambda: [d["state"] for d in reversed(rec.list())]      # oldest first
 jobs = lambda: [j for j in lora_trainer._JOBS.values() if j.get("kind") == dr.KIND]
 drive(0.6)
 check("a resting stick starts nothing", not rec.status()["recording"] and not os.listdir(dr.SESSIONS))
@@ -122,12 +129,24 @@ path = os.path.join(dr.SESSIONS, os.listdir(dr.SESSIONS)[0])
 rows = dr.read_log(path)
 check("about 5 rows a second, each with a frame", 12 <= len(rows) <= 18 and all(os.path.isfile(os.path.join(path, r["frame"])) for r in rows), len(rows))
 check("log holds the commands", rows[1]["x"] == 100 and rows[1]["by"] == "xbox" and rows[-1]["x"] == 0, rows[1])
+time.sleep(2.5)
+check("nothing trains until the operator says so", not jobs() and state() == ["new"] and rec.status()["new"] == 1)
+d = rec.list()[0]
+check("the operator sees what is in it", d["by"] == "xbox" and d["seconds"] in (2, 3) and len(d["frames"]) == len(rows)
+      and sorted(m.rsplit(" ", 2)[0] for m in d["moves"]) == ["drive forward", "turn left"], d)
+check("and can look at it", rec.frame(d["id"], d["frames"][0]) == now["jpg"] and rec.frame(d["id"], "log.jsonl") is None
+      and rec.frame("..", "settings.json") is None and rec.frame("../lessons", "x.jpg") is None)
+check("unknown drives are refused", not rec.act("delete", [".."])["ok"] and not rec.act("queue", "x")["ok"] and os.path.isdir(dr.LESSONS))
+missing, lora_trainer.trainer_binary = lora_trainer.trainer_binary, lambda: None
+check("no trainer: says so and does not queue", "setup_lora_trainer" in rec.act("queue", [d["id"]])["error"] and state() == ["new"])
+lora_trainer.trainer_binary = missing
+rec.act("queue", [d["id"]])
 check("the drive is queued and trained on", wait(lambda: jobs() and jobs()[0]["state"] == "done", 8), jobs())
 idx, pairs = trained[0]
 replies = [p["reply"] for p in pairs]
 check("lessons match the drive", idx == "driving" and "drive forward at 100% for 1 seconds" in replies and "turn left at 100% for 1 seconds" in replies, replies)
 check("lessons have their camera view", all(os.path.isfile(p["image_emb"]) and p["image_emb"].startswith(dr.LESSONS) for p in pairs))
-check("the drive is marked done and kept", not rec.pending() and rec.status()["drives"] == 1 and rec.status()["pending"] == 0)
+check("the drive is marked done and kept", state() == ["trained"] and rec.status()["queued"] == 0)
 check("lessons are remembered", len(lora_trainer.training_pairs("driving")) == len(pairs))
 
 drive(0.25, x=100)
@@ -144,10 +163,11 @@ outcome["hook"] = fix_interrupts
 outcome["res"] = {"ok": False, "canceled": True}
 drive(1.5, x=-100)
 now["c"] = None
+queue_new()
 wait(lambda: len(trained) == 2, 8)
 n_enc = len(encoded)
 outcome["res"] = {"ok": True}
-check("an interrupted job is queued again", wait(lambda: len(trained) == 3 and not rec.pending(), 8), (len(trained), rec.pending()))
+check("an interrupted job is queued again", wait(lambda: len(trained) == 3 and not rec.queued(), 8), (len(trained), rec.queued()))
 check("frames are not encoded twice", len(encoded) == n_enc)
 check("earlier lessons are repeated", any(p["reply"].startswith("turn left") for p in trained[2][1])
       and any(p["reply"].startswith("drive backward") for p in trained[2][1]))
@@ -161,14 +181,36 @@ outcome["hook"] = user_cancels
 outcome["res"] = {"ok": False, "canceled": True}
 drive(1.0, left=1.0)
 now["c"] = None
+queue_new()
 wait(lambda: len(trained) == 4, 8)
 time.sleep(3)
-check("a job you cancel stays canceled", len(trained) == 4 and len(rec.pending()) == 1)
+check("a job you cancel stays canceled", len(trained) == 4 and state() == ["trained", "trained", "new"], state())
 outcome["res"] = {"ok": True}
 drive(1.0, right=1.0)
 now["c"] = None
-check("its drive joins the next job", wait(lambda: len(trained) == 5 and not rec.pending(), 8)
+queue_new()
+check("its drive can be queued again, with others", wait(lambda: len(trained) == 5 and not rec.queued(), 8)
       and any("left arm up" in p["reply"] for p in trained[4][1]))
+
+outcome["hook"] = lambda job: busy.append(rec.act("delete", [rec.list()[0]["id"]]))
+busy = []
+outcome["res"] = {"ok": False, "error": "out of memory"}
+drive(1.0, y=100)
+now["c"] = None
+queue_new()
+check("a failed job gives the drive back, with the reason", wait(lambda: "out of memory" in rec.status()["note"], 8) and state()[-1] == "new")
+check("a drive can't be deleted while it trains", busy and not busy[0]["ok"], busy)
+outcome["res"] = {"ok": True}
+hold, lora_trainer.queue_held = lora_trainer.queue_held, lambda: True
+queue_new()
+check("taken out of the queue", state()[-1] == "queued" and rec.act("unqueue", [rec.list()[0]["id"]])["ok"] and state()[-1] == "new")
+lora_trainer.queue_held = hold
+time.sleep(2.5)
+check("and not trained on", len(trained) == 6, len(trained))
+first = rec.list()[-1]["id"]
+n = len(lora_trainer.training_pairs("driving"))
+check("deleting removes the drive and its lessons", rec.act("delete", [first])["ok"] and first not in os.listdir(dr.SESSIONS)
+      and not [f for f in os.listdir(dr.LESSONS) if f.startswith(first + "_")] and len(lora_trainer.training_pairs("driving")) < n)
 
 spec = lora_trainer.job_to_spec(jobs()[-1])
 check("a queued job survives a restart", lora_trainer.rebuild_persisted_job(spec) is not None)

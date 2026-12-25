@@ -84,7 +84,7 @@ button.apiask { min-width: 96px; }
 .rated { font-size: 12px; margin-left: 4px; }
 .rated.good { color: #9be7b5; }
 .rated.bad { color: #f0a0a0; }
-.reviewdrawer { max-height: 70vh; }
+.tmsection { margin-top: 10px; padding-top: 10px; border-top: 1px solid #2c3642; }
 .reviewhead { flex-wrap: wrap; margin: 2px 4px 6px 4px; }
 .reviewhead .grow { flex: 1; }
 .rqcard { display: flex; gap: 10px; padding: 8px 4px; border-top: 1px solid #222b35; align-items: flex-start; }
@@ -217,8 +217,13 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 .robotSlide label { flex: 0 0 120px; }
 #speechRow input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
 #speechWake { width: 90px; padding: 4px 6px; display: inline-block; }
+.fb.mine input:not([type=checkbox]) { flex: 1 1 100%; }
 .fb.mine button.mini { padding: 2px 9px; font-size: 12px; opacity: .8; }
 .fb.mine input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
+#drives { max-height: 440px; overflow-y: auto; margin-top: 6px; }
+.drive { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid #263043; }
+.drive img { width: 112px; height: 84px; object-fit: cover; border-radius: 6px; background: #000; cursor: pointer; flex: none; }
+.drive .fb { margin-top: 6px; }
 #speechBar { display: none; margin: 4px 0; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
 #speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
@@ -293,7 +298,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
         <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet(this.value)">
       </div>
       <div class="robotSlide" id="robotRecRow" style="display:none">
-        <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving for training</label>
+        <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving</label>
         <span class="small" id="robotRecInfo"></span>
       </div>
     </div>
@@ -325,6 +330,30 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     </div>
     <div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
     </div>
+    <div class="tmsection" id="drivesPanel">
+      <strong style="font-size:14px;">Recorded drives</strong>
+      <span class="small">Tap a picture to play it. Only drives you queue are trained on.</span>
+      <div id="drives"></div>
+    </div>
+    <div class="tmsection" id="reviewPanel">
+      <div class="row reviewhead">
+        <strong style="font-size:14px;">Photos to review</strong>
+        <span class="small grow" id="reviewStats">0 / 20</span>
+        <button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button>
+      </div>
+      <div class="small" id="reviewNote" style="margin:0 4px 4px 4px;"></div>
+      <div id="reviewList"></div>
+      <div class="ccsection" id="customClassesSection">
+        <div class="cchead" id="customClassesHead" onclick="toggleCustomClasses()" title="Detector classes learned from your review crops">
+          <strong class="grow" id="customClassesTitle">Custom detector classes (0)</strong>
+          <span class="small" id="customClassesToggle">Hide</span>
+        </div>
+        <div id="customClassesBody">
+          <div class="small" id="customClassesNote" style="margin:2px 0 4px 0;">Save &amp; Train on a crop to teach the on-demand detector a new class. Custom boxes are drawn in amber with a &#9733;.</div>
+          <div id="customClassesList"></div>
+        </div>
+      </div>
+    </div>
   </div>
   <div class="row" id="talkHead">
     <span class="pill" id="ctxPill">Context: 0 msgs</span>
@@ -332,29 +361,9 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
     <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
     <button class="mini" id="apiKeysBtn" onclick="toggleKeys()">API keys</button>
-    <button class="mini" id="reviewBtn" onclick="toggleReview()" title="Uncertain camera crops waiting for your description">Review</button>
+    <button class="mini" id="reviewBtn" onclick="toggleReview()" title="Go to the photos on the Training page">Review</button>
   </div>
   <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
-  <div class="chatdrawer reviewdrawer" id="reviewPanel">
-    <div class="row reviewhead">
-      <strong style="font-size:14px;">Review Queue</strong>
-      <span class="small grow" id="reviewStats">0 / 20</span>
-      <button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button>
-      <button class="mini" onclick="toggleReview(false)">Close</button>
-    </div>
-    <div class="small" id="reviewNote" style="margin:0 4px 4px 4px;"></div>
-    <div id="reviewList"></div>
-    <div class="ccsection" id="customClassesSection">
-      <div class="cchead" id="customClassesHead" onclick="toggleCustomClasses()" title="Detector classes learned from your review crops">
-        <strong class="grow" id="customClassesTitle">Custom detector classes (0)</strong>
-        <span class="small" id="customClassesToggle">Hide</span>
-      </div>
-      <div id="customClassesBody">
-        <div class="small" id="customClassesNote" style="margin:2px 0 4px 0;">Save &amp; Train on a crop to teach the on-demand detector a new class. Custom boxes are drawn in amber with a &#9733;.</div>
-        <div id="customClassesList"></div>
-      </div>
-    </div>
-  </div>
   <div class="chatdrawer keydrawer" id="keysPanel">
     <div class="row" style="margin:2px 4px 6px 4px;">
       <strong style="font-size:14px;">API keys</strong>
@@ -922,7 +931,7 @@ function refresh() {
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     syncConversation(s);
     reviewCountBadge(s);
-    if (reviewOpen) loadReviewQueue();
+    trainingPageLoad();
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
     renderTrainingMonitor(s.training);
@@ -1270,7 +1279,74 @@ function relTime(ts) {
   var dt = new Date(ts * 1000);
   return dt.toLocaleDateString();
 }
-// Correct your own message afterwards, or keep it out of the training data.
+// Recorded drives: the operator queues each one for training or deletes it.
+var drivesSig = '', drivePlay = null;
+function drivesLoad() {
+  if (agentStopped || !trainingShown()) return;
+  fetch('/api/drives').then(function(r) { return r.json(); }).then(function(res) {
+    var sig = JSON.stringify(res.drives.map(function(d) { return [d.id, d.state]; }));
+    if (sig === drivesSig) return;
+    drivesSig = sig;
+    drivesDraw(res.drives);
+  }).catch(function() {});
+}
+function driveAct(action, ids) {
+  if (action === 'delete' && !confirm('Delete this drive, and what training kept from it? This cannot be undone.')) return;
+  postJSON('/api/drives', {action: action, ids: ids}).then(function(res) {
+    if (!res.ok) alert(res.error);
+    drivesSig = '';
+    drivesLoad();
+  }).catch(function(e) { alert('Could not reach the robot: ' + e); });
+}
+function drivesDraw(drives) {
+  var box = document.getElementById('drives');
+  clearInterval(drivePlay);
+  box.innerHTML = '';
+  if (!drives.length) box.innerHTML = '<div class="small">No drives recorded yet.</div>';
+  var who = {xbox: 'Xbox', joy: 'joystick', web: 'web controls'};
+  var states = {'new': '', queued: 'queued for training', training: 'training now', trained: 'trained on'};
+  drives.forEach(function(d) {
+    var row = document.createElement('div');
+    row.className = 'drive';
+    var src = function(i) { return '/api/drives/frame?id=' + encodeURIComponent(d.id) + '&f=' + encodeURIComponent(d.frames[i]); };
+    if (d.frames.length) {
+      var img = document.createElement('img');
+      img.loading = 'lazy';
+      img.title = 'Tap to play';
+      img.src = src(Math.floor(d.frames.length / 2));
+      img.onclick = function() {
+        var i = 0;
+        clearInterval(drivePlay);
+        drivePlay = setInterval(function() {
+          if (!img.complete) return;                   // wait on a slow link
+          if (i >= d.frames.length) { clearInterval(drivePlay); return; }
+          img.src = src(i++);
+        }, 200);
+      };
+      row.appendChild(img);
+    }
+    var t = d.id.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/) || [];
+    var info = document.createElement('div');
+    info.className = 'small';
+    info.innerText = t[1] + '-' + t[2] + '-' + t[3] + ' ' + t[4] + ':' + t[5] + ' \u00b7 ' + d.seconds + ' s \u00b7 ' + (who[d.by] || d.by)
+      + (states[d.state] ? ' \u00b7 ' + states[d.state] : '') + '\n' + d.moves.join(', ') + (d.frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
+    var bar = document.createElement('div');
+    bar.className = 'fb';
+    var button = function(text, cls, action) {
+      var b = document.createElement('button');
+      b.className = 'mini ' + cls; b.innerText = text; b.onclick = function() { driveAct(action, [d.id]); };
+      bar.appendChild(b);
+    };
+    if (d.state === 'new' && d.frames.length) button('Queue for training', 'good', 'queue');
+    if (d.state === 'queued') button('Remove from queue', '', 'unqueue');
+    if (d.state !== 'training') button('Delete', 'bad', 'delete');
+    info.appendChild(bar);
+    row.appendChild(info);
+    box.appendChild(row);
+  });
+}
+setInterval(drivesLoad, 3000);
+// Fix your own message afterwards, or keep it out of the training data.
 var editingMine = false;
 function attachMine(div, m, cid) {
   if (!m.id) return;
@@ -1299,7 +1375,7 @@ function attachMine(div, m, cid) {
     }).catch(function(e) { alert('Could not save: ' + e); });
   };
   if (m.heard && !m.heard_right && !m.original) button('Heard right', 'The microphone got this right', function() { tell({heard_right: true}); });
-  button('Fix', 'Correct what I said', function() { editMine(div, bar, m, tell); });
+  button('Fix', 'Change what I said', function() { editMine(div, bar, m, tell); });
   button(m.no_training ? 'Use for training' : "Don't train on this", 'Applies to this message and its reply', function() { tell({train: !!m.no_training}); });
   div.appendChild(bar);
 }
@@ -1679,7 +1755,6 @@ function deleteChat(id, title) {
   }).catch(function(){});
 }
 
-var reviewOpen = false;
 var reviewDrafts = {};
 var reviewBusy = {};
 var reviewClassDrafts = {};
@@ -1691,23 +1766,32 @@ function reviewCountBadge(s) {
   var txt = n > 0 ? ('Review (' + n + ')') : 'Review';
   if (btn._txt !== txt) { btn.innerText = txt; btn._txt = txt; }
   btn.className = n > 0 ? 'mini warn' : 'mini';
+  waiting.photos = n;
+  waitingBadge();
 }
-function toggleReview(force) {
-  var panel = document.getElementById('reviewPanel');
-  if (!panel) return;
-  reviewOpen = (force === undefined) ? !reviewOpen : !!force;
-  panel.className = reviewOpen ? 'chatdrawer reviewdrawer open' : 'chatdrawer reviewdrawer';
-  if (reviewOpen) {
-    toggleChatsSafe(false);
-    loadReviewQueue();
-    loadCustomClasses();
-  }
+// Things on the Training page that wait for a decision, counted on its tab.
+var waiting = {photos: 0, drives: 0}, trainingWasShown = false;
+function waitingBadge() {
+  var n = waiting.photos + waiting.drives, txt = 'Training' + (n ? ' (' + n + ')' : '');
+  ['tabTraining', 'deskTabTraining'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el.innerText !== txt) el.innerText = txt;
+  });
 }
-function toggleChatsSafe(open) {
-  var d = document.getElementById('chatDrawer');
-  if (d && !open && typeof drawerOpen !== 'undefined' && drawerOpen) { toggleChats(); }
-  var k = document.getElementById('keysPanel');
-  if (k && k.className.indexOf('open') >= 0) k.className = 'chatdrawer keydrawer';
+function trainingShown() {
+  return document.getElementById('trainMonitor').offsetParent !== null;
+}
+function trainingPageLoad() {
+  var shown = trainingShown();
+  if (shown) loadReviewQueue();
+  if (shown && !trainingWasShown) { loadCustomClasses(); drivesLoad(); }
+  trainingWasShown = shown;
+}
+function toggleReview() {
+  if (trainPaneIsPhone()) setPhoneTab('training'); else setDesktopTab('training');
+  trainingPageLoad();
+  var mon = document.getElementById('trainMonitor');
+  mon.scrollTop += document.getElementById('reviewPanel').getBoundingClientRect().top - mon.getBoundingClientRect().top;
 }
 function fmtMB(b) { return ((b || 0) / (1024 * 1024)).toFixed(1) + ' MB'; }
 function reviewSourceLabel(src) {
@@ -2114,13 +2198,13 @@ function setPhoneTab(tab, save) {
     if (chat) chat.scrollTop = chat.scrollHeight;
   }
 }
-// Opening Chats, API keys, or Review always lands on the Controls tab on phones,
+// Opening Chats or API keys always lands on the Controls tab on phones,
 // where those drawers are shown.
 function phoneShowControlsForDrawer() {
   if (trainPaneIsPhone() && phoneTabCurrent !== 'controls') setPhoneTab('controls');
 }
 (function() {
-  var names = ['toggleChats', 'toggleKeys', 'toggleReview'];
+  var names = ['toggleChats', 'toggleKeys'];
   for (var i = 0; i < names.length; i++) {
     (function(name) {
       var orig = window[name];
@@ -2129,7 +2213,6 @@ function phoneShowControlsForDrawer() {
         var wasOpen = false;
         if (name === 'toggleChats') wasOpen = !!drawerOpen;
         if (name === 'toggleKeys') wasOpen = !!keysOpen;
-        if (name === 'toggleReview') wasOpen = !!reviewOpen;
         var opening = (force === undefined) ? !wasOpen : !!force;
         if (opening) phoneShowControlsForDrawer();
         return orig.apply(this, arguments);
@@ -2250,8 +2333,10 @@ function renderRobot(s) {
   document.getElementById('robotRecRow').style.display = rec ? '' : 'none';
   if (rec) {
     document.getElementById('robotRec').checked = rec.on;
+    waiting.drives = rec['new'] || 0;
+    waitingBadge();
     document.getElementById('robotRecInfo').innerText = rec.recording ? '\u25cf recording'
-      : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.pending ? ', ' + rec.pending + ' to train' : ''));
+      : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }
   if (!robotArmPowerBusy && s.arm_power) {
     document.getElementById('robotArmPower').value = s.arm_power;

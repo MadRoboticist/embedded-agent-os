@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
-Records people driving the robot and queues the recordings for training.
+Records people driving the robot. The operator picks which recordings to train on.
 
 While a person drives (Xbox, built-in joystick or web controls) this saves, 5 times a second,
 a camera frame and the wheel, speed dial and arm commands. The agent's own motion is never
 recorded. Files are in $AGENT_WEIGHTS_ROOT/driving:
-  sessions/<time>/log.jsonl, 00001.jpg, ...   one folder per drive, PENDING until trained on
+  sessions/<time>/log.jsonl, 00001.jpg, ...   one folder per drive. The empty files
+                                              QUEUED and TRAINED mark its state
   lessons/                                    frames and embeddings used for training
 
-After a drive one low-priority "drive_learn" job is queued. It picks up to MAX_LESSONS moments
-from all pending drives, balanced across moves, and trains the "driving" index: camera view in,
-next move out, in the words robot_language.parse() accepts. Chat is never routed to that index.
+Nothing is trained on until the operator queues a drive in the web UI. Then one low-priority
+"drive_learn" job picks up to MAX_LESSONS moments from all queued drives, balanced across moves,
+and trains the "driving" index: camera view in, next move out, in the words
+robot_language.parse() accepts. Chat is never routed to that index. Canceling the job puts its
+drives back to not queued. Deleting a drive also deletes the lessons made from it.
 
 Environment: ROBOT_RECORD=0 disables it, ROBOT_RECORD_MAX_MB (default 4000) limits the
-recordings, oldest deleted first, ROBOT_LESSONS (default 24) is lessons per training job.
+recordings: the oldest are deleted, trained ones first, ROBOT_LESSONS (default 24) is lessons per training job.
 
 Python 3.6 compatible.
 """
@@ -135,9 +138,13 @@ class DriveRecorder(object):
         self._log = None
         self._began = self._active_at = 0.0
         self._count = self._moving = 0
-        self._want = False          # a drive is waiting to be queued for training
+        self._want = False          # drives are marked QUEUED but have no job yet
         self._checked = 0.0
-        self._summary = {"drives": 0, "pending": 0, "mb": 0}
+        self._job = None
+        self._busy = ()             # drives being trained on now
+        self._lock = threading.RLock()
+        self._infos = {}
+        self._summary = {"drives": 0, "queued": 0, "new": 0, "mb": 0}
         self.note = ""
         self.on = os.environ.get("ROBOT_RECORD", "1").strip().lower() not in ("0", "false", "no", "off")
         try:
@@ -152,6 +159,7 @@ class DriveRecorder(object):
                 os.makedirs(d)
         lora_trainer.register_job_rebuilder(KIND, lambda spec: self.train)
         self._tidy()
+        self._want = bool(self.queued())
         self._thread = threading.Thread(target=self._run, name="drive-recorder")
         self._thread.daemon = True
         self._thread.start()
@@ -182,8 +190,10 @@ class DriveRecorder(object):
                 self._tick(t0)
                 if self._path is None and t0 - self._checked > 2.0:
                     self._checked = t0
-                    if self._want and self.queue_training():
-                        self._want = False
+                    if self._want:
+                        self._want = not self._submit()
+                    elif self._job is not None and self._job.get("state") == "canceled":
+                        self._canceled(self._job)       # canceled before it ran
             except Exception as e:
                 self.note = "Recording problem: %s" % str(e)[:120]
                 print("[record] %s" % e)
@@ -237,56 +247,152 @@ class DriveRecorder(object):
         self._log.close()
         if self._moving < MIN_MOVING_ROWS:
             shutil.rmtree(path, ignore_errors=True)      # a bumped stick
-        elif any(r.get("frame") for r in read_log(path)):
-            open(os.path.join(path, "PENDING"), "w").close()
-            self._want = True
-        else:
+        elif not any(r.get("frame") for r in read_log(path)):
             self.note = "The last drive has no camera frames, so it can't be used for training."
         self._tidy()
 
     def _tidy(self):
-        """Delete the oldest drives over the size limit, and old lessons."""
-        sizes = []
-        for name in sorted(os.listdir(SESSIONS)):
-            path = os.path.join(SESSIONS, name)
-            if path != self._path and os.path.isdir(path):
-                sizes.append((path, sum(os.path.getsize(os.path.join(path, f)) for f in os.listdir(path))))
-        total = sum(s for _, s in sizes)
-        while sizes and total > MAX_MB * 1048576:
-            path, size = sizes.pop(0)
-            shutil.rmtree(path, ignore_errors=True)
-            total -= size
+        """Delete drives over the size limit, and old lessons."""
+        with self._lock:
+            sizes = []
+            for path in self._paths():
+                sizes.append((self._state(path), path, sum(os.path.getsize(os.path.join(path, f)) for f in os.listdir(path))))
+            total = sum(x[2] for x in sizes)
+            for state in ("trained", "new"):
+                for item in [x for x in sizes if x[0] == state]:
+                    if total > MAX_MB * 1048576:
+                        shutil.rmtree(item[1], ignore_errors=True)
+                        total -= item[2]
         for name in sorted(n for n in os.listdir(LESSONS) if n.endswith(".jpg"))[:-KEEP_LESSONS]:
-            for f in (name, name[:-4] + ".emb.bin"):
-                try:
-                    os.remove(os.path.join(LESSONS, f))
-                except OSError:
-                    pass
-        self._summary = {"drives": len(sizes), "pending": len(self.pending()), "mb": int(total / 1048576)}
+            self._remove_lesson(name)
+        self._summary["mb"] = int(total / 1048576)
+        self._recount()
+
+    def _recount(self):
+        states = [self._state(p) for p in self._paths()]
+        self._summary = dict(self._summary, drives=len(states), queued=states.count("queued"), new=states.count("new"))
 
     @staticmethod
-    def pending():
-        return [os.path.join(SESSIONS, n) for n in sorted(os.listdir(SESSIONS))
-                if os.path.exists(os.path.join(SESSIONS, n, "PENDING"))]
+    def _remove_lesson(jpg):
+        for f in (jpg, jpg[:-4] + ".emb.bin"):
+            try:
+                os.remove(os.path.join(LESSONS, f))
+            except OSError:
+                pass
+
+    def _paths(self):
+        """All finished drives, oldest first."""
+        return [p for p in (os.path.join(SESSIONS, n) for n in sorted(os.listdir(SESSIONS)))
+                if p != self._path and os.path.isdir(p)]
+
+    @staticmethod
+    def _state(path):
+        return "queued" if os.path.exists(os.path.join(path, "QUEUED")) else \
+            "trained" if os.path.exists(os.path.join(path, "TRAINED")) else "new"
+
+    @staticmethod
+    def _mark(path, name, on):
+        f = os.path.join(path, name)
+        if on:
+            open(f, "w").close()
+        elif os.path.exists(f):
+            os.remove(f)
+
+    def queued(self):
+        return [p for p in self._paths() if self._state(p) == "queued"]
+
+    # ------------------------------------------------------------- for the operator
+
+    def _info(self, path):
+        name = os.path.basename(path)
+        if name not in self._infos:
+            rows = read_log(path)
+            moves, by = {}, {}
+            for r in rows:
+                w = move_words(r).split(" at ")[0]
+                if w != "wait":
+                    moves[w] = moves.get(w, 0) + PERIOD_S
+                    by[r.get("by")] = by.get(r.get("by"), 0) + 1
+            self._infos[name] = {
+                "id": name, "seconds": int(round(rows[-1]["t"])) if rows else 0,
+                "by": max(sorted(by, key=str), key=by.get) if by else "",
+                "moves": ["%s %.0f s" % (m, max(1, moves[m])) for m in sorted(moves, key=moves.get, reverse=True)[:4]],
+                "frames": [r["frame"] for r in rows if r.get("frame")]}
+        return dict(self._infos[name], state="training" if path in self._busy else self._state(path))
+
+    def list(self, limit=100):
+        """Newest first."""
+        with self._lock:
+            paths = self._paths()
+            names = set(os.path.basename(p) for p in paths)
+            self._infos = dict((k, v) for k, v in self._infos.items() if k in names)
+            return [self._info(p) for p in reversed(paths[-limit:])]
+
+    def frame(self, drive, name):
+        """A JPEG, or None. Both arguments come from the browser."""
+        if drive not in os.listdir(SESSIONS) or name not in os.listdir(os.path.join(SESSIONS, drive)) or \
+                not name.endswith(".jpg"):
+            return None
+        with open(os.path.join(SESSIONS, drive, name), "rb") as f:
+            return f.read()
+
+    def act(self, action, ids):
+        """queue, unqueue or delete the drives named in ids."""
+        with self._lock:
+            known = dict((os.path.basename(p), p) for p in self._paths())
+            paths = [known[i] for i in ids if i in known] if isinstance(ids, list) else []
+            if not paths or action not in ("queue", "unqueue", "delete"):
+                return {"ok": False, "error": "That drive is gone."}
+            if any(p in self._busy for p in paths):
+                return {"ok": False, "error": "He is training on that drive now. Cancel the training job first."}
+            if action == "queue":
+                if not lora_trainer.trainer_binary() or not lora_trainer.img_embed_binary():
+                    return {"ok": False, "error": "The trainer is not installed. Run: bash jetson-native/setup_lora_trainer.sh"}
+                paths = [p for p in paths if self._info(p)["frames"]]
+                if not paths:
+                    return {"ok": False, "error": "This drive has no camera frames, so it can't be used for training."}
+            for p in paths:
+                if action == "delete":
+                    shutil.rmtree(p, ignore_errors=True)
+                    for f in os.listdir(LESSONS):
+                        if f.startswith(os.path.basename(p) + "_") and f.endswith(".jpg"):
+                            self._remove_lesson(f)
+                else:
+                    self._mark(p, "QUEUED", action == "queue")
+            if action == "queue":
+                self.note = ""
+                self._want = True
+            self._recount()
+            return {"ok": True, "count": len(paths)}
 
     # ------------------------------------------------------------- training
 
-    def queue_training(self):
-        """Queue one job for all pending drives. False means try again later."""
+    def _submit(self):
+        """Queue one job for all queued drives. False means try again later."""
         if lora_trainer.queue_held() or lora_trainer.shutdown_requested():
             return False
         with lora_trainer.TRAIN_LOCK:
             if any(j.get("kind") == KIND and j.get("state") in ("queued", "running")
                    for j in lora_trainer._JOBS.values()):
                 return False
-        if not self.pending():
-            return True
-        if not lora_trainer.trainer_binary() or not lora_trainer.img_embed_binary():
-            self.note = "Drives are saved but can't be trained on yet. Run: bash jetson-native/setup_lora_trainer.sh"
-            return True
-        self._ensure_index()
-        lora_trainer.submit_job(INDEX, KIND, self.train, source="driving")
+        if self.queued():
+            self._ensure_index()
+            self._job = lora_trainer.submit_job(INDEX, KIND, self.train, source="driving")[0]
         return True
+
+    def _canceled(self, job):
+        """Only the operator's own cancel takes the drives out of the queue."""
+        self._job = None
+        if job.get("message") == INTERRUPTED:
+            self._want = True
+        elif not lora_trainer.shutdown_requested():
+            self._unqueue(self.queued())
+
+    def _unqueue(self, paths):
+        with self._lock:
+            for p in paths:
+                self._mark(p, "QUEUED", False)
+            self._recount()
 
     @staticmethod
     def _ensure_index():
@@ -294,39 +400,44 @@ class DriveRecorder(object):
                                   system_prompt=SYSTEM, tools=["camera"], auto_created=False)
 
     def train(self, job):
-        """Job runner: turn pending drives into lessons and train on them."""
+        """Job runner: turn queued drives into lessons and train on them."""
+        with self._lock:
+            self._busy = tuple(self.queued())
+        sessions = self._busy
         try:
-            res = self._train(job)
+            res = self._train(job, sessions)
         except Exception as e:
             res = {"ok": False, "error": str(e)}
+        self._busy = ()
         if res.get("ok"):
-            for path in res.pop("sessions"):
-                try:
-                    os.remove(os.path.join(path, "PENDING"))
-                except OSError:
-                    pass
-        elif lora_trainer.stop_requested(job):
-            if job.get("message") == INTERRUPTED:
-                self._want = True
-            self._tidy_summary()
+            self._job = None
+            with self._lock:
+                for path in sessions:
+                    if os.path.isdir(path):
+                        self._mark(path, "QUEUED", False)
+                        self._mark(path, "TRAINED", True)
+                self._recount()
+        elif lora_trainer.job_canceled(job):
+            self._canceled(job)
             return
-        self._tidy_summary()
+        elif lora_trainer.stop_requested(job):
+            return                                        # paused or shutting down: stays queued
+        else:
+            self._job = None
+            self._unqueue(sessions)
+            self.note = "Training failed, so the drives are no longer queued: %s" % str(res.get("error"))[:120]
         lora_trainer._finish_train_result(job, res, "Learned from %d driving moments" % res.get("lessons", 0),
                                           "Training on your driving failed")
 
-    def _tidy_summary(self):
-        self._summary = dict(self._summary, pending=len(self.pending()))
-
-    def _train(self, job):
+    def _train(self, job, sessions):
         import web_trainer
         self._ensure_index()
-        sessions = self.pending()
         found = []
         for path in sessions:
             found += session_lessons(path)
         picked = pick_lessons(found, MAX_LESSONS)
         if not any(not reply.startswith("wait") for _, reply in picked):
-            return {"ok": True, "sessions": sessions, "lessons": 0}
+            return {"ok": True, "lessons": 0}
         new, error = [], ""
         for n, (frame, reply) in enumerate(picked):
             if lora_trainer.stop_requested(job):
@@ -353,7 +464,7 @@ class DriveRecorder(object):
             for p in new:
                 weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving",
                                                  "ideal_reply": p["reply"], "image_emb": p["image_emb"]})
-            res.update(sessions=sessions, lessons=len(new))
+            res["lessons"] = len(new)
         return res
 
 
