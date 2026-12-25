@@ -7,7 +7,8 @@ TX1 local agent web UI + API on port 8888.
   GET  /api/status    camera, VLM/LLM health, indices, active overlays
   POST /api/chat      local indexed-weights VLM/LLM; Grok/Claude only if explicit
   POST /api/overlay   set or clear live SVG video overlays
-  POST /api/feedback  save good / correction examples
+  POST /api/feedback  save good / bad ratings (never calls Grok/Claude)
+  POST /api/fix       explicit Grok/Claude fix of the output or the index model
   POST /api/index     switch active index or add a new one
 
 Python 3.6 compatible (no ThreadingHTTPServer).
@@ -76,6 +77,14 @@ button.mini { padding: 4px 10px; font-size: 13px; border-radius: 999px; }
 button.grok { background: #3a2a55; border-color: #6b4fa0; }
 button.claude { background: #3f2e1f; border-color: #9c6b3b; }
 button.good { background: #1e3d2c; }
+button.bad { background: #45232a; border-color: #8a3b48; }
+button.on { outline: 2px solid #9be7b5; }
+button[disabled] { opacity: 0.55; cursor: default; }
+.fb { flex-wrap: wrap; align-items: center; }
+.fixstrip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; padding: 6px; border: 1px dashed #3a4a5c; border-radius: 8px; align-items: center; }
+.fixstrip .small { width: 100%; }
+.fixerr { color: #f0a0a0; }
+.fixmsg { border-left: 3px solid #6b4fa0; }
 #chat { background: #12161b; border-radius: 10px; padding: 8px; flex: 1; min-height: 200px; overflow-y: auto; }
 .msg { margin: 6px 0; padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; line-height: 1.35; }
 .you { background: #1d2a3a; margin-left: 18%; }
@@ -288,33 +297,105 @@ function send(target) {
         if (res.auto_created_description) badge.title = res.auto_created_description;
         pending.appendChild(badge);
       }
-      last = {prompt: t.replace(/^[/](grok|claude)\s*/i, ''), response: res.reply || '', index: res.index || ''};
-      var fb = document.createElement('div');
-      fb.className = 'fb';
-      var g = document.createElement('button');
-      g.className = 'good'; g.innerText = '👍 Good';
-      g.onclick = function(){ feedback('good', last, fb); };
-      var c = document.createElement('button');
-      c.innerText = '✏️ Correct';
-      c.onclick = function(){ feedback('correction', last, fb); };
-      fb.appendChild(g); fb.appendChild(c);
-      pending.appendChild(fb);
+      var item = {prompt: t.replace(/^[/](grok|claude)\s*/i, ''), response: res.reply || '', index: res.index || ''};
+      attachFeedback(pending, item);
       document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
       refresh();
     })
     .catch(function(e){ pending.childNodes[0].nodeValue = 'Request failed: ' + e; });
 }
-function feedback(kind, item, fb) {
-  if (!item) return;
-  var correction = "";
-  if (kind === 'correction') {
-    correction = prompt('What should it have said?') || "";
-    if (!correction.trim()) return;
-  }
-  fetch('/api/feedback', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({type: kind, prompt: item.prompt, response: item.response, correction: correction, index: item.index})})
-    .then(function(r){ return r.json(); })
-    .then(function(res){ fb.innerHTML = '<span class="small">' + esc(res.saved ? 'Saved for ' + res.index : (res.error || 'not saved')) + '</span>'; });
+function postJSON(url, body) {
+  return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
+    .then(function(r){ return r.json(); });
+}
+function attachFeedback(div, item) {
+  var fb = document.createElement('div');
+  fb.className = 'fb';
+  var g = document.createElement('button');
+  g.className = 'mini good'; g.innerText = 'Good';
+  var b = document.createElement('button');
+  b.className = 'mini bad'; b.innerText = 'Bad';
+  var status = document.createElement('span');
+  status.className = 'small';
+  g.onclick = function(){ rate('good', item, g, b, status, div); };
+  b.onclick = function(){ rate('bad', item, g, b, status, div); };
+  fb.appendChild(g); fb.appendChild(b); fb.appendChild(status);
+  div.appendChild(fb);
+  div._fb = fb;
+}
+function rate(kind, item, g, b, status, div) {
+  postJSON('/api/feedback', {type: kind, prompt: item.prompt, response: item.response, index: item.index})
+    .then(function(res) {
+      if (!res.saved) { status.innerText = res.error || 'not saved'; return; }
+      g.className = 'mini good' + (kind === 'good' ? ' on' : '');
+      b.className = 'mini bad' + (kind === 'bad' ? ' on' : '');
+      status.innerText = kind === 'good' ? 'Saved as good' : 'Saved as bad';
+      if (kind === 'bad') showFixStrip(div, item);
+      else if (div && div._strip) { div._strip.parentNode.removeChild(div._strip); div._strip = null; }
+    })
+    .catch(function(e){ status.innerText = 'Feedback failed: ' + e; });
+}
+function showFixStrip(div, item) {
+  if (div._strip) return;
+  var strip = document.createElement('div');
+  strip.className = 'fixstrip';
+  var note = document.createElement('span');
+  note.className = 'small';
+  note.innerText = 'Have Grok or Claude fix it:';
+  strip.appendChild(note);
+  var buttons = [];
+  [['output', 'grok', 'Fix output (Grok)'], ['output', 'claude', 'Fix output (Claude)'],
+   ['model', 'grok', 'Fix model (Grok)'], ['model', 'claude', 'Fix model (Claude)']].forEach(function(spec) {
+    var btn = document.createElement('button');
+    btn.className = 'mini ' + spec[1];
+    btn.innerText = spec[2];
+    btn.onclick = function(){ runFix(spec[0], spec[1], item, strip, buttons, note); };
+    buttons.push(btn);
+    strip.appendChild(btn);
+  });
+  div.appendChild(strip);
+  div._strip = strip;
+  document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
+}
+function runFix(mode, provider, item, strip, buttons, note) {
+  var label = provider === 'grok' ? 'Grok' : 'Claude';
+  buttons.forEach(function(x){ x.disabled = true; });
+  note.className = 'small';
+  note.innerText = 'Asking ' + label + (mode === 'output' ? ' to fix the output...' : ' to fix the model...');
+  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index})
+    .then(function(res) {
+      buttons.forEach(function(x){ x.disabled = false; });
+      if (!res.ok) {
+        note.className = 'small fixerr';
+        note.innerText = res.error || 'Fix failed';
+        return;
+      }
+      note.innerText = mode === 'output' ? ('Fixed output from ' + label + ' saved for ' + res.index) : ('Model fix from ' + label + ' applied to ' + res.index);
+      var m;
+      if (mode === 'output') {
+        m = addMsg('bot', res.reply || '');
+        m.className += ' fixmsg';
+        var meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.innerText = (res.source || label) + ' | index ' + (res.index || '-') + ((res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '');
+        m.appendChild(meta);
+        if (res.overlays && res.overlays.length) renderOverlays(res.overlays);
+        attachFeedback(m, {prompt: item.prompt, response: res.reply || '', index: res.index || item.index});
+      } else {
+        m = addMsg('bot', res.summary || 'Model updated.');
+        m.className += ' fixmsg';
+        var meta2 = document.createElement('div');
+        meta2.className = 'meta';
+        meta2.innerText = (res.source || label) + ' | index ' + (res.index || '-');
+        m.appendChild(meta2);
+      }
+      refresh();
+    })
+    .catch(function(e){
+      buttons.forEach(function(x){ x.disabled = false; });
+      note.className = 'small fixerr';
+      note.innerText = 'Fix failed: ' + e;
+    });
 }
 document.getElementById('msg').addEventListener('keypress', function(e) {
   if (e.key === 'Enter' || e.keyCode === 13) send('local');
@@ -402,6 +483,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/feedback":
             self._feedback(data)
             return
+        if path == "/api/fix":
+            self._fix(data)
+            return
         if path == "/api/index":
             self._index(data)
             return
@@ -469,8 +553,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _feedback(self, data):
         kind = data.get("type") or "good"
-        if kind not in ("good", "correction"):
-            self._json({"saved": False, "error": "type must be good or correction"}, 400)
+        if kind not in ("good", "bad", "correction"):
+            self._json({"saved": False, "error": "type must be good or bad"}, 400)
             return
         index_id = data.get("index") or (weight_index.get_active() or {}).get("id") or "general"
         entry = weight_index.get_index(index_id)
@@ -480,6 +564,10 @@ class Handler(BaseHTTPRequestHandler):
             "prompt": str(data.get("prompt") or ""),
             "response": str(data.get("response") or ""),
         }
+        if kind in ("good", "bad"):
+            rec["rating"] = kind
+        if kind == "bad":
+            rec["bad_reply"] = rec["response"]
         if kind == "correction":
             rec["correction"] = str(data.get("correction") or "")
             if not rec["correction"].strip():
@@ -487,6 +575,41 @@ class Handler(BaseHTTPRequestHandler):
                 return
         path = weight_index.record_example(index_id, rec)
         self._json({"saved": True, "index": index_id, "path": path})
+
+    def _fix(self, data):
+        """Explicit Grok/Claude fix. Only reached when a fix button is clicked."""
+        mode = str(data.get("mode") or "").strip().lower()
+        provider = str(data.get("provider") or "").strip().lower()
+        if mode not in ("output", "model"):
+            self._json({"ok": False, "error": "mode must be output or model"}, 400)
+            return
+        if provider not in ("grok", "claude"):
+            self._json({"ok": False, "error": "provider must be grok or claude"}, 400)
+            return
+        prompt = str(data.get("prompt") or "")
+        bad_reply = str(data.get("response") or data.get("bad_reply") or "")
+        index_id = data.get("index") or None
+        dets = VISION.get_latest_detections() if VISION else None
+        img = None
+        if VISION is not None:
+            try:
+                img = VISION.get_latest_raw_jpeg(max_width=512, quality=80)
+            except Exception:
+                img = None
+        try:
+            result = agent_router.supervised_fix(
+                mode, provider, prompt, bad_reply, index_id=index_id,
+                image_jpeg=img, detections=dets,
+            )
+        except Exception as e:
+            result = {"ok": False, "mode": mode, "provider": provider, "error": "Fix failed: %s" % e}
+        if result.get("ok") and mode == "output" and result.get("overlays"):
+            set_overlays(result["overlays"])
+        if result.get("ok") and mode == "output" and result.get("reply"):
+            with HISTORY_LOCK:
+                HISTORY.append({"role": "assistant", "content": result["reply"]})
+                del HISTORY[:-8]
+        self._json(result)
 
     def _index(self, data):
         if data.get("add"):

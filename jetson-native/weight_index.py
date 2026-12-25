@@ -417,7 +417,8 @@ def load_examples(index_id):
 def recent_corrections(index_id, limit=3):
     """Last few high-signal records: user corrections first, then 'good' confirmations."""
     records = load_examples(index_id)
-    corrections = [r for r in records if r.get("type") == "correction" and r.get("correction")]
+    corrections = [r for r in records if r.get("type") in ("correction", "teacher_correction")
+                   and (r.get("correction") or r.get("corrected_reply"))]
     goods = [r for r in records if r.get("type") == "good" and r.get("response")]
     picked = corrections[-limit:]
     if len(picked) < limit:
@@ -431,8 +432,8 @@ def few_shot_messages(index_id, limit=3):
         prompt = (r.get("prompt") or "").strip()
         if not prompt:
             continue
-        if r.get("type") == "correction":
-            answer = (r.get("correction") or "").strip()
+        if r.get("type") in ("correction", "teacher_correction"):
+            answer = (r.get("correction") or r.get("corrected_reply") or "").strip()
         else:
             answer = (r.get("response") or "").strip()
         if not answer:
@@ -678,6 +679,91 @@ def count_auto_indices():
         if entry.get("auto_created"):
             n += 1
     return n
+
+MAX_PROMPT_HISTORY = 20
+
+
+def update_index_config(index_id, system_prompt=None, keywords=None, overlay_hint=None,
+                        source="", diagnosis="", provider=""):
+    """Atomically update one index's system_prompt / keywords / overlay_hint.
+
+    Before changing anything, the previous system_prompt (plus keywords and
+    overlay_hint) is appended to the entry's "prompt_history" list, and the
+    previous system_prompt is also kept in "previous_system_prompt", so nothing
+    is lost. Fields passed as None are left unchanged.
+
+    Returns {"ok": bool, "entry": dict or None, "changed": [field names],
+             "previous_system_prompt": str, "error": str or None}.
+    """
+    ensure_index()
+    with _LOCK:
+        data = _read()
+        found = None
+        for entry in data["adapters"]:
+            if entry.get("id") == index_id or entry.get("name") == index_id:
+                found = entry
+                break
+        if found is None:
+            return {"ok": False, "entry": None, "changed": [],
+                    "previous_system_prompt": "", "error": "unknown index: %s" % index_id}
+
+        old_prompt = found.get("system_prompt") or ""
+        old_keywords = list(found.get("keywords") or [])
+        old_hint = found.get("overlay_hint") or ""
+        changed = []
+
+        new_prompt = None
+        if system_prompt is not None:
+            new_prompt = str(system_prompt).strip()
+            if new_prompt and new_prompt != old_prompt:
+                changed.append("system_prompt")
+            else:
+                new_prompt = None
+
+        new_keywords = None
+        if keywords is not None:
+            cleaned = _clean_keywords(keywords)[:24]
+            if cleaned and cleaned != old_keywords:
+                new_keywords = cleaned
+                changed.append("keywords")
+
+        new_hint = None
+        if overlay_hint is not None:
+            h = str(overlay_hint).strip()
+            if h and h != old_hint:
+                new_hint = h
+                changed.append("overlay_hint")
+
+        if not changed:
+            return {"ok": True, "entry": found, "changed": [],
+                    "previous_system_prompt": old_prompt, "error": None}
+
+        history = found.get("prompt_history")
+        if not isinstance(history, list):
+            history = []
+        history.append({
+            "time": _iso_now(),
+            "system_prompt": old_prompt,
+            "keywords": old_keywords,
+            "overlay_hint": old_hint,
+            "source": source or "",
+            "provider": provider or "",
+            "diagnosis": diagnosis or "",
+            "changed": list(changed),
+        })
+        found["prompt_history"] = history[-MAX_PROMPT_HISTORY:]
+        if "system_prompt" in changed:
+            found["previous_system_prompt"] = old_prompt
+            found["system_prompt"] = new_prompt
+        if "keywords" in changed:
+            found["keywords"] = new_keywords
+        if "overlay_hint" in changed:
+            found["overlay_hint"] = new_hint
+        found["updated_at"] = _iso_now()
+        _write(data)
+        return {"ok": True, "entry": found, "changed": changed,
+                "previous_system_prompt": old_prompt, "error": None}
+
 
 if __name__ == "__main__":
     ensure_index()

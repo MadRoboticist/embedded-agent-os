@@ -1217,6 +1217,365 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
         }
 
 
+# ---------------------------------------------------------------- supervised fixes
+# Grok / Claude are called here ONLY from an explicit fix button click
+# (POST /api/fix). Rating a reply "Bad" never calls them.
+
+
+def _get_xai_key():
+    if os.path.exists(XAI_KEY_PATH):
+        with open(XAI_KEY_PATH) as f:
+            key = f.read().strip()
+        if key:
+            return key
+    raise RuntimeError(
+        "No Grok (xAI) API key found. Save it on the Jetson with: "
+        "mkdir -p ~/.config/agent && echo 'xai-...' > ~/.config/agent/xai_key && chmod 600 ~/.config/agent/xai_key"
+    )
+
+
+def provider_key_available(provider):
+    try:
+        if provider == "grok":
+            _get_xai_key()
+        elif provider == "claude":
+            _get_anthropic_key()
+        else:
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900):
+    """Single explicit call to Grok or Claude. Returns the raw text reply."""
+    provider = (provider or "").strip().lower()
+    if provider == "grok":
+        key = _get_xai_key()
+        if image_jpeg:
+            content = [
+                {"type": "image_url", "image_url": {"url": _image_data_uri(image_jpeg)}},
+                {"type": "text", "text": user_text},
+            ]
+            model = XAI_VISION_MODEL
+        else:
+            content = user_text
+            model = XAI_MODEL
+        data = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": content},
+            ],
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+        }
+        result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=90)
+        try:
+            return (result["choices"][0]["message"]["content"] or "").strip()
+        except (KeyError, IndexError, TypeError):
+            raise RuntimeError("unexpected Grok reply: %s" % str(result)[:200])
+
+    if provider == "claude":
+        key = _get_anthropic_key()
+        if image_jpeg:
+            content = [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": base64.b64encode(image_jpeg).decode("ascii"),
+                    },
+                },
+                {"type": "text", "text": user_text},
+            ]
+        else:
+            content = user_text
+        data = {
+            "model": CLAUDE_MODEL,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0.2,
+        }
+        headers = {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        result = _post_json(ANTHROPIC_URL, data, headers=headers, timeout=90)
+        parts = []
+        for b in result.get("content") or []:
+            if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
+                parts.append(b["text"])
+        raw = "\n".join(parts).strip()
+        if not raw:
+            raise RuntimeError("unexpected Claude reply: %s" % str(result)[:200])
+        return raw
+
+    raise RuntimeError("provider must be grok or claude")
+
+
+def _extract_json_object(text):
+    """Find the first JSON object in a model reply (tolerates code fences / prose)."""
+    if not text:
+        return None
+    decoder = json.JSONDecoder()
+    cleaned = re.sub(r",\s*([}\]])", r"\1", text)
+    pos = cleaned.find("{")
+    while pos >= 0:
+        try:
+            obj, _end = decoder.raw_decode(cleaned, pos)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+        pos = cleaned.find("{", pos + 1)
+    return None
+
+
+def _index_is_visual(entry, prompt):
+    tools = entry.get("tools") or []
+    iid = entry.get("id") or ""
+    return ("camera" in tools) or iid.startswith("vision") or bool(entry.get("overlay_hint")) \
+        or _has_word(prompt, VISION_WORDS) or _has_word(prompt, OVERLAY_WORDS)
+
+
+def _provider_label(provider):
+    return "Grok" if provider == "grok" else "Claude"
+
+
+def _resolve_index(index_id):
+    entry = weight_index.get_index(index_id) if index_id else None
+    if entry is None:
+        entry = weight_index.get_active() or {}
+    return entry, (entry.get("id") or "general")
+
+
+def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None):
+    """Ask Grok/Claude for the corrected answer to a reply rated Bad.
+
+    Logs a teacher correction with bad_reply + corrected_reply.
+    Returns a dict suitable for JSON. Never raises for provider errors.
+    """
+    provider = (provider or "").strip().lower()
+    entry, index_id = _resolve_index(index_id)
+    visual = _index_is_visual(entry, prompt)
+    system = (
+        "You are a teacher correcting a small local model running on a Jetson TX1 robot. "
+        "The local model's answer was rated bad by the user. Write the corrected answer "
+        "the local model should have given: accurate, brief (one to three sentences), and "
+        "directly answering the user. Reply with only the corrected answer."
+    )
+    if visual and image_jpeg:
+        system = system + "\n" + OVERLAY_INSTRUCTIONS
+    lines = [
+        "Task index: %s" % index_id,
+        "Index description: %s" % (entry.get("description") or ""),
+        "Index system prompt: %s" % (entry.get("system_prompt") or ""),
+    ]
+    if entry.get("overlay_hint"):
+        lines.append("Overlay hint: %s" % entry.get("overlay_hint"))
+    lines.append("")
+    lines.append("User prompt: %s" % prompt)
+    if detections is not None and visual:
+        lines.append(_detections_text(detections))
+    lines.append("")
+    lines.append("Bad local reply: %s" % (bad_reply or "(empty)"))
+    if image_jpeg:
+        lines.append("")
+        lines.append("The attached image is the live camera snapshot at the time of the request.")
+    try:
+        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=700)
+    except Exception as e:
+        return {"ok": False, "mode": "output", "provider": provider, "index": index_id,
+                "error": "%s fix failed: %s" % (_provider_label(provider), e)}
+    corrected, overlays = parse_overlays(raw)
+    if not corrected:
+        return {"ok": False, "mode": "output", "provider": provider, "index": index_id,
+                "error": "%s returned an empty correction." % _provider_label(provider)}
+    source = "%s_fix_output" % provider
+    path = weight_index.record_example(index_id, {
+        "type": "teacher_correction",
+        "source": source,
+        "provider": provider,
+        "prompt": prompt,
+        "response": bad_reply,
+        "bad_reply": bad_reply,
+        "corrected_reply": corrected,
+        "correction": corrected,
+        "overlays": overlays,
+        "had_image": bool(image_jpeg),
+    })
+    return {
+        "ok": True,
+        "mode": "output",
+        "provider": provider,
+        "source": source,
+        "index": index_id,
+        "reply": corrected,
+        "overlays": overlays,
+        "saved": True,
+        "path": path,
+    }
+
+
+def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None):
+    """Ask Grok/Claude to diagnose a Bad reply and patch the index config.
+
+    Applies system_prompt / keywords / overlay_hint atomically (previous prompt
+    kept in prompt_history) and logs a model_fix record.
+    """
+    provider = (provider or "").strip().lower()
+    entry, index_id = _resolve_index(index_id)
+    prog = weight_index.index_progress(entry) if entry else {}
+    config = {
+        "id": index_id,
+        "description": entry.get("description") or "",
+        "system_prompt": entry.get("system_prompt") or "",
+        "keywords": list(entry.get("keywords") or []),
+        "overlay_hint": entry.get("overlay_hint") or "",
+        "example_count": prog.get("example_count", 0),
+        "lora_path": prog.get("lora_path"),
+    }
+    system = (
+        "You are an expert at improving small local language/vision models (about 0.5B parameters) "
+        "that run on a Jetson TX1 robot. Each task index has its own system prompt, routing keywords, "
+        "and optional overlay hint. The user rated the local model's answer bad. Diagnose why the "
+        "small model failed for this index and propose a better configuration.\n"
+        "Reply with ONLY a JSON object with these keys:\n"
+        '{"diagnosis": "1-2 sentences on why it failed", '
+        '"system_prompt": "improved full system prompt for this index", '
+        '"keywords": ["optional", "updated", "routing", "keywords"], '
+        '"overlay_hint": "optional updated overlay hint", '
+        '"retrain_recommended": true or false, '
+        '"training_note": "short note on whether more examples or LoRA retraining is recommended"}\n'
+        "Keep the improved system prompt concise and concrete, suited to a tiny model. "
+        "Omit keywords or overlay_hint if they do not need to change."
+    )
+    lines = [
+        "Current index config:",
+        json.dumps(config, indent=2),
+        "",
+        "User prompt: %s" % prompt,
+    ]
+    if detections is not None and _index_is_visual(entry, prompt):
+        lines.append(_detections_text(detections))
+    lines.append("Bad local reply: %s" % (bad_reply or "(empty)"))
+    if image_jpeg:
+        lines.append("The attached image is the live camera snapshot at the time of the request.")
+    try:
+        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=1200)
+    except Exception as e:
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
+                "error": "%s fix failed: %s" % (_provider_label(provider), e)}
+    patch = _extract_json_object(raw)
+    if patch is None:
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
+                "error": "%s did not return a JSON patch. Nothing was changed." % _provider_label(provider),
+                "raw": raw[:500]}
+
+    new_prompt = patch.get("system_prompt")
+    if not isinstance(new_prompt, str):
+        new_prompt = None
+    new_keywords = patch.get("keywords")
+    if isinstance(new_keywords, str):
+        new_keywords = [k for k in re.split(r"[,\n]", new_keywords)]
+    if not isinstance(new_keywords, list):
+        new_keywords = None
+    new_hint = patch.get("overlay_hint")
+    if not isinstance(new_hint, str):
+        new_hint = None
+    diagnosis = str(patch.get("diagnosis") or "").strip()
+    training_note = str(patch.get("training_note") or "").strip()
+    retrain = patch.get("retrain_recommended")
+    if isinstance(retrain, str):
+        retrain = retrain.strip().lower() in ("true", "yes", "1")
+    retrain = bool(retrain) if retrain is not None else None
+
+    source = "%s_fix_model" % provider
+    upd = weight_index.update_index_config(
+        index_id,
+        system_prompt=new_prompt,
+        keywords=new_keywords,
+        overlay_hint=new_hint,
+        source=source,
+        diagnosis=diagnosis,
+        provider=provider,
+    )
+    if not upd.get("ok"):
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
+                "error": upd.get("error") or "could not update index"}
+    changed = upd.get("changed") or []
+    updated_entry = upd.get("entry") or {}
+    path = weight_index.record_example(index_id, {
+        "type": "model_fix",
+        "source": source,
+        "provider": provider,
+        "prompt": prompt,
+        "response": bad_reply,
+        "bad_reply": bad_reply,
+        "diagnosis": diagnosis,
+        "changed": changed,
+        "previous_system_prompt": upd.get("previous_system_prompt") or "",
+        "system_prompt": updated_entry.get("system_prompt") or "",
+        "keywords": list(updated_entry.get("keywords") or []),
+        "overlay_hint": updated_entry.get("overlay_hint") or "",
+        "retrain_recommended": retrain,
+        "training_note": training_note,
+        "had_image": bool(image_jpeg),
+    })
+
+    label = _provider_label(provider)
+    summary = ["Model fix by %s for index '%s'." % (label, index_id)]
+    if diagnosis:
+        summary.append("Diagnosis: " + diagnosis)
+    if "system_prompt" in changed:
+        summary.append("System prompt updated (previous prompt saved in prompt_history).")
+        summary.append("New system prompt: " + (updated_entry.get("system_prompt") or ""))
+    if "keywords" in changed:
+        summary.append("Keywords updated: " + ", ".join(updated_entry.get("keywords") or []))
+    if "overlay_hint" in changed:
+        summary.append("Overlay hint updated: " + (updated_entry.get("overlay_hint") or ""))
+    if not changed:
+        summary.append("No config changes were needed; the index was left as it was.")
+    if retrain is True:
+        summary.append("Training: more examples / LoRA retraining recommended." + (" " + training_note if training_note else ""))
+    elif retrain is False:
+        summary.append("Training: retraining not needed right now." + (" " + training_note if training_note else ""))
+    elif training_note:
+        summary.append("Training: " + training_note)
+    return {
+        "ok": True,
+        "mode": "model",
+        "provider": provider,
+        "source": source,
+        "index": index_id,
+        "changed": changed,
+        "diagnosis": diagnosis,
+        "retrain_recommended": retrain,
+        "training_note": training_note,
+        "system_prompt": updated_entry.get("system_prompt") or "",
+        "previous_system_prompt": upd.get("previous_system_prompt") or "",
+        "summary": "\n".join(summary),
+        "saved": True,
+        "path": path,
+    }
+
+
+def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None):
+    mode = (mode or "").strip().lower()
+    provider = (provider or "").strip().lower()
+    if provider not in ("grok", "claude"):
+        return {"ok": False, "error": "provider must be grok or claude"}
+    if mode == "output":
+        return fix_output(provider, prompt, bad_reply, index_id, image_jpeg, detections)
+    if mode == "model":
+        return fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections)
+    return {"ok": False, "error": "mode must be output or model"}
+
+
 if __name__ == "__main__":
     msg = " ".join(sys.argv[1:]) or "Hello"
     print(json.dumps(handle_chat(msg), indent=2))
