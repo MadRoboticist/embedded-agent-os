@@ -173,6 +173,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls .left > * { flex: 0 0 auto; }
   body.phone-tab-controls .video { position: sticky; top: 0; z-index: 7; border-radius: 0; }
   body.phone-tab-controls .phonetabs { position: sticky; top: 28vh; z-index: 7; margin: 0; }
+  body.phone-tab-chat #speechRow, body.phone-tab-training #speechRow { display: none !important; }
   body.phone-tab-controls .pills, body.phone-tab-controls #robotPanel { margin: 0; }
   body.phone-tab-controls #trainMonitor { display: none !important; }
   body.phone-tab-controls .right { flex: 0 0 auto; overflow: visible; }
@@ -214,6 +215,13 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #robotArms .small { grid-column: 1 / 3; text-align: center; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
+#speechRow input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
+#speechWake { width: 90px; padding: 4px 6px; display: inline-block; }
+.fb.mine button.mini { padding: 2px 9px; font-size: 12px; opacity: .8; }
+.fb.mine input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
+#speechBar { display: none; margin: 4px 0; }
+#speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
+#speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
 #robotPad button, #robotArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 719px) {
@@ -244,6 +252,13 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
   </div>
   <div class="small" id="detStatus"></div>
+  <div id="speechRow" class="small" style="display:none; margin:4px 0;">
+    <label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"> Listen for</label>
+    <input id="speechWake" size="9" maxlength="30" title="The word he answers to" autocomplete="off" onchange="speechSet({wake: this.value})">
+    <label title="What he hears waits in the text box until you press Send"><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"> Check before sending</label>
+    <span id="speechLevel"><span></span></span>
+    <span id="speechInfo"></span>
+  </div>
   <div id="robotPanel">
     <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
       <strong style="font-size:14px;">Robot</strong>
@@ -364,6 +379,12 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <span class="small" id="modelSelStatus"></span>
   </div>
   <div id="chat"></div>
+  <div id="speechBar" class="small">
+    <span id="speechBarText"></span>
+    <button class="mini" id="speechUse" onclick="voiceUse()">Use it</button>
+    <button class="mini bad" id="speechBad" onclick="voiceWrong()" title="Not what I said. Clears it.">Wrong</button>
+    <button class="mini good" id="speechFix" onclick="voiceFix()" title="Send the corrected text, and use it whenever he hears this again">Send and remember fix</button>
+  </div>
   <div class="row" id="sendRow">
     <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
     <button onclick="send('local')">Send</button>
@@ -945,21 +966,23 @@ function switchIndex() {
   fetch('/api/index', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({index: v})})
     .then(function(r){ return r.json(); }).then(function(){ refresh(); });
 }
-function send(target) {
+function send(target, voiceWhat) {
   var inp = document.getElementById('msg');
   var t = inp.value.trim();
   if (!t) return;
+  var heard = null;
+  if (voice && voice.used) { heard = voice.heard; voiceTell(voiceWhat || 'sent', t); voice = null; voiceDraw(); }
   inp.value = '';
   var askApi = (target === 'api' || target === 'grok' || target === 'claude' || target === true);
   var slashProv = slashProviderOf(t);
   chatBusy++;
   var sendConv = convId;
-  addMsg('you', t);
+  var mine = addMsg('you', t);
   var waitProv = slashProv ? (slashProv === 'api' ? apiSel.provider : slashProv) : (askApi ? apiSel.provider : '');
   var waitTxt = waitProv ? ('Asking ' + providerLabel(waitProv) + '...') : 'Thinking locally...';
   var pending = addMsg('bot', waitTxt);
   fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({message: t, ask_api: askApi, provider: askApi ? apiSel.provider : null, index: manualIndex || null,
+    body: JSON.stringify({message: t, heard: heard, ask_api: askApi, provider: askApi ? apiSel.provider : null, index: manualIndex || null,
       conversation_id: sendConv || null})})
     .then(function(r){ return r.json(); })
     .then(function(res) {
@@ -998,6 +1021,7 @@ function send(target) {
       var item = {prompt: stripCmd(t), response: res.reply || '', index: res.index || '',
         message_id: res.assistant_message_id || null, conversation_id: res.conversation_id || sendConv || null};
       attachFeedback(pending, item);
+      if (res.user_message_id) attachMine(mine, {id: res.user_message_id, content: t, heard: heard}, item.conversation_id);
       document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
       if (res.train_job_id) watchJobSaved(res.train_job_id);
       chatDone();
@@ -1246,6 +1270,79 @@ function relTime(ts) {
   var dt = new Date(ts * 1000);
   return dt.toLocaleDateString();
 }
+// Correct your own message afterwards, or keep it out of the training data.
+var editingMine = false;
+function attachMine(div, m, cid) {
+  if (!m.id) return;
+  var info = [];
+  if (m.heard) info.push('Spoken');
+  if (m.original) info.push('was \u201c' + m.original + '\u201d');
+  if (m.heard_right) info.push('heard right');
+  if (m.no_training) info.push('not used for training');
+  var meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.innerText = info.join(' \u00b7 ');
+  if (info.length) div.appendChild(meta);
+  var bar = document.createElement('div');
+  bar.className = 'fb mine';
+  var button = function(text, title, fn) {
+    var b = document.createElement('button');
+    b.className = 'mini'; b.innerText = text; b.title = title; b.onclick = fn;
+    bar.appendChild(b);
+  };
+  var tell = function(o) {
+    o.conversation_id = cid; o.message_id = m.id;
+    return postJSON('/api/conversation/message', o).then(function(res) {
+      if (!res.ok) alert(res.error || 'Could not save');
+      loadConversation(null);
+      return res;
+    }).catch(function(e) { alert('Could not save: ' + e); });
+  };
+  if (m.heard && !m.heard_right && !m.original) button('Heard right', 'The microphone got this right', function() { tell({heard_right: true}); });
+  button('Fix', 'Correct what I said', function() { editMine(div, bar, m, tell); });
+  button(m.no_training ? 'Use for training' : "Don't train on this", 'Applies to this message and its reply', function() { tell({train: !!m.no_training}); });
+  div.appendChild(bar);
+}
+function editMine(div, bar, m, tell) {
+  var box = document.createElement('input');
+  box.value = m.content || '';
+  bar.innerHTML = '';
+  bar.appendChild(box);
+  var keep = null;
+  if (m.heard) {
+    var label = document.createElement('label');
+    label.className = 'small';
+    keep = document.createElement('input');
+    keep.type = 'checkbox'; keep.checked = true;
+    label.appendChild(keep);
+    label.appendChild(document.createTextNode(' He misheard: correct this every time'));
+    bar.appendChild(label);
+  }
+  editingMine = true;                                  // no redraw while someone types here
+  var done = function(again) {
+    var t = box.value.trim();
+    editingMine = false;
+    if (!t || (t === m.content && !again)) { loadConversation(null); return; }
+    tell({text: t, remember: !!(keep && keep.checked)}).then(function(res) {
+      if (!again || !res || !res.ok) return;
+      var inp = document.getElementById('msg'), old = inp.value;
+      voiceClear();
+      inp.value = t;
+      send('local');
+      inp.value = old;
+    });
+  };
+  [['Save', false], ['Save and send again', true]].forEach(function(x) {
+    var b = document.createElement('button');
+    b.className = 'mini'; b.innerText = x[0]; b.onclick = function() { done(x[1]); };
+    bar.appendChild(b);
+  });
+  var c = document.createElement('button');
+  c.className = 'mini'; c.innerText = 'Cancel';
+  c.onclick = function() { editingMine = false; loadConversation(null); };
+  bar.appendChild(c);
+  box.focus();
+}
 function stripCmd(t) {
   return String(t || '').replace(/^[/](openrouter|openai|gemini|base44|grok|claude|api)(?=$|[\s:,-])[\s:,-]*/i, '');
 }
@@ -1267,6 +1364,8 @@ function metaLine(m) {
 }
 function renderConversation(conv) {
   if (!conv) return;
+  if (editingMine && conv.id === convId) return;
+  editingMine = false;
   var chat = document.getElementById('chat');
   var nearBottom = (chat.scrollHeight - chat.scrollTop - chat.clientHeight) < 60;
   while (chat.firstChild) chat.removeChild(chat.firstChild);
@@ -1282,7 +1381,7 @@ function renderConversation(conv) {
   msgs.forEach(function(m) {
     if (m.role === 'user') {
       lastUser = stripCmd(m.content);
-      addMsg('you', m.content || '');
+      attachMine(addMsg('you', m.content || ''), m, conv.id);
       return;
     }
     var div = addMsg('bot', m.content || '');
@@ -2228,6 +2327,78 @@ function robotStartHold(btn, id) {
   document.addEventListener('visibilitychange', function() { if (document.hidden) robotStopHold(); });
 })();
 robotPoll();
+// What he heard waits in the text box. voice is the item shown there or above it.
+var voice = null, voiceSeen = 0;
+function speechSet(o) {
+  postJSON('/api/speech', o).then(function(res) {
+    if (res && res.ok === false) alert(res.error);
+      speechPoll();
+  }).catch(speechPoll);
+}
+function voiceTell(what, text) {
+  return postJSON('/api/speech', {what: what, id: voice.id, text: text || ''}).catch(function() {});
+}
+function voiceDraw() {
+  var box = document.getElementById('msg');
+  document.getElementById('speechBar').style.display = voice ? 'block' : 'none';
+  if (!voice) return;
+  var show = function(id, on) { document.getElementById(id).style.display = on ? '' : 'none'; };
+  var edited = voice.used && box.value.trim() !== voice.text && box.value.trim() !== '';
+  document.getElementById('speechBarText').innerText = 'Heard: \u201c' + voice.heard + '\u201d';
+  show('speechUse', !voice.used);
+  show('speechFix', edited);
+}
+function voiceUse() {
+  var box = document.getElementById('msg');
+  box.value = voice.text;
+  voice.used = true;
+  voiceDraw();
+  box.focus();
+}
+function voiceClear() {
+  var box = document.getElementById('msg');
+  if (voice && voice.used && box.value.trim() === voice.text) box.value = '';
+  voice = null;
+  voiceDraw();
+}
+function voiceWrong() {
+  voiceTell('bad');
+  if (voice.used) document.getElementById('msg').value = '';
+  voiceClear();
+}
+function voiceFix() {
+  if (!document.getElementById('msg').value.trim()) return;
+  send('local', 'fix');
+}
+function voiceItem(item) {
+  if (!item) { if (voice) voiceClear(); return; }      // handled on another page
+  if (item.id === voiceSeen) return;
+  var first = voiceSeen === 0;
+  voiceSeen = item.id;
+  if (first && item.age > 60) return;
+  var box = document.getElementById('msg');
+  var free = box.value.trim() === '' || (voice && voice.used && box.value.trim() === voice.text);
+  voice = item;
+  voice.used = free;                                   // never overwrite what someone is typing
+  if (voice.used) box.value = item.text;
+  voiceDraw();
+}
+document.getElementById('msg').addEventListener('input', voiceDraw);
+function speechPoll() {
+  if (agentStopped) return;
+  fetch('/api/speech/status').then(function(r) { return r.json(); }).then(function(s) {
+    document.getElementById('speechRow').style.display = s.mic ? '' : 'none';
+    voiceItem(s.item || null);
+    if (!s.mic) return;
+    document.getElementById('speechOn').checked = s.on;
+    document.getElementById('speechCheck').checked = !s.auto;
+    var wake = document.getElementById('speechWake');
+    if (document.activeElement !== wake) wake.value = s.wake;
+    document.getElementById('speechLevel').firstChild.style.width = (s.level || 0) + '%';
+    document.getElementById('speechInfo').innerText = !s.on ? '' : s.note || (s.heard ? '\u201c' + s.heard + '\u201d' : s.mic);
+  }).catch(function() {});
+}
+setInterval(speechPoll, 1000);
 setInterval(robotPoll, 1000);
 
 setDesktopTab(storedDesktopTab(), false);

@@ -17,6 +17,7 @@ Python 3.6 compatible. Stdlib only.
 import os
 import re
 import sys
+import glob
 import json
 import tempfile
 import base64
@@ -3311,19 +3312,50 @@ def router_train_every():
 
 
 def _router_records():
-    return weight_index.load_examples("router")
+    return weight_index.load_examples("router", excluded=True)
 
 
 def _rewrite_router_records(records):
-    path = weight_index._examples_path("router")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        for r in records:
-            f.write(json.dumps(r) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    weight_index.rewrite_examples("router", records)
+
+
+def exclude_from_training(prompt, reply, since, excluded=True):
+    """Mark everything recorded from one chat message, so that no training uses it. excluded=False
+    undoes that. Weights that were already trained on it do not change. Returns the number of records."""
+    norm = normalize_route_text(prompt)
+    if not norm:
+        return 0
+    reply = (reply or "").strip()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(since - 1))
+
+    def matches(r):
+        kind = r.get("type")
+        if kind == "router_example":
+            return r.get("norm") == norm
+        if kind == "web_learn_example":     # "learn about cats"
+            topic = normalize_route_text(r.get("topic"))
+            return bool(topic) and (" %s " % topic) in (" %s " % norm) and str(r.get("time") or "") >= stamp
+        said = r.get("failed_prompt") if kind == "fix_model_example" else r.get("prompt")
+        return normalize_route_text(said) == norm and \
+            reply in ((r.get("response") or "").strip(), (r.get("bad_reply") or "").strip())
+
+    n = 0
+    with _ROUTER_LOG_LOCK, weight_index._LOCK:
+        for path in glob.glob(os.path.join(weight_index.DATASETS_DIR, "*.jsonl")):
+            index_id = os.path.basename(path)[:-len(".jsonl")]
+            if index_id == "driving":
+                continue
+            records = weight_index.load_examples(index_id, excluded=True)
+            hits = [r for r in records if isinstance(r, dict) and bool(r.get("excluded")) != excluded and matches(r)]
+            for r in hits:
+                if excluded:
+                    r["excluded"] = True
+                else:
+                    r.pop("excluded")
+            if hits:
+                weight_index.rewrite_examples(index_id, records)
+                n += len(hits)
+    return n
 
 
 def record_routing_example(user_text, target_index, use_vision, source="route"):
@@ -3350,7 +3382,8 @@ def record_routing_example(user_text, target_index, use_vision, source="route"):
         replaced = False
         for r in records:
             if r.get("type") == "router_example" and r.get("norm") == norm:
-                if r.get("corrected") and not correction:
+                was_excluded = r.pop("excluded", False)      # said again, and not excluded this time
+                if r.get("corrected") and not correction and not was_excluded:
                     # Keep a user correction over a later automatic route.
                     return {"saved": False, "reason": "kept correction"}
                 r["prompt"] = user_text
@@ -3358,7 +3391,7 @@ def record_routing_example(user_text, target_index, use_vision, source="route"):
                 r["target_index"] = target_index
                 r["use_vision"] = bool(use_vision)
                 r["source"] = source
-                r["corrected"] = bool(correction) or bool(r.get("corrected"))
+                r["corrected"] = bool(correction) or (bool(r.get("corrected")) and not was_excluded)
                 r["updated"] = time.time()
                 r["trained"] = False
                 replaced = True
@@ -3392,7 +3425,7 @@ def router_training_pairs(limit=64):
     """Balanced router pairs: round-robin across target indices, newest first."""
     groups = {}
     order = []
-    recs = [r for r in _router_records() if r.get("type") == "router_example"
+    recs = [r for r in _router_records() if r.get("type") == "router_example" and not r.get("excluded")
             and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     recs.sort(key=lambda r: float(r.get("updated") or 0.0), reverse=True)
     seen = set()
@@ -3418,7 +3451,7 @@ def router_training_pairs(limit=64):
 def router_pending_count():
     n = 0
     for r in _router_records():
-        if r.get("type") == "router_example" and not r.get("trained"):
+        if r.get("type") == "router_example" and not r.get("trained") and not r.get("excluded"):
             n += 1
     return n
 

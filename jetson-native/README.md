@@ -53,3 +53,17 @@ See `README-agent-os.md` for full details.
 Starting the agent opens the port, which resets the Mega. Xbox control pauses for about 2 seconds.
 
 Test without hardware: `python3 jetson-native/test_robot_service.py`
+
+## Speech to text
+
+Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once. It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.
+
+- Start with the wake word: "Twisty, drive forward for two seconds". Or say "Twisty", then the rest within 8 seconds. The wake word can be changed on the Controls tab.
+- He acts on it right away, and what he heard appears in chat as your message. "Heard right" grades it. "Fix" corrects it afterwards, with the option to correct the same mishearing every time and to send it again. "Don't train on this" keeps the message, its reply and its ratings out of the training data. "Fix" and "Don't train on this" work on typed messages too.
+- Excluding a message does not change weights that were already trained on it.
+- "Check before sending" makes what he heard wait in the text box until you press Send.
+- "stop" works without the wake word while the agent is moving, and acts before you finish the sentence. "Emergency stop" always works. Neither goes through chat.
+- Commands follow the same rules as typed ones. Audio is never saved. Sentences meant for him are logged with corrections and grades in `~/ssd-weights/speech_log.jsonl`.
+- `AGENT_MIC=plughw:2,0` picks a device, `AGENT_SPEECH=0` turns speech off.
+
+A noisy robot can drown out your voice. Do not rely on speech as the only way to stop it.

@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""
+Speech to text from a USB microphone, offline, with Vosk.
+
+Does nothing until a USB capture device shows up, and goes quiet again when it is unplugged.
+
+A sentence counts when it starts with the wake word ("Twisty" unless changed), or follows the
+wake word said alone within ATTENTION_S. It is sent like typed chat, so the same rules apply to
+motion, and it can be corrected or excluded from training on the chat message afterwards. With
+"check before sending" on it waits in the text box of the web UI instead. Two things act at once:
+
+  "stop"             without the wake word while the agent is moving. Acts on the word itself,
+                     before the sentence is over
+  "emergency stop"   without the wake word, always
+
+Each sentence is recognized twice: with the open vocabulary, and with only the words used in
+robot commands. The second is far better at commands and at hearing the wake word.
+
+Audio is never saved. Sentences meant for the robot are logged in speech_log.jsonl with their
+corrections and grades, and corrections a person asked to remember are applied from then on.
+Install: bash jetson-native/setup_speech.sh
+
+Environment: AGENT_SPEECH=0 disables it, AGENT_MIC names an ALSA device such as plughw:2,0,
+AGENT_STT_MODEL is the model folder.
+
+Python 3.6 compatible.
+"""
+import array
+import glob
+import json
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+import urllib.request
+
+import robot_language
+import weight_index
+
+RATE = 16000
+CHUNK = RATE // 10 * 2          # 0.1 s of 16 bit mono
+SCAN_S = 3.0
+ATTENTION_S = 8.0
+SILENT_S = 15.0
+SILENT_PEAK = 40                # of 32767. An open microphone is always louder than this
+MODEL = os.path.expanduser(os.environ.get("AGENT_STT_MODEL") or
+                           os.path.join(weight_index.INDEX_ROOT, "models", "vosk-model-small-en-us-0.15"))
+SETTINGS = os.path.join(weight_index.INDEX_ROOT, "speech.json")
+SETUP = "Run: bash jetson-native/setup_speech.sh"
+
+WAKE = "twisty"
+LOG = os.path.join(weight_index.INDEX_ROOT, "speech_log.jsonl")
+MAX_FIXES = 500
+
+# What command sentences are made of. The recognizer may recombine these words.
+PHRASES = """
+W stop|W drive forward for two seconds|W move forward three seconds|W go forward|W drive backward for one second
+W back up slowly|W go back|W turn left|W turn right for five seconds|W spin right|W drive forward at half speed
+W at full speed|W slowly lower your arms|W raise your left arm|W raise your right arm|W lower both arms
+W move your left arm up|W move your right arm down|W test your wheels|W move your wheels|W test your arms
+W wave your right arm|and then turn left|then turn right|and then back up|then wait two seconds|for four seconds
+for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
+W speed up|W resume|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
+"""
+
+_STOP = re.compile(r"\b(?:stop|halt|freeze|whoa)\b")
+_ESTOP = re.compile(r"\b(?:emergency stop|e stop)\b")
+
+_ONES = dict((w, i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen".split()))
+_TENS = dict((w, 10 * i + 20) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split()))
+_W = r"(?:%s)" % "|".join(sorted(list(_ONES) + list(_TENS) + ["hundred"], key=len, reverse=True))
+_COUNT = re.compile(r"\b((?:(?:a|%s) )?%s)(?P<half> and a half)?(?= (?:percent|seconds?)\b)|(?<=speed to )(%s(?: %s)?)$" % (_W, _W, _W, _W))
+
+
+def _digits(m):
+    total = 0
+    for w in (m.group(1) or m.group(3)).split():
+        if w == "hundred":
+            total = max(1, total) * 100
+        else:
+            total += _ONES.get(w, _TENS.get(w, 0))
+    return "%d%s" % (total, ".5" if m.group("half") else "")
+
+
+def tidy(text):
+    """Spoken words to the way people type them: "fifty percent" becomes "50 percent"."""
+    return _COUNT.sub(_digits, " ".join(text.split()))
+
+
+def find_mic(root="/proc/asound"):
+    """(ALSA device, name) of a USB capture device, or None. Cameras with a microphone come last."""
+    if os.environ.get("AGENT_MIC"):
+        return os.environ["AGENT_MIC"], os.environ["AGENT_MIC"]
+    found = []
+    for card in glob.glob(os.path.join(root, "card[0-9]*")):
+        if not os.path.exists(os.path.join(card, "usbid")):
+            continue            # the TX1's own audio has capture devices but no microphone
+        pcms = sorted(glob.glob(os.path.join(card, "pcm*c")))
+        if not pcms:
+            continue
+        name = info = ""
+        try:
+            with open(os.path.join(pcms[0], "info")) as f:
+                info = f.read()
+            with open(os.path.join(card, "id")) as f:
+                name = f.read().strip()
+        except (OSError, IOError):
+            continue            # unplugged just now
+        m = re.search(r"^name: *(.+)$", info, re.M)
+        name = m.group(1).strip() if m else name
+        num = int(re.search(r"(\d+)$", card).group(1))
+        dev = int(re.search(r"pcm(\d+)c$", pcms[0]).group(1))
+        found.append((bool(re.search(r"cam|video", name, re.I)), num, "plughw:%d,%d" % (num, dev), name))
+    return min(found)[2:] if found else None
+
+
+def open_mic(device):
+    return subprocess.Popen(["arecord", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(RATE)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+class Recognizer(object):
+    """Open vocabulary while the sentence runs, then a second pass with command words only."""
+
+    def __init__(self, wake, extra=()):
+        import vosk
+        vosk.SetLogLevel(-1)
+        model = vosk.Model(MODEL)
+        missing = [w for w in wake.split() if model.vosk_model_find_word(w) < 0]
+        if missing:
+            raise ValueError("The speech model does not know the word \"%s\". Choose another wake word." % missing[0])
+        phrases = [re.sub(r"\bW\b", wake, p.strip()) for p in PHRASES.replace("\n", "|").split("|") if p.strip()]
+        self._wake = wake
+        self._open = vosk.KaldiRecognizer(model, RATE)
+        self._open.SetWords(True)
+        self._commands = vosk.KaldiRecognizer(model, RATE, json.dumps(phrases + list(extra)))
+        self._commands.SetWords(True)
+        self._audio = bytearray()
+
+    def reset(self):
+        self._open.Reset()
+        self._audio = bytearray()
+
+    def feed(self, data):
+        """Returns ("partial", text) or ("final", text, command text, text after the wake word)."""
+        self._audio += data
+        del self._audio[:-15 * RATE * 2]
+        if not self._open.AcceptWaveform(data):
+            return "partial", json.loads(self._open.PartialResult()).get("partial", "")
+        res = json.loads(self._open.Result())
+        audio, self._audio = bytes(self._audio), bytearray()
+        text = res.get("text", "")
+        if not text:
+            return "final", "", "", ""
+        self._commands.AcceptWaveform(audio)
+        cmd = json.loads(self._commands.FinalResult())
+        self._commands.Reset()
+        n = len(self._wake.split())
+        words, said = cmd.get("result") or [], cmd.get("text", "")
+        after = ""
+        if said.split()[:n] == self._wake.split() and len(words) >= n and res.get("result"):
+            # Times of the two passes differ by an offset; both start at the first word heard.
+            cut = res["result"][0]["start"] + words[n - 1]["end"] - words[0]["start"] - 0.1
+            after = " ".join(w["word"] for w in res["result"] if w["start"] >= cut)
+        return "final", text, said, after
+
+
+def post_chat(port, text, heard):
+    req = urllib.request.Request("http://127.0.0.1:%d/api/chat" % port, data=json.dumps({"message": text, "heard": heard}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        r.read()
+
+
+def _is_command(text):
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "speed", "resume", "halt")
+
+
+class Listener(object):
+    def __init__(self, send, robot=None, waiting=None):
+        """send(text, heard) handles a sentence like typed chat; heard is the text before remembered fixes. robot is the RobotService or None.
+        waiting() is True while a plan waits for "go" or "cancel"."""
+        self._send = send
+        self._robot = robot
+        self._waiting = waiting or (lambda: False)
+        self._quit = threading.Event()
+        self._thread = None
+        self._lock = threading.Lock()
+        self._out = queue.Queue(4)      # answers can take long; listening goes on
+        self._attention = 0.0
+        self._acted = False             # this sentence already stopped the robot
+        self._loud_at = 0.0
+        self._reload = False
+        self._item = None               # the last sentence meant for the robot
+        self._ids = int(time.time())    # so that a page left open does not mix up items after a restart
+        self.mic = None
+        self.level = 0
+        self.heard = ""
+        self.note = ""
+        cfg = {}
+        try:
+            with open(SETTINGS) as f:
+                cfg = dict(json.load(f))
+        except (OSError, IOError, ValueError, TypeError):
+            pass
+        self.on = bool(cfg.get("on", True)) and \
+            os.environ.get("AGENT_SPEECH", "1").strip().lower() not in ("0", "false", "no", "off")
+        self.auto = bool(cfg.get("auto", True))
+        self.fixes = cfg.get("fixes") if isinstance(cfg.get("fixes"), dict) else {}
+        self._use_wake(str(cfg.get("wake") or WAKE))
+
+    def _use_wake(self, wake):
+        self.wake = wake
+        self._name = re.compile(r"^(?:(?:hey|hi|ok|okay|a|the) )?%s\b ?" % re.escape(wake))
+
+    def _save(self):
+        try:
+            with open(SETTINGS + ".tmp", "w") as f:
+                json.dump({"on": self.on, "auto": self.auto, "wake": self.wake, "fixes": self.fixes}, f)
+            os.replace(SETTINGS + ".tmp", SETTINGS)
+        except (OSError, IOError) as e:
+            return {"ok": False, "error": "Could not save the setting: %s" % e}
+        return {"ok": True}
+
+    # ------------------------------------------------------------- words
+
+    def partial(self, text):
+        """Words so far. Only stopping happens before the sentence is over."""
+        if self._acted or not self._robot:
+            return
+        if _ESTOP.search(text):
+            self._acted = True
+            self._robot.estop()
+        elif _STOP.search(text) and self._robot.agent_moving():
+            self._acted = True
+            self._robot.halt()
+
+    def final(self, text, command="", after=""):
+        """A whole sentence, see Recognizer.feed(). Returns what was understood, or None."""
+        text, command, after = tidy(text), tidy(command), tidy(after)
+        if not text:
+            return None
+        self.partial(text)
+        acted, self._acted = self._acted, False
+        self.heard = text
+        if acted:
+            self._attention = 0.0
+            return None
+        now = time.monotonic()
+        attentive = now < self._attention
+        clean = bool(command) and "[unk]" not in command
+        m, c = self._name.match(text), self._name.match(command)
+        if m:
+            said = text[m.end():]
+        elif c:
+            said = command[c.end():] if clean else after
+        elif attentive or (self._waiting() and robot_language.answer(text) is not None):
+            said = text
+        else:
+            return None
+        if clean and (c or attentive):
+            alone = command[c.end():] if c else command
+            if _is_command(alone) and not _is_command(said):
+                said = alone
+        if not said:
+            self._attention = now + ATTENTION_S
+            return None
+        self._attention = 0.0
+        with self._lock:
+            self._ids += 1
+            guess = self.fixes.get(said, said)
+            self._item = None if self.auto else {"id": self._ids, "heard": said, "text": guess, "at": now}
+        self.heard = guess
+        if self.auto:
+            self.log("sent", said, guess, guess)
+            try:
+                self._out.put_nowait((guess, said))
+            except queue.Full:
+                self.note = "Still busy with what you said before."
+        return guess
+
+    def log(self, what, heard, guess, text):
+        try:
+            with open(LOG, "a") as f:
+                f.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "what": what, "heard": heard,
+                                    "guess": guess, "text": text}) + "\n")
+        except (OSError, IOError) as e:
+            self.note = "Could not write the speech log: %s" % e
+
+    def learn(self, heard, text, remember):
+        """A person corrected what was heard. remember: apply it whenever the same is heard again."""
+        text = " ".join(str(text or "").split())
+        self.log("fix" if remember else "edited", heard, self.fixes.get(heard, heard), text)
+        if not remember or not text:
+            return {"ok": True}
+        with self._lock:
+            self.fixes.pop(heard, None)
+            while len(self.fixes) >= MAX_FIXES:
+                self.fixes.pop(next(iter(self.fixes)))
+            if heard != text:
+                self.fixes[heard] = text
+        return self._save()
+
+    def review(self, data):
+        """The item in the text box is done. what: "bad" (cleared), "sent" or "fix" (sent, and
+        remember the correction)."""
+        what = data.get("what")
+        with self._lock:
+            item = self._item
+            if item is None or data.get("id") != item["id"]:
+                return {"ok": False, "error": "He has heard something else since then."}
+            if what not in ("bad", "sent", "fix"):
+                return {"ok": False, "error": "what must be bad, sent or fix"}
+            self._item = None
+        if what == "fix":
+            return self.learn(item["heard"], data.get("text"), True)
+        self.log(what, item["heard"], item["text"], str(data.get("text") or ""))
+        return {"ok": True}
+
+    def configure(self, data):
+        """Settings from the web UI: on, auto, wake."""
+        if "wake" in data:
+            wake = " ".join(re.sub(r"[^a-z' ]", " ", str(data["wake"]).lower()).split())
+            if not 3 <= len(wake) <= 30 or len(wake.split()) > 3:
+                return {"ok": False, "error": "The wake word must be 1 to 3 words, 3 to 30 letters."}
+            if wake != self.wake:
+                self._use_wake(wake)
+                self._reload = True
+        if "auto" in data:
+            self.auto = data["auto"] is True
+            if self.auto:
+                self._item = None
+        if "on" in data:
+            self.on = data["on"] is True
+        return self._save()
+
+    # ------------------------------------------------------------- threads
+
+    def start(self):
+        for target, name in ((self._run, "speech"), (self._sender, "speech-send")):
+            t = threading.Thread(target=target, name=name)
+            t.daemon = True
+            t.start()
+            self._thread = self._thread or t
+        return self
+
+    def stop(self, wait_s=2.0):
+        self._quit.set()
+        if self._thread is not None:
+            self._thread.join(wait_s)
+
+    def status(self):
+        with self._lock:
+            item = None if self._item is None else dict(self._item)
+        if item:
+            item["age"] = round(time.monotonic() - item.pop("at"), 1)
+        return {"on": self.on, "mic": self.mic, "level": self.level, "heard": self.heard, "note": self.note,
+                "wake": self.wake, "auto": self.auto, "item": item}
+
+    def _sender(self):
+        while not self._quit.is_set():
+            try:
+                text, heard = self._out.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self._send(text, heard)
+            except Exception as e:
+                self.note = "Could not pass on what you said: %s" % str(e)[:100]
+
+    def _run(self):
+        recognizer = None
+        while not self._quit.is_set():
+            mic = find_mic()
+            self.mic = mic[1] if mic else None
+            if mic is None or not self.on:
+                recognizer = None           # frees the model's memory
+                self.level, self.heard, self.note = 0, "", ""
+                self._quit.wait(SCAN_S if mic is None else 0.5)
+                continue
+            try:
+                if recognizer is None:
+                    if not os.path.isdir(MODEL):
+                        raise RuntimeError("Speech is not installed. " + SETUP)
+                    self._reload = False
+                    recognizer = Recognizer(self.wake, [t for t in self.fixes.values() if _is_command(t)])
+                self._listen(mic[0], recognizer)
+                if self._reload:
+                    recognizer = None
+                    continue
+            except ImportError:
+                self.note = "Speech is not installed. " + SETUP
+            except Exception as e:
+                self.note = str(e)[:160]
+            self._quit.wait(SCAN_S)
+
+    def _listen(self, device, recognizer):
+        try:
+            proc = open_mic(device)
+        except OSError:
+            raise RuntimeError("arecord is missing. " + SETUP)
+        print("[speech] listening on %s (%s)" % (self.mic, device))
+        self.note = ""
+        self._acted = False
+        self._loud_at = time.monotonic()
+        recognizer.reset()
+        try:
+            while self.on and not self._reload and not self._quit.is_set():
+                data = proc.stdout.read(CHUNK)
+                if len(data) < CHUNK:
+                    why = proc.stderr.read().decode("utf-8", "replace").strip()
+                    raise RuntimeError("The microphone stopped: %s" % (why[-100:] or "unplugged"))
+                self._chunk(data, recognizer)
+        finally:
+            proc.kill()
+            proc.communicate()
+
+    def _chunk(self, data, recognizer):
+        samples = array.array("h", data)
+        peak = max(max(samples), -min(samples))
+        self.level = min(100, int(100 * (peak / 32767.0) ** 0.5))
+        now = time.monotonic()
+        if peak > SILENT_PEAK:
+            self._loud_at = now
+            if self.note.startswith("No sound"):
+                self.note = ""
+        elif now - self._loud_at > SILENT_S:
+            self.note = "No sound from the sound card. Is the microphone plugged in?"
+        got = recognizer.feed(data)
+        if got[0] == "final":
+            self.final(*got[1:])
+        else:
+            self.partial(got[1])
+
+
+LISTENER = None
+
+
+def start(port, robot, waiting):
+    global LISTENER
+    if LISTENER is None:
+        LISTENER = Listener(lambda text, heard: post_chat(port, text, heard), robot, waiting).start()
+    return LISTENER
+
+
+def stop():
+    if LISTENER is not None:
+        LISTENER.stop()

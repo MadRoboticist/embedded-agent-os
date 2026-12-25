@@ -400,7 +400,8 @@ def log_example(index_id, record):
     return path
 
 
-def load_examples(index_id):
+def load_examples(index_id, excluded=False):
+    """Records of an index. Those a person excluded from training are left out unless asked for."""
     path = _examples_path(_slug(index_id or "general"))
     out = []
     if not os.path.exists(path):
@@ -411,10 +412,23 @@ def load_examples(index_id):
             if not line:
                 continue
             try:
-                out.append(json.loads(line))
+                rec = json.loads(line)
             except ValueError:
                 continue
+            if excluded or not (isinstance(rec, dict) and rec.get("excluded")):
+                out.append(rec)
     return out
+
+
+def rewrite_examples(index_id, records):
+    path = _examples_path(_slug(index_id))
+    with _LOCK:
+        with open(path + ".tmp", "w") as f:
+            for r in records:
+                f.write(json.dumps(r) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
 
 
 def recent_corrections(index_id, limit=3):

@@ -331,7 +331,7 @@ def _strip_prefix(text):
     return t
 
 
-def append_turn(conv_id, user_text, result, user_index=None):
+def append_turn(conv_id, user_text, result, user_index=None, heard=None):
     """Append a user message and the assistant reply. Returns (conv, user_msg, bot_msg)."""
     with LOCK:
         conv = _load(conv_id) if conv_id else ensure_active()
@@ -346,6 +346,8 @@ def append_turn(conv_id, user_text, result, user_index=None):
             "ts": now,
             "index": idx if idx is not None else user_index,
         }
+        if heard:
+            umsg["heard"] = str(heard)[:500]      # spoken; what the microphone picked up
         bmsg = {
             "id": _new_msg_id(),
             "role": "assistant",
@@ -398,6 +400,23 @@ def update_message(conv_id, message_id, fields):
                 _save(conv)
                 return conv, m
         return conv, None
+
+
+def turn_of(conv_id, message_id):
+    """(user message, reply or None) for the id of either one."""
+    with LOCK:
+        conv = _load(conv_id) if conv_id else ensure_active()
+        user = None
+        msgs = (conv or {}).get("messages") or []
+        for i, m in enumerate(msgs):
+            if m.get("role") == "user":
+                user = m
+            if m.get("id") == message_id and user is not None:
+                if m is user:
+                    nxt = msgs[i + 1] if i + 1 < len(msgs) else {}
+                    return user, nxt if nxt.get("role") == "assistant" else None
+                return user, m
+    return None, None
 
 
 def find_assistant_message(conv_id=None, message_id=None, response=None, prompt=None):

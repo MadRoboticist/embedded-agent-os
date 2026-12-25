@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""speech.py with a fake microphone and recognizer. With the Vosk model installed it also
+transcribes synthetic speech (needs espeak-ng and sox)."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+TMP = tempfile.mkdtemp(prefix="speech-")
+MODEL = os.environ.pop("AGENT_STT_MODEL", None)
+os.environ["AGENT_WEIGHTS_ROOT"] = TMP
+os.environ.pop("AGENT_MIC", None)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import robot_language
+import speech
+
+REAL = speech.Recognizer
+
+PASS = FAIL = 0
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print("PASS", name)
+    else:
+        FAIL += 1
+        print("FAIL", name, detail)
+
+
+def wait(test, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+# ---- finding the microphone
+proc = os.path.join(TMP, "asound")
+
+
+def card(num, name, usb=True, capture=True):
+    d = os.path.join(proc, "card%d" % num)
+    pcm = os.path.join(d, "pcm0c" if capture else "pcm0p")
+    os.makedirs(pcm)
+    open(os.path.join(pcm, "info"), "w").write("card: %d\ndevice: 0\nname: %s\n" % (num, name))
+    open(os.path.join(d, "id"), "w").write("X\n")
+    if usb:
+        open(os.path.join(d, "usbid"), "w").write("0d8c:0014\n")
+
+
+os.makedirs(proc)
+check("no sound cards", speech.find_mic(proc) is None)
+card(0, "tegra-dlink-0", usb=False)
+card(1, "USB Speaker", capture=False)
+check("built-in audio and speakers are not microphones", speech.find_mic(proc) is None)
+card(2, "HD Webcam C270")
+check("a camera microphone will do", speech.find_mic(proc) == ("plughw:2,0", "HD Webcam C270"))
+card(3, "USB Audio")
+check("a sound card is preferred", speech.find_mic(proc) == ("plughw:3,0", "USB Audio"))
+
+
+# ---- who is being talked to
+class Robot(object):
+    def __init__(self):
+        self.moving, self.calls = False, []
+
+    def agent_moving(self):
+        return self.moving
+
+    def halt(self):
+        self.calls.append("halt")
+
+    def estop(self):
+        self.calls.append("estop")
+
+
+bot, waiting = Robot(), [False]
+new = lambda send=lambda t, heard: None: speech.Listener(send, bot, lambda: waiting[0])
+lis = new()
+check("acts at once by default", lis.auto)
+
+
+def say(*text):
+    got = lis.final(*text)
+    while not lis._out.empty():
+        lis._out.get()
+    return got
+
+
+for t, want in (("twisty drive forward for two seconds", "drive forward for 2 seconds"),
+                ("hey twisty what do you see", "what do you see"), ("drive forward", None), ("the", None), ("", None),
+                ("stop", None), ("go", None), ("twisted sister", None)):
+    check("heard: %r" % t, say(t) == want)
+check("name first, then the command", say("twisty") is None and say("turn left") == "turn left" and say("turn left") is None)
+say("twisty")
+lis._attention = time.monotonic() - 1
+check("attention runs out", say("turn left") is None)
+waiting[0] = True
+check("go answers a waiting plan, other talk does not", say("go") == "go" and say("nice weather") is None)
+waiting[0] = False
+bot.moving = True
+lis.partial("oh no sto")
+check("half a word does nothing", bot.calls == [])
+lis.partial("oh no stop")
+lis.partial("oh no stop now")
+check("stop acts in mid sentence, once", bot.calls == ["halt"] and say("oh no stop now") is None and bot.calls == ["halt"])
+say("stop")
+check("the next stop works too", bot.calls == ["halt", "halt"])
+bot.moving, bot.calls = False, []
+say("they should stop that")
+check("stop in conversation does nothing at rest", bot.calls == [])
+say("emergency stop")
+check("emergency stop needs no name", bot.calls == ["estop"])
+for t in ("drive forward at fifty percent for one and a half seconds", "turn left for two seconds", "back up slowly",
+          "set your speed to eight", "raise your left arm", "test your wheels", "drive forward at half speed"):
+    check("a command once spoken: %s" % t, (robot_language.parse(speech.tidy(t)) or {}).get("cmd") in ("plan", "speed"))
+
+
+# ---- two passes
+for a, want in ((("which the drive for were", "twisty drive forward for two seconds", "drive for were"), "drive forward for 2 seconds"),
+                (("which the what do you see", "twisty [unk] you", "what do you see"), "what do you see"),
+                (("twisty what do you see", "twisty [unk]", "what do you see"), "what do you see"),
+                (("twisty tell me a joke", "twisty turn left", "tell me a joke"), "turn left"),
+                (("nice weather today", "[unk]", ""), None), (("we drive forward", "drive forward", ""), None)):
+    check("two passes: %s" % (a,), say(*a) == want)
+
+# ---- the text box
+lis.auto = False
+sent = []
+check("waits in the text box", say("twisty turn lift") == "turn lift" and lis.status()["item"]["text"] == "turn lift")
+item = lis.status()["item"]["id"]
+check("a stale page is refused", not lis.review({"what": "sent", "id": item - 1})["ok"])
+check("a correction is remembered", lis.review({"what": "fix", "id": item, "text": "turn left"})["ok"]
+      and lis.status()["item"] is None and say("twisty turn lift") == "turn left" and new().fixes == {"turn lift": "turn left"})
+check("the page can show what he really heard", lis.status()["item"]["heard"] == "turn lift")
+item = lis.status()["item"]["id"]
+check("a changed mind is not a correction", lis.review({"what": "sent", "id": item, "text": "back up"})["ok"]
+      and say("twisty turn lift") == "turn left")
+check("wrong clears it", lis.review({"what": "bad", "id": lis.status()["item"]["id"]})["ok"] and lis.status()["item"] is None)
+log = [json.loads(l) for l in open(speech.LOG)][-3:]
+check("all of it is logged", [r["what"] for r in log] == ["fix", "sent", "bad"] and log[0]["heard"] == "turn lift", log)
+check("wake word can change", lis.configure({"wake": " Rosie! "})["ok"] and say("rosie turn left") == "turn left"
+      and say("twisty turn left") is None and new().wake == "rosie")
+check("bad wake words are refused", not lis.configure({"wake": "a"})["ok"] and not lis.configure({"wake": "1 2"})["ok"] and lis.wake == "rosie")
+lis.configure({"wake": "twisty"})
+
+# ---- plugging in and out
+class Fake(object):
+    script = []
+
+    def __init__(self, wake, extra):
+        loads.append(wake)
+        if wake == "xyzzy":
+            raise ValueError("The speech model does not know the word")
+
+    def reset(self):
+        pass
+
+    def feed(self, data):
+        time.sleep(0.01)
+        return ("final", self.script.pop(0), "", "") if self.script else ("partial", "")
+
+
+here, loads, sent = [None], [], []
+speech.SCAN_S = 0.1
+speech.find_mic = lambda: here[0]
+speech.open_mic = lambda dev: subprocess.Popen(["cat", dev], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+speech.Recognizer = Fake
+lis = new(lambda t, heard: sent.append(t)).start()
+lis.configure({"auto": True})
+time.sleep(0.4)
+check("no microphone: nothing loaded, nothing said", not loads and (lis.mic, lis.level, lis.note) == (None, 0, ""))
+here[0] = ("/dev/urandom", "USB Audio")
+check("missing model is explained", wait(lambda: "setup_speech.sh" in lis.note))
+os.makedirs(speech.MODEL)
+Fake.script = ["twisty turn left"]
+check("microphone plugged in: it listens", wait(lambda: sent == ["turn left"]) and lis.level > 50 and not lis.note, (sent, lis.status()))
+lis.configure({"wake": "xyzzy"})
+check("an unknown wake word is explained", wait(lambda: "does not know" in lis.note), lis.note)
+lis.configure({"wake": "rosie"})
+check("a new wake word is used at once", wait(lambda: loads[-1] == "rosie" and not lis.note))
+lis.configure({"wake": "twisty"})
+wait(lambda: loads[-1] == "twisty")
+here[0] = ("/dev/zero", "USB Audio")
+lis.configure({"on": False})
+check("turning it off", wait(lambda: lis.level == 0) and lis.status()["mic"] == "USB Audio" and not new().on)
+speech.SILENT_S = 0.2
+lis.configure({"on": True})
+check("a dead input is reported", wait(lambda: lis.note.startswith("No sound")), lis.status())
+lis.configure({"on": False})
+time.sleep(0.6)
+short = os.path.join(TMP, "short")
+open(short, "wb").write(b"\1\2" * 5000)
+here[0] = (short, "USB Audio")
+lis.configure({"on": True})
+check("a microphone that stops is reported", wait(lambda: "stopped" in lis.note), lis.note)
+here[0] = None
+check("unplugged: it goes quiet", wait(lambda: lis.mic is None and lis.note == ""))
+lis.stop()
+
+# ---- the real model
+if MODEL and os.path.isdir(MODEL) and shutil.which("espeak-ng") and shutil.which("sox"):
+    speech.MODEL = MODEL
+    rec = REAL("twisty")
+    lis = new()
+    lis.fixes = {}
+
+
+    def hear(voice, text):
+        a = subprocess.Popen(["espeak-ng", "-v", voice, "-s", "140", "--stdout", text], stdout=subprocess.PIPE)
+        pcm = subprocess.check_output(["sox", "-t", "wav", "-", "-r", "16000", "-c", "1", "-b", "16", "-e", "signed",
+                                       "-t", "raw", "-", "pad", "0.3", "1.5"], stdin=a.stdout)
+        rec.reset()
+        out = None
+        for i in range(0, len(pcm) - speech.CHUNK, speech.CHUNK):
+            got = rec.feed(pcm[i:i + speech.CHUNK])
+            if got[0] == "final":
+                out = lis.final(*got[1:]) or out
+        return out
+
+    good = total = 0
+    for t in ("drive forward for two seconds", "turn left", "back up slowly", "test your wheels", "raise your left arm",
+              "drive forward at half speed", "turn right for three seconds then back up", "what do you see"):
+        for voice in ("en-us", "en-us+f3", "en-gb"):
+            got = hear(voice, "Twisty, " + t)
+            total += 1
+            good += got == speech.tidy(t)
+            if got != speech.tidy(t):
+                print("  %-9s %-45s => %s" % (voice, t, got))
+    check("real model: most commands are right", good >= total * 0.85, (good, total))
+    lis._attention = 0
+    talk = [t for t in ("we should drive to the store and turn left", "the misty morning drive was slow", "this is the evening news",
+                        "he said back up your files", "yes", "well", "huh", "go ahead and move the chair") if hear("en-us", t) or lis._attention]
+    check("real model: room talk is ignored", not talk, talk)
+    print("  %d of %d right" % (good, total))
+    try:
+        REAL("xqzzt")
+        check("real model: unknown wake word", False)
+    except ValueError:
+        check("real model: unknown wake word", True)
+else:
+    print("SKIP real model: set AGENT_STT_MODEL")
+
+shutil.rmtree(TMP, ignore_errors=True)
+print("RESULT %d passed, %d failed" % (PASS, FAIL))
+sys.exit(1 if FAIL else 0)

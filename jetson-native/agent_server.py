@@ -49,6 +49,7 @@ import drive_recorder
 import motion_priority
 import robot_language
 import robot_service
+import speech
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -176,6 +177,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self._json(status())
             return
+        if path == "/api/speech/status":
+            self._json(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None})
+            return
         if path == "/api/robot/status":
             svc = robot_service.SERVICE
             self._json(svc.status() if svc else {"ok": False, "link": "disabled"})
@@ -247,6 +251,13 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/robot/"):
             self._robot(path[len("/api/robot/"):], data)
             return
+        if path == "/api/speech":
+            lis = speech.LISTENER
+            if not lis:
+                self._json({"ok": False, "error": "Speech is not running."})
+            else:
+                self._json(lis.review(data) if "what" in data else lis.configure(data))
+            return
         if path == "/api/chat" and self._robot_chat(data):
             return
         if path in USER_INPUT_PATHS or path.startswith("/api/review-queue/"):
@@ -277,6 +288,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/context/clear" or path == "/api/history/clear":
             self._context_clear()
+            return
+        if path == "/api/conversation/message":
+            self._message_edit(data)
             return
         if path == "/api/conversations/new":
             self._conv_new(data)
@@ -399,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
             if conv is not None:
                 if conv["id"] == conversation_store.active_id():
                     _remember_turn(text, result)
-                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result)
+                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"))
                 if saved is not None:
                     result.update(conversation_id=saved["id"], conversation_version=saved["version"],
                                   user_message_id=umsg["id"], assistant_message_id=bmsg["id"],
@@ -440,6 +454,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _shutdown(self):
         """Exit button: stop training, llama-server and the camera, then exit the agent."""
+        speech.stop()
         robot_service.stop()
         try:
             stopped = lora_trainer.cancel_all_processes(stop_llama=True)
@@ -556,7 +571,7 @@ class Handler(BaseHTTPRequestHandler):
             if is_active:
                 _remember_turn(text, result)
             try:
-                saved, umsg, bmsg = conversation_store.append_turn(conv_id, text, result)
+                saved, umsg, bmsg = conversation_store.append_turn(conv_id, text, result, heard=data.get("heard"))
                 if saved is not None:
                     result["conversation_id"] = saved["id"]
                     result["conversation_version"] = saved["version"]
@@ -676,6 +691,50 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json({"ok": True, "overlays": get_overlays()})
 
+    def _message_edit(self, data):
+        """A person corrects their own message, or keeps it out of the training data.
+
+        text: the corrected words. remember: apply the correction whenever the microphone hears the
+        same again. train: false excludes the message, true takes it back. heard_right: grade."""
+        cid, mid = data.get("conversation_id") or None, data.get("message_id")
+        user, bot = conversation_store.turn_of(cid, mid)
+        if user is None or user.get("id") != mid:
+            self._json({"ok": False, "error": "message not found"}, 404)
+            return
+        old, reply = user.get("content") or "", (bot or {}).get("content") or ""
+        heard, lis = user.get("heard"), speech.LISTENER
+        fields = {}
+        text = " ".join(str(data.get("text") or "").split())
+        if text and text != old:
+            # What was recorded belongs to the wrong words. A new rating records the right ones.
+            agent_router.exclude_from_training(agent_router.strip_slash_command(old), reply, user.get("ts") or 0)
+            fields.update(content=text, original=user.get("original") or old)
+            if bot is not None and bot.get("rating"):
+                conversation_store.update_message(cid, bot["id"], {"rating": None})
+            if heard and lis:
+                lis.learn(heard, text, bool(data.get("remember")))
+        if "train" in data:
+            fields["no_training"] = data["train"] is not True
+            if not text or text == old:
+                agent_router.exclude_from_training(agent_router.strip_slash_command(old), reply,
+                                                   user.get("ts") or 0, fields["no_training"])
+            if heard and lis:
+                lis.log("excluded" if fields["no_training"] else "included", heard, old, text or old)
+        if data.get("heard_right") and heard:
+            fields["heard_right"] = True
+            if lis:
+                lis.log("good", heard, old, old)
+        conv, msg = conversation_store.update_message(cid, mid, fields)
+        if conv["id"] == conversation_store.active_id():
+            _load_history_from_store(conv)
+        self._json({"ok": True, "message": msg, "conversation_id": conv["id"], "conversation_version": conv["version"]})
+
+    def _no_training(self, data):
+        """The user message a rating or fix is about, if it is excluded from training."""
+        mid = data.get("message_id")
+        user = conversation_store.turn_of(data.get("conversation_id") or None, mid)[0] if mid else None
+        return user if user and user.get("no_training") else None
+
     def _feedback(self, data):
         kind = data.get("type") or "good"
         if kind not in ("good", "bad", "correction"):
@@ -698,8 +757,9 @@ class Handler(BaseHTTPRequestHandler):
             if not rec["correction"].strip():
                 self._json({"saved": False, "error": "empty correction"}, 400)
                 return
-        path = weight_index.record_example(index_id, rec)
-        if kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
+        skip = self._no_training(data) is not None
+        path = None if skip else weight_index.record_example(index_id, rec)
+        if not skip and kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
             try:
                 agent_router.record_routing_example(
                     rec["prompt"], index_id,
@@ -708,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         out = {"saved": True, "index": index_id, "path": path}
-        if kind == "good":
+        if kind == "good" and not skip:
             try:
                 job = lora_trainer.maybe_auto_train(index_id)
                 if job:
@@ -750,6 +810,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         prompt = str(data.get("prompt") or "")
         bad_reply = str(data.get("response") or data.get("bad_reply") or "")
+        skip = self._no_training(data)
+        if skip and mode == "model":
+            self._json({"ok": False, "mode": mode, "provider": provider,
+                        "error": "This message is excluded from training."})
+            return
         index_id = data.get("index") or None
         dets = VISION.get_latest_detections() if VISION else None
         img = None
@@ -797,7 +862,9 @@ class Handler(BaseHTTPRequestHandler):
                 HISTORY.append({"role": "assistant", "text": result["reply"], "index": result.get("index"), "ts": time.time()})
                 if len(HISTORY) > HISTORY_MAX:
                     del HISTORY[:-HISTORY_MAX]
-        if isinstance(result, dict) and result.get("ok") and prompt.strip():
+        if skip:
+            agent_router.exclude_from_training(prompt, bad_reply, skip.get("ts") or 0)
+        elif isinstance(result, dict) and result.get("ok") and prompt.strip():
             try:
                 fixed_idx = result.get("index") or index_id
                 if fixed_idx and fixed_idx != "router" and weight_index.get_index(fixed_idx):
@@ -1414,6 +1481,7 @@ def _signal_shutdown(signum, frame):
     SHUTTING_DOWN.set()
 
     def _cleanup_and_exit():
+        speech.stop()
         robot_service.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
@@ -1478,6 +1546,11 @@ def _robot_model(messages, grammar):
                                        temperature=0.0, timeout=30, grammar=grammar)
     finally:
         agent_router.LLM_LOCK.release()
+
+
+def robot_plan_waiting():
+    p = ROBOT_PENDING[0]
+    return p is not None and time.monotonic() < p[1]
 
 
 def robot_chat_reply(svc, text, for_api=False):
@@ -2059,12 +2132,14 @@ def main():
             signal.signal(sig, _signal_shutdown)
         except Exception:
             pass
+    speech.start(PORT, robot_service.SERVICE, robot_plan_waiting)
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        speech.stop()
         robot_service.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
