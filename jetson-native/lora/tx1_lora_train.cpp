@@ -1299,17 +1299,15 @@ int main(int argc, char ** argv) {
             samples.size(), rank, alpha, lr, steps, resumed ? "yes" : "no", targets.c_str());
 
     if (top) { print_top(m, samples); return 0; }
-    double loss_start = eval_loss(m, samples);
-    fprintf(stderr, "tx1-lora-train: initial loss %.4f\n", loss_start);
-    char pb[512];
-    snprintf(pb, sizeof(pb), "{\"step\": 0, \"steps\": %d, \"loss\": %.5f, \"loss_start\": %.5f}\n", steps, loss_start, loss_start);
-    write_progress(progress, pb);
     if (eval_only) {
-        printf("{\"loss\": %.5f, \"samples\": %zu, \"resumed\": %s}\n", loss_start, samples.size(), resumed ? "true" : "false");
+        double ev = eval_loss(m, samples);
+        printf("{\"loss\": %.5f, \"samples\": %zu, \"resumed\": %s}\n", ev, samples.size(), resumed ? "true" : "false");
         return 0;
     }
 
-    double last_loss = loss_start;
+    double loss_start = -1.0;
+    double last_loss = 0.0;
+    char pb[512];
     int step = 0;
     size_t cursor = 0;
     time_t t0 = time(NULL);
@@ -1351,12 +1349,14 @@ int main(int argc, char ** argv) {
             adamw(lo.B, lo.gB, lo.mB, lo.vB, lr, 0.9f, 0.999f, 1e-8f, 0.0f, step);
         }
         last_loss = step_loss / accum;
+        if (loss_start < 0.0) loss_start = last_loss;
         fprintf(stderr, "tx1-lora-train: step %d/%d loss %.4f grad_norm %.4f elapsed %lds\n",
                 step, steps, last_loss, gn, (long)(time(NULL) - t0));
+        fflush(stderr);
         snprintf(pb, sizeof(pb), "{\"step\": %d, \"steps\": %d, \"loss\": %.5f, \"loss_start\": %.5f}\n", step, steps, last_loss, loss_start);
         write_progress(progress, pb);
     }
-    double loss_end = eval_loss(m, samples);
+    double loss_end = last_loss;
     write_lora(m, out, alpha);
     printf("{\"ok\": true, \"out\": \"%s\", \"steps\": %d, \"rank\": %d, \"alpha\": %.3f, \"lr\": %g, "
            "\"samples\": %zu, \"resumed\": %s, \"loss_start\": %.5f, \"loss_end\": %.5f, \"seconds\": %ld, \"lora_tensors\": %zu}\n",

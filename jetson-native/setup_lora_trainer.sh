@@ -21,9 +21,11 @@ if ! command -v g++ >/dev/null 2>&1; then
 fi
 
 echo "Compiling tx1-lora-train..."
-if ! g++ -O3 -std=c++11 -fopenmp -o "$OUT" "$SRC"; then
-    echo "OpenMP build failed; retrying without OpenMP..."
-    g++ -O3 -std=c++11 -o "$OUT" "$SRC" || { echo "Compile failed."; exit 1; }
+if ! g++ -O3 -march=native -ffast-math -std=c++11 -fopenmp -o "$OUT" "$SRC"; then
+    echo "Retrying with portable flags..."
+    if ! g++ -O3 -std=c++11 -fopenmp -o "$OUT" "$SRC"; then
+        g++ -O3 -std=c++11 -o "$OUT" "$SRC" || { echo "Compile failed."; exit 1; }
+    fi
 fi
 chmod +x "$OUT"
 echo "Built $OUT"

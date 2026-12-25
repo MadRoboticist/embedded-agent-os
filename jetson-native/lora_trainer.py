@@ -481,20 +481,25 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                        hp["steps"], ", continuing from current adapter" if init else ", fresh adapter on base weights"))
     log_path = os.path.join(TRAIN_DIR, "%s_train.log" % index_id)
     with open(log_path, "w") as log:
+        t_start = time.time()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
         while proc.poll() is None:
             time.sleep(1.0)
+            elapsed = int(time.time() - t_start)
             if job:
                 try:
                     with open(progress) as f:
                         pr = json.load(f)
                     update_job(job, step=pr.get("step", 0), steps=pr.get("steps", hp["steps"]),
                                loss=pr.get("loss"), loss_start=pr.get("loss_start"),
-                               message="Training LoRA weights on TX1 (step %s/%s, loss %s -> %s)..." % (
+                               message="Training LoRA weights on TX1 (step %s/%s, loss %s -> %s, %ds)..." % (
                                    pr.get("step", 0), pr.get("steps", hp["steps"]),
-                                   _fmt(pr.get("loss_start")), _fmt(pr.get("loss"))))
+                                   _fmt(pr.get("loss_start")), _fmt(pr.get("loss")), elapsed))
                 except Exception:
-                    pass
+                    update_job(job, steps=hp["steps"],
+                               message="Training LoRA weights on TX1 (step 0/%d, %ds)%s..." % (
+                                   hp["steps"], elapsed,
+                                   ", continuing from current adapter" if init else ", fresh adapter on base weights"))
         stdout = proc.stdout.read().decode("utf-8", "replace")
     if proc.returncode != 0 or not os.path.isfile(out_tmp):
         tail = ""
