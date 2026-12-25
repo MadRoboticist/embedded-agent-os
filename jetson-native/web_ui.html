@@ -196,9 +196,19 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 .wrap { flex: 1 1 auto; min-height: 0; }
 @media (min-width: 720px) { .wrap { height: auto; } }
 @media (max-width: 719px) { #topBar { padding: 3px 6px; min-height: 30px; } #topBar .topTitle { font-size: 13px; } #topBar .exit { padding: 3px 12px; font-size: 13px; } }
+/* Robot base: E-stop is in the top bar on every tab; the panel is under the status pills. */
+#estopBtn { background: #c62828; border-color: #ff8a80; color: #fff; font-weight: 700; padding: 6px 16px; }
+#estopBtn.latched { background: #fff; color: #c62828; }
+#robotPanel { margin-top: 8px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
+#robotMsg.err { color: #ff8a80; font-weight: 600; }
+#robotPad { display: grid; grid-template-columns: repeat(3, minmax(60px, 90px)); gap: 6px; justify-content: center; margin-top: 8px; }
+#robotPad button { padding: 14px 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+@media (max-width: 719px) {
+  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel { display: none; }
+}
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
-<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
+<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
 <div class="wrap">
 <div class="left">
   <div class="video">
@@ -221,6 +231,22 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
   </div>
   <div class="small" id="detStatus"></div>
+  <div id="robotPanel">
+    <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
+      <strong style="font-size:14px;">Robot</strong>
+      <span class="pill" id="robotPill">...</span>
+      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Let the agent drive when no Xbox is connected. Keep this page open.">Arm</button>
+      <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
+      <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
+    </div>
+    <div class="small" id="robotMsg"></div>
+    <div class="small" id="robotPads"></div>
+    <div id="robotPad">
+      <span></span><button data-f="1" data-t="0">Fwd</button><span></span>
+      <button data-f="0" data-t="-1">Left</button><button onclick="robotPost('halt')">Stop</button><button data-f="0" data-t="1">Right</button>
+      <span></span><button data-f="-1" data-t="0">Back</button><span></span>
+    </div>
+  </div>
 
 </div>
 <div class="right">
@@ -2012,6 +2038,112 @@ function setDesktopTab(tab, save) {
     if (chat) chat.scrollTop = chat.scrollHeight;
   }
 }
+
+// ---- Robot base ----
+var robotToken = null;      // set while this page holds the arm; its heartbeats keep the base live
+var robotErrUntil = 0;
+var ROBOT_BTNS = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'View', 'Share', 'Menu', 'Guide', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right'];
+function robotMsg(text, isErr) {
+  if (!isErr && Date.now() < robotErrUntil) return;
+  if (isErr) robotErrUntil = Date.now() + 6000;
+  var el = document.getElementById('robotMsg');
+  el.innerText = text || '';
+  el.className = 'small' + (isErr ? ' err' : '');
+}
+function robotPost(action, body) {
+  return postJSON('/api/robot/' + action, body || {}).then(function(res) {
+    if (!res.ok && action !== 'heartbeat') robotMsg(res.error || 'Failed', true);
+    return res;
+  });
+}
+function robotEstop() {
+  robotToken = null;
+  robotStopHold();
+  var fail = function(msg) {
+    robotMsg(msg, true);
+    window.alert(msg);
+  };
+  robotPost('estop').then(function(res) {
+    if (!res.ok) fail(res.error);
+    robotPoll();
+  }).catch(function() { fail('E-STOP NOT CONFIRMED: the TX1 did not answer. Use the Guide button or cut the power.'); });
+}
+function robotClear() { robotPost('clear_estop').then(robotPoll).catch(robotOffline); }
+function robotArm() {
+  robotPost('arm').then(function(res) {
+    if (res.ok) robotToken = res.token;
+    robotPoll();
+  }).catch(robotOffline);
+}
+function robotRelease() { robotToken = null; robotPost('disarm').then(robotPoll).catch(robotOffline); }
+function robotOffline() {
+  document.getElementById('robotPill').innerText = 'no answer from the TX1';
+  document.getElementById('robotPill').className = 'pill warn';
+}
+function renderRobot(s) {
+  var st = s.stat || {};
+  var pill = document.getElementById('robotPill');
+  var panel = document.getElementById('robotPanel');
+  var off = s.link === 'disabled';
+  panel.style.display = off ? 'none' : '';
+  document.getElementById('estopBtn').style.display = off ? 'none' : '';
+  if (off) return;
+  var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? 'agent in control'
+    : st.source === 'xbox' ? 'Xbox in control' : st.source === 'joy' ? 'joystick in control' : 'idle';
+  pill.innerText = txt;
+  pill.className = 'pill ' + (s.fresh && !st.estop ? 'ok' : 'warn');
+  document.getElementById('estopBtn').className = 'mini' + (st.estop ? ' latched' : '');
+  document.getElementById('robotClearBtn').style.display = st.estop ? '' : 'none';
+  document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy || !!st.xbox;
+  document.getElementById('robotReleaseBtn').disabled = !s.armed;
+  var pad = document.querySelectorAll('#robotPad button[data-f]');
+  for (var i = 0; i < pad.length; i++) pad[i].disabled = !!s.blocked;
+  robotMsg(s.blocked || s.note);
+  var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
+  document.getElementById('robotPads').innerText = !s.fresh ? '' :
+    'Wheelbase ' + (st.connected ? 'on' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
+    (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
+}
+function robotPoll() {
+  if (agentStopped) return;
+  var hb = robotToken;
+  var req = hb ? robotPost('heartbeat', {token: hb})
+    : fetch('/api/robot/status').then(function(r) { return r.json(); });
+  return req.then(function(s) {
+    if (hb && !s.ok && robotToken === hb) robotToken = null;
+    renderRobot(s);
+  }).catch(robotOffline);
+}
+// Hold to drive: short moves are renewed while the button is down, so letting go or
+// losing the connection ends the motion within half a second.
+var robotHold = null;
+function robotStopHold() {
+  if (!robotHold) return;
+  clearInterval(robotHold);
+  robotHold = null;
+  robotPost('halt').catch(robotOffline);
+}
+function robotStartHold(btn) {
+  robotStopHold();
+  var body = {forward: +btn.getAttribute('data-f'), turn: +btn.getAttribute('data-t'), seconds: 0.5};
+  var go = function() {
+    robotPost('move', body).then(function(res) { if (!res.ok) robotStopHold(); }).catch(robotStopHold);
+  };
+  robotHold = setInterval(go, 200);
+  go();
+}
+(function() {
+  var pad = document.querySelectorAll('#robotPad button[data-f]');
+  for (var i = 0; i < pad.length; i++) {
+    pad[i].addEventListener('pointerdown', function(e) { e.preventDefault(); robotStartHold(this); });
+    pad[i].addEventListener('contextmenu', function(e) { e.preventDefault(); });
+  }
+  ['pointerup', 'pointercancel', 'blur'].forEach(function(ev) { window.addEventListener(ev, robotStopHold); });
+  document.addEventListener('visibilitychange', function() { if (document.hidden) robotStopHold(); });
+})();
+robotPoll();
+setInterval(robotPoll, 1000);
+
 setDesktopTab(storedDesktopTab(), false);
 loadConversation(null);
 refresh();

@@ -15,6 +15,8 @@ TX1 local agent web UI + API on port 8888.
   GET  /api/conversations        list saved conversations (newest first)
   GET  /api/conversation[?id=]   full saved conversation (default: active)
   POST /api/conversations/new|select|rename|delete   manage saved conversations
+  GET  /api/robot/status    robot base link, telemetry, and why it cannot move
+  POST /api/robot/estop|clear_estop|arm|disarm|heartbeat|move|halt   (see robot_service.py)
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
@@ -43,6 +45,7 @@ import review_queue
 import trt_detector
 import custom_classes
 import scene_graph
+import robot_service
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -170,6 +173,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self._json(status())
             return
+        if path == "/api/robot/status":
+            svc = robot_service.SERVICE
+            self._json(svc.status() if svc else {"ok": False, "link": "disabled"})
+            return
         if path == "/api/scene_graph":
             snap = SCENE_GRAPH.snapshot()
             try:
@@ -233,6 +240,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         data = _json_body(self)
+        # Robot commands come first: note_user_input() can wait seconds for training to yield.
+        if path.startswith("/api/robot/"):
+            self._robot(path[len("/api/robot/"):], data)
+            return
+        if path == "/api/chat" and self._robot_chat(data):
+            return
         if path in USER_INPUT_PATHS or path.startswith("/api/review-queue/"):
             note_user_input(path)
         if path == "/api/chat":
@@ -325,6 +338,63 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json({"error": "not found"}, 404)
 
+    def _robot(self, action, data):
+        svc = robot_service.SERVICE
+        if svc is None:
+            self._json({"ok": False, "error": "The robot base is disabled (ROBOT_BASE=0)."}, 503)
+            return
+        if action == "estop":
+            self._json(svc.estop())
+            return
+        # A JSON content type cannot be sent cross-site without a preflight, which this
+        # server never approves, so other web pages cannot drive the robot.
+        if "application/json" not in (self.headers.get("Content-Type") or "").lower():
+            self._json({"ok": False, "error": "Content-Type must be application/json"}, 415)
+            return
+        if action == "clear_estop":
+            res = svc.clear_estop()
+        elif action == "arm":
+            res = svc.arm()
+        elif action == "disarm":
+            res = svc.disarm()
+        elif action == "heartbeat":
+            res = svc.heartbeat(data.get("token"))
+        elif action == "halt":
+            res = svc.halt()
+        elif action == "move":
+            res = svc.move(data.get("forward", 0), data.get("turn", 0), data.get("seconds", 0.5))
+        else:
+            self._json({"ok": False, "error": "not found"}, 404)
+            return
+        self._json(res)
+
+    def _robot_chat(self, data):
+        """Run "stop", "drive forward" and similar directly, without the language model."""
+        svc = robot_service.SERVICE
+        if svc is None:
+            return False
+        text = str(data.get("message") or data.get("text") or "")
+        cmd = robot_service.parse_command(text)
+        if cmd is None:
+            return False
+        note_activity()
+        result = {"reply": robot_service.run_command(svc, cmd), "index": "robot_control",
+                  "route_method": "direct command", "source": "robot base", "overlays": []}
+        try:
+            conv = conversation_store.resolve(data.get("conversation_id") or None)
+            if conv is not None:
+                if conv["id"] == conversation_store.active_id():
+                    _remember_turn(text, result)
+                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result)
+                if saved is not None:
+                    result.update(conversation_id=saved["id"], conversation_version=saved["version"],
+                                  user_message_id=umsg["id"], assistant_message_id=bmsg["id"],
+                                  conversation_title=saved.get("title"))
+        except Exception as e:
+            result["conversation_save_error"] = str(e)
+        self._json(result)
+        return True
+
     def _review_post(self, path, data):
         rest = path[len("/api/review-queue/"):].strip("/")
         parts = rest.split("/")
@@ -356,6 +426,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _shutdown(self):
         """Exit button: stop training, llama-server and the camera, then exit the agent."""
+        robot_service.stop()
         try:
             stopped = lora_trainer.cancel_all_processes(stop_llama=True)
         except Exception as e:
@@ -1329,6 +1400,7 @@ def _signal_shutdown(signum, frame):
     SHUTTING_DOWN.set()
 
     def _cleanup_and_exit():
+        robot_service.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
@@ -1906,6 +1978,7 @@ def main():
         _load_history_from_store()
     except Exception as e:
         print("conversation store load failed: %s" % e)
+    robot_service.start()
     VISION = vision_detector.get_vision()
     VISION.start()
     start_perception_loop()
@@ -1923,6 +1996,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        robot_service.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:

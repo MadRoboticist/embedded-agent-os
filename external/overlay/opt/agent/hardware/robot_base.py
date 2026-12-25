@@ -8,13 +8,24 @@ checksum is the XOR of bytes 2..8 (seq through flags).
 x_int8 / y_int8 are signed chair commands. The Mega clamps them to +/-60.
 x is PG Drives X (forward/back). y is PG Drives Y (turn).
 l_arm / r_arm: 128 = stopped.
-flags bit 0 requests E-stop. USB cannot clear a latched E-stop.
+dial is limited to 0..14.
+flags:
+  bit 0  latch E-stop
+  bit 1  enable: a rising edge asks for autonomy. Ignored while an Xbox is connected
+         (its Share button hands over control instead). Dropping it releases control.
+  bit 2  clear: a rising edge clears an E-stop that USB latched, never a Guide one.
 
 Mega -> TX1 status, about 5 Hz and on changes:
-  STAT {"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"source":"xbox","dial":4}
+  STAT {"fw":2,"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"estop_by":"",
+        "source":"xbox","dial":4,"x":0,"y":0,"btns":0,"lt":0,"rt":0,
+        "lh":128,"lv":128,"rh":128,"rv":128,"usb_bad":0}
+
+This only frames packets. jetson-native/robot_service.py keeps them flowing: the
+Mega stops the base when no packet arrives for 400 ms.
 
 Also provides helpers to compile + flash the Mega, and the ESP32, from the Jetson.
 """
+import glob
 import json
 import os
 import subprocess
@@ -31,7 +42,10 @@ SYNC0 = 0xAA
 SYNC1 = 0x55
 PACKET_LEN = 10
 USB_MAX_SPEED = 60
+MAX_DIAL = 14
 FLAG_ESTOP = 0x01
+FLAG_ENABLE = 0x02
+FLAG_CLEAR = 0x04
 ARM_STOP = 128
 
 
@@ -52,7 +66,8 @@ def clamp_int(value, lo, hi):
     return value
 
 
-def encode_drive_packet(seq, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False):
+def encode_drive_packet(seq, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False,
+                        enable=False, clear=False):
     """Build one 10-byte TX1 -> Mega command.
 
     x and y are clamped to +/-USB_MAX_SPEED before they are packed as int8.
@@ -60,10 +75,11 @@ def encode_drive_packet(seq, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop
     seq_b = int(seq) & 0xFF
     x_b = clamp_int(x, -USB_MAX_SPEED, USB_MAX_SPEED) & 0xFF
     y_b = clamp_int(y, -USB_MAX_SPEED, USB_MAX_SPEED) & 0xFF
-    dial_b = clamp_int(dial, 0, 255)
+    dial_b = clamp_int(dial, 0, MAX_DIAL)
     l_b = clamp_int(l_arm, 0, 255)
     r_b = clamp_int(r_arm, 0, 255)
-    flags = FLAG_ESTOP if estop else 0
+    flags = ((FLAG_ESTOP if estop else 0) | (FLAG_ENABLE if enable else 0)
+             | (FLAG_CLEAR if clear else 0))
     body = bytes([seq_b, x_b, y_b, dial_b, l_b, r_b, flags])
     return bytes([SYNC0, SYNC1]) + body + bytes([xor_checksum(body)])
 
@@ -99,6 +115,22 @@ def parse_stat_line(line):
     return data
 
 
+def find_mega_port():
+    """Path of the Mega, or None if it is absent or ambiguous.
+
+    Only looks at names. Opening a port resets the board behind it, so ttyUSB
+    ports (possibly the ESP32) are never guessed at. Set ROBOT_PORT for those.
+    """
+    override = os.environ.get("ROBOT_PORT", "").strip()
+    if override:
+        return override if os.path.exists(override) else None
+    for pattern in ("/dev/serial/by-id/*[Aa]rduino*", "/dev/ttyACM*"):
+        hits = glob.glob(pattern)
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
 class RobotBase:
     """Talks to the Twisty Mega 2560 over USB serial."""
 
@@ -110,6 +142,7 @@ class RobotBase:
         self.seq = 0
         self._rx = b""
         self._status = None  # type: Optional[Dict]
+        self.status_time = 0.0  # time.monotonic() of the newest STAT
         self._dial = 0
         self._l_arm = ARM_STOP
         self._r_arm = ARM_STOP
@@ -124,8 +157,11 @@ class RobotBase:
             print("[RobotBase] {0} not found".format(self.device))
             return False
         try:
-            self.ser = serial.Serial(self.device, self.baud, timeout=0.1)
+            self.ser = serial.Serial(self.device, self.baud, timeout=0.1, write_timeout=0.3)
             time.sleep(2)  # Mega resets when USB serial opens
+            self._rx = b""
+            self._status = None
+            self.status_time = 0.0
             return True
         except Exception as e:
             print("[RobotBase] open failed: {0}".format(e))
@@ -147,31 +183,38 @@ class RobotBase:
             return True
         except Exception as e:
             print("[RobotBase] write failed: {0}".format(e))
+            self.close()  # the next send reopens the port
             return False
 
-    def send_drive(self, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False):
+    def send_drive(self, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False,
+                   enable=False, clear=False):
         """Send one framed command. x/y are signed and clamped to +/-60."""
-        self._dial = clamp_int(dial, 0, 255)
+        self._dial = clamp_int(dial, 0, MAX_DIAL)
         self._l_arm = clamp_int(l_arm, 0, 255)
         self._r_arm = clamp_int(r_arm, 0, 255)
         pkt = encode_drive_packet(
-            self.seq, x, y, self._dial, self._l_arm, self._r_arm, estop=estop
+            self.seq, x, y, self._dial, self._l_arm, self._r_arm, estop=estop,
+            enable=enable, clear=clear
         )
         self.seq = (self.seq + 1) & 0xFF
         return self._send(pkt)
 
     def drive(self, forward=0.0, turn=0.0):
-        """forward/turn in [-1.0, 1.0], mapped to signed chair X/Y."""
+        """forward/turn in [-1.0, 1.0], mapped to signed chair X/Y. Arms stop.
+
+        One call moves the base for at most 400 ms, and only while the Mega has
+        granted autonomy.
+        """
         x = int(round(float(forward) * 100.0))
         y = int(round(float(turn) * 100.0))
-        return self.send_drive(x, y, self._dial, self._l_arm, self._r_arm)
+        return self.send_drive(x, y, self._dial)
 
     def stop(self):
         """Zero drive and stop the arms. Does not clear a latched E-stop."""
         return self.send_drive(0, 0, self._dial, ARM_STOP, ARM_STOP, estop=False)
 
     def arms(self, left=0.0, right=0.0):
-        """left/right in [-1.0, 1.0]. 0 is stopped (byte 128)."""
+        """left/right in [-1.0, 1.0]. 0 is stopped (byte 128). The base stops."""
         l_arm = int(round(128.0 + float(left) * 120.0))
         r_arm = int(round(128.0 + float(right) * 120.0))
         return self.send_drive(0, 0, self._dial, l_arm, r_arm)
@@ -181,10 +224,10 @@ class RobotBase:
             return b""
         try:
             waiting = getattr(self.ser, "in_waiting", 0)
-            if waiting:
-                return self.ser.read(waiting)
-            return self.ser.read(256)
-        except Exception:
+            return self.ser.read(waiting) if waiting else b""
+        except Exception as e:
+            print("[RobotBase] read failed: {0}".format(e))
+            self.close()
             return b""
 
     def poll_status(self):
@@ -197,6 +240,7 @@ class RobotBase:
             parsed = parse_stat_line(line)
             if parsed is not None:
                 self._status = parsed
+                self.status_time = time.monotonic()
         if len(self._rx) > 4096:
             self._rx = self._rx[-1024:]
         return self._status
@@ -256,13 +300,12 @@ def flash_esp32(sketch_dir, port="/dev/ttyUSB0", fqbn="esp32:esp32:esp32"):
 
 
 if __name__ == "__main__":
-    base = RobotBase()
+    # Prints telemetry. Never moves the base.
+    base = RobotBase(find_mega_port() or "/dev/ttyACM0")
     if base.open():
-        print("Connected. Driving forward 1s then stop.")
-        base.drive(0.4, 0)
-        time.sleep(1)
-        base.stop()
-        print(base.get_status())
+        for _ in range(20):
+            print(base.get_status())
+            time.sleep(0.25)
         base.close()
     else:
         print("Could not open robot base")

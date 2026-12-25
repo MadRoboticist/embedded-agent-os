@@ -98,7 +98,7 @@ STARTER_INDICES = [
         "path": "",
         "system_prompt": (
             "You are the control helper of a Jetson TX1 robot. Restate the requested "
-            "action as a short, clear command plan. You cannot move hardware yet, so say "
+            "action as a short, clear command plan. Your reply does not move the robot, so say "
             "what you would do. Keep it to one to three sentences."
         ),
         "tools": ["camera"],

@@ -55,6 +55,10 @@ check("estop flag bit0 set", estop[8] & 0x01 == 0x01, estop[8])
 check("estop packet checksum ok", robot_base.packet_checksum_ok(estop))
 check("non-estop flag bit0 clear", pkt[8] & 0x01 == 0)
 
+check("dial limited to 14", robot_base.encode_drive_packet(4, 0, 0, dial=255)[5] == 14)
+check("enable is flag bit1", robot_base.encode_drive_packet(5, 0, 0, enable=True)[8] == 0x02)
+check("clear is flag bit2", robot_base.encode_drive_packet(6, 0, 0, clear=True)[8] == 0x04)
+
 line = 'STAT {"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"source":"xbox","dial":4}'
 parsed = robot_base.parse_stat_line(line)
 check("STAT json parsed", parsed is not None and parsed.get("source") == "xbox", parsed)

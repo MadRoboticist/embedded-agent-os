@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""
+Keeps the robot base (Mega 2560 on USB) under control of the TX1 agent.
+
+One thread owns the serial port. It sends a packet every 50 ms, which is the
+heartbeat the Mega needs, and reads the STAT telemetry. Everything else only
+changes the state that thread sends.
+
+The base moves on a TX1 command only while the Mega reports autonomy=1:
+  - Xbox connected:    the Share button grants it.
+  - No Xbox connected: arm() from the web UI grants it. The page that armed it must
+    keep sending heartbeats. If the page closes or Wi-Fi drops, the base stops.
+
+Every motion has an end time, so nothing keeps driving because a caller vanished.
+
+Environment: ROBOT_BASE=0 disables this, ROBOT_PORT names the port,
+ROBOT_MAX_SPEED (default 30, at most 60) and ROBOT_DIAL (default 0, at most 14).
+
+Python 3.6 compatible.
+"""
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "external", "overlay", "opt", "agent", "hardware"))
+
+import robot_base
+
+PERIOD_S = 0.05
+STAT_STALE_S = 1.0
+OPERATOR_TIMEOUT_S = 3.0
+REOPEN_S = 2.0
+MAX_MOVE_S = 3.0
+MIN_FIRMWARE = 2
+
+
+def _env_int(name, default, lo, hi):
+    try:
+        return robot_base.clamp_int(os.environ.get(name, default), lo, hi)
+    except (TypeError, ValueError):
+        return default
+
+
+class RobotService(object):
+    def __init__(self, base_factory=None, find_port=None):
+        self._make_base = base_factory or robot_base.RobotBase
+        self._find_port = find_port or robot_base.find_mega_port
+        self.max_speed = _env_int("ROBOT_MAX_SPEED", 30, 0, robot_base.USB_MAX_SPEED)
+        self.dial = _env_int("ROBOT_DIAL", 0, 0, robot_base.MAX_DIAL)
+        self._lock = threading.RLock()
+        self._wake = threading.Event()
+        self._quit = threading.Event()
+        self._thread = None
+        self._base = None
+        self._link = "not connected"
+        self._stat = None
+        self._stat_at = 0.0
+        self._motion = None        # (x, y, end time)
+        self._enable = False       # web arm requested or active
+        self._confirmed = False    # the Mega has granted that request
+        self._token = None
+        self._heartbeat_at = 0.0
+        self._estop_since = None   # unconfirmed E-stop request
+        self._clear_until = 0.0
+        self._note = ""
+
+    # ------------------------------------------------------------- thread
+
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="robot-base")
+            self._thread.daemon = True
+            self._thread.start()
+        return self
+
+    def stop(self, wait_s=1.0):
+        """Stop the base and release the port."""
+        with self._lock:
+            self._release("Agent stopped")
+        self._quit.set()
+        self._wake.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(wait_s)
+
+    def _run(self):
+        while not self._quit.is_set():
+            try:
+                if self._base is None and not self._connect():
+                    self._quit.wait(REOPEN_S)
+                    continue
+                self._step()
+            except Exception as e:
+                print("[robot] %s" % e)
+                self._disconnect("error: %s" % str(e)[:100])
+                self._quit.wait(REOPEN_S)
+                continue
+            self._wake.wait(PERIOD_S)
+            self._wake.clear()
+        if self._base is not None:
+            self._base.send_drive(0, 0, self.dial)
+            self._base.close()
+            self._base = None
+
+    def _connect(self):
+        if robot_base.serial is None and self._make_base is robot_base.RobotBase:
+            self._link = "pyserial is not installed (sudo apt-get install python3-serial)"
+            return False
+        port = self._find_port()
+        if not port:
+            self._link = "Mega not found on USB (set ROBOT_PORT if it is a ttyUSB port)"
+            return False
+        self._link = "connecting to %s" % port
+        base = self._make_base(port)
+        if not base.open():
+            self._link = "could not open %s" % port
+            return False
+        with self._lock:
+            self._release("")
+            self._stat = None
+            self._stat_at = 0.0
+            self._base = base
+            self._link = "ok"
+        return True
+
+    def _disconnect(self, why):
+        with self._lock:
+            base, self._base = self._base, None
+            self._release("Lost the Mega")
+            self._stat = None
+            self._link = why
+        if base is not None:
+            base.close()
+
+    def _step(self):
+        base = self._base
+        stat = base.poll_status()
+        with self._lock:
+            now = time.monotonic()
+            self._stat, self._stat_at = stat, base.status_time
+            self._update(now)
+            x = y = 0
+            if self._motion is not None:
+                if now >= self._motion[2]:
+                    self._motion = None
+                else:
+                    x, y = self._motion[:2]
+            args = dict(dial=self.dial, estop=self._estop_since is not None,
+                        enable=self._enable, clear=now < self._clear_until)
+        if base.ser is None or not base.send_drive(x, y, **args):
+            self._disconnect("USB link lost, reconnecting")
+
+    def _update(self, now):
+        """Apply telemetry and timeouts. Called with the lock held."""
+        if self._estop_since is not None and self._stat_at > self._estop_since and self._flag("estop"):
+            self._estop_since = None
+        if self._enable:
+            if self._flag("autonomy"):
+                self._confirmed = True
+            elif self._confirmed:
+                self._release("The Mega took control back")
+        if self._confirmed and now - self._heartbeat_at > OPERATOR_TIMEOUT_S:
+            self._release("Stopped: the page that armed the base went away")
+        if self._motion is not None and self._blocked(now):
+            self._motion = None
+
+    def _release(self, note):
+        self._motion = None
+        self._enable = self._confirmed = False
+        self._token = None
+        if note:
+            self._note = note
+
+    # ------------------------------------------------------------- state
+
+    def _flag(self, name):
+        return bool(self._stat and self._stat.get(name))
+
+    def _link_problem(self, now):
+        if self._base is None:
+            return "The robot base is not connected: %s." % self._link
+        if self._stat is None or now - self._stat_at > STAT_STALE_S:
+            return "The Mega is not sending status."
+        return None
+
+    def _problem(self, now):
+        """Why autonomy cannot be used at all, or None."""
+        p = self._link_problem(now)
+        if p:
+            return p
+        if int(self._stat.get("fw") or 0) < MIN_FIRMWARE:
+            return "The Mega needs the new firmware (scripts/flash_mega.sh in robot-base-controller)."
+        if self._estop_since is not None or self._flag("estop"):
+            return "E-stop is active."
+        if not self._flag("connected"):
+            return "The Mega is not connected to the wheelbase."
+        return None
+
+    def _blocked(self, now):
+        """Why a motion command would not move the base, or None."""
+        p = self._problem(now)
+        if p:
+            return p
+        if not self._flag("autonomy"):
+            if self._flag("xbox"):
+                return "Press Share on the Xbox controller to hand over control."
+            return "The base is not armed. Press Arm in the Robot panel."
+        return None
+
+    def _wait(self, test, timeout):
+        self._wake.set()
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._lock:
+                if test():
+                    return True
+            time.sleep(0.02)
+        return False
+
+    def status(self):
+        with self._lock:
+            now = time.monotonic()
+            fresh = self._link_problem(now) is None
+            return {
+                "ok": True, "link": self._link, "fresh": fresh,
+                "blocked": self._blocked(now), "armed": self._confirmed,
+                "moving": self._motion is not None, "estop_pending": self._estop_since is not None,
+                "note": self._note, "max_speed": self.max_speed, "dial": self.dial,
+                "stat": dict(self._stat) if fresh else None,
+            }
+
+    # ------------------------------------------------------------- commands
+
+    def estop(self):
+        """Latch E-stop. ok is True only once the Mega has confirmed it."""
+        with self._lock:
+            self._release("E-stop pressed")
+            self._clear_until = 0.0
+            self._estop_since = time.monotonic()
+        if self._wait(lambda: self._estop_since is None, 1.0):
+            return {"ok": True, "message": "E-stop is active."}
+        return {"ok": False, "error": "E-STOP NOT CONFIRMED by the Mega. Use the Guide button or cut the power."}
+
+    def clear_estop(self):
+        with self._lock:
+            now = time.monotonic()
+            p = self._link_problem(now)
+            if p:
+                return {"ok": False, "error": p}
+            self._estop_since = None
+            if not self._flag("estop"):
+                return {"ok": True, "message": "E-stop is already clear."}
+            if self._stat.get("estop_by") != "usb":
+                return {"ok": False, "error": "The Guide button set this E-stop. Center the sticks and press Guide."}
+            self._motion = None
+            self._clear_until = now + 0.3
+        if self._wait(lambda: not self._flag("estop"), 1.0):
+            with self._lock:
+                self._note = "E-stop cleared"
+            return {"ok": True, "message": "E-stop cleared. The base is not armed."}
+        return {"ok": False, "error": "The Mega kept the E-stop. Check that all sticks are centered."}
+
+    def arm(self):
+        """Ask for autonomy when no Xbox is connected. Returns the heartbeat token."""
+        with self._lock:
+            now = time.monotonic()
+            p = self._problem(now)
+            if p:
+                return {"ok": False, "error": p}
+            if self._flag("xbox"):
+                return {"ok": False, "error": "An Xbox controller is connected. Press Share on it to hand over control."}
+            if self._enable:
+                return {"ok": False, "error": "Already armed from another page. Release it there first."}
+            self._motion = None
+            self._enable = True
+            self._confirmed = False
+            token = self._token = uuid.uuid4().hex
+            self._heartbeat_at = now
+        if self._wait(lambda: self._confirmed and self._token == token, 1.0):
+            with self._lock:
+                self._note = "Armed from the web UI"
+            return {"ok": True, "token": token, "message": "Armed."}
+        with self._lock:
+            if self._token == token:
+                self._release("Arming failed")
+        return {"ok": False, "error": "The Mega did not grant control."}
+
+    def disarm(self):
+        with self._lock:
+            self._release("Released")
+        self._wake.set()
+        return {"ok": True, "message": "Released."}
+
+    def heartbeat(self, token):
+        with self._lock:
+            ok = bool(token) and token == self._token
+            if ok:
+                self._heartbeat_at = time.monotonic()
+        return dict(self.status(), ok=ok)
+
+    def move(self, forward=0.0, turn=0.0, seconds=0.5):
+        """forward and turn are -1..1 of max_speed. Positive is forward and right."""
+        try:
+            forward, turn, seconds = float(forward), float(turn), float(seconds)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "forward, turn and seconds must be numbers"}
+        if not (abs(forward) <= 1 and abs(turn) <= 1 and 0 < seconds):   # also rejects NaN
+            return {"ok": False, "error": "forward and turn must be -1..1, seconds above 0"}
+        seconds = min(seconds, MAX_MOVE_S)
+        with self._lock:
+            now = time.monotonic()
+            p = self._blocked(now)
+            if p:
+                return {"ok": False, "error": p}
+            self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
+        self._wake.set()
+        return {"ok": True, "seconds": seconds}
+
+    def halt(self):
+        """End the current motion. The base stays armed."""
+        with self._lock:
+            self._motion = None
+            p = self._link_problem(time.monotonic())
+        self._wake.set()
+        return {"ok": False, "error": p} if p else {"ok": True, "message": "Stopped."}
+
+
+# ----------------------------------------------------------------- chat commands
+
+_LEAD = r"^(?:(?:please|robot|hey robot|ok|now)[, ]+)*"
+_TAIL = r"(?:[, ]+(?:please|now|robot))*[.! ]*$"
+_FOR = r"(?: for (?:(\d+(?:\.\d+)?)|a|one) ?(?:s|secs?|seconds?))?"
+_ESTOP_RE = re.compile(_LEAD + r"(?:e[- ]?stop|emergency stop)" + _TAIL, re.I)
+_STOP_RE = re.compile(_LEAD + r"(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right))?" + _TAIL, re.I)
+_MOVE_RE = re.compile(
+    _LEAD + r"(?:(?:drive|go|move|roll) (forwards?|ahead|backwards?|back|in reverse)|(back up|reverse)"
+    r"|(?:turn|rotate|spin) (left|right))" + _FOR + _TAIL, re.I)
+
+
+def parse_command(text):
+    """Whole-message robot commands only. Returns None for anything else.
+
+    "drive forward if the path is clear" is not a match: the condition would be ignored.
+    """
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    if _ESTOP_RE.match(text):
+        return {"cmd": "estop"}
+    if _STOP_RE.match(text):
+        return {"cmd": "halt"}
+    m = _MOVE_RE.match(text)
+    if not m:
+        return None
+    line, back, side, secs = m.groups()
+    out = {"cmd": "move", "forward": 0.0, "turn": 0.0, "seconds": float(secs or 1)}
+    if side:
+        out["turn"] = -1.0 if side.lower() == "left" else 1.0
+        out["say"] = "Turning %s" % side.lower()
+    elif back or not line.lower().startswith(("forward", "ahead")):
+        out["forward"] = -1.0
+        out["say"] = "Backing up"
+    else:
+        out["forward"] = 1.0
+        out["say"] = "Driving forward"
+    return out
+
+
+def run_command(service, cmd):
+    """Carry out a parsed command. Returns the chat reply."""
+    if cmd["cmd"] == "estop":
+        res = service.estop()
+    elif cmd["cmd"] == "halt":
+        res = service.halt()
+    else:
+        res = service.move(cmd["forward"], cmd["turn"], cmd["seconds"])
+        if res["ok"]:
+            return "%s for %g s." % (cmd["say"], res["seconds"])
+    return res.get("message") or res.get("error")
+
+
+SERVICE = None
+
+
+def start():
+    """Start the shared service unless ROBOT_BASE=0."""
+    global SERVICE
+    if os.environ.get("ROBOT_BASE", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    if SERVICE is None:
+        SERVICE = RobotService().start()
+    return SERVICE
+
+
+def stop():
+    if SERVICE is not None:
+        SERVICE.stop()
