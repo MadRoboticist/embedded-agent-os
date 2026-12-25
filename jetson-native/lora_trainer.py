@@ -310,6 +310,12 @@ def training_pairs(index_id, limit=64):
     fix_model batch -> ideal_reply
     Plain chat logs and 'bad' ratings are not targets.
     """
+    if index_id == "router":
+        try:
+            import agent_router
+            return agent_router.router_training_pairs(limit=limit)
+        except Exception:
+            pass
     pairs = []
     seen = set()
     for r in weight_index.load_examples(index_id):
@@ -322,7 +328,7 @@ def training_pairs(index_id, limit=64):
             target = r.get("response") or ""
         elif kind in ("correction", "teacher_correction"):
             target = r.get("correction") or r.get("corrected_reply") or ""
-        elif kind in ("fix_model_example", "web_learn_example"):
+        elif kind in ("fix_model_example", "web_learn_example", "router_example"):
             target = r.get("ideal_reply") or r.get("response") or ""
         target = (target or "").strip()
         if not target:
@@ -379,15 +385,33 @@ def tokenize(text, base_url=None, timeout=30):
 def build_samples(index_id, pairs, base_url=None, max_tokens=256):
     entry = weight_index.get_index(index_id) or {}
     system = entry.get("system_prompt") or ""
+    if index_id == "router":
+        try:
+            import agent_router
+            system = agent_router.router_system_prompt()
+        except Exception:
+            pass
     hdr = "<|im_start|>" + (("System: " + system.strip() + "<end_of_utterance>\n") if system else "") + "User:"
     try:
         sys_len = len(tokenize(hdr, base_url))
     except Exception:
         sys_len = 1
     samples = []
+    is_router = (index_id == "router")
+    router_prefix = None
+    if is_router:
+        try:
+            import agent_router
+            router_prefix = agent_router.router_training_prefix
+        except Exception:
+            router_prefix = None
     for p in pairs:
-        pre = format_chat(system, p["prompt"])
-        full = format_chat(system, p["prompt"], p["reply"])
+        if router_prefix is not None:
+            pre = router_prefix(p["prompt"])
+            full = pre + " " + p["reply"].strip() + "<end_of_utterance>"
+        else:
+            pre = format_chat(system, p["prompt"])
+            full = format_chat(system, p["prompt"], p["reply"])
         pt = tokenize(pre, base_url)
         ft = tokenize(full, base_url)
         if ft[:len(pt)] == pt:
@@ -1306,7 +1330,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     progress = os.path.join(TRAIN_DIR, "%s_progress.json" % index_id)
     if os.path.exists(progress):
         os.remove(progress)
-    threads = _env_int("AGENT_TRAIN_THREADS", 4)
+    threads, nice_level, train_mode = train_resource_settings()
     req_accum = max(1, _env_int("AGENT_TRAIN_ACCUM", 4))
     eff_accum = min(req_accum, max(1, len(samples)))
     raw_steps = hp["steps"]
@@ -1332,12 +1356,15 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         cmd += ["--shuffle"]
     if init:
         cmd += ["--init", init]
-    # Pause the persistent TensorRT detector daemon so CUDA/RAM are free on 4 GB TX1.
+    # TRT policy: idle -> pause TRT so training gets the RAM; user active -> keep TRT
+    # awake unless free RAM is under AGENT_TRT_MIN_FREE_MB.
     try:
         import trt_detector
-        trt_detector.pause_daemon()
+        trt_detector.apply_trt_policy(True)
     except Exception:
         pass
+    if nice_level > 0:
+        cmd = ["nice", "-n", str(nice_level)] + cmd
     if job:
         update_job(job, steps=hp["steps"], accum=eff_accum, passes=passes, lr=hp["lr"],
                    message="Training LoRA weights on TX1 (step 0/%d, %s)%s..." % (
@@ -1349,6 +1376,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         train_started_ts = t_start  # training-step clock (excludes tokenizing / web lookup)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
         track_process(proc, "trainer")
+        _TRAIN_PROC_MODE[0] = train_mode
         if stop_requested(job):
             _terminate_pids([proc.pid], 1.5, [proc])
         while proc.poll() is None:
@@ -1356,6 +1384,15 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                 _terminate_pids([proc.pid], 1.5, [proc])
                 break
             time.sleep(1.0)
+            try:
+                import trt_detector
+                # User arrived mid-run: yield CPU (nice) and let TRT wake if RAM allows.
+                if trt_detector.is_user_active() and _TRAIN_PROC_MODE[0] != "active":
+                    _renice_trainer(proc, active_train_nice())
+                    _TRAIN_PROC_MODE[0] = "active"
+                trt_detector.apply_trt_policy(True)
+            except Exception:
+                pass
             elapsed = int(time.time() - t_start)
             if job:
                 try:
@@ -1377,7 +1414,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         untrack_process(proc, "trainer")
     try:
         import trt_detector
-        trt_detector.resume_daemon()
+        # Training finished: TRT resumes automatically.
+        trt_detector.apply_trt_policy(False, start=trt_detector.is_user_active())
     except Exception:
         pass
     if job:
@@ -1422,9 +1460,22 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
 
     if stop_requested(job):
         return _canceled_result(index_id)
+    bad = divergence_reason(summary.get("loss_start"), summary.get("loss_end"))
+    if bad:
+        try:
+            if os.path.isfile(out_tmp):
+                os.remove(out_tmp)
+        except OSError:
+            pass
+        if job:
+            update_job(job, rejected_reason=bad)
+        return {"ok": False, "rejected": True, "index": index_id, "error": "new LoRA rejected: %s" % bad,
+                "loss_start": summary.get("loss_start"), "loss_end": summary.get("loss_end"),
+                "kept_existing": current_lora(index_id)}
     if job:
         update_job(job, message="Saving new LoRA weights (previous adapter backed up to .bak)...")
     dest, backup = install_lora(index_id, out_tmp)
+    record_training_result(index_id, summary.get("loss_end"))
     if stop_requested(job):
         return _canceled_result(index_id)
     if job:
@@ -1648,6 +1699,15 @@ def _ensure_worker_locked():
         w.start()
 
 
+def background_jobs_deferred(now=None):
+    """True while the user is active: low-priority self-improvement jobs wait."""
+    try:
+        import trt_detector
+        return trt_detector.is_user_active(now)
+    except Exception:
+        return False
+
+
 def _next_job_locked():
     while _HIGH_Q:
         j = _HIGH_Q.pop(0)
@@ -1657,6 +1717,12 @@ def _next_job_locked():
         j = _MED_Q.pop(0)
         if j.get("state") == "queued" and not j.get("cancel_requested"):
             return j
+    if background_jobs_deferred():
+        # Hold new idle / background jobs until the active cooldown expires.
+        for j in _LOW_Q:
+            if j.get("state") == "queued" and not j.get("cancel_requested"):
+                j["message"] = "Waiting until you are idle (responsiveness first)"
+        return None
     while _LOW_Q:
         j = _LOW_Q.pop(0)
         if j.get("state") == "queued" and not j.get("cancel_requested"):
@@ -2142,3 +2208,160 @@ def prepare_shutdown_persist():
             sys.stderr.write("training queue shutdown save failed: %s\n" % e)
         _PERSIST_FROZEN[0] = True
         return ok
+
+
+# ------------------------------------------------------------------ responsiveness: threads / nice
+
+_TRAIN_PROC_MODE = [None]
+
+
+def _env_present(name):
+    return name in os.environ and str(os.environ.get(name)).strip() != ""
+
+
+def active_train_nice():
+    return max(0, min(19, _env_int("AGENT_ACTIVE_TRAIN_NICE", 15)))
+
+
+def train_resource_settings(now=None):
+    """(threads, nice, mode) for a tx1-lora-train launch.
+
+    active: AGENT_ACTIVE_TRAIN_THREADS (default 2), nice 15.
+    idle:   AGENT_IDLE_TRAIN_THREADS (default AGENT_TRAIN_THREADS or 4), normal priority.
+    """
+    try:
+        import trt_detector
+        active = trt_detector.is_user_active(now)
+    except Exception:
+        active = False
+    if active:
+        threads = _env_int("AGENT_ACTIVE_TRAIN_THREADS", 2) if _env_present("AGENT_ACTIVE_TRAIN_THREADS")             else min(2, _env_int("AGENT_TRAIN_THREADS", 4))
+        return max(1, threads), active_train_nice(), "active"
+    threads = _env_int("AGENT_IDLE_TRAIN_THREADS", _env_int("AGENT_TRAIN_THREADS", 4))
+    return max(1, threads), 0, "idle"
+
+
+def _renice_trainer(proc, level):
+    """Lower priority of a running trainer (and its children, e.g. under the nice wrapper)."""
+    try:
+        pid = proc.pid
+    except Exception:
+        return False
+    ok = False
+    pids = [pid]
+    try:
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % name) as f:
+                    st = f.read()
+                ppid = int(st.rsplit(")", 1)[1].split()[1])
+                if ppid == pid:
+                    pids.append(int(name))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    for p in pids:
+        try:
+            cur = os.getpriority(os.PRIO_PROCESS, p)
+            if cur < level:
+                os.setpriority(os.PRIO_PROCESS, p, level)
+            ok = True
+        except Exception:
+            pass
+    return ok
+
+
+# ------------------------------------------------------------------ divergence guard / rollback
+
+def _finite(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(v) or math.isinf(v):
+        return None
+    return v
+
+
+def divergence_reason(loss_start, loss_end):
+    """Why a newly trained LoRA must not be installed, or "" if it is fine."""
+    if loss_end is None:
+        return ""
+    end = _finite(loss_end)
+    if end is None:
+        return "final loss is not finite (%s)" % (loss_end,)
+    start = _finite(loss_start)
+    if loss_start is not None and start is None:
+        return ""
+    if start is not None and end > start * 1.5 + 0.5:
+        return "final loss %.4f diverged from start loss %.4f" % (end, start)
+    return ""
+
+
+def record_training_result(index_id, loss_end):
+    with weight_index._LOCK:
+        data = weight_index._read()
+        for entry in data.get("adapters", []):
+            if entry.get("id") == index_id or entry.get("name") == index_id:
+                v = _finite(loss_end)
+                if v is not None:
+                    entry["last_loss"] = v
+                entry["last_trained_at"] = time.time()
+                break
+        weight_index._write(data)
+
+
+def rollback_lora(index_id):
+    """Restore <lora>.bak over the current LoRA for index_id."""
+    entry = weight_index.get_index(index_id)
+    if entry is None:
+        return {"ok": False, "error": "unknown index %s" % index_id}
+    index_id = entry.get("id")
+    dest = lora_path_for(index_id)
+    cur = current_lora(index_id)
+    if cur:
+        dest = cur
+    backup = dest + ".bak"
+    if not os.path.isfile(backup):
+        return {"ok": False, "error": "no backup at %s" % backup}
+    tmp = dest + ".rollback.tmp"
+    _copy_fsync(backup, tmp)
+    # Keep the replaced adapter as .bak so rollback can be undone.
+    if os.path.isfile(dest):
+        swap = dest + ".rollback.bak"
+        _copy_fsync(dest, swap)
+    os.replace(tmp, dest)
+    swap = dest + ".rollback.bak"
+    if os.path.isfile(swap):
+        os.replace(swap, backup)
+    with weight_index._LOCK:
+        data = weight_index._read()
+        for e in data.get("adapters", []):
+            if e.get("id") == index_id:
+                e["path"] = dest
+                e["lora_path"] = dest
+                e["lora_updated_at"] = _now()
+                break
+        weight_index._write(data)
+    info = ensure_lora_loaded(dest)
+    return {"ok": True, "index": index_id, "lora_path": dest, "restored_from": backup, "reload": info}
+
+
+def yield_running_trainer_to_user():
+    """User input arrived: renice any running tx1-lora-train so the UI stays responsive."""
+    level = active_train_nice()
+    n = 0
+    with _PROC_LOCK:
+        procs = list(_TRAINER_PROCS)
+    for proc in procs:
+        try:
+            if proc.poll() is None and _renice_trainer(proc, level):
+                n += 1
+        except Exception:
+            pass
+    if n:
+        _TRAIN_PROC_MODE[0] = "active"
+    return n

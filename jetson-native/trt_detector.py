@@ -780,3 +780,147 @@ def is_generic_overlay(text):
     if m and not re.match(r"(?:objects?|things?|scene|view|video|frame|image)\b", m.group(1).strip(), re.I):
         return False
     return True
+
+
+# ------------------------------------------------------------------ active vs idle responsiveness policy
+# User input puts the agent in "active" mode for AGENT_ACTIVE_COOLDOWN_S seconds:
+# TRT stays awake (unless free RAM drops under AGENT_TRT_MIN_FREE_MB) and training
+# runs niced with fewer threads. Otherwise the agent is "idle": training pauses TRT
+# and gets full CPU so self-improvement is as fast as possible.
+
+_LAST_USER_ACTIVITY = [0.0]
+_TRT_PAUSE_REASON = [""]
+_POLICY_LOCK = threading.Lock()
+
+
+def _env_num(name, default):
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def active_cooldown_s():
+    return max(0.0, _env_num("AGENT_ACTIVE_COOLDOWN_S", 180))
+
+
+def trt_min_free_mb():
+    return max(0.0, _env_num("AGENT_TRT_MIN_FREE_MB", 450))
+
+
+def note_user_activity(ts=None):
+    """Record that the user just provided input (chat, detect, fix, feedback, ...)."""
+    with _POLICY_LOCK:
+        _LAST_USER_ACTIVITY[0] = time.time() if ts is None else float(ts)
+    return _LAST_USER_ACTIVITY[0]
+
+
+def last_user_activity_ts():
+    return float(_LAST_USER_ACTIVITY[0])
+
+
+def reset_user_activity():
+    with _POLICY_LOCK:
+        _LAST_USER_ACTIVITY[0] = 0.0
+
+
+def is_user_active(now=None):
+    last = float(_LAST_USER_ACTIVITY[0])
+    if last <= 0:
+        return False
+    now = time.time() if now is None else float(now)
+    return (now - last) < active_cooldown_s()
+
+
+def responsiveness_mode(now=None):
+    return "active" if is_user_active(now) else "idle"
+
+
+def mem_available_mb(path="/proc/meminfo"):
+    """MemAvailable in MB (fallback MemFree + Buffers + Cached). None if unknown."""
+    vals = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                parts = line.split(":")
+                if len(parts) != 2:
+                    continue
+                num = parts[1].strip().split()
+                if not num:
+                    continue
+                try:
+                    vals[parts[0].strip()] = float(num[0]) / 1024.0
+                except ValueError:
+                    continue
+    except (IOError, OSError):
+        return None
+    if "MemAvailable" in vals:
+        return vals["MemAvailable"]
+    if "MemFree" in vals:
+        return vals.get("MemFree", 0.0) + vals.get("Buffers", 0.0) + vals.get("Cached", 0.0)
+    return None
+
+
+def ram_ok_for_trt(mem_mb=None):
+    if mem_mb is None:
+        mem_mb = mem_available_mb()
+    if mem_mb is None:
+        return True
+    return float(mem_mb) >= trt_min_free_mb()
+
+
+def trt_should_pause(training, now=None, mem_mb=None):
+    """Decide whether TRT should be paused. Returns (pause, reason).
+
+    - not training: never paused by this policy.
+    - training + idle user: pause so the trainer gets the RAM and CPU.
+    - training + active user: keep TRT awake unless free RAM < AGENT_TRT_MIN_FREE_MB.
+    """
+    if not training:
+        return False, ""
+    if is_user_active(now):
+        if ram_ok_for_trt(mem_mb):
+            return False, ""
+        return True, "low_memory"
+    return True, "training_idle"
+
+
+def apply_trt_policy(training, now=None, mem_mb=None, start=False):
+    """Pause or resume the TRT daemon according to the active/idle policy."""
+    pause, reason = trt_should_pause(training, now=now, mem_mb=mem_mb)
+    if pause:
+        pause_daemon()
+        _TRT_PAUSE_REASON[0] = reason
+    else:
+        was_paused = bool(_DAEMON_PAUSED[0])
+        resume_daemon()
+        _TRT_PAUSE_REASON[0] = ""
+        if start and was_paused:
+            try:
+                t = threading.Thread(target=start_daemon)
+                t.daemon = True
+                t.start()
+            except Exception:
+                pass
+    return {"paused": pause, "reason": reason, "mode": responsiveness_mode(now)}
+
+
+def trt_pause_reason():
+    with _LOCK:
+        paused = bool(_DAEMON_PAUSED[0])
+    if not paused:
+        return ""
+    return _TRT_PAUSE_REASON[0] or "paused"
+
+
+def policy_status(now=None):
+    mem = mem_available_mb()
+    return {
+        "responsiveness_mode": responsiveness_mode(now),
+        "user_active": is_user_active(now),
+        "active_cooldown_s": active_cooldown_s(),
+        "last_user_activity_ts": last_user_activity_ts() or None,
+        "mem_available_mb": None if mem is None else round(mem, 1),
+        "trt_min_free_mb": trt_min_free_mb(),
+        "trt_paused_reason": trt_pause_reason(),
+    }

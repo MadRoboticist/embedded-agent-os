@@ -233,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         data = _json_body(self)
+        if path in USER_INPUT_PATHS or path.startswith("/api/review-queue/"):
+            note_user_input(path)
         if path == "/api/chat":
             self._chat(data)
             return
@@ -612,6 +614,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"saved": False, "error": "empty correction"}, 400)
                 return
         path = weight_index.record_example(index_id, rec)
+        if kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
+            try:
+                agent_router.record_routing_example(
+                    rec["prompt"], index_id,
+                    index_id in ("vision_scene", "vision_overlay") or "camera" in (entry.get("tools") or []) if entry else False,
+                    source="correction:feedback" if kind == "correction" else "feedback")
+            except Exception:
+                pass
         out = {"saved": True, "index": index_id, "path": path}
         if kind == "good":
             try:
@@ -702,6 +712,17 @@ class Handler(BaseHTTPRequestHandler):
                 HISTORY.append({"role": "assistant", "text": result["reply"], "index": result.get("index"), "ts": time.time()})
                 if len(HISTORY) > HISTORY_MAX:
                     del HISTORY[:-HISTORY_MAX]
+        if isinstance(result, dict) and result.get("ok") and prompt.strip():
+            try:
+                fixed_idx = result.get("index") or index_id
+                if fixed_idx and fixed_idx != "router" and weight_index.get_index(fixed_idx):
+                    fe = weight_index.get_index(fixed_idx) or {}
+                    agent_router.record_routing_example(
+                        prompt, fixed_idx,
+                        fixed_idx in ("vision_scene", "vision_overlay") or "camera" in (fe.get("tools") or []),
+                        source="correction:fix_" + mode)
+            except Exception:
+                pass
         try:
             _record_fix(data, mode, provider, result)
         except Exception as e:
@@ -1212,6 +1233,21 @@ def status():
     out["training_busy"] = lora_trainer.training_busy()
     out["auto_train_every"] = lora_trainer.auto_train_every()
     out.update(idle_status_fields())
+    try:
+        out.update(trt_detector.policy_status())
+    except Exception:
+        out["responsiveness_mode"] = "idle"
+    try:
+        _tt, _nl, _tm = lora_trainer.train_resource_settings()
+        out["train_threads_next"] = _tt
+        out["train_nice_next"] = _nl
+    except Exception:
+        pass
+    try:
+        out["router_pending_examples"] = agent_router.router_pending_count()
+        out["router_train_every"] = agent_router.router_train_every()
+    except Exception:
+        pass
     out.update(review_queue.status_fields())
     try:
         out.update(custom_classes.status_fields())
@@ -1341,6 +1377,28 @@ def idle_learn_seconds():
 def idle_learn_cooldown():
     return max(0.0, _env_float("AGENT_IDLE_LEARN_COOLDOWN", 180))
 
+
+
+USER_INPUT_PATHS = set([
+    "/api/chat", "/api/detect", "/api/feedback", "/api/fix", "/api/learn", "/api/index",
+    "/api/overlay", "/api/train/cancel", "/api/review-queue",
+])
+
+
+def note_user_input(path=""):
+    """User provided input: enter active (responsive) mode and wake TRT if RAM allows."""
+    note_activity()
+    try:
+        trt_detector.note_user_activity()
+        busy = lora_trainer.training_busy()
+        trt_detector.apply_trt_policy(busy, start=True)
+    except Exception:
+        pass
+    try:
+        if lora_trainer.training_busy():
+            lora_trainer.yield_running_trainer_to_user()
+    except Exception:
+        pass
 
 def note_activity():
     LAST_ACTIVITY_TS[0] = time.time()
@@ -1533,6 +1591,11 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
         return "disabled"
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return "active"
+    try:
+        if trt_detector.is_user_active(now):
+            return "user_active"
+    except Exception:
+        pass
     last_job = float(IDLE_STATE.get("last_job_ts") or 0.0)
     if last_job and now - last_job < idle_learn_cooldown():
         return "cooldown"
@@ -1658,6 +1721,20 @@ def maybe_resume_restored_queue(now=None, llama_ok=None):
     return "resumed"
 
 
+
+def maybe_idle_maintenance(now=None):
+    """Once an hour, while idle and not training: merge similar indices and prune stale ones."""
+    now = time.time() if now is None else now
+    if SHUTTING_DOWN.is_set() or lora_trainer.shutdown_requested():
+        return None
+    if trt_detector.is_user_active(now) or lora_trainer.training_busy():
+        return None
+    res = weight_index.idle_maintenance(now=now)
+    if res and (res.get("merged") or res.get("pruned")):
+        IDLE_STATE["last_maintenance"] = res
+    return res
+
+
 def _idle_loop():
     poll = max(0.2, _env_float("AGENT_IDLE_LEARN_POLL", 5))
     while not IDLE_STOP.is_set() and not SHUTTING_DOWN.is_set():
@@ -1669,6 +1746,10 @@ def _idle_loop():
             idle_learn_tick()
         except Exception as e:
             IDLE_STATE["last_note"] = "Idle watcher error: %s" % str(e)[:120]
+        try:
+            maybe_idle_maintenance()
+        except Exception:
+            pass
         IDLE_STOP.wait(poll)
 
 
@@ -1704,14 +1785,17 @@ def perception_tick(grab_frame=None, detect_fn=None):
         return "shutdown"
     if lora_trainer.training_busy():
         try:
-            trt_detector.pause_daemon()
+            pol = trt_detector.apply_trt_policy(True)
+        except Exception:
+            pol = {"paused": True}
+        if pol.get("paused"):
+            return "training_paused"
+        # User is active and RAM is fine: keep perceiving while training runs.
+    else:
+        try:
+            trt_detector.apply_trt_policy(False)
         except Exception:
             pass
-        return "training_paused"
-    try:
-        trt_detector.resume_daemon()
-    except Exception:
-        pass
     jpg = (grab_frame or _grab_camera_jpeg)()
     if not jpg:
         return "no_frame"
@@ -1770,6 +1854,7 @@ def stop_perception_loop(wait_s=2.0):
 def main():
     global VISION, SERVER
     weight_index.ensure_index()
+    weight_index.ensure_router_index()
     try:
         restored = lora_trainer.restore_persisted_queue()
         if restored.get("count"):

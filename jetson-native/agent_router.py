@@ -1255,7 +1255,7 @@ def _parse_route_json(reply):
     if not isinstance(idx, str):
         return None
     entry = weight_index.get_index(idx.strip())
-    if entry is None:
+    if entry is None or entry.get("id") == "router":
         return None
     uv = obj.get("use_vision", False)
     if isinstance(uv, str):
@@ -1270,12 +1270,7 @@ def route(text):
         request, _ = weight_index.lora_request_for("router")
     else:
         request, _ = weight_index.lora_request_for(None)
-    system = (
-        "You are a router. Choose which skill index should answer the user.\n"
-        "Skill indices:\n" + _catalog_text() + "\n"
-        'Reply with only JSON: {"index": "<id>", "use_vision": true or false}. '
-        "Set use_vision true if the user asks about what the camera sees or asks to highlight/point out something."
-    )
+    system = router_system_prompt()
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": "what do you see right now?"},
@@ -2343,6 +2338,9 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
         else:
             decision = keyword_route(clean) if explicit_cloud else route(clean)
 
+        if decision.get("index") == "router":
+            decision = dict(decision)
+            decision["index"] = "general"
         manual = bool(index_override) and decision.get("method") == "manual"
         if not manual:
             decision = apply_auto_index(clean, decision)
@@ -2355,6 +2353,13 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
         index_id = decision["index"]
         use_vision = bool(decision.get("use_vision"))
         weight_index.set_active_quiet(index_id)
+        try:
+            weight_index.record_index_use(index_id)
+        except Exception:
+            pass
+        if not explicit_cloud:
+            note_route_for_training(clean, decision,
+                                    source="route:" + str(decision.get("method") or ""))
 
         if explicit_claude:
             claude_vision = use_vision or bool(image_jpeg) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
@@ -3262,3 +3267,228 @@ def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=
 if __name__ == "__main__":
     msg = " ".join(sys.argv[1:]) or "Hello"
     print(json.dumps(handle_chat(msg), indent=2))
+
+
+# ------------------------------------------------------------------ router ("indexer") training data
+
+ROUTER_FEWSHOT_USER = "what do you see right now?"
+ROUTER_FEWSHOT_REPLY = '{"index": "vision_scene", "use_vision": true}'
+_ROUTER_LOG_LOCK = threading.RLock()
+
+
+def router_system_prompt():
+    """The exact system prompt route() sends (catalog changes as indices are added)."""
+    return (
+        "You are a router. Choose which skill index should answer the user.\n"
+        "Skill indices:\n" + _catalog_text() + "\n"
+        'Reply with only JSON: {"index": "<id>", "use_vision": true or false}. '
+        "Set use_vision true if the user asks about what the camera sees or asks to highlight/point out something."
+    )
+
+
+def router_training_prefix(user_text):
+    """Chat-template text llama-server builds for route()'s messages, up to 'Assistant:'."""
+    return (
+        "<|im_start|>System: " + router_system_prompt().strip() + "<end_of_utterance>\n"
+        "User: " + ROUTER_FEWSHOT_USER + "<end_of_utterance>\n"
+        "Assistant: " + ROUTER_FEWSHOT_REPLY + "<end_of_utterance>\n"
+        "User: " + (user_text or "").strip() + "<end_of_utterance>\n"
+        "Assistant:"
+    )
+
+
+def normalize_route_text(text):
+    t = (text or "").strip().lower()
+    t = re.sub(r"[^a-z0-9 ]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def router_train_every():
+    try:
+        return int(os.environ.get("AGENT_ROUTER_TRAIN_EVERY", 8))
+    except (TypeError, ValueError):
+        return 8
+
+
+def _router_records():
+    return weight_index.load_examples("router")
+
+
+def _rewrite_router_records(records):
+    path = weight_index._examples_path("router")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        for r in records:
+            f.write(json.dumps(r) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def record_routing_example(user_text, target_index, use_vision, source="route"):
+    """Log one routing decision for the router LoRA.
+
+    Deduplicated by normalized user text: a newer decision for the same text
+    replaces the older one (corrections win). Returns dict info.
+    """
+    user_text = (user_text or "").strip()
+    if not user_text or not target_index:
+        return {"saved": False}
+    weight_index.ensure_router_index()
+    entry = weight_index.get_index(target_index)
+    if entry is None or entry.get("id") == "router":
+        return {"saved": False, "reason": "invalid target"}
+    target_index = entry.get("id")
+    norm = normalize_route_text(user_text)
+    if not norm:
+        return {"saved": False}
+    reply = json.dumps({"index": target_index, "use_vision": bool(use_vision)})
+    correction = str(source or "").startswith("correction") or source in ("fix_model", "fix_output", "feedback")
+    with _ROUTER_LOG_LOCK:
+        records = _router_records()
+        replaced = False
+        for r in records:
+            if r.get("type") == "router_example" and r.get("norm") == norm:
+                if r.get("corrected") and not correction:
+                    # Keep a user correction over a later automatic route.
+                    return {"saved": False, "reason": "kept correction"}
+                r["prompt"] = user_text
+                r["ideal_reply"] = reply
+                r["target_index"] = target_index
+                r["use_vision"] = bool(use_vision)
+                r["source"] = source
+                r["corrected"] = bool(correction) or bool(r.get("corrected"))
+                r["updated"] = time.time()
+                r["trained"] = False
+                replaced = True
+                break
+        if not replaced:
+            records.append({
+                "type": "router_example",
+                "prompt": user_text,
+                "norm": norm,
+                "ideal_reply": reply,
+                "target_index": target_index,
+                "use_vision": bool(use_vision),
+                "source": source,
+                "corrected": bool(correction),
+                "trained": False,
+                "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "updated": time.time(),
+                "index": "router",
+            })
+        _rewrite_router_records(records)
+    job = None
+    try:
+        job = maybe_train_router()
+    except Exception:
+        job = None
+    return {"saved": True, "replaced": replaced, "target_index": target_index,
+            "train_job": job.get("job_id") if isinstance(job, dict) else None}
+
+
+def router_training_pairs(limit=64):
+    """Balanced router pairs: round-robin across target indices, newest first."""
+    groups = {}
+    order = []
+    recs = [r for r in _router_records() if r.get("type") == "router_example"
+            and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
+    recs.sort(key=lambda r: float(r.get("updated") or 0.0), reverse=True)
+    seen = set()
+    for r in recs:
+        norm = r.get("norm") or normalize_route_text(r.get("prompt"))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        tgt = r.get("target_index") or "general"
+        if tgt not in groups:
+            groups[tgt] = []
+            order.append(tgt)
+        groups[tgt].append({"prompt": r["prompt"].strip(), "reply": r["ideal_reply"].strip(),
+                            "source": r.get("source") or "route", "target_index": tgt})
+    out = []
+    while len(out) < limit and any(groups[t] for t in order):
+        for t in order:
+            if groups[t] and len(out) < limit:
+                out.append(groups[t].pop(0))
+    return out
+
+
+def router_pending_count():
+    n = 0
+    for r in _router_records():
+        if r.get("type") == "router_example" and not r.get("trained"):
+            n += 1
+    return n
+
+
+def mark_router_examples_trained():
+    with _ROUTER_LOG_LOCK:
+        records = _router_records()
+        for r in records:
+            if r.get("type") == "router_example":
+                r["trained"] = True
+        _rewrite_router_records(records)
+
+
+def _router_job_pending():
+    try:
+        for j in lora_trainer.active_jobs():
+            if j.get("index") == "router" and j.get("state") in ("queued", "running"):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def maybe_train_router(force=False):
+    """Queue a low-priority text-only router LoRA job once enough new examples exist."""
+    every = router_train_every()
+    if every <= 0 and not force:
+        return None
+    if not force and router_pending_count() < every:
+        return None
+    if not lora_trainer.trainer_binary():
+        return None
+    if lora_trainer.shutdown_requested():
+        return None
+    if _router_job_pending():
+        return None
+    if len(router_training_pairs()) < 2:
+        return None
+
+    def worker(job):
+        try:
+            pairs = router_training_pairs()
+            res = lora_trainer.run_training("router", pairs=pairs, job=job, reason="router auto training")
+            if res.get("ok"):
+                mark_router_examples_trained()
+                lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res,
+                                        message="Router LoRA training done: loss %s -> %s" % (
+                                            lora_trainer._fmt(res.get("loss_start")),
+                                            lora_trainer._fmt(res.get("loss_end"))))
+            elif lora_trainer.job_canceled(job) or lora_trainer.shutdown_requested():
+                lora_trainer.update_job(job, state="canceled", finished=lora_trainer._now(),
+                                        message="Router training canceled")
+            else:
+                lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=res.get("error"),
+                                        message="Router LoRA training failed: %s" % res.get("error"))
+        except Exception as e:
+            lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=str(e),
+                                    message="Router training failed: %s" % e)
+
+    job, _q, _p = lora_trainer.submit_job("router", "router_train", worker, source="router")
+    return job
+
+
+def note_route_for_training(text, decision, source="route"):
+    try:
+        if not isinstance(decision, dict):
+            return None
+        idx = decision.get("index")
+        if not idx or idx == "router":
+            return None
+        return record_routing_example(text, idx, bool(decision.get("use_vision")), source=source)
+    except Exception:
+        return None

@@ -773,3 +773,296 @@ if __name__ == "__main__":
     print("Weight index root:", INDEX_ROOT)
     print(json.dumps(list_adapters(), indent=2))
     print("Loaded LoRA adapters on llama-server:", json.dumps(get_lora_adapters()))
+
+
+# ------------------------------------------------------------------ router index + index hygiene
+
+PROTECTED_INDICES = set(["general", "vision_scene", "vision_overlay", "robot_control", "router"])
+
+ROUTER_INDEX_SPEC = {
+    "id": "router",
+    "name": "router",
+    "description": "System index: routes user messages to skill indices. Never a chat target.",
+    "path": "",
+    "system_prompt": "",
+    "tools": [],
+    "scale": 1.0,
+}
+
+
+def ensure_router_index():
+    """Make sure the protected system 'router' index exists in index.json."""
+    ensure_index()
+    with _LOCK:
+        data = _read()
+        for entry in data["adapters"]:
+            if entry.get("id") == "router" or entry.get("name") == "router":
+                changed = False
+                if not entry.get("system_index"):
+                    entry["system_index"] = True
+                    changed = True
+                if changed:
+                    _write(data)
+                return entry
+        entry = _starter(ROUTER_INDEX_SPEC)
+        entry["system_index"] = True
+        entry["protected"] = True
+        data["adapters"].append(entry)
+        _write(data)
+        return entry
+
+
+def is_protected_index(entry_or_id):
+    if isinstance(entry_or_id, dict):
+        iid = entry_or_id.get("id") or entry_or_id.get("name")
+        if entry_or_id.get("protected") or entry_or_id.get("system_index"):
+            return True
+    else:
+        iid = entry_or_id
+    return iid in PROTECTED_INDICES
+
+
+def record_index_use(index_id):
+    """Count a routed turn for index_id: hit_count += 1, last_used = now."""
+    if not index_id or index_id == "router":
+        return None
+    ensure_index()
+    with _LOCK:
+        data = _read()
+        for entry in data["adapters"]:
+            if entry.get("id") == index_id or entry.get("name") == index_id:
+                try:
+                    entry["hit_count"] = int(entry.get("hit_count") or 0) + 1
+                except (TypeError, ValueError):
+                    entry["hit_count"] = 1
+                entry["last_used"] = time.time()
+                _write(data)
+                return entry
+    return None
+
+
+def _stem_token(tok):
+    tok = tok.lower()
+    if len(tok) > 4 and tok.endswith("ies"):
+        return tok[:-3] + "y"
+    if len(tok) > 4 and tok.endswith("es") and tok[-3] in "sxzho":
+        return tok[:-2]
+    if len(tok) > 3 and tok.endswith("s") and not tok.endswith("ss"):
+        return tok[:-1]
+    return tok
+
+
+def _stem_tokens(index_id):
+    parts = [p for p in re_split_tokens(index_id) if p]
+    return set(_stem_token(p) for p in parts)
+
+
+def re_split_tokens(text):
+    out = []
+    cur = ""
+    for ch in str(text or "").lower():
+        if ch.isalnum():
+            cur += ch
+        else:
+            if cur:
+                out.append(cur)
+            cur = ""
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _jaccard(a, b):
+    if not a or not b:
+        return 0.0
+    return float(len(a & b)) / float(len(a | b))
+
+
+def _entry_time(entry, key):
+    v = entry.get(key)
+    try:
+        if v is not None:
+            return float(v)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _has_lora_file(entry):
+    for key in ("path", "lora_path"):
+        p = entry.get(key) or ""
+        if p and os.path.isfile(os.path.expanduser(str(p))):
+            return True
+    p = os.path.join(INDEX_ROOT, "loras", (entry.get("id") or "") + ".gguf")
+    return os.path.isfile(p)
+
+
+def _example_lines(index_id):
+    path = _examples_path(index_id)
+    out = []
+    if os.path.exists(path):
+        with open(path) as f:
+            for line in f:
+                if line.strip():
+                    out.append(line.rstrip("\n"))
+    return out
+
+
+def _mergeable(entry):
+    return bool(entry.get("auto_created")) and not is_protected_index(entry)
+
+
+def merge_similar_indices():
+    """Merge near-duplicate auto-created indices into the larger/older survivor.
+
+    Never touches protected indices or non-auto indices. Returns list of
+    {"merged": loser, "into": survivor}.
+    """
+    ensure_index()
+    merged = []
+    with _LOCK:
+        changed = True
+        while changed:
+            changed = False
+            data = _read()
+            autos = [e for e in data["adapters"] if _mergeable(e)]
+            for i in range(len(autos)):
+                for j in range(i + 1, len(autos)):
+                    a, b = autos[i], autos[j]
+                    ta, tb = _stem_tokens(a.get("id")), _stem_tokens(b.get("id"))
+                    if not (ta == tb or _jaccard(ta, tb) >= 0.75):
+                        continue
+                    ca = _count_examples_unlocked(a.get("id"))
+                    cb = _count_examples_unlocked(b.get("id"))
+                    if ca != cb:
+                        survivor, loser = (a, b) if ca > cb else (b, a)
+                    else:
+                        aa = _entry_time(a, "added") or 0.0
+                        ab = _entry_time(b, "added") or 0.0
+                        survivor, loser = (a, b) if aa <= ab else (b, a)
+                    # Do not throw away a trained adapter on the loser.
+                    if _has_lora_file(loser) and not _has_lora_file(survivor):
+                        survivor, loser = loser, survivor
+                    if _has_lora_file(loser):
+                        continue
+                    sid, lid = survivor.get("id"), loser.get("id")
+                    dst = _examples_path(sid)
+                    seen = set(_example_lines(sid))
+                    os.makedirs(DATASETS_DIR, exist_ok=True)
+                    with open(dst, "a") as f:
+                        for line in _example_lines(lid):
+                            if line not in seen:
+                                f.write(line + "\n")
+                                seen.add(line)
+                    kws = _clean_keywords(list(survivor.get("keywords") or []) + list(loser.get("keywords") or [])
+                                          + [lid])
+                    survivor["keywords"] = kws[:24]
+                    try:
+                        survivor["hit_count"] = int(survivor.get("hit_count") or 0) + int(loser.get("hit_count") or 0)
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        survivor["usage_count"] = int(survivor.get("usage_count") or 0) + int(loser.get("usage_count") or 0)
+                    except (TypeError, ValueError):
+                        pass
+                    lu = max(_entry_time(survivor, "last_used") or 0.0, _entry_time(loser, "last_used") or 0.0)
+                    if lu:
+                        survivor["last_used"] = lu
+                    data["adapters"] = [e for e in data["adapters"] if e is not loser]
+                    if data.get("active") == lid:
+                        data["active"] = sid
+                    survivor["example_count"] = _count_examples_unlocked(sid)
+                    _write(data)
+                    src = _examples_path(lid)
+                    if os.path.exists(src):
+                        arch = os.path.join(DATASETS_DIR, "archive")
+                        os.makedirs(arch, exist_ok=True)
+                        try:
+                            os.replace(src, os.path.join(arch, lid + ".merged.jsonl"))
+                        except OSError:
+                            pass
+                    merged.append({"merged": lid, "into": sid})
+                    changed = True
+                    break
+                if changed:
+                    break
+    return merged
+
+
+def _prune_age_days():
+    try:
+        return float(os.environ.get("AGENT_INDEX_PRUNE_DAYS", 14))
+    except (TypeError, ValueError):
+        return 14.0
+
+
+def prune_stale_indices(max_age_days=None, min_examples=2, now=None):
+    """Archive unused auto-created indices. Protected indices are never pruned."""
+    if max_age_days is None:
+        max_age_days = _prune_age_days()
+    ensure_index()
+    now = time.time() if now is None else float(now)
+    pruned = []
+    with _LOCK:
+        data = _read()
+        keep = []
+        for entry in data["adapters"]:
+            iid = entry.get("id")
+            if not _mergeable(entry):
+                keep.append(entry)
+                continue
+            try:
+                hits = int(entry.get("hit_count") or 0)
+            except (TypeError, ValueError):
+                hits = 0
+            try:
+                hits += int(entry.get("usage_count") or 0)
+            except (TypeError, ValueError):
+                pass
+            if hits > 0 or _has_lora_file(entry):
+                keep.append(entry)
+                continue
+            if _count_examples_unlocked(iid) >= int(min_examples):
+                keep.append(entry)
+                continue
+            stamps = [t for t in (_entry_time(entry, "last_used"), _entry_time(entry, "added")) if t]
+            ref = max(stamps) if stamps else None
+            if ref is None or (now - ref) < float(max_age_days) * 86400.0:
+                keep.append(entry)
+                continue
+            if data.get("active") == iid:
+                keep.append(entry)
+                continue
+            pruned.append(iid)
+        if pruned:
+            data["adapters"] = keep
+            _write(data)
+            arch = os.path.join(DATASETS_DIR, "archive")
+            os.makedirs(arch, exist_ok=True)
+            for iid in pruned:
+                src = _examples_path(iid)
+                if os.path.exists(src):
+                    try:
+                        os.replace(src, os.path.join(arch, iid + ".pruned.jsonl"))
+                    except OSError:
+                        pass
+    return pruned
+
+
+_LAST_MAINTENANCE = [0.0]
+
+
+def idle_maintenance(now=None, interval_s=3600.0, force=False):
+    """Throttled merge + prune pass (at most once per hour)."""
+    now = time.time() if now is None else float(now)
+    if not force and _LAST_MAINTENANCE[0] and now - _LAST_MAINTENANCE[0] < float(interval_s):
+        return None
+    _LAST_MAINTENANCE[0] = now
+    out = {"merged": [], "pruned": []}
+    try:
+        ensure_router_index()
+        out["merged"] = merge_similar_indices()
+        out["pruned"] = prune_stale_indices(now=now)
+    except Exception as e:
+        out["error"] = str(e)
+    return out
