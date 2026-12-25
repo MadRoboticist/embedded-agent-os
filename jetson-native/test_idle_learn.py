@@ -360,7 +360,7 @@ check("AGENT_IDLE_LEARN=0 overrides saved pref", agent_router.get_idle_auto_lear
 os.environ.pop("AGENT_IDLE_LEARN", None)
 
 html = get("/")
-mon = html[html.find('id="trainMonitor"'):html.find('<div class="right">')]
+mon = html[html.find('id="trainMonitor"'):html.find('id="talkHead"')]  # monitor now sits in the right column, above the chat toolbar
 check("Training Monitor has Idle camera learn toggle", 'id="idleLearnBtn"' in mon and "Idle camera learn" in mon)
 check("Training Monitor has Learn topic input and Learn button",
       'id="learnTopicInput"' in mon and 'placeholder="Learn topic..."' in mon and 'id="learnTopicBtn"' in mon)

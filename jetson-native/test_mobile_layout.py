@@ -57,13 +57,10 @@ check("phone drawers keep their height", ".right .chatdrawer { flex: 0 0 auto;" 
 check("desktop side-by-side layout unchanged", "@media (min-width: 720px)" in style and "height: 100vh; overflow: hidden;" in style)
 
 # Training Monitor toggle
-check("Training toggle button in status pills", 'id="trainPaneBtn"' in srv and 'onclick="toggleTrainMonitor()"' in srv)
-check("Training toggle button in monitor header", 'id="tmToggleBtn"' in srv)
+check("old Show/Hide training pill removed", 'id="trainPaneBtn"' not in srv)
+check("old Hide training header button removed", 'id="tmToggleBtn"' not in srv)
 check("Training Monitor body wrapper exists", 'id="tmBody"' in srv)
 check("collapsed class hides the whole Training Monitor card", "#trainMonitor.tm-collapsed { display: none !important; }" in style)
-check("toggle state saved in localStorage", "localStorage.setItem(TRAIN_PANE_KEY" in srv and "localStorage.getItem(TRAIN_PANE_KEY)" in srv)
-check("toggle defaults collapsed on phones, open on desktop", "stored === null ? !trainPaneIsPhone() : stored === 'open'" in srv)
-check("toggle restored on load", "initTrainPane();" in srv)
 
 # JS stays ES5-ish for old browsers: no arrows / let / const in the toggle code
 toggle_js = srv.split("var TRAIN_PANE_KEY", 1)[1].split("loadConversation(null);", 1)[0] if "var TRAIN_PANE_KEY" in srv else ""
@@ -85,10 +82,6 @@ for ln in compile_lines:
 # Labels must say show/hide, never imply training is turned off
 check("no 'Training: off' label", "Training: off" not in srv)
 check("no 'Training: on' label", "Training: on" not in srv)
-check("pill says Show training / Hide training", "'Show training'" in srv and "'Hide training'" in srv)
-check("hidden running pill shows step, e.g. Show training (1/6)", "'Show training' + prog" in srv)
-toggle_fn = srv.split("function toggleTrainMonitor() {", 1)[1].split("\n}", 1)[0]
-check("toggle only changes display + localStorage", "fetch(" not in toggle_fn and "cancelTraining" not in toggle_fn and "idle" not in toggle_fn.lower(), toggle_fn)
 
 # Phone tabs
 for tid in ("phoneTabs", "tabChat", "tabTraining", "tabControls"):
@@ -97,7 +90,7 @@ check("tab bar shown only on phones", ".phonetabs { display: none; }" in style a
 check("phone tab remembered in localStorage", "localStorage.setItem(PHONE_TAB_KEY, tab)" in srv and "localStorage.getItem(PHONE_TAB_KEY)" in srv)
 check("phone defaults to Chat tab", "return 'chat';" in srv.split("function storedPhoneTab()", 1)[1].split("\n}", 1)[0])
 check("Chat tab hides status, toolbar, pickers, monitor", "body.phone-tab-chat .pills" in mobile and "body.phone-tab-chat #talkHead" in mobile and "body.phone-tab-chat #idxRow" in mobile)
-check("yellow training banner hidden on phones", "#trainStrip { display: none !important; }" in mobile)
+check("yellow training banner hidden everywhere (Cancel lives in the Training tab)", "#trainStrip { display: none !important; }" in style)
 check("Training tab shows full monitor even if hidden on desktop", "body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important;" in mobile)
 check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
 check("Training tab badge shows step", "tab.innerText = 'Training' + prog;" in srv)
@@ -107,6 +100,31 @@ check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "ca
 check("opening Chats/API keys/Review on phone goes to Controls tab", "phoneShowControlsForDrawer" in srv)
 check("video cannot be squashed to 0 on short landscape screens", ".video { flex-shrink: 0; }" in style)
 check("old phone Controls panel removed", "controlsPanel" not in srv and "phoneBar" not in srv)
+
+
+# Desktop Chat | Training tabs
+for tid in ("deskTabs", "deskTabChat", "deskTabTraining"):
+    check("desktop tab bar has %s" % tid, ('id="%s"' % tid) in srv)
+desk = ""
+m2 = re.search(r"@media \(min-width: 720px\) \{\n  \.desktabs(.*?\n)\}\n", style, re.S)
+if m2:
+    desk = m2.group(1)
+check("desktop tab bar styled in desktop media query", bool(desk))
+check("desktop tab bar hidden on phones by default", ".desktabs { display: none; }" in style)
+check("desktop Chat tab hides Training Monitor", "body.desk-tab-chat #trainMonitor { display: none !important; }" in desk)
+check("desktop Training tab shows monitor even if previously collapsed", "body.desk-tab-training #trainMonitor.tm-collapsed { display: block !important;" in desk)
+check("desktop Training tab hides chat, toolbar, pickers", "body.desk-tab-training #chat" in desk and "body.desk-tab-training #talkHead" in desk and "body.desk-tab-training #sendRow" in desk)
+right_html = srv.split('<div class="right">', 1)[1]
+left_html = srv.split('<div class="left">', 1)[1].split('<div class="right">', 1)[0]
+check("Training Monitor moved into the right column", 'id="trainMonitor"' in right_html and 'id="trainMonitor"' not in left_html)
+check("desktop tabs sit above the Training Monitor", right_html.index('id="deskTabs"') < right_html.index('id="trainMonitor"'))
+check("Cancel training button is inside the Training Monitor", 'id="tmCancelBtn"' in right_html.split('id="trainMonitor"', 1)[1].split('id="talkHead"', 1)[0] and ">Cancel training</button>" in srv)
+check("desktop tab remembered in localStorage", "localStorage.setItem(DESK_TAB_KEY, tab)" in srv and "localStorage.getItem(DESK_TAB_KEY)" in srv)
+check("desktop defaults to Chat tab", "return 'chat';" in srv.split("function storedDesktopTab()", 1)[1].split("\n}", 1)[0])
+check("desktop Training tab badge shows step", "dtab.innerText = 'Training' + prog;" in srv)
+desk_fn = srv.split("function setDesktopTab(", 1)[1].split("\n}\n", 1)[0]
+check("desktop tab switching never calls training APIs", "fetch(" not in desk_fn and "cancelTraining" not in desk_fn, desk_fn)
+check("phone Training tab shows monitor from the right column", "body.phone-tab-training .right { display: flex;" in mobile)
 
 print("\n%d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

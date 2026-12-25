@@ -157,9 +157,13 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 
   /* Training tab: the full Training Monitor fills the lower pane and scrolls there. */
   body.phone-tab-training .left { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-  body.phone-tab-training .right, body.phone-tab-training .pills, body.phone-tab-training #detStatus { display: none !important; }
+  body.phone-tab-training .pills, body.phone-tab-training #detStatus { display: none !important; }
+  body.phone-tab-training .left { flex: 0 0 auto; }
+  body.phone-tab-training .right { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  body.phone-tab-training .desktabs, body.phone-tab-training #talkHead, body.phone-tab-training .right > .chatdrawer,
+  body.phone-tab-training #idxRow, body.phone-tab-training #apiModelRow, body.phone-tab-training #chat,
+  body.phone-tab-training #sendRow, body.phone-tab-training .right > .small { display: none !important; }
   body.phone-tab-training #trainMonitor, body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; margin-top: 6px !important; }
-  body.phone-tab-training #tmToggleBtn { display: none !important; }
 
   /* Controls tab: status, detector actions, chat tools, drawers, and model pickers. */
   body.phone-tab-controls .left { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
@@ -168,8 +172,24 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls #chat, body.phone-tab-controls #sendRow { display: none !important; }
   body.phone-tab-controls .right .chatdrawer { max-height: none; }
 }
+/* Desktop tabs: Chat | Training at the top of the right column. The left column keeps the
+   live video and status pills. The Training Monitor (with Cancel) lives in the Training tab. */
+.desktabs { display: none; }
+#trainStrip { display: none !important; }
+#deskTabTraining.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f0b35a; margin-right: 5px; vertical-align: middle; }
+@media (min-width: 720px) {
+  .desktabs { display: flex; flex: 0 0 auto; gap: 4px; margin: 0 0 8px 0; padding: 3px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
+  .desktab { flex: 1 1 0; min-width: 0; padding: 7px 10px; font-size: 14px; border-radius: 8px; background: transparent; border-color: transparent; color: #c7d0d9; }
+  .desktab.active { background: #263241; border-color: #3a5a80; color: #fff; font-weight: 600; }
+  body.desk-tab-chat #trainMonitor { display: none !important; }
+  body.desk-tab-training #trainMonitor, body.desk-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 0 !important; }
+  body.desk-tab-training #talkHead, body.desk-tab-training .right > .chatdrawer,
+  body.desk-tab-training #idxRow, body.desk-tab-training #apiModelRow,
+  body.desk-tab-training #chat, body.desk-tab-training #sendRow,
+  body.desk-tab-training .right > .small { display: none !important; }
+}
 </style></head>
-<body class="phone-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
+<body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div class="wrap">
 <div class="left">
   <div class="video">
@@ -190,17 +210,21 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
     <span class="pill" id="trtPill" title="On-demand TensorRT YOLOv5n detector">TRT: ...</span>
     <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
-    <button class="mini" id="trainPaneBtn" onclick="toggleTrainMonitor()" aria-pressed="true" title="Show or hide the Training Monitor (does not stop training)">Show training</button>
   </div>
   <div class="small" id="detStatus"></div>
 
+</div>
+<div class="right">
+  <div class="desktabs" id="deskTabs" role="tablist">
+    <button type="button" class="desktab" id="deskTabChat" role="tab" onclick="setDesktopTab('chat')">Chat</button>
+    <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
+  </div>
   <div id="trainMonitor" style="margin-top:10px; background:#12161b; border:1px solid #2c3642; border-radius:10px; padding:10px 12px;">
     <div class="row tmhead" style="margin:0 0 8px 0; flex-wrap:wrap;">
       <strong style="font-size:14px;">Training Monitor</strong>
       <span class="pill" id="tmState">Idle</span>
       <span class="small" id="tmJob">No training yet</span>
-      <button class="mini" id="tmToggleBtn" onclick="toggleTrainMonitor()" aria-expanded="true" title="Hide the Training Monitor (does not stop training)">Hide training</button>
-      <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel</button>
+      <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel training</button>
     </div>
     <div id="tmBody">
     <div id="tmGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:6px;"></div>
@@ -216,8 +240,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
     </div>
   </div>
-</div>
-<div class="right">
   <div class="row" id="talkHead">
     <span class="pill" id="ctxPill">Context: 0 msgs</span>
     <button class="mini" id="chatsBtn" onclick="toggleChats()">Chats</button>
@@ -1829,6 +1851,13 @@ function updateTrainPaneLabel() {
     if (prog) tcls += 'running ';
     tab.className = tcls.replace(/^\s+|\s+$/g, '');
   }
+  var dtab = document.getElementById('deskTabTraining');
+  if (dtab) {
+    dtab.innerText = 'Training' + prog;
+    var dcls = (' ' + dtab.className + ' ').replace(' running ', ' ');
+    if (prog) dcls += 'running ';
+    dtab.className = dcls.replace(/^\s+|\s+$/g, '');
+  }
 }
 function trainPaneOpen() {
   var mon = document.getElementById('trainMonitor');
@@ -1909,6 +1938,42 @@ function phoneShowControlsForDrawer() {
   }
 })();
 setPhoneTab(storedPhoneTab(), false);
+
+// Desktop tabs (Chat | Training) in the right column. Switching tabs only changes what is
+// displayed; it never starts, stops, pauses, or disables training or idle learning.
+var DESK_TAB_KEY = 'tx1DesktopTab';
+function storedDesktopTab() {
+  try {
+    var v = localStorage.getItem(DESK_TAB_KEY);
+    if (v === 'chat' || v === 'training') return v;
+  } catch (e) {}
+  return 'chat';
+}
+function setDesktopTab(tab, save) {
+  if (tab !== 'training') tab = 'chat';
+  var b = document.body;
+  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ');
+  b.className = (cls + 'desk-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
+  var ids = {chat: 'deskTabChat', training: 'deskTabTraining'};
+  for (var k in ids) {
+    if (!ids.hasOwnProperty(k)) continue;
+    var el = document.getElementById(ids[k]);
+    if (!el) continue;
+    var on = k === tab;
+    var c = (' ' + el.className + ' ').replace(' active ', ' ');
+    if (on) c += 'active ';
+    el.className = c.replace(/^\s+|\s+$/g, '');
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  if (save !== false) {
+    try { localStorage.setItem(DESK_TAB_KEY, tab); } catch (e) {}
+  }
+  if (tab === 'chat') {
+    var chat = document.getElementById('chat');
+    if (chat) chat.scrollTop = chat.scrollHeight;
+  }
+}
+setDesktopTab(storedDesktopTab(), false);
 loadConversation(null);
 refresh();
 refreshTimer = setInterval(refresh, 1500);
