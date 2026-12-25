@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""update.py with a real git remote and the real start_agent.sh, around a stand-in agent."""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PASS = FAIL = 0
+PORT = 8971
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print("PASS", name)
+    else:
+        FAIL += 1
+        print("FAIL", name, detail)
+
+
+T = tempfile.mkdtemp(prefix="upd-")
+ENV = dict(os.environ, HOME=T, AGENT_WEIGHTS_ROOT=T + "/weights", AGENT_PORT=str(PORT), LLAMA_SERVER=T + "/llama", PATH=T + "/bin:" + os.environ["PATH"],
+           GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+AGENT = '''import json, os, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import update
+VERSION = "%s"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, d):
+        b = json.dumps(d).encode(); self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self): self.out(dict(update.status(), v=VERSION))
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        if d.get("check"): self.out(update.status(fetch=True)); return
+        r = update.request(d.get("pull"), d.get("scripts")); self.out(r)
+        if r["ok"]: threading.Thread(target=self.server.shutdown).start()
+if __name__ == "__main__":
+    HTTPServer.allow_reuse_address = True
+    s = HTTPServer(("127.0.0.1", int(os.environ["AGENT_PORT"])), H); update.confirm_later(); s.serve_forever(); s.server_close()
+'''
+
+
+def sh(cmd, cwd=None):
+    p = subprocess.run(cmd, shell=True, cwd=cwd, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return p.stdout.decode().strip()
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, mode)
+
+
+def get(path="/", data=None):
+    try:
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (PORT, path), data=json.dumps(data).encode() if data else None)
+        return json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+    except Exception:
+        return {}
+
+
+def wait(test, timeout=25):
+    end = time.time() + timeout
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def publish(agent, msg, extra=None):
+    write(T + "/dev/jetson-native/agent_server.py", agent)
+    for name, text in (extra or {}).items():
+        write(T + "/dev/jetson-native/" + name, text)
+    sh("git add -A && git commit -qm '%s' && git push -q" % msg, T + "/dev")
+
+
+proc = None
+try:
+    # health checks say yes, so no model is started; sudo works; swap exists
+    write(T + "/bin/curl", "#!/bin/bash\nexit 0\n", 0o755)
+    write(T + "/bin/swapon", "#!/bin/bash\necho swapfile\n", 0o755)
+    write(T + "/bin/sudo", "#!/bin/bash\n[ -e %s/nosudo ] && exit 1\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n" % T, 0o755)
+    write(T + "/llama", "#!/bin/bash\n", 0o755)
+    write(T + "/weights/models/qwen2.5-0.5b-instruct-q4_k_m.gguf", "x")
+    sh("git init -q --bare gh.git && git clone -q gh.git dev 2>&1", T)
+    for f in ("run.sh", "start_agent.sh", "update.py"):
+        os.makedirs(T + "/dev/jetson-native", exist_ok=True)
+        shutil.copy(HERE + "/" + f, T + "/dev/jetson-native/" + f)
+    sh("git checkout -qb main && git add -A && git commit -qm first && git push -qu origin main && git --git-dir ../gh.git symbolic-ref HEAD refs/heads/main", T + "/dev")
+    publish(AGENT % 1, "version one", {"weight_index.py": "", "mine.txt": "original\n", "setup_speech.sh": "exit 1\n",
+                                       ".gitignore": "__pycache__\n"})
+    sh("git clone -q gh.git robot", T)
+    R = T + "/robot"
+    proc = subprocess.Popen(["bash", R + "/jetson-native/run.sh"], env=ENV, stdout=open(T + "/out", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    check("runs", wait(lambda: get().get("v") == "1"), open(T + "/out").read()[-800:])
+    check("nothing new", get("/", {"check": 1})["changes"] == [] and get()["version"].endswith("version one"))
+
+    publish(AGENT % 2, "version two", {"setup_speech.sh": "echo hello from the script; sleep 3; touch %s/ran\n" % T})
+    s = get("/", {"check": 1})
+    check("shows what is new and which script it needs", s["changes"] == ["version two"] and [x["id"] for x in s["scripts"] if x["suggested"]] == ["speech"], s)
+    check("unknown scripts are not accepted", not get("/", {"pull": False, "scripts": ["; rm -rf /", "../x"]})["ok"])
+    write(R + "/jetson-native/notes.txt", "local\n")
+    check("accepted", get("/", {"pull": True, "scripts": ["speech"]})["ok"])
+    check("progress is shown while the agent is down", wait(lambda: "hello from the script" in get("/api/update").get("log", "")))
+    check("the new version runs, after its script", wait(lambda: get().get("v") == "2") and os.path.exists(T + "/ran"))
+    check("the result is shown", get()["last"]["ok"] and "version two" in get()["last"]["text"], get()["last"])
+    check("own files are kept, same process", os.path.exists(R + "/jetson-native/notes.txt") and proc.poll() is None)
+
+    publish("import nothing_like_this\n", "broken")
+    get("/", {"pull": True})
+    check("a version that does not load is not used", wait(lambda: "does not load" in get().get("last", {}).get("text", "")) and get()["v"] == "2", get().get("last"))
+    publish(AGENT % 3 + "\n" if False else (AGENT % 3).replace('if __name__ == "__main__":', 'if __name__ == "__main__":\n    sys.exit(3)'), "crashes at start")
+    get("/", {"pull": True})
+    check("a version that stops at once is replaced", wait(lambda: "first minute" in get().get("last", {}).get("text", "")) and get()["v"] == "2", open(T + "/out").read()[-600:])
+    publish(AGENT % 4, "version four", {"mine.txt": "theirs\n"})
+    write(R + "/jetson-native/mine.txt", "my edit\n")
+    get("/", {"pull": True})
+    check("local edits are not overwritten", wait(lambda: "in the way" in get().get("last", {}).get("text", "")) and get()["v"] == "2"
+          and open(R + "/jetson-native/mine.txt").read() == "my edit\n", get().get("last"))
+    write(R + "/jetson-native/mine.txt", "original\n")
+    open(T + "/nosudo", "w").close()
+    check("without passwordless sudo scripts are refused", not get("/", {"pull": False, "scripts": ["speech"]})["ok"] and all(x["blocked"] for x in get()["scripts"]))
+    check("but updates work", get("/", {"pull": True})["ok"] and wait(lambda: get().get("v") == "4"))
+    os.rename(T + "/gh.git", T + "/away")
+    check("GitHub not reachable is reported", "error" in get("/", {"check": 1}))
+    os.killpg(proc.pid, signal.SIGINT)
+    os.killpg(proc.pid, signal.SIGTERM)
+    check("stops like before", wait(lambda: proc.poll() is not None, 8) and not get())
+finally:
+    if proc and proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+    shutil.rmtree(T, ignore_errors=True)
+print("RESULT %d passed, %d failed" % (PASS, FAIL))
+sys.exit(1 if FAIL else 0)

@@ -224,13 +224,20 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 .drive { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid #263043; }
 .drive img { width: 112px; height: 84px; object-fit: cover; border-radius: 6px; background: #000; cursor: pointer; flex: none; }
 .drive .fb { margin-top: 6px; }
+#updatePanel { margin-top: 8px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
+#updBody { margin-top: 6px; }
+#updBody label { display: block; margin: 6px 0; font-size: 13px; }
+#updBody input { width: auto; height: auto; vertical-align: middle; }
+#updBody ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
+#updCover { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 50; background: #0d1014; padding: 16px; overflow-y: auto; }
+#updCover pre, #updLast pre { white-space: pre-wrap; font-size: 12px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px; }
 #speechBar { display: none; margin: 4px 0; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
 #speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
 #robotPad button, #robotArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 719px) {
-  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel { display: none; }
+  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel, body.phone-tab-chat #updatePanel, body.phone-tab-training #updatePanel { display: none; }
 }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
@@ -303,7 +310,15 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       </div>
     </div>
   </div>
-
+  <div id="updatePanel">
+    <div class="row" style="margin:0; flex-wrap:wrap;">
+      <strong style="font-size:14px;">Software</strong>
+      <button class="mini" id="updCheck" onclick="updateCheck()">Check for updates</button>
+      <span class="small" id="updVersion"></span>
+    </div>
+    <div class="small" id="updLast"></div>
+    <div id="updBody"></div>
+  </div>
 </div>
 <div class="right">
   <div class="desktabs" id="deskTabs" role="tablist">
@@ -1279,6 +1294,83 @@ function relTime(ts) {
   var dt = new Date(ts * 1000);
   return dt.toLocaleDateString();
 }
+// Software updates, see update.py.
+function updateShow(s) {
+  document.getElementById('updVersion').innerText = s.version ? s.branch + ' \u00b7 ' + s.version : '';
+  var last = document.getElementById('updLast');
+  last.innerText = s.last && s.last.text ? 'Last time (' + s.last.time + '): ' + s.last.text : '';
+  if (s.last && s.last.text && !s.last.ok && s.last.log) {
+    var pre = document.createElement('pre');
+    pre.innerText = s.last.log;
+    last.appendChild(pre);
+  }
+}
+function updateCheck() {
+  var btn = document.getElementById('updCheck'), body = document.getElementById('updBody');
+  btn.disabled = true; btn.innerText = 'Checking...';
+  postJSON('/api/update', {action: 'check'}).then(function(s) {
+    updateShow(s);
+    body.innerHTML = '';
+    var line = function(text) { var d = document.createElement('div'); d.className = 'small'; d.innerText = text; body.appendChild(d); };
+    var n = (s.changes || []).length;
+    if (s.error) line(s.error);
+    else line(n ? n + (n === 1 ? ' new change:' : ' new changes:') : 'This is the newest version.');
+    if (n) {
+      var ul = document.createElement('ul');
+      s.changes.slice(0, 15).forEach(function(c) { var li = document.createElement('li'); li.innerText = c; ul.appendChild(li); });
+      body.appendChild(ul);
+    }
+    var boxes = [];
+    if ((s.scripts || []).length) line('Also run:');
+    (s.scripts || []).forEach(function(x) {
+      var l = document.createElement('label'), c = document.createElement('input');
+      c.type = 'checkbox'; c.value = x.id; c.disabled = x.blocked; c.checked = x.suggested && !x.blocked;
+      l.appendChild(c);
+      l.appendChild(document.createTextNode(' ' + x.label + (x.suggested ? ' (needed for this update)' : '')
+        + (x.blocked ? ' \u2013 needs your password, so in a terminal, in jetson-native: ' + x.command : '')));
+      body.appendChild(l);
+      boxes.push(c);
+    });
+    var go = document.createElement('button');
+    go.className = 'mini good';
+    var label = function() {
+      var some = boxes.some(function(c) { return c.checked; });
+      go.innerText = n ? 'Update and restart' : 'Run and restart';
+      go.disabled = !s.can_apply || (!n && !some);
+    };
+    boxes.forEach(function(c) { c.onchange = label; });
+    label();
+    go.onclick = function() {
+      updateApply(n > 0, boxes.filter(function(c) { return c.checked; }).map(function(c) { return c.value; }), s.boot);
+    };
+    body.appendChild(go);
+    if (!s.can_apply) line('Start the agent with "bash jetson-native/run.sh" to update from here.');
+  }).catch(function(e) { body.innerText = 'Could not check: ' + e; }).then(function() {
+    btn.disabled = false; btn.innerText = 'Check for updates';
+  });
+}
+function updateApply(pull, scripts, boot) {
+  if (!confirm('Stop the agent, ' + (pull ? 'install the update' : 'run the scripts') + ' and start it again? The robot stops and is released.')) return;
+  postJSON('/api/update', {action: 'apply', pull: pull, scripts: scripts}).then(function(res) {
+    if (!res.ok) { alert(res.error); return; }
+    showStopped();
+    document.getElementById('exitBanner').style.display = 'none';
+    var cover = document.createElement('div');
+    cover.id = 'updCover';
+    cover.innerHTML = '<h3>Stopping the agent</h3><pre></pre>';
+    document.body.appendChild(cover);
+    var title = cover.firstChild, log = cover.lastChild, seen = false;
+    var poll = function() {
+      fetch('/api/update').then(function(r) { return r.json(); }).then(function(s) {
+        if (s.state === 'updating') { seen = true; title.innerText = s.step; log.innerText = s.log; cover.scrollTop = cover.scrollHeight; }
+        else if (s.boot !== boot) location.reload();
+      }).catch(function() { if (seen) title.innerText = 'Starting the agent (up to a few minutes)'; })
+        .then(function() { setTimeout(poll, 1500); });
+    };
+    poll();
+  }).catch(function(e) { alert('Could not start the update: ' + e); });
+}
+fetch('/api/update').then(function(r) { return r.json(); }).then(updateShow).catch(function() {});
 // Recorded drives: the operator queues each one for training or deletes it.
 var drivesSig = '', drivePlay = null;
 function drivesLoad() {

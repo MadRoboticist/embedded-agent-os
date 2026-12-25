@@ -51,6 +51,7 @@ import motion_priority
 import robot_language
 import robot_service
 import speech
+import update
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -177,6 +178,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self._json(status())
             return
+        if path == "/api/update":
+            self._json(update.status())
+            return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
             self._json({"ok": True, "drives": rec.list() if rec else []})
@@ -261,6 +265,9 @@ class Handler(BaseHTTPRequestHandler):
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
         if path.startswith("/api/robot/"):
             self._robot(path[len("/api/robot/"):], data)
+            return
+        if path == "/api/update":
+            self._update(data)
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
@@ -467,6 +474,26 @@ class Handler(BaseHTTPRequestHandler):
         note = data.get("note")
         self._json(*review_train(item, note.strip() if isinstance(note, str) else "",
                                  illegible=True, index_id=data.get("index")))
+
+    def _update(self, data):
+        # Another web site open in the same browser can send a form here, but not this type.
+        if "application/json" not in (self.headers.get("Content-Type") or ""):
+            self._json({"ok": False, "error": "JSON only"}, 415)
+            return
+        if data.get("action") == "check":
+            self._json(update.status(fetch=True))
+            return
+        svc = robot_service.SERVICE
+        if data.get("action") != "apply":
+            self._json({"ok": False, "error": "action must be check or apply"}, 400)
+        elif svc is not None and (svc.agent_moving() or svc.human_control() is not None):
+            self._json({"ok": False, "error": "The robot is being driven. Stop first."})
+        else:
+            res = update.request(data.get("pull") is True, data.get("scripts"))
+            if res["ok"]:
+                self._shutdown()
+            else:
+                self._json(res)
 
     def _shutdown(self):
         """Exit button: stop training, llama-server and the camera, then exit the agent."""
@@ -2149,6 +2176,7 @@ def main():
         except Exception:
             pass
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting)
+    update.confirm_later()
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))
     try:
         server.serve_forever()

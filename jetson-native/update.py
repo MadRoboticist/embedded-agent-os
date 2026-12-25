@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""
+Update the agent from the web UI: stop, pull from GitHub, run setup scripts, start again.
+
+The web UI writes a request and shuts the agent down. start_agent.sh then hands over to
+"update.py apply", which shows its progress on the agent's own port, so the open page keeps
+following it, and ends by starting run.sh.
+
+Only a clean fast-forward of the current branch is pulled; local changes are never overwritten.
+If the new version can't be loaded, or stops with an error in its first minute, the previous
+version is put back. Only the scripts in SCRIPTS can be run, never a command from the browser.
+
+  python3 jetson-native/update.py status     what the web UI shows
+
+Python 3.6 compatible.
+"""
+import json
+import os
+import re
+import shutil
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+DIR = os.path.join(os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights"), "update")
+REQUEST = os.path.join(DIR, "request.json")
+TRIAL = os.path.join(DIR, "trial.json")         # the version to go back to, until the new one has run a while
+LAST = os.path.join(DIR, "last.json")
+LOG = os.path.join(DIR, "log.txt")
+TRIAL_S = 60
+MIN_FREE_MB = 50
+SCRIPT_LIMIT_S = 3 * 3600
+BOOT = "%d-%d" % (time.time(), os.getpid())
+
+# id: (label, command, needs sudo, suggested when one of these files changed)
+SCRIPTS = {
+    "speech": ("Speech to text (first install)", ["bash", "setup_speech.sh"], True, ("setup_speech.sh",)),
+    "trainer": ("Trainer (rebuild)", ["bash", "setup_lora_trainer.sh"], True,
+                ("setup_lora_trainer.sh", "lora/tx1_lora_train.cpp", "lora/tx1_img_embed.cpp")),
+    "detector": ("Object detector (rebuild)", ["bash", "setup_detector.sh"], True, ("setup_detector.sh", "detector/tx1_detect.cpp")),
+    "vlm": ("Local model and llama.cpp (an hour or more)", ["bash", "setup_vlm.sh"], True, ()),
+    "ssd": ("Move big folders to the SSD", ["sudo", "-n", sys.executable, "move_to_ssd.py", "--go"], True, ()),
+}
+ORDER = ["ssd", "trainer", "detector", "vlm", "speech"]
+
+ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes", LC_ALL="C.UTF-8")
+_LOCK = threading.Lock()
+
+
+def git(*args, **kw):
+    """(ok, output)"""
+    try:
+        p = subprocess.run(["git", "-C", REPO] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, env=ENV, timeout=kw.get("timeout", 20))
+        return p.returncode == 0, p.stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "git: %s" % ("no answer from GitHub" if isinstance(e, subprocess.TimeoutExpired) else e)
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, IOError, ValueError):
+        return {}
+
+
+def write_json(path, data):
+    os.makedirs(DIR, exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f)
+    os.replace(path + ".tmp", path)
+
+
+def remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def explain(text):
+    """Git's words, with what to do about the usual ones."""
+    if re.search(r"could not read Username|Authentication failed|Permission denied|terminal prompts disabled", text):
+        return "GitHub asked for a login, which can't be typed here. In a terminal run once: " \
+               "git config --global credential.helper store   then git pull, and log in."
+    if "would be overwritten" in text:
+        return "Files changed on the robot are in the way. " + text[-300:]
+    if "Not possible to fast-forward" in text or "diverg" in text:
+        return "This copy has commits that GitHub doesn't, so it can't simply move forward. Sort that out in a terminal."
+    if "No space left" in text:
+        return "The disk is full."
+    return text[-300:]
+
+
+def can_sudo():
+    try:
+        return subprocess.call(["sudo", "-n", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5) == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+# ----------------------------------------------------------------- for the running agent
+
+def status(fetch=False):
+    out = {"ok": True, "state": "idle", "boot": BOOT, "last": read_json(LAST),
+           "can_apply": os.environ.get("AGENT_CAN_UPDATE") == "1"}
+    if fetch:
+        ok, text = git("fetch", "--quiet", timeout=60)
+        if not ok:
+            out.update(ok=False, error=explain(text))
+    ok, head = git("log", "-1", "--format=%h %cd %s", "--date=short")
+    if not ok:
+        return dict(out, ok=False, error=explain(head))
+    out["version"] = head
+    out["branch"] = git("rev-parse", "--abbrev-ref", "HEAD")[1]
+    ok, log = git("log", "--format=%s", "HEAD..@{upstream}")
+    if not ok:
+        out.setdefault("error", "This branch does not follow one on GitHub.")
+        log = ""
+    out["changes"] = log.splitlines()
+    files = git("diff", "--name-only", "HEAD...@{upstream}")[1].splitlines() if log else []
+    sudo = can_sudo()
+    out["scripts"] = [{"id": k, "label": SCRIPTS[k][0], "blocked": SCRIPTS[k][2] and not sudo,
+                       "command": " ".join(["sudo" if c == "sudo" else c for c in SCRIPTS[k][1] if c != "-n"]).replace(sys.executable, "python3"),
+                       "suggested": any(f == "jetson-native/" + n for f in files for n in SCRIPTS[k][3])} for k in ORDER]
+    return out
+
+
+def request(pull, scripts):
+    """Write the request. The caller shuts the agent down when this returns ok."""
+    if os.environ.get("AGENT_CAN_UPDATE") != "1":
+        return {"ok": False, "error": "Start the agent with: bash jetson-native/run.sh   to update from here."}
+    names = [s for s in ORDER if s in scripts] if isinstance(scripts, list) else []
+    if not pull and not names:
+        return {"ok": False, "error": "Nothing to do."}
+    if pull and shutil.disk_usage(REPO).free < MIN_FREE_MB * 1048576:
+        return {"ok": False, "error": "The internal disk is full. Move big folders to the SSD first: "
+                                      "sudo python3 jetson-native/move_to_ssd.py --go"}
+    if any(SCRIPTS[n][2] for n in names) and not can_sudo():
+        return {"ok": False, "error": "These scripts need your password. Run them in a terminal."}
+    try:
+        write_json(REQUEST, {"pull": bool(pull), "scripts": names})
+    except (OSError, IOError) as e:
+        return {"ok": False, "error": "Could not write the request: %s" % e}
+    return {"ok": True, "boot": BOOT}
+
+
+def confirm_later():
+    """The new version runs: keep it."""
+    t = threading.Timer(TRIAL_S, remove, [TRIAL])
+    t.daemon = True
+    t.start()
+
+
+# ----------------------------------------------------------------- while the agent is stopped
+
+PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Updating</title><style>body{background:#0d1014;color:#e6edf3;font:15px sans-serif;margin:14px}
+pre{white-space:pre-wrap;background:#12161b;border:1px solid #2c3642;border-radius:10px;padding:10px;font-size:12px}</style></head>
+<body><h3 id="t">Updating...</h3><pre id="l"></pre><script>
+function go(){fetch('/api/update').then(function(r){return r.json()}).then(function(s){
+if(s.state!=='updating'){location.replace('/');return}
+document.getElementById('t').innerText=s.step;document.getElementById('l').innerText=s.log;
+}).catch(function(){document.getElementById('t').innerText='Starting the agent...'}).then(function(){setTimeout(go,1500)})}
+go()</script></body></html>"""
+
+
+class Progress(object):
+    def __init__(self):
+        self.step = "Starting"
+        self.server = None
+        os.makedirs(DIR, exist_ok=True)
+        self.log = open(LOG, "wb", 0)
+
+    def say(self, text):
+        self.step = text
+        print("[update] " + text)
+        sys.stdout.flush()
+        self.log.write(("\n== %s\n" % text).encode("utf-8"))
+
+    def serve(self, port):
+        progress = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, code, kind, body):
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                path = self.path.split("?", 1)[0]
+                if path == "/api/update":
+                    body = {"ok": True, "state": "updating", "step": progress.step, "log": tail()}
+                    self._send(200, "application/json", json.dumps(body).encode("utf-8"))
+                elif path == "/":
+                    self._send(200, "text/html; charset=utf-8", PAGE.encode("utf-8"))
+                else:
+                    self._send(503, "application/json", b'{"ok": false, "error": "updating"}')
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self._send(503, "application/json", b'{"ok": false, "error": "updating"}')
+
+        class Server(socketserver.ThreadingMixIn, HTTPServer):
+            daemon_threads = True
+
+        for _ in range(20):
+            try:
+                self.server = Server(("0.0.0.0", port), Handler)
+                break
+            except OSError:
+                time.sleep(0.5)         # the agent is still letting go of the port
+        else:
+            return
+        t = threading.Thread(target=self.server.serve_forever)
+        t.daemon = True
+        t.start()
+
+    def close(self):
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+
+    def run(self, cmd, limit=SCRIPT_LIMIT_S):
+        self.log.write(("$ %s\n" % " ".join(cmd)).encode("utf-8"))
+        try:
+            p = subprocess.Popen(cmd, cwd=HERE, stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT, env=ENV)
+        except OSError as e:
+            self.log.write(str(e).encode("utf-8"))
+            return False
+        try:
+            return p.wait(limit) == 0
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            self.log.write(b"\nTook too long, stopped.\n")
+            return False
+
+
+def tail(n=6000):
+    try:
+        with open(LOG, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - n))
+            text = f.read().decode("utf-8", "replace")
+    except (OSError, IOError):
+        return ""
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", re.sub(r"[^\n]*\r(?!\n)", "", text))
+
+
+def loads(progress):
+    """Does this version of the agent load at all?"""
+    return progress.run([sys.executable, "-c", "import agent_server"], limit=180)
+
+
+def apply():
+    req = read_json(REQUEST)
+    remove(REQUEST)             # first, so that a crash here can't repeat it for ever
+    progress = Progress()
+    progress.serve(int(os.environ.get("AGENT_PORT", "8888")))
+    problems, done = [], []
+    if req.get("pull"):
+        progress.say("Getting the new version from GitHub")
+        old = git("rev-parse", "HEAD")[1]
+        ok, text = git("fetch", timeout=180)
+        if ok:
+            ok, text = git("merge", "--ff-only", "@{upstream}", timeout=60)
+        progress.log.write((text + "\n").encode("utf-8"))
+        new = git("rev-parse", "HEAD")[1]
+        if not ok:
+            problems.append("The update was not installed. " + explain(text))
+        elif new != old:
+            progress.say("Checking that the new version loads")
+            if loads(progress):
+                write_json(TRIAL, {"old": old, "new": new})
+                done.append("Updated to " + git("log", "-1", "--format=%h %s")[1])
+            else:
+                back, why = git("reset", "--keep", old)
+                problems.append("The new version does not load, so the previous one %s. See the log." %
+                                ("was put back" if back else "should be put back, but that failed: " + why[-200:]))
+        else:
+            done.append("Already up to date")
+    for name in req.get("scripts") or []:
+        if name not in SCRIPTS:
+            continue
+        label, cmd = SCRIPTS[name][:2]
+        progress.say("Running: " + label)
+        if progress.run(cmd):
+            done.append(label + ": done")
+        else:
+            problems.append(label + ": failed. See the log.")
+    write_json(LAST, {"ok": not problems, "time": time.strftime("%Y-%m-%d %H:%M"), "text": ". ".join(problems + done), "log": tail(3000)})
+    progress.say("Starting the agent")
+    time.sleep(1.6)             # so that an open page sees this step
+    progress.close()
+
+
+def rollback():
+    """Called when the agent stopped with an error. True when the previous version was put back."""
+    trial = read_json(TRIAL)
+    remove(TRIAL)
+    if not trial.get("old") or git("rev-parse", "HEAD")[1] != trial.get("new"):
+        return False
+    ok, text = git("reset", "--keep", trial["old"])
+    print("[update] The new version stopped with an error. %s" %
+          ("The previous version was put back." if ok else "Could not go back: " + text))
+    write_json(LAST, {"ok": False, "time": time.strftime("%Y-%m-%d %H:%M"), "log": tail(3000),
+                      "text": "The new version stopped with an error in its first minute, so the previous one was put back."})
+    return ok
+
+
+def restart():
+    sys.stdout.flush()
+    os.chdir(REPO)
+    os.execvp("bash", ["bash", os.path.join(HERE, "run.sh")])
+
+
+def main():
+    what = sys.argv[1] if len(sys.argv) > 1 else ""
+    if what == "status":
+        print(json.dumps(status(fetch=True), indent=1))
+    elif what == "apply":
+        try:
+            apply()
+        except Exception as e:
+            print("[update] %s" % e)
+            try:
+                write_json(LAST, {"ok": False, "time": time.strftime("%Y-%m-%d %H:%M"), "text": "The update failed: %s" % e, "log": tail(3000)})
+            except (OSError, IOError):
+                pass
+        restart()
+    elif what == "rollback":
+        if rollback():
+            restart()
+        return 1
+    else:
+        print(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

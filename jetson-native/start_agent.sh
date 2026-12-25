@@ -10,6 +10,7 @@ cd "$ROOT"
 
 export LD_LIBRARY_PATH="/usr/local/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
 export ENABLE_YOLO="${ENABLE_YOLO:-0}"
+export AGENT_CAN_UPDATE=1      # this script hands over to update.py, see the end
 
 MODELS_DIR="${AGENT_WEIGHTS_ROOT:-$HOME/ssd-weights}/models"
 FALLBACK_MODEL="$MODELS_DIR/qwen2.5-0.5b-instruct-q4_k_m.gguf"
@@ -299,5 +300,17 @@ while kill -0 "$AGENT_PID" 2>/dev/null; do
 done
 if [ "$AGENT_STATUS" -eq 0 ]; then
     echo "Agent stopped."
+fi
+# Update requested in the web UI, or a new version that failed: see update.py. It starts run.sh again.
+UPDATE_DIR="$WEIGHTS_ROOT/update"
+if [ "$AGENT_STATUS" -eq 0 ] && [ -f "$UPDATE_DIR/request.json" ]; then
+    trap - EXIT INT TERM
+    cleanup
+    exec python3 "$HERE/update.py" apply
+fi
+if [ "$AGENT_STATUS" -ne 0 ] && [ "$AGENT_STATUS" -lt 128 ] && [ -f "$UPDATE_DIR/trial.json" ]; then
+    trap - EXIT INT TERM
+    cleanup
+    python3 "$HERE/update.py" rollback
 fi
 exit "$AGENT_STATUS"

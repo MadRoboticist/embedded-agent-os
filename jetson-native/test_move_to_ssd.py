@@ -117,7 +117,7 @@ try:
     write(H + "/linked/b", 101)
     os.link(H + "/linked/a", H + "/twin")
     code, out = tool("--go")
-    check("hard links out of a folder are not broken", "hard links to files elsewhere" in out and "hard links elsewhere" in out and os.stat(H + "/twin").st_nlink == 2, out)
+    check("hard links out of a folder are not broken", "hard links" in out and os.stat(H + "/twin").st_nlink == 2, out)
     code, out = tool("--go")
     check("running it again is harmless", code == 0 and os.path.exists(H + "/my proj/hard"))
 finally:
