@@ -332,6 +332,11 @@ def _names_unknown_target(user_text):
     """True when the user names a target ("zoom in on the bracket") that is not a COCO label."""
     if trt_detector.query_labels(user_text):
         return False
+    try:
+        if trt_detector.query_custom_labels(user_text):
+            return False
+    except Exception:
+        pass
     m = re.search(r"\b(?:on|at|into|around)\s+(?:the|my|a|an|that|this)?\s*([a-z][a-z\-]*)", user_text or "", re.I)
     if not m:
         return False

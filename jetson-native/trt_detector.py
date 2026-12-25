@@ -170,11 +170,20 @@ def _clean_detection(d):
         cid = int(d.get("class_id", -1))
     except (TypeError, ValueError):
         cid = -1
-    return {"label": label, "class_id": cid, "conf": round(conf, 3),
-            "box": [round(x, 1), round(y, 1), round(w, 1), round(h, 1)]}
+    out = {"label": label, "class_id": cid, "conf": round(conf, 3),
+           "box": [round(x, 1), round(y, 1), round(w, 1), round(h, 1)]}
+    if d.get("custom_class"):
+        out["custom_class"] = True
+        try:
+            out["custom_score"] = round(float(d.get("custom_score")), 4)
+        except (TypeError, ValueError):
+            pass
+        if d.get("coco_label"):
+            out["coco_label"] = str(d.get("coco_label")).strip().lower()
+    return out
 
 
-def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0):
+def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply_custom=True):
     """Run tx1-detect once on a JPEG. Serialized so two calls never share the GPU."""
     if not jpeg_bytes:
         return _fail("no camera frame")
@@ -237,6 +246,8 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0):
                 c = _clean_detection(d)
                 if c is not None:
                     dets.append(c)
+            if apply_custom and dets:
+                dets = _apply_custom_classes(jpeg_bytes, dets)
             dets.sort(key=lambda d: d["conf"], reverse=True)
             elapsed = data.get("elapsed_ms")
             try:
@@ -252,6 +263,41 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0):
                     os.remove(tmp_path)
                 except OSError:
                     pass
+
+
+CUSTOM_COLOR = "#f59e0b"
+
+
+def _apply_custom_classes(jpeg_bytes, dets):
+    """Relabel detections that match a learned custom class (no-op if none)."""
+    try:
+        import custom_classes
+        if not custom_classes.has_classes():
+            return dets
+        return custom_classes.relabel_detections(jpeg_bytes, dets)
+    except Exception:
+        return dets
+
+
+def _custom_labels():
+    try:
+        import custom_classes
+        return custom_classes.class_labels()
+    except Exception:
+        return []
+
+
+def query_custom_labels(query_text):
+    """Learned custom class labels named in the query (multi-word aware)."""
+    words = _norm_words(query_text).split()
+    if not words:
+        return []
+    found = []
+    for lab in sorted(_custom_labels(), key=len, reverse=True):
+        lw = _norm_words(lab).split()
+        if lw and _phrase_in(" ".join(lw), words) and lab not in found:
+            found.append(lab)
+    return found
 
 
 def _norm_words(text):
@@ -310,13 +356,36 @@ def query_labels(query_text):
 
 
 def match_detections(detections, query_text):
-    """Detections whose COCO label matches the user's query."""
+    """Detections whose COCO label or learned custom class matches the query.
+
+    A relabeled detection also still matches when the user asks by its original
+    COCO name (kept in "coco_label").
+    """
     labels = query_labels(query_text)
-    if not labels:
+    words = _norm_words(query_text).split()
+    custom = []
+    if words:
+        for d in detections or []:
+            if isinstance(d, dict) and d.get("custom_class"):
+                lab = " ".join(_norm_words(str(d.get("label") or "")).split())
+                if lab and lab not in custom:
+                    custom.append(lab)
+        for lab in query_custom_labels(query_text):
+            if lab not in custom:
+                custom.append(lab)
+    if not labels and not custom:
         return []
     out = []
     for d in detections or []:
-        if isinstance(d, dict) and str(d.get("label") or "").lower() in labels:
+        if not isinstance(d, dict):
+            continue
+        lab = str(d.get("label") or "").lower()
+        coco = str(d.get("coco_label") or "").lower()
+        if lab in labels or (coco and coco in labels):
+            out.append(d)
+            continue
+        labn = " ".join(_norm_words(lab).split())
+        if labn and labn in custom and _phrase_in(labn, words):
             out.append(d)
     return out
 
@@ -330,14 +399,19 @@ def detections_to_overlays(detections, color="#22d3ee"):
             continue
         x, y, w, h = c["box"]
         pct = int(round(max(0.0, min(1.0, c["conf"])) * 100.0))
+        item_color = color
+        text = "%s %d%%" % (c["label"], pct)
+        if c.get("custom_class"):
+            item_color = CUSTOM_COLOR
+            text = "%s %d%% \u2605" % (c["label"], pct)
         out.append({
             "type": "box",
             "x": round(x * 10.0, 1),
             "y": round(y * 10.0, 1),
             "w": round(max(w, 0.1) * 10.0, 1),
             "h": round(max(h, 0.1) * 10.0, 1),
-            "label": "%s %d%%" % (c["label"], pct),
-            "color": color,
+            "label": text,
+            "color": item_color,
         })
     return out
 

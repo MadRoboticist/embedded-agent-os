@@ -41,6 +41,7 @@ import vision_detector
 import zoom_crop
 import review_queue
 import trt_detector
+import custom_classes
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -159,6 +160,19 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 .rqmsg { font-size: 12px; color: #9be7b5; }
 .rqmsg.err { color: #f0a0a0; }
 .rqempty { padding: 10px 6px; }
+.rqclass { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.rqclass input[type=text] { flex: 1 1 160px; min-width: 0; font-size: 14px; padding: 6px 8px; }
+.rqclass label { font-size: 13px; color: #c7d0d9; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.ccsection { border-top: 1px solid #2a3542; margin-top: 8px; padding: 6px 4px 2px 4px; }
+.cchead { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; padding: 4px 0; }
+.cchead .grow { flex: 1; }
+.ccrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px solid #1c242d; }
+.ccrow .cclabel { flex: 1 1 140px; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.ccrow .cccounts { color: #8b98a5; font-size: 12px; }
+.ccrow button { padding: 5px 9px; font-size: 12px; }
+.ccrow button.ccdel { background: transparent; border-color: #8a3b48; color: #f0a0a0; }
+.ccmsg { font-size: 12px; color: #9be7b5; }
+.ccmsg.err { color: #f0a0a0; }
 #reviewBtn .rqbadge { background: #8a6d1f; color: #fff; border-radius: 999px; padding: 0 6px; margin-left: 4px; font-size: 12px; }
 @media (max-width: 520px) {
   .rqcard { flex-direction: column; }
@@ -227,6 +241,16 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     </div>
     <div class="small" id="reviewNote" style="margin:0 4px 4px 4px;"></div>
     <div id="reviewList"></div>
+    <div class="ccsection" id="customClassesSection">
+      <div class="cchead" id="customClassesHead" onclick="toggleCustomClasses()" title="Detector classes learned from your review crops">
+        <strong class="grow" id="customClassesTitle">Custom detector classes (0)</strong>
+        <span class="small" id="customClassesToggle">Hide</span>
+      </div>
+      <div id="customClassesBody">
+        <div class="small" id="customClassesNote" style="margin:2px 0 4px 0;">Save &amp; Train on a crop to teach the on-demand detector a new class. Custom boxes are drawn in amber with a &#9733;.</div>
+        <div id="customClassesList"></div>
+      </div>
+    </div>
   </div>
   <div class="chatdrawer keydrawer" id="keysPanel">
     <div class="row" style="margin:2px 4px 6px 4px;">
@@ -1426,6 +1450,8 @@ function deleteChat(id, title) {
 var reviewOpen = false;
 var reviewDrafts = {};
 var reviewBusy = {};
+var reviewClassDrafts = {};
+var reviewWebDrafts = {};
 function reviewCountBadge(s) {
   var btn = document.getElementById('reviewBtn');
   if (!btn || !s) return;
@@ -1442,6 +1468,7 @@ function toggleReview(force) {
   if (reviewOpen) {
     toggleChatsSafe(false);
     loadReviewQueue();
+    loadCustomClasses();
   }
 }
 function toggleChatsSafe(open) {
@@ -1481,6 +1508,8 @@ function renderReviewQueue(res) {
     if (ids[k]) {
       var ta = existing[k].querySelector('textarea');
       if (ta) reviewDrafts[k] = ta.value;
+      var ci = existing[k].querySelector('.rqclassname');
+      if (ci) reviewClassDrafts[k] = ci.value;
     }
   }
   while (list.firstChild) list.removeChild(list.firstChild);
@@ -1515,6 +1544,26 @@ function reviewCard(it) {
   ta.value = reviewDrafts[it.id] || '';
   ta.oninput = function(){ reviewDrafts[it.id] = ta.value; };
   body.appendChild(ta);
+  var crow = document.createElement('div');
+  crow.className = 'rqclass';
+  var cin = document.createElement('input');
+  cin.type = 'text';
+  cin.className = 'rqclassname';
+  cin.maxLength = 60;
+  cin.placeholder = 'Class name (optional), e.g. stepper motor';
+  cin.value = reviewClassDrafts[it.id] || '';
+  cin.oninput = function(){ reviewClassDrafts[it.id] = cin.value; };
+  crow.appendChild(cin);
+  var wlab = document.createElement('label');
+  var wcb = document.createElement('input');
+  wcb.type = 'checkbox';
+  wcb.className = 'rqweb';
+  wcb.checked = !!reviewWebDrafts[it.id];
+  wcb.onchange = function(){ reviewWebDrafts[it.id] = wcb.checked; };
+  wlab.appendChild(wcb);
+  wlab.appendChild(document.createTextNode('Also enrich with web photos'));
+  crow.appendChild(wlab);
+  body.appendChild(crow);
   var row = document.createElement('div');
   row.className = 'rqactions';
   var auto = document.createElement('button');
@@ -1552,6 +1601,83 @@ function afterReviewChange() {
   loadReviewQueue();
   refresh();
 }
+var customClassesOpen = true;
+function toggleCustomClasses() {
+  customClassesOpen = !customClassesOpen;
+  var b = document.getElementById('customClassesBody');
+  var t = document.getElementById('customClassesToggle');
+  if (b) b.style.display = customClassesOpen ? '' : 'none';
+  if (t) t.innerText = customClassesOpen ? 'Hide' : 'Show';
+}
+function loadCustomClasses() {
+  fetch('/api/custom-classes').then(function(r){ return r.json(); }).then(renderCustomClasses).catch(function(){});
+}
+function renderCustomClasses(res) {
+  var list = document.getElementById('customClassesList');
+  var title = document.getElementById('customClassesTitle');
+  if (!list || !res) return;
+  var classes = res.classes || [];
+  if (title) title.innerText = 'Custom detector classes (' + classes.length + ')';
+  while (list.firstChild) list.removeChild(list.firstChild);
+  if (!classes.length) {
+    var e = document.createElement('div');
+    e.className = 'small ccempty';
+    e.innerText = 'No custom classes yet.';
+    list.appendChild(e);
+    return;
+  }
+  classes.forEach(function(c){
+    var row = document.createElement('div');
+    row.className = 'ccrow';
+    row.setAttribute('data-label', c.label);
+    var lab = document.createElement('span');
+    lab.className = 'cclabel';
+    lab.appendChild(document.createTextNode(c.label + ' '));
+    var cnt = document.createElement('span');
+    cnt.className = 'cccounts';
+    cnt.innerText = '\u00b7 ' + (c.camera_count || 0) + ' cam / ' + (c.web_count || 0) + ' web';
+    lab.appendChild(cnt);
+    row.appendChild(lab);
+    var web = document.createElement('button');
+    web.className = 'ccweb';
+    web.innerText = '+ Web photos';
+    web.onclick = function(){ enrichCustomClass(c.label, row, web); };
+    var del = document.createElement('button');
+    del.className = 'ccdel';
+    del.innerText = 'Delete';
+    del.onclick = function(){ deleteCustomClass(c.label); };
+    row.appendChild(web); row.appendChild(del);
+    var msg = document.createElement('span');
+    msg.className = 'ccmsg';
+    row.appendChild(msg);
+    list.appendChild(row);
+  });
+}
+function enrichCustomClass(label, row, btn) {
+  var msg = row.querySelector('.ccmsg');
+  btn.disabled = true;
+  var old = btn.innerText;
+  btn.innerText = 'Fetching...';
+  if (msg) { msg.innerText = ''; msg.className = 'ccmsg'; }
+  postJSON('/api/custom-classes/' + encodeURIComponent(label) + '/enrich', {}).then(function(res){
+    if (res && res.ok) {
+      loadCustomClasses();
+      var n = document.getElementById('customClassesNote');
+      if (n) n.innerText = 'Added ' + (res.added || 0) + ' web photo(s) to \u201c' + label + '\u201d (' + (res.total_prototypes || 0) + ' prototypes).';
+    } else if (msg) {
+      msg.innerText = 'Web photos failed: ' + ((res && res.error) || 'unknown error');
+      msg.className = 'ccmsg err';
+    }
+  }).catch(function(e){ if (msg) { msg.innerText = 'Web photos failed: ' + e; msg.className = 'ccmsg err'; } })
+    .then(function(){ btn.disabled = false; btn.innerText = old; });
+}
+function deleteCustomClass(label) {
+  fetch('/api/custom-classes/' + encodeURIComponent(label), {method: 'DELETE'}).then(function(r){ return r.json(); }).then(function(res){
+    var n = document.getElementById('customClassesNote');
+    if (n) n.innerText = (res && res.ok) ? ('Deleted custom class \u201c' + label + '\u201d.') : ('Could not delete: ' + ((res && res.error) || 'unknown error'));
+    loadCustomClasses();
+  }).catch(function(){});
+}
 function autofillReview(id, card) {
   var btn = card.querySelector('.rqauto');
   var ta = card.querySelector('textarea');
@@ -1577,11 +1703,27 @@ function labelReview(id, card) {
   var desc = (ta.value || '').trim();
   if (!desc) { reviewMsg(card, 'Type a description first (or Auto-fill and edit it).', true); return; }
   reviewMsg(card, 'Saving and queueing training...');
-  postJSON('/api/review-queue/' + encodeURIComponent(id) + '/label', {description: desc}).then(function(res){
+  var cin = card.querySelector('.rqclassname');
+  var wcb = card.querySelector('.rqweb');
+  var payload = {description: desc, add_custom_class: true};
+  if (cin && (cin.value || '').trim()) payload.class_name = cin.value.trim();
+  payload.enrich_web = !!(wcb && wcb.checked);
+  postJSON('/api/review-queue/' + encodeURIComponent(id) + '/label', payload).then(function(res){
     if (res && res.ok) {
       delete reviewDrafts[id];
-      reviewNote('Saved your description to index ' + res.index + ' and queued training.');
+      delete reviewClassDrafts[id];
+      delete reviewWebDrafts[id];
+      var note = 'Saved your description to index ' + res.index + ' and queued training.';
+      var cc = res.custom_class;
+      if (cc && cc.ok && cc.label) {
+        note = 'Saved, queued training, and added custom class \u201c' + cc.label + '\u201d' + (cc.duplicate ? ' (crop already learned)' : '') + '.';
+        if (cc.web_enrichment === 'started') note += ' Fetching web photos in the background.';
+      } else if (cc && cc.error) {
+        note += ' Custom class not added: ' + cc.error + '.';
+      }
+      reviewNote(note);
       afterReviewChange();
+      loadCustomClasses();
     } else reviewMsg(card, 'Could not save: ' + ((res && res.error) || 'unknown error'), true);
   }).catch(function(e){ reviewMsg(card, 'Could not save: ' + e, true); });
 }
@@ -1697,6 +1839,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/review-queue":
             self._json(review_queue.list_items())
             return
+        if path == "/api/custom-classes":
+            classes = custom_classes.list_classes()
+            self._json({"ok": True, "classes": classes, "count": len(classes),
+                        "max_classes": custom_classes.max_classes(),
+                        "threshold": custom_classes.default_threshold()})
+            return
         if path.startswith("/api/review-queue/") and path.endswith("/image"):
             item_id = path[len("/api/review-queue/"):-len("/image")].strip("/")
             img = review_queue.get_image_bytes(item_id)
@@ -1793,6 +1941,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/review-queue/"):
             self._review_post(path, data)
             return
+        if path.startswith("/api/custom-classes/") and path.endswith("/enrich"):
+            from urllib.parse import unquote
+            label = unquote(path[len("/api/custom-classes/"):-len("/enrich")]).strip("/")
+            self._json(*custom_class_enrich(label, data))
+            return
         if path == "/api/train/cancel":
             clear_all = bool(data.get("all"))
             self._json(lora_trainer.cancel_active_training(
@@ -1807,6 +1960,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/review-queue":
             n = review_queue.clear_all()
             self._json({"ok": True, "deleted_count": n, "count": 0})
+            return
+        if path.startswith("/api/custom-classes/"):
+            from urllib.parse import unquote
+            label = unquote(path[len("/api/custom-classes/"):]).strip("/")
+            if not label or "/" in label or not custom_classes.delete_class(label):
+                self._json({"ok": False, "deleted": False, "error": "custom class not found",
+                            "count": len(custom_classes.list_classes())}, 404)
+                return
+            self._json({"ok": True, "deleted": label, "count": len(custom_classes.list_classes())})
             return
         if path.startswith("/api/review-queue/"):
             item_id = path[len("/api/review-queue/"):].strip("/")
@@ -1837,7 +1999,11 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(desc, str) or not desc.strip():
                 self._json({"ok": False, "error": "description is required"}, 400)
                 return
-            self._json(*review_train(item, desc.strip(), illegible=False, index_id=data.get("index")))
+            img = review_queue.get_image_bytes(item_id)
+            res, code = review_train(item, desc.strip(), illegible=False, index_id=data.get("index"))
+            if res.get("ok"):
+                res["custom_class"] = register_review_custom_class(img, desc.strip(), data)
+            self._json(res, code)
             return
         note = data.get("note")
         self._json(*review_train(item, note.strip() if isinstance(note, str) else "",
@@ -2429,6 +2595,59 @@ def review_train(item, description, illegible=False, index_id=None):
             "illegible": bool(illegible), "examples": len(pairs)}, 200
 
 
+def _truthy(v, default):
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return default
+
+
+def register_review_custom_class(img, description, data):
+    """Save a reviewed crop as a custom detector class prototype (local, instant).
+
+    Web-photo enrichment, when requested, runs in a background daemon thread so
+    Save & Train returns immediately. Never calls a cloud API.
+    """
+    if not _truthy(data.get("add_custom_class"), True):
+        return {"ok": False, "skipped": True, "error": "custom class disabled for this crop"}
+    if not img:
+        return {"ok": False, "error": "review image missing"}
+    name = data.get("class_name")
+    label = custom_classes.normalize_class_label(name) if isinstance(name, str) and name.strip() else ""
+    if not label:
+        label = custom_classes.normalize_class_label(description)
+    if not label:
+        return {"ok": False, "error": "could not derive a short class name"}
+    try:
+        res = custom_classes.add_prototype(label, img, source="review_queue")
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:160], "label": label}
+    if res.get("ok") and _truthy(data.get("enrich_web"), False):
+        custom_classes.enrich_in_background(res["label"], 4, CUSTOM_WEB_FETCHER)
+        res["web_enrichment"] = "started"
+    return res
+
+
+CUSTOM_WEB_FETCHER = None  # tests inject a mock fetcher; None uses Wikimedia Commons
+
+
+def custom_class_enrich(label, data):
+    clean = custom_classes.normalize_class_label(label) or (label or "").strip().lower()
+    if not clean or clean not in custom_classes.class_labels():
+        return {"ok": False, "error": "custom class not found", "label": clean, "added": 0}, 404
+    try:
+        n = int(data.get("max_images", 4))
+    except (TypeError, ValueError):
+        n = 4
+    res = custom_classes.enrich_from_web(clean, max_images=n, fetcher=CUSTOM_WEB_FETCHER)
+    return res, (200 if res.get("ok") else 502)
+
+
 def _load_history_from_store(conv=None):
     """Mirror a saved conversation into HISTORY (legacy in-memory model context)."""
     if conv is None:
@@ -2627,6 +2846,10 @@ def status():
     out["auto_train_every"] = lora_trainer.auto_train_every()
     out.update(idle_status_fields())
     out.update(review_queue.status_fields())
+    try:
+        out.update(custom_classes.status_fields())
+    except Exception:
+        out["custom_classes_count"] = 0
     try:
         out["trt_detector"] = trt_detector.status()
     except Exception as e:
