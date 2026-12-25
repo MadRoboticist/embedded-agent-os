@@ -66,4 +66,6 @@ Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_spe
 - Commands follow the same rules as typed ones. Audio is never saved. Sentences meant for him are logged with corrections and grades in `~/ssd-weights/speech_log.jsonl`.
 - `AGENT_MIC=plughw:2,0` picks a device, `AGENT_SPEECH=0` turns speech off.
 
+Check the sound card, microphone and recognition with `python3 jetson-native/check_speech.py` (stop the agent first; nothing moves). `--play` plays your voice back, `--volume 80` sets the microphone volume.
+
 A noisy robot can drown out your voice. Do not rely on speech as the only way to stop it.
