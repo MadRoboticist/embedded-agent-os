@@ -53,7 +53,7 @@ for fn in ("lora_trainer.py", "agent_server.py", "test_step_scaling.py"):
             bad.append("capture_output")
     check("py3.6 compat %s" % fn, not bad, bad)
 
-srv = open(os.path.join(HERE, "agent_server.py")).read()
+srv = open(os.path.join(HERE, "web_ui.html"), encoding="utf-8").read()  # UI lives in web_ui.html
 check("FPS pill removed from UI", "fpsPill" not in srv)
 check("FPS ticker text removed", "cam ' + (s.camera_fps" not in srv)
 check("Training Monitor shows samples/step", "samples/step" in srv)

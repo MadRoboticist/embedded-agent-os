@@ -36,7 +36,7 @@ for fn in ("agent_server.py", "test_mobile_layout.py"):
             bad.append(n.attr)
     check("py3.6 compat %s" % fn, not bad, bad)
 
-srv = open(os.path.join(HERE, "agent_server.py")).read()
+srv = open(os.path.join(HERE, "web_ui.html"), encoding="utf-8").read()  # UI lives in web_ui.html
 style = srv.split("<style>", 1)[1].split("</style>", 1)[0]
 mobile = ""
 m = re.search(r"@media \(max-width: 719px\) \{(.*?)\n\}\n", style, re.S)

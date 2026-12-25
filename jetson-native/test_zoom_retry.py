@@ -492,7 +492,7 @@ for name, fn in saved_cloud.items():
     setattr(agent_router, name, fn)
 
 # UI markers
-html = agent_server.PAGE if hasattr(agent_server, "PAGE") else open(os.path.join(HERE, "agent_server.py")).read()
+html = agent_server.load_web_ui()  # UI lives in web_ui.html
 check("UI shows (zoomed) for idle camera jobs", "Idle camera (zoomed)" in html)
 check("UI renders dashed zoom box", "stroke-dasharray" in html)
 
