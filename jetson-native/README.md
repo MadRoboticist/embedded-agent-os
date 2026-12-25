@@ -29,7 +29,7 @@ See `README-agent-os.md` for full details.
 - **Taking it back:** move a stick, press Share, or press Release. An Xbox that connects or wakes up also takes control.
 - **Losing the Xbox** while the agent is driving does not stop the base.
 - **Arm motors:** hold the buttons in the Robot panel. They match the Xbox right stick: left/right is the left arm, up/down is the right arm. Arm power sets how hard they run. They work without the wheelbase.
-- **Agent speed:** the - and + buttons set the wheelbase speed dial used while the agent drives, like LB and RB on the Xbox.
+- **Agent speed:** the slider sets the wheelbase speed dial (0 to 14) used while the agent drives, like LB and RB on the Xbox.
 - **Chat:** "drive forward", "turn left for 2 seconds", "back up", "stop" and "e-stop" run directly, without the language model. Motions last at most 3 seconds.
 - Nothing checks for obstacles.
 

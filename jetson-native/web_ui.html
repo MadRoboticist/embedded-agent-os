@@ -203,7 +203,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #robotMsg.err { color: #ff8a80; font-weight: 600; }
 #robotPad { display: grid; grid-template-columns: repeat(3, minmax(60px, 90px)); gap: 6px; justify-content: center; margin-top: 8px; }
 #robotArms { display: grid; grid-template-columns: auto repeat(2, minmax(60px, 90px)); gap: 6px; justify-content: center; align-items: center; margin-top: 10px; }
-#robotArms input { padding: 0; min-width: 0; }
+#robotArms input { grid-column: 2 / 4; width: 100%; height: 36px; padding: 0; min-width: 0; }
 #robotPad button, #robotArms button { padding: 14px 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 719px) {
   body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel { display: none; }
@@ -239,9 +239,6 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       <span class="pill" id="robotPill">...</span>
       <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent. Keep this page open.">Arm</button>
       <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
-      <button class="mini" onclick="robotDial(-1)" title="Agent speed dial down">&minus;</button>
-      <span class="small" id="robotDial" title="Wheelbase speed dial used while the agent drives">Agent speed 0/14</span>
-      <button class="mini" onclick="robotDial(1)" title="Agent speed dial up">+</button>
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
     </div>
     <div class="small" id="robotMsg"></div>
@@ -251,16 +248,17 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       <button class="hold" data-f="0" data-t="-1">Left</button><button onclick="robotPost('halt')">Stop</button><button class="hold" data-f="0" data-t="1">Right</button>
       <span></span><button class="hold" data-f="-1" data-t="0">Back</button><span></span>
     </div>
-    <div id="robotArms" title="Same directions as the Xbox right stick">
+    <div id="robotArms" title="Arm directions match the Xbox right stick">
+      <label class="small" for="robotDial">Agent speed<br><span id="robotDialNum">0 / 14</span></label>
+      <input id="robotDial" type="range" min="0" max="14" step="1" value="0" title="Wheelbase speed dial used while the agent drives" oninput="robotDialDrag()" onchange="robotDialSet()">
       <span class="small">Left arm</span>
       <button class="hold" data-arm="left" data-v="-1" title="Right stick left">&#9664;</button>
       <button class="hold" data-arm="left" data-v="1" title="Right stick right">&#9654;</button>
       <span class="small">Right arm</span>
       <button class="hold" data-arm="right" data-v="1" title="Right stick up">&#9650;</button>
       <button class="hold" data-arm="right" data-v="-1" title="Right stick down">&#9660;</button>
-      <label class="small" for="robotArmPower">Arm power</label>
+      <label class="small" for="robotArmPower">Arm power<br><span id="robotArmPct">50%</span></label>
       <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" oninput="document.getElementById('robotArmPct').innerText = this.value + '%'">
-      <span class="small" id="robotArmPct">50%</span>
     </div>
   </div>
 
@@ -2092,8 +2090,14 @@ function robotArm() {
   }).catch(robotOffline);
 }
 function robotRelease() { robotToken = null; robotPost('disarm').then(robotPoll).catch(robotOffline); }
-var robotDialNow = 0;
-function robotDial(step) { robotPost('dial', {dial: robotDialNow + step}).then(robotPoll).catch(robotOffline); }
+var robotDialBusy = false;   // the slider is being moved or saved, so polls must not reset it
+function robotDialShow(v) { document.getElementById('robotDialNum').innerText = v + ' / 14'; }
+function robotDialDrag() { robotDialBusy = true; robotDialShow(document.getElementById('robotDial').value); }
+function robotDialSet() {
+  var done = function() { robotDialBusy = false; return robotPoll(); };
+  robotDialBusy = true;
+  robotPost('dial', {dial: +document.getElementById('robotDial').value}).then(done, function() { robotOffline(); done(); });
+}
 function robotOffline() {
   document.getElementById('robotPill').innerText = 'no answer from the TX1';
   document.getElementById('robotPill').className = 'pill warn';
@@ -2114,8 +2118,10 @@ function renderRobot(s) {
   document.getElementById('robotClearBtn').style.display = st.estop ? '' : 'none';
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
-  robotDialNow = s.dial;
-  document.getElementById('robotDial').innerText = 'Agent speed ' + s.dial + '/14';
+  if (!robotDialBusy) {
+    document.getElementById('robotDial').value = s.dial;
+    robotDialShow(s.dial);
+  }
   var pad = document.querySelectorAll('#robotPanel button.hold');
   for (var i = 0; i < pad.length; i++) pad[i].disabled = !!(pad[i].getAttribute('data-arm') ? s.blocked : s.drive_blocked);
   robotMsg(s.drive_blocked || s.note);
