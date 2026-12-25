@@ -228,7 +228,7 @@ def fetch_images(query, count=6, slug=None, timeout=HTTP_TIMEOUT):
     }
 
 
-def encode_image_embedding(image_path, out_path=None, timeout=120):
+def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
     """Encode an image into raw float32 visual embeddings via tx1-img-embed.
 
     Returns {"ok": bool, "out": str, "n_tokens": int, "n_embd": int, "error": str|None}.
@@ -255,19 +255,27 @@ def encode_image_embedding(image_path, out_path=None, timeout=120):
         "--out", out_path,
         "--threads", str(threads),
     ]
-    if lora_trainer.shutdown_requested():
-        return {"ok": False, "out": out_path, "error": "canceled: agent shutting down"}
+    if lora_trainer.stop_requested(job):
+        return {"ok": False, "canceled": True, "out": out_path, "error": "canceled"}
     proc = None
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 universal_newlines=True)
         lora_trainer.track_process(proc, "embed")
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            return {"ok": False, "out": out_path, "error": "tx1-img-embed timed out after %ss" % timeout}
+        deadline = time.time() + timeout
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if lora_trainer.stop_requested(job):
+                    proc.kill()
+                    proc.communicate()
+                    return {"ok": False, "canceled": True, "out": out_path, "error": "canceled"}
+                if time.time() > deadline:
+                    proc.kill()
+                    proc.communicate()
+                    return {"ok": False, "out": out_path, "error": "tx1-img-embed timed out after %ss" % timeout}
         proc.stdout_text = out
         proc.stderr_text = err
     except Exception as e:
@@ -374,6 +382,16 @@ def ensure_topic_index(topic, include_images=True):
     return entry, True
 
 
+def _web_canceled(job, index_id):
+    if isinstance(job, dict) and job.get("pause_requested") and not lora_trainer.job_canceled(job) \
+            and not lora_trainer.shutdown_requested():
+        return {"ok": False, "paused": True, "index": index_id, "error": "paused for Fix model"}
+    err = "Web learning canceled"
+    if job:
+        lora_trainer.update_job(job, state="canceled", error="canceled", message=err)
+    return {"ok": False, "canceled": True, "index": index_id, "error": err}
+
+
 def run_web_learn(topic, query=None, include_images=True, image_count=6, job=None, hparams=None):
     """Full pipeline: index -> web search -> image fetch -> mmproj embed -> LoRA train."""
     topic = (topic or "").strip()
@@ -384,10 +402,14 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
     entry, created = ensure_topic_index(topic, include_images=include_images)
     index_id = entry["id"]
 
+    if lora_trainer.job_canceled(job):
+        return _web_canceled(job, index_id)
     if job:
         lora_trainer.update_job(job, state="running", index=index_id,
                                 message="Searching the web for '%s'..." % search_q)
     search_results = web_search(search_q, max_results=4)
+    if lora_trainer.stop_requested(job):
+        return _web_canceled(job, index_id)
 
     encoded_images = []
     image_note = ""
@@ -395,20 +417,24 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
         if job:
             lora_trainer.update_job(job, message="Fetching labeled images for '%s' from Wikimedia Commons..." % search_q)
         img_res = fetch_images(search_q, count=image_count, slug=index_id)
+        if lora_trainer.stop_requested(job):
+            return _web_canceled(job, index_id)
         imgs = img_res.get("images") or []
         if imgs:
             if lora_trainer.img_embed_binary() and lora_trainer.mmproj_path():
                 if job:
                     lora_trainer.update_job(job, message="Encoding %d images with mmproj..." % len(imgs))
                 for idx_i, im in enumerate(imgs):
-                    if lora_trainer.shutdown_requested():
-                        break
+                    if lora_trainer.stop_requested(job):
+                        return _web_canceled(job, index_id)
                     if job:
                         lora_trainer.update_job(
                             job,
                             message="Encoding image %d/%d with mmproj..." % (idx_i + 1, len(imgs)),
                         )
-                    er = encode_image_embedding(im["path"])
+                    er = encode_image_embedding(im["path"], job=job)
+                    if lora_trainer.stop_requested(job) or er.get("canceled"):
+                        return _web_canceled(job, index_id)
                     if er.get("ok") and er.get("out"):
                         item = dict(im)
                         item["emb_path"] = er["out"]
@@ -446,11 +472,8 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
                 len(pairs), len(encoded_images), index_id),
         )
 
-    if lora_trainer.shutdown_requested():
-        err = "Web learning canceled: agent shutting down"
-        if job:
-            lora_trainer.update_job(job, state="canceled", error="canceled", message=err)
-        return {"ok": False, "canceled": True, "index": index_id, "error": err}
+    if lora_trainer.stop_requested(job):
+        return _web_canceled(job, index_id)
     tr = lora_trainer.run_training(index_id, pairs=pairs, hparams=hparams, job=job, reason="web_learn")
     tr["topic"] = topic
     tr["query"] = search_q
@@ -469,6 +492,8 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
                 message="Learned '%s' into index '%s' (%d pairs, %d visual). LoRA active." % (
                     topic, index_id, len(pairs), len(encoded_images)),
             )
+        elif tr.get("paused"):
+            pass  # scheduler re-queues this web_learn job for resume
         else:
             lora_trainer.update_job(
                 job,
@@ -485,15 +510,12 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
     topic = (topic or "").strip()
     if not topic:
         return {"ok": False, "error": "topic is required"}
-    if lora_trainer.training_busy():
-        return {"ok": False, "error": "another training job is already running"}
+    if lora_trainer.shutdown_requested():
+        return {"ok": False, "error": "agent is shutting down"}
     entry, created = ensure_topic_index(topic, include_images=include_images)
     index_id = entry["id"]
-    job = lora_trainer.new_job(index_id, "web_learn")
-    lora_trainer.update_job(job, state="running",
-                            message="Starting web learning for '%s' into index '%s'..." % (topic, index_id))
 
-    def _worker():
+    def _worker(job):
         try:
             run_web_learn(topic, query=query, include_images=include_images,
                           image_count=image_count, job=job, hparams=hparams)
@@ -501,11 +523,12 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
             lora_trainer.update_job(job, state="failed", error=str(e),
                                     message="Web learning crashed: %s" % e)
 
-    t = threading.Thread(target=_worker, daemon=True)
-    t.start()
+    job, queued, pos = lora_trainer.submit_job(index_id, "web_learn", _worker)
     return {
         "ok": True,
-        "job_id": job["id"],
+        "job_id": job["job_id"],
+        "queued": bool(queued),
+        "queue_position": pos,
         "index": index_id,
         "created_index": created,
         "topic": topic,

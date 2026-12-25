@@ -1627,14 +1627,22 @@ int main(int argc, char ** argv) {
 
     double loss_start = -1.0;
     double last_loss = 0.0;
-    char pb[512];
+    char pb[1024];
+    // Per-pass (epoch) statistics for the Training Monitor panel.
+    double pass_sum = 0.0;
+    int pass_count = 0;
+    int pass_cur = 1;
+    double prev_pass_avg = -1.0;
+    double pass1_avg = -1.0;
+    size_t last_sample_idx = 0;
     int step = 0;
     size_t cursor = 0;
     time_t t0 = time(NULL);
     for (step = 1; step <= steps; step++) {
         double step_loss = 0;
         for (int a = 0; a < accum; a++) {
-            Sample & sm = samples[cursor % samples.size()];
+            last_sample_idx = cursor % samples.size();
+            Sample & sm = samples[last_sample_idx];
             cursor++;
             Run run;
             forward(m, sm.toks, run, sm.n_img ? &sm.img_emb[0] : NULL, sm.n_img, sm.img_pos);
@@ -1670,10 +1678,37 @@ int main(int argc, char ** argv) {
         }
         last_loss = step_loss / accum;
         if (loss_start < 0.0) loss_start = last_loss;
+        {
+            int pass_now = (int)((cursor - 1) / samples.size()) + 1;
+            if (pass_now != pass_cur) {
+                if (pass_count > 0) {
+                    prev_pass_avg = pass_sum / pass_count;
+                    if (pass_cur == 1) pass1_avg = prev_pass_avg;
+                }
+                pass_cur = pass_now;
+                pass_sum = 0.0;
+                pass_count = 0;
+            }
+            pass_sum += last_loss;
+            pass_count += 1;
+            if (cursor % samples.size() == 0 && pass_count > 0) {
+                // This step finished a full pass over the dataset.
+                prev_pass_avg = pass_sum / pass_count;
+                if (pass_cur == 1) pass1_avg = prev_pass_avg;
+            }
+        }
         fprintf(stderr, "tx1-lora-train: step %d/%d loss %.4f grad_norm %.4f elapsed %lds\n",
                 step, steps, last_loss, gn, (long)(time(NULL) - t0));
         fflush(stderr);
-        snprintf(pb, sizeof(pb), "{\"step\": %d, \"steps\": %d, \"loss\": %.5f, \"loss_start\": %.5f}\n", step, steps, last_loss, loss_start);
+        snprintf(pb, sizeof(pb),
+                 "{\"step\": %d, \"steps\": %d, \"loss\": %.5f, \"loss_start\": %.5f, "
+                 "\"sample_idx\": %zu, \"num_samples\": %zu, \"pass\": %d, \"pass_avg\": %.5f, "
+                 "\"prev_pass_avg\": %.5f, \"pass1_avg\": %.5f, \"grad_norm\": %.5f, \"lr\": %g, "
+                 "\"rank\": %d, \"alpha\": %.3f, \"elapsed_s\": %ld}\n",
+                 step, steps, last_loss, loss_start,
+                 last_sample_idx + 1, samples.size(), pass_cur, pass_count > 0 ? pass_sum / pass_count : last_loss,
+                 prev_pass_avg, pass1_avg, gn, lr,
+                 rank, alpha, (long)(time(NULL) - t0));
         write_progress(progress, pb);
     }
     double loss_end = last_loss;

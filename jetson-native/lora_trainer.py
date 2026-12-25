@@ -64,8 +64,126 @@ def _env_int(name, default):
         return default
 
 
+def _num(x):
+    try:
+        if x is None:
+            return None
+        v = float(x)
+        if v < 0 and v == -1.0:
+            return None
+        return v
+    except (TypeError, ValueError):
+        return None
+
+
+def record_progress(job, pr, hp=None, num_samples=None, elapsed=None):
+    """Copy trainer progress into the job, with a Python fallback for older binaries.
+
+    New tx1-lora-train writes sample_idx/num_samples/pass/pass_avg/pass1_avg/
+    grad_norm/lr/rank/alpha/elapsed_s. Old binaries only write step/steps/loss/
+    loss_start; then pass number, pass average and history are computed here.
+    """
+    if not job or not isinstance(pr, dict):
+        return
+    hp = hp or {}
+    try:
+        step = int(pr.get("step") or 0)
+    except (TypeError, ValueError):
+        step = 0
+    loss = _num(pr.get("loss"))
+    n = pr.get("num_samples") or num_samples or job.get("num_samples")
+    try:
+        n = int(n) if n else None
+    except (TypeError, ValueError):
+        n = None
+    with TRAIN_LOCK:
+        hist = list(job.get("loss_history") or [])
+        if step and (not hist or hist[-1].get("step") != step) and loss is not None:
+            if pr.get("sample_idx") is not None:
+                sample_idx = int(pr.get("sample_idx"))
+                pass_num = int(pr.get("pass") or 1)
+            elif n:
+                sample_idx = ((step - 1) % n) + 1
+                pass_num = ((step - 1) // n) + 1
+            else:
+                sample_idx = step
+                pass_num = 1
+            if pr.get("pass_avg") is not None:
+                pass_avg = _num(pr.get("pass_avg"))
+            else:
+                same = [h["loss"] for h in hist if h.get("pass") == pass_num] + [loss]
+                pass_avg = sum(same) / float(len(same))
+            entry = {"step": step, "loss": loss, "sample_idx": sample_idx, "pass": pass_num,
+                     "pass_avg": round(pass_avg, 5) if pass_avg is not None else None,
+                     "grad_norm": _num(pr.get("grad_norm"))}
+            hist.append(entry)
+            if len(hist) > 400:
+                hist = hist[-400:]
+            job["loss_history"] = hist
+            job["sample_idx"] = sample_idx
+            job["pass_num"] = pass_num
+            job["pass_avg"] = entry["pass_avg"]
+        if n:
+            job["num_samples"] = n
+        p1 = _num(pr.get("pass1_avg"))
+        if p1 is None:
+            first = [h["loss"] for h in hist if h.get("pass") == 1]
+            if first and n and len(first) >= n:
+                p1 = sum(first) / float(len(first))
+            elif first and job.get("pass_num") == 1:
+                p1 = sum(first) / float(len(first))
+        if p1 is not None:
+            job["pass1_avg"] = round(p1, 5)
+        pp = _num(pr.get("prev_pass_avg"))
+        if pp is not None:
+            job["prev_pass_avg"] = round(pp, 5)
+        if pr.get("grad_norm") is not None:
+            job["grad_norm"] = _num(pr.get("grad_norm"))
+        job["lr"] = _num(pr.get("lr")) if pr.get("lr") is not None else hp.get("lr", job.get("lr"))
+        job["rank"] = pr.get("rank", hp.get("rank", job.get("rank")))
+        job["alpha"] = pr.get("alpha", hp.get("alpha", job.get("alpha")))
+        job["step"] = step or job.get("step", 0)
+        job["steps"] = pr.get("steps", job.get("steps", 0))
+        if loss is not None:
+            job["loss"] = loss
+        if pr.get("loss_start") is not None:
+            job["loss_start"] = pr.get("loss_start")
+        if elapsed is not None:
+            job["elapsed_s"] = elapsed
+
+
+def last_done_job():
+    """Summary of the most recently finished/failed/canceled job, or None."""
+    with TRAIN_LOCK:
+        best = None
+        for j in _JOBS.values():
+            if j.get("state") in ("done", "error", "failed", "canceled"):
+                if best is None or (j.get("finished_ts") or 0) >= (best.get("finished_ts") or 0):
+                    best = j
+        if best is None:
+            return None
+        keys = ("job_id", "kind", "provider", "index", "state", "message", "step", "steps", "loss",
+                "loss_start", "loss_history", "sample_idx", "num_samples", "pass_num", "pass_avg",
+                "pass1_avg", "prev_pass_avg", "grad_norm", "lr", "rank", "alpha", "started", "finished",
+                "error", "resumes")
+        out = dict((k, best.get(k)) for k in keys)
+        try:
+            end = best.get("finished_ts") or time.time()
+            out["elapsed_s"] = int(max(0, end - float(best.get("started_ts") or end)))
+        except (TypeError, ValueError):
+            out["elapsed_s"] = 0
+        res = best.get("result")
+        if isinstance(res, dict):
+            tr = res.get("training") if isinstance(res.get("training"), dict) else res
+            out["loss_end"] = tr.get("loss_end")
+            out["samples"] = tr.get("samples")
+        return out
+
+
 def auto_train_every():
-    return _env_int("AGENT_AUTO_TRAIN_EVERY", 5)
+    # Off by default: rating Good/Bad must never silently hog the TX1 CPU.
+    # Opt in with AGENT_AUTO_TRAIN_EVERY=5 (or any positive count).
+    return _env_int("AGENT_AUTO_TRAIN_EVERY", 0)
 
 
 def trainer_binary():
@@ -319,6 +437,23 @@ def new_job(index_id, kind):
             "loss": None,
             "loss_start": None,
             "started": _now(),
+            "started_ts": time.time(),
+            "cancel_requested": False,
+            "pause_requested": False,
+            "priority": "high" if kind == "fix_model" else "low",
+            "resumes": 0,
+            "provider": None,
+            "loss_history": [],
+            "sample_idx": None,
+            "num_samples": None,
+            "pass_num": None,
+            "pass_avg": None,
+            "pass1_avg": None,
+            "prev_pass_avg": None,
+            "grad_norm": None,
+            "lr": None,
+            "rank": None,
+            "alpha": None,
             "finished": None,
             "result": None,
             "error": None,
@@ -337,18 +472,74 @@ def update_job(job, **kw):
             for key in ("state", "message", "error", "result"):
                 kw.pop(key, None)
         job.update(kw)
+        if kw.get("finished") and not job.get("finished_ts"):
+            job["finished_ts"] = time.time()
 
 
 def job_status(job_id=None):
+    job_id_requested = bool(job_id)
     with TRAIN_LOCK:
         if not job_id:
             job_id = _ACTIVE_JOB[0]
         job = _JOBS.get(job_id) if job_id else None
         if job is None:
-            return {"ok": True, "state": "idle", "message": "No training job"}
+            a0, q0 = scheduler_snapshot()
+            idle = {"ok": True, "state": "idle", "message": "No training job",
+                    "active": a0, "queued": q0, "queue_len": len(q0), "last_done": last_done_job()}
+            if q0:
+                idle.update(q0[0])
+                idle.update({"active": a0, "queued": q0, "queue_len": len(q0)})
+            return idle
         out = dict(job)
         out["ok"] = True
-        return out
+        try:
+            end = out.get("finished_ts") or time.time()
+            out["elapsed_s"] = int(max(0, end - float(out.get("started_ts") or end)))
+        except (TypeError, ValueError):
+            out["elapsed_s"] = 0
+        out["is_active"] = out.get("state") in ("queued", "running")
+    active, queued = scheduler_snapshot()
+    out["last_done"] = last_done_job()
+    out["active"] = active
+    out["queued"] = queued
+    out["queue_len"] = len(queued)
+    if not job_id_requested and active is None and queued:
+        out.update(queued[0])
+        out["active"] = active
+        out["queued"] = queued
+        out["queue_len"] = len(queued)
+    elif not job_id_requested and active is not None:
+        base = dict(active)
+        base.update({"ok": True, "active": active, "queued": queued, "queue_len": len(queued), "last_done": out.get("last_done")})
+        return base
+    return out
+
+
+def active_jobs():
+    """Copies of every queued/running training job."""
+    with TRAIN_LOCK:
+        return [dict(j) for j in _JOBS.values() if j.get("state") in ("queued", "running")]
+
+
+def busy_job_description():
+    parts = []
+    for j in active_jobs():
+        parts.append("%s on index %s" % (j.get("kind") or "training", j.get("index") or "?"))
+    return ", ".join(parts)
+
+
+def job_canceled(job):
+    """Per-job cancel flag (set by cancel_active_training / Cancel training)."""
+    if not isinstance(job, dict):
+        return False
+    return bool(job.get("cancel_requested")) or job.get("state") == "canceled"
+
+
+def stop_requested(job=None):
+    """True when the agent is shutting down OR this job was canceled."""
+    if _SHUTDOWN_EVENT.is_set() or job_canceled(job):
+        return True
+    return isinstance(job, dict) and bool(job.get("pause_requested"))
 
 
 def training_busy():
@@ -494,10 +685,14 @@ def cancel_all_processes(stop_llama=True):
         for job in _JOBS.values():
             if job.get("state") in ("queued", "running"):
                 job["state"] = "canceled"
+                job["cancel_requested"] = True
+                job["pause_requested"] = False
                 job["message"] = "Training canceled: agent shutting down"
                 job["error"] = "canceled"
                 job["finished"] = _now()
                 canceled_jobs.append(job.get("job_id"))
+        del _HIGH_Q[:]
+        del _LOW_Q[:]
 
     trainer_pids, trainer_procs = _collect(_TRAINER_PROCS, "tx1-lora-train")
     embed_pids, embed_procs = _collect(_EMBED_PROCS, "tx1-img-embed")
@@ -519,6 +714,50 @@ def cancel_all_processes(stop_llama=True):
         "llama_pids": llama_pids,
         "canceled_jobs": canceled_jobs,
     }
+
+
+def cancel_active_training(reason="Training canceled", cancel_queued=False, wait_s=2.0):
+    """Cancel the running training job (and optionally every queued job).
+
+    Does NOT stop llama-server or the agent and never sets the shutdown event.
+    A canceled job is never auto-resumed. Queued jobs keep their place unless
+    cancel_queued is true.
+    """
+    canceled = []
+    kill = False
+    with TRAIN_LOCK:
+        running = _RUNNING_JOB[0]
+        targets = []
+        if running is not None and running.get("state") in ("queued", "running"):
+            targets.append(running)
+            kill = True
+        if cancel_queued:
+            for j in list(_HIGH_Q) + list(_LOW_Q):
+                if j.get("state") == "queued":
+                    targets.append(j)
+            del _HIGH_Q[:]
+            del _LOW_Q[:]
+        for j in targets:
+            j["cancel_requested"] = True
+            j["pause_requested"] = False
+            j["state"] = "canceled"
+            j["message"] = reason
+            j["error"] = "canceled"
+            j["finished"] = _now()
+            j["finished_ts"] = time.time()
+            canceled.append({"job_id": j.get("job_id"), "kind": j.get("kind"), "index": j.get("index")})
+    if kill:
+        _kill_training_procs()
+    deadline = time.time() + max(0.0, float(wait_s))
+    while time.time() < deadline:
+        with TRAIN_LOCK:
+            still = _RUNNING_JOB[0] is not None and _RUNNING_JOB[0] in targets
+        if not still:
+            break
+        time.sleep(0.05)
+    active, queued = scheduler_snapshot()
+    return {"ok": True, "canceled": canceled, "active": active, "queued": queued,
+            "queue_len": len(queued), "shutdown_requested": _SHUTDOWN_EVENT.is_set()}
 
 
 # ------------------------------------------------------------------ llama-server restart
@@ -662,7 +901,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     Returns a result dict. Never reports success unless the trainer wrote a file.
     """
     index_id = (weight_index.get_index(index_id) or {}).get("id") or index_id or "general"
-    if _SHUTDOWN_EVENT.is_set():
+    if stop_requested(job):
         return _canceled_result(index_id)
     binary = trainer_binary()
     if not binary:
@@ -683,10 +922,10 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     try:
         samples = build_samples(index_id, pairs)
     except Exception as e:
-        if _SHUTDOWN_EVENT.is_set():
+        if stop_requested(job):
             return _canceled_result(index_id)
         return {"ok": False, "error": "could not tokenize training pairs with llama-server: %s" % e}
-    if _SHUTDOWN_EVENT.is_set():
+    if stop_requested(job):
         return _canceled_result(index_id)
     if not samples:
         return {"ok": False, "error": "no usable tokenized samples"}
@@ -722,10 +961,10 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         t_start = time.time()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
         track_process(proc, "trainer")
-        if _SHUTDOWN_EVENT.is_set():
+        if stop_requested(job):
             _terminate_pids([proc.pid], 1.5, [proc])
         while proc.poll() is None:
-            if _SHUTDOWN_EVENT.is_set():
+            if stop_requested(job):
                 _terminate_pids([proc.pid], 1.5, [proc])
                 break
             time.sleep(1.0)
@@ -734,9 +973,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                 try:
                     with open(progress) as f:
                         pr = json.load(f)
-                    update_job(job, step=pr.get("step", 0), steps=pr.get("steps", hp["steps"]),
-                               loss=pr.get("loss"), loss_start=pr.get("loss_start"),
-                               message="Training LoRA weights on TX1 (step %s/%s, loss %s -> %s, %ds)..." % (
+                    record_progress(job, pr, hp, len(samples), elapsed)
+                    update_job(job, message="Training LoRA weights on TX1 (step %s/%s, loss %s -> %s, %ds)..." % (
                                    pr.get("step", 0), pr.get("steps", hp["steps"]),
                                    _fmt(pr.get("loss_start")), _fmt(pr.get("loss")), elapsed))
                 except Exception:
@@ -746,7 +984,13 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                                    ", continuing from current adapter" if init else ", fresh adapter on base weights"))
         stdout = proc.stdout.read().decode("utf-8", "replace")
         untrack_process(proc, "trainer")
-    if _SHUTDOWN_EVENT.is_set():
+        if job:
+            try:
+                with open(progress) as f:
+                    record_progress(job, json.load(f), hp, len(samples), int(time.time() - t_start))
+            except Exception:
+                pass
+    if stop_requested(job):
         try:
             if os.path.isfile(out_tmp):
                 os.remove(out_tmp)
@@ -777,12 +1021,12 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     if magic != b"GGUF":
         return {"ok": False, "error": "trainer output is not a GGUF file"}
 
-    if _SHUTDOWN_EVENT.is_set():
+    if stop_requested(job):
         return _canceled_result(index_id)
     if job:
         update_job(job, message="Saving new LoRA weights (previous adapter backed up to .bak)...")
     dest, backup = install_lora(index_id, out_tmp)
-    if _SHUTDOWN_EVENT.is_set():
+    if stop_requested(job):
         return _canceled_result(index_id)
     if job:
         update_job(job, message="Hot-swapping weights: reloading llama-server with the new LoRA...")
@@ -840,24 +1084,187 @@ def maybe_auto_train(index_id):
         return None
     if not trainer_binary():
         return None
-    if training_busy() or _SHUTDOWN_EVENT.is_set():
+    if _SHUTDOWN_EVENT.is_set():
         return None
-    job = new_job(index_id, "auto_incremental")
 
-    def worker():
+    def worker(job):
         try:
             res = run_training(index_id, job=job, reason="auto incremental after Fix output / good ratings")
             if res.get("ok"):
                 update_job(job, state="done", finished=_now(), result=res,
                            message="Incremental LoRA training done: loss %s -> %s" % (
                                _fmt(res.get("loss_start")), _fmt(res.get("loss_end"))))
+            elif job_canceled(job) or _SHUTDOWN_EVENT.is_set():
+                update_job(job, state="canceled", finished=_now(), message="Incremental training canceled")
             else:
                 update_job(job, state="error", finished=_now(), error=res.get("error"),
                            message="Incremental LoRA training failed: %s" % res.get("error"))
         except Exception as e:
             update_job(job, state="error", finished=_now(), error=str(e), message="Training failed: %s" % e)
 
-    t = threading.Thread(target=worker)
-    t.daemon = True
-    t.start()
+    job, _queued, _pos = submit_job(index_id, "auto_incremental", worker)
     return job
+
+
+# ------------------------------------------------------------------ priority scheduler
+# Single worker thread. High-priority FIFO queue: manual fix_model jobs.
+# Low-priority FIFO queue: background web_learn / auto_incremental jobs.
+# A high-priority job preempts a running low-priority job: web_learn is paused and
+# re-queued at the front of the low queue (resumed once the high queue is empty);
+# auto_incremental is simply canceled.
+
+_HIGH_Q = []
+_LOW_Q = []
+_RUNNERS = {}
+_RUNNING_JOB = [None]
+_SCHED_WORKER = [None]
+_SCHED_CV = threading.Condition(TRAIN_LOCK)
+
+
+def _queue_position_locked(job):
+    order = list(_HIGH_Q) + list(_LOW_Q)
+    for i, j in enumerate(order):
+        if j is job:
+            return i + 1
+    return 0
+
+
+def submit_job(index_id, kind, runner):
+    """Create a job and put it on the priority queue. Returns (job, queued, position)."""
+    job = new_job(index_id, kind)
+    with _SCHED_CV:
+        job["state"] = "queued"
+        _RUNNERS[job["job_id"]] = runner
+        if job["priority"] == "high":
+            _HIGH_Q.append(job)
+            running = _RUNNING_JOB[0]
+            if running is not None and running.get("priority") != "high" \
+                    and running.get("state") == "running":
+                if running.get("kind") == "web_learn":
+                    running["pause_requested"] = True
+                    running["message"] = "Pausing for Fix model..."
+                else:
+                    running["cancel_requested"] = True
+                    running["state"] = "canceled"
+                    running["message"] = "Interrupted by Fix model"
+                    running["error"] = "canceled"
+                    running["finished"] = _now()
+                    running["finished_ts"] = time.time()
+                _kill_training_procs()
+        else:
+            _LOW_Q.append(job)
+            job["message"] = "Queued"
+        _ACTIVE_JOB[0] = (_RUNNING_JOB[0] or job)["job_id"]
+        _ensure_worker_locked()
+        _SCHED_CV.notify_all()
+        running = _RUNNING_JOB[0]
+        queued = not (running is job) and (running is not None or _queue_position_locked(job) > 1
+                                           or job.get("state") != "running")
+        # queued means it is not the job that will run immediately: something else is
+        # running, or it sits behind another waiting job.
+        pos = _queue_position_locked(job)
+        if running is None and pos == 1:
+            queued = False
+            pos = 0
+        elif running is not None:
+            queued = True
+    return job, queued, pos
+
+
+def _kill_training_procs():
+    trainer_pids, trainer_procs = _collect(_TRAINER_PROCS, "tx1-lora-train")
+    embed_pids, embed_procs = _collect(_EMBED_PROCS, "tx1-img-embed")
+    _terminate_pids(trainer_pids, 1.5, trainer_procs)
+    _terminate_pids(embed_pids, 1.5, embed_procs)
+
+
+def _ensure_worker_locked():
+    w = _SCHED_WORKER[0]
+    if w is None or not w.is_alive():
+        w = threading.Thread(target=_scheduler_loop)
+        w.daemon = True
+        _SCHED_WORKER[0] = w
+        w.start()
+
+
+def _next_job_locked():
+    while _HIGH_Q:
+        j = _HIGH_Q.pop(0)
+        if j.get("state") == "queued" and not j.get("cancel_requested"):
+            return j
+    while _LOW_Q:
+        j = _LOW_Q.pop(0)
+        if j.get("state") == "queued" and not j.get("cancel_requested"):
+            return j
+    return None
+
+
+def _scheduler_loop():
+    while True:
+        with _SCHED_CV:
+            while True:
+                if _SHUTDOWN_EVENT.is_set():
+                    return
+                job = _next_job_locked()
+                if job is not None:
+                    break
+                _SCHED_CV.wait(1.0)
+            job["state"] = "running"
+            job["pause_requested"] = False
+            if job.get("resumes"):
+                job["message"] = "Resuming..."
+            _RUNNING_JOB[0] = job
+            _ACTIVE_JOB[0] = job["job_id"]
+            runner = _RUNNERS.get(job["job_id"])
+        try:
+            if runner is not None:
+                runner(job)
+        except Exception as e:
+            update_job(job, state="error", error=str(e), message="Training failed: %s" % e,
+                       finished=_now())
+        with _SCHED_CV:
+            paused = (job.get("pause_requested") and not job.get("cancel_requested")
+                      and job.get("kind") == "web_learn" and not _SHUTDOWN_EVENT.is_set())
+            if paused:
+                job["pause_requested"] = False
+                job["state"] = "queued"
+                job["resumes"] = int(job.get("resumes") or 0) + 1
+                job["message"] = "Paused for Fix model — will resume when queue is empty"
+                job["finished"] = None
+                job.pop("finished_ts", None)
+                _LOW_Q.insert(0, job)
+            elif job.get("state") in ("queued", "running"):
+                # Runner returned without a terminal state.
+                job["state"] = "canceled" if job.get("cancel_requested") else "done"
+                job["finished"] = _now()
+                job["finished_ts"] = time.time()
+            if not paused:
+                _RUNNERS.pop(job["job_id"], None)
+            _RUNNING_JOB[0] = None
+            _SCHED_CV.notify_all()
+
+
+def scheduler_snapshot():
+    with TRAIN_LOCK:
+        running = _RUNNING_JOB[0]
+        queued = [j for j in list(_HIGH_Q) + list(_LOW_Q) if j.get("state") == "queued"]
+        def pub(j):
+            d = dict(j)
+            d.pop("_runner", None)
+            try:
+                end = d.get("finished_ts") or time.time()
+                d["elapsed_s"] = int(max(0, end - float(d.get("started_ts") or end)))
+            except (TypeError, ValueError):
+                d["elapsed_s"] = 0
+            return d
+        return (pub(running) if running is not None else None), [pub(j) for j in queued]
+
+
+def wait_for_job(job_id, timeout=60):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        st = job_status(job_id)
+        if st.get("state") not in ("queued", "running"):
+            return st
+        time.sleep(0.05)
+    return job_status(job_id)

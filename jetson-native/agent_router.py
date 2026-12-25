@@ -241,23 +241,28 @@ OVERLAY_INSTRUCTIONS = (
     "clear_overlay()"
 )
 
-# Compact GBNF grammar for llama-server /v1/chat/completions when drawing is requested.
-# Allows an optional short sentence followed by one or more drawing function calls.
+# Strict GBNF grammar for llama-server /v1/chat/completions when drawing is requested.
+# The reply MUST begin directly with a drawing call (no prose prefix: an optional
+# free-text sentence let SmolVLM-500M ramble until max_tokens without ever drawing),
+# coordinates are limited to 0..1000, labels/colors are short quoted strings, and a
+# reply holds 1 to 4 calls.
 _GBNF_DEF = "::" + "="
 DRAWING_GBNF = (
-    'root ' + _GBNF_DEF + ' (sentence "\\n")? calls\n'
-    'sentence ' + _GBNF_DEF + ' [^\\n()]+\n'
-    'calls ' + _GBNF_DEF + ' call ("\\n" call)*\n'
-    'call ' + _GBNF_DEF + ' draw-box | draw-circle | draw-line | draw-arrow | draw-label | clear-overlay\n'
-    'draw-box ' + _GBNF_DEF + ' "draw_box(" num "," ws num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
-    'draw-circle ' + _GBNF_DEF + ' "draw_circle(" num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
-    'draw-line ' + _GBNF_DEF + ' "draw_line(" num "," ws num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
-    'draw-arrow ' + _GBNF_DEF + ' "draw_arrow(" num "," ws num "," ws num "," ws num ("," ws str ("," ws str)?)? ")"\n'
-    'draw-label ' + _GBNF_DEF + ' "draw_label(" num "," ws num "," ws str ("," ws str)? ")"\n'
-    'clear-overlay ' + _GBNF_DEF + ' "clear_overlay()"\n'
-    'num ' + _GBNF_DEF + ' [0-9]+ ("." [0-9]+)?\n'
-    'str ' + _GBNF_DEF + ' "\\\"" [^"\\n]* "\\\""\n'
-    'ws ' + _GBNF_DEF + ' " "?\n'
+    'root' + _GBNF_DEF +" " + 'ws? calls ws?\n'
+    'calls' + _GBNF_DEF + ' call (sep call){0,3}\n'
+    'sep' + _GBNF_DEF +" " + '[ \\t\\n;]+\n'
+    'call' + _GBNF_DEF +" " + 'draw-box | draw-circle | draw-line | draw-arrow | draw-label | clear-overlay\n'
+    'draw-box' + _GBNF_DEF +" " + '"draw_box(" args4 opt-label ")"\n'
+    'draw-circle' + _GBNF_DEF +" " + '"draw_circle(" num ws "," ws num ws "," ws num opt-label ")"\n'
+    'draw-line' + _GBNF_DEF +" " + '"draw_line(" args4 opt-label ")"\n'
+    'draw-arrow' + _GBNF_DEF +" " + '"draw_arrow(" args4 opt-label ")"\n'
+    'draw-label' + _GBNF_DEF +" " + '"draw_label(" num ws "," ws num ws "," ws str (ws "," ws str)? ws? ")"\n'
+    'clear-overlay' + _GBNF_DEF +" " + '"clear_overlay(" ws? ")"\n'
+    'args4' + _GBNF_DEF +" " + 'num ws "," ws num ws "," ws num ws "," ws num\n'
+    'opt-label' + _GBNF_DEF +" " + '(ws "," ws str (ws "," ws str)?)? ws?\n'
+    'num' + _GBNF_DEF +" " + '"1000" | [1-9] [0-9] [0-9] | [1-9] [0-9] | [0-9]\n'
+    'str' + _GBNF_DEF + ' "\\"" [^"\\\\\\n]{1,16} "\\""\n'
+    'ws' + _GBNF_DEF +" " + '" "?\n'
 )
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
@@ -662,6 +667,15 @@ def _post_json(url, payload, headers=None, timeout=120):
         raise RuntimeError("HTTP %s from %s %s" % (e.code, url, detail))
 
 
+def repeat_penalty():
+    """Repetition penalty for local replies (stops 'there is no X. there is no Y.' loops)."""
+    try:
+        val = float(os.environ.get("AGENT_REPEAT_PENALTY", "1.15"))
+    except (TypeError, ValueError):
+        val = 1.15
+    return val if val > 0 else 1.15
+
+
 def llama_chat(messages, lora=None, max_tokens=220, temperature=0.4, timeout=180, grammar=None):
     payload = {
         "messages": messages,
@@ -669,6 +683,7 @@ def llama_chat(messages, lora=None, max_tokens=220, temperature=0.4, timeout=180
         "temperature": temperature,
         "stream": False,
         "cache_prompt": True,
+        "repeat_penalty": repeat_penalty(),
     }
     if lora is not None:
         payload["lora"] = lora
@@ -2412,14 +2427,18 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
 
 
 def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
-    """Run Fix model in a background thread. Returns the job id immediately."""
-    entry, index_id = _resolve_index(index_id)
-    if lora_trainer.training_busy():
-        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
-                "error": "A training job is already running. Wait for it to finish."}
-    job = lora_trainer.new_job(index_id, "fix_model")
+    """Queue a manual Fix model job on the high-priority queue. Never rejects it.
 
-    def worker():
+    If a background web_learn job is running it is paused (and resumed later);
+    a running auto_incremental job is canceled. If another fix_model is running,
+    this one waits its turn in FIFO order.
+    """
+    entry, index_id = _resolve_index(index_id)
+    if lora_trainer.shutdown_requested():
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
+                "error": "agent is shutting down"}
+
+    def worker(job):
         try:
             res = fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model, job=job)
             if not res.get("ok"):
@@ -2430,12 +2449,18 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
             lora_trainer.update_job(job, state="error", error=str(e), message="Fix model failed: %s" % e,
                                    finished=lora_trainer._now())
 
-    t = threading.Thread(target=worker)
-    t.daemon = True
-    t.start()
-    return {"ok": True, "async": True, "job_id": job["job_id"], "mode": "model",
-            "provider": provider, "index": index_id,
-            "message": "Generating training batch with %s..." % _provider_label(provider)}
+    before, _ = lora_trainer.scheduler_snapshot()
+    job, queued, pos = lora_trainer.submit_job(index_id, "fix_model", worker)
+    job["provider"] = provider
+    out = {"ok": True, "async": True, "job_id": job["job_id"], "job": job["job_id"],
+           "mode": "model", "provider": provider, "index": index_id,
+           "queued": bool(queued), "queue_position": pos,
+           "message": "Generating training batch with %s..." % _provider_label(provider)}
+    if queued:
+        out["message"] = "Queued (#%d) — will run after current training finishes" % max(1, pos)
+    if before and before.get("kind") == "web_learn":
+        out["paused_jobs"] = [{"job_id": before.get("job_id"), "kind": "web_learn", "index": before.get("index")}]
+    return out
 
 
 def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None,

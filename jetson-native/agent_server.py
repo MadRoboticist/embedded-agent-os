@@ -129,12 +129,29 @@ button[disabled] { opacity: 0.55; cursor: default; }
     <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
   </div>
   <div class="small" id="detStatus"></div>
+
+  <div id="trainMonitor" style="margin-top:10px; background:#12161b; border:1px solid #2c3642; border-radius:10px; padding:10px 12px;">
+    <div class="row" style="margin:0 0 8px 0; flex-wrap:wrap;">
+      <strong style="font-size:14px;">Training Monitor</strong>
+      <span class="pill" id="tmState">Idle</span>
+      <span class="small" id="tmJob">No training yet</span>
+      <button class="mini bad" id="tmCancelBtn" style="display:none; margin-left:auto;" onclick="cancelTraining()">Cancel</button>
+    </div>
+    <div id="tmGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:6px;"></div>
+    <svg id="tmSpark" viewBox="0 0 320 90" preserveAspectRatio="none" style="width:100%; height:90px; margin-top:8px; background:#0d1014; border-radius:6px; display:none;"></svg>
+    <div class="small" id="tmQueue" style="margin-top:6px;"></div>
+    <div class="small" id="tmLog" style="margin-top:4px; color:#c9d3dd;"></div>
+  </div>
 </div>
 <div class="right">
   <div class="row" id="talkHead">
     <span class="pill" id="ctxPill">Context: 0 msgs</span>
     <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
     <button class="mini exit" id="exitBtn" onclick="exitAgent()">Exit</button>
+  </div>
+  <div class="row" id="trainStrip" style="display:none; flex-wrap: wrap; padding: 6px 8px; border: 1px solid #8a6d1f; border-radius: 8px; background: #2a2414;">
+    <span class="small" id="trainStripText" style="color:#f0d27a; flex: 1;"></span>
+    <button class="mini bad" id="cancelTrainBtn" onclick="cancelTraining()">Cancel training</button>
   </div>
   <div class="row">
     <label class="small" for="idx">Weight index</label>
@@ -368,6 +385,154 @@ function setContextPill(n) {
   var pill = document.getElementById('ctxPill');
   if (pill) pill.innerText = ctxLabel(n);
 }
+
+function tmKind(j) {
+  if (!j) return '';
+  var k = j.kind || 'training';
+  if (k === 'fix_model') return 'Fix model' + (j.provider ? ' (' + (j.provider === 'grok' ? 'Grok' : (j.provider === 'claude' ? 'Claude' : j.provider)) + ')' : '');
+  if (k === 'web_learn') return 'Web training';
+  if (k === 'auto_incremental') return 'Auto incremental training';
+  return k;
+}
+function tmNum(x, d) {
+  if (x === null || x === undefined || x === '' || isNaN(parseFloat(x))) return '-';
+  return parseFloat(x).toFixed(d === undefined ? 3 : d);
+}
+function tmCell(label, value) {
+  return '<div style="background:#171c22; border:1px solid #26313d; border-radius:6px; padding:5px 7px;"><div class="small">' + label + '</div><div style="font-size:14px;">' + value + '</div></div>';
+}
+function tmSpark(hist) {
+  var svg = document.getElementById('tmSpark');
+  if (!svg) return;
+  if (!hist || !hist.length) { svg.style.display = 'none'; svg.innerHTML = ''; return; }
+  svg.style.display = 'block';
+  var W = 320, H = 90, pad = 6;
+  var vals = [];
+  hist.forEach(function(h){ if (h.loss != null) vals.push(h.loss); if (h.pass_avg != null) vals.push(h.pass_avg); });
+  var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+  if (!isFinite(lo) || !isFinite(hi)) { svg.style.display = 'none'; return; }
+  if (hi - lo < 1e-6) { hi += 0.5; lo -= 0.5; }
+  var n = hist.length;
+  function X(i) { return pad + (n === 1 ? (W - 2 * pad) / 2 : i * (W - 2 * pad) / (n - 1)); }
+  function Y(v) { return H - pad - (v - lo) * (H - 2 * pad) / (hi - lo); }
+  var parts = [];
+  parts.push('<text x="4" y="10" fill="#6f7d8a" font-size="9">' + hi.toFixed(2) + '</text>');
+  parts.push('<text x="4" y="' + (H - 3) + '" fill="#6f7d8a" font-size="9">' + lo.toFixed(2) + '</text>');
+  var line = [];
+  hist.forEach(function(h, i){
+    if (h.loss == null) return;
+    parts.push('<circle cx="' + X(i).toFixed(1) + '" cy="' + Y(h.loss).toFixed(1) + '" r="2.2" fill="#7fb3ff"></circle>');
+  });
+  hist.forEach(function(h, i){
+    if (h.pass_avg == null) return;
+    line.push(X(i).toFixed(1) + ',' + Y(h.pass_avg).toFixed(1));
+  });
+  if (line.length > 1) parts.push('<polyline points="' + line.join(' ') + '" fill="none" stroke="#f0b35a" stroke-width="1.8"></polyline>');
+  svg.innerHTML = parts.join('');
+}
+function renderTrainingMonitor(t) {
+  var pill = document.getElementById('tmState');
+  if (!pill || !t) return;
+  var act = t.active || null;
+  var queued = t.queued || [];
+  var j = act;
+  var label = 'Idle', cls = 'pill';
+  if (act) { label = 'Training'; cls = 'pill warn'; }
+  else if (queued.length) { label = 'Queued'; cls = 'pill warn'; j = queued[0]; }
+  else if (t.last_done) {
+    j = t.last_done;
+    label = j.state === 'done' ? 'Done' : (j.state === 'canceled' ? 'Canceled' : 'Failed');
+    cls = j.state === 'done' ? 'pill ok' : 'pill warn';
+  }
+  pill.className = cls;
+  pill.innerText = label;
+  var jobTxt = document.getElementById('tmJob');
+  if (j) {
+    jobTxt.innerText = tmKind(j) + ' \u00b7 index ' + (j.index || '-') + (!act && !queued.length ? ' \u00b7 last run' : '');
+  } else {
+    jobTxt.innerText = 'No training yet';
+  }
+  var cb = document.getElementById('tmCancelBtn');
+  if (cb) cb.style.display = (act || queued.length) ? '' : 'none';
+  var grid = document.getElementById('tmGrid');
+  if (j) {
+    var passTxt = (j.pass_num != null) ? (' (Pass ' + j.pass_num + ')') : '';
+    var p1 = j.pass1_avg, cur = j.pass_avg;
+    var passAvg = (p1 != null && j.pass_num && j.pass_num > 1) ? (tmNum(p1) + ' \u2192 ' + tmNum(cur)) : tmNum(cur != null ? cur : p1);
+    var sample = (j.sample_idx != null) ? ('#' + j.sample_idx + (j.num_samples ? '/' + j.num_samples : '') + ' \u00b7 ' + tmNum(j.loss)) : tmNum(j.loss);
+    var lr = (j.lr != null) ? Number(j.lr).toExponential(1) : '-';
+    var ra = lr + ' / ' + (j.rank != null ? j.rank : '-') + (j.alpha != null ? (', \u03b1 ' + j.alpha) : '');
+    var el = (j.elapsed_s != null) ? (j.elapsed_s + 's') : '-';
+    grid.innerHTML =
+      tmCell('Step', (j.step || 0) + '/' + (j.steps || '?') + passTxt) +
+      tmCell('Pass avg loss', passAvg) +
+      tmCell('Sample loss', sample) +
+      tmCell('Grad norm', tmNum(j.grad_norm)) +
+      tmCell('LR / Rank', ra) +
+      tmCell('Elapsed', el);
+  } else {
+    grid.innerHTML = '';
+  }
+  tmSpark(j ? j.loss_history : null);
+  var q = document.getElementById('tmQueue');
+  if (queued.length) {
+    q.innerText = 'Queue (' + queued.length + '): ' + queued.map(function(x, i){
+      return '#' + (i + 1) + ' ' + tmKind(x) + ' on ' + (x.index || '-') + (x.message && x.message.indexOf('Paused') === 0 ? ' (paused, will resume)' : '');
+    }).join(' \u00b7 ');
+  } else {
+    q.innerText = '';
+  }
+  var log = document.getElementById('tmLog');
+  log.innerText = j && j.message ? j.message : '';
+}
+function updateTrainStrip(t) {
+  var strip = document.getElementById('trainStrip');
+  var txt = document.getElementById('trainStripText');
+  if (!strip || !txt) return;
+  var act = t && t.active ? t.active : null;
+  var qlen = (t && t.queue_len) ? t.queue_len : 0;
+  var waiting = (!act && t && t.state === 'queued') ? t : null;
+  if (!act && !waiting && qlen === 0) {
+    if (t && t.state === 'canceled' && strip.getAttribute('data-show-cancel') === '1') {
+      strip.style.display = 'flex';
+      txt.innerText = 'Training canceled: ' + (t.kind || 'training') + ' on ' + (t.index || '-');
+      var cb = document.getElementById('cancelTrainBtn');
+      if (cb) cb.style.display = 'none';
+      return;
+    }
+    strip.style.display = 'none';
+    strip.removeAttribute('data-show-cancel');
+    return;
+  }
+  strip.style.display = 'flex';
+  var cb2 = document.getElementById('cancelTrainBtn');
+  if (cb2) { cb2.style.display = ''; cb2.disabled = false; }
+  var line = '';
+  var j = act || waiting;
+  if (j) {
+    var step = '';
+    if (j.steps) step = ', step ' + (j.step || 0) + '/' + j.steps;
+    var el = (j.elapsed_s != null && act) ? (', ' + j.elapsed_s + 's') : '';
+    line = 'Training ' + (j.state || '') + ': ' + (j.kind || 'training') + ' on index ' + (j.index || '-') + step + el;
+    if (j.message) line += ' | ' + j.message;
+  }
+  if (qlen > 0) {
+    var names = (t.queued || []).map(function(q){ return (q.kind || 'job') + ' ' + (q.index || ''); }).join(', ');
+    line += (line ? ' ' : '') + '· ' + qlen + ' queued' + (names ? (' (' + names + ')') : '');
+  }
+  txt.innerText = line;
+}
+function cancelTraining() {
+  var cb = document.getElementById('cancelTrainBtn');
+  if (cb) { cb.disabled = true; cb.innerText = 'Canceling...'; }
+  postJSON('/api/train/cancel', {}).then(function(){
+    var strip = document.getElementById('trainStrip');
+    if (strip) strip.setAttribute('data-show-cancel', '1');
+    if (cb) { cb.innerText = 'Cancel training'; }
+    refresh();
+    setTimeout(function(){ var st = document.getElementById('trainStrip'); if (st) st.removeAttribute('data-show-cancel'); refresh(); }, 4000);
+  }).catch(function(){ if (cb) { cb.disabled = false; cb.innerText = 'Cancel training'; } });
+}
 function clearContext() {
   postJSON('/api/context/clear', {}).then(function(res) {
     setContextPill(res && res.context_messages != null ? res.context_messages : 0);
@@ -377,6 +542,8 @@ function refresh() {
   if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     if (s.context_messages != null) setContextPill(s.context_messages);
+    updateTrainStrip(s.training);
+    renderTrainingMonitor(s.training);
     var mp = document.getElementById('modelPill');
     var prefix = s.vlm_mode ? 'VLM: ' : 'LLM: ';
     var lbl = s.model_label || (s.vlm_mode ? 'SmolVLM-500M' : 'Qwen-0.5B');
@@ -473,7 +640,7 @@ function pollLearnJob(jobId, note) {
     .then(function(r){ return r.json(); })
     .then(function(st) {
       if (st && st.message) note.innerText = st.message;
-      if (!st || st.state === 'done' || st.state === 'failed') {
+      if (!st || st.state === 'done' || st.state === 'failed' || st.state === 'canceled' || st.state === 'error') {
         refresh();
         return;
       }
@@ -555,6 +722,12 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
         refresh();
         return;
       }
+      if (st.state === 'canceled') {
+        buttons.forEach(function(x){ x.disabled = false; });
+        note.className = 'small';
+        note.innerText = st.message || 'Training canceled';
+        return;
+      }
       if (st.state === 'error') {
         buttons.forEach(function(x){ x.disabled = false; });
         note.className = 'small fixerr';
@@ -565,7 +738,11 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
         return;
       }
       note.className = 'small';
-      note.innerText = st.message || 'Training...';
+      if (st.state === 'queued') {
+        note.innerText = st.message && st.message.indexOf('Paused') === 0 ? st.message : ('Queued — will run after current training finishes' + (st.message && st.message.indexOf('Queued (#') === 0 ? '' : ''));
+      } else {
+        note.innerText = st.message || 'Training...';
+      }
       setTimeout(function(){ pollTrain(jobId, mode, label, item, strip, buttons, note); }, 1500);
     })
     .catch(function(e){
@@ -589,6 +766,8 @@ function runFix(mode, provider, item, strip, buttons, note) {
         return;
       }
       if (mode === 'model' && res.async && res.job_id) {
+        if (res.queued) note.innerText = res.message || ('Queued (#' + res.queue_position + ') — will run after current training finishes');
+        refresh();
         pollTrain(res.job_id, mode, label, item, strip, buttons, note);
         return;
       }
@@ -755,6 +934,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/shutdown":
             self._shutdown()
             return
+        if path == "/api/train/cancel":
+            clear_all = bool(data.get("all"))
+            self._json(lora_trainer.cancel_active_training(
+                reason="Training canceled from the UI",
+                cancel_queued=clear_all,
+            ))
+            return
         self._json({"error": "not found"}, 404)
 
     def _shutdown(self):
@@ -898,6 +1084,9 @@ class Handler(BaseHTTPRequestHandler):
     def _fix(self, data):
         """Explicit Grok/Claude fix. Only reached when a fix button is clicked."""
         mode = str(data.get("mode") or "").strip().lower()
+        action = str(data.get("action") or "").strip().lower()
+        if not mode and action in ("fix_model", "fix_output"):
+            mode = action.split("_", 1)[1]
         provider = str(data.get("provider") or "").strip().lower()
         if mode not in ("output", "model"):
             self._json({"ok": False, "error": "mode must be output or model"}, 400)
@@ -925,10 +1114,25 @@ class Handler(BaseHTTPRequestHandler):
                     image_jpeg=img, detections=dets, model=chosen,
                 )
             else:
-                result = agent_router.supervised_fix(
-                    mode, provider, prompt, bad_reply, index_id=index_id,
-                    image_jpeg=img, detections=dets, model=chosen,
-                )
+                if mode == "model":
+                    # Queue on the high-priority scheduler and wait for it to finish.
+                    sub = agent_router.start_fix_model_job(
+                        provider, prompt, bad_reply, index_id=index_id,
+                        image_jpeg=img, detections=dets, model=chosen,
+                    )
+                    if not sub.get("ok"):
+                        result = sub
+                    else:
+                        st = lora_trainer.wait_for_job(sub["job_id"], timeout=3600)
+                        result = st.get("result") if isinstance(st.get("result"), dict) else {
+                            "ok": st.get("state") == "done", "mode": "model", "provider": provider,
+                            "index": st.get("index"), "error": st.get("error") or st.get("message"),
+                        }
+                else:
+                    result = agent_router.supervised_fix(
+                        mode, provider, prompt, bad_reply, index_id=index_id,
+                        image_jpeg=img, detections=dets, model=chosen,
+                    )
         except Exception as e:
             result = {"ok": False, "mode": mode, "provider": provider, "error": "Fix failed: %s" % e}
         if result.get("ok") and mode == "output" and result.get("overlays"):
@@ -1070,6 +1274,9 @@ def status():
         "overlays": get_overlays(),
     })
     out.update(context_status())
+    out["training"] = lora_trainer.job_status()
+    out["training_busy"] = lora_trainer.training_busy()
+    out["auto_train_every"] = lora_trainer.auto_train_every()
     out.update(agent_router.model_selection_status())
     return out
 
