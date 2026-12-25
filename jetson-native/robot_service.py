@@ -7,14 +7,15 @@ heartbeat the Mega needs, and reads the STAT telemetry. Everything else only
 changes the state that thread sends.
 
 The base moves on a TX1 command only while the Mega reports autonomy=1:
-  - Xbox connected:    the Share button grants it.
-  - No Xbox connected: arm() from the web UI grants it. The page that armed it must
-    keep sending heartbeats. If the page closes or Wi-Fi drops, the base stops.
+  - Share on the Xbox grants it.
+  - arm() from the web UI grants it, with or without an Xbox. The page that armed it
+    must keep sending heartbeats. If the page closes or Wi-Fi drops, the base stops.
+Losing the Xbox does not end it. An Xbox connecting or waking up does.
 
 Every motion has an end time, so nothing keeps driving because a caller vanished.
 
 Environment: ROBOT_BASE=0 disables this, ROBOT_PORT names the port,
-ROBOT_MAX_SPEED (default 30, at most 60) and ROBOT_DIAL (default 0, at most 14).
+ROBOT_MAX_SPEED (percent, default 100) and ROBOT_DIAL (starting speed dial, default 0, at most 14).
 
 Python 3.6 compatible.
 """
@@ -35,7 +36,7 @@ STAT_STALE_S = 1.0
 OPERATOR_TIMEOUT_S = 3.0
 REOPEN_S = 2.0
 MAX_MOVE_S = 3.0
-MIN_FIRMWARE = 2
+MIN_FIRMWARE = 3
 
 
 def _env_int(name, default, lo, hi):
@@ -49,7 +50,7 @@ class RobotService(object):
     def __init__(self, base_factory=None, find_port=None):
         self._make_base = base_factory or robot_base.RobotBase
         self._find_port = find_port or robot_base.find_mega_port
-        self.max_speed = _env_int("ROBOT_MAX_SPEED", 30, 0, robot_base.USB_MAX_SPEED)
+        self.max_speed = _env_int("ROBOT_MAX_SPEED", 100, 0, robot_base.USB_MAX_SPEED)
         self.dial = _env_int("ROBOT_DIAL", 0, 0, robot_base.MAX_DIAL)
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -66,6 +67,7 @@ class RobotService(object):
         self._heartbeat_at = 0.0
         self._estop_since = None   # unconfirmed E-stop request
         self._clear_until = 0.0
+        self._release_until = 0.0
         self._note = ""
 
     # ------------------------------------------------------------- thread
@@ -149,7 +151,7 @@ class RobotService(object):
                 else:
                     x, y = self._motion[:2]
             args = dict(dial=self.dial, estop=self._estop_since is not None,
-                        enable=self._enable, clear=now < self._clear_until)
+                        enable=self._enable, clear=now < self._clear_until, release=now < self._release_until)
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
 
@@ -161,7 +163,9 @@ class RobotService(object):
             if self._flag("autonomy"):
                 self._confirmed = True
             elif self._confirmed:
-                self._release("The Mega took control back")
+                self._release("Control was taken back from the agent")
+        elif self._flag("autonomy") and now >= self._release_until:
+            self._note = "Share handed control to the agent"
         if self._confirmed and now - self._heartbeat_at > OPERATOR_TIMEOUT_S:
             self._release("Stopped: the page that armed the base went away")
         if self._motion is not None and self._blocked(now):
@@ -206,7 +210,7 @@ class RobotService(object):
             return p
         if not self._flag("autonomy"):
             if self._flag("xbox"):
-                return "Press Share on the Xbox controller to hand over control."
+                return "The Xbox has control. Press Share on it, or Arm here, to hand over."
             return "The base is not armed. Press Arm in the Robot panel."
         return None
 
@@ -264,17 +268,16 @@ class RobotService(object):
         return {"ok": False, "error": "The Mega kept the E-stop. Check that all sticks are centered."}
 
     def arm(self):
-        """Ask for autonomy when no Xbox is connected. Returns the heartbeat token."""
+        """Ask for autonomy. The sticks must be centered. Returns the heartbeat token."""
         with self._lock:
             now = time.monotonic()
             p = self._problem(now)
             if p:
                 return {"ok": False, "error": p}
-            if self._flag("xbox"):
-                return {"ok": False, "error": "An Xbox controller is connected. Press Share on it to hand over control."}
-            if self._enable:
-                return {"ok": False, "error": "Already armed from another page. Release it there first."}
+            if self._enable or self._flag("autonomy"):
+                return {"ok": False, "error": "The agent already has control."}
             self._motion = None
+            self._release_until = 0.0
             self._enable = True
             self._confirmed = False
             token = self._token = uuid.uuid4().hex
@@ -286,10 +289,12 @@ class RobotService(object):
         with self._lock:
             if self._token == token:
                 self._release("Arming failed")
-        return {"ok": False, "error": "The Mega did not grant control."}
+        return {"ok": False, "error": "The Mega did not grant control. Check that all sticks are centered."}
 
     def disarm(self):
+        """Give up control, whether Share or the web UI granted it."""
         with self._lock:
+            self._release_until = time.monotonic() + 0.3
             self._release("Released")
         self._wake.set()
         return {"ok": True, "message": "Released."}
@@ -318,6 +323,16 @@ class RobotService(object):
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
         self._wake.set()
         return {"ok": True, "seconds": seconds}
+
+    def set_dial(self, dial):
+        """Wheelbase speed dial, 0 to 14, as LB and RB set it on the Xbox."""
+        try:
+            dial = int(dial)
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "error": "dial must be a number"}
+        with self._lock:
+            self.dial = robot_base.clamp_int(dial, 0, robot_base.MAX_DIAL)
+            return {"ok": True, "dial": self.dial}
 
     def halt(self):
         """End the current motion. The base stays armed."""

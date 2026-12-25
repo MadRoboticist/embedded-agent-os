@@ -5,18 +5,19 @@ TX1 -> Mega command, 10 bytes at 115200:
   [0xAA, 0x55, seq, x_int8, y_int8, dial_u8, l_arm_u8, r_arm_u8, flags, checksum]
 
 checksum is the XOR of bytes 2..8 (seq through flags).
-x_int8 / y_int8 are signed chair commands. The Mega clamps them to +/-60.
+x_int8 / y_int8 are signed chair commands. The Mega clamps them to +/-100.
 x is PG Drives X (forward/back). y is PG Drives Y (turn).
 l_arm / r_arm: 128 = stopped.
 dial is limited to 0..14.
 flags:
   bit 0  latch E-stop
-  bit 1  enable: a rising edge asks for autonomy. Ignored while an Xbox is connected
-         (its Share button hands over control instead). Dropping it releases control.
+  bit 1  enable: a rising edge asks for autonomy, with or without an Xbox connected.
+         Dropping it releases control.
   bit 2  clear: a rising edge clears an E-stop that USB latched, never a Guide one.
+  bit 3  release: gives up autonomy, however it was granted
 
 Mega -> TX1 status, about 5 Hz and on changes:
-  STAT {"fw":2,"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"estop_by":"",
+  STAT {"fw":3,"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"estop_by":"",
         "source":"xbox","dial":4,"x":0,"y":0,"btns":0,"lt":0,"rt":0,
         "lh":128,"lv":128,"rh":128,"rv":128,"usb_bad":0}
 
@@ -41,11 +42,12 @@ except ImportError:
 SYNC0 = 0xAA
 SYNC1 = 0x55
 PACKET_LEN = 10
-USB_MAX_SPEED = 60
+USB_MAX_SPEED = 100
 MAX_DIAL = 14
 FLAG_ESTOP = 0x01
 FLAG_ENABLE = 0x02
 FLAG_CLEAR = 0x04
+FLAG_RELEASE = 0x08
 ARM_STOP = 128
 
 
@@ -67,7 +69,7 @@ def clamp_int(value, lo, hi):
 
 
 def encode_drive_packet(seq, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False,
-                        enable=False, clear=False):
+                        enable=False, clear=False, release=False):
     """Build one 10-byte TX1 -> Mega command.
 
     x and y are clamped to +/-USB_MAX_SPEED before they are packed as int8.
@@ -79,7 +81,7 @@ def encode_drive_packet(seq, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop
     l_b = clamp_int(l_arm, 0, 255)
     r_b = clamp_int(r_arm, 0, 255)
     flags = ((FLAG_ESTOP if estop else 0) | (FLAG_ENABLE if enable else 0)
-             | (FLAG_CLEAR if clear else 0))
+             | (FLAG_CLEAR if clear else 0) | (FLAG_RELEASE if release else 0))
     body = bytes([seq_b, x_b, y_b, dial_b, l_b, r_b, flags])
     return bytes([SYNC0, SYNC1]) + body + bytes([xor_checksum(body)])
 
@@ -187,14 +189,14 @@ class RobotBase:
             return False
 
     def send_drive(self, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False,
-                   enable=False, clear=False):
-        """Send one framed command. x/y are signed and clamped to +/-60."""
+                   enable=False, clear=False, release=False):
+        """Send one framed command. x/y are signed and clamped to +/-100."""
         self._dial = clamp_int(dial, 0, MAX_DIAL)
         self._l_arm = clamp_int(l_arm, 0, 255)
         self._r_arm = clamp_int(r_arm, 0, 255)
         pkt = encode_drive_packet(
             self.seq, x, y, self._dial, self._l_arm, self._r_arm, estop=estop,
-            enable=enable, clear=clear
+            enable=enable, clear=clear, release=release
         )
         self.seq = (self.seq + 1) & 0xFF
         return self._send(pkt)
@@ -215,8 +217,8 @@ class RobotBase:
 
     def arms(self, left=0.0, right=0.0):
         """left/right in [-1.0, 1.0]. 0 is stopped (byte 128). The base stops."""
-        l_arm = int(round(128.0 + float(left) * 120.0))
-        r_arm = int(round(128.0 + float(right) * 120.0))
+        l_arm = int(round(128.0 + float(left) * 127.0))
+        r_arm = int(round(128.0 + float(right) * 127.0))
         return self.send_drive(0, 0, self._dial, l_arm, r_arm)
 
     def _read_available(self):

@@ -235,8 +235,11 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
       <strong style="font-size:14px;">Robot</strong>
       <span class="pill" id="robotPill">...</span>
-      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Let the agent drive when no Xbox is connected. Keep this page open.">Arm</button>
+      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent. Keep this page open.">Arm</button>
       <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
+      <button class="mini" onclick="robotDial(-1)" title="Agent speed dial down">&minus;</button>
+      <span class="small" id="robotDial" title="Wheelbase speed dial used while the agent drives">Agent speed 0/14</span>
+      <button class="mini" onclick="robotDial(1)" title="Agent speed dial up">+</button>
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
     </div>
     <div class="small" id="robotMsg"></div>
@@ -2076,6 +2079,8 @@ function robotArm() {
   }).catch(robotOffline);
 }
 function robotRelease() { robotToken = null; robotPost('disarm').then(robotPoll).catch(robotOffline); }
+var robotDialNow = 0;
+function robotDial(step) { robotPost('dial', {dial: robotDialNow + step}).then(robotPoll).catch(robotOffline); }
 function robotOffline() {
   document.getElementById('robotPill').innerText = 'no answer from the TX1';
   document.getElementById('robotPill').className = 'pill warn';
@@ -2094,8 +2099,10 @@ function renderRobot(s) {
   pill.className = 'pill ' + (s.fresh && !st.estop ? 'ok' : 'warn');
   document.getElementById('estopBtn').className = 'mini' + (st.estop ? ' latched' : '');
   document.getElementById('robotClearBtn').style.display = st.estop ? '' : 'none';
-  document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy || !!st.xbox;
-  document.getElementById('robotReleaseBtn').disabled = !s.armed;
+  document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
+  document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
+  robotDialNow = s.dial;
+  document.getElementById('robotDial').innerText = 'Agent speed ' + s.dial + '/14';
   var pad = document.querySelectorAll('#robotPad button[data-f]');
   for (var i = 0; i < pad.length; i++) pad[i].disabled = !!s.blocked;
   robotMsg(s.blocked || s.note);

@@ -36,7 +36,7 @@ class FakeMega(object):
     def __init__(self, port="fake"):
         self.ser = object()
         self.status_time = 0.0
-        self.st = {"fw": 2, "connected": 1, "xbox": 0, "autonomy": 0, "estop": 0, "estop_by": "", "source": "idle"}
+        self.st = {"fw": 3, "connected": 1, "xbox": 0, "autonomy": 0, "estop": 0, "estop_by": "", "source": "idle"}
         self.sent = []
         self.enable = self.clear = False
         self.silent = False
@@ -52,13 +52,16 @@ class FakeMega(object):
             self.status_time = time.monotonic()
         return dict(self.st)
 
-    def send_drive(self, x, y, dial=0, l_arm=128, r_arm=128, estop=False, enable=False, clear=False):
+    def send_drive(self, x, y, dial=0, l_arm=128, r_arm=128, estop=False, enable=False, clear=False,
+                   release=False):
         self.sent.append((x, y))
         if estop:
             self.st.update(estop=1, estop_by="usb", autonomy=0)
         elif clear and not self.clear and self.st["estop_by"] == "usb":
             self.st.update(estop=0, estop_by="")
-        elif enable and not self.enable and not self.st["estop"] and not self.st["xbox"]:
+        elif release:
+            self.st["autonomy"] = 0
+        elif enable and not self.enable and not self.st["estop"]:
             self.st["autonomy"] = 1
         elif self.enable and not enable:
             self.st["autonomy"] = 0
@@ -87,7 +90,7 @@ armed = svc.arm()
 check("arm", armed["ok"] and svc.status()["armed"], armed)
 check("a second page cannot take the arm", not svc.arm()["ok"])
 check("move accepted", svc.move(1, -0.5, 0.3)["ok"])
-check("speed uses the 30 limit", wait(lambda: (30, -15) in mega.sent), mega.sent[-3:])
+check("full speed is 100", wait(lambda: (100, -50) in mega.sent), mega.sent[-3:])
 check("motion ends by itself", wait(lambda: mega.sent[-1] == (0, 0), 1.0) and not svc.status()["moving"])
 check("long moves are capped", svc.move(1, 0, 99)["seconds"] == robot_service.MAX_MOVE_S)
 check("halt stops now", svc.halt()["ok"] and wait(lambda: mega.sent[-1] == (0, 0), 0.3))
@@ -122,14 +125,32 @@ robot_service.OPERATOR_TIMEOUT_S = old
 
 mega.st["xbox"] = 1
 time.sleep(0.15)
-check("arm refused with an Xbox connected", "Share" in svc.arm()["error"])
+check("arm works with an Xbox connected", svc.arm()["ok"])
+mega.st["xbox"] = 0
+time.sleep(0.15)
+check("losing the Xbox keeps the arm", svc.status()["armed"] and svc.move(1, 0, 0.1)["ok"])
+svc.disarm()
+check("release", wait(lambda: not mega.st["autonomy"]))
+time.sleep(0.4)
+mega.st["xbox"] = 1
+time.sleep(0.15)
 mega.st["autonomy"] = 1
 time.sleep(0.15)
 check("Share grant allows motion without arming", svc.move(1, 0, 0.2)["ok"])
-mega.st.update(xbox=0, autonomy=0, fw=1)
+check("Share grant is shown", "Share" in svc.status()["note"], svc.status()["note"])
+check("arm refused while the agent has control", not svc.arm()["ok"])
+mega.st["xbox"] = 0
+time.sleep(0.15)
+check("Share grant outlives the Xbox", svc.move(1, 0, 0.2)["ok"])
+svc.disarm()
+check("release ends a Share grant", wait(lambda: not mega.st["autonomy"]))
+time.sleep(0.4)
+check("dial is set and limited", svc.set_dial(99)["dial"] == 14 and svc.set_dial(3)["dial"] == 3
+      and not svc.set_dial(None)["ok"])
+mega.st.update(xbox=0, autonomy=0, fw=2)
 time.sleep(0.15)
 check("old firmware refused", "firmware" in svc.arm()["error"])
-mega.st["fw"] = 2
+mega.st["fw"] = 3
 mega.silent = True
 check("silent Mega is reported", wait(lambda: not svc.status()["fresh"]))
 check("E-stop is not claimed without confirmation", "NOT CONFIRMED" in svc.estop().get("error", ""))
@@ -173,6 +194,7 @@ check("API reports disabled without a service", post("/api/robot/arm", {})[0] ==
 robot_service.SERVICE = svc
 code, res = post("/api/robot/arm", {})
 check("HTTP arm", code == 200 and res["ok"], res)
+check("HTTP dial", post("/api/robot/dial", {"dial": 5})[1].get("dial") == 5)
 check("HTTP heartbeat", post("/api/robot/heartbeat", {"token": res.get("token")})[1]["ok"])
 check("cross-site style request refused", post("/api/robot/move", {"forward": 1}, "text/plain")[0] == 415)
 check("HTTP move", post("/api/robot/move", {"forward": 1, "seconds": 0.2})[1]["ok"])

@@ -21,11 +21,14 @@ See `README-agent-os.md` for full details.
 
 ## Robot base (Mega 2560 on USB)
 
-`agent_server.py` starts `robot_service.py`, which keeps the USB heartbeat to the Mega running. The firmware is in `robot-base-controller`, and must be flashed first (`fw` 2).
+`agent_server.py` starts `robot_service.py`, which keeps the USB heartbeat to the Mega running. The firmware is in `robot-base-controller`, and must be flashed first (`fw` 3).
 
 - **E-STOP** is in the top bar of the web UI on every tab. It reports failure unless the Mega confirms it. It depends on Wi-Fi and the TX1, so keep a physical way to cut power.
-- **Xbox connected:** Share hands control to the agent. Moving a stick takes it back.
-- **No Xbox:** press Arm in the Robot panel (Controls tab on a phone) and keep that page open. The base stops if the page is silent for 3 seconds.
+- **Handing control to the agent:** press Share on the Xbox, or Arm in the Robot panel (Controls tab on a phone). Arm works with or without an Xbox.
+- **After Arm,** keep that page open. The base stops if the page is silent for 3 seconds. After Share there is no such heartbeat.
+- **Taking it back:** move a stick, press Share, or press Release. An Xbox that connects or wakes up also takes control.
+- **Losing the Xbox** while the agent is driving does not stop the base.
+- **Agent speed:** the - and + buttons set the wheelbase speed dial used while the agent drives, like LB and RB on the Xbox.
 - **Chat:** "drive forward", "turn left for 2 seconds", "back up", "stop" and "e-stop" run directly, without the language model. Motions last at most 3 seconds.
 - Nothing checks for obstacles.
 
@@ -33,8 +36,8 @@ See `README-agent-os.md` for full details.
 | --- | --- | --- |
 | `ROBOT_BASE` | 1 | 0 disables the robot base |
 | `ROBOT_PORT` | found automatically | needed if the Mega is a `ttyUSB` device |
-| `ROBOT_MAX_SPEED` | 30 | full speed for agent commands, at most 60 |
-| `ROBOT_DIAL` | 0 | wheelbase speed dial, at most 14 |
+| `ROBOT_MAX_SPEED` | 100 | percent used for a full-speed agent command |
+| `ROBOT_DIAL` | 0 | agent speed dial at startup, at most 14 |
 
 Starting the agent opens the port, which resets the Mega. Xbox control pauses for about 2 seconds.
 

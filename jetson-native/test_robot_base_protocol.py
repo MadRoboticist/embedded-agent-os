@@ -42,13 +42,13 @@ check("bad checksum rejected", not robot_base.packet_checksum_ok(bytes(bad)))
 check("short packet rejected", not robot_base.packet_checksum_ok(pkt[:9]))
 check("bad sync rejected", not robot_base.packet_checksum_ok(bytes([0x00]) + pkt[1:]))
 
-clamped = robot_base.encode_drive_packet(1, 100, -100, dial=0)
-check("positive speed clamped to 60", clamped[3] == 60, clamped[3])
-check("negative speed clamped to -60", clamped[4] == ((-60) & 0xFF), clamped[4])
+clamped = robot_base.encode_drive_packet(1, 120, -120, dial=0)
+check("positive speed clamped to 100", clamped[3] == 100, clamped[3])
+check("negative speed clamped to -100", clamped[4] == ((-100) & 0xFF), clamped[4])
 check("clamped packet checksum ok", robot_base.packet_checksum_ok(clamped))
 
-inside = robot_base.encode_drive_packet(2, 60, -60)
-check("limit value kept", inside[3] == 60 and inside[4] == ((-60) & 0xFF), (inside[3], inside[4]))
+inside = robot_base.encode_drive_packet(2, 100, -100)
+check("limit value kept", inside[3] == 100 and inside[4] == ((-100) & 0xFF), (inside[3], inside[4]))
 
 estop = robot_base.encode_drive_packet(3, 0, 0, estop=True)
 check("estop flag bit0 set", estop[8] & 0x01 == 0x01, estop[8])
@@ -57,6 +57,7 @@ check("non-estop flag bit0 clear", pkt[8] & 0x01 == 0)
 
 check("dial limited to 14", robot_base.encode_drive_packet(4, 0, 0, dial=255)[5] == 14)
 check("enable is flag bit1", robot_base.encode_drive_packet(5, 0, 0, enable=True)[8] == 0x02)
+check("release is flag bit3", robot_base.encode_drive_packet(7, 0, 0, release=True)[8] == 0x08)
 check("clear is flag bit2", robot_base.encode_drive_packet(6, 0, 0, clear=True)[8] == 0x04)
 
 line = 'STAT {"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"source":"xbox","dial":4}'
