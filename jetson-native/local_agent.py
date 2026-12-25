@@ -28,6 +28,7 @@ import agent_router
 import weight_index
 import web_trainer
 import zoom_crop
+import review_queue
 
 _TOOL_CALL_RE = re.compile(
     r"\b(web_search|fetch_images|learn_index)\s*\(([^\)\n]*)\)",
@@ -347,6 +348,24 @@ def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
         if cleaned:
             res["zoom_reply"] = cleaned
             res["reply"] = cleaned
+    # Still unsure after zooming in: save the crop for David to label (local only).
+    zoom_reply = res.get("zoom_reply") or ""
+    if (not zoom_reply) or reply_signals_uncertainty(zoom_reply):
+        try:
+            crop, _b = zoom_crop.crop_jpeg_region(image_jpeg, used["x"], used["y"], used["w"], used["h"],
+                                                  pad_pct=0.0)
+            if crop:
+                q = review_queue.enqueue(crop, local_guess=zoom_reply or (res.get("reply") or ""),
+                                         crop_box=used, source="chat", reason="uncertain_after_zoom",
+                                         wide_guess=(raw if isinstance(raw, str) else ""))
+                res["review_queued"] = bool(q.get("queued"))
+                if q.get("queued"):
+                    res["review_queue_id"] = q.get("id")
+                elif q.get("reason"):
+                    res["review_queue_note"] = q.get("reason")
+        except Exception as e:
+            res["review_queued"] = False
+            res["review_queue_note"] = str(e)[:120]
     return res
 
 

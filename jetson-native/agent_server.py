@@ -39,6 +39,7 @@ import conversation_store
 import web_trainer
 import vision_detector
 import zoom_crop
+import review_queue
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -143,6 +144,25 @@ button.apiask { min-width: 96px; }
 .rated { font-size: 12px; margin-left: 4px; }
 .rated.good { color: #9be7b5; }
 .rated.bad { color: #f0a0a0; }
+.reviewdrawer { max-height: 70vh; }
+.reviewhead { flex-wrap: wrap; margin: 2px 4px 6px 4px; }
+.reviewhead .grow { flex: 1; }
+.rqcard { display: flex; gap: 10px; padding: 8px 4px; border-top: 1px solid #222b35; align-items: flex-start; }
+.rqcard img { width: 132px; max-width: 38%; height: auto; border-radius: 8px; background: #000; flex: 0 0 auto; }
+.rqbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.rqbody textarea { width: 100%; min-height: 64px; resize: vertical; font-size: 15px; padding: 7px 8px; }
+.rqactions { display: flex; flex-wrap: wrap; gap: 6px; }
+.rqactions button { padding: 7px 10px; font-size: 13px; }
+button.rqsave { background: #1e3d2c; border-color: #2e7d4f; }
+button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0; }
+.rqmsg { font-size: 12px; color: #9be7b5; }
+.rqmsg.err { color: #f0a0a0; }
+.rqempty { padding: 10px 6px; }
+#reviewBtn .rqbadge { background: #8a6d1f; color: #fff; border-radius: 999px; padding: 0 6px; margin-left: 4px; font-size: 12px; }
+@media (max-width: 520px) {
+  .rqcard { flex-direction: column; }
+  .rqcard img { width: 100%; max-width: 100%; max-height: 240px; object-fit: contain; }
+}
 #talkHead { flex-wrap: wrap; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
 </style></head>
@@ -191,9 +211,20 @@ button.apiask { min-width: 96px; }
     <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
     <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
     <button class="mini" id="apiKeysBtn" onclick="toggleKeys()">API keys</button>
+    <button class="mini" id="reviewBtn" onclick="toggleReview()" title="Uncertain camera crops waiting for your description">Review</button>
     <button class="mini exit" id="exitBtn" onclick="exitAgent()">Exit</button>
   </div>
   <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
+  <div class="chatdrawer reviewdrawer" id="reviewPanel">
+    <div class="row reviewhead">
+      <strong style="font-size:14px;">Review Queue</strong>
+      <span class="small grow" id="reviewStats">0 / 20</span>
+      <button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button>
+      <button class="mini" onclick="toggleReview(false)">Close</button>
+    </div>
+    <div class="small" id="reviewNote" style="margin:0 4px 4px 4px;"></div>
+    <div id="reviewList"></div>
+  </div>
   <div class="chatdrawer keydrawer" id="keysPanel">
     <div class="row" style="margin:2px 4px 6px 4px;">
       <strong style="font-size:14px;">API keys</strong>
@@ -270,6 +301,10 @@ function fillApiModelSelect() {
 function updateApiLabels() {
   var btn = document.getElementById('askApiBtn');
   if (btn) btn.innerText = 'Ask ' + providerLabel(apiSel.provider);
+  var autos = document.querySelectorAll('.rqauto');
+  for (var a = 0; a < autos.length; a++) {
+    if (!autos[a].disabled) autos[a].innerText = 'Auto-fill with ' + providerLabel(apiSel.provider);
+  }
   var txt = 'Using ' + providerLabel(apiSel.provider) + ' (' + apiSel.model + ')';
   var subs = document.querySelectorAll('.fixusing');
   for (var i = 0; i < subs.length; i++) subs[i].innerText = txt;
@@ -659,6 +694,8 @@ function refresh() {
   if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     syncConversation(s);
+    reviewCountBadge(s);
+    if (reviewOpen) loadReviewQueue();
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
     renderTrainingMonitor(s.training);
@@ -1334,6 +1371,203 @@ function deleteChat(id, title) {
     refresh();
   }).catch(function(){});
 }
+
+var reviewOpen = false;
+var reviewDrafts = {};
+var reviewBusy = {};
+function reviewCountBadge(s) {
+  var btn = document.getElementById('reviewBtn');
+  if (!btn || !s) return;
+  var n = s.review_queue_count || 0;
+  var txt = n > 0 ? ('Review (' + n + ')') : 'Review';
+  if (btn._txt !== txt) { btn.innerText = txt; btn._txt = txt; }
+  btn.className = n > 0 ? 'mini warn' : 'mini';
+}
+function toggleReview(force) {
+  var panel = document.getElementById('reviewPanel');
+  if (!panel) return;
+  reviewOpen = (force === undefined) ? !reviewOpen : !!force;
+  panel.className = reviewOpen ? 'chatdrawer reviewdrawer open' : 'chatdrawer reviewdrawer';
+  if (reviewOpen) {
+    toggleChatsSafe(false);
+    loadReviewQueue();
+  }
+}
+function toggleChatsSafe(open) {
+  var d = document.getElementById('chatDrawer');
+  if (d && !open && typeof drawerOpen !== 'undefined' && drawerOpen) { toggleChats(); }
+  var k = document.getElementById('keysPanel');
+  if (k && k.className.indexOf('open') >= 0) k.className = 'chatdrawer keydrawer';
+}
+function fmtMB(b) { return ((b || 0) / (1024 * 1024)).toFixed(1) + ' MB'; }
+function reviewSourceLabel(src) {
+  if (src === 'chat') return 'Chat';
+  if (src === 'idle_camera') return 'Idle camera';
+  return src || 'Camera';
+}
+function loadReviewQueue() {
+  fetch('/api/review-queue').then(function(r){ return r.json(); }).then(renderReviewQueue).catch(function(e){
+    var n = document.getElementById('reviewNote'); if (n) n.innerText = 'Could not load review queue: ' + e;
+  });
+}
+function renderReviewQueue(res) {
+  var list = document.getElementById('reviewList');
+  var stats = document.getElementById('reviewStats');
+  if (!list || !res) return;
+  var items = res.items || [];
+  if (stats) stats.innerText = (res.count || 0) + ' / ' + (res.max_items || 20) + ' \u00b7 ' + fmtMB(res.total_bytes) + ' of ' + fmtMB(res.max_bytes);
+  var ids = {};
+  items.forEach(function(it){ ids[it.id] = true; });
+  // Keep cards whose textarea is being edited; rebuild otherwise.
+  var existing = {};
+  var cards = list.querySelectorAll('.rqcard');
+  for (var i = 0; i < cards.length; i++) existing[cards[i].getAttribute('data-id')] = cards[i];
+  var sig = items.map(function(it){ return it.id; }).join(',');
+  if (list._sig === sig) return;
+  list._sig = sig;
+  var keep = {};
+  for (var k in existing) {
+    if (ids[k]) {
+      var ta = existing[k].querySelector('textarea');
+      if (ta) reviewDrafts[k] = ta.value;
+    }
+  }
+  while (list.firstChild) list.removeChild(list.firstChild);
+  if (!items.length) {
+    var e = document.createElement('div');
+    e.className = 'small rqempty';
+    e.innerText = "No uncertain crops waiting. When the local model isn't sure about something after zooming in, it saves a crop here.";
+    list.appendChild(e);
+    return;
+  }
+  items.forEach(function(it){ list.appendChild(reviewCard(it)); });
+}
+function reviewCard(it) {
+  var card = document.createElement('div');
+  card.className = 'rqcard';
+  card.setAttribute('data-id', it.id);
+  var img = document.createElement('img');
+  img.src = '/api/review-queue/' + encodeURIComponent(it.id) + '/image';
+  img.alt = 'queued crop';
+  card.appendChild(img);
+  var body = document.createElement('div');
+  body.className = 'rqbody';
+  var meta = document.createElement('div');
+  meta.className = 'small';
+  var bits = [reviewSourceLabel(it.source)];
+  if (it.time) bits.push(String(it.time).replace('T', ' '));
+  if (it.local_guess) bits.push('local guess: ' + it.local_guess);
+  meta.innerText = bits.join(' \u00b7 ');
+  body.appendChild(meta);
+  var ta = document.createElement('textarea');
+  ta.placeholder = 'Describe this object...';
+  ta.value = reviewDrafts[it.id] || '';
+  ta.oninput = function(){ reviewDrafts[it.id] = ta.value; };
+  body.appendChild(ta);
+  var row = document.createElement('div');
+  row.className = 'rqactions';
+  var auto = document.createElement('button');
+  auto.className = 'grok rqauto';
+  auto.innerText = 'Auto-fill with ' + providerLabel(apiSel.provider);
+  auto.onclick = function(){ autofillReview(it.id, card); };
+  var save = document.createElement('button');
+  save.className = 'rqsave';
+  save.innerText = 'Save & Train';
+  save.onclick = function(){ labelReview(it.id, card); };
+  var ill = document.createElement('button');
+  ill.className = 'rqill';
+  ill.innerText = 'Mark illegible';
+  ill.onclick = function(){ illegibleReview(it.id, card); };
+  var del = document.createElement('button');
+  del.className = 'rqdelete';
+  del.innerText = 'Delete';
+  del.onclick = function(){ deleteReview(it.id); };
+  row.appendChild(auto); row.appendChild(save); row.appendChild(ill); row.appendChild(del);
+  body.appendChild(row);
+  var msg = document.createElement('div');
+  msg.className = 'rqmsg';
+  body.appendChild(msg);
+  card.appendChild(body);
+  return card;
+}
+function reviewMsg(card, text, err) {
+  var m = card ? card.querySelector('.rqmsg') : null;
+  if (m) { m.innerText = text || ''; m.className = err ? 'rqmsg err' : 'rqmsg'; }
+}
+function reviewNote(text) { var n = document.getElementById('reviewNote'); if (n) n.innerText = text || ''; }
+function afterReviewChange() {
+  var list = document.getElementById('reviewList');
+  if (list) list._sig = null;
+  loadReviewQueue();
+  refresh();
+}
+function autofillReview(id, card) {
+  var btn = card.querySelector('.rqauto');
+  var ta = card.querySelector('textarea');
+  if (btn) { btn.disabled = true; btn.innerText = 'Auto-filling with ' + providerLabel(apiSel.provider) + '...'; }
+  reviewMsg(card, '');
+  fetch('/api/review-queue/' + encodeURIComponent(id) + '/autofill', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({provider: apiSel.provider, model: apiSel.model})})
+    .then(function(r){ return r.json(); })
+    .then(function(res){
+      if (res && res.ok) {
+        ta.value = res.description || '';
+        reviewDrafts[id] = ta.value;
+        reviewMsg(card, 'Auto-filled by ' + providerLabel(res.provider) + '. Edit it, then Save & Train.');
+      } else {
+        reviewMsg(card, 'Auto-fill failed: ' + ((res && res.error) || 'unknown error'), true);
+      }
+    })
+    .catch(function(e){ reviewMsg(card, 'Auto-fill failed: ' + e, true); })
+    .then(function(){ if (btn) { btn.disabled = false; btn.innerText = 'Auto-fill with ' + providerLabel(apiSel.provider); } });
+}
+function labelReview(id, card) {
+  var ta = card.querySelector('textarea');
+  var desc = (ta.value || '').trim();
+  if (!desc) { reviewMsg(card, 'Type a description first (or Auto-fill and edit it).', true); return; }
+  reviewMsg(card, 'Saving and queueing training...');
+  postJSON('/api/review-queue/' + encodeURIComponent(id) + '/label', {description: desc}).then(function(res){
+    if (res && res.ok) {
+      delete reviewDrafts[id];
+      reviewNote('Saved your description to index ' + res.index + ' and queued training.');
+      afterReviewChange();
+    } else reviewMsg(card, 'Could not save: ' + ((res && res.error) || 'unknown error'), true);
+  }).catch(function(e){ reviewMsg(card, 'Could not save: ' + e, true); });
+}
+function illegibleReview(id, card) {
+  reviewMsg(card, 'Marking illegible...');
+  postJSON('/api/review-queue/' + encodeURIComponent(id) + '/illegible', {}).then(function(res){
+    if (res && res.ok) {
+      delete reviewDrafts[id];
+      reviewNote('Marked illegible. The model will learn this crop is unreadable.');
+      afterReviewChange();
+    } else reviewMsg(card, 'Could not mark illegible: ' + ((res && res.error) || 'unknown error'), true);
+  }).catch(function(e){ reviewMsg(card, 'Could not mark illegible: ' + e, true); });
+}
+function deleteReview(id) {
+  fetch('/api/review-queue/' + encodeURIComponent(id), {method: 'DELETE'}).then(function(r){ return r.json(); }).then(function(res){
+    if (res && res.ok) { delete reviewDrafts[id]; reviewNote('Deleted.'); }
+    afterReviewChange();
+  }).catch(function(){});
+}
+var reviewClearArmed = false;
+function clearReviewQueue() {
+  var btn = document.getElementById('reviewClearBtn');
+  if (!reviewClearArmed) {
+    reviewClearArmed = true;
+    if (btn) btn.innerText = 'Confirm clear all';
+    reviewNote('Click "Confirm clear all" to delete every queued crop.');
+    setTimeout(function(){ reviewClearArmed = false; if (btn) btn.innerText = 'Clear all'; }, 5000);
+    return;
+  }
+  reviewClearArmed = false;
+  if (btn) btn.innerText = 'Clear all';
+  fetch('/api/review-queue', {method: 'DELETE'}).then(function(r){ return r.json(); }).then(function(res){
+    reviewDrafts = {};
+    reviewNote('Cleared ' + ((res && res.deleted_count) || 0) + ' queued crop(s).');
+    afterReviewChange();
+  }).catch(function(){});
+}
 loadConversation(null);
 refresh();
 refreshTimer = setInterval(refresh, 1500);
@@ -1408,6 +1642,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/status":
             self._json(status())
+            return
+        if path == "/api/review-queue":
+            self._json(review_queue.list_items())
+            return
+        if path.startswith("/api/review-queue/") and path.endswith("/image"):
+            item_id = path[len("/api/review-queue/"):-len("/image")].strip("/")
+            img = review_queue.get_image_bytes(item_id)
+            if not img:
+                self._json({"ok": False, "error": "review item not found"}, 404)
+                return
+            self._send(200, img, "image/jpeg")
             return
         if path == "/api/keys":
             self._json(agent_router.keys_status())
@@ -1491,6 +1736,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/shutdown":
             self._shutdown()
             return
+        if path.startswith("/api/review-queue/"):
+            self._review_post(path, data)
+            return
         if path == "/api/train/cancel":
             clear_all = bool(data.get("all"))
             self._json(lora_trainer.cancel_active_training(
@@ -1499,6 +1747,47 @@ class Handler(BaseHTTPRequestHandler):
             ))
             return
         self._json({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/review-queue":
+            n = review_queue.clear_all()
+            self._json({"ok": True, "deleted_count": n, "count": 0})
+            return
+        if path.startswith("/api/review-queue/"):
+            item_id = path[len("/api/review-queue/"):].strip("/")
+            if not item_id or "/" in item_id or not review_queue.delete_item(item_id):
+                self._json({"ok": False, "error": "review item not found", "deleted": False,
+                            "count": review_queue.count()}, 404)
+                return
+            self._json({"ok": True, "deleted": item_id, "count": review_queue.count()})
+            return
+        self._json({"error": "not found"}, 404)
+
+    def _review_post(self, path, data):
+        rest = path[len("/api/review-queue/"):].strip("/")
+        parts = rest.split("/")
+        if len(parts) != 2 or parts[1] not in ("autofill", "label", "illegible"):
+            self._json({"ok": False, "error": "not found"}, 404)
+            return
+        item_id, action = parts
+        item = review_queue.get_item(item_id, include_fingerprint=True)
+        if item is None:
+            self._json({"ok": False, "error": "review item not found"}, 404)
+            return
+        if action == "autofill":
+            self._json(*review_autofill(item_id, data))
+            return
+        if action == "label":
+            desc = data.get("description")
+            if not isinstance(desc, str) or not desc.strip():
+                self._json({"ok": False, "error": "description is required"}, 400)
+                return
+            self._json(*review_train(item, desc.strip(), illegible=False, index_id=data.get("index")))
+            return
+        note = data.get("note")
+        self._json(*review_train(item, note.strip() if isinstance(note, str) else "",
+                                 illegible=True, index_id=data.get("index")))
 
     def _shutdown(self):
         """Exit button: stop training, llama-server and the camera, then exit the agent."""
@@ -1896,6 +2185,172 @@ class Handler(BaseHTTPRequestHandler):
 
 
 
+# ------------------------------------------------------------------ review queue (active learning)
+
+REVIEW_PROMPT = "What object is in this zoomed-in camera view?"
+REVIEW_ILLEGIBLE_REPLY = ("This view is too blurry, dark, or occluded to identify clearly - "
+                          "I cannot read or recognize what it is.")
+REVIEW_AUTOFILL_PROMPT = ("Describe the main object in this cropped camera image in 1 to 2 short sentences "
+                          "(start with a clear object name). If it is too blurry, dark, or occluded to "
+                          "identify, say it is illegible.")
+
+
+def _review_index(index_id=None):
+    if index_id:
+        entry = weight_index.get_index(index_id)
+        if entry is not None:
+            return entry["id"]
+    if weight_index.get_index("vision_scene") is not None:
+        return "vision_scene"
+    return (weight_index.get_active() or {}).get("id") or "general"
+
+
+def _review_labels_dir():
+    root = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", weight_index.INDEX_ROOT))
+    d = os.path.join(root, "review_labels")
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    return d
+
+
+def review_autofill(item_id, data):
+    """Explicit click only: ask the selected API vision model to describe one queued crop.
+
+    Does not modify or remove the queue item.
+    """
+    data = data if isinstance(data, dict) else {}
+    active_provider, _active_model = agent_router.get_active_selection()
+    provider = data.get("provider") or active_provider
+    if not isinstance(provider, str):
+        provider = active_provider
+    provider = agent_router.normalize_provider(provider.strip().lower()) or provider.strip().lower()
+    if provider not in agent_router.PROVIDERS:
+        return {"ok": False, "error": "provider must be one of: %s" % ", ".join(agent_router.PROVIDER_ORDER)}, 400
+    model = data.get("model") or None
+    if model in ("", None):
+        model = None
+    elif not isinstance(model, str) or not agent_router.valid_model_id(model):
+        return {"ok": False, "error": "invalid model id", "provider": provider}, 400
+    img = review_queue.get_image_bytes(item_id)
+    if not img:
+        return {"ok": False, "error": "review item not found"}, 404
+    try:
+        used_model = model or agent_router.resolve_call_model(provider, with_image=True)
+    except Exception:
+        used_model = model
+    try:
+        text = agent_router.call_provider(
+            provider,
+            "You describe objects in camera images briefly and accurately.",
+            REVIEW_AUTOFILL_PROMPT,
+            image_jpeg=img,
+            max_tokens=200,
+            model=used_model,
+        )
+    except Exception as e:
+        return {"ok": False, "error": "%s auto-fill failed: %s" % (agent_router._provider_label(provider), e),
+                "provider": provider, "model": used_model}, 502
+    desc = (text or "").strip()
+    if not desc:
+        return {"ok": False, "error": "%s returned an empty description" % agent_router._provider_label(provider),
+                "provider": provider, "model": used_model}, 502
+    return {"ok": True, "description": desc, "provider": provider, "model": used_model, "id": item_id}, 200
+
+
+def review_train(item, description, illegible=False, index_id=None):
+    """Turn a reviewed crop into supervised examples and queue high-priority LoRA training.
+
+    Saves the crop durably under review_labels/, encodes it with tx1-img-embed inside
+    the training job when available (visual + text pair), logs the examples, removes
+    the item from the review queue, and submits a fix_model-priority job. No API calls.
+    """
+    item_id = item["id"]
+    img = review_queue.get_image_bytes(item_id)
+    if not img:
+        return {"ok": False, "error": "review image missing"}, 404
+    index_id = _review_index(index_id)
+    try:
+        label_path = os.path.join(_review_labels_dir(), item_id + ".jpg")
+        with open(label_path, "wb") as f:
+            f.write(img)
+    except (IOError, OSError) as e:
+        return {"ok": False, "error": "could not save crop: %s" % e}, 500
+
+    # Encode the crop now (local tx1-img-embed, when installed) so the visual
+    # example is on disk before the item leaves the queue.
+    emb = ""
+    if lora_trainer.img_embed_binary() and lora_trainer.mmproj_path():
+        try:
+            er = web_trainer.encode_image_embedding(label_path)
+            if er.get("ok") and er.get("out"):
+                emb = er["out"]
+        except Exception:
+            emb = ""
+    if illegible:
+        reply = REVIEW_ILLEGIBLE_REPLY
+        if description:
+            reply += " Note: " + description[:300]
+        source = "review_illegible"
+    else:
+        reply = description
+        source = "review_label"
+    pairs = [
+        {"prompt": REVIEW_PROMPT, "reply": reply},
+        {"prompt": "Describe what you see in this zoomed-in camera crop.", "reply": reply},
+    ]
+    if not illegible:
+        pairs.append({"prompt": "Identify the object in this close-up camera view.", "reply": reply})
+
+    note = "" if emb else " (no visual embedding; text-only)"
+    for i, pr in enumerate(pairs):
+        rec = {
+            "type": "fix_model_example",
+            "source": source,
+            "prompt": pr["prompt"],
+            "ideal_reply": pr["reply"],
+            "review_item": item_id,
+            "image_path": label_path,
+        }
+        if emb and (i == 0 or illegible):
+            rec["image_emb"] = emb
+        weight_index.record_example(index_id, rec)
+
+    def worker(job):
+        try:
+            train_pairs = lora_trainer.training_pairs(index_id)
+            focus = []
+            for pr in pairs:
+                fp = {"prompt": pr["prompt"], "reply": pr["reply"], "source": source}
+                if emb and (pr is pairs[0] or illegible):
+                    fp["image_emb"] = emb
+                focus.append(fp)
+            lora_trainer.set_fix_batch_hint(focus_pairs=focus, new_count=len(focus))
+            res = lora_trainer.run_training(index_id, pairs=train_pairs, job=job,
+                                            reason="fix model (review queue)")
+            if res.get("ok"):
+                lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res,
+                                        message="Learned your review %s for index '%s'%s." % (
+                                            "illegible crop" if illegible else "label", index_id, note))
+            elif lora_trainer.job_canceled(job):
+                lora_trainer.update_job(job, state="canceled", finished=lora_trainer._now(),
+                                        message="Review training canceled")
+            else:
+                lora_trainer.update_job(job, state="error", finished=lora_trainer._now(),
+                                        error=res.get("error"),
+                                        message="Review training failed: %s" % (res.get("error") or ""))
+        except Exception as e:
+            lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=str(e),
+                                    message="Review training crashed: %s" % e)
+
+    if illegible:
+        review_queue.record_illegible_fingerprint(item.get("fingerprint"))
+    review_queue.delete_item(item_id)
+    job, queued, pos = lora_trainer.submit_job(index_id, "fix_model", worker, source="review_queue")
+    return {"ok": True, "index": index_id, "job_id": job["job_id"], "queued": bool(queued),
+            "queue_position": pos, "queued_count": review_queue.count(),
+            "illegible": bool(illegible), "examples": len(pairs)}, 200
+
+
 def _load_history_from_store(conv=None):
     """Mirror a saved conversation into HISTORY (legacy in-memory model context)."""
     if conv is None:
@@ -2093,6 +2548,7 @@ def status():
     out["training_busy"] = lora_trainer.training_busy()
     out["auto_train_every"] = lora_trainer.auto_train_every()
     out.update(idle_status_fields())
+    out.update(review_queue.status_fields())
     out.update(agent_router.model_selection_status())
     try:
         out.update(conversation_store.status_fields())
@@ -2230,12 +2686,18 @@ def _grab_camera_jpeg():
     return jpg or None
 
 
-def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real=True):
+def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real=True, info=None):
     """Zoom-in local retry: locate the main object, crop it, ask local SmolVLM again.
 
     Returns (topic, crop_box, note). topic is None when the zoom did not find a
     fresh, specific object. Only local llama-server calls are made.
+    If info is a dict it receives crop (zoomed JPEG), text (zoom answer), and
+    outcome: "fresh", "uncertain" (empty/vague/unsure answer), "recent"
+    (clear answer, but already learned in the last 24h) or "skipped".
     """
+    if info is None:
+        info = {}
+    info["outcome"] = "skipped"
     locate_fn = locate if locate is not None else (web_trainer.locate_camera_object if allow_real else None)
     zoom_fn = describe_zoom if describe_zoom is not None else (web_trainer.describe_zoomed_crop if allow_real else None)
     if zoom_fn is None:
@@ -2258,6 +2720,7 @@ def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real
         crop, used = zoom_crop.crop_jpeg_region(jpg, box["x"], box["y"], box["w"], box["h"])
     if not crop:
         return None, None, "could not crop camera frame"
+    info["crop"] = crop
     if not agent_router.LLM_LOCK.acquire(False):
         return None, None, "llm busy"
     try:
@@ -2266,11 +2729,28 @@ def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real
         return None, used, "zoom look failed: %s" % str(e)[:100]
     finally:
         agent_router.LLM_LOCK.release()
+    info["text"] = text
     cands = [c for c in web_trainer.parse_camera_topics(text) if not web_trainer.is_vague_topic(c)]
-    topic = web_trainer.pick_idle_topic(cands, now=now) if cands else None
+    says_unsure = local_agent.reply_signals_uncertainty(text)
+    topic = web_trainer.pick_idle_topic(cands, now=now) if (cands and not says_unsure) else None
     if not topic:
+        unsure = (not cands) or says_unsure
+        info["outcome"] = "uncertain" if unsure else "recent"
         return None, used, "zoom retry found nothing new"
+    info["outcome"] = "fresh"
     return topic, used, ""
+
+
+def queue_uncertain_crop(crop, local_guess="", crop_box=None, source="idle_camera",
+                         reason="uncertain_after_zoom", wide_guess=""):
+    """Save an uncertain zoomed crop to the local review queue (never calls an API)."""
+    if not crop:
+        return {"queued": False, "reason": "no_crop"}
+    try:
+        return review_queue.enqueue(crop, local_guess=local_guess, crop_box=crop_box,
+                                    source=source, reason=reason, wide_guess=wide_guess)
+    except Exception as e:
+        return {"queued": False, "reason": "error", "error": str(e)[:120]}
 
 
 def _annotate_zoom_job(job_id, crop_box):
@@ -2343,14 +2823,26 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
         # Stage 2: zoom-in local retry (still only the local SmolVLM).
         if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
             return "active"
+        z_info = {}
         z_topic, crop_box, z_note = _idle_stage2_zoom(
             jpg, describe_zoom=describe_zoom, locate=locate, now=now,
-            allow_real=(describe is None or describe_zoom is not None or locate is not None))
+            allow_real=(describe is None or describe_zoom is not None or locate is not None),
+            info=z_info)
         if z_note == "llm busy":
             return "llm_busy"
         if not z_topic:
             if z_note:
                 IDLE_STATE["last_note"] = IDLE_STATE["last_note"] + "; " + z_note
+            # Still unsure after zooming in (not merely a known topic seen recently):
+            # save the zoomed crop for David to describe. Local only, zero API cost.
+            if z_info.get("outcome") == "uncertain" and z_info.get("crop"):
+                q = queue_uncertain_crop(z_info.get("crop"), local_guess=z_info.get("text") or "",
+                                         crop_box=crop_box, source="idle_camera",
+                                         reason="uncertain_after_zoom", wide_guess=text or "")
+                if q.get("queued"):
+                    IDLE_STATE["last_note"] += "; saved zoomed crop for review"
+                    IDLE_STATE["last_review_id"] = q.get("id")
+                    return miss  # uncertain crop saved for review
             return miss
         topic = z_topic
         zoom_used = True
