@@ -202,7 +202,9 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #robotPanel { margin-top: 8px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
 #robotMsg.err { color: #ff8a80; font-weight: 600; }
 #robotPad { display: grid; grid-template-columns: repeat(3, minmax(60px, 90px)); gap: 6px; justify-content: center; margin-top: 8px; }
-#robotPad button { padding: 14px 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#robotArms { display: grid; grid-template-columns: auto repeat(2, minmax(60px, 90px)); gap: 6px; justify-content: center; align-items: center; margin-top: 10px; }
+#robotArms input { padding: 0; min-width: 0; }
+#robotPad button, #robotArms button { padding: 14px 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 719px) {
   body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel { display: none; }
 }
@@ -245,9 +247,20 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <div class="small" id="robotMsg"></div>
     <div class="small" id="robotPads"></div>
     <div id="robotPad">
-      <span></span><button data-f="1" data-t="0">Fwd</button><span></span>
-      <button data-f="0" data-t="-1">Left</button><button onclick="robotPost('halt')">Stop</button><button data-f="0" data-t="1">Right</button>
-      <span></span><button data-f="-1" data-t="0">Back</button><span></span>
+      <span></span><button class="hold" data-f="1" data-t="0">Fwd</button><span></span>
+      <button class="hold" data-f="0" data-t="-1">Left</button><button onclick="robotPost('halt')">Stop</button><button class="hold" data-f="0" data-t="1">Right</button>
+      <span></span><button class="hold" data-f="-1" data-t="0">Back</button><span></span>
+    </div>
+    <div id="robotArms" title="Same directions as the Xbox right stick">
+      <span class="small">Left arm</span>
+      <button class="hold" data-arm="left" data-v="-1" title="Right stick left">&#9664;</button>
+      <button class="hold" data-arm="left" data-v="1" title="Right stick right">&#9654;</button>
+      <span class="small">Right arm</span>
+      <button class="hold" data-arm="right" data-v="1" title="Right stick up">&#9650;</button>
+      <button class="hold" data-arm="right" data-v="-1" title="Right stick down">&#9660;</button>
+      <label class="small" for="robotArmPower">Arm power</label>
+      <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" oninput="document.getElementById('robotArmPct').innerText = this.value + '%'">
+      <span class="small" id="robotArmPct">50%</span>
     </div>
   </div>
 
@@ -2103,9 +2116,9 @@ function renderRobot(s) {
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
   robotDialNow = s.dial;
   document.getElementById('robotDial').innerText = 'Agent speed ' + s.dial + '/14';
-  var pad = document.querySelectorAll('#robotPad button[data-f]');
-  for (var i = 0; i < pad.length; i++) pad[i].disabled = !!s.blocked;
-  robotMsg(s.blocked || s.note);
+  var pad = document.querySelectorAll('#robotPanel button.hold');
+  for (var i = 0; i < pad.length; i++) pad[i].disabled = !!(pad[i].getAttribute('data-arm') ? s.blocked : s.drive_blocked);
+  robotMsg(s.drive_blocked || s.note);
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
   document.getElementById('robotPads').innerText = !s.fresh ? '' :
     'Wheelbase ' + (st.connected ? 'on' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
@@ -2121,31 +2134,51 @@ function robotPoll() {
     renderRobot(s);
   }).catch(robotOffline);
 }
-// Hold to drive: short moves are renewed while the button is down, so letting go or
-// losing the connection ends the motion within half a second.
-var robotHold = null;
-function robotStopHold() {
-  if (!robotHold) return;
-  clearInterval(robotHold);
-  robotHold = null;
-  robotPost('halt').catch(robotOffline);
+// Hold to move: short commands are renewed while a button is down, so letting go or
+// losing the connection ends the motion within half a second. Each finger is separate,
+// so the wheels and both arms can move together.
+var robotHolds = {};
+function robotSend(btn, on) {
+  var arm = btn.getAttribute('data-arm');
+  var body = {seconds: 0.5};
+  if (arm) {
+    body[arm] = on ? btn.getAttribute('data-v') * document.getElementById('robotArmPower').value / 100 : 0;
+    return robotPost('arms', body);
+  }
+  body.forward = on ? +btn.getAttribute('data-f') : 0;
+  body.turn = on ? +btn.getAttribute('data-t') : 0;
+  return robotPost('move', body);
 }
-function robotStartHold(btn) {
-  robotStopHold();
-  var body = {forward: +btn.getAttribute('data-f'), turn: +btn.getAttribute('data-t'), seconds: 0.5};
+function robotStopHold(id) {
+  var ids = id == null ? Object.keys(robotHolds) : [id];
+  var btn = null;
+  ids.forEach(function(k) {
+    if (!robotHolds[k]) return;
+    clearInterval(robotHolds[k].timer);
+    btn = robotHolds[k].btn;
+    delete robotHolds[k];
+  });
+  if (!btn) return;
+  (Object.keys(robotHolds).length ? robotSend(btn, false) : robotPost('halt')).catch(robotOffline);
+}
+function robotStartHold(btn, id) {
+  robotStopHold(id);
   var go = function() {
-    robotPost('move', body).then(function(res) { if (!res.ok) robotStopHold(); }).catch(robotStopHold);
+    robotSend(btn, true).then(function(res) { if (!res.ok) robotStopHold(id); }).catch(function() { robotStopHold(id); });
   };
-  robotHold = setInterval(go, 200);
+  robotHolds[id] = {btn: btn, timer: setInterval(go, 200)};
   go();
 }
 (function() {
-  var pad = document.querySelectorAll('#robotPad button[data-f]');
+  var pad = document.querySelectorAll('#robotPanel button.hold');
   for (var i = 0; i < pad.length; i++) {
-    pad[i].addEventListener('pointerdown', function(e) { e.preventDefault(); robotStartHold(this); });
+    pad[i].addEventListener('pointerdown', function(e) { e.preventDefault(); robotStartHold(this, e.pointerId); });
     pad[i].addEventListener('contextmenu', function(e) { e.preventDefault(); });
   }
-  ['pointerup', 'pointercancel', 'blur'].forEach(function(ev) { window.addEventListener(ev, robotStopHold); });
+  ['pointerup', 'pointercancel'].forEach(function(ev) {
+    window.addEventListener(ev, function(e) { robotStopHold(e.pointerId); });
+  });
+  window.addEventListener('blur', function() { robotStopHold(); });
   document.addEventListener('visibilitychange', function() { if (document.hidden) robotStopHold(); });
 })();
 robotPoll();

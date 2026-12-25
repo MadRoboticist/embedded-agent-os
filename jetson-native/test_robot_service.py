@@ -38,6 +38,7 @@ class FakeMega(object):
         self.status_time = 0.0
         self.st = {"fw": 4, "connected": 1, "xbox": 0, "autonomy": 0, "estop": 0, "estop_by": "", "source": "idle"}
         self.sent = []
+        self.arms = (128, 128)
         self.enable = self.clear = False
         self.silent = False
         self.in_use = False
@@ -56,6 +57,7 @@ class FakeMega(object):
     def send_drive(self, x, y, dial=0, l_arm=128, r_arm=128, estop=False, enable=False, clear=False,
                    release=False):
         self.sent.append((x, y))
+        self.arms = (l_arm, r_arm)
         if estop:
             self.st.update(estop=1, estop_by="usb", autonomy=0)
         elif clear and not self.clear and self.st["estop_by"] == "usb":
@@ -97,11 +99,29 @@ check("long moves are capped", svc.move(1, 0, 99)["seconds"] == robot_service.MA
 check("halt stops now", svc.halt()["ok"] and wait(lambda: mega.sent[-1] == (0, 0), 0.3))
 for bad in ((2, 0, 1), (float("nan"), 0, 1), (1, 0, 0), ("x", 0, 1), (None, 0, 1), (1, 0, float("nan"))):
     check("move rejects %r" % (bad,), not svc.move(*bad)["ok"])
+check("arm motors follow the stick directions", svc.arms(1, 1, 0.3)["ok"] and wait(lambda: mega.arms == (255, 1), 0.2), mega.arms)
+check("arm motors stop by themselves", wait(lambda: mega.arms == (128, 128), 1.0))
+svc.arms(left=-1, seconds=2)
+svc.arms(right=-0.5, seconds=2)
+svc.move(1, 0, 2)
+check("both arms and the wheels move together", wait(lambda: mega.arms == (1, 192) and mega.sent[-1] == (100, 0)), mega.arms)
+svc.arms(left=0, seconds=0.5)
+check("one arm stops alone", wait(lambda: mega.arms == (128, 192) and mega.sent[-1] == (100, 0)), mega.arms)
+svc.halt()
+check("halt stops the arms too", wait(lambda: mega.arms == (128, 128) and mega.sent[-1] == (0, 0), 0.3))
+for bad in ((None, None, 1), (2, 0, 1), ("x", 0, 1), (float("nan"), 0, 1), (1, 0, 0)):
+    check("arms rejects %r" % (bad,), not svc.arms(*bad)["ok"])
+mega.st["connected"] = 0
+time.sleep(0.15)
+check("arms work without the wheelbase, driving does not", svc.arms(left=1, seconds=0.2)["ok"] and not svc.move(1, 0, 1)["ok"])
+mega.st["connected"] = 1
+time.sleep(0.15)
 check("wrong heartbeat token rejected", not svc.heartbeat("nope")["ok"] and not svc.heartbeat(None)["ok"])
 check("right heartbeat token accepted", svc.heartbeat(armed["token"])["ok"])
 
 svc.move(1, 0, 3)
-check("E-stop is confirmed", svc.estop()["ok"] and mega.st["estop"] == 1 and mega.sent[-1] == (0, 0))
+svc.arms(1, 1, 3)
+check("E-stop is confirmed", svc.estop()["ok"] and mega.arms == (128, 128) and mega.st["estop"] == 1 and mega.sent[-1] == (0, 0))
 check("E-stop disarms", not svc.status()["armed"] and not svc.arm()["ok"] and not svc.move(1, 0, 1)["ok"])
 check("clear works for our own E-stop", svc.clear_estop()["ok"] and mega.st["estop"] == 0)
 check("clear does not re-arm", not svc.status()["armed"])
@@ -204,6 +224,7 @@ check("HTTP arm", code == 200 and res["ok"], res)
 check("HTTP dial", post("/api/robot/dial", {"dial": 5})[1].get("dial") == 5)
 check("HTTP heartbeat", post("/api/robot/heartbeat", {"token": res.get("token")})[1]["ok"])
 check("cross-site style request refused", post("/api/robot/move", {"forward": 1}, "text/plain")[0] == 415)
+check("HTTP arms", post("/api/robot/arms", {"left": 0.5, "seconds": 0.1})[1]["ok"])
 check("HTTP move", post("/api/robot/move", {"forward": 1, "seconds": 0.2})[1]["ok"])
 t0 = time.time()
 code, res = post("/api/chat", {"message": "stop"})

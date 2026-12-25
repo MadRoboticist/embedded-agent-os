@@ -61,6 +61,7 @@ class RobotService(object):
         self._stat = None
         self._stat_at = 0.0
         self._motion = None        # (x, y, end time)
+        self._arms = {}            # "left" / "right": (packet byte, end time)
         self._enable = False       # web arm requested or active
         self._confirmed = False    # the Mega has granted that request
         self._token = None
@@ -150,7 +151,12 @@ class RobotService(object):
                     self._motion = None
                 else:
                     x, y = self._motion[:2]
-            args = dict(dial=self.dial, estop=self._estop_since is not None,
+            for side in list(self._arms):
+                if now >= self._arms[side][1]:
+                    del self._arms[side]
+            stopped = (robot_base.ARM_STOP, 0)
+            args = dict(dial=self.dial, l_arm=self._arms.get("left", stopped)[0],
+                        r_arm=self._arms.get("right", stopped)[0], estop=self._estop_since is not None,
                         enable=self._enable, clear=now < self._clear_until, release=now < self._release_until)
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
@@ -168,11 +174,14 @@ class RobotService(object):
             self._note = "Share handed control to the agent"
         if self._confirmed and now - self._heartbeat_at > OPERATOR_TIMEOUT_S:
             self._release("Stopped: the page that armed the base went away")
-        if self._motion is not None and self._blocked(now):
+        if self._blocked(now):
+            self._arms.clear()
+        if self._motion is not None and self._drive_blocked(now):
             self._motion = None
 
     def _release(self, note):
         self._motion = None
+        self._arms.clear()
         self._enable = self._confirmed = False
         self._token = None
         if note:
@@ -199,12 +208,10 @@ class RobotService(object):
             return "The Mega needs the new firmware (scripts/flash_mega.sh in robot-base-controller)."
         if self._estop_since is not None or self._flag("estop"):
             return "E-stop is active."
-        if not self._flag("connected"):
-            return "The Mega is not connected to the wheelbase."
         return None
 
     def _blocked(self, now):
-        """Why a motion command would not move the base, or None."""
+        """Why the agent does not have control, or None."""
         p = self._problem(now)
         if p:
             return p
@@ -213,6 +220,13 @@ class RobotService(object):
                 return "The Xbox has control. Press Share on it, or Arm here, to hand over."
             return "The base is not armed. Press Arm in the Robot panel."
         return None
+
+    def _drive_blocked(self, now):
+        """Why the wheels would not move, or None. The arms do not need the wheelbase."""
+        p = self._blocked(now)
+        if p is None and not self._flag("connected"):
+            p = "The Mega is not connected to the wheelbase. The arms still work."
+        return p
 
     def _wait(self, test, timeout):
         self._wake.set()
@@ -230,8 +244,9 @@ class RobotService(object):
             fresh = self._link_problem(now) is None
             return {
                 "ok": True, "link": self._link, "fresh": fresh,
-                "blocked": self._blocked(now), "armed": self._confirmed,
-                "moving": self._motion is not None, "estop_pending": self._estop_since is not None,
+                "blocked": self._blocked(now),
+                "drive_blocked": self._drive_blocked(now), "armed": self._confirmed,
+                "moving": self._motion is not None or bool(self._arms), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial,
                 "stat": dict(self._stat) if fresh else None,
             }
@@ -320,10 +335,36 @@ class RobotService(object):
         seconds = min(seconds, MAX_MOVE_S)
         with self._lock:
             now = time.monotonic()
-            p = self._blocked(now)
+            p = self._drive_blocked(now)
             if p:
                 return {"ok": False, "error": p}
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
+        self._wake.set()
+        return {"ok": True, "seconds": seconds}
+
+    def arms(self, left=None, right=None, seconds=0.5):
+        """Run the arm motors at -1..1 of full power. None leaves that arm as it is.
+
+        Signs follow the Xbox right stick: left arm positive is stick right,
+        right arm positive is stick up.
+        """
+        try:
+            want = dict((k, float(v)) for k, v in (("left", left), ("right", right)) if v is not None)
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "left, right and seconds must be numbers"}
+        if not want or not all(abs(v) <= 1 for v in want.values()) or not 0 < seconds:
+            return {"ok": False, "error": "left and right must be -1..1, seconds above 0"}
+        seconds = min(seconds, MAX_MOVE_S)
+        with self._lock:
+            now = time.monotonic()
+            p = self._blocked(now)
+            if p:
+                return {"ok": False, "error": p}
+            for side, v in want.items():
+                # The stick's Y axis reads low when pushed up.
+                step = int(round((v if side == "left" else -v) * 127))
+                self._arms[side] = (robot_base.ARM_STOP + step, now + seconds)
         self._wake.set()
         return {"ok": True, "seconds": seconds}
 
@@ -338,9 +379,10 @@ class RobotService(object):
             return {"ok": True, "dial": self.dial}
 
     def halt(self):
-        """End the current motion. The base stays armed."""
+        """Stop the wheels and both arms. The agent keeps control."""
         with self._lock:
             self._motion = None
+            self._arms.clear()
             p = self._link_problem(time.monotonic())
         self._wake.set()
         return {"ok": False, "error": p} if p else {"ok": True, "message": "Stopped."}
