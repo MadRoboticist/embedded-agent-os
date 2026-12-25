@@ -38,17 +38,7 @@ else
     echo "Created symlink ~/ssd-weights -> $SSD/ssd-weights"
 fi
 
-# 2. Move ~/.cache to /mnt/ssd/cache if it's large and not already a symlink
-if [ ! -L "$HOME/.cache" ] && [ -d "$HOME/.cache" ]; then
-    CACHE_MB="$(du -sm "$HOME/.cache" 2>/dev/null | awk '{print $1}')"
-    if [ "${CACHE_MB:-0}" -gt 100 ]; then
-        echo "Moving ~/.cache (${CACHE_MB} MB) -> $SSD/cache ..."
-        cp -a "$HOME/.cache/." "$SSD/cache/" 2>/dev/null || true
-        mv "$HOME/.cache" "$HOME/.cache.bak"
-        ln -s "$SSD/cache" "$HOME/.cache"
-        rm -rf "$HOME/.cache.bak"
-    fi
-fi
+# 2. Other big folders (home, CUDA, /opt): sudo python3 jetson-native/move_to_ssd.py
 
 # 3. Clean apt package cache on eMMC
 echo "Cleaning apt cache on eMMC..."

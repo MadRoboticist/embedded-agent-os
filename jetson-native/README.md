@@ -69,3 +69,7 @@ Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_spe
 Check the sound card, microphone and recognition with `python3 jetson-native/check_speech.py` (stop the agent first; nothing moves). `--play` plays your voice back, `--volume 80` sets the microphone volume.
 
 A noisy robot can drown out your voice. Do not rely on speech as the only way to stop it.
+
+## Internal disk full
+
+`sudo python3 jetson-native/move_to_ssd.py` shows which big folders can move to the SSD, `--go` moves them. Every path stays the same, so links and scripts keep working. Each copy is compared byte by byte before the original is deleted. Stop the agent and `cd ~` first: folders in use are skipped.
