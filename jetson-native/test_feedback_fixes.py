@@ -37,8 +37,9 @@ CALLS = []
 MOCK = {"reply": ""}
 
 
-def fake_call(provider, system, user_text, image_jpeg=None, max_tokens=900):
-    CALLS.append({"provider": provider, "system": system, "user": user_text, "image": image_jpeg})
+def fake_call(provider, system, user_text, image_jpeg=None, max_tokens=900, model=None):
+    CALLS.append({"provider": provider, "system": system, "user": user_text, "image": image_jpeg,
+                  "model": model})
     r = MOCK["reply"]
     if isinstance(r, Exception):
         raise r

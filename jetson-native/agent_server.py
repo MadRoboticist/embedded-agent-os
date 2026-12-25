@@ -10,6 +10,7 @@ TX1 local agent web UI + API on port 8888.
   POST /api/feedback  save good / bad ratings (never calls Grok/Claude)
   POST /api/fix       explicit Grok/Claude fix of the output or the index model
   POST /api/index     switch active index or add a new one
+  POST /api/models    save the Grok / Claude model picks (never calls them)
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
@@ -92,6 +93,11 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .meta { font-size: 12px; color: #9aa7b4; margin-top: 4px; }
 .fb { display: flex; gap: 6px; margin-top: 6px; }
 .small { font-size: 12px; color: #8b98a5; }
+.modelsel { flex-wrap: wrap; gap: 4px 6px; margin-top: 0; }
+.modelsel label { white-space: nowrap; }
+.modelsel select { flex: 1 1 150px; min-width: 0; padding: 6px 8px; font-size: 14px; }
+.modelsel input { flex: 1 1 120px; padding: 6px 8px; font-size: 14px; }
+.modelsel button { padding: 6px 10px; font-size: 13px; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
 </style></head>
 <body><div class="wrap">
@@ -116,6 +122,17 @@ button[disabled] { opacity: 0.55; cursor: default; }
     <label class="small" for="idx">Weight index</label>
     <select id="idx" onchange="switchIndex()"></select>
   </div>
+  <div class="row modelsel">
+    <label class="small" for="grokModelSel">Grok model</label>
+    <select id="grokModelSel" onchange="onModelPick('grok')"></select>
+    <input id="grokModelCustom" placeholder="custom grok model id" style="display:none" autocomplete="off">
+    <button class="mini" id="grokModelUse" style="display:none" onclick="saveCustomModel('grok')">Use</button>
+    <label class="small" for="claudeModelSel">Claude model</label>
+    <select id="claudeModelSel" onchange="onModelPick('claude')"></select>
+    <input id="claudeModelCustom" placeholder="custom claude model id" style="display:none" autocomplete="off">
+    <button class="mini" id="claudeModelUse" style="display:none" onclick="saveCustomModel('claude')">Use</button>
+    <span class="small" id="modelSelStatus"></span>
+  </div>
   <div id="chat"></div>
   <div class="row">
     <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
@@ -130,6 +147,94 @@ button[disabled] { opacity: 0.55; cursor: default; }
 var last = null;
 var manualIndex = "";
 var lastOverlaySig = "";
+var modelSel = {grok: '', claude: ''};
+var modelSelBusy = {grok: false, claude: false};
+var CUSTOM = '__custom__';
+function fillModelSelect(provider, list, current) {
+  var sel = document.getElementById(provider + 'ModelSel');
+  if (!sel || !Array.isArray(list)) return;
+  if (modelSelBusy[provider] || document.activeElement === sel) return;
+  var custom = document.getElementById(provider + 'ModelCustom');
+  if (custom && custom.style.display !== 'none' && sel.value === CUSTOM) return;
+  var sig = JSON.stringify(list) + '|' + current;
+  if (sel._sig === sig) return;
+  sel._sig = sig;
+  while (sel.firstChild) sel.removeChild(sel.firstChild);
+  var found = false;
+  list.forEach(function(m) {
+    var o = document.createElement('option');
+    o.value = m.id;
+    o.text = (m.label && m.label !== m.id) ? (m.label + ' - ' + m.id) : m.id;
+    if (m.id === current) found = true;
+    sel.appendChild(o);
+  });
+  if (current && !found) {
+    var c = document.createElement('option');
+    c.value = current; c.text = current + ' (custom)';
+    sel.appendChild(c);
+  }
+  var cu = document.createElement('option');
+  cu.value = CUSTOM; cu.text = 'Custom...';
+  sel.appendChild(cu);
+  sel.value = current || (list.length ? list[0].id : '');
+  modelSel[provider] = current || sel.value;
+}
+function syncModelSelectors(s) {
+  fillModelSelect('grok', s.grok_models, s.grok_model);
+  fillModelSelect('claude', s.claude_models, s.claude_model);
+}
+function showCustom(provider, show) {
+  document.getElementById(provider + 'ModelCustom').style.display = show ? '' : 'none';
+  document.getElementById(provider + 'ModelUse').style.display = show ? '' : 'none';
+}
+function saveModelPick(provider, id) {
+  var body = {};
+  body[provider + '_model'] = id;
+  modelSelBusy[provider] = true;
+  var st = document.getElementById('modelSelStatus');
+  return postJSON('/api/models', body).then(function(res) {
+    modelSelBusy[provider] = false;
+    if (!res.ok) {
+      st.innerText = res.error || 'Could not save model';
+      var sel = document.getElementById(provider + 'ModelSel');
+      sel._sig = null;
+      refresh();
+      return;
+    }
+    showCustom(provider, false);
+    modelSel.grok = res.grok_model || modelSel.grok;
+    modelSel.claude = res.claude_model || modelSel.claude;
+    document.getElementById('grokModelSel')._sig = null;
+    document.getElementById('claudeModelSel')._sig = null;
+    syncModelSelectors(res);
+    st.innerText = (provider === 'grok' ? 'Grok' : 'Claude') + ' model: ' + (provider === 'grok' ? res.grok_model : res.claude_model);
+  }).catch(function(e) {
+    modelSelBusy[provider] = false;
+    st.innerText = 'Could not save model: ' + e;
+  });
+}
+function onModelPick(provider) {
+  var sel = document.getElementById(provider + 'ModelSel');
+  if (sel.value === CUSTOM) {
+    showCustom(provider, true);
+    var inp = document.getElementById(provider + 'ModelCustom');
+    inp.value = '';
+    inp.focus();
+    return;
+  }
+  showCustom(provider, false);
+  if (sel.value) saveModelPick(provider, sel.value);
+}
+function saveCustomModel(provider) {
+  var v = document.getElementById(provider + 'ModelCustom').value.trim();
+  if (!v) return;
+  saveModelPick(provider, v);
+}
+function modelMeta(res) {
+  var src = res.source || '';
+  if (res.model && (src.indexOf('grok') === 0 || src.indexOf('claude') === 0)) return src + ' | ' + res.model;
+  return src;
+}
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, function(c) {
     return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
@@ -246,6 +351,7 @@ function refresh() {
       document.getElementById('detStatus').innerText = s.camera_ok ? (s.vlm_mode ? 'Live VLM vision ready' : 'Camera live (fallback LLM mode)') : (s.detector_status || 'Waiting for camera...');
     }
     renderOverlays(s.overlays || []);
+    syncModelSelectors(s);
     var sel = document.getElementById('idx');
     var names = (s.indices || []).map(function(i){ return i.id; });
     if (sel.options.length !== names.length + 1) {
@@ -277,7 +383,8 @@ function send(target) {
   var waitTxt = askClaude ? 'Asking Claude...' : (askGrok ? 'Asking Grok...' : 'Thinking locally...');
   var pending = addMsg('bot', waitTxt);
   fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({message: t, ask_grok: askGrok, ask_claude: askClaude, index: manualIndex || null})})
+    body: JSON.stringify({message: t, ask_grok: askGrok, ask_claude: askClaude, index: manualIndex || null,
+      grok_model: modelSel.grok || null, claude_model: modelSel.claude || null})})
     .then(function(r){ return r.json(); })
     .then(function(res) {
       pending.childNodes[0].nodeValue = res.reply || res.error || '(no reply)';
@@ -287,7 +394,7 @@ function send(target) {
       var meta = document.createElement('div');
       meta.className = 'meta';
       var ovNote = (res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '';
-      meta.innerText = (res.source || '') + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote;
+      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote;
       pending.appendChild(meta);
       if (res.auto_created_index) {
         var badge = document.createElement('span');
@@ -362,7 +469,8 @@ function runFix(mode, provider, item, strip, buttons, note) {
   buttons.forEach(function(x){ x.disabled = true; });
   note.className = 'small';
   note.innerText = 'Asking ' + label + (mode === 'output' ? ' to fix the output...' : ' to fix the model...');
-  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index})
+  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index,
+    grok_model: modelSel.grok || null, claude_model: modelSel.claude || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });
       if (!res.ok) {
@@ -377,7 +485,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
         m.className += ' fixmsg';
         var meta = document.createElement('div');
         meta.className = 'meta';
-        meta.innerText = (res.source || label) + ' | index ' + (res.index || '-') + ((res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '');
+        meta.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-') + ((res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '');
         m.appendChild(meta);
         if (res.overlays && res.overlays.length) renderOverlays(res.overlays);
         attachFeedback(m, {prompt: item.prompt, response: res.reply || '', index: res.index || item.index});
@@ -386,7 +494,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
         m.className += ' fixmsg';
         var meta2 = document.createElement('div');
         meta2.className = 'meta';
-        meta2.innerText = (res.source || label) + ' | index ' + (res.index || '-');
+        meta2.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-');
         m.appendChild(meta2);
       }
       refresh();
@@ -489,6 +597,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/index":
             self._index(data)
             return
+        if path == "/api/models":
+            self._models(data)
+            return
         self._json({"error": "not found"}, 404)
 
     def _stream(self):
@@ -530,6 +641,9 @@ class Handler(BaseHTTPRequestHandler):
             detections=dets,
             history=hist,
             image_jpeg=img,
+            grok_model=data.get("grok_model") or None,
+            claude_model=data.get("claude_model") or None,
+            model=data.get("model") or None,
         )
         if result.get("overlays"):
             set_overlays(result["overlays"])
@@ -596,10 +710,13 @@ class Handler(BaseHTTPRequestHandler):
                 img = VISION.get_latest_raw_jpeg(max_width=512, quality=80)
             except Exception:
                 img = None
+        chosen = data.get("grok_model") if provider == "grok" else data.get("claude_model")
+        if chosen in (None, ""):
+            chosen = data.get("model") or None
         try:
             result = agent_router.supervised_fix(
                 mode, provider, prompt, bad_reply, index_id=index_id,
-                image_jpeg=img, detections=dets,
+                image_jpeg=img, detections=dets, model=chosen,
             )
         except Exception as e:
             result = {"ok": False, "mode": mode, "provider": provider, "error": "Fix failed: %s" % e}
@@ -610,6 +727,17 @@ class Handler(BaseHTTPRequestHandler):
                 HISTORY.append({"role": "assistant", "content": result["reply"]})
                 del HISTORY[:-8]
         self._json(result)
+
+    def _models(self, data):
+        """Save Grok/Claude model picks. Does not call either API."""
+        grok = data.get("grok_model")
+        claude = data.get("claude_model")
+        if grok is not None and not isinstance(grok, str):
+            grok = str(grok)
+        if claude is not None and not isinstance(claude, str):
+            claude = str(claude)
+        result = agent_router.save_model_selection(grok, claude)
+        self._json(result, 200 if result.get("ok") else 400)
 
     def _index(self, data):
         if data.get("add"):
@@ -675,6 +803,7 @@ def status():
         "model_label": MODEL_LABEL,
         "overlays": get_overlays(),
     })
+    out.update(agent_router.model_selection_status())
     return out
 
 

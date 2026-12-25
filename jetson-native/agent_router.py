@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import json
+import tempfile
 import base64
 import threading
 import urllib.request
@@ -30,11 +31,181 @@ LLAMA_URL = weight_index.LLAMA_URL
 VLM_MODE = os.environ.get("AGENT_VLM_MODE", "0") == "1"
 XAI_KEY_PATH = os.path.expanduser("~/.config/agent/xai_key")
 XAI_URL = "https://api.x.ai/v1/chat/completions"
-XAI_MODEL = os.environ.get("XAI_MODEL", "grok-3")
-XAI_VISION_MODEL = os.environ.get("XAI_VISION_MODEL", "grok-2-vision-1212")
+# Defaults verified against docs.x.ai and platform.claude.com on Dec 24, 2026.
+# The previous defaults (grok-3, grok-2-vision-1212, claude-sonnet-4-20250514) are retired.
+XAI_MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
+XAI_VISION_MODEL = os.environ.get("XAI_VISION_MODEL", "")  # optional legacy override for image calls
+# Retired xAI slugs: grok-2-vision-1212 now returns HTTP 404. Ignore them if still set in the environment.
+RETIRED_GROK_MODELS = ("grok-2-vision-1212", "grok-2-1212", "grok-vision-beta", "grok-beta", "grok-3")
+if XAI_MODEL in RETIRED_GROK_MODELS:
+    XAI_MODEL = "grok-4.7"
+if XAI_VISION_MODEL in RETIRED_GROK_MODELS:
+    XAI_VISION_MODEL = ""
 ANTHROPIC_KEY_PATH = os.path.expanduser("~/.config/agent/anthropic_key")
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-20250514")
+CLAUDE_MODEL = os.environ.get("ANTHROPIC_MODEL") or os.environ.get("CLAUDE_MODEL") or "claude-sonnet-5-6"
+
+# Curated choices for the UI model selectors. Every listed model accepts image input,
+# so the same choice is used for text-only and camera-JPEG requests.
+GROK_MODELS = [
+    {"id": "grok-4.7", "label": "Grok 4.7 (flagship)"},
+    {"id": "grok-4.6", "label": "Grok 4.6"},
+    {"id": "grok-4.5", "label": "Grok 4.5"},
+    {"id": "grok-4.3", "label": "Grok 4.3 (lower cost)"},
+    {"id": "grok-4.20-0309-reasoning", "label": "Grok 4.20 reasoning"},
+    {"id": "grok-4.20-0309-non-reasoning", "label": "Grok 4.20 non-reasoning"},
+]
+CLAUDE_MODELS = [
+    {"id": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6 (balanced)"},
+    {"id": "claude-opus-5-6", "label": "Claude Opus 5.6"},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (fastest)"},
+    {"id": "claude-fable-5-2", "label": "Claude Fable 5.2"},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"},
+    {"id": "claude-sonnet-5", "label": "Claude Sonnet 5"},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
+    {"id": "claude-opus-5", "label": "Claude Opus 5"},
+    {"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6"},
+    {"id": "claude-haiku-4-5-20251001", "label": "Claude Haiku 4.5"},
+]
+MODEL_PREFS_LOCK = threading.RLock()
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+
+# ---------------------------------------------------------------- model selection
+# David's Grok / Claude picks are saved to ~/.config/agent/model_prefs.json.
+# Selecting a model never calls Grok or Claude; it only changes which model an
+# explicit /grok, /claude, Ask button, or fix button uses.
+
+def model_prefs_path():
+    return os.path.expanduser("~/.config/agent/model_prefs.json")
+
+
+def valid_model_id(value):
+    if not isinstance(value, str):
+        return False
+    return bool(_MODEL_ID_RE.match(value.strip()))
+
+
+def _load_model_prefs():
+    path = model_prefs_path()
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (IOError, OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key in ("grok_model", "claude_model"):
+        val = data.get(key)
+        if isinstance(val, str) and valid_model_id(val):
+            out[key] = val.strip()
+    return out
+
+
+def _default_grok_model(with_image=False):
+    if with_image and XAI_VISION_MODEL and not os.environ.get("XAI_MODEL"):
+        return XAI_VISION_MODEL
+    return XAI_MODEL
+
+
+def get_selected_models():
+    """Return (grok_model, claude_model): saved pick, else env var, else default."""
+    with MODEL_PREFS_LOCK:
+        prefs = _load_model_prefs()
+    grok = prefs.get("grok_model") or _default_grok_model(False)
+    claude = prefs.get("claude_model") or CLAUDE_MODEL
+    return grok, claude
+
+
+def _model_choices(curated, current):
+    out = [dict(m) for m in curated]
+    ids = [m["id"] for m in out]
+    if current and current not in ids:
+        out.append({"id": current, "label": current + " (custom)"})
+    return out
+
+
+def model_selection_status():
+    grok, claude = get_selected_models()
+    return {
+        "grok_model": grok,
+        "claude_model": claude,
+        "grok_models": _model_choices(GROK_MODELS, grok),
+        "claude_models": _model_choices(CLAUDE_MODELS, claude),
+        "model_prefs_path": model_prefs_path(),
+    }
+
+
+def _atomic_write_json(path, obj):
+    directory = os.path.dirname(path) or "."
+    if not os.path.isdir(directory):
+        os.makedirs(directory)
+    fd, tmp = tempfile.mkstemp(prefix=".model_prefs.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, indent=2, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_model_selection(grok_model=None, claude_model=None):
+    """Persist picks. Returns the updated model_selection_status() with ok=True,
+    or {"ok": False, "error": ...} for invalid input."""
+    updates = {}
+    if grok_model is not None:
+        if not valid_model_id(grok_model):
+            return {"ok": False, "error": "invalid grok_model"}
+        updates["grok_model"] = grok_model.strip()
+    if claude_model is not None:
+        if not valid_model_id(claude_model):
+            return {"ok": False, "error": "invalid claude_model"}
+        updates["claude_model"] = claude_model.strip()
+    if not updates:
+        return {"ok": False, "error": "grok_model or claude_model required"}
+    with MODEL_PREFS_LOCK:
+        prefs = _load_model_prefs()
+        prefs.update(updates)
+        try:
+            _atomic_write_json(model_prefs_path(), prefs)
+        except (IOError, OSError) as e:
+            return {"ok": False, "error": "could not save model selection: %s" % e}
+    out = model_selection_status()
+    out["ok"] = True
+    out["saved"] = True
+    return out
+
+
+def resolve_call_model(provider, grok_model=None, claude_model=None, model=None, with_image=False):
+    """Model for one explicit call: per-request override, else saved pick, else env/default.
+
+    Raises ValueError for an invalid override id.
+    """
+    provider = (provider or "").strip().lower()
+    specific = grok_model if provider == "grok" else claude_model
+    override = specific if specific not in (None, "") else model
+    if override not in (None, ""):
+        if not valid_model_id(override):
+            raise ValueError("invalid %s model id: %s" % (provider, str(override)[:80]))
+        return override.strip()
+    with MODEL_PREFS_LOCK:
+        prefs = _load_model_prefs()
+    if provider == "grok":
+        if prefs.get("grok_model"):
+            return prefs["grok_model"]
+        if with_image and XAI_VISION_MODEL:
+            return XAI_VISION_MODEL
+        return XAI_MODEL
+    return prefs.get("claude_model") or CLAUDE_MODEL
+
 
 # llama-server handles one slot on the TX1; serialize route/swap/execute.
 LLM_LOCK = threading.RLock()
@@ -939,7 +1110,7 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     return reply, swap, overlays
 
 
-def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=None):
+def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=None, model=None):
     """Explicit-only cloud call. Caller must have checked wants_grok()."""
     if not os.path.exists(XAI_KEY_PATH):
         raise RuntimeError("No xAI key at %s" % XAI_KEY_PATH)
@@ -967,12 +1138,14 @@ def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=N
             {"type": "image_url", "image_url": {"url": data_uri}},
             {"type": "text", "text": user_text},
         ]
-        model = XAI_VISION_MODEL
+        if not model:
+            model = resolve_call_model("grok", with_image=True)
     else:
         content = text
         if use_vision:
             content += "\n[" + _detections_text(detections) + "]"
-        model = XAI_MODEL
+        if not model:
+            model = resolve_call_model("grok", with_image=False)
 
     messages.append({"role": "user", "content": content})
     data = {"model": model, "messages": messages, "temperature": 0.3}
@@ -996,7 +1169,7 @@ def _get_anthropic_key():
     )
 
 
-def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg=None):
+def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg=None, model=None):
     """Explicit-only Anthropic Messages API call. Caller must have checked wants_claude()."""
     key = _get_anthropic_key()
     attach_img = bool(image_jpeg)
@@ -1047,12 +1220,12 @@ def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg
         messages.append({"role": "assistant", "content": "Understood."})
     messages.append({"role": "user", "content": user_content})
 
+    # No "temperature": Claude 4.7 and later return 400 for a non-default value.
     data = {
-        "model": CLAUDE_MODEL,
+        "model": model or resolve_call_model("claude"),
         "max_tokens": 512,
         "system": system,
         "messages": messages,
-        "temperature": 0.3,
     }
     headers = {
         "x-api-key": key,
@@ -1072,7 +1245,8 @@ def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg
 
 
 def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
-                history=None, image_jpeg=None, vlm_mode=None, ask_claude_flag=False):
+                history=None, image_jpeg=None, vlm_mode=None, ask_claude_flag=False,
+                grok_model=None, claude_model=None, model=None):
     """Full loop. Returns a dict suitable for JSON."""
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
     text = (text or "").strip()
@@ -1117,8 +1291,11 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
 
         if explicit_claude:
             claude_vision = use_vision or bool(image_jpeg) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+            claude_used = None
             try:
-                reply, overlays = ask_claude(clean, detections, claude_vision, history, image_jpeg=image_jpeg)
+                claude_used = resolve_call_model("claude", grok_model=grok_model, claude_model=claude_model, model=model)
+                reply, overlays = ask_claude(clean, detections, claude_vision, history, image_jpeg=image_jpeg,
+                                             model=claude_used)
                 source = "claude"
                 error = None
             except Exception as e:
@@ -1126,18 +1303,21 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 overlays = []
                 source = "claude"
                 error = str(e)
-            weight_index.log_example(index_id, {
-                "type": "claude",
-                "prompt": clean,
-                "response": reply,
-                "overlays": overlays,
-                "use_vision": claude_vision,
-                "detections": _detections_text(detections) if claude_vision else "",
-            })
+            if claude_used:
+                weight_index.log_example(index_id, {
+                    "type": "claude",
+                    "model": claude_used,
+                    "prompt": clean,
+                    "response": reply,
+                    "overlays": overlays,
+                    "use_vision": claude_vision,
+                    "detections": _detections_text(detections) if claude_vision else "",
+                })
             return {
                 "reply": reply,
                 "overlays": overlays,
                 "source": source,
+                "model": claude_used,
                 "index": index_id,
                 "use_vision": claude_vision,
                 "vlm_mode": is_vlm,
@@ -1150,8 +1330,13 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
 
         if explicit_grok:
             grok_vision = use_vision or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+            grok_used = None
             try:
-                reply, overlays = ask_grok(clean, detections, grok_vision, history, image_jpeg=image_jpeg)
+                grok_img = bool(grok_vision and image_jpeg)
+                grok_used = resolve_call_model("grok", grok_model=grok_model, claude_model=claude_model, model=model,
+                                               with_image=grok_img)
+                reply, overlays = ask_grok(clean, detections, grok_vision, history, image_jpeg=image_jpeg,
+                                           model=grok_used)
                 source = "grok"
                 error = None
             except Exception as e:
@@ -1159,18 +1344,21 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 overlays = []
                 source = "grok"
                 error = str(e)
-            weight_index.log_example(index_id, {
-                "type": "grok",
-                "prompt": clean,
-                "response": reply,
-                "overlays": overlays,
-                "use_vision": grok_vision,
-                "detections": _detections_text(detections) if grok_vision else "",
-            })
+            if grok_used:
+                weight_index.log_example(index_id, {
+                    "type": "grok",
+                    "model": grok_used,
+                    "prompt": clean,
+                    "response": reply,
+                    "overlays": overlays,
+                    "use_vision": grok_vision,
+                    "detections": _detections_text(detections) if grok_vision else "",
+                })
             return {
                 "reply": reply,
                 "overlays": overlays,
                 "source": source,
+                "model": grok_used,
                 "index": index_id,
                 "use_vision": grok_vision,
                 "vlm_mode": is_vlm,
@@ -1247,7 +1435,7 @@ def provider_key_available(provider):
         return False
 
 
-def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900):
+def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900, model=None):
     """Single explicit call to Grok or Claude. Returns the raw text reply."""
     provider = (provider or "").strip().lower()
     if provider == "grok":
@@ -1257,10 +1445,12 @@ def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900):
                 {"type": "image_url", "image_url": {"url": _image_data_uri(image_jpeg)}},
                 {"type": "text", "text": user_text},
             ]
-            model = XAI_VISION_MODEL
+            if not model:
+                model = resolve_call_model("grok", with_image=True)
         else:
             content = user_text
-            model = XAI_MODEL
+            if not model:
+                model = resolve_call_model("grok", with_image=False)
         data = {
             "model": model,
             "messages": [
@@ -1292,12 +1482,12 @@ def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900):
             ]
         else:
             content = user_text
+        # No "temperature": Claude 4.7 and later return 400 for a non-default value.
         data = {
-            "model": CLAUDE_MODEL,
+            "model": model or resolve_call_model("claude"),
             "max_tokens": max_tokens,
             "system": system,
             "messages": [{"role": "user", "content": content}],
-            "temperature": 0.2,
         }
         headers = {
             "x-api-key": key,
@@ -1353,7 +1543,7 @@ def _resolve_index(index_id):
     return entry, (entry.get("id") or "general")
 
 
-def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None):
+def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
     """Ask Grok/Claude for the corrected answer to a reply rated Bad.
 
     Logs a teacher correction with bad_reply + corrected_reply.
@@ -1387,7 +1577,9 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         lines.append("")
         lines.append("The attached image is the live camera snapshot at the time of the request.")
     try:
-        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=700)
+        used_model = model or resolve_call_model(provider, with_image=bool(image_jpeg))
+        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=700,
+                            model=used_model)
     except Exception as e:
         return {"ok": False, "mode": "output", "provider": provider, "index": index_id,
                 "error": "%s fix failed: %s" % (_provider_label(provider), e)}
@@ -1400,6 +1592,7 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         "type": "teacher_correction",
         "source": source,
         "provider": provider,
+        "model": used_model,
         "prompt": prompt,
         "response": bad_reply,
         "bad_reply": bad_reply,
@@ -1413,6 +1606,7 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         "mode": "output",
         "provider": provider,
         "source": source,
+        "model": used_model,
         "index": index_id,
         "reply": corrected,
         "overlays": overlays,
@@ -1421,7 +1615,7 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
     }
 
 
-def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None):
+def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
     """Ask Grok/Claude to diagnose a Bad reply and patch the index config.
 
     Applies system_prompt / keywords / overlay_hint atomically (previous prompt
@@ -1466,7 +1660,9 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
     if image_jpeg:
         lines.append("The attached image is the live camera snapshot at the time of the request.")
     try:
-        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=1200)
+        used_model = model or resolve_call_model(provider, with_image=bool(image_jpeg))
+        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=1200,
+                            model=used_model)
     except Exception as e:
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
                 "error": "%s fix failed: %s" % (_provider_label(provider), e)}
@@ -1513,6 +1709,7 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
         "type": "model_fix",
         "source": source,
         "provider": provider,
+        "model": used_model,
         "prompt": prompt,
         "response": bad_reply,
         "bad_reply": bad_reply,
@@ -1551,6 +1748,7 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
         "mode": "model",
         "provider": provider,
         "source": source,
+        "model": used_model,
         "index": index_id,
         "changed": changed,
         "diagnosis": diagnosis,
@@ -1564,15 +1762,23 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
     }
 
 
-def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None):
+def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None,
+                  model=None):
     mode = (mode or "").strip().lower()
     provider = (provider or "").strip().lower()
     if provider not in ("grok", "claude"):
         return {"ok": False, "error": "provider must be grok or claude"}
+    if model not in (None, ""):
+        if not valid_model_id(model):
+            return {"ok": False, "mode": mode, "provider": provider,
+                    "error": "invalid %s model id" % provider}
+        model = model.strip()
+    else:
+        model = None
     if mode == "output":
-        return fix_output(provider, prompt, bad_reply, index_id, image_jpeg, detections)
+        return fix_output(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model)
     if mode == "model":
-        return fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections)
+        return fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model)
     return {"ok": False, "error": "mode must be output or model"}
 
 
