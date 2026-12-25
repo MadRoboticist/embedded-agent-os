@@ -12,6 +12,9 @@ TX1 local agent web UI + API on port 8888.
   POST /api/index     switch active index or add a new one
   POST /api/models    save the Grok / Claude model picks (never calls them)
   POST /api/shutdown  Exit button: cancel training, stop llama-server, release camera, exit
+  GET  /api/conversations        list saved conversations (newest first)
+  GET  /api/conversation[?id=]   full saved conversation (default: active)
+  POST /api/conversations/new|select|rename|delete   manage saved conversations
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
@@ -32,6 +35,7 @@ import weight_index
 import lora_trainer
 import agent_router
 import local_agent
+import conversation_store
 import web_trainer
 import vision_detector
 
@@ -110,6 +114,19 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .modelsel select { flex: 1 1 150px; min-width: 0; padding: 6px 8px; font-size: 14px; }
 .modelsel input { flex: 1 1 120px; padding: 6px 8px; font-size: 14px; }
 .modelsel button { padding: 6px 10px; font-size: 13px; }
+.chatdrawer { display: none; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 6px; margin: 0 0 6px 0; max-height: 42vh; overflow-y: auto; }
+.chatdrawer.open { display: block; }
+.convitem { display: flex; gap: 6px; align-items: center; padding: 7px 8px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+.convitem:hover { background: #1a212a; }
+.convitem.active { background: #1d2a3a; border-color: #3a5a80; }
+.convmain { flex: 1; min-width: 0; }
+.convtitle { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.convsub { font-size: 12px; color: #8b98a5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.convitem button { padding: 3px 8px; font-size: 12px; }
+.rated { font-size: 12px; margin-left: 4px; }
+.rated.good { color: #9be7b5; }
+.rated.bad { color: #f0a0a0; }
+#talkHead { flex-wrap: wrap; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
 </style></head>
 <body><div id="exitBanner">Agent stopped — safe to close this tab.</div>
@@ -146,9 +163,12 @@ button[disabled] { opacity: 0.55; cursor: default; }
 <div class="right">
   <div class="row" id="talkHead">
     <span class="pill" id="ctxPill">Context: 0 msgs</span>
+    <button class="mini" id="chatsBtn" onclick="toggleChats()">Chats</button>
+    <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
     <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
     <button class="mini exit" id="exitBtn" onclick="exitAgent()">Exit</button>
   </div>
+  <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
   <div class="row" id="trainStrip" style="display:none; flex-wrap: wrap; padding: 6px 8px; border: 1px solid #8a6d1f; border-radius: 8px; background: #2a2414;">
     <span class="small" id="trainStripText" style="color:#f0d27a; flex: 1;"></span>
     <button class="mini bad" id="cancelTrainBtn" onclick="cancelTraining()">Cancel training</button>
@@ -536,11 +556,14 @@ function cancelTraining() {
 function clearContext() {
   postJSON('/api/context/clear', {}).then(function(res) {
     setContextPill(res && res.context_messages != null ? res.context_messages : 0);
+    noteConv(res);
+    loadConversation(null, true);
   }).catch(function(){});
 }
 function refresh() {
   if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
+    syncConversation(s);
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
     renderTrainingMonitor(s.training);
@@ -588,14 +611,17 @@ function send(target) {
   inp.value = '';
   var askGrok = (target === 'grok' || target === true);
   var askClaude = (target === 'claude');
+  chatBusy++;
+  var sendConv = convId;
   addMsg('you', t);
   var waitTxt = askClaude ? 'Asking Claude...' : (askGrok ? 'Asking Grok...' : 'Thinking locally...');
   var pending = addMsg('bot', waitTxt);
   fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({message: t, ask_grok: askGrok, ask_claude: askClaude, index: manualIndex || null,
-      grok_model: modelSel.grok || null, claude_model: modelSel.claude || null})})
+      grok_model: modelSel.grok || null, claude_model: modelSel.claude || null, conversation_id: sendConv || null})})
     .then(function(r){ return r.json(); })
     .then(function(res) {
+      noteConv(res);
       pending.childNodes[0].nodeValue = res.reply || res.error || '(no reply)';
       if (res.clear_overlay) {
         renderOverlays([]);
@@ -627,12 +653,15 @@ function send(target) {
         if (res.auto_created_description) badge.title = res.auto_created_description;
         pending.appendChild(badge);
       }
-      var item = {prompt: t.replace(/^[/](grok|claude)\s*/i, ''), response: res.reply || '', index: res.index || ''};
+      var item = {prompt: t.replace(/^[/](grok|claude)\s*/i, ''), response: res.reply || '', index: res.index || '',
+        message_id: res.assistant_message_id || null, conversation_id: res.conversation_id || sendConv || null};
       attachFeedback(pending, item);
       document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
+      if (res.train_job_id) watchJobSaved(res.train_job_id);
+      chatDone();
       refresh();
     })
-    .catch(function(e){ pending.childNodes[0].nodeValue = 'Request failed: ' + e; });
+    .catch(function(e){ pending.childNodes[0].nodeValue = 'Request failed: ' + e; chatDone(); });
 }
 function pollLearnJob(jobId, note) {
   if (agentStopped) return;
@@ -668,9 +697,11 @@ function attachFeedback(div, item) {
   div._fb = fb;
 }
 function rate(kind, item, g, b, status, div) {
-  postJSON('/api/feedback', {type: kind, prompt: item.prompt, response: item.response, index: item.index})
+  postJSON('/api/feedback', {type: kind, prompt: item.prompt, response: item.response, index: item.index,
+      message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       if (!res.saved) { status.innerText = res.error || 'not saved'; return; }
+      noteConv(res);
       g.className = 'mini good' + (kind === 'good' ? ' on' : '');
       b.className = 'mini bad' + (kind === 'bad' ? ' on' : '');
       status.innerText = kind === 'good' ? 'Saved as good' : 'Saved as bad';
@@ -708,6 +739,7 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
     .then(function(st) {
       if (st.state === 'done') {
         buttons.forEach(function(x){ x.disabled = false; });
+        chatDone();
         var res = st.result || {};
         note.className = 'small';
         note.innerText = 'Model weights updated by ' + label + ' for ' + (res.index || item.index || '-');
@@ -724,12 +756,14 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
       }
       if (st.state === 'canceled') {
         buttons.forEach(function(x){ x.disabled = false; });
+        chatDone();
         note.className = 'small';
         note.innerText = st.message || 'Training canceled';
         return;
       }
       if (st.state === 'error') {
         buttons.forEach(function(x){ x.disabled = false; });
+        chatDone();
         note.className = 'small fixerr';
         var msg = st.error || st.message || 'Training failed';
         var raw = st.result && st.result.raw;
@@ -747,6 +781,7 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
     })
     .catch(function(e){
       buttons.forEach(function(x){ x.disabled = false; });
+      chatDone();
       note.className = 'small fixerr';
       note.innerText = 'Training status failed: ' + e;
     });
@@ -756,13 +791,17 @@ function runFix(mode, provider, item, strip, buttons, note) {
   buttons.forEach(function(x){ x.disabled = true; });
   note.className = 'small';
   note.innerText = 'Asking ' + label + (mode === 'output' ? ' to fix the output...' : ' to fix the model...');
+  chatBusy++;
   postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index,
-    grok_model: modelSel.grok || null, claude_model: modelSel.claude || null})
+    grok_model: modelSel.grok || null, claude_model: modelSel.claude || null,
+    message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });
+      noteConv(res);
       if (!res.ok) {
         note.className = 'small fixerr';
         note.innerText = (res.error || 'Fix failed') + (res.raw ? (' Reply preview: ' + res.raw) : '');
+        chatDone();
         return;
       }
       if (mode === 'model' && res.async && res.job_id) {
@@ -771,6 +810,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
         pollTrain(res.job_id, mode, label, item, strip, buttons, note);
         return;
       }
+      chatDone();
       note.innerText = mode === 'output' ? ('Fixed output from ' + label + ' saved for ' + res.index) : ('Model fix from ' + label + ' applied to ' + res.index);
       if (mode === 'output' && res.training) note.innerText += '. ' + res.training;
       var m;
@@ -795,9 +835,26 @@ function runFix(mode, provider, item, strip, buttons, note) {
     })
     .catch(function(e){
       buttons.forEach(function(x){ x.disabled = false; });
+      chatDone();
       note.className = 'small fixerr';
       note.innerText = 'Fix failed: ' + e;
     });
+}
+function watchJobSaved(jobId) {
+  // Background job (e.g. Fix model) saves its result into the conversation when it ends;
+  // the status poll then redraws the chat from the saved copy.
+  if (agentStopped) return;
+  fetch('/api/train/status?job=' + encodeURIComponent(jobId))
+    .then(function(r){ return r.json(); })
+    .then(function(st) {
+      if (!st || st.state === 'done' || st.state === 'failed' || st.state === 'canceled' || st.state === 'error') {
+        convReloadPending = true;
+        if (chatBusy === 0) { convReloadPending = false; loadConversation(null); }
+        return;
+      }
+      setTimeout(function(){ watchJobSaved(jobId); }, 2000);
+    })
+    .catch(function(){ setTimeout(function(){ watchJobSaved(jobId); }, 3000); });
 }
 document.getElementById('msg').addEventListener('keypress', function(e) {
   if (e.key === 'Enter' || e.keyCode === 13) send('local');
@@ -825,6 +882,249 @@ function exitAgent() {
       showStopped();
     });
 }
+
+// ---- Saved conversations (persisted on the TX1, shared across devices) ----
+var convId = null;
+var convVersion = null;
+var chatBusy = 0;
+var convLoading = false;
+var convReloadPending = false;
+var drawerOpen = false;
+var listSig = '';
+function relTime(ts) {
+  if (!ts) return '';
+  var d = (Date.now() / 1000) - ts;
+  if (d < 60) return 'just now';
+  if (d < 3600) return Math.floor(d / 60) + ' min ago';
+  if (d < 86400) return Math.floor(d / 3600) + ' h ago';
+  if (d < 7 * 86400) return Math.floor(d / 86400) + ' d ago';
+  var dt = new Date(ts * 1000);
+  return dt.toLocaleDateString();
+}
+function stripCmd(t) {
+  return String(t || '').replace(/^[/](grok|claude)\s*/i, '');
+}
+function metaLine(m) {
+  var src = m.source || '';
+  var parts = [];
+  if (m.model && (src.indexOf('grok') === 0 || src.indexOf('claude') === 0)) parts.push(src + ' | ' + m.model);
+  else if (src) parts.push(src);
+  parts.push('index ' + (m.index || '-'));
+  if (m.route_method) parts.push(m.route_method);
+  if (m.weights) parts.push(m.weights);
+  if (m.overlays && m.overlays.length) parts.push(m.overlays.length + ' overlay' + (m.overlays.length > 1 ? 's' : ''));
+  if (m.context_messages != null && m.kind !== 'fix') parts.push('ctx ' + m.context_messages + (m.context_messages === 1 ? ' msg' : ' msgs'));
+  return parts.join(' | ');
+}
+function renderConversation(conv) {
+  if (!conv) return;
+  var chat = document.getElementById('chat');
+  var nearBottom = (chat.scrollHeight - chat.scrollTop - chat.clientHeight) < 60;
+  while (chat.firstChild) chat.removeChild(chat.firstChild);
+  var msgs = conv.messages || [];
+  var lastUser = '';
+  if (!msgs.length) {
+    var empty = document.createElement('div');
+    empty.className = 'small';
+    empty.style.padding = '8px';
+    empty.innerText = 'No messages yet. Ask something to start this chat.';
+    chat.appendChild(empty);
+  }
+  msgs.forEach(function(m) {
+    if (m.role === 'user') {
+      lastUser = stripCmd(m.content);
+      addMsg('you', m.content || '');
+      return;
+    }
+    var div = addMsg('bot', m.content || '');
+    if (m.kind === 'fix') div.className += ' fixmsg';
+    var meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.innerText = metaLine(m);
+    div.appendChild(meta);
+    if (m.auto_created_index) {
+      var badge = document.createElement('span');
+      badge.className = 'newidx';
+      badge.innerText = 'New index created: ' + (m.auto_created_id || m.index || '');
+      div.appendChild(badge);
+    }
+    if (m.kind === 'fix' && m.fix_note && !m.content) {
+      var fn = document.createElement('div');
+      fn.className = 'meta';
+      fn.innerText = m.fix_note;
+      div.appendChild(fn);
+    }
+    if (m.kind !== 'fix' || m.content) {
+      var item = {prompt: lastUser, response: m.content || '', index: m.index || '',
+                  message_id: m.id, conversation_id: conv.id};
+      attachFeedback(div, item);
+      applyRating(div, m.rating, item);
+    }
+    if (m.fix_note && m.kind !== 'fix') {
+      var note = document.createElement('div');
+      note.className = 'meta fixnote';
+      note.innerText = m.fix_note;
+      div.appendChild(note);
+    }
+  });
+  if (nearBottom) chat.scrollTop = chat.scrollHeight;
+  convId = conv.id;
+  convVersion = conv.version;
+  var btn = document.getElementById('chatsBtn');
+  if (btn && conv.title) btn.title = 'Current chat: ' + conv.title;
+}
+function applyRating(div, rating, item) {
+  if (!div || !div._fb || !rating) return;
+  var btns = div._fb.getElementsByTagName('button');
+  var status = div._fb.getElementsByTagName('span')[0];
+  if (btns.length >= 2) {
+    btns[0].className = 'mini good' + (rating === 'good' ? ' on' : '');
+    btns[1].className = 'mini bad' + (rating === 'bad' ? ' on' : '');
+  }
+  if (status) status.innerText = rating === 'good' ? 'Saved as good' : (rating === 'bad' ? 'Saved as bad' : '');
+  if (rating === 'bad') showFixStrip(div, item);
+}
+function loadConversation(id, force) {
+  if (convLoading) { convReloadPending = true; return Promise.resolve(); }
+  convLoading = true;
+  var url = '/api/conversation' + (id ? ('?id=' + encodeURIComponent(id)) : '');
+  return fetch(url).then(function(r){ return r.json(); }).then(function(res) {
+    convLoading = false;
+    if (res && res.ok && res.conversation) {
+      if (chatBusy > 0 && !force) { convReloadPending = true; }
+      else renderConversation(res.conversation);
+    }
+    if (convReloadPending && chatBusy === 0) { convReloadPending = false; loadConversation(null); }
+    if (drawerOpen) loadConversationList();
+  }).catch(function(){ convLoading = false; });
+}
+function syncConversation(s) {
+  if (!s || s.active_conversation_id == null) return;
+  if (convId === null) { loadConversation(null); return; }
+  if (s.active_conversation_id !== convId || s.conversation_version !== convVersion) {
+    if (chatBusy > 0) { convReloadPending = true; return; }
+    loadConversation(null);
+  } else if (convReloadPending && chatBusy === 0) {
+    convReloadPending = false;
+    loadConversation(null);
+  }
+}
+function chatDone() {
+  chatBusy = Math.max(0, chatBusy - 1);
+  if (chatBusy === 0 && convReloadPending) {
+    convReloadPending = false;
+    loadConversation(null);
+  }
+}
+function noteConv(res) {
+  // Track the version our own action produced so the poll does not redraw needlessly.
+  if (res && res.conversation_id && res.conversation_id === convId && res.conversation_version != null) {
+    convVersion = res.conversation_version;
+  }
+}
+function toggleChats() {
+  drawerOpen = !drawerOpen;
+  var d = document.getElementById('chatDrawer');
+  if (d) d.className = 'chatdrawer' + (drawerOpen ? ' open' : '');
+  var b = document.getElementById('chatsBtn');
+  if (b) b.className = 'mini' + (drawerOpen ? ' on' : '');
+  if (drawerOpen) loadConversationList();
+}
+function loadConversationList() {
+  return fetch('/api/conversations').then(function(r){ return r.json(); }).then(function(res) {
+    if (res && res.ok) renderConversationList(res);
+  }).catch(function(){});
+}
+function renderConversationList(res) {
+  var list = document.getElementById('chatList');
+  if (!list) return;
+  var convs = res.conversations || [];
+  var sig = JSON.stringify(convs.map(function(c){ return [c.id, c.title, c.version, c.message_count, c.id === res.active_id]; }));
+  if (sig === listSig && list.firstChild) {
+    // still refresh relative times below
+  }
+  listSig = sig;
+  while (list.firstChild) list.removeChild(list.firstChild);
+  var head = document.createElement('div');
+  head.className = 'small';
+  head.style.padding = '2px 8px 6px 8px';
+  head.innerText = convs.length + (convs.length === 1 ? ' saved chat' : ' saved chats') + ' \u00b7 synced across your devices';
+  list.appendChild(head);
+  convs.forEach(function(c) {
+    var row = document.createElement('div');
+    row.className = 'convitem' + (c.id === res.active_id ? ' active' : '');
+    row.setAttribute('data-id', c.id);
+    var main = document.createElement('div');
+    main.className = 'convmain';
+    var t = document.createElement('div');
+    t.className = 'convtitle';
+    t.innerText = c.title || 'New chat';
+    var sub = document.createElement('div');
+    sub.className = 'convsub';
+    var n = c.message_count || 0;
+    sub.innerText = n + (n === 1 ? ' message' : ' messages') + ' \u00b7 ' + relTime(c.updated_ts) + (c.preview ? (' \u00b7 ' + c.preview) : '');
+    main.appendChild(t);
+    main.appendChild(sub);
+    main.onclick = function(){ selectChat(c.id); };
+    row.appendChild(main);
+    var rb = document.createElement('button');
+    rb.className = 'mini';
+    rb.innerText = 'Rename';
+    rb.onclick = function(e){ if (e) e.stopPropagation(); renameChat(c.id, c.title); };
+    var db = document.createElement('button');
+    db.className = 'mini bad';
+    db.innerText = 'Delete';
+    db.onclick = function(e){ if (e) e.stopPropagation(); deleteChat(c.id, c.title); };
+    row.appendChild(rb);
+    row.appendChild(db);
+    list.appendChild(row);
+  });
+}
+function selectChat(id) {
+  postJSON('/api/conversations/select', {id: id}).then(function(res) {
+    if (!res.ok) return;
+    renderConversation(res.conversation);
+    if (res.overlays) renderOverlays(res.overlays);
+    if (res.context_messages != null) setContextPill(res.context_messages);
+    loadConversationList();
+    refresh();
+  }).catch(function(){});
+}
+function newChat() {
+  postJSON('/api/conversations/new', {}).then(function(res) {
+    if (!res.ok) return;
+    renderConversation(res.conversation);
+    renderOverlays(res.overlays || []);
+    setContextPill(0);
+    if (drawerOpen) loadConversationList();
+    var inp = document.getElementById('msg');
+    if (inp) inp.focus();
+    refresh();
+  }).catch(function(){});
+}
+function renameChat(id, current) {
+  var t = window.prompt('Rename chat', current || '');
+  if (t === null) return;
+  t = t.trim();
+  if (!t) return;
+  postJSON('/api/conversations/rename', {id: id, title: t}).then(function(res) {
+    if (res.ok && res.conversation && res.conversation.id === convId) convVersion = res.conversation.version;
+    loadConversationList();
+  }).catch(function(){});
+}
+function deleteChat(id, title) {
+  if (!window.confirm('Delete chat "' + (title || 'New chat') + '"? This cannot be undone.')) return;
+  postJSON('/api/conversations/delete', {id: id}).then(function(res) {
+    if (!res.ok) return;
+    if (id === convId && res.conversation) {
+      renderConversation(res.conversation);
+      if (res.overlays) renderOverlays(res.overlays);
+    }
+    loadConversationList();
+    refresh();
+  }).catch(function(){});
+}
+loadConversation(null);
 refresh();
 refreshTimer = setInterval(refresh, 1500);
 </script>
@@ -902,6 +1202,32 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/indices":
             self._json({"indices": index_summaries()})
             return
+        if path == "/api/conversations":
+            self._json({
+                "ok": True,
+                "active_id": conversation_store.active_id(),
+                "conversations": conversation_store.list_conversations(),
+            })
+            return
+        if path == "/api/conversation" or path.startswith("/api/conversations/"):
+            cid = None
+            if path.startswith("/api/conversations/"):
+                cid = path[len("/api/conversations/"):].strip("/") or None
+            elif "?" in self.path:
+                from urllib.parse import parse_qs, unquote
+                q = parse_qs(self.path.split("?", 1)[1])
+                cid = (q.get("id") or [None])[0]
+                if cid:
+                    cid = unquote(cid)
+            if cid in ("new", "select", "rename", "delete"):
+                self._json({"ok": False, "error": "use POST"}, 405)
+                return
+            conv = conversation_store.resolve(cid)
+            if conv is None:
+                self._json({"ok": False, "error": "conversation not found"}, 404)
+                return
+            self._json({"ok": True, "active_id": conversation_store.active_id(), "conversation": conv})
+            return
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -925,8 +1251,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models":
             self._models(data)
             return
-        if path == "/api/context/clear":
+        if path == "/api/context/clear" or path == "/api/history/clear":
             self._context_clear()
+            return
+        if path == "/api/conversations/new":
+            self._conv_new(data)
+            return
+        if path == "/api/conversations/select":
+            self._conv_select(data)
+            return
+        if path == "/api/conversations/rename":
+            self._conv_rename(data)
+            return
+        if path == "/api/conversations/delete":
+            self._conv_delete(data)
             return
         if path == "/api/learn":
             self._learn(data)
@@ -993,8 +1331,18 @@ class Handler(BaseHTTPRequestHandler):
         override = data.get("index") or None
         dets = VISION.get_latest_detections() if VISION else None
         img = VISION.get_latest_raw_jpeg(max_width=512, quality=80) if VISION else None
-        with HISTORY_LOCK:
-            hist = list(HISTORY)
+        req_cid = data.get("conversation_id") or None
+        conv = conversation_store.resolve(req_cid)
+        if conv is None:
+            self._json({"reply": "", "error": "conversation not found", "conversation_id": req_cid}, 404)
+            return
+        conv_id = conv["id"]
+        is_active = conv_id == conversation_store.active_id()
+        if is_active:
+            with HISTORY_LOCK:
+                hist = list(HISTORY)
+        else:
+            hist = conversation_store.history_for_model(conv_id, max_turns=HISTORY_MAX)
         explicit_cloud = (
             agent_router.wants_claude(text, ask_claude)
             or agent_router.wants_grok(text, ask)
@@ -1025,7 +1373,24 @@ class Handler(BaseHTTPRequestHandler):
         elif result.get("overlays"):
             set_overlays(result["overlays"])
         if result.get("reply"):
-            _remember_turn(text, result)
+            if is_active:
+                _remember_turn(text, result)
+            try:
+                saved, umsg, bmsg = conversation_store.append_turn(conv_id, text, result)
+                if saved is not None:
+                    result["conversation_id"] = saved["id"]
+                    result["conversation_version"] = saved["version"]
+                    result["user_message_id"] = umsg["id"]
+                    result["assistant_message_id"] = bmsg["id"]
+                    result["conversation_title"] = saved.get("title")
+            except Exception as e:
+                result["conversation_save_error"] = str(e)
+        if "conversation_id" not in result:
+            cur = conversation_store.get(conv_id) or {}
+            result["conversation_id"] = conv_id
+            result["conversation_version"] = cur.get("version")
+        if result.get("train_job_id"):
+            _watch_job_for_conversation(result.get("train_job_id"), conv_id, "learn", None, text)
         _note_context(result)
         self._json(result)
 
@@ -1034,7 +1399,62 @@ class Handler(BaseHTTPRequestHandler):
             del HISTORY[:]
             LAST_CONTEXT["context_messages"] = 0
             LAST_CONTEXT["history_messages_used"] = 0
-        self._json({"ok": True, "context_messages": 0, "history_total": 0})
+        out = {"ok": True, "context_messages": 0, "history_total": 0}
+        try:
+            conv = conversation_store.clear_messages()
+            if conv is not None:
+                out["conversation_id"] = conv["id"]
+                out["conversation_version"] = conv["version"]
+        except Exception as e:
+            out["conversation_save_error"] = str(e)
+        self._json(out)
+
+    def _conv_new(self, data):
+        title = data.get("title")
+        conv = conversation_store.create(title if isinstance(title, str) else None)
+        _load_history_from_store(conv)
+        with HISTORY_LOCK:
+            LAST_CONTEXT["context_messages"] = 0
+            LAST_CONTEXT["history_messages_used"] = 0
+        ov = set_overlays([])
+        self._json({"ok": True, "conversation": conv, "active_id": conv["id"], "overlays": ov,
+                    "context_messages": 0})
+
+    def _conv_select(self, data):
+        cid = data.get("id") or data.get("conversation_id")
+        conv = conversation_store.select(cid)
+        if conv is None:
+            self._json({"ok": False, "error": "conversation not found"}, 404)
+            return
+        _load_history_from_store(conv)
+        ov = _restore_overlays_for(conv)
+        self._json({"ok": True, "conversation": conv, "active_id": conv["id"], "overlays": ov,
+                    "context_messages": len(_history_snapshot())})
+
+    def _conv_rename(self, data):
+        title = data.get("title")
+        if not isinstance(title, str) or not title.strip():
+            self._json({"ok": False, "error": "title required"}, 400)
+            return
+        conv = conversation_store.rename(data.get("id") or data.get("conversation_id"), title)
+        if conv is None:
+            self._json({"ok": False, "error": "conversation not found"}, 404)
+            return
+        self._json({"ok": True, "conversation": conv, "active_id": conversation_store.active_id()})
+
+    def _conv_delete(self, data):
+        cid = data.get("id") or data.get("conversation_id")
+        before = conversation_store.active_id()
+        deleted, active = conversation_store.delete(cid)
+        if not deleted:
+            self._json({"ok": False, "error": "conversation not found"}, 404)
+            return
+        ov = get_overlays()
+        if active["id"] != before or str(cid) == before:
+            _load_history_from_store(active)
+            ov = _restore_overlays_for(active)
+        self._json({"ok": True, "deleted": str(cid), "conversation": active, "active_id": active["id"],
+                    "overlays": ov, "conversations": conversation_store.list_conversations()})
 
 
     def _overlay(self, data):
@@ -1079,6 +1499,19 @@ class Handler(BaseHTTPRequestHandler):
                     out["train_job"] = job["job_id"]
             except Exception:
                 pass
+        if kind in ("good", "bad"):
+            try:
+                conv, msg = conversation_store.find_assistant_message(
+                    data.get("conversation_id") or None,
+                    data.get("message_id") or None,
+                    rec["response"], rec["prompt"])
+                if msg is not None and msg.get("role") == "assistant":
+                    conv, msg = conversation_store.rate_message(conv["id"], msg["id"], kind, path)
+                    out["conversation_id"] = conv["id"]
+                    out["conversation_version"] = conv["version"]
+                    out["message_id"] = msg["id"]
+            except Exception as e:
+                out["conversation_save_error"] = str(e)
         self._json(out)
 
     def _fix(self, data):
@@ -1142,6 +1575,11 @@ class Handler(BaseHTTPRequestHandler):
                 HISTORY.append({"role": "assistant", "text": result["reply"], "index": result.get("index"), "ts": time.time()})
                 if len(HISTORY) > HISTORY_MAX:
                     del HISTORY[:-HISTORY_MAX]
+        try:
+            _record_fix(data, mode, provider, result)
+        except Exception as e:
+            if isinstance(result, dict):
+                result["conversation_save_error"] = str(e)
         self._json(result)
 
     def _learn(self, data):
@@ -1192,6 +1630,116 @@ class Handler(BaseHTTPRequestHandler):
         swap = weight_index.apply_index_weights(entry["id"])
         self._json({"ok": True, "active_index": entry["id"], "weights": swap})
 
+
+
+def _load_history_from_store(conv=None):
+    """Mirror a saved conversation into HISTORY (legacy in-memory model context)."""
+    if conv is None:
+        conv = conversation_store.ensure_active()
+    items = conversation_store.history_for_model(conv["id"], max_turns=HISTORY_MAX)
+    with HISTORY_LOCK:
+        del HISTORY[:]
+        for m in items:
+            HISTORY.append({"role": m["role"], "text": m["text"], "index": m.get("index"), "ts": m.get("ts")})
+    return conv
+
+
+def _restore_overlays_for(conv):
+    """Show the overlays from the conversation's last drawing reply."""
+    last = None
+    for m in reversed((conv or {}).get("messages") or []):
+        if isinstance(m, dict) and m.get("role") == "assistant" and (m.get("overlays") or m.get("clear_overlay")):
+            last = m
+            break
+    if last is None or last.get("clear_overlay"):
+        return set_overlays([])
+    return set_overlays(last.get("overlays") or [])
+
+
+def _fix_label(provider):
+    return "Grok" if provider == "grok" else ("Claude" if provider == "claude" else str(provider))
+
+
+def _record_fix(data, mode, provider, result):
+    """Persist a Fix output / Fix model result into the saved conversation."""
+    if not isinstance(result, dict):
+        return
+    label = _fix_label(provider)
+    conv, target = conversation_store.find_assistant_message(
+        data.get("conversation_id") or None,
+        data.get("message_id") or None,
+        str(data.get("response") or data.get("bad_reply") or ""),
+        str(data.get("prompt") or ""))
+    conv_id = conv["id"] if conv is not None else conversation_store.active_id()
+    if mode == "model" and result.get("async") and result.get("job_id") and result.get("ok"):
+        if target is not None:
+            conversation_store.update_message(conv_id, target["id"], {
+                "fix_note": "Fix model (%s) started" % label})
+        _watch_job_for_conversation(result["job_id"], conv_id, "fix_model", provider,
+                                    str(data.get("prompt") or ""), target["id"] if target else None)
+        cur = conversation_store.get(conv_id) or {}
+        result["conversation_id"] = conv_id
+        result["conversation_version"] = cur.get("version")
+        return
+    if not result.get("ok"):
+        return
+    if target is not None:
+        note = ("Fixed output from %s" if mode == "output" else "Model fix from %s applied") % label
+        conv, target = conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
+    if mode == "output" and result.get("reply"):
+        meta = conversation_store.assistant_meta(result)
+        meta.update({"kind": "fix", "fix_mode": "output", "fix_provider": provider})
+        conv, msg = conversation_store.append_assistant(conv_id, result["reply"], meta)
+        if msg is not None:
+            result["assistant_message_id"] = msg["id"]
+    elif mode == "model":
+        meta = conversation_store.assistant_meta(result)
+        meta.update({"kind": "fix", "fix_mode": "model", "fix_provider": provider})
+        conv, msg = conversation_store.append_assistant(
+            conv_id, result.get("summary") or "Model updated.", meta)
+    if conv is not None:
+        result["conversation_id"] = conv["id"]
+        result["conversation_version"] = conv["version"]
+
+
+def _watch_job_for_conversation(job_id, conv_id, kind, provider, prompt, target_id=None):
+    """When a background job ends, save its outcome into the conversation."""
+    def _run():
+        try:
+            st = lora_trainer.wait_for_job(job_id, timeout=7200)
+        except Exception:
+            return
+        try:
+            state = (st or {}).get("state")
+            res = st.get("result") if isinstance(st.get("result"), dict) else {}
+            label = _fix_label(provider) if provider else ""
+            if kind == "fix_model":
+                if state == "done" and res.get("ok", True):
+                    note = "Model weights updated by %s for %s" % (label, res.get("index") or "-")
+                    meta = conversation_store.assistant_meta(res)
+                    meta.update({"kind": "fix", "fix_mode": "model", "fix_provider": provider,
+                                 "source": res.get("source") or ("%s_fix_model" % provider)})
+                    if target_id:
+                        conversation_store.update_message(conv_id, target_id, {"fix_note": note})
+                    conversation_store.append_assistant(conv_id, res.get("summary") or "Model weights updated.", meta)
+                    if res.get("reply"):
+                        conversation_store.append_assistant(conv_id, res.get("reply"),
+                                                            conversation_store.assistant_meta(res))
+                elif target_id:
+                    msg = (st or {}).get("message") or ("Training canceled" if state == "canceled" else "Fix model failed")
+                    conversation_store.update_message(conv_id, target_id, {"fix_note": msg})
+            elif kind == "learn":
+                if state == "done":
+                    meta = {"kind": "fix", "fix_mode": "learn", "source": "web training"}
+                    conversation_store.append_assistant(
+                        conv_id, res.get("summary") or (st or {}).get("message") or "Web training finished.", meta)
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_run)
+    t.daemon = True
+    t.start()
+    return t
 
 
 def _history_snapshot():
@@ -1278,6 +1826,10 @@ def status():
     out["training_busy"] = lora_trainer.training_busy()
     out["auto_train_every"] = lora_trainer.auto_train_every()
     out.update(agent_router.model_selection_status())
+    try:
+        out.update(conversation_store.status_fields())
+    except Exception as e:
+        out["conversation_error"] = str(e)
     return out
 
 
@@ -1352,6 +1904,10 @@ def _signal_shutdown(signum, frame):
 def main():
     global VISION, SERVER
     weight_index.ensure_index()
+    try:
+        _load_history_from_store()
+    except Exception as e:
+        print("conversation store load failed: %s" % e)
     VISION = vision_detector.get_vision()
     VISION.start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
