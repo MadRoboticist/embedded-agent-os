@@ -11,12 +11,14 @@ TX1 local agent web UI + API on port 8888.
   POST /api/fix       explicit Grok/Claude fix of the output or the index model
   POST /api/index     switch active index or add a new one
   POST /api/models    save the Grok / Claude model picks (never calls them)
+  POST /api/shutdown  Exit button: cancel training, stop llama-server, release camera, exit
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
 import os
 import sys
 import json
+import signal
 import time
 import socket
 import socketserver
@@ -43,6 +45,8 @@ HISTORY_MAX = 200
 LAST_CONTEXT = {"context_messages": 0, "history_messages_used": 0}
 OVERLAYS = []
 OVERLAY_LOCK = threading.Lock()
+SERVER = None
+SHUTTING_DOWN = threading.Event()
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -85,6 +89,9 @@ button.claude { background: #3f2e1f; border-color: #9c6b3b; }
 button.good { background: #1e3d2c; }
 button.bad { background: #45232a; border-color: #8a3b48; }
 button.on { outline: 2px solid #9be7b5; }
+button.exit { background: #4a1f26; border-color: #a33b4a; color: #ffb3bd; margin-left: auto; }
+button:disabled, input:disabled, select:disabled { opacity: 0.45; cursor: default; }
+#exitBanner { display: none; margin: 8px; padding: 12px 14px; border-radius: 8px; background: #3a1c22; border: 1px solid #a33b4a; color: #ffd6db; font-weight: 600; text-align: center; }
 button[disabled] { opacity: 0.55; cursor: default; }
 .fb { flex-wrap: wrap; align-items: center; }
 .fixstrip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; padding: 6px; border: 1px dashed #3a4a5c; border-radius: 8px; align-items: center; }
@@ -105,7 +112,8 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .modelsel button { padding: 6px 10px; font-size: 13px; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
 </style></head>
-<body><div class="wrap">
+<body><div id="exitBanner">Agent stopped — safe to close this tab.</div>
+<div class="wrap">
 <div class="left">
   <div class="video">
     <div class="video-stage">
@@ -126,6 +134,7 @@ button[disabled] { opacity: 0.55; cursor: default; }
   <div class="row" id="talkHead">
     <span class="pill" id="ctxPill">Context: 0 msgs</span>
     <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
+    <button class="mini exit" id="exitBtn" onclick="exitAgent()">Exit</button>
   </div>
   <div class="row">
     <label class="small" for="idx">Weight index</label>
@@ -157,6 +166,8 @@ var last = null;
 var manualIndex = "";
 var lastOverlaySig = "";
 var modelSel = {grok: '', claude: ''};
+var agentStopped = false;
+var refreshTimer = null;
 var modelSelBusy = {grok: false, claude: false};
 var CUSTOM = '__custom__';
 function fillModelSelect(provider, list, current) {
@@ -363,6 +374,7 @@ function clearContext() {
   }).catch(function(){});
 }
 function refresh() {
+  if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     if (s.context_messages != null) setContextPill(s.context_messages);
     var mp = document.getElementById('modelPill');
@@ -456,6 +468,7 @@ function send(target) {
     .catch(function(e){ pending.childNodes[0].nodeValue = 'Request failed: ' + e; });
 }
 function pollLearnJob(jobId, note) {
+  if (agentStopped) return;
   fetch('/api/train/status?job=' + encodeURIComponent(jobId))
     .then(function(r){ return r.json(); })
     .then(function(st) {
@@ -522,6 +535,7 @@ function showFixStrip(div, item) {
   document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
 }
 function pollTrain(jobId, mode, label, item, strip, buttons, note) {
+  if (agentStopped) return;
   fetch('/api/train/status?job=' + encodeURIComponent(jobId))
     .then(function(r){ return r.json(); })
     .then(function(st) {
@@ -609,8 +623,31 @@ function runFix(mode, provider, item, strip, buttons, note) {
 document.getElementById('msg').addEventListener('keypress', function(e) {
   if (e.key === 'Enter' || e.keyCode === 13) send('local');
 });
+function showStopped() {
+  agentStopped = true;
+  if (refreshTimer !== null) { clearInterval(refreshTimer); refreshTimer = null; }
+  var cam = document.getElementById('cam');
+  if (cam) { cam.removeAttribute('src'); }
+  var controls = document.querySelectorAll('button, input, select, textarea');
+  for (var i = 0; i < controls.length; i++) { controls[i].disabled = true; }
+  var banner = document.getElementById('exitBanner');
+  if (banner) { banner.style.display = 'block'; }
+}
+function exitAgent() {
+  if (agentStopped) return;
+  if (!window.confirm('Stop the agent, llama-server, and any running training?')) return;
+  var btn = document.getElementById('exitBtn');
+  if (btn) { btn.disabled = true; btn.innerText = 'Exiting...'; }
+  fetch('/api/shutdown', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
+    .then(function(r){ return r.json(); })
+    .then(function(){ showStopped(); })
+    .catch(function(){
+      // The server closes the connection as it exits; that still means it stopped.
+      showStopped();
+    });
+}
 refresh();
-setInterval(refresh, 1500);
+refreshTimer = setInterval(refresh, 1500);
 </script>
 </body></html>
 """
@@ -715,7 +752,31 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/learn":
             self._learn(data)
             return
+        if path == "/api/shutdown":
+            self._shutdown()
+            return
         self._json({"error": "not found"}, 404)
+
+    def _shutdown(self):
+        """Exit button: stop training, llama-server and the camera, then exit the agent."""
+        try:
+            stopped = lora_trainer.cancel_all_processes(stop_llama=True)
+        except Exception as e:
+            stopped = {"error": str(e)}
+        cam = stop_camera()
+        if isinstance(stopped, dict):
+            stopped["camera_released"] = bool(cam)
+        SHUTTING_DOWN.set()
+        self._json({
+            "ok": True,
+            "stopped": stopped,
+            "message": "Agent, llama-server, and background training stopped.",
+        })
+        try:
+            self.wfile.flush()
+        except Exception:
+            pass
+        schedule_exit(SERVER)
 
     def _stream(self):
         self.send_response(200)
@@ -724,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         try:
-            while True:
+            while not SHUTTING_DOWN.is_set():
                 jpg = VISION.get_latest_jpeg() if VISION else None
                 if jpg is None and VISION is not None:
                     jpg = VISION.placeholder_jpeg()
@@ -1013,19 +1074,97 @@ def status():
     return out
 
 
+def stop_camera():
+    """Stop the capture loop and release the CSI camera so nvargus-daemon frees it."""
+    v = VISION
+    if v is None:
+        return False
+    try:
+        v.stop()
+        return True
+    except Exception:
+        return False
+
+
+def _exit_worker(server, delay):
+    time.sleep(delay)
+    try:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+    except Exception:
+        pass
+    stop_camera()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+def schedule_exit(server, delay=0.35):
+    """Exit shortly after the shutdown response is sent.
+
+    AGENT_TEST_NO_EXIT=1 keeps the process alive so unit tests can call
+    POST /api/shutdown without killing the test runner.
+    """
+    if os.environ.get("AGENT_TEST_NO_EXIT") == "1":
+        return False
+    t = threading.Thread(target=_exit_worker, args=(server, delay))
+    t.daemon = True
+    t.start()
+    return True
+
+
+def _signal_shutdown(signum, frame):
+    # Do not call server.shutdown() here: the handler runs on the main thread,
+    # which is inside serve_forever(), and that would deadlock.
+    if SHUTTING_DOWN.is_set():
+        return
+    SHUTTING_DOWN.set()
+
+    def _cleanup_and_exit():
+        try:
+            lora_trainer.cancel_all_processes(stop_llama=True)
+        except Exception:
+            pass
+        stop_camera()
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(0)
+
+    t = threading.Thread(target=_cleanup_and_exit)
+    t.daemon = True
+    t.start()
+
+
 def main():
-    global VISION
+    global VISION, SERVER
     weight_index.ensure_index()
     VISION = vision_detector.get_vision()
     VISION.start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    SERVER = server
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, _signal_shutdown)
+        except Exception:
+            pass
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        VISION.stop()
+        try:
+            lora_trainer.cancel_all_processes(stop_llama=True)
+        except Exception:
+            pass
+        stop_camera()
         server.server_close()
 
 

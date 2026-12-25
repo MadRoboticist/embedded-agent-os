@@ -347,6 +347,9 @@ class VisionSystem(object):
         self.detect_fps = 0.0
         self.running = False
         self._threads = []
+        self._stop_evt = threading.Event()
+        self._cap = None
+        self._cap_lock = threading.Lock()
 
     def start(self):
         self.running = True
@@ -364,8 +367,37 @@ class VisionSystem(object):
             self.detector_status = "YOLO disabled (VLM vision mode)"
         self._threads = threads
 
+    def _release_cap(self, cap):
+        """Release cap exactly once, even if stop() races with the capture thread."""
+        if cap is None:
+            return
+        with self._cap_lock:
+            owned = self._cap is cap
+            if owned:
+                self._cap = None
+        if owned:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
     def stop(self):
+        """Stop capture/detect threads and release the camera (frees nvargus/CSI)."""
         self.running = False
+        self._stop_evt.set()
+        for t in list(self._threads):
+            if t is not threading.current_thread() and t.is_alive():
+                t.join(3.0)
+        # If the capture thread is still blocked inside cap.read(), release from
+        # here so nvargus-daemon does not keep the CSI camera locked.
+        with self._cap_lock:
+            cap = self._cap
+        if cap is not None:
+            self._release_cap(cap)
+            for t in list(self._threads):
+                if t is not threading.current_thread() and t.is_alive():
+                    t.join(1.0)
+        self.camera_ok = False
 
     def _open_camera(self):
         import cv2
@@ -411,8 +443,17 @@ class VisionSystem(object):
                     self.camera_ok = False
                     if not self.camera_error:
                         self.camera_error = "camera not available"
-                    time.sleep(2.0)
+                    self._stop_evt.wait(2.0)
                     continue
+                if not self.running:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    cap = None
+                    break
+                with self._cap_lock:
+                    self._cap = cap
                 self.camera_source = source
                 self.camera_ok = True
                 self.camera_error = ""
@@ -421,9 +462,9 @@ class VisionSystem(object):
                 if not ok or frame is None:
                     self.camera_ok = False
                     self.camera_error = "camera read failed; reopening"
-                    cap.release()
+                    self._release_cap(cap)
                     cap = None
-                    time.sleep(0.5)
+                    self._stop_evt.wait(0.5)
                     continue
             frames += 1
             now = time.time()
@@ -441,8 +482,8 @@ class VisionSystem(object):
                 with self.lock:
                     self.latest_jpeg = jpg.tobytes()
                     self.frame_seq = seq
-        if cap is not None:
-            cap.release()
+        self._release_cap(cap)
+        self.camera_ok = False
 
     def _draw(self, frame, dets):
         import cv2

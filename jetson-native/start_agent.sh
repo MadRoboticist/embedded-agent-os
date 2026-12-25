@@ -91,6 +91,9 @@ cleanup() {
         kill "$LLAMA_PID" 2>/dev/null || true
         wait "$LLAMA_PID" 2>/dev/null || true
     fi
+    # Leftover background training / image embedding, if any (exact process name).
+    pkill -TERM -x tx1-lora-train 2>/dev/null || true
+    pkill -TERM -x tx1-img-embed 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -244,3 +247,13 @@ echo
 python3 "$HERE/agent_server.py" &
 AGENT_PID=$!
 wait "$AGENT_PID"
+AGENT_STATUS=$?
+# If the wait was interrupted by a signal, wait again for the agent to finish.
+while kill -0 "$AGENT_PID" 2>/dev/null; do
+    wait "$AGENT_PID"
+    AGENT_STATUS=$?
+done
+if [ "$AGENT_STATUS" -eq 0 ]; then
+    echo "Agent stopped."
+fi
+exit "$AGENT_STATUS"

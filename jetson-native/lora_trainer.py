@@ -21,6 +21,7 @@ import sys
 import json
 import time
 import shutil
+import signal
 import threading
 import subprocess
 import urllib.request
@@ -39,6 +40,14 @@ TRAIN_LOCK = threading.RLock()
 _JOBS = {}
 _JOB_SEQ = [0]
 _ACTIVE_JOB = [None]
+
+# Set by cancel_all_processes() when the agent is shutting down (Exit button,
+# SIGINT/SIGTERM). Training checks it so it never installs partial weights or
+# restarts llama-server after a shutdown was requested.
+_SHUTDOWN_EVENT = threading.Event()
+_PROC_LOCK = threading.Lock()
+_TRAINER_PROCS = []   # live tx1-lora-train Popen objects started by this process
+_EMBED_PROCS = []     # live tx1-img-embed Popen objects started by this process
 
 DEFAULTS = {
     "rank": 8,
@@ -321,6 +330,12 @@ def new_job(index_id, kind):
 
 def update_job(job, **kw):
     with TRAIN_LOCK:
+        # A canceled job stays canceled: worker threads that finish later must
+        # not flip it back to running/done/error.
+        if job.get("state") == "canceled" and kw.get("state") != "canceled":
+            kw = dict(kw)
+            for key in ("state", "message", "error", "result"):
+                kw.pop(key, None)
         job.update(kw)
 
 
@@ -342,6 +357,168 @@ def training_busy():
             if job.get("state") in ("queued", "running"):
                 return True
     return False
+
+
+# ------------------------------------------------------------------ shutdown / process tracking
+
+def shutdown_requested():
+    return _SHUTDOWN_EVENT.is_set()
+
+
+def track_process(proc, kind="trainer"):
+    """Remember a child process so cancel_all_processes() can stop it."""
+    with _PROC_LOCK:
+        (_EMBED_PROCS if kind == "embed" else _TRAINER_PROCS).append(proc)
+    return proc
+
+
+def untrack_process(proc, kind="trainer"):
+    with _PROC_LOCK:
+        lst = _EMBED_PROCS if kind == "embed" else _TRAINER_PROCS
+        if proc in lst:
+            lst.remove(proc)
+
+
+def _canceled_result(index_id=None):
+    return {"ok": False, "canceled": True, "index": index_id,
+            "error": "training canceled: agent shutting down"}
+
+
+def _proc_state_dead(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            stat = f.read()
+        state = stat[stat.rfind(")") + 2]
+        return state in ("Z", "X")
+    except Exception:
+        return False
+
+
+def _pids_by_binary(binary_name):
+    """Find processes whose argv contains an executable named binary_name (Linux /proc)."""
+    pids = []
+    me = os.getpid()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return pids
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == me:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % name, "rb") as f:
+                cmd = f.read()
+        except Exception:
+            continue
+        for part in cmd.split(b"\0"):
+            if not part:
+                continue
+            if os.path.basename(part.decode("utf-8", "replace")) == binary_name:
+                if not _proc_state_dead(pid):
+                    pids.append(pid)
+                break
+    return pids
+
+
+def _alive(pid):
+    return _pid_alive(pid) and not _proc_state_dead(pid)
+
+
+def _terminate_pids(pids, wait_s, procs=()):
+    """SIGTERM each pid, wait up to wait_s, then SIGKILL survivors. Returns pids signaled."""
+    signaled = []
+    for pid in pids:
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            signaled.append(pid)
+        except OSError:
+            pass
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        for proc in procs:
+            try:
+                proc.poll()  # reap our own children so they do not linger as zombies
+            except Exception:
+                pass
+        if not any(_alive(pid) for pid in signaled):
+            break
+        time.sleep(0.05)
+    for pid in signaled:
+        if _alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    for proc in procs:
+        try:
+            proc.poll()
+        except Exception:
+            pass
+    return signaled
+
+
+def _collect(tracked, binary_name):
+    pids = []
+    live_procs = []
+    with _PROC_LOCK:
+        procs = list(tracked)
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                live_procs.append(proc)
+                if proc.pid not in pids:
+                    pids.append(proc.pid)
+        except Exception:
+            pass
+    for pid in _pids_by_binary(binary_name):
+        if pid not in pids:
+            pids.append(pid)
+    return pids, live_procs
+
+
+def cancel_all_processes(stop_llama=True):
+    """Stop training and (optionally) llama-server for a clean agent exit.
+
+    - Sets the shutdown flag and marks queued/running jobs "canceled".
+    - SIGTERM, wait ~1.5 s, SIGKILL any tx1-lora-train / tx1-img-embed.
+    - If stop_llama: SIGTERM, wait ~3 s, SIGKILL llama-server and remove the pid file.
+    """
+    _SHUTDOWN_EVENT.set()
+    canceled_jobs = []
+    with TRAIN_LOCK:
+        for job in _JOBS.values():
+            if job.get("state") in ("queued", "running"):
+                job["state"] = "canceled"
+                job["message"] = "Training canceled: agent shutting down"
+                job["error"] = "canceled"
+                job["finished"] = _now()
+                canceled_jobs.append(job.get("job_id"))
+
+    trainer_pids, trainer_procs = _collect(_TRAINER_PROCS, "tx1-lora-train")
+    embed_pids, embed_procs = _collect(_EMBED_PROCS, "tx1-img-embed")
+    stopped_trainers = _terminate_pids(trainer_pids, 1.5, trainer_procs)
+    stopped_embeds = _terminate_pids(embed_pids, 1.5, embed_procs)
+
+    llama_pids = []
+    if stop_llama:
+        llama_pids = [pid for pid in _server_pids() if _alive(pid)]
+        llama_pids = _terminate_pids(llama_pids, 3.0)
+        try:
+            if os.path.exists(SERVER_PID_FILE):
+                os.remove(SERVER_PID_FILE)
+        except OSError:
+            pass
+    return {
+        "trainer_pids": stopped_trainers,
+        "embed_pids": stopped_embeds,
+        "llama_pids": llama_pids,
+        "canceled_jobs": canceled_jobs,
+    }
 
 
 # ------------------------------------------------------------------ llama-server restart
@@ -387,6 +564,8 @@ def restart_llama_server(timeout=240):
 
     Returns dict {"ok", "detail", "restarted"}.
     """
+    if _SHUTDOWN_EVENT.is_set():
+        return {"ok": False, "restarted": False, "detail": "restart skipped: agent shutting down"}
     if os.environ.get("AGENT_SKIP_LLAMA_RESTART") == "1":
         return {"ok": True, "restarted": False, "detail": "restart skipped (AGENT_SKIP_LLAMA_RESTART=1)"}
     if not os.path.isfile(LAUNCH_SCRIPT):
@@ -483,6 +662,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     Returns a result dict. Never reports success unless the trainer wrote a file.
     """
     index_id = (weight_index.get_index(index_id) or {}).get("id") or index_id or "general"
+    if _SHUTDOWN_EVENT.is_set():
+        return _canceled_result(index_id)
     binary = trainer_binary()
     if not binary:
         return {"ok": False, "error": "LoRA trainer not installed. Run: bash jetson-native/setup_lora_trainer.sh"}
@@ -502,7 +683,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     try:
         samples = build_samples(index_id, pairs)
     except Exception as e:
+        if _SHUTDOWN_EVENT.is_set():
+            return _canceled_result(index_id)
         return {"ok": False, "error": "could not tokenize training pairs with llama-server: %s" % e}
+    if _SHUTDOWN_EVENT.is_set():
+        return _canceled_result(index_id)
     if not samples:
         return {"ok": False, "error": "no usable tokenized samples"}
     samples_path = os.path.join(TRAIN_DIR, "%s_samples.json" % index_id)
@@ -536,7 +721,13 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     with open(log_path, "w") as log:
         t_start = time.time()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
+        track_process(proc, "trainer")
+        if _SHUTDOWN_EVENT.is_set():
+            _terminate_pids([proc.pid], 1.5, [proc])
         while proc.poll() is None:
+            if _SHUTDOWN_EVENT.is_set():
+                _terminate_pids([proc.pid], 1.5, [proc])
+                break
             time.sleep(1.0)
             elapsed = int(time.time() - t_start)
             if job:
@@ -554,6 +745,17 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                                    hp["steps"], elapsed,
                                    ", continuing from current adapter" if init else ", fresh adapter on base weights"))
         stdout = proc.stdout.read().decode("utf-8", "replace")
+        untrack_process(proc, "trainer")
+    if _SHUTDOWN_EVENT.is_set():
+        try:
+            if os.path.isfile(out_tmp):
+                os.remove(out_tmp)
+        except OSError:
+            pass
+        if job:
+            update_job(job, state="canceled", finished=_now(),
+                       message="Training canceled: agent shutting down")
+        return _canceled_result(index_id)
     if proc.returncode != 0 or not os.path.isfile(out_tmp):
         tail = ""
         try:
@@ -575,9 +777,13 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     if magic != b"GGUF":
         return {"ok": False, "error": "trainer output is not a GGUF file"}
 
+    if _SHUTDOWN_EVENT.is_set():
+        return _canceled_result(index_id)
     if job:
         update_job(job, message="Saving new LoRA weights (previous adapter backed up to .bak)...")
     dest, backup = install_lora(index_id, out_tmp)
+    if _SHUTDOWN_EVENT.is_set():
+        return _canceled_result(index_id)
     if job:
         update_job(job, message="Hot-swapping weights: reloading llama-server with the new LoRA...")
     reload_info = ensure_lora_loaded(dest)
@@ -634,7 +840,7 @@ def maybe_auto_train(index_id):
         return None
     if not trainer_binary():
         return None
-    if training_busy():
+    if training_busy() or _SHUTDOWN_EVENT.is_set():
         return None
     job = new_job(index_id, "auto_incremental")
 
