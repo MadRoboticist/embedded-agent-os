@@ -45,7 +45,7 @@ if m:
 check("phone media query exists (max-width: 719px)", bool(mobile))
 check("phone page locked to viewport height", "100dvh" in mobile and "100vh" in mobile and "overflow: hidden" in mobile)
 check("phone video pinned at top (sticky)", ".left" in mobile and "position: sticky" in mobile and "top: 0" in mobile)
-check("phone video pane has bounded height", ".video { height: 32vh" in mobile)
+check("phone video pane has bounded height", ".video { height: 28vh" in mobile)
 check("phone video uses object-fit contain", "object-fit: contain" in mobile)
 chat_rule = re.search(r"#chat \{([^}]*)\}", mobile)
 chat_css = chat_rule.group(1) if chat_rule else ""
@@ -60,7 +60,7 @@ check("desktop side-by-side layout unchanged", "@media (min-width: 720px)" in st
 check("Training toggle button in status pills", 'id="trainPaneBtn"' in srv and 'onclick="toggleTrainMonitor()"' in srv)
 check("Training toggle button in monitor header", 'id="tmToggleBtn"' in srv)
 check("Training Monitor body wrapper exists", 'id="tmBody"' in srv)
-check("collapsed class hides monitor body", "#trainMonitor.tm-collapsed #tmBody { display: none; }" in style)
+check("collapsed class hides the whole Training Monitor card", "#trainMonitor.tm-collapsed { display: none !important; }" in style)
 check("toggle state saved in localStorage", "localStorage.setItem(TRAIN_PANE_KEY" in srv and "localStorage.getItem(TRAIN_PANE_KEY)" in srv)
 check("toggle defaults collapsed on phones, open on desktop", "stored === null ? !trainPaneIsPhone() : stored === 'open'" in srv)
 check("toggle restored on load", "initTrainPane();" in srv)
@@ -80,6 +80,33 @@ check("setup_detector.sh compile lines found", len(compile_lines) >= 2, compile_
 for ln in compile_lines:
     check("setup_detector.sh passes CUDA include path", "-I/usr/local/cuda/include" in ln, ln)
     check("setup_detector.sh passes CUDA lib path", "-L/usr/local/cuda/lib64" in ln, ln)
+
+
+# Labels must say show/hide, never imply training is turned off
+check("no 'Training: off' label", "Training: off" not in srv)
+check("no 'Training: on' label", "Training: on" not in srv)
+check("pill says Show training / Hide training", "'Show training'" in srv and "'Hide training'" in srv)
+check("hidden running pill shows step, e.g. Show training (1/6)", "'Show training' + prog" in srv)
+toggle_fn = srv.split("function toggleTrainMonitor() {", 1)[1].split("\n}", 1)[0]
+check("toggle only changes display + localStorage", "fetch(" not in toggle_fn and "cancelTraining" not in toggle_fn and "idle" not in toggle_fn.lower(), toggle_fn)
+
+# Phone tabs
+for tid in ("phoneTabs", "tabChat", "tabTraining", "tabControls"):
+    check("phone tab bar has %s" % tid, ('id="%s"' % tid) in srv)
+check("tab bar shown only on phones", ".phonetabs { display: none; }" in style and ".phonetabs { display: flex;" in mobile)
+check("phone tab remembered in localStorage", "localStorage.setItem(PHONE_TAB_KEY, tab)" in srv and "localStorage.getItem(PHONE_TAB_KEY)" in srv)
+check("phone defaults to Chat tab", "return 'chat';" in srv.split("function storedPhoneTab()", 1)[1].split("\n}", 1)[0])
+check("Chat tab hides status, toolbar, pickers, monitor", "body.phone-tab-chat .pills" in mobile and "body.phone-tab-chat #talkHead" in mobile and "body.phone-tab-chat #idxRow" in mobile)
+check("yellow training banner hidden on phones", "#trainStrip { display: none !important; }" in mobile)
+check("Training tab shows full monitor even if hidden on desktop", "body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important;" in mobile)
+check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
+check("Training tab badge shows step", "tab.innerText = 'Training' + prog;" in srv)
+check("Controls tab hides chat and input", "body.phone-tab-controls #chat, body.phone-tab-controls #sendRow { display: none !important; }" in mobile)
+tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
+check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
+check("opening Chats/API keys/Review on phone goes to Controls tab", "phoneShowControlsForDrawer" in srv)
+check("video cannot be squashed to 0 on short landscape screens", ".video { flex-shrink: 0; }" in style)
+check("old phone Controls panel removed", "controlsPanel" not in srv and "phoneBar" not in srv)
 
 print("\n%d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

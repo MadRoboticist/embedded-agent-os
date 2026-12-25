@@ -83,6 +83,8 @@ body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-syste
   .right { flex: 1; min-height: 0; }
 }
 .video { position: relative; background: #000; border-radius: 10px; overflow: hidden; display: flex; justify-content: center; align-items: center; }
+/* overflow:hidden lets a flex column squash the video to 0 on short landscape screens; keep its height. */
+.video { flex-shrink: 0; }
 .video-stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
 .video-stage img { width: 100%; max-height: 75vh; object-fit: contain; display: block; }
 .video-stage svg#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -184,37 +186,58 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 }
 #talkHead { flex-wrap: wrap; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
-#trainMonitor.tm-collapsed #tmBody { display: none; }
-#trainMonitor.tm-collapsed .tmhead { margin-bottom: 0 !important; }
+/* Hidden = the whole Training Monitor card goes away (display only; training itself keeps running). */
+#trainMonitor.tm-collapsed { display: none !important; }
+#trainPaneBtn.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f0b35a; margin-right: 5px; vertical-align: middle; }
+.phonetabs { display: none; }
+#tabTraining.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f0b35a; margin-right: 5px; vertical-align: middle; }
 #tmToggleBtn { margin-left: auto; }
 #trainPaneBtn.on { outline: 2px solid #9be7b5; }
-/* Phone layout: the page itself never scrolls. The live video (and status pills
-   + Training Monitor header) stay pinned at the top, and the chat history
-   scrolls inside its own box, so reading chat never moves the video. */
+/* Phone layout: the page itself never scrolls. The live video stays pinned at the top,
+   one compact tab bar (Chat | Training | Controls) sits under it, and the selected tab
+   gets the rest of the screen. Chat is the default tab. */
 @media (max-width: 719px) {
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-  .wrap { flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden; gap: 6px; padding: 6px; }
+  .wrap { flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden; gap: 4px; padding: 6px; }
   .left { flex: 0 0 auto; position: sticky; top: 0; z-index: 6; background: #0d0f12; }
   /* Fixed-height video pane so it keeps its size before the stream arrives or if the camera drops. */
-  .video { height: 32vh; max-height: 32vh; flex: 0 0 auto; }
+  .video { height: 28vh; max-height: 28vh; flex: 0 0 auto; }
   .video-stage { height: 100%; max-width: 100%; display: inline-flex; align-items: center; justify-content: center; }
   .video-stage img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
-  .pills { margin: 4px 0 2px 0; gap: 4px; }
-  .pills .pill, .pills button.mini { font-size: 12px; padding: 3px 8px; }
+  .phonetabs { display: flex; flex: 0 0 auto; gap: 4px; margin: 4px 0 0 0; padding: 3px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
+  .phonetab { flex: 1 1 0; min-width: 0; padding: 7px 6px; font-size: 14px; border-radius: 8px; background: transparent; border-color: transparent; color: #c7d0d9; }
+  .phonetab.active { background: #263241; border-color: #3a5a80; color: #fff; font-weight: 600; }
   #detStatus:empty { display: none; }
-  #trainMonitor { margin-top: 4px !important; padding: 6px 8px !important; }
-  #trainMonitor:not(.tm-collapsed) #tmBody { max-height: 30vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  /* The yellow training banner repeats the Training tab / Training Monitor. */
+  #trainStrip { display: none !important; }
+  #trainPaneBtn { display: none !important; }
   .right { flex: 1 1 auto; min-height: 0; overflow: hidden; }
   .right > .row, .right > .small { flex: 0 0 auto; }
-  /* overflow-y:auto lets a flex item shrink to nothing, so keep drawers at their own height (capped). */
-  .right .chatdrawer { flex: 0 0 auto; max-height: 30vh; -webkit-overflow-scrolling: touch; }
+  .right .chatdrawer { flex: 0 0 auto; max-height: 60vh; -webkit-overflow-scrolling: touch; }
   #chat { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-  #talkHead { margin: 2px 0; }
   .right > .small:last-child { display: none; }
+
+  /* Chat tab: only the scrollable chat and the input bar below the tabs. */
+  body.phone-tab-chat .pills, body.phone-tab-chat #detStatus, body.phone-tab-chat #trainMonitor,
+  body.phone-tab-chat #talkHead, body.phone-tab-chat #idxRow, body.phone-tab-chat #apiModelRow,
+  body.phone-tab-chat .right > .chatdrawer { display: none !important; }
+
+  /* Training tab: the full Training Monitor fills the lower pane and scrolls there. */
+  body.phone-tab-training .left { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  body.phone-tab-training .right, body.phone-tab-training .pills, body.phone-tab-training #detStatus { display: none !important; }
+  body.phone-tab-training #trainMonitor, body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; margin-top: 6px !important; }
+  body.phone-tab-training #tmToggleBtn { display: none !important; }
+
+  /* Controls tab: status, detector actions, chat tools, drawers, and model pickers. */
+  body.phone-tab-controls .left { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+  body.phone-tab-controls #trainMonitor { display: none !important; }
+  body.phone-tab-controls .right { flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  body.phone-tab-controls #chat, body.phone-tab-controls #sendRow { display: none !important; }
+  body.phone-tab-controls .right .chatdrawer { max-height: none; }
 }
 </style></head>
-<body><div id="exitBanner">Agent stopped — safe to close this tab.</div>
+<body class="phone-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div class="wrap">
 <div class="left">
   <div class="video">
@@ -223,6 +246,11 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
       <svg id="overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
     </div>
   </div>
+  <div class="phonetabs" id="phoneTabs" role="tablist">
+    <button type="button" class="phonetab" id="tabChat" role="tab" onclick="setPhoneTab('chat')">Chat</button>
+    <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="setPhoneTab('training')">Training</button>
+    <button type="button" class="phonetab" id="tabControls" role="tab" onclick="setPhoneTab('controls')">Controls</button>
+  </div>
   <div class="pills">
     <span class="pill" id="modelPill">model: ...</span>
     <span class="pill" id="ovPill">overlays: 0</span>
@@ -230,7 +258,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
     <span class="pill" id="trtPill" title="On-demand TensorRT YOLOv5n detector">TRT: ...</span>
     <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
-    <button class="mini" id="trainPaneBtn" onclick="toggleTrainMonitor()" aria-pressed="true" title="Show or hide the Training Monitor">Training: on</button>
+    <button class="mini" id="trainPaneBtn" onclick="toggleTrainMonitor()" aria-pressed="true" title="Show or hide the Training Monitor (does not stop training)">Show training</button>
   </div>
   <div class="small" id="detStatus"></div>
 
@@ -239,7 +267,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
       <strong style="font-size:14px;">Training Monitor</strong>
       <span class="pill" id="tmState">Idle</span>
       <span class="small" id="tmJob">No training yet</span>
-      <button class="mini" id="tmToggleBtn" onclick="toggleTrainMonitor()" aria-expanded="true" title="Show or hide the Training Monitor">Hide</button>
+      <button class="mini" id="tmToggleBtn" onclick="toggleTrainMonitor()" aria-expanded="true" title="Hide the Training Monitor (does not stop training)">Hide training</button>
       <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel</button>
     </div>
     <div id="tmBody">
@@ -300,11 +328,11 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <span class="small" id="trainStripText" style="color:#f0d27a; flex: 1;"></span>
     <button class="mini bad" id="cancelTrainBtn" onclick="cancelTraining()">Cancel training</button>
   </div>
-  <div class="row">
+  <div class="row" id="idxRow">
     <label class="small" for="idx">Weight index</label>
     <select id="idx" onchange="switchIndex()"></select>
   </div>
-  <div class="row modelsel">
+  <div class="row modelsel" id="apiModelRow">
     <label class="small" for="apiModelSel">API model</label>
     <select id="apiModelSel" onchange="onApiModelPick()"></select>
     <input id="apiModelCustom" placeholder="custom model id" style="display:none" autocomplete="off">
@@ -312,7 +340,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <span class="small" id="modelSelStatus"></span>
   </div>
   <div id="chat"></div>
-  <div class="row">
+  <div class="row" id="sendRow">
     <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
     <button onclick="send('local')">Send</button>
     <button class="grok apiask" id="askApiBtn" onclick="send('api')">Ask API</button>
@@ -715,6 +743,8 @@ function renderTrainingMonitor(t) {
   }
   var log = document.getElementById('tmLog');
   log.innerText = j && j.message ? j.message : '';
+  TRAIN_PANE_STATUS = t;
+  updateTrainPaneLabel();
 }
 function updateTrainStrip(t) {
   var strip = document.getElementById('trainStrip');
@@ -1826,18 +1856,46 @@ function applyTrainPane(open) {
   var collapsed = (' ' + mon.className + ' ').indexOf(' tm-collapsed ') >= 0;
   if (open && collapsed) mon.className = (' ' + mon.className + ' ').replace(' tm-collapsed ', ' ').replace(/^\s+|\s+$/g, '');
   if (!open && !collapsed) mon.className += ' tm-collapsed';
+  updateTrainPaneLabel();
+}
+var TRAIN_PANE_STATUS = null;
+function trainPaneProgress() {
+  var t = TRAIN_PANE_STATUS;
+  if (!t) return '';
+  var act = t.active || null;
+  if (act) {
+    if (act.steps) return ' (' + (act.step || 0) + '/' + act.steps + ')';
+    return ' (running)';
+  }
+  if ((t.queued || []).length) return ' (queued)';
+  return '';
+}
+// Labels describe visibility only (Show training / Hide training). This never starts, stops,
+// pauses, or disables training or idle learning; it only changes whether the card is displayed.
+function updateTrainPaneLabel() {
+  var open = trainPaneOpen();
+  var prog = trainPaneProgress();
   var btn = document.getElementById('tmToggleBtn');
   if (btn) {
-    btn.innerText = open ? 'Hide' : 'Show';
-    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.innerText = 'Hide training';
+    btn.setAttribute('aria-expanded', 'true');
   }
   var bar = document.getElementById('trainPaneBtn');
   if (bar) {
-    bar.innerText = open ? 'Training: on' : 'Training: off';
+    bar.innerText = open ? 'Hide training' : ('Show training' + prog);
     bar.setAttribute('aria-pressed', open ? 'true' : 'false');
-    var barOn = (' ' + bar.className + ' ').indexOf(' on ') >= 0;
-    if (open && !barOn) bar.className += ' on';
-    if (!open && barOn) bar.className = (' ' + bar.className + ' ').replace(' on ', ' ').replace(/^\s+|\s+$/g, '');
+    bar.title = (open ? 'Hide' : 'Show') + ' the Training Monitor (does not stop training)';
+    var cls = (' ' + bar.className + ' ').replace(' on ', ' ').replace(' running ', ' ');
+    if (open) cls += 'on ';
+    if (prog) cls += 'running ';
+    bar.className = cls.replace(/^\s+|\s+$/g, '');
+  }
+  var tab = document.getElementById('tabTraining');
+  if (tab) {
+    tab.innerText = 'Training' + prog;
+    var tcls = (' ' + tab.className + ' ').replace(' running ', ' ');
+    if (prog) tcls += 'running ';
+    tab.className = tcls.replace(/^\s+|\s+$/g, '');
   }
 }
 function trainPaneOpen() {
@@ -1858,6 +1916,67 @@ initTrainPane();
 window.addEventListener('resize', function() {
   if (storedTrainPane() === null) applyTrainPane(!trainPaneIsPhone());
 });
+
+// Phone tabs (Chat | Training | Controls). Switching tabs only changes what is displayed;
+// it never starts, stops, pauses, or disables training or idle learning.
+var PHONE_TAB_KEY = 'tx1PhoneTab';
+var phoneTabCurrent = 'chat';
+function storedPhoneTab() {
+  try {
+    var v = localStorage.getItem(PHONE_TAB_KEY);
+    if (v === 'chat' || v === 'training' || v === 'controls') return v;
+  } catch (e) {}
+  return 'chat';
+}
+function setPhoneTab(tab, save) {
+  if (tab !== 'training' && tab !== 'controls') tab = 'chat';
+  phoneTabCurrent = tab;
+  var b = document.body;
+  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-controls ', ' ');
+  b.className = (cls + 'phone-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
+  var ids = {chat: 'tabChat', training: 'tabTraining', controls: 'tabControls'};
+  for (var k in ids) {
+    if (!ids.hasOwnProperty(k)) continue;
+    var el = document.getElementById(ids[k]);
+    if (!el) continue;
+    var on = k === tab;
+    var c = (' ' + el.className + ' ').replace(' active ', ' ');
+    if (on) c += 'active ';
+    el.className = c.replace(/^\s+|\s+$/g, '');
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  if (save !== false) {
+    try { localStorage.setItem(PHONE_TAB_KEY, tab); } catch (e) {}
+  }
+  if (tab === 'chat') {
+    var chat = document.getElementById('chat');
+    if (chat) chat.scrollTop = chat.scrollHeight;
+  }
+}
+// Opening Chats, API keys, or Review always lands on the Controls tab on phones,
+// where those drawers are shown.
+function phoneShowControlsForDrawer() {
+  if (trainPaneIsPhone() && phoneTabCurrent !== 'controls') setPhoneTab('controls');
+}
+(function() {
+  var names = ['toggleChats', 'toggleKeys', 'toggleReview'];
+  for (var i = 0; i < names.length; i++) {
+    (function(name) {
+      var orig = window[name];
+      if (typeof orig !== 'function') return;
+      window[name] = function(force) {
+        var wasOpen = false;
+        if (name === 'toggleChats') wasOpen = !!drawerOpen;
+        if (name === 'toggleKeys') wasOpen = !!keysOpen;
+        if (name === 'toggleReview') wasOpen = !!reviewOpen;
+        var opening = (force === undefined) ? !wasOpen : !!force;
+        if (opening) phoneShowControlsForDrawer();
+        return orig.apply(this, arguments);
+      };
+    })(names[i]);
+  }
+})();
+setPhoneTab(storedPhoneTab(), false);
 loadConversation(null);
 refresh();
 refreshTimer = setInterval(refresh, 1500);
