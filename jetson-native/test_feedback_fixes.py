@@ -252,10 +252,11 @@ try:
     html = get("/")
     check("UI Correct removed", "Correct" not in html and "correction'" not in html and "What should it have said" not in html)
     check("UI Good/Bad present", "g.innerText = 'Good'" in html and "b.innerText = 'Bad'" in html)
-    check("UI fix buttons present", all(x in html for x in ["Fix output (Grok)", "Fix output (Claude)",
-                                                           "Fix model (Grok)", "Fix model (Claude)"]))
+    check("UI fix buttons present", "['output', 'Fix output'], ['model', 'Fix model']" in html
+          and "Fix output (Grok)" not in html and "Fix model (Claude)" not in html)
     check("UI Saved as good", "Saved as good" in html)
-    check("UI Ask Grok/Claude kept", "Ask Grok" in html and "Ask Claude" in html)
+    check("UI single Ask button kept", 'id="askApiBtn"' in html and "'Ask ' + providerLabel(apiSel.provider)" in html
+          and "Ask Claude" not in html)
 
     # ---- Python 3.6 AST
     for fn in ("agent_server.py", "agent_router.py", "weight_index.py", "lora_trainer.py"):

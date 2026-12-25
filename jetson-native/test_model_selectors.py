@@ -322,14 +322,15 @@ try:
 
     # ---- UI
     html = get("/")
-    check("UI grok selector", 'id="grokModelSel"' in html and "Grok model" in html)
-    check("UI claude selector", 'id="claudeModelSel"' in html and "Claude model" in html)
-    check("UI custom option", "'Custom...'" in html)
+    check("UI unified API model selector", 'id="apiModelSel"' in html and "API model" in html
+          and 'id="grokModelSel"' not in html and 'id="claudeModelSel"' not in html)
+    check("UI custom option", "'Custom ' + pr.label + ' model...'" in html)
     check("UI saves via /api/models", "'/api/models'" in html)
-    check("UI sends picks with chat and fix", html.count("grok_model: modelSel.grok || null") == 2)
+    check("UI sends selected provider with chat and fix", "provider: askApi ? apiSel.provider : null" in html
+          and "provider: provider, prompt: item.prompt" in html)
     check("UI shows model badge", "function modelMeta" in html and html.count("modelMeta(res)") >= 3)
-    check("UI keeps layout pieces", all(x in html for x in ["Ask Grok", "Ask Claude", "Fix output (Grok)",
-                                                            "Fix model (Claude)", 'id="overlay"', "Good"]))
+    check("UI keeps layout pieces", all(x in html for x in ['id="askApiBtn"', "'Fix output'", "'Fix model'",
+                                                            'id="overlay"', "Good"]))
 
     # ---- Python 3.6 AST
     for fn in ("agent_server.py", "agent_router.py", "weight_index.py", "test_model_selectors.py",

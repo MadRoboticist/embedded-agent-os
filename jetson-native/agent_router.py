@@ -72,13 +72,349 @@ CLAUDE_MODELS = [
 MODEL_PREFS_LOCK = threading.RLock()
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 
+# ---------------------------------------------------------------- config dir / providers
+# All API keys and model prefs live in ~/.config/agent (override with AGENT_CONFIG_DIR).
+PROVIDER_ORDER = ["grok", "claude", "openai", "gemini", "openrouter", "base44"]
+
+OPENAI_MODELS = [
+    {"id": "gpt-5.2", "label": "GPT-5.2"},
+    {"id": "gpt-5", "label": "GPT-5"},
+    {"id": "gpt-5-mini", "label": "GPT-5 mini"},
+    {"id": "gpt-4.1", "label": "GPT-4.1"},
+    {"id": "gpt-4o", "label": "GPT-4o"},
+    {"id": "gpt-4o-mini", "label": "GPT-4o mini"},
+]
+GEMINI_MODELS = [
+    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro"},
+    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash"},
+    {"id": "gemini-2.0-flash", "label": "Gemini 2.0 Flash"},
+]
+OPENROUTER_MODELS = [
+    {"id": "openai/gpt-5.2", "label": "OpenAI GPT-5.2"},
+    {"id": "anthropic/claude-sonnet-4.5", "label": "Anthropic Claude Sonnet 4.5"},
+    {"id": "google/gemini-2.5-pro", "label": "Google Gemini 2.5 Pro"},
+    {"id": "google/gemini-2.5-flash", "label": "Google Gemini 2.5 Flash"},
+    {"id": "x-ai/grok-4", "label": "xAI Grok 4"},
+    {"id": "meta-llama/llama-3.3-70b-instruct", "label": "Meta Llama 3.3 70B"},
+]
+# Base44 InvokeLLM preset ids (docs.base44.com "Supported Models"); "automatic" lets Base44 pick.
+BASE44_MODELS = [
+    {"id": "automatic", "label": "Automatic (Base44 picks)"},
+    {"id": "claude_sonnet_5_6", "label": "Claude Sonnet 5.6"},
+    {"id": "claude_opus_5_6", "label": "Claude Opus 5.6"},
+    {"id": "claude-sonnet-5", "label": "Claude Sonnet 5"},
+    {"id": "gpt_6_2_sol", "label": "GPT-6.2 Sol"},
+    {"id": "gpt_6_luna", "label": "GPT-6 Luna"},
+    {"id": "gemini_3_8_flash", "label": "Gemini 3.8 Flash"},
+    {"id": "gemini_3_1_pro", "label": "Gemini 3.1 Pro"},
+    {"id": "glm_5_2", "label": "GLM 5.2"},
+]
+BASE44_DEFAULT_SERVER = "https://base44.app"
+
+PROVIDERS = {
+    "grok": {
+        "label": "Grok", "group": "xAI Grok", "api": "openai",
+        "url": XAI_URL, "key_file": "xai_key", "env": ["XAI_API_KEY"],
+        "models": GROK_MODELS, "default_model": "grok-4.7",
+    },
+    "claude": {
+        "label": "Claude", "group": "Anthropic Claude", "api": "anthropic",
+        "url": ANTHROPIC_URL, "key_file": "anthropic_key", "env": ["ANTHROPIC_API_KEY"],
+        "models": CLAUDE_MODELS, "default_model": "claude-sonnet-5-6",
+    },
+    "openai": {
+        "label": "OpenAI", "group": "OpenAI", "api": "openai",
+        "url": "https://api.openai.com/v1/chat/completions", "key_file": "openai_key",
+        "env": ["OPENAI_API_KEY"], "models": OPENAI_MODELS, "default_model": "gpt-5.2",
+    },
+    "gemini": {
+        "label": "Gemini", "group": "Google Gemini", "api": "openai",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "key_file": "gemini_key", "env": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        "models": GEMINI_MODELS, "default_model": "gemini-2.5-flash",
+    },
+    "openrouter": {
+        "label": "OpenRouter", "group": "OpenRouter", "api": "openai",
+        "url": "https://openrouter.ai/api/v1/chat/completions", "key_file": "openrouter_key",
+        "env": ["OPENROUTER_API_KEY"], "models": OPENROUTER_MODELS, "default_model": "openai/gpt-5.2",
+    },
+    "base44": {
+        "label": "Base44", "group": "Base44", "api": "base44",
+        "url": "", "key_file": "base44_key", "env": ["BASE44_API_KEY"],
+        "models": BASE44_MODELS, "default_model": "automatic",
+    },
+}
+
+
+def config_dir():
+    env = (os.environ.get("AGENT_CONFIG_DIR") or "").strip()
+    if env:
+        return os.path.expanduser(env)
+    return os.path.expanduser("~/.config/agent")
+
+
+def _ensure_config_dir():
+    d = config_dir()
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def provider_key_path(provider):
+    return os.path.join(config_dir(), PROVIDERS[provider]["key_file"])
+
+
+def base44_config_path():
+    return os.path.join(config_dir(), "base44_config.json")
+
+
+def normalize_provider(provider):
+    p = str(provider or "").strip().lower()
+    aliases = {"xai": "grok", "anthropic": "claude", "google": "gemini", "base_44": "base44"}
+    p = aliases.get(p, p)
+    return p if p in PROVIDERS else None
+
+
+def _read_key_file(provider):
+    path = provider_key_path(provider)
+    try:
+        if os.path.exists(path):
+            with open(path) as f:
+                return f.read().strip()
+    except (IOError, OSError):
+        pass
+    return ""
+
+
+def _env_key(provider):
+    for name in PROVIDERS[provider]["env"]:
+        val = (os.environ.get(name) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def get_provider_key(provider):
+    """Key saved from the API keys menu (file) wins over the environment variable."""
+    provider = normalize_provider(provider)
+    if not provider:
+        return ""
+    return _read_key_file(provider) or _env_key(provider)
+
+
+def _missing_key_error(provider):
+    info = PROVIDERS[provider]
+    return ("No %s API key found. Open the API keys menu in the browser and paste it, or save it with: "
+            "mkdir -p ~/.config/agent && echo '...' > ~/.config/agent/%s && chmod 600 ~/.config/agent/%s"
+            % (info["label"], info["key_file"], info["key_file"]))
+
+
+def mask_key(key):
+    key = (key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "..." + key[-2:]
+    return key[:4] + "..." + key[-4:]
+
+
+def load_base44_config():
+    cfg = {}
+    try:
+        with open(base44_config_path()) as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg = data
+    except (IOError, OSError, ValueError):
+        cfg = {}
+    app_id = str(cfg.get("app_id") or "").strip() or (os.environ.get("BASE44_APP_ID") or "").strip()
+    endpoint = str(cfg.get("endpoint_url") or "").strip() or (os.environ.get("BASE44_API_URL") or "").strip()
+    return {"app_id": app_id, "endpoint_url": endpoint}
+
+
+def base44_endpoint():
+    """Resolve the Base44 InvokeLLM URL, or raise a helpful error."""
+    cfg = load_base44_config()
+    endpoint = cfg["endpoint_url"]
+    app_id = cfg["app_id"]
+    if endpoint:
+        if "{app_id}" in endpoint:
+            if not app_id:
+                raise RuntimeError("Base44 endpoint URL uses {app_id} but no Base44 App ID is set. "
+                                   "Add the App ID in the API keys menu.")
+            endpoint = endpoint.replace("{app_id}", app_id)
+        if not re.match(r"^https?://", endpoint):
+            raise RuntimeError("Base44 endpoint URL must start with http:// or https://")
+        return endpoint
+    if not app_id:
+        raise RuntimeError("Base44 needs your App ID (or a full endpoint URL). Add it in the API keys menu, "
+                           "or set BASE44_APP_ID. The App ID is in your Base44 app's URL / settings.")
+    if not re.match(r"^[A-Za-z0-9_-]{1,128}$", app_id):
+        raise RuntimeError("Base44 App ID looks invalid.")
+    return "%s/api/apps/%s/integration-endpoints/Core/InvokeLLM" % (BASE44_DEFAULT_SERVER, app_id)
+
+
+def provider_ready(provider):
+    provider = normalize_provider(provider)
+    if not provider or not get_provider_key(provider):
+        return False
+    if provider == "base44":
+        try:
+            base44_endpoint()
+        except RuntimeError:
+            return False
+    return True
+
+
+def keys_status():
+    """Masked key status for every provider. Never includes a raw key."""
+    out = {}
+    for p in PROVIDER_ORDER:
+        file_key = _read_key_file(p)
+        env_key = _env_key(p)
+        key = file_key or env_key
+        source = "file" if file_key else ("env" if env_key else "none")
+        extra = {}
+        if p == "base44":
+            extra = load_base44_config()
+        out[p] = {
+            "label": PROVIDERS[p]["label"],
+            "configured": bool(key),
+            "source": source,
+            "masked": mask_key(key),
+            "ready": provider_ready(p),
+            "extra": extra,
+        }
+    return {"ok": True, "providers": out}
+
+
+def _atomic_write_secret(path, text):
+    directory = _ensure_config_dir()
+    fd, tmp = tempfile.mkstemp(prefix=".key.", suffix=".tmp", dir=directory)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _save_base44_extra(app_id=None, endpoint_url=None):
+    if app_id is None and endpoint_url is None:
+        return None
+    cfg = {}
+    try:
+        with open(base44_config_path()) as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg = data
+    except (IOError, OSError, ValueError):
+        cfg = {}
+    if app_id is not None:
+        app_id = str(app_id).strip()
+        if app_id and not re.match(r"^[A-Za-z0-9_-]{1,128}$", app_id):
+            return "invalid Base44 App ID"
+        cfg["app_id"] = app_id
+    if endpoint_url is not None:
+        endpoint_url = str(endpoint_url).strip()
+        if endpoint_url and not re.match(r"^https?://\S+$", endpoint_url):
+            return "Base44 endpoint URL must start with http:// or https://"
+        cfg["endpoint_url"] = endpoint_url
+    _ensure_config_dir()
+    _atomic_write_json(base44_config_path(), cfg)
+    return None
+
+
+def _apply_key_update(provider, spec):
+    provider = normalize_provider(provider)
+    if not provider:
+        return "unknown provider"
+    if isinstance(spec, str):
+        spec = {"key": spec}
+    if not isinstance(spec, dict):
+        return "invalid key entry for %s" % provider
+    if spec.get("clear"):
+        path = provider_key_path(provider)
+        try:
+            if os.path.exists(path):
+                os.unlink(path)
+        except OSError as e:
+            return "could not clear %s key: %s" % (provider, e)
+    else:
+        key = spec.get("key")
+        if key is not None and not isinstance(key, str):
+            key = str(key)
+        if isinstance(key, str) and key.strip():
+            key = key.strip()
+            if len(key) > 4096 or re.search(r"\s", key):
+                return "invalid %s key (contains spaces or is too long)" % provider
+            _atomic_write_secret(provider_key_path(provider), key + "\n")
+    if provider == "base44":
+        err = _save_base44_extra(spec.get("app_id"), spec.get("endpoint_url"))
+        if err:
+            return err
+    return None
+
+
+def save_keys(data):
+    """POST /api/keys body: {provider, key, clear, app_id, endpoint_url} or {keys: {provider: {...}|str}}.
+    Returns keys_status() with ok flag. Never echoes raw keys."""
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "invalid body"}
+    updates = []
+    if isinstance(data.get("keys"), dict):
+        for p, spec in data["keys"].items():
+            updates.append((p, spec))
+    if data.get("provider"):
+        updates.append((data.get("provider"), data))
+    if not updates:
+        return {"ok": False, "error": "provider or keys required"}
+    for p, spec in updates:
+        if not normalize_provider(p):
+            out = keys_status()
+            out.update({"ok": False, "error": "unknown provider: %s" % str(p)[:40]})
+            return out
+        if isinstance(spec, dict) and spec.get("key") not in (None, "") and not isinstance(spec.get("key"), str):
+            pass
+    try:
+        for p, spec in updates:
+            err = _apply_key_update(p, spec)
+            if err:
+                out = keys_status()
+                out.update({"ok": False, "error": err})
+                return out
+    except (IOError, OSError) as e:
+        out = keys_status()
+        out.update({"ok": False, "error": "could not save key: %s" % e})
+        return out
+    out = keys_status()
+    out["saved"] = True
+    return out
+
+
+MODEL_PREFS_LOCK = threading.RLock()
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+
 # ---------------------------------------------------------------- model selection
-# David's Grok / Claude picks are saved to ~/.config/agent/model_prefs.json.
-# Selecting a model never calls Grok or Claude; it only changes which model an
-# explicit /grok, /claude, Ask button, or fix button uses.
+# David's API model picks are saved to ~/.config/agent/model_prefs.json.
+# Selecting a model never calls any external API; it only changes which model an
+# explicit /grok, /claude, /openai, /api ... command, the Ask button, or a fix button uses.
 
 def model_prefs_path():
-    return os.path.expanduser("~/.config/agent/model_prefs.json")
+    return os.path.join(config_dir(), "model_prefs.json")
 
 
 def valid_model_id(value):
@@ -87,20 +423,28 @@ def valid_model_id(value):
     return bool(_MODEL_ID_RE.match(value.strip()))
 
 
-def _load_model_prefs():
-    path = model_prefs_path()
+def _read_prefs_raw():
     try:
-        with open(path) as f:
+        with open(model_prefs_path()) as f:
             data = json.load(f)
     except (IOError, OSError, ValueError):
         return {}
-    if not isinstance(data, dict):
-        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _load_model_prefs():
+    data = _read_prefs_raw()
     out = {}
-    for key in ("grok_model", "claude_model"):
-        val = data.get(key)
+    for p in PROVIDER_ORDER:
+        val = data.get(p + "_model")
         if isinstance(val, str) and valid_model_id(val):
-            out[key] = val.strip()
+            out[p + "_model"] = val.strip()
+    ap = normalize_provider(data.get("active_provider")) if isinstance(data.get("active_provider"), str) else None
+    if ap:
+        out["active_provider"] = ap
+    am = data.get("active_model")
+    if isinstance(am, str) and valid_model_id(am):
+        out["active_model"] = am.strip()
     return out
 
 
@@ -110,13 +454,38 @@ def _default_grok_model(with_image=False):
     return XAI_MODEL
 
 
-def get_selected_models():
-    """Return (grok_model, claude_model): saved pick, else env var, else default."""
+def _default_provider_model(provider, with_image=False):
+    if provider == "grok":
+        return _default_grok_model(with_image)
+    if provider == "claude":
+        return os.environ.get("ANTHROPIC_MODEL") or os.environ.get("CLAUDE_MODEL") or CLAUDE_MODEL
+    env_names = {"openai": "OPENAI_MODEL", "gemini": "GEMINI_MODEL", "openrouter": "OPENROUTER_MODEL",
+                 "base44": "BASE44_MODEL"}
+    env_val = (os.environ.get(env_names.get(provider, "")) or "").strip()
+    if env_val and valid_model_id(env_val):
+        return env_val
+    return PROVIDERS[provider]["default_model"]
+
+
+def get_provider_model(provider, with_image=False):
+    provider = normalize_provider(provider) or "grok"
     with MODEL_PREFS_LOCK:
         prefs = _load_model_prefs()
-    grok = prefs.get("grok_model") or _default_grok_model(False)
-    claude = prefs.get("claude_model") or CLAUDE_MODEL
-    return grok, claude
+    return prefs.get(provider + "_model") or _default_provider_model(provider, with_image)
+
+
+def get_selected_models():
+    """Return (grok_model, claude_model): saved pick, else env var, else default."""
+    return get_provider_model("grok"), get_provider_model("claude")
+
+
+def get_active_selection():
+    """Return (active_provider, active_model) for the unified API model selector."""
+    with MODEL_PREFS_LOCK:
+        prefs = _load_model_prefs()
+    provider = prefs.get("active_provider") or "grok"
+    model = prefs.get(provider + "_model") or prefs.get("active_model") or _default_provider_model(provider)
+    return provider, model
 
 
 def _model_choices(curated, current):
@@ -129,11 +498,28 @@ def _model_choices(curated, current):
 
 def model_selection_status():
     grok, claude = get_selected_models()
+    active_provider, active_model = get_active_selection()
+    providers = []
+    for p in PROVIDER_ORDER:
+        cur = get_provider_model(p)
+        providers.append({
+            "id": p,
+            "label": PROVIDERS[p]["label"],
+            "group": PROVIDERS[p]["group"],
+            "model": cur,
+            "models": _model_choices(PROVIDERS[p]["models"], cur),
+            "configured": bool(get_provider_key(p)),
+            "ready": provider_ready(p),
+        })
     return {
         "grok_model": grok,
         "claude_model": claude,
         "grok_models": _model_choices(GROK_MODELS, grok),
         "claude_models": _model_choices(CLAUDE_MODELS, claude),
+        "active_provider": active_provider,
+        "active_model": active_model,
+        "active_label": PROVIDERS[active_provider]["label"],
+        "providers": providers,
         "model_prefs_path": model_prefs_path(),
     }
 
@@ -159,25 +545,51 @@ def _atomic_write_json(path, obj):
         raise
 
 
-def save_model_selection(grok_model=None, claude_model=None):
-    """Persist picks. Returns the updated model_selection_status() with ok=True,
-    or {"ok": False, "error": ...} for invalid input."""
+def save_model_selection(grok_model=None, claude_model=None, active_provider=None, active_model=None,
+                         provider=None, model=None, **provider_models):
+    """Persist picks. Accepts legacy grok_model / claude_model, the unified
+    active_provider + active_model, provider + model, or <provider>_model kwargs.
+    Returns the updated model_selection_status() with ok=True, or {"ok": False, "error": ...}."""
     updates = {}
-    if grok_model is not None:
-        if not valid_model_id(grok_model):
-            return {"ok": False, "error": "invalid grok_model"}
-        updates["grok_model"] = grok_model.strip()
-    if claude_model is not None:
-        if not valid_model_id(claude_model):
-            return {"ok": False, "error": "invalid claude_model"}
-        updates["claude_model"] = claude_model.strip()
+    legacy = {"grok_model": grok_model, "claude_model": claude_model}
+    for k, v in provider_models.items():
+        if k.endswith("_model") and k[:-6] in PROVIDERS:
+            legacy[k] = v
+    for k, v in legacy.items():
+        if v is None:
+            continue
+        if not valid_model_id(v):
+            return {"ok": False, "error": "invalid %s" % k}
+        updates[k] = v.strip()
+    if provider is not None or (active_provider is None and model is not None and active_model is None):
+        active_provider = provider if provider is not None else active_provider
+        if active_model is None:
+            active_model = model
+    if active_provider is not None:
+        ap = normalize_provider(active_provider)
+        if not ap:
+            return {"ok": False, "error": "unknown provider: %s" % str(active_provider)[:40]}
+        updates["active_provider"] = ap
+        if active_model not in (None, ""):
+            if not valid_model_id(active_model):
+                return {"ok": False, "error": "invalid active_model"}
+            updates["active_model"] = active_model.strip()
+            updates[ap + "_model"] = active_model.strip()
+    elif active_model is not None:
+        return {"ok": False, "error": "active_provider required with active_model"}
     if not updates:
-        return {"ok": False, "error": "grok_model or claude_model required"}
+        return {"ok": False, "error": "grok_model, claude_model, or active_provider required"}
     with MODEL_PREFS_LOCK:
-        prefs = _load_model_prefs()
-        prefs.update(updates)
+        raw = _read_prefs_raw()
+        raw.update(updates)
+        # Keep active_model in sync with the active provider's saved pick.
+        ap = normalize_provider(raw.get("active_provider")) or "grok"
+        if ap + "_model" in raw and valid_model_id(raw.get(ap + "_model")):
+            raw["active_model"] = raw[ap + "_model"]
+        elif "active_provider" in updates:
+            raw["active_model"] = _default_provider_model(ap)
         try:
-            _atomic_write_json(model_prefs_path(), prefs)
+            _atomic_write_json(model_prefs_path(), raw)
         except (IOError, OSError) as e:
             return {"ok": False, "error": "could not save model selection: %s" % e}
     out = model_selection_status()
@@ -191,8 +603,8 @@ def resolve_call_model(provider, grok_model=None, claude_model=None, model=None,
 
     Raises ValueError for an invalid override id.
     """
-    provider = (provider or "").strip().lower()
-    specific = grok_model if provider == "grok" else claude_model
+    provider = normalize_provider(provider) or (provider or "").strip().lower()
+    specific = grok_model if provider == "grok" else (claude_model if provider == "claude" else None)
     override = specific if specific not in (None, "") else model
     if override not in (None, ""):
         if not valid_model_id(override):
@@ -203,10 +615,12 @@ def resolve_call_model(provider, grok_model=None, claude_model=None, model=None,
     if provider == "grok":
         if prefs.get("grok_model"):
             return prefs["grok_model"]
-        if with_image and XAI_VISION_MODEL:
+        if with_image and XAI_VISION_MODEL and not os.environ.get("XAI_MODEL"):
             return XAI_VISION_MODEL
         return XAI_MODEL
-    return prefs.get("claude_model") or CLAUDE_MODEL
+    if provider not in PROVIDERS:
+        return prefs.get("claude_model") or CLAUDE_MODEL
+    return prefs.get(provider + "_model") or _default_provider_model(provider)
 
 
 # llama-server handles one slot on the TX1; serialize route/swap/execute.
@@ -1686,10 +2100,9 @@ def user_text_for_budget(user_content, text):
 
 def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=None, model=None):
     """Explicit-only cloud call. Caller must have checked wants_grok()."""
-    if not os.path.exists(XAI_KEY_PATH):
-        raise RuntimeError("No xAI key at %s" % XAI_KEY_PATH)
-    with open(XAI_KEY_PATH) as f:
-        key = f.read().strip()
+    key = get_provider_key("grok")
+    if not key:
+        raise RuntimeError(_missing_key_error("grok"))
     system = (
         "You are helping a small robot running on a Jetson TX1. "
         "Answer briefly and practically."
@@ -1727,18 +2140,10 @@ def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=N
 
 
 def _get_anthropic_key():
-    env_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
-    if env_key:
-        return env_key
-    if os.path.exists(ANTHROPIC_KEY_PATH):
-        with open(ANTHROPIC_KEY_PATH) as f:
-            key = f.read().strip()
-        if key:
-            return key
-    raise RuntimeError(
-        "No Anthropic API key found. Set ANTHROPIC_API_KEY or save it with: "
-        "mkdir -p ~/.config/agent && echo 'sk-ant-...' > ~/.config/agent/anthropic_key && chmod 600 ~/.config/agent/anthropic_key"
-    )
+    key = get_provider_key("claude")
+    if key:
+        return key
+    raise RuntimeError(_missing_key_error("claude"))
 
 
 def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg=None, model=None):
@@ -1817,17 +2222,18 @@ def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg
 
 def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 history=None, image_jpeg=None, vlm_mode=None, ask_claude_flag=False,
-                grok_model=None, claude_model=None, model=None):
+                grok_model=None, claude_model=None, model=None, ask_api_flag=False,
+                provider=None):
     """Full loop. Returns a dict suitable for JSON."""
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
     text = (text or "").strip()
-    explicit_claude = wants_claude(text, ask_claude_flag)
-    explicit_grok = (not explicit_claude) and wants_grok(text, ask_grok_flag)
-    explicit_cloud = explicit_claude or explicit_grok
-    if explicit_claude:
-        clean = strip_claude_prefix(text)
-    elif explicit_grok:
-        clean = strip_grok_prefix(text)
+    target = explicit_external_provider(text, ask_grok_flag, ask_claude_flag, ask_api_flag, provider)
+    explicit_claude = target == "claude"
+    explicit_grok = target == "grok"
+    explicit_other = target is not None and target not in ("grok", "claude")
+    explicit_cloud = target is not None
+    if explicit_cloud:
+        clean = strip_slash_command(text)
     else:
         clean = text
     if not clean:
@@ -1893,6 +2299,47 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 "model": claude_used,
                 "index": index_id,
                 "use_vision": claude_vision,
+                "vlm_mode": is_vlm,
+                "route_method": decision.get("method"),
+                "context_messages": cloud_ctx,
+                "history_messages_used": max(0, cloud_ctx - 1),
+                "auto_created_index": bool(decision.get("auto_created_index")),
+                "auto_created_id": decision.get("auto_created_id"),
+                "auto_created_description": decision.get("auto_created_description"),
+                "error": error,
+            }
+
+        if explicit_other:
+            other_vision = use_vision or bool(image_jpeg) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+            other_used = None
+            cloud_ctx = len(pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)) + 1
+            try:
+                other_used = resolve_call_model(target, model=model, with_image=bool(other_vision and image_jpeg))
+                reply, overlays = ask_external(target, clean, detections, other_vision, history,
+                                               image_jpeg=image_jpeg, model=other_used)
+                error = None
+            except Exception as e:
+                reply = "%s request failed: %s" % (_provider_label(target), e)
+                overlays = []
+                error = str(e)
+            if other_used:
+                weight_index.log_example(index_id, {
+                    "type": target,
+                    "model": other_used,
+                    "prompt": clean,
+                    "response": reply,
+                    "overlays": overlays,
+                    "use_vision": other_vision,
+                    "detections": _detections_text(detections) if other_vision else "",
+                })
+            return {
+                "reply": reply,
+                "overlays": overlays,
+                "source": target,
+                "provider": target,
+                "model": other_used,
+                "index": index_id,
+                "use_vision": other_vision,
                 "vlm_mode": is_vlm,
                 "route_method": decision.get("method"),
                 "context_messages": cloud_ctx,
@@ -1990,32 +2437,268 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
         }
 
 
+# ---------------------------------------------------------------- unified external providers
+# One dispatch path for every external API provider (grok, claude, openai, gemini,
+# openrouter, base44). External APIs are only called for an explicit Ask button,
+# slash command (/api, /grok, /claude, /openai, /gemini, /openrouter, /base44),
+# Fix output, or Fix model.
+
+SLASH_COMMANDS = ["/openrouter", "/openai", "/gemini", "/base44", "/claude", "/grok", "/api"]
+
+
+def _slash_match(text, cmd):
+    t = (text or "").strip().lower()
+    if not t.startswith(cmd):
+        return False
+    rest = t[len(cmd):]
+    return rest == "" or rest[0] in " \t:,-"
+
+
+def slash_provider(text):
+    """Provider named by a leading slash command, 'active' for /api, else None."""
+    for cmd in SLASH_COMMANDS:
+        if _slash_match(text, cmd):
+            name = cmd[1:]
+            return "active" if name == "api" else name
+    return None
+
+
+def strip_slash_command(text):
+    t = (text or "").strip()
+    for cmd in SLASH_COMMANDS:
+        if _slash_match(t, cmd):
+            return t[len(cmd):].lstrip(" :,-")
+    return t
+
+
+def explicit_external_provider(text, ask_grok_flag=False, ask_claude_flag=False,
+                               ask_api_flag=False, provider=None):
+    """Which external provider an explicit request targets, or None for the local model."""
+    sp = slash_provider(text)
+    if sp == "active":
+        return get_active_selection()[0]
+    if sp:
+        return sp
+    if ask_claude_flag:
+        return "claude"
+    if ask_grok_flag:
+        return "grok"
+    if provider:
+        p = normalize_provider(provider)
+        if p:
+            return p
+    if ask_api_flag:
+        return get_active_selection()[0]
+    return None
+
+
+def _openai_style_text(result, label):
+    try:
+        choice = result["choices"][0]
+        msg = choice.get("message") or {}
+        content = msg.get("content")
+        if isinstance(content, list):
+            content = "".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
+        finish = choice.get("finish_reason")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise RuntimeError("unexpected %s reply: %s" % (label, str(result)[:200]))
+    content = (content or "").strip()
+    if not content:
+        raise RuntimeError("%s returned empty content (finish_reason=%s)" % (label, finish))
+    return content, finish
+
+
+def _base44_text(result):
+    """InvokeLLM returns a string, or an object when response_json_schema is used."""
+    val = result
+    if isinstance(result, dict):
+        for k in ("response", "output", "result", "text", "content", "data"):
+            if k in result and result[k] not in (None, ""):
+                val = result[k]
+                break
+    if isinstance(val, (dict, list)):
+        return json.dumps(val)
+    return str(val or "").strip()
+
+
+def _post_json_text(url, payload, headers=None, timeout=120):
+    """POST JSON, return parsed JSON or the raw string body."""
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        raise RuntimeError("HTTP %s from %s %s" % (e.code, url, detail))
+    try:
+        return json.loads(body)
+    except ValueError:
+        return body
+
+
+def call_external_provider(provider, prompt, system=None, image_jpeg=None, history=None, model=None,
+                           max_tokens=900, json_mode=False, temperature=0.2, use_vision=False,
+                           detections=None, timeout=None):
+    """Unified explicit call to any supported external provider. Returns raw reply text.
+
+    prompt may be a plain string. history is a list of {"role", "content"} chat turns.
+    """
+    LAST_FINISH.reason = None
+    provider = normalize_provider(provider)
+    if not provider:
+        raise RuntimeError("unknown API provider")
+    info = PROVIDERS[provider]
+    label = info["label"]
+    key = get_provider_key(provider)
+    if not key:
+        raise RuntimeError(_missing_key_error(provider))
+    if not model:
+        model = resolve_call_model(provider, with_image=bool(image_jpeg))
+    system = system or "You are helping a small robot running on a Jetson TX1. Answer briefly and practically."
+    hist = pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET) if history else []
+    user_text = prompt
+
+    if info["api"] == "anthropic":
+        messages = []
+        for h in hist:
+            role = h["role"]
+            content_str = h["content"]
+            if messages and messages[-1]["role"] == role:
+                messages[-1]["content"] = messages[-1]["content"] + "\n" + content_str
+            else:
+                messages.append({"role": role, "content": content_str})
+        if messages and messages[0]["role"] != "user":
+            messages = messages[1:]
+        if image_jpeg:
+            content = [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                             "data": base64.b64encode(image_jpeg).decode("ascii")}},
+                {"type": "text", "text": user_text},
+            ]
+        else:
+            content = user_text
+        if messages and messages[-1]["role"] == "user":
+            messages.append({"role": "assistant", "content": "Understood."})
+        messages.append({"role": "user", "content": content})
+        data = {"model": model, "max_tokens": max_tokens, "system": system, "messages": messages}
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        result = _post_json(info["url"], data, headers=headers, timeout=timeout or 240)
+        parts = []
+        for b in (result.get("content") or []) if isinstance(result, dict) else []:
+            if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
+                parts.append(b["text"])
+        raw = "\n".join(parts).strip()
+        if isinstance(result, dict):
+            LAST_FINISH.reason = result.get("stop_reason")
+        if not raw:
+            raise RuntimeError("unexpected Claude reply: %s" % str(result)[:200])
+        return raw
+
+    if info["api"] == "base44":
+        url = base44_endpoint()
+        lines = [system, ""]
+        for h in hist:
+            lines.append("%s: %s" % ("User" if h["role"] == "user" else "Assistant", h["content"]))
+        lines.append("User: %s" % user_text)
+        if hist:
+            lines.append("Assistant:")
+        data = {"prompt": "\n".join(lines)}
+        if model and model != "automatic":
+            data["model"] = model
+        if json_mode:
+            data["response_json_schema"] = {
+                "type": "object",
+                "properties": {
+                    "training_examples": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"prompt": {"type": "string"}, "ideal_reply": {"type": "string"}},
+                        },
+                    },
+                },
+            }
+        if image_jpeg:
+            data["file_urls"] = [_image_data_uri(image_jpeg)]
+        headers = {"Authorization": "Bearer " + key}
+        cfg = load_base44_config()
+        if cfg.get("app_id"):
+            headers["X-App-Id"] = cfg["app_id"]
+        result = _post_json_text(url, data, headers=headers, timeout=timeout or 240)
+        raw = _base44_text(result)
+        if not raw:
+            raise RuntimeError("Base44 returned an empty reply")
+        return raw
+
+    # OpenAI-compatible chat completions: grok, openai, gemini, openrouter.
+    messages = [{"role": "system", "content": system}]
+    messages.extend(hist)
+    if image_jpeg:
+        content = [
+            {"type": "image_url", "image_url": {"url": _image_data_uri(image_jpeg)}},
+            {"type": "text", "text": user_text},
+        ]
+    else:
+        content = user_text
+    messages.append({"role": "user", "content": content})
+    data = {"model": model, "messages": messages}
+    if provider == "openai":
+        # GPT-5 family only accepts the default temperature.
+        if not str(model).startswith("gpt-5"):
+            data["temperature"] = temperature
+        data["max_completion_tokens"] = max_tokens
+    else:
+        data["temperature"] = temperature
+        if provider != "grok":
+            data["max_tokens"] = max_tokens
+    if json_mode:
+        data["response_format"] = {"type": "json_object"}
+    headers = {"Authorization": "Bearer " + key}
+    if provider == "openrouter":
+        headers["X-Title"] = "TX1 Local Agent"
+    result = _post_json(info["url"], data, headers=headers, timeout=timeout or 240)
+    content, finish = _openai_style_text(result, label)
+    LAST_FINISH.reason = finish
+    return content
+
+
+def ask_external(provider, text, detections=None, use_vision=False, history=None, image_jpeg=None, model=None):
+    """Explicit Ask for providers other than Grok / Claude. Returns (reply, overlays)."""
+    system = "You are helping a small robot running on a Jetson TX1. Answer briefly and practically."
+    attach = bool(image_jpeg) and (use_vision or bool(image_jpeg))
+    if use_vision or attach:
+        system = system + "\n" + OVERLAY_INSTRUCTIONS
+    user_text = text
+    det_list = (detections or {}).get("detections") if isinstance(detections, dict) else detections
+    if det_list or (use_vision and not attach):
+        user_text += "\n[" + _detections_text(detections) + "]"
+    raw = call_external_provider(provider, user_text, system=system, image_jpeg=image_jpeg if attach else None,
+                                 history=history, model=model, max_tokens=512, temperature=0.3)
+    return parse_overlays(raw)
+
+
 # ---------------------------------------------------------------- supervised fixes
 # Grok / Claude are called here ONLY from an explicit fix button click
 # (POST /api/fix). Rating a reply "Bad" never calls them.
 
 
 def _get_xai_key():
-    if os.path.exists(XAI_KEY_PATH):
-        with open(XAI_KEY_PATH) as f:
-            key = f.read().strip()
-        if key:
-            return key
-    raise RuntimeError(
-        "No Grok (xAI) API key found. Save it on the Jetson with: "
-        "mkdir -p ~/.config/agent && echo 'xai-...' > ~/.config/agent/xai_key && chmod 600 ~/.config/agent/xai_key"
-    )
+    key = get_provider_key("grok")
+    if key:
+        return key
+    raise RuntimeError(_missing_key_error("grok"))
 
 
 def provider_key_available(provider):
     try:
-        if provider == "grok":
-            _get_xai_key()
-        elif provider == "claude":
-            _get_anthropic_key()
-        else:
-            return False
-        return True
+        return bool(get_provider_key(provider))
     except Exception:
         return False
 
@@ -2024,86 +2707,19 @@ LAST_FINISH = threading.local()
 
 
 def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900, model=None, json_mode=False):
-    """Single explicit call to Grok or Claude. Returns the raw text reply.
+    """Single explicit call to any external API provider (Grok, Claude, OpenAI, Gemini,
+    OpenRouter, Base44). Returns the raw text reply.
 
     Grok reasoning models spend part of their budget thinking, so Grok is not
-    capped with max_tokens (same as ask_grok). json_mode asks Grok for a JSON object.
+    capped with max_tokens (same as ask_grok). json_mode asks for a JSON object.
     """
-    LAST_FINISH.reason = None
-    provider = (provider or "").strip().lower()
-    if provider == "grok":
-        key = _get_xai_key()
-        if image_jpeg:
-            content = [
-                {"type": "image_url", "image_url": {"url": _image_data_uri(image_jpeg)}},
-                {"type": "text", "text": user_text},
-            ]
-            if not model:
-                model = resolve_call_model("grok", with_image=True)
-        else:
-            content = user_text
-            if not model:
-                model = resolve_call_model("grok", with_image=False)
-        data = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": content},
-            ],
-            "temperature": 0.2,
-        }
-        if json_mode:
-            data["response_format"] = {"type": "json_object"}
-        result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=120)
-        try:
-            choice = result["choices"][0]
-            LAST_FINISH.reason = choice.get("finish_reason")
-            content = (choice["message"].get("content") or "").strip()
-        except (KeyError, IndexError, TypeError, AttributeError):
-            raise RuntimeError("unexpected Grok reply: %s" % str(result)[:200])
-        if not content:
-            raise RuntimeError("Grok returned empty content (finish_reason=%s)" % LAST_FINISH.reason)
-        return content
-
-    if provider == "claude":
-        key = _get_anthropic_key()
-        if image_jpeg:
-            content = [
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": base64.b64encode(image_jpeg).decode("ascii"),
-                    },
-                },
-                {"type": "text", "text": user_text},
-            ]
-        else:
-            content = user_text
-        # No "temperature": Claude 4.7 and later return 400 for a non-default value.
-        data = {
-            "model": model or resolve_call_model("claude"),
-            "max_tokens": max_tokens,
-            "system": system,
-            "messages": [{"role": "user", "content": content}],
-        }
-        headers = {
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-        result = _post_json(ANTHROPIC_URL, data, headers=headers, timeout=240)
-        parts = []
-        for b in result.get("content") or []:
-            if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
-                parts.append(b["text"])
-        raw = "\n".join(parts).strip()
-        if not raw:
-            raise RuntimeError("unexpected Claude reply: %s" % str(result)[:200])
-        return raw
-
-    raise RuntimeError("provider must be grok or claude")
+    provider = normalize_provider(provider) or (provider or "").strip().lower()
+    if provider not in PROVIDERS:
+        raise RuntimeError("provider must be one of: %s" % ", ".join(PROVIDER_ORDER))
+    timeout = 120 if provider == "grok" else 240
+    return call_external_provider(provider, user_text, system=system, image_jpeg=image_jpeg,
+                                  model=model, max_tokens=max_tokens, json_mode=json_mode,
+                                  temperature=0.2, timeout=timeout)
 
 
 def _extract_json_object(text):
@@ -2132,6 +2748,9 @@ def _index_is_visual(entry, prompt):
 
 
 def _provider_label(provider):
+    p = normalize_provider(provider)
+    if p:
+        return PROVIDERS[p]["label"]
     return "Grok" if provider == "grok" else "Claude"
 
 
@@ -2466,9 +3085,9 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
 def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None,
                   model=None):
     mode = (mode or "").strip().lower()
-    provider = (provider or "").strip().lower()
-    if provider not in ("grok", "claude"):
-        return {"ok": False, "error": "provider must be grok or claude"}
+    provider = normalize_provider(provider) or (provider or "").strip().lower()
+    if provider not in PROVIDERS:
+        return {"ok": False, "error": "provider must be one of: %s" % ", ".join(PROVIDER_ORDER)}
     if model not in (None, ""):
         if not valid_model_id(model):
             return {"ok": False, "mode": mode, "provider": provider,
