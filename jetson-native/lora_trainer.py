@@ -17,6 +17,7 @@ Python 3.6 compatible. Stdlib only.
 """
 import os
 import re
+import math
 import sys
 import json
 import time
@@ -144,6 +145,8 @@ def record_progress(job, pr, hp=None, num_samples=None, elapsed=None):
         job["alpha"] = pr.get("alpha", hp.get("alpha", job.get("alpha")))
         job["step"] = step or job.get("step", 0)
         job["steps"] = pr.get("steps", job.get("steps", 0))
+        if pr.get("accum") is not None:
+            job["accum"] = pr.get("accum")
         if loss is not None:
             job["loss"] = loss
         if pr.get("loss_start") is not None:
@@ -165,7 +168,7 @@ def last_done_job():
         keys = ("job_id", "kind", "provider", "index", "state", "message", "step", "steps", "loss",
                 "loss_start", "loss_history", "sample_idx", "num_samples", "pass_num", "pass_avg",
                 "pass1_avg", "prev_pass_avg", "grad_norm", "lr", "rank", "alpha", "started", "finished",
-                "error", "resumes", "source", "zoom_retry", "crop_box")
+                "error", "resumes", "source", "zoom_retry", "crop_box", "accum", "passes")
         out = dict((k, best.get(k)) for k in keys)
         try:
             end = best.get("finished_ts") or time.time()
@@ -515,7 +518,12 @@ def select_fix_model_batch(pairs, new_count=None, focus_pairs=None, max_batch=No
 
 
 def fix_model_steps(batch_len, requested_steps):
-    """Steps for a Fix model run: at least 2 full passes over the batch."""
+    """Sample-evaluation budget for a Fix model run: at least 2 full passes.
+
+    This is the historical accum=1 step count (one sample per step).
+    run_training converts it to optimizer steps with scale_optimizer_steps()
+    once --accum is known.
+    """
     max_steps = max(2, _env_int("AGENT_TRAIN_MAX_STEPS", 40))
     try:
         req = int(requested_steps or 0)
@@ -523,6 +531,99 @@ def fix_model_steps(batch_len, requested_steps):
         req = 0
     want = max(2 * int(batch_len or 0), req)
     return max(2, min(max_steps, want))
+
+
+# Minimum optimizer steps when gradient accumulation is on and the batch has
+# at least 3 samples (see scale_optimizer_steps).
+MIN_ACCUM_OPT_STEPS = 6
+# Cap for the accumulation-scaled learning rate (AGENT_TRAIN_MAX_LR overrides).
+DEFAULT_MAX_TRAIN_LR = 0.0012
+
+
+def scale_optimizer_steps(raw_steps, n_samples, eff_accum, min_passes=2.0, max_passes=5.0):
+    """Convert a sample-evaluation budget into optimizer steps for --accum.
+
+    raw_steps is the old accum=1 count (one sample per optimizer step).
+    With gradient accumulation each optimizer step evaluates eff_accum
+    samples, so the optimizer step count is scaled down. The result is then
+    clamped so training covers about min_passes..max_passes full passes over
+    the batch: enough to learn a correction (up to 4 passes on small fix
+    batches, matching the old sample budget), but never the 6+ epochs that
+    --accum 4 caused when the old step count was left unchanged.
+
+    When eff_accum >= 2 and the batch has at least 3 samples, the result is
+    floored at 6 optimizer steps. Live SmolVLM-500M checks showed that fewer
+    averaged updates under-train small batches (3-8 samples), while 6 steps
+    for 3-8 samples and 8 steps for 16 samples learned fully.
+    """
+    n = max(1, int(n_samples or 1))
+    a = max(1, int(eff_accum or 1))
+    try:
+        raw = int(raw_steps or 0)
+    except (TypeError, ValueError):
+        raw = 0
+    if raw < 1:
+        raw = 1
+    lo_evals = float(min_passes) * n
+    hi_evals = float(max_passes) * n
+    target = float(raw)
+    if target < lo_evals:
+        target = lo_evals
+    if target > hi_evals:
+        target = hi_evals
+    opt = int(math.ceil(target / float(a) - 1e-9))
+    opt_min = max(1, int(math.ceil(lo_evals / float(a) - 1e-9)))
+    opt_max = max(1, int(math.floor(hi_evals / float(a) + 1e-9)))
+    if opt_max < opt_min:
+        opt_max = opt_min
+    opt = max(opt_min, min(opt_max, max(1, opt)))
+    if a >= 2 and n >= 3 and opt < MIN_ACCUM_OPT_STEPS:
+        opt = MIN_ACCUM_OPT_STEPS
+    max_steps = max(1, _env_int("AGENT_TRAIN_MAX_STEPS", 40))
+    if opt > max_steps:
+        opt = max_steps
+    return max(1, opt)
+
+
+def scale_lr_for_accum(base_lr, eff_accum):
+    """Scale the learning rate with gradient accumulation.
+
+    Each optimizer step averages eff_accum samples, and the optimizer step
+    count is scaled down to keep ~2-4 passes, so the per-step update has to
+    be larger or the adapter under-trains (live SmolVLM-500M check: 8 steps
+    x accum 4 at lr 0.0003 ended at loss 1.48 and failed recall). The LR is
+    multiplied by eff_accum and capped at AGENT_TRAIN_MAX_LR (default
+    0.0012), which learned fully and kept general knowledge. accum=1 is
+    returned unchanged.
+    """
+    try:
+        lr = float(base_lr)
+    except (TypeError, ValueError):
+        lr = float(DEFAULTS["lr"])
+    try:
+        a = int(eff_accum or 1)
+    except (TypeError, ValueError):
+        a = 1
+    if a <= 1:
+        return lr
+    try:
+        cap = float(os.environ.get("AGENT_TRAIN_MAX_LR", "") or DEFAULT_MAX_TRAIN_LR)
+    except (TypeError, ValueError):
+        cap = DEFAULT_MAX_TRAIN_LR
+    if cap <= 0:
+        cap = DEFAULT_MAX_TRAIN_LR
+    return min(lr * a, cap)
+
+
+def training_passes(opt_steps, eff_accum, n_samples):
+    """Full passes over the batch: (optimizer steps * accum) / samples."""
+    n = max(1, int(n_samples or 1))
+    a = max(1, int(eff_accum or 1))
+    try:
+        steps = int(opt_steps or 0)
+    except (TypeError, ValueError):
+        steps = 0
+    return round((steps * a) / float(n), 2)
 
 
 # ------------------------------------------------------------------ hyperparameters
@@ -1132,7 +1233,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
             return {"ok": False, "error": "no training pairs for index %s" % index_id}
         hp["steps"] = fix_model_steps(len(pairs), hp.get("steps"))
         batch_info = {"archive_pairs": archive_len, "batch_pairs": len(pairs),
-                      "newest_first": True, "passes": round(hp["steps"] / float(len(pairs)), 2)}
+                      "newest_first": True, "passes": None}
     elif "web_learn" in (reason or "").lower():
         pairs = mix_replay_pairs(index_id, pairs)
     os.makedirs(TRAIN_DIR, exist_ok=True)
@@ -1164,6 +1265,17 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     threads = _env_int("AGENT_TRAIN_THREADS", 4)
     req_accum = max(1, _env_int("AGENT_TRAIN_ACCUM", 4))
     eff_accum = min(req_accum, max(1, len(samples)))
+    raw_steps = hp["steps"]
+    hp["steps"] = scale_optimizer_steps(raw_steps, len(samples), eff_accum)
+    base_lr = hp["lr"]
+    hp["lr"] = scale_lr_for_accum(base_lr, eff_accum)
+    passes = training_passes(hp["steps"], eff_accum, len(samples))
+    if batch_info is not None:
+        batch_info["passes"] = passes
+        batch_info["accum"] = eff_accum
+        batch_info["optimizer_steps"] = hp["steps"]
+        batch_info["sample_step_budget"] = raw_steps
+    accum_note = "\u00d7%d samples/step" % eff_accum
     cmd = [binary, "--model", model, "--samples", samples_path, "--out", out_tmp,
            "--rank", str(hp["rank"]), "--alpha", str(hp["alpha"]), "--lr", repr(hp["lr"]),
            "--steps", str(hp["steps"]), "--threads", str(threads), "--progress", progress,
@@ -1183,9 +1295,10 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     except Exception:
         pass
     if job:
-        update_job(job, steps=hp["steps"],
-                   message="Training LoRA weights on TX1 (step 0/%d)%s..." % (
-                       hp["steps"], ", continuing from current adapter" if init else ", fresh adapter on base weights"))
+        update_job(job, steps=hp["steps"], accum=eff_accum, passes=passes, lr=hp["lr"],
+                   message="Training LoRA weights on TX1 (step 0/%d, %s)%s..." % (
+                       hp["steps"], accum_note,
+                       ", continuing from current adapter" if init else ", fresh adapter on base weights"))
     log_path = os.path.join(TRAIN_DIR, "%s_train.log" % index_id)
     with open(log_path, "w") as log:
         t_start = time.time()
@@ -1204,13 +1317,14 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                     with open(progress) as f:
                         pr = json.load(f)
                     record_progress(job, pr, hp, len(samples), elapsed)
-                    update_job(job, message="Training LoRA weights on TX1 (step %s/%s, loss %s -> %s, %ds)..." % (
-                                   pr.get("step", 0), pr.get("steps", hp["steps"]),
+                    update_job(job, accum=eff_accum,
+                               message="Training LoRA weights on TX1 (step %s/%s \u00b7 %s, loss %s -> %s, %ds)..." % (
+                                   pr.get("step", 0), pr.get("steps", hp["steps"]), accum_note,
                                    _fmt(pr.get("loss_start")), _fmt(pr.get("loss")), elapsed))
                 except Exception:
-                    update_job(job, steps=hp["steps"],
-                               message="Training LoRA weights on TX1 (step 0/%d, %ds)%s..." % (
-                                   hp["steps"], elapsed,
+                    update_job(job, steps=hp["steps"], accum=eff_accum,
+                               message="Training LoRA weights on TX1 (step 0/%d, %s, %ds)%s..." % (
+                                   hp["steps"], accum_note, elapsed,
                                    ", continuing from current adapter" if init else ", fresh adapter on base weights"))
         stdout = proc.stdout.read().decode("utf-8", "replace")
         untrack_process(proc, "trainer")
@@ -1219,12 +1333,12 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         trt_detector.resume_daemon()
     except Exception:
         pass
-        if job:
-            try:
-                with open(progress) as f:
-                    record_progress(job, json.load(f), hp, len(samples), int(time.time() - t_start))
-            except Exception:
-                pass
+    if job:
+        try:
+            with open(progress) as f:
+                record_progress(job, json.load(f), hp, len(samples), int(time.time() - t_start))
+        except Exception:
+            pass
     if stop_requested(job):
         try:
             if os.path.isfile(out_tmp):
@@ -1279,6 +1393,10 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         "alpha": summary.get("alpha", hp["alpha"]),
         "lr": summary.get("lr", hp["lr"]),
         "samples": summary.get("samples", len(samples)),
+        "accum": eff_accum,
+        "passes": passes,
+        "sample_step_budget": raw_steps,
+        "base_lr": base_lr,
         "loss_start": summary.get("loss_start"),
         "loss_end": summary.get("loss_end"),
         "seconds": summary.get("seconds"),

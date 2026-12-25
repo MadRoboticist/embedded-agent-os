@@ -100,6 +100,7 @@ class FakeProc(object):
         sp = cmd[cmd.index("--samples") + 1]
         captured["samples"] = json.load(open(sp))["samples"]
         captured["steps"] = int(cmd[cmd.index("--steps") + 1])
+        captured["accum"] = int(cmd[cmd.index("--accum") + 1]) if "--accum" in cmd else 1
 
     def poll(self):
         return 0
@@ -137,13 +138,17 @@ try:
     check("run_training fix_model writes only the batch to samples.json", 6 <= len(sm) <= 12, len(sm))
     check("run_training samples.json starts with newest fix samples",
           [x.get("prompt") for x in sm[:6]] == [p["prompt"] for p in new], [x.get("prompt") for x in sm[:6]])
-    check("run_training steps cover 2 full passes", captured.get("steps", 0) >= 2 * len(sm), (captured.get("steps"), len(sm)))
+    fix_passes = (captured.get("steps", 0) * captured.get("accum", 1)) / float(max(1, len(sm)))
+    check("run_training steps cover 2 full passes", fix_passes >= 2.0 - 1e-6, (captured.get("steps"), captured.get("accum"), len(sm), fix_passes))
+    check("run_training fix passes stay at or under 4", fix_passes <= 4.0 + 1e-6, fix_passes)
     check("run_training reports batch num_samples", res.get("num_samples") == len(sm), res.get("num_samples"))
     captured.clear()
     lora_trainer.run_training("general", pairs=pairs_all, hparams={"steps": 12}, reason="web_learn")
-    check("non-fix training keeps full archive and requested steps",
-          len(captured.get("samples") or []) == 60 and captured.get("steps") == 12,
-          (len(captured.get("samples") or []), captured.get("steps")))
+    web_n = len(captured.get("samples") or [])
+    web_passes = (captured.get("steps", 0) * captured.get("accum", 1)) / float(max(1, web_n))
+    check("non-fix training keeps full archive and scales steps to 2-4 passes",
+          web_n == 60 and 2.0 - 1e-6 <= web_passes <= 4.0 + 1e-6,
+          (web_n, captured.get("steps"), captured.get("accum"), web_passes))
 finally:
     lora_trainer.trainer_binary = orig["bin"]
     lora_trainer.base_model_path = orig["model"]

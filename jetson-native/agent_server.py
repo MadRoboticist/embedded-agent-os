@@ -196,7 +196,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   </div>
   <div class="pills">
     <span class="pill" id="modelPill">model: ...</span>
-    <span class="pill" id="fpsPill">fps: ...</span>
     <span class="pill" id="ovPill">overlays: 0</span>
     <span class="pill" id="idxPill">index: ...</span>
     <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
@@ -655,6 +654,7 @@ function renderTrainingMonitor(t) {
   var grid = document.getElementById('tmGrid');
   if (j) {
     var passTxt = (j.pass_num != null) ? (' (Pass ' + j.pass_num + ')') : '';
+    var accumTxt = (j.accum != null && Number(j.accum) > 1) ? (' \u00b7 \u00d7' + j.accum + ' samples/step') : '';
     var p1 = j.pass1_avg, cur = j.pass_avg;
     var passAvg = (p1 != null && parseFloat(p1) > 0 && j.pass_num && j.pass_num >= 2) ? (tmNum(p1, 2) + ' \u2192 ' + tmNum(cur, 2)) : tmNum(cur != null ? cur : p1);
     var sample = (j.sample_idx != null) ? ('#' + j.sample_idx + (j.num_samples ? '/' + j.num_samples : '') + ' \u00b7 ' + tmNum(j.loss)) : tmNum(j.loss);
@@ -662,7 +662,7 @@ function renderTrainingMonitor(t) {
     var ra = lr + ' / ' + (j.rank != null ? j.rank : '-') + (j.alpha != null ? (', \u03b1 ' + j.alpha) : '');
     var el = (j.elapsed_s != null) ? (j.elapsed_s + 's') : '-';
     grid.innerHTML =
-      tmCell('Step', (j.step || 0) + '/' + (j.steps || '?') + passTxt) +
+      tmCell('Step', (j.step || 0) + '/' + (j.steps || '?') + passTxt + accumTxt) +
       tmCell('Pass avg loss', passAvg) +
       tmCell('Sample loss', sample) +
       tmCell('Grad norm', tmNum(j.grad_norm)) +
@@ -793,7 +793,6 @@ function refresh() {
     var lbl = s.model_label || (s.vlm_mode ? 'SmolVLM-500M' : 'Qwen-0.5B');
     mp.innerText = prefix + lbl + (s.llama_ok ? '' : ' (offline)');
     mp.className = 'pill ' + (s.llama_ok ? 'ok' : 'warn');
-    document.getElementById('fpsPill').innerText = 'cam ' + (s.camera_fps || 0) + ' fps' + (s.detector_ok ? ' / det ' + (s.detect_fps || 0) + ' fps' : '');
     document.getElementById('idxPill').innerText = 'index: ' + (s.active_index || '-');
     if (Date.now() < TRT_STATUS_UNTIL) {
       // keep the Detect button result visible for a few seconds
