@@ -36,10 +36,11 @@ class FakeMega(object):
     def __init__(self, port="fake"):
         self.ser = object()
         self.status_time = 0.0
-        self.st = {"fw": 3, "connected": 1, "xbox": 0, "autonomy": 0, "estop": 0, "estop_by": "", "source": "idle"}
+        self.st = {"fw": 4, "connected": 1, "xbox": 0, "autonomy": 0, "estop": 0, "estop_by": "", "source": "idle"}
         self.sent = []
         self.enable = self.clear = False
         self.silent = False
+        self.in_use = False
 
     def open(self):
         return True
@@ -61,7 +62,7 @@ class FakeMega(object):
             self.st.update(estop=0, estop_by="")
         elif release:
             self.st["autonomy"] = 0
-        elif enable and not self.enable and not self.st["estop"]:
+        elif enable and not self.enable and not self.st["estop"] and not self.in_use:
             self.st["autonomy"] = 1
         elif self.enable and not enable:
             self.st["autonomy"] = 0
@@ -125,6 +126,12 @@ robot_service.OPERATOR_TIMEOUT_S = old
 
 mega.st["xbox"] = 1
 time.sleep(0.15)
+mega.in_use = True
+res = svc.arm()
+check("arm fails while the Xbox is in use", not res["ok"] and "using the Xbox" in res["error"], res)
+mega.in_use = False
+time.sleep(0.2)
+check("a failed arm is not retried", not svc.status()["armed"] and not mega.st["autonomy"])
 check("arm works with an Xbox connected", svc.arm()["ok"])
 mega.st["xbox"] = 0
 time.sleep(0.15)
@@ -147,10 +154,10 @@ check("release ends a Share grant", wait(lambda: not mega.st["autonomy"]))
 time.sleep(0.4)
 check("dial is set and limited", svc.set_dial(99)["dial"] == 14 and svc.set_dial(3)["dial"] == 3
       and not svc.set_dial(None)["ok"])
-mega.st.update(xbox=0, autonomy=0, fw=2)
+mega.st.update(xbox=0, autonomy=0, fw=3)
 time.sleep(0.15)
 check("old firmware refused", "firmware" in svc.arm()["error"])
-mega.st["fw"] = 3
+mega.st["fw"] = 4
 mega.silent = True
 check("silent Mega is reported", wait(lambda: not svc.status()["fresh"]))
 check("E-stop is not claimed without confirmation", "NOT CONFIRMED" in svc.estop().get("error", ""))

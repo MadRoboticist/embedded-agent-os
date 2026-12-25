@@ -36,7 +36,7 @@ STAT_STALE_S = 1.0
 OPERATOR_TIMEOUT_S = 3.0
 REOPEN_S = 2.0
 MAX_MOVE_S = 3.0
-MIN_FIRMWARE = 3
+MIN_FIRMWARE = 4
 
 
 def _env_int(name, default, lo, hi):
@@ -268,7 +268,7 @@ class RobotService(object):
         return {"ok": False, "error": "The Mega kept the E-stop. Check that all sticks are centered."}
 
     def arm(self):
-        """Ask for autonomy. The sticks must be centered. Returns the heartbeat token."""
+        """Ask for autonomy. The Mega refuses while the Xbox is in use. Returns the heartbeat token."""
         with self._lock:
             now = time.monotonic()
             p = self._problem(now)
@@ -289,6 +289,9 @@ class RobotService(object):
         with self._lock:
             if self._token == token:
                 self._release("Arming failed")
+            if self._flag("xbox"):
+                return {"ok": False, "error": "Refused: someone is using the Xbox controller. "
+                                              "Leave it alone for 2 seconds, then press Arm again."}
         return {"ok": False, "error": "The Mega did not grant control. Check that all sticks are centered."}
 
     def disarm(self):

@@ -12,12 +12,13 @@ dial is limited to 0..14.
 flags:
   bit 0  latch E-stop
   bit 1  enable: a rising edge asks for autonomy, with or without an Xbox connected.
+         Refused if the manual controls were used in the last 2 seconds.
          Dropping it releases control.
   bit 2  clear: a rising edge clears an E-stop that USB latched, never a Guide one.
   bit 3  release: gives up autonomy, however it was granted
 
 Mega -> TX1 status, about 5 Hz and on changes:
-  STAT {"fw":3,"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"estop_by":"",
+  STAT {"fw":4,"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"estop_by":"",
         "source":"xbox","dial":4,"x":0,"y":0,"btns":0,"lt":0,"rt":0,
         "lh":128,"lv":128,"rh":128,"rv":128,"usb_bad":0}
 

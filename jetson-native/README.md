@@ -21,10 +21,10 @@ See `README-agent-os.md` for full details.
 
 ## Robot base (Mega 2560 on USB)
 
-`agent_server.py` starts `robot_service.py`, which keeps the USB heartbeat to the Mega running. The firmware is in `robot-base-controller`, and must be flashed first (`fw` 3).
+`agent_server.py` starts `robot_service.py`, which keeps the USB heartbeat to the Mega running. The firmware is in `robot-base-controller`, and must be flashed first (`fw` 4).
 
 - **E-STOP** is in the top bar of the web UI on every tab. It reports failure unless the Mega confirms it. It depends on Wi-Fi and the TX1, so keep a physical way to cut power.
-- **Handing control to the agent:** press Share on the Xbox, or Arm in the Robot panel (Controls tab on a phone). Arm works with or without an Xbox.
+- **Handing control to the agent:** press Share on the Xbox, or Arm in the Robot panel (Controls tab on a phone). Arm works with or without an Xbox, but fails if the Xbox was used in the last 2 seconds.
 - **After Arm,** keep that page open. The base stops if the page is silent for 3 seconds. After Share there is no such heartbeat.
 - **Taking it back:** move a stick, press Share, or press Release. An Xbox that connects or wakes up also takes control.
 - **Losing the Xbox** while the agent is driving does not stop the base.
