@@ -222,8 +222,9 @@ def main():
 
     # ---- UI
     html = agent_server.HTML
-    head = html.split('id="talkHead"', 1)[1].split("</div>", 1)[0] if 'id="talkHead"' in html else ""
-    check("UI Exit button in talk pane header", 'id="exitBtn"' in head and ">Exit<" in head, head)
+    head = html.split('<header id="topBar">', 1)[1].split("</header>", 1)[0] if '<header id="topBar">' in html else ""
+    check("UI Exit button in persistent top bar", 'id="exitBtn"' in head and ">Exit<" in head
+          and html.count('id="exitBtn"') == 1, head)
     check("UI Exit styled as danger", "button.exit" in html)
     check("UI Exit asks confirmation", "window.confirm('Stop the agent, llama-server, and any running training?')" in html)
     check("UI Exit posts /api/shutdown", "'/api/shutdown'" in html and "method: 'POST'" in html)

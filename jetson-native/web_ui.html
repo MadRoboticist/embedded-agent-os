@@ -188,8 +188,17 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.desk-tab-training #chat, body.desk-tab-training #sendRow,
   body.desk-tab-training .right > .small { display: none !important; }
 }
+/* Persistent top bar: the Exit button stays visible on every tab and screen size. */
+body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+#topBar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px; background: #12161b; border-bottom: 1px solid #2c3642; min-height: 34px; }
+#topBar .topTitle { font-size: 14px; font-weight: 600; color: #c7d0d9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#topBar .exit { margin-left: auto; flex: 0 0 auto; }
+.wrap { flex: 1 1 auto; min-height: 0; }
+@media (min-width: 720px) { .wrap { height: auto; } }
+@media (max-width: 719px) { #topBar { padding: 3px 6px; min-height: 30px; } #topBar .topTitle { font-size: 13px; } #topBar .exit { padding: 3px 12px; font-size: 13px; } }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
+<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
 <div class="wrap">
 <div class="left">
   <div class="video">
@@ -247,7 +256,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
     <button class="mini" id="apiKeysBtn" onclick="toggleKeys()">API keys</button>
     <button class="mini" id="reviewBtn" onclick="toggleReview()" title="Uncertain camera crops waiting for your description">Review</button>
-    <button class="mini exit" id="exitBtn" onclick="exitAgent()">Exit</button>
   </div>
   <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
   <div class="chatdrawer reviewdrawer" id="reviewPanel">

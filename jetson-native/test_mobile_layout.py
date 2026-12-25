@@ -126,5 +126,18 @@ desk_fn = srv.split("function setDesktopTab(", 1)[1].split("\n}\n", 1)[0]
 check("desktop tab switching never calls training APIs", "fetch(" not in desk_fn and "cancelTraining" not in desk_fn, desk_fn)
 check("phone Training tab shows monitor from the right column", "body.phone-tab-training .right { display: flex;" in mobile)
 
+
+# Exit lives in the persistent top bar so it is visible on every tab and screen size.
+check("exactly one Exit button", srv.count('id="exitBtn"') == 1, srv.count('id="exitBtn"'))
+_topbar = srv.split('<header id="topBar">', 1)[1].split('</header>', 1)[0] if '<header id="topBar">' in srv else ''
+check("Exit button is inside the persistent top bar", 'id="exitBtn"' in _topbar and 'onclick="exitAgent()"' in _topbar)
+check("top bar sits before the main layout", '<header id="topBar">' in srv and srv.index('<header id="topBar">') < srv.index('<div class="wrap">'))
+check("Exit keeps red danger styling", 'button.exit { background: #4a1f26;' in style)
+check("Exit keeps shutdown confirmation", "window.confirm('Stop the agent, llama-server, and any running training?')" in srv)
+_talk = srv.split('id="talkHead"', 1)[1].split('</div>', 1)[0]
+check("old Exit removed from chat header row", 'exitBtn' not in _talk)
+check("no tab rule hides the top bar or Exit", not re.search(r'(phone|desk)-tab-[a-z]+[^{]*(#topBar|#exitBtn)[^{]*\{[^}]*display:\s*none', style))
+check("top bar is compact on phones", '#topBar { padding: 3px 6px; min-height: 30px; }' in style)
+
 print("\n%d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)
