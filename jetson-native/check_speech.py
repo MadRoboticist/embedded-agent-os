@@ -156,7 +156,7 @@ def main():
     try:
         recognizer = speech.Recognizer(lis.wake)
     except ImportError as e:
-        fail("Vosk is not installed (%s)." % e, speech.SETUP)
+        fail(str(e), speech.SETUP)
     except Exception as e:
         fail(str(e), speech.SETUP)
     ok("Loaded in %.1f s. Wake word: %s" % (time.time() - t0, lis.wake))

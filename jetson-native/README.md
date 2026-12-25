@@ -56,7 +56,7 @@ Test without hardware: `python3 jetson-native/test_robot_service.py`
 
 ## Speech to text
 
-Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once. It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.
+Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once (without sudo). It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.
 
 - Start with the wake word: "Twisty, drive forward for two seconds". Or say "Twisty", then the rest within 8 seconds. The wake word can be changed on the Controls tab.
 - He acts on it right away, and what he heard appears in chat as your message. "Heard right" grades it. "Fix" corrects it afterwards, with the option to correct the same mishearing every time and to send it again. "Don't train on this" keeps the message, its reply and its ratings out of the training data. "Fix" and "Don't train on this" work on typed messages too.

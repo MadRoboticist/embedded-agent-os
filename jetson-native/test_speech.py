@@ -180,8 +180,28 @@ class Fake(object):
 
 here, loads, sent = [None], [], []
 speech.SCAN_S = 0.1
+speech.RETRY_S = 0.1
 speech.find_mic = lambda: here[0]
 speech.open_mic = lambda dev: subprocess.Popen(["cat", dev], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+# A Vosk that crashes when it is loaded must not take the agent down.
+CRASH = os.path.join(TMP, "crash")
+os.makedirs(CRASH, exist_ok=True)
+old_path = os.environ.get("PYTHONPATH")
+for body, kind, name in (("import os, signal\nos.kill(os.getpid(), signal.SIGSEGV)\n", RuntimeError, "a crash of Vosk is caught and named"),
+                         ("raise OSError('undefined symbol: x')\n", ImportError, "a library that does not load is named")):
+    with open(os.path.join(CRASH, "vosk.py"), "w") as f:
+        f.write(body)
+    os.environ["PYTHONPATH"] = CRASH
+    try:
+        REAL("twisty")
+        got = None
+    except Exception as e:
+        got = e
+    check(name, type(got) is kind and "setup_speech.sh" in str(got), repr(got))
+os.environ.pop("PYTHONPATH")
+if old_path is not None:
+    os.environ["PYTHONPATH"] = old_path
+
 speech.Recognizer = Fake
 lis = new(lambda t, heard: sent.append(t)).start()
 lis.configure({"auto": True})

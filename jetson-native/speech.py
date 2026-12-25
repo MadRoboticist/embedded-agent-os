@@ -26,12 +26,14 @@ AGENT_STT_MODEL is the model folder.
 Python 3.6 compatible.
 """
 import array
+import ctypes
 import glob
 import json
 import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -42,11 +44,13 @@ import weight_index
 RATE = 16000
 CHUNK = RATE // 10 * 2          # 0.1 s of 16 bit mono
 SCAN_S = 3.0
+RETRY_S = 60.0                  # after Vosk did not load
 ATTENTION_S = 8.0
 SILENT_S = 15.0
 SILENT_PEAK = 40                # of 32767. An open microphone is always louder than this
 MODEL = os.path.expanduser(os.environ.get("AGENT_STT_MODEL") or
                            os.path.join(weight_index.INDEX_ROOT, "models", "vosk-model-small-en-us-0.15"))
+COMPAT = os.path.join(weight_index.INDEX_ROOT, "models", "vosk_compat.so")
 SETTINGS = os.path.join(weight_index.INDEX_ROOT, "speech.json")
 SETUP = "Run: bash jetson-native/setup_speech.sh"
 
@@ -123,11 +127,31 @@ def open_mic(device):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
+def load_vosk():
+    if os.path.exists(COMPAT):          # see vosk_compat.cpp
+        ctypes.CDLL(COMPAT, ctypes.RTLD_GLOBAL)
+    import vosk
+    return vosk
+
+
+def check_vosk():
+    """Load it in another process first: a crash in there would take the whole agent down."""
+    p = subprocess.run([sys.executable, "-c", "import speech; speech.load_vosk()"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120,
+                       cwd=os.path.dirname(os.path.abspath(__file__)))
+    if p.returncode < 0:
+        raise RuntimeError("Vosk crashes when it is loaded (signal %d). %s" % (-p.returncode, SETUP))
+    if p.returncode:
+        why = p.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["unknown error"]
+        raise ImportError("Vosk does not load: %s. %s" % (why[0], SETUP))
+
+
 class Recognizer(object):
     """Open vocabulary while the sentence runs, then a second pass with command words only."""
 
     def __init__(self, wake, extra=()):
-        import vosk
+        check_vosk()
+        vosk = load_vosk()
         vosk.SetLogLevel(-1)
         model = vosk.Model(MODEL)
         missing = [w for w in wake.split() if model.vosk_model_find_word(w) < 0]
@@ -408,6 +432,10 @@ class Listener(object):
                     continue
             except ImportError:
                 self.note = "Speech is not installed. " + SETUP
+                self._quit.wait(RETRY_S)
+            except RuntimeError as e:
+                self.note = str(e)[:160]
+                self._quit.wait(RETRY_S)    # each try is a crash
             except Exception as e:
                 self.note = str(e)[:160]
             self._quit.wait(SCAN_S)
