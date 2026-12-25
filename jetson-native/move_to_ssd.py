@@ -4,6 +4,7 @@ Move big folders from the TX1's internal disk to the SSD without changing any pa
 
   sudo python3 jetson-native/move_to_ssd.py            show what would move. Changes nothing
   sudo python3 jetson-native/move_to_ssd.py --go       copy, switch over, check all links. Deletes nothing
+  sudo python3 jetson-native/move_to_ssd.py --check    test the links and copies again. Changes nothing
   sudo python3 jetson-native/move_to_ssd.py --finish   check again, then delete the originals
   sudo python3 jetson-native/move_to_ssd.py --undo     or put the originals back
 
@@ -381,14 +382,18 @@ def recover():
 
 # ----------------------------------------------------------------- links
 
+def known_links():
+    try:
+        with open(SSD_DIR + "/links.json") as f:
+            return json.load(f)
+    except (OSError, IOError, ValueError):
+        return {}
+
+
 def note_links(links):
     """{link: [its text, where it leads]} for the links that work. Remembered until --finish."""
     path = SSD_DIR + "/links.json"
-    try:
-        with open(path) as f:
-            known = json.load(f)
-    except (OSError, IOError, ValueError):
-        known = {}
+    known = known_links()
     for l in links:
         if os.path.exists(l):
             known.setdefault(l, [os.readlink(l), os.path.realpath(l)])
@@ -423,6 +428,69 @@ def report_links(known, strict):
     return bad
 
 
+def differences(a, b):
+    """(files compared, [what differs in b])"""
+    count, diff = 0, []
+    for d, dirs, files in os.walk(a):
+        for n in dirs + files:
+            x = os.path.join(d, n)
+            y = b + x[len(a):]
+            try:
+                s, t = os.lstat(x), os.lstat(y)
+                same = s.st_mode == t.st_mode and (s.st_uid, s.st_gid) == (t.st_uid, t.st_gid)
+                if stat.S_ISLNK(s.st_mode):
+                    same = same and os.readlink(x) == os.readlink(y)
+                elif stat.S_ISREG(s.st_mode):
+                    count += 1
+                    same = same and s.st_size == t.st_size and same_bytes(x, y)
+            except OSError:
+                same = False
+            if not same:
+                diff.append(y)
+    return count, diff
+
+
+def check(ssd):
+    """Test everything again without changing anything. Returns the exit code."""
+    moved = kept()
+    if not moved:
+        sys.exit("Nothing is waiting for --finish, so there is nothing to compare with.")
+    ssd_dev = os.stat(ssd).st_dev
+    problems = 0
+    print("1. Folders: is the SSD what you see at the old path?")
+    for p in moved:
+        good = on_ssd(p) and os.stat(p).st_dev == ssd_dev and os.lstat(p + OLD).st_dev != ssd_dev
+        problems += not good
+        print("  %s  %s" % ("OK  " if good else "FAIL", p))
+    print("\n2. Links: does each one lead where it did before the move?")
+    known = known_links()
+    if not known:
+        problems += 1
+        print("  FAIL  the list of links made before the move is missing")
+    problems += len(report_links(known, False))
+    into = [l for l, (_, real) in known.items() if any(real == p or real.startswith(p + "/") for p in moved)]
+    wrong = [l for l in into if os.path.exists(l) and os.stat(l).st_dev != ssd_dev]
+    problems += len(wrong)
+    print("  %d of them lead into the moved folders. %d land on the SSD, %d on another disk." %
+          (len(into), len([l for l in into if os.path.exists(l)]) - len(wrong), len(wrong)))
+    for l in wrong[:20]:
+        print("  WRONG DISK  %s -> %s" % (l, os.path.realpath(l)))
+    print("\n3. Files: is every byte the same as in the original? (a few minutes)")
+    for p in moved:
+        if os.path.isdir(p + OLD):
+            count, diff = differences(p + OLD, p)
+        else:
+            count, diff = 1, [] if same_bytes(p + OLD, p) else [p]
+        print("  %s  %s: %d files compared, %d differ" % ("OK  " if not diff else "LOOK", p, count, len(diff)))
+        for d in diff[:10]:
+            print("          " + d)
+        if diff:
+            print("        Normal for files a program has written since the move. Otherwise do not finish.")
+    print("\nResult: %s" % ("%d PROBLEMS. Do not finish. To go back: --undo" % problems if problems else "folders and links are correct."))
+    print("Nothing was changed.")
+    return 1 if problems else 0
+
+
 def finish():
     moved = kept()
     if not moved:
@@ -430,7 +498,7 @@ def finish():
     wrong = [p for p in moved if not on_ssd(p)]
     for p in wrong:
         print("  NOT ON THE SSD  %s" % p)
-    bad = report_links(note_links([]), False)
+    bad = report_links(known_links(), False)
     if wrong or bad:
         sys.exit("Nothing was deleted. To put the originals back: --undo")
     before = free_mb(ROOT or "/")
@@ -483,6 +551,7 @@ def main():
     ap = argparse.ArgumentParser(description="Move big folders to the SSD without changing any path.")
     what = ap.add_mutually_exclusive_group()
     what.add_argument("--go", action="store_true", help="copy and switch over. Deletes nothing")
+    what.add_argument("--check", action="store_true", help="test the links and copies again. Changes nothing")
     what.add_argument("--finish", action="store_true", help="check everything again, then delete the originals")
     what.add_argument("--undo", action="store_true", help="put the originals back")
     ap.add_argument("--ssd", default="/mnt/ssd")
@@ -505,6 +574,8 @@ def main():
         sys.exit("The SSD is mounted with %s, so programs would not run from it. Change that in /etc/fstab first." % ",".join(bad))
     if os.stat(ssd).st_dev == os.stat(root).st_dev:
         sys.exit("%s is on the internal disk, not on the SSD." % ssd)
+    if args.check:
+        return check(ssd)
     if args.finish:
         return finish()
     if args.undo:
@@ -591,7 +662,7 @@ def main():
     if bad:
         print("Do NOT finish. Put everything back with: --undo")
         return 1
-    print("Reboot, check that everything works, then free the space with: --finish   (or go back with: --undo)")
+    print("Reboot, run this with --check, try everything, then free the space with: --finish   (or go back with: --undo)")
     return 0
 
 
