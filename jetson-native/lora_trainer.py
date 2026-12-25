@@ -1756,12 +1756,19 @@ def _scheduler_loop():
                        finished=_now())
         with _SCHED_CV:
             paused = (job.get("pause_requested") and not job.get("cancel_requested")
-                      and job.get("kind") == "web_learn" and not _SHUTDOWN_EVENT.is_set())
+                      and (job.get("kind") == "web_learn" or job.get("ram_preempt"))
+                      and not _SHUTDOWN_EVENT.is_set())
+            if paused and job.get("ram_preempt") and job.get("state") == "done" \
+                    and isinstance(job.get("result"), dict) and job["result"].get("ok"):
+                paused = False  # finished successfully just before the pause: nothing to resume
             if paused:
                 job["pause_requested"] = False
                 job["state"] = "queued"
                 job["resumes"] = int(job.get("resumes") or 0) + 1
-                if job.get("pause_reason") == "directed":
+                if job.get("ram_preempt"):
+                    job["ram_preempt"] = False
+                    job["message"] = "Paused to free RAM for the camera detector - resumes when idle"
+                elif job.get("pause_reason") == "directed":
                     job["message"] = "Paused for your Learn topic — will resume when higher-priority training is done"
                 else:
                     job["message"] = "Paused for Fix model — will resume when queue is empty"
@@ -1896,7 +1903,8 @@ def _pending_specs_locked():
             if j.get("state") == "queued" and not j.get("cancel_requested"):
                 levels[lvl].append(job_to_spec(j))
     specs = levels[0] + levels[1] + levels[2]
-    return specs[:queue_max()]
+    kept, _removed = cleanup_queue_items(specs)
+    return kept
 
 
 def _write_specs(specs, path=None):
@@ -1926,7 +1934,8 @@ def save_queue(force=False):
         if _PERSIST_FROZEN[0] and not force:
             return False
         try:
-            with TRAIN_LOCK:
+            with _SCHED_CV:
+                cleanup_pending_queues_locked()
                 specs = _pending_specs_locked()
             _write_specs(specs)
             return True
@@ -2119,6 +2128,7 @@ def restore_persisted_queue(path=None, hold=True):
     resume_pending_queue() is called (idle auto-resume) or a new job is submitted.
     """
     specs = load_persisted_specs(path)
+    specs, _cleaned = cleanup_queue_items(specs)
     ordered = [s for _, s in sorted(enumerate(specs), key=_spec_sort_key)]
     restored = []
     skipped = []
@@ -2365,3 +2375,220 @@ def yield_running_trainer_to_user():
     if n:
         _TRAIN_PROC_MODE[0] = "active"
     return n
+
+# ------------------------------------------------------------------ queue cleanup (dedupe newest, cap oldest lowest priority)
+
+def _job_level(j):
+    try:
+        return max(0, min(2, int(j.get("priority_level", priority_level_for(j.get("kind"), j.get("source"))))))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _is_background_spec(j):
+    kind = j.get("kind")
+    if kind in ("auto_incremental", "router_train"):
+        return True
+    if kind == "web_learn" and j.get("source") == "idle_camera":
+        return True
+    return _job_level(j) >= 2 and kind != "fix_model"
+
+
+def queue_dedupe_key(j):
+    """Duplicate identity: background jobs collapse per index; others per (kind, index[, topic])."""
+    index_id = j.get("index") or "general"
+    if _is_background_spec(j):
+        return ("background", index_id)
+    if j.get("kind") == "web_learn":
+        topic = (j.get("topic") or j.get("query") or "").strip().lower()
+        return ("web_learn", index_id, topic)
+    # User fix jobs: only the same request (same prompt) is a duplicate; separate
+    # Fix model requests on one index are distinct work and are all kept.
+    prompt = (j.get("prompt") or "").strip().lower()
+    if not prompt:
+        return (j.get("kind"), index_id, "job", j.get("job_id") or id(j))
+    return (j.get("kind"), index_id, prompt)
+
+
+def _recency(j, pos):
+    try:
+        seq = int(j.get("fifo_seq"))
+    except (TypeError, ValueError):
+        seq = pos
+    return (seq, pos)
+
+
+def cleanup_queue_items(items, limit=None):
+    """Common-sense cleanup of queued jobs/specs (in queue order).
+
+    1. Remove duplicates first, keeping the NEWEST entry of each duplicate group
+       (it inherits the best/highest priority any duplicate had, and missing
+       params are filled from the older duplicates).
+    2. If still over the cap, drop the oldest lowest-priority entries first, so
+       newest and user-requested jobs are kept.
+    Returns (kept_in_original_order, removed).
+    """
+    if limit is None:
+        limit = queue_max()
+    items = list(items)
+    groups = {}
+    for pos, j in enumerate(items):
+        groups.setdefault(queue_dedupe_key(j), []).append((pos, j))
+    keep_pos = set()
+    removed = []
+    for key, members in groups.items():
+        newest_pos, newest = max(members, key=lambda pj: _recency(pj[1], pj[0]))
+        best_lvl = min(_job_level(j) for _, j in members)
+        if _job_level(newest) != best_lvl:
+            newest["priority_level"] = best_lvl
+            newest["priority"] = {0: "high", 1: "medium", 2: "low"}[best_lvl]
+        for pos, j in members:
+            if pos == newest_pos:
+                continue
+            for k, v in j.items():
+                if newest.get(k) is None and v is not None:
+                    newest[k] = v
+            removed.append(j)
+        keep_pos.add(newest_pos)
+    kept = [(pos, j) for pos, j in enumerate(items) if pos in keep_pos]
+    if len(kept) > limit:
+        # Evict lowest priority (largest level) first, then oldest.
+        victims = sorted(kept, key=lambda pj: (-_job_level(pj[1]), _recency(pj[1], pj[0])))
+        drop = set()
+        for pos, j in victims:
+            if len(kept) - len(drop) <= limit:
+                break
+            drop.add(pos)
+            removed.append(j)
+        kept = [(pos, j) for pos, j in kept if pos not in drop]
+    return [j for _, j in kept], removed
+
+
+def cleanup_pending_queues_locked():
+    """Apply cleanup to the in-memory pending queues. Caller holds the scheduler lock."""
+    entries = []
+    running = _RUNNING_JOB[0]
+    for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+        for j in q:
+            if j.get("state") == "queued" and not j.get("cancel_requested"):
+                entries.append(j)
+    # A queued background job for the index that is training right now is redundant.
+    if running is not None and running.get("state") == "running" and _is_background_spec(running):
+        rkey = queue_dedupe_key(running)
+        for j in list(entries):
+            if _is_background_spec(j) and queue_dedupe_key(j) == rkey:
+                for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+                    if j in q:
+                        q.remove(j)
+                j["state"] = "canceled"
+                j["cancel_requested"] = True
+                j["message"] = "Removed by queue cleanup (already training this index)"
+                j["finished"] = _now()
+                _RUNNERS.pop(j.get("job_id"), None)
+                entries.remove(j)
+    if len(entries) <= 1:
+        return []
+    kept, removed = cleanup_queue_items(entries)
+    if not removed:
+        return []
+    kept_ids = set(id(j) for j in kept)
+    for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+        q[:] = [j for j in q if id(j) in kept_ids or j.get("state") != "queued"]
+    # A kept job whose priority was raised by a duplicate moves to that queue.
+    for j in kept:
+        lvl = _job_level(j)
+        target = _queue_for_level(lvl)
+        for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+            if q is not target and j in q:
+                q.remove(j)
+                target.append(j)
+    for j in removed:
+        j["state"] = "canceled"
+        j["cancel_requested"] = True
+        j["message"] = "Removed by queue cleanup (duplicate or over the %d-job limit)" % queue_max()
+        j["finished"] = _now()
+        _RUNNERS.pop(j.get("job_id"), None)
+    return removed
+
+# ------------------------------------------------------------------ free RAM for TRT by preempting idle training
+
+_PREEMPT_LOCK = threading.Lock()
+_PREEMPT_ACTIVE = [False]
+
+
+def is_background_training_job(job):
+    """Low-priority self-improvement job (idle camera, auto incremental, router)."""
+    if not isinstance(job, dict):
+        return False
+    if job.get("kind") == "fix_model":
+        return False
+    if job.get("kind") == "web_learn" and job.get("source") != "idle_camera":
+        return False
+    return _job_level(job) >= 2
+
+
+def running_job():
+    with TRAIN_LOCK:
+        return _RUNNING_JOB[0]
+
+
+def preempt_idle_training_for_ram(wait_s=2.5):
+    """Pause the running LOW-priority background training job and re-queue it.
+
+    The job goes back to the front of the low-priority queue and runs again when
+    the TX1 is idle (its dataset is already on the SSD). User-requested Fix model /
+    Learn jobs are never touched. Waits at most wait_s for the trainer to exit.
+    Returns a dict describing what happened.
+    """
+    if not _PREEMPT_LOCK.acquire(False):
+        return {"preempted": False, "reason": "preemption already in progress"}
+    try:
+        with _SCHED_CV:
+            job = _RUNNING_JOB[0]
+            if job is None or job.get("state") != "running":
+                return {"preempted": False, "reason": "no running job"}
+            if not is_background_training_job(job):
+                return {"preempted": False, "reason": "running job is user-requested",
+                        "job_id": job.get("job_id")}
+            if job.get("cancel_requested"):
+                return {"preempted": False, "reason": "job already canceling"}
+            if job.get("ram_preempt"):
+                return {"preempted": False, "reason": "already preempted", "job_id": job.get("job_id")}
+            job["ram_preempt"] = True
+            job["pause_requested"] = True
+            job["pause_reason"] = "ram"
+            job["message"] = "Paused to free RAM for the camera detector - will resume when idle"
+            _PREEMPT_ACTIVE[0] = True
+        _kill_training_procs()
+        deadline = time.time() + max(0.0, float(wait_s))
+        while time.time() < deadline:
+            with TRAIN_LOCK:
+                still = _RUNNING_JOB[0] is job
+            with _PROC_LOCK:
+                alive = [p for p in list(_TRAINER_PROCS) + list(_EMBED_PROCS) if p.poll() is None]
+            if not still and not alive:
+                break
+            time.sleep(0.05)
+        save_queue()
+        return {"preempted": True, "job_id": job.get("job_id"), "index": job.get("index"),
+                "kind": job.get("kind"), "requeued": job.get("state") == "queued"}
+    finally:
+        _PREEMPT_ACTIVE[0] = False
+        _PREEMPT_LOCK.release()
+
+
+def _rebuild_router(spec):
+    def worker(job):
+        try:
+            import agent_router
+            pairs = agent_router.router_training_pairs()
+            res = run_training("router", pairs=pairs, job=job, reason="router auto training (restored)")
+            if res.get("ok"):
+                agent_router.mark_router_examples_trained()
+            _finish_train_result(job, res, "Router LoRA training done", "Router LoRA training failed")
+        except Exception as e:
+            update_job(job, state="error", finished=_now(), error=str(e),
+                       message="Router training failed: %s" % e)
+    return worker
+
+_DEFAULT_REBUILDERS["router_train"] = _rebuild_router

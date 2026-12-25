@@ -924,3 +924,8 @@ def policy_status(now=None):
         "trt_min_free_mb": trt_min_free_mb(),
         "trt_paused_reason": trt_pause_reason(),
     }
+
+
+def available_ram_mb():
+    """Free RAM in MB (MemAvailable, fallback MemFree + Buffers + Cached)."""
+    return mem_available_mb()

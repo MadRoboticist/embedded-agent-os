@@ -1386,19 +1386,33 @@ USER_INPUT_PATHS = set([
 
 
 def note_user_input(path=""):
-    """User provided input: enter active (responsive) mode and wake TRT if RAM allows."""
+    """User provided input: enter active mode, yield/free RAM, then wake TRT if RAM allows."""
     note_activity()
     try:
         trt_detector.note_user_activity()
+    except Exception:
+        pass
+    # 1) Always yield CPU from a running trainer first.
+    try:
+        lora_trainer.yield_running_trainer_to_user()
+    except Exception:
+        pass
+    # 2) If training is using the RAM and free RAM is under the floor, pause a
+    #    low-priority background job (never a user Fix/Learn job) and re-queue it.
+    try:
+        if lora_trainer.training_busy():
+            free_mb = trt_detector.available_ram_mb()
+            if free_mb is not None and free_mb < trt_detector.trt_min_free_mb():
+                lora_trainer.preempt_idle_training_for_ram(wait_s=2.5)
+    except Exception:
+        pass
+    # 3) Then apply the TRT wake/pause policy with whatever RAM is now free.
+    try:
         busy = lora_trainer.training_busy()
         trt_detector.apply_trt_policy(busy, start=True)
     except Exception:
         pass
-    try:
-        if lora_trainer.training_busy():
-            lora_trainer.yield_running_trainer_to_user()
-    except Exception:
-        pass
+
 
 def note_activity():
     LAST_ACTIVITY_TS[0] = time.time()
