@@ -21,6 +21,7 @@
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <utility>
 #include <string>
 #include <vector>
 #include <fcntl.h>
@@ -54,6 +55,14 @@ static float fp16_to_fp32(uint16_t h) {
     float f;
     memcpy(&f, &bits, 4);
     return f;
+}
+
+// 64 KB lookup table: every fp16 bit pattern -> fp32. Filled once in main()
+// before load_model(), so Q8_0/Q4_0/F16 dequant and the fused Q8_0 kernels are
+// a single array lookup instead of software bit twiddling.
+static float g_fp16_lut[65536];
+static void init_fp16_lut() {
+    for (int i = 0; i < 65536; i++) g_fp16_lut[i] = fp16_to_fp32((uint16_t)i);
 }
 
 static void die(const std::string & msg) {
@@ -224,14 +233,14 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
         memcpy(y, src, sizeof(float) * n);
         return;
     case GT_F16:
-        for (i = 0; i < n; i++) { uint16_t h; memcpy(&h, src + 2 * i, 2); y[i] = fp16_to_fp32(h); }
+        for (i = 0; i < n; i++) { uint16_t h; memcpy(&h, src + 2 * i, 2); y[i] = g_fp16_lut[h]; }
         return;
     case GT_Q8_0: {
         int64_t nb = n / 32;
         for (i = 0; i < nb; i++) {
             const uint8_t * b = src + i * 34;
             uint16_t h; memcpy(&h, b, 2);
-            float d = fp16_to_fp32(h);
+            float d = g_fp16_lut[h];
             const int8_t * q = (const int8_t *)(b + 2);
             for (j = 0; j < 32; j++) y[i * 32 + j] = q[j] * d;
         }
@@ -242,7 +251,7 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
         for (i = 0; i < nb; i++) {
             const uint8_t * b = src + i * 18;
             uint16_t h; memcpy(&h, b, 2);
-            float d = fp16_to_fp32(h);
+            float d = g_fp16_lut[h];
             for (j = 0; j < 16; j++) {
                 y[i * 32 + j] = ((b[2 + j] & 0xF) - 8) * d;
                 y[i * 32 + j + 16] = ((b[2 + j] >> 4) - 8) * d;
@@ -254,8 +263,8 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
         int64_t nb = n / 32;
         for (i = 0; i < nb; i++) {
             const uint8_t * b = src + i * 20;
-            uint16_t h; memcpy(&h, b, 2); float d = fp16_to_fp32(h);
-            memcpy(&h, b + 2, 2); float m = fp16_to_fp32(h);
+            uint16_t h; memcpy(&h, b, 2); float d = g_fp16_lut[h];
+            memcpy(&h, b + 2, 2); float m = g_fp16_lut[h];
             for (j = 0; j < 16; j++) {
                 y[i * 32 + j] = (b[4 + j] & 0xF) * d + m;
                 y[i * 32 + j + 16] = (b[4 + j] >> 4) * d + m;
@@ -267,7 +276,7 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
         int64_t nb = n / 32;
         for (i = 0; i < nb; i++) {
             const uint8_t * b = src + i * 22;
-            uint16_t h; memcpy(&h, b, 2); float d = fp16_to_fp32(h);
+            uint16_t h; memcpy(&h, b, 2); float d = g_fp16_lut[h];
             uint32_t qh; memcpy(&qh, b + 2, 4);
             const uint8_t * qs = b + 6;
             for (j = 0; j < 16; j++) {
@@ -283,8 +292,8 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
         int64_t nb = n / 32;
         for (i = 0; i < nb; i++) {
             const uint8_t * b = src + i * 24;
-            uint16_t h; memcpy(&h, b, 2); float d = fp16_to_fp32(h);
-            memcpy(&h, b + 2, 2); float m = fp16_to_fp32(h);
+            uint16_t h; memcpy(&h, b, 2); float d = g_fp16_lut[h];
+            memcpy(&h, b + 2, 2); float m = g_fp16_lut[h];
             uint32_t qh; memcpy(&qh, b + 4, 4);
             const uint8_t * qs = b + 8;
             for (j = 0; j < 16; j++) {
@@ -300,8 +309,8 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
         int64_t nb = n / 256;
         for (i = 0; i < nb; i++) {
             const uint8_t * b = src + i * 144;
-            uint16_t h; memcpy(&h, b, 2); float d = fp16_to_fp32(h);
-            memcpy(&h, b + 2, 2); float mn = fp16_to_fp32(h);
+            uint16_t h; memcpy(&h, b, 2); float d = g_fp16_lut[h];
+            memcpy(&h, b + 2, 2); float mn = g_fp16_lut[h];
             const uint8_t * scales = b + 4;
             const uint8_t * q = b + 16;
             float * yy = y + i * 256;
@@ -323,8 +332,8 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
         int64_t nb = n / 256;
         for (i = 0; i < nb; i++) {
             const uint8_t * b = src + i * 176;
-            uint16_t h; memcpy(&h, b, 2); float d = fp16_to_fp32(h);
-            memcpy(&h, b + 2, 2); float mn = fp16_to_fp32(h);
+            uint16_t h; memcpy(&h, b, 2); float d = g_fp16_lut[h];
+            memcpy(&h, b + 2, 2); float mn = g_fp16_lut[h];
             const uint8_t * scales = b + 4;
             const uint8_t * qh = b + 16;
             const uint8_t * ql = b + 48;
@@ -352,7 +361,7 @@ static void dequant_row(uint32_t type, const uint8_t * src, float * y, int64_t n
             const uint8_t * ql = b;
             const uint8_t * qh = b + 128;
             const int8_t * sc = (const int8_t *)(b + 192);
-            uint16_t h; memcpy(&h, b + 208, 2); float d = fp16_to_fp32(h);
+            uint16_t h; memcpy(&h, b + 208, 2); float d = g_fp16_lut[h];
             float * yy = y + i * 256;
             for (int nn = 0; nn < 256; nn += 128) {
                 for (int l = 0; l < 32; l++) {
@@ -438,6 +447,7 @@ struct Model {
     std::vector<LoRA> loras;
     float lora_scale;
     int rank;
+    int min_lora_layer; // lowest layer index that has any LoRA adapter
 };
 
 static const float * load_f32_vec(Model & m, const std::string & name, int64_t expect) {
@@ -485,6 +495,7 @@ static void load_model(Model & m, const std::string & path) {
     m.rope_neox = (m.arch == "qwen2");
     if (kv_n(m.g, p + "rope.scaling.type", 0) != 0) { /* ignore */ }
     if (m.g.kv_str.count(p + "rope.scaling.type")) die("rope scaling is not supported by the trainer");
+    m.min_lora_layer = 0;
     m.tok_embd = &m.g.tensors["token_embd.weight"];
     m.n_vocab = (int)m.tok_embd->ne[1];
     if (m.g.tensors.count("output.weight")) m.output = &m.g.tensors["output.weight"];
@@ -524,6 +535,40 @@ static inline float dot(const float * a, const float * b, int64_t n) {
     return (s0 + s1) + (s2 + s3);
 }
 
+// Fused Q8_0 dot: s = sum_blocks d_b * sum_j q[j] * x[j]. No temporary float row.
+// Inner 32-wide loop is auto-vectorized by GCC -O3 -march=native -ffast-math
+// (SSE/AVX on x86, NEON on ARM Cortex-A57).
+static inline float dot_q8_0(const uint8_t * qrow, const float * x, int64_t n) {
+    int64_t nb = n / 32;
+    float s = 0.f;
+    for (int64_t b = 0; b < nb; b++) {
+        const uint8_t * blk = qrow + b * 34;
+        uint16_t h;
+        memcpy(&h, blk, 2);
+        float d = g_fp16_lut[h];
+        const int8_t * q = (const int8_t *)(blk + 2);
+        const float * xb = x + b * 32;
+        float sum = 0.f;
+        for (int j = 0; j < 32; j++) sum += (float)q[j] * xb[j];
+        s += d * sum;
+    }
+    return s;
+}
+
+// Fused Q8_0 axpy: acc[i] += g * d_b * q[i]
+static inline void axpy_q8_0(const uint8_t * qrow, float g, float * acc, int64_t n) {
+    int64_t nb = n / 32;
+    for (int64_t b = 0; b < nb; b++) {
+        const uint8_t * blk = qrow + b * 34;
+        uint16_t h;
+        memcpy(&h, blk, 2);
+        float gd = g * g_fp16_lut[h];
+        const int8_t * q = (const int8_t *)(blk + 2);
+        float * ab = acc + b * 32;
+        for (int j = 0; j < 32; j++) ab[j] += gd * (float)q[j];
+    }
+}
+
 static std::vector<float> g_rowbuf;
 
 // Y[t][o] = X[t] . W[o] (+ bias) + lora
@@ -533,11 +578,17 @@ static void linear_fwd(const Weight & w, LoRA * lo, float scale, const float * X
     #pragma omp parallel
     {
         std::vector<float> row(in);
+        // Fused Q8_0 avoids the float row entirely, which wins for a single
+        // token; for T > 1 dequantizing the row once and reusing it across all
+        // T tokens is cheaper than decoding the int8 weights T times.
+        bool q8 = (w.t->type == GT_Q8_0) && T == 1;
         #pragma omp for schedule(static)
         for (int64_t o = 0; o < out; o++) {
-            dequant_row(w.t->type, w.t->data + rb * o, &row[0], in);
+            const uint8_t * wr = w.t->data + rb * o;
+            if (!q8) dequant_row(w.t->type, wr, &row[0], in);
             for (int t = 0; t < T; t++) {
-                float s = dot(&row[0], X + (int64_t)t * in, in);
+                float s = q8 ? dot_q8_0(wr, X + (int64_t)t * in, in)
+                             : dot(&row[0], X + (int64_t)t * in, in);
                 if (w.bias) s += w.bias[o];
                 Y[(int64_t)t * out + o] = s;
             }
@@ -568,14 +619,20 @@ static void linear_bwd_dx(const Weight & w, LoRA * lo, float scale, const float 
     {
         std::vector<float> row(in);
         std::vector<float> acc((size_t)T * in, 0.f);
+        bool q8 = (w.t->type == GT_Q8_0) && T == 1;
         #pragma omp for schedule(static)
         for (int64_t o = 0; o < out; o++) {
-            dequant_row(w.t->type, w.t->data + rb * o, &row[0], in);
+            const uint8_t * wr = w.t->data + rb * o;
+            if (!q8) dequant_row(w.t->type, wr, &row[0], in);
             for (int t = 0; t < T; t++) {
                 float g = dY[(int64_t)t * out + o];
                 if (g == 0.f) continue;
                 float * a = &acc[(int64_t)t * in];
-                for (int64_t i = 0; i < in; i++) a[i] += g * row[i];
+                if (q8) {
+                    axpy_q8_0(wr, g, a, in);
+                } else {
+                    for (int64_t i = 0; i < in; i++) a[i] += g * row[i];
+                }
             }
         }
         #pragma omp critical
@@ -700,30 +757,42 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run) {
     float ascale = 1.0f / sqrtf((float)HD);
     for (int il = 0; il < m.n_layer; il++) {
         Layer & L = m.layers[il];
-        L.x_in = run.x;
-        L.xn.assign((size_t)T * E, 0.f);
-        for (int t = 0; t < T; t++) rmsnorm_fwd(&run.x[(size_t)t * E], L.attn_norm, &L.xn[(size_t)t * E], E, m.eps);
-        L.qh.assign((size_t)T * QD, 0.f);
-        L.kh.assign((size_t)T * KVD, 0.f);
-        L.vh.assign((size_t)T * KVD, 0.f);
-        linear_fwd(L.q, LP(m, L.lq), m.lora_scale, &L.xn[0], &L.qh[0], T);
-        linear_fwd(L.k, LP(m, L.lk), m.lora_scale, &L.xn[0], &L.kh[0], T);
-        linear_fwd(L.v, LP(m, L.lv), m.lora_scale, &L.xn[0], &L.vh[0], T);
+        // Layers below the lowest LoRA layer are frozen and never reached by
+        // backward(), so their activations are not needed. Compute into scratch
+        // buffers that are dropped at the end of the layer instead of keeping
+        // per-layer copies (saves RAM on the 4 GB TX1).
+        bool keep = il >= m.min_lora_layer;
+        std::vector<float> s_xn, s_qh, s_kh, s_vh, s_att, s_ao, s_fn, s_g, s_u;
+        if (keep) L.x_in = run.x;
+        std::vector<float> & xn = keep ? L.xn : s_xn;
+        std::vector<float> & qh = keep ? L.qh : s_qh;
+        std::vector<float> & kh = keep ? L.kh : s_kh;
+        std::vector<float> & vh = keep ? L.vh : s_vh;
+        std::vector<float> & att = keep ? L.att : s_att;
+        std::vector<float> & ao = keep ? L.ao : s_ao;
+        xn.assign((size_t)T * E, 0.f);
+        for (int t = 0; t < T; t++) rmsnorm_fwd(&run.x[(size_t)t * E], L.attn_norm, &xn[(size_t)t * E], E, m.eps);
+        qh.assign((size_t)T * QD, 0.f);
+        kh.assign((size_t)T * KVD, 0.f);
+        vh.assign((size_t)T * KVD, 0.f);
+        linear_fwd(L.q, LP(m, L.lq), m.lora_scale, &xn[0], &qh[0], T);
+        linear_fwd(L.k, LP(m, L.lk), m.lora_scale, &xn[0], &kh[0], T);
+        linear_fwd(L.v, LP(m, L.lv), m.lora_scale, &xn[0], &vh[0], T);
         for (int t = 0; t < T; t++) {
-            for (int h = 0; h < NH; h++) rope_apply(m, &L.qh[((size_t)t * QD) + h * HD], t, false);
-            for (int h = 0; h < NKV; h++) rope_apply(m, &L.kh[((size_t)t * KVD) + h * HD], t, false);
+            for (int h = 0; h < NH; h++) rope_apply(m, &qh[((size_t)t * QD) + h * HD], t, false);
+            for (int h = 0; h < NKV; h++) rope_apply(m, &kh[((size_t)t * KVD) + h * HD], t, false);
         }
-        L.att.assign((size_t)NH * T * T, 0.f);
-        L.ao.assign((size_t)T * QD, 0.f);
+        att.assign((size_t)NH * T * T, 0.f);
+        ao.assign((size_t)T * QD, 0.f);
         #pragma omp parallel for schedule(static)
         for (int h = 0; h < NH; h++) {
             int kvh = h / grp;
             for (int t = 0; t < T; t++) {
-                float * p = &L.att[((size_t)h * T + t) * T];
-                const float * qv = &L.qh[(size_t)t * QD + h * HD];
+                float * p = &att[((size_t)h * T + t) * T];
+                const float * qv = &qh[(size_t)t * QD + h * HD];
                 float mx = -1e30f;
                 for (int s = 0; s <= t; s++) {
-                    float sc = dot(qv, &L.kh[(size_t)s * KVD + kvh * HD], HD) * ascale;
+                    float sc = dot(qv, &kh[(size_t)s * KVD + kvh * HD], HD) * ascale;
                     p[s] = sc;
                     if (sc > mx) mx = sc;
                 }
@@ -731,31 +800,42 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run) {
                 for (int s = 0; s <= t; s++) { p[s] = expf(p[s] - mx); sum += p[s]; }
                 for (int s = 0; s <= t; s++) p[s] /= sum;
                 for (int s = t + 1; s < T; s++) p[s] = 0;
-                float * o = &L.ao[(size_t)t * QD + h * HD];
+                float * o = &ao[(size_t)t * QD + h * HD];
                 for (int d = 0; d < HD; d++) o[d] = 0;
                 for (int s = 0; s <= t; s++) {
                     float a = p[s];
-                    const float * vv = &L.vh[(size_t)s * KVD + kvh * HD];
+                    const float * vv = &vh[(size_t)s * KVD + kvh * HD];
                     for (int d = 0; d < HD; d++) o[d] += a * vv[d];
                 }
             }
         }
         std::vector<float> proj((size_t)T * E);
-        linear_fwd(L.o, LP(m, L.lo), m.lora_scale, &L.ao[0], &proj[0], T);
-        L.x_mid.resize((size_t)T * E);
-        for (size_t i = 0; i < L.x_mid.size(); i++) L.x_mid[i] = L.x_in[i] + proj[i];
-        L.fn.assign((size_t)T * E, 0.f);
-        for (int t = 0; t < T; t++) rmsnorm_fwd(&L.x_mid[(size_t)t * E], L.ffn_norm, &L.fn[(size_t)t * E], E, m.eps);
+        linear_fwd(L.o, LP(m, L.lo), m.lora_scale, &ao[0], &proj[0], T);
+        std::vector<float> x_mid((size_t)T * E);
+        for (size_t i = 0; i < x_mid.size(); i++) x_mid[i] = run.x[i] + proj[i];
+        if (keep) L.x_mid = x_mid;
+        std::vector<float> & fn = keep ? L.fn : s_fn;
+        fn.assign((size_t)T * E, 0.f);
+        for (int t = 0; t < T; t++) rmsnorm_fwd(&x_mid[(size_t)t * E], L.ffn_norm, &fn[(size_t)t * E], E, m.eps);
         int FF = m.n_ff;
-        L.g_pre.assign((size_t)T * FF, 0.f);
-        L.u_pre.assign((size_t)T * FF, 0.f);
-        linear_fwd(L.gate, LP(m, L.lg), m.lora_scale, &L.fn[0], &L.g_pre[0], T);
-        linear_fwd(L.up, LP(m, L.lu), m.lora_scale, &L.fn[0], &L.u_pre[0], T);
-        L.hid.resize((size_t)T * FF);
-        for (size_t i = 0; i < L.hid.size(); i++) L.hid[i] = silu(L.g_pre[i]) * L.u_pre[i];
+        std::vector<float> & g_pre = keep ? L.g_pre : s_g;
+        std::vector<float> & u_pre = keep ? L.u_pre : s_u;
+        g_pre.assign((size_t)T * FF, 0.f);
+        u_pre.assign((size_t)T * FF, 0.f);
+        linear_fwd(L.gate, LP(m, L.lg), m.lora_scale, &fn[0], &g_pre[0], T);
+        linear_fwd(L.up, LP(m, L.lu), m.lora_scale, &fn[0], &u_pre[0], T);
+        std::vector<float> hid((size_t)T * FF);
+        for (size_t i = 0; i < hid.size(); i++) hid[i] = silu(g_pre[i]) * u_pre[i];
+        if (keep) L.hid = hid;
         std::vector<float> dn((size_t)T * E);
-        linear_fwd(L.down, LP(m, L.ld), m.lora_scale, &L.hid[0], &dn[0], T);
-        for (size_t i = 0; i < run.x.size(); i++) run.x[i] = L.x_mid[i] + dn[i];
+        linear_fwd(L.down, LP(m, L.ld), m.lora_scale, &hid[0], &dn[0], T);
+        for (size_t i = 0; i < run.x.size(); i++) run.x[i] = x_mid[i] + dn[i];
+        if (!keep) {
+            // make sure nothing stale from an earlier configuration is retained
+            L.x_in.clear(); L.xn.clear(); L.qh.clear(); L.kh.clear(); L.vh.clear();
+            L.att.clear(); L.ao.clear(); L.x_mid.clear(); L.fn.clear();
+            L.g_pre.clear(); L.u_pre.clear(); L.hid.clear();
+        }
     }
     run.xf.assign((size_t)T * E, 0.f);
     for (int t = 0; t < T; t++) rmsnorm_fwd(&run.x[(size_t)t * E], &m.output_norm[0], &run.xf[(size_t)t * E], E, m.eps);
@@ -765,11 +845,20 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run) {
 static void logits_at(Model & m, const float * xf, float * logits) {
     int E = m.n_embd;
     size_t rb = row_bytes(m.output->type, E);
-    #pragma omp parallel for schedule(static)
-    for (int v = 0; v < m.n_vocab; v++) {
-        std::vector<float> row(E); // per-iteration, fine
-        dequant_row(m.output->type, m.output->data + rb * v, &row[0], E);
-        logits[v] = dot(&row[0], xf, E);
+    bool q8 = (m.output->type == GT_Q8_0);
+    #pragma omp parallel
+    {
+        std::vector<float> row(E); // once per thread, outside the vocab loop
+        #pragma omp for schedule(static)
+        for (int v = 0; v < m.n_vocab; v++) {
+            const uint8_t * wr = m.output->data + rb * v;
+            if (q8) {
+                logits[v] = dot_q8_0(wr, xf, E);
+            } else {
+                dequant_row(m.output->type, wr, &row[0], E);
+                logits[v] = dot(&row[0], xf, E);
+            }
+        }
     }
 }
 
@@ -791,33 +880,83 @@ static void backward(Model & m, const std::vector<int> & toks, int loss_from, Ru
     std::vector<float> dxf((size_t)T * E, 0.f);
     std::vector<double> losses(NP, 0.0);
     size_t rb = row_bytes(m.output->type, E);
-    for (int pi = 0; pi < NP; pi++) {
-        int t = pos[pi];
-        int target = toks[t + 1];
-        std::vector<float> lg(m.n_vocab);
-        logits_at(m, &run.xf[(size_t)t * E], &lg[0]);
-        float mx = lg[0];
-        for (int v = 1; v < m.n_vocab; v++) if (lg[v] > mx) mx = lg[v];
-        double sum = 0;
-        for (int v = 0; v < m.n_vocab; v++) { lg[v] = expf(lg[v] - mx); sum += lg[v]; }
-        losses[pi] = -(log((double)lg[target]) - log(sum));
-        float inv = (float)(1.0 / sum) / NP;
-        for (int v = 0; v < m.n_vocab; v++) lg[v] = lg[v] * inv - (v == target ? 1.0f / NP : 0.0f);
-        // dxf[t] += W^T dlogits
-        float * dx = &dxf[(size_t)t * E];
+    bool q8 = (m.output->type == GT_Q8_0);
+    int n_vocab = m.n_vocab;
+    // Batched LM head: each vocab row is read/dequantized once per chunk of up
+    // to 64 target positions (forward), and once more for the backward pass,
+    // instead of twice per target token. lg_all holds at most 64 * n_vocab
+    // floats (~12.6 MB for a 49,280 vocab).
+    const int CHUNK = 64;
+    int Cmax = NP < CHUNK ? NP : CHUNK;
+    std::vector<float> lg_all((size_t)Cmax * n_vocab);
+    for (int p0 = 0; p0 < NP; p0 += CHUNK) {
+        int C = NP - p0;
+        if (C > CHUNK) C = CHUNK;
+
+        // forward: logits for all C positions in this chunk
         #pragma omp parallel
         {
-            std::vector<float> acc(E, 0.f);
             std::vector<float> row(E);
             #pragma omp for schedule(static)
-            for (int v = 0; v < m.n_vocab; v++) {
-                float g = lg[v];
-                dequant_row(m.output->type, m.output->data + rb * v, &row[0], E);
-                for (int i = 0; i < E; i++) acc[i] += g * row[i];
+            for (int v = 0; v < n_vocab; v++) {
+                const uint8_t * wr = m.output->data + rb * v;
+                if (q8 && C == 1) {
+                    lg_all[v] = dot_q8_0(wr, &run.xf[(size_t)pos[p0] * E], E);
+                    continue;
+                }
+                dequant_row(m.output->type, wr, &row[0], E); // once per row for the whole chunk
+                for (int ci = 0; ci < C; ci++) {
+                    int t = pos[p0 + ci];
+                    const float * xf = &run.xf[(size_t)t * E];
+                    lg_all[(size_t)ci * n_vocab + v] = dot(&row[0], xf, E);
+                }
+            }
+        }
+
+        // softmax, loss, dlogits (in place) for each position in the chunk
+        for (int ci = 0; ci < C; ci++) {
+            int pi = p0 + ci;
+            int t = pos[pi];
+            int target = toks[t + 1];
+            float * lg = &lg_all[(size_t)ci * n_vocab];
+            float mx = lg[0];
+            for (int v = 1; v < n_vocab; v++) if (lg[v] > mx) mx = lg[v];
+            double sum = 0;
+            for (int v = 0; v < n_vocab; v++) { lg[v] = expf(lg[v] - mx); sum += lg[v]; }
+            losses[pi] = -(log((double)lg[target]) - log(sum));
+            float inv = (float)(1.0 / sum) / NP;
+            for (int v = 0; v < n_vocab; v++) lg[v] = lg[v] * inv - (v == target ? 1.0f / NP : 0.0f);
+        }
+
+        // backward: dxf[t_ci] += W^T dlogits_ci, dequantizing each row once
+        #pragma omp parallel
+        {
+            std::vector<float> row(E);
+            std::vector<float> acc((size_t)C * E, 0.f);
+            #pragma omp for schedule(static)
+            for (int v = 0; v < n_vocab; v++) {
+                const uint8_t * wr = m.output->data + rb * v;
+                if (q8 && C == 1) {
+                    float g = lg_all[v];
+                    if (fabsf(g) > 1e-12f) axpy_q8_0(wr, g, &acc[0], E);
+                    continue;
+                }
+                bool have_row = false;
+                for (int ci = 0; ci < C; ci++) {
+                    float g = lg_all[(size_t)ci * n_vocab + v];
+                    if (fabsf(g) <= 1e-12f) continue;
+                    if (!have_row) { dequant_row(m.output->type, wr, &row[0], E); have_row = true; } // once per row
+                    float * a = &acc[(size_t)ci * E];
+                    for (int i = 0; i < E; i++) a[i] += g * row[i];
+                }
             }
             #pragma omp critical
             {
-                for (int i = 0; i < E; i++) dx[i] += acc[i];
+                for (int ci = 0; ci < C; ci++) {
+                    float * dx = &dxf[(size_t)pos[p0 + ci] * E];
+                    const float * a = &acc[(size_t)ci * E];
+                    for (int i = 0; i < E; i++) dx[i] += a[i];
+                }
             }
         }
     }
@@ -830,7 +969,11 @@ static void backward(Model & m, const std::vector<int> & toks, int loss_from, Ru
     for (int t = 0; t < T; t++)
         rmsnorm_bwd(&run.x[(size_t)t * E], &m.output_norm[0], &dxf[(size_t)t * E], &dx[(size_t)t * E], E, m.eps);
 
-    for (int il = m.n_layer - 1; il >= 0; il--) {
+    // Layers below min_lora_layer have no trainable weights, so there is no
+    // need to propagate dx through them.
+    int stop_layer = m.min_lora_layer;
+    if (stop_layer < 0) stop_layer = 0;
+    for (int il = m.n_layer - 1; il >= stop_layer; il--) {
         Layer & L = m.layers[il];
         // dx is gradient wrt layer output (x_mid + down)
         std::vector<float> dmid = dx; // residual path
@@ -1211,9 +1354,44 @@ static void usage() {
         "  --max-tokens N       truncate samples to N tokens (default 256)\n"
         "  --targets LIST       comma list of q,k,v,o,gate,up,down (default q,k,v,o)\n"
         "  --threads N          OpenMP threads\n"
+        "  --lora-layers N      train LoRA only on the top N layers (default 0 = all layers)\n"
         "  --seed N\n"
         "  --progress FILE      write JSON progress after each step\n"
         "  --eval-only          only report loss with the given weights\n");
+}
+
+// Layer index encoded in a LoRA base name ("blk.12.attn_q.weight"), or -1.
+static int lora_layer_index(const std::string & base) {
+    if (base.compare(0, 4, "blk.") != 0) return -1;
+    return atoi(base.c_str() + 4);
+}
+
+// Which (layer, target) pairs an existing LoRA GGUF actually contains.
+// targets are short names: q,k,v,o,gate,up,down.
+static void scan_existing_lora(const std::string & path, std::vector<std::pair<int, std::string> > & found) {
+    GGUF g;
+    if (!gguf_open(g, path)) die("cannot open existing LoRA " + path);
+    static const char * long_names[7] = {"attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down"};
+    static const char * short_names[7] = {"q", "k", "v", "o", "gate", "up", "down"};
+    for (size_t i = 0; i < g.order.size(); i++) {
+        const std::string & n = g.order[i];
+        bool is_a = n.size() > 7 && n.substr(n.size() - 7) == ".lora_a";
+        bool is_b = n.size() > 7 && n.substr(n.size() - 7) == ".lora_b";
+        if (!is_a && !is_b) continue;
+        std::string base = n.substr(0, n.size() - 7); // blk.<il>.<target>.weight
+        int il = lora_layer_index(base);
+        if (il < 0) continue;
+        for (int k = 0; k < 7; k++) {
+            std::string want = std::string(".") + long_names[k] + ".weight";
+            if (base.size() > want.size() && base.compare(base.size() - want.size(), want.size(), want) == 0) {
+                std::pair<int, std::string> pr(il, std::string(short_names[k]));
+                bool dup = false;
+                for (size_t j = 0; j < found.size(); j++) if (found[j] == pr) dup = true;
+                if (!dup) found.push_back(pr);
+                break;
+            }
+        }
+    }
 }
 
 static void write_progress(const std::string & path, const std::string & body) {
@@ -1228,7 +1406,7 @@ static void write_progress(const std::string & path, const std::string & body) {
 
 int main(int argc, char ** argv) {
     std::string model, samples_path, out, init, progress, targets = "q,k,v,o";
-    int rank = 8, steps = 12, accum = 1, max_tokens = 256, threads = 0;
+    int rank = 8, steps = 12, accum = 1, max_tokens = 256, threads = 0, lora_layers = 0;
     float alpha = -1, lr = 2e-4f;
     bool eval_only = false;
     bool top = false;
@@ -1247,6 +1425,7 @@ int main(int argc, char ** argv) {
         else if (a == "--max-tokens") { max_tokens = atoi(v.c_str()); i++; }
         else if (a == "--targets") { targets = v; i++; }
         else if (a == "--threads") { threads = atoi(v.c_str()); i++; }
+        else if (a == "--lora-layers") { lora_layers = atoi(v.c_str()); i++; }
         else if (a == "--seed") { rng_state = (uint64_t)atoll(v.c_str()) | 1; i++; }
         else if (a == "--progress") { progress = v; i++; }
         else if (a == "--eval-only") { eval_only = true; }
@@ -1261,6 +1440,7 @@ int main(int argc, char ** argv) {
     if (steps < 1) steps = 1;
     if (accum < 1) accum = 1;
 
+    init_fp16_lut();
     Model m;
     load_model(m, model);
     fprintf(stderr, "tx1-lora-train: base %s arch=%s layers=%d embd=%d heads=%d/%d vocab=%d\n",
@@ -1269,19 +1449,34 @@ int main(int argc, char ** argv) {
     std::string tl = "," + targets + ",";
     bool resumed = false;
     float init_alpha = 0;
-    // create fresh loras first (shapes), then overwrite if resuming
+    // create fresh loras first (shapes), then overwrite if resuming.
+    // --lora-layers N (fresh adapter): only the top N layers get adapters.
+    // --init: the existing adapter decides which layers/targets are trained, so
+    // resuming a full 32-layer adapter or a top-N adapter both work.
+    int start_layer = 0;
+    if (lora_layers > 0 && lora_layers < m.n_layer) start_layer = m.n_layer - lora_layers;
+    std::vector<std::pair<int, std::string> > existing;
+    if (!init.empty()) scan_existing_lora(init, existing);
     for (int il = 0; il < m.n_layer; il++) {
         Layer & L = m.layers[il];
         char buf[64];
         snprintf(buf, sizeof(buf), "blk.%d.", il);
         std::string b = buf;
-        if (tl.find(",q,") != std::string::npos) L.lq = add_lora(m, b + "attn_q.weight", L.q, rank);
-        if (tl.find(",k,") != std::string::npos) L.lk = add_lora(m, b + "attn_k.weight", L.k, rank);
-        if (tl.find(",v,") != std::string::npos) L.lv = add_lora(m, b + "attn_v.weight", L.v, rank);
-        if (tl.find(",o,") != std::string::npos) L.lo = add_lora(m, b + "attn_output.weight", L.o, rank);
-        if (tl.find(",gate,") != std::string::npos) L.lg = add_lora(m, b + "ffn_gate.weight", L.gate, rank);
-        if (tl.find(",up,") != std::string::npos) L.lu = add_lora(m, b + "ffn_up.weight", L.up, rank);
-        if (tl.find(",down,") != std::string::npos) L.ld = add_lora(m, b + "ffn_down.weight", L.down, rank);
+        std::string lt = tl;
+        if (!init.empty()) {
+            lt = ",";
+            for (size_t j = 0; j < existing.size(); j++)
+                if (existing[j].first == il) lt += existing[j].second + ",";
+        } else if (il < start_layer) {
+            continue;
+        }
+        if (lt.find(",q,") != std::string::npos) L.lq = add_lora(m, b + "attn_q.weight", L.q, rank);
+        if (lt.find(",k,") != std::string::npos) L.lk = add_lora(m, b + "attn_k.weight", L.k, rank);
+        if (lt.find(",v,") != std::string::npos) L.lv = add_lora(m, b + "attn_v.weight", L.v, rank);
+        if (lt.find(",o,") != std::string::npos) L.lo = add_lora(m, b + "attn_output.weight", L.o, rank);
+        if (lt.find(",gate,") != std::string::npos) L.lg = add_lora(m, b + "ffn_gate.weight", L.gate, rank);
+        if (lt.find(",up,") != std::string::npos) L.lu = add_lora(m, b + "ffn_up.weight", L.up, rank);
+        if (lt.find(",down,") != std::string::npos) L.ld = add_lora(m, b + "ffn_down.weight", L.down, rank);
     }
     if (m.loras.empty()) die("no LoRA targets selected");
     if (!init.empty()) {
@@ -1292,6 +1487,21 @@ int main(int argc, char ** argv) {
     if (alpha <= 0) alpha = (float)rank;
     m.rank = rank;
     m.lora_scale = alpha / (float)rank;
+    m.min_lora_layer = m.n_layer;
+    for (size_t i = 0; i < m.loras.size(); i++) {
+        int il = lora_layer_index(m.loras[i].name);
+        if (il >= 0 && il < m.min_lora_layer) m.min_lora_layer = il;
+    }
+    if (m.min_lora_layer >= m.n_layer) m.min_lora_layer = 0;
+    {
+        int hi = -1;
+        for (size_t i = 0; i < m.loras.size(); i++) {
+            int il = lora_layer_index(m.loras[i].name);
+            if (il > hi) hi = il;
+        }
+        fprintf(stderr, "tx1-lora-train: LoRA on %zu tensors, layers %d..%d of %d\n",
+                m.loras.size(), m.min_lora_layer, hi, m.n_layer);
+    }
 
     std::vector<Sample> samples = load_samples(samples_path, max_tokens);
     if (samples.empty()) die("no usable training samples");

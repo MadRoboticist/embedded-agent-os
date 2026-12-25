@@ -471,7 +471,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     cmd = [binary, "--model", model, "--samples", samples_path, "--out", out_tmp,
            "--rank", str(hp["rank"]), "--alpha", str(hp["alpha"]), "--lr", repr(hp["lr"]),
            "--steps", str(hp["steps"]), "--threads", str(threads), "--progress", progress,
-           "--max-tokens", str(_env_int("AGENT_TRAIN_MAX_TOKENS", 256)),
+           "--max-tokens", str(_env_int("AGENT_TRAIN_MAX_TOKENS", 192)),
+           "--accum", "1",
+           # Top-N layer LoRA: only the last N layers get adapters (0 = all layers).
+           # When resuming, the trainer keeps whatever layers the existing adapter has.
+           "--lora-layers", str(max(0, _env_int("AGENT_LORA_LAYERS", 8))),
            "--targets", os.environ.get("AGENT_LORA_TARGETS", "q,k,v,o")]
     if init:
         cmd += ["--init", init]
