@@ -1,2 +1,3 @@
 jetson-native/lora/tx1-lora-train
 jetson-native/__pycache__/
+jetson-native/detector/tx1-detect

@@ -40,6 +40,7 @@ import web_trainer
 import vision_detector
 import zoom_crop
 import review_queue
+import trt_detector
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
 MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router.VLM_MODE else "Qwen-0.5B")
@@ -181,6 +182,8 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <span class="pill" id="ovPill">overlays: 0</span>
     <span class="pill" id="idxPill">index: ...</span>
     <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
+    <span class="pill" id="trtPill" title="On-demand TensorRT YOLOv5n detector">TRT: ...</span>
+    <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
   </div>
   <div class="small" id="detStatus"></div>
 
@@ -465,6 +468,51 @@ function renderOverlays(items) {
     pill.className = "pill" + (items.length ? " ok" : "");
   }
 }
+function renderTrtPill(s) {
+  var pill = document.getElementById('trtPill');
+  if (!pill) return;
+  var t = s && s.trt_detector ? s.trt_detector : null;
+  if (t && t.available) {
+    pill.innerText = 'TRT: on-demand';
+    pill.style.color = '#4ade80';
+    pill.style.opacity = '0.85';
+  } else {
+    pill.innerText = 'TRT: not built';
+    pill.style.color = '';
+    pill.style.opacity = '0.55';
+  }
+}
+var TRT_STATUS_UNTIL = 0;
+function runDetect() {
+  var btn = document.getElementById('detectBtn');
+  var st = document.getElementById('detStatus');
+  if (btn) btn.disabled = true;
+  if (st) st.innerText = 'Running on-demand TensorRT detector...';
+  fetch('/api/detect', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
+    .then(function(r){ return r.json(); })
+    .then(function(res) {
+      if (btn) btn.disabled = false;
+      if (!res.ok) {
+        if (st) st.innerText = res.error || 'Detect failed';
+        return;
+      }
+      var dets = res.detections || [];
+      if (st) {
+        if (!dets.length) {
+          st.innerText = 'TensorRT: no objects detected (' + (res.elapsed_ms || 0) + ' ms)';
+        } else {
+          st.innerText = 'TensorRT: ' + dets.map(function(d){ return d.label + ' ' + Math.round((d.conf || 0) * 100) + '%'; }).join(', ')
+            + ' (' + (res.elapsed_ms || 0) + ' ms)';
+        }
+      }
+      TRT_STATUS_UNTIL = Date.now() + 8000;
+      renderOverlays(res.overlays || []);
+    })
+    .catch(function(e) {
+      if (btn) btn.disabled = false;
+      if (st) st.innerText = 'Detect failed: ' + e;
+    });
+}
 function clearOverlay() {
   fetch('/api/overlay', {
     method: 'POST',
@@ -707,7 +755,9 @@ function refresh() {
     mp.className = 'pill ' + (s.llama_ok ? 'ok' : 'warn');
     document.getElementById('fpsPill').innerText = 'cam ' + (s.camera_fps || 0) + ' fps' + (s.detector_ok ? ' / det ' + (s.detect_fps || 0) + ' fps' : '');
     document.getElementById('idxPill').innerText = 'index: ' + (s.active_index || '-');
-    if (s.yolo_enabled && s.detections && s.detections.length) {
+    if (Date.now() < TRT_STATUS_UNTIL) {
+      // keep the Detect button result visible for a few seconds
+    } else if (s.yolo_enabled && s.detections && s.detections.length) {
       var counts = {};
       s.detections.forEach(function(d){ counts[d.label] = (counts[d.label] || 0) + 1; });
       var parts = Object.keys(counts).map(function(k){ return counts[k] > 1 ? counts[k] + ' ' + k : k; });
@@ -715,6 +765,7 @@ function refresh() {
     } else {
       document.getElementById('detStatus').innerText = s.camera_ok ? (s.vlm_mode ? 'Live VLM vision ready' : 'Camera live (fallback LLM mode)') : (s.detector_status || 'Waiting for camera...');
     }
+    renderTrtPill(s);
     renderOverlays(s.overlays || []);
     syncModelSelectors(s);
     var sel = document.getElementById('idx');
@@ -1697,6 +1748,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/overlay":
             self._overlay(data)
             return
+        if path == "/api/detect":
+            self._detect()
+            return
         if path == "/api/feedback":
             self._feedback(data)
             return
@@ -1974,6 +2028,30 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "deleted": str(cid), "conversation": active, "active_id": active["id"],
                     "overlays": ov, "conversations": conversation_store.list_conversations()})
 
+
+    def _detect(self):
+        note_activity()
+        st = trt_detector.status()
+        if not st.get("available"):
+            missing = "tx1-detect binary" if not st.get("binary") else "yolov5n.engine"
+            self._json({"ok": False, "available": False, "detections": [], "overlays": get_overlays(),
+                        "error": "TensorRT detector not built yet (%s missing). Run: bash jetson-native/setup_detector.sh" % missing})
+            return
+        jpg = _grab_camera_jpeg()
+        if not jpg:
+            self._json({"ok": False, "available": True, "detections": [], "overlays": get_overlays(),
+                        "error": "No camera frame available."})
+            return
+        res = trt_detector.detect_jpeg(jpg)
+        if not res.get("ok"):
+            self._json({"ok": False, "available": True, "detections": [], "overlays": get_overlays(),
+                        "error": res.get("error") or "detection failed"})
+            return
+        dets = res.get("detections") or []
+        overlays = trt_detector.detections_to_overlays(dets)
+        set_overlays(overlays)
+        self._json({"ok": True, "available": True, "detections": dets, "overlays": overlays,
+                    "elapsed_ms": res.get("elapsed_ms")})
 
     def _overlay(self, data):
         if data.get("clear"):
@@ -2549,6 +2627,11 @@ def status():
     out["auto_train_every"] = lora_trainer.auto_train_every()
     out.update(idle_status_fields())
     out.update(review_queue.status_fields())
+    try:
+        out["trt_detector"] = trt_detector.status()
+    except Exception as e:
+        out["trt_detector"] = {"available": False, "binary": None, "engine": None,
+                               "model": "yolov5n", "error": str(e)[:120]}
     out.update(agent_router.model_selection_status())
     try:
         out.update(conversation_store.status_fields())
@@ -2686,6 +2769,62 @@ def _grab_camera_jpeg():
     return jpg or None
 
 
+def idle_trt_box(jpg, now=None):
+    """Pick a fresh detected object box from on-demand TensorRT, or None."""
+    if not jpg:
+        return None
+    try:
+        if not trt_detector.available():
+            return None
+        res = trt_detector.detect_jpeg(jpg)
+    except Exception:
+        return None
+    if not res.get("ok"):
+        return None
+    dets = res.get("detections") or []
+    if not dets:
+        return None
+    try:
+        learned = web_trainer.load_idle_learned()
+    except Exception:
+        learned = {}
+    now = time.time() if now is None else now
+    window = getattr(web_trainer, "IDLE_LEARNED_WINDOW_S", 24 * 3600)
+    fresh = []
+    for d in dets:
+        label = str(d.get("label") or "").strip().lower()
+        ts = learned.get(label)
+        if ts is None or (now - float(ts)) >= window:
+            fresh.append(d)
+    if not fresh:
+        return None
+    fresh.sort(key=lambda d: float(d.get("conf") or 0.0), reverse=True)
+    return trt_detector.detection_box_pct(fresh[0])
+
+
+def _idle_describe_crop(crop, used, zoom_fn, now, info):
+    """Ask local SmolVLM about an already-cropped zoom region (TensorRT box path)."""
+    info["crop"] = crop
+    if not agent_router.LLM_LOCK.acquire(False):
+        return None, None, "llm busy"
+    try:
+        text = zoom_fn(crop) or ""
+    except Exception as e:
+        return None, used, "zoom look failed: %s" % str(e)[:100]
+    finally:
+        agent_router.LLM_LOCK.release()
+    info["text"] = text
+    cands = [c for c in web_trainer.parse_camera_topics(text) if not web_trainer.is_vague_topic(c)]
+    says_unsure = local_agent.reply_signals_uncertainty(text)
+    topic = web_trainer.pick_idle_topic(cands, now=now) if (cands and not says_unsure) else None
+    if not topic:
+        unsure = (not cands) or says_unsure
+        info["outcome"] = "uncertain" if unsure else "recent"
+        return None, used, "zoom retry found nothing new"
+    info["outcome"] = "fresh"
+    return topic, used, ""
+
+
 def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real=True, info=None):
     """Zoom-in local retry: locate the main object, crop it, ask local SmolVLM again.
 
@@ -2703,6 +2842,14 @@ def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real
     if zoom_fn is None:
         # A test injected only the wide-frame describe(); do not reach the real model.
         return None, None, "zoom retry unavailable"
+    # On-demand TensorRT first: crop a real detected object (skipping labels
+    # already learned in the last 24h). Falls back to SmolVLM locate below.
+    trt_box = idle_trt_box(jpg, now=now)
+    if trt_box is not None:
+        info["trt_box"] = True
+        crop, used = zoom_crop.crop_jpeg_region(jpg, trt_box["x"], trt_box["y"], trt_box["w"], trt_box["h"])
+        if crop:
+            return _idle_describe_crop(crop, used, zoom_fn, now, info)
     raw_box = ""
     if locate_fn is not None:
         if not agent_router.LLM_LOCK.acquire(False):

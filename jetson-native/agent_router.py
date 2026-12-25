@@ -668,7 +668,9 @@ VISION_WORDS = [
 OVERLAY_WORDS = [
     "highlight", "point", "point out", "point to", "circle", "arrow",
     "draw", "overlay", "mark", "label", "where is", "where's", "locate",
-    "find the", "show where", "box around", "put a box", "outline",
+    "find the", "show where", "show me where", "where are", "box around", "put a box",
+    "outline", "bounding box", "boxes around", "draw boxes", "detect objects",
+    "detect everything", "video overlay",
     "clear overlay", "clear the overlay", "erase overlay", "remove overlay",
 ]
 ROBOT_WORDS = [
@@ -1875,6 +1877,8 @@ def apply_auto_index(text, decision):
     return decision
 
 def _detections_text(detections):
+    if isinstance(detections, dict) and detections.get("trt_context"):
+        return str(detections.get("trt_context"))
     if detections is None:
         return "Camera detections are unavailable."
     if isinstance(detections, dict):
@@ -2072,7 +2076,7 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     if data_uri:
         user_text = text
         det_list = (detections or {}).get("detections") if isinstance(detections, dict) else detections
-        if det_list:
+        if det_list or (isinstance(detections, dict) and detections.get("trt_context")):
             user_text = text + "\n[" + _detections_text(detections) + "]"
         user_content = [
             {"type": "image_url", "image_url": {"url": data_uri}},
@@ -2081,6 +2085,8 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     else:
         user_content = text
         if use_vision:
+            user_content = text + "\n[" + _detections_text(detections) + "]"
+        elif isinstance(detections, dict) and detections.get("trt_context"):
             user_content = text + "\n[" + _detections_text(detections) + "]"
 
     user_msg = {"role": "user", "content": user_content}

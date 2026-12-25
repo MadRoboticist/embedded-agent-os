@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""On-demand TensorRT YOLOv5n detector wrapper for the Jetson TX1.
+
+Spins up the short-lived `tx1-detect` binary only when something asks where
+objects are, parses its JSON, and lets it exit (freeing all GPU/RAM).
+If the binary or the engine is missing, every call reports unavailable and
+the agent keeps working with SmolVLM-500M alone.
+
+Python 3.6 compatible.
+"""
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODEL_NAME = "yolov5n"
+SETUP_HINT = "run: bash jetson-native/setup_detector.sh"
+
+COCO_CLASSES = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush",
+]
+
+# Query phrase -> COCO label(s). Longer phrases are checked first.
+SYNONYMS = {
+    "coffee mug": ["cup"],
+    "mug": ["cup"],
+    "coffee cup": ["cup"],
+    "teacup": ["cup"],
+    "phone": ["cell phone"],
+    "smartphone": ["cell phone"],
+    "iphone": ["cell phone"],
+    "cellphone": ["cell phone"],
+    "mobile": ["cell phone"],
+    "mobile phone": ["cell phone"],
+    "monitor": ["tv"],
+    "screen": ["tv"],
+    "display": ["tv"],
+    "television": ["tv"],
+    "computer": ["laptop"],
+    "macbook": ["laptop"],
+    "pc": ["laptop"],
+    "notebook computer": ["laptop"],
+    "couch": ["couch", "sofa"],
+    "sofa": ["couch"],
+    "water bottle": ["bottle"],
+    "glasses": ["wine glass"],
+    "wineglass": ["wine glass"],
+    "human": ["person"],
+    "man": ["person"],
+    "woman": ["person"],
+    "people": ["person"],
+    "person": ["person"],
+    "someone": ["person"],
+    "puppy": ["dog"],
+    "kitty": ["cat"],
+    "kitten": ["cat"],
+    "desk": ["dining table"],
+    "table": ["dining table"],
+    "seat": ["chair"],
+    "stool": ["chair"],
+    "bag": ["backpack", "handbag"],
+    "purse": ["handbag"],
+    "plant": ["potted plant"],
+    "flower pot": ["potted plant"],
+    "bike": ["bicycle"],
+    "motorbike": ["motorcycle"],
+    "plane": ["airplane"],
+    "aeroplane": ["airplane"],
+    "remote control": ["remote"],
+    "controller": ["remote"],
+    "teddy": ["teddy bear"],
+    "stuffed animal": ["teddy bear"],
+    "ball": ["sports ball"],
+    "fridge": ["refrigerator"],
+    "doughnut": ["donut"],
+    "hair dryer": ["hair drier"],
+    "traffic signal": ["traffic light"],
+    "hydrant": ["fire hydrant"],
+    "telly": ["tv"],
+}
+
+_LOCK = threading.Lock()
+
+
+def detector_dir():
+    return os.path.expanduser(os.environ.get("AGENT_DETECTOR_DIR", "~/ssd-weights/detector"))
+
+
+def find_binary():
+    cands = []
+    env = os.environ.get("AGENT_TRT_BIN")
+    if env:
+        cands.append(os.path.expanduser(env))
+    cands.append("/usr/local/bin/tx1-detect")
+    cands.append(os.path.join(HERE, "detector", "tx1-detect"))
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def find_engine():
+    cands = []
+    env = os.environ.get("AGENT_TRT_ENGINE")
+    if env:
+        cands.append(os.path.expanduser(env))
+    cands.append(os.path.join(detector_dir(), "yolov5n.engine"))
+    for c in cands:
+        try:
+            if c and os.path.isfile(c) and os.path.getsize(c) > 0:
+                return c
+        except OSError:
+            pass
+    return None
+
+
+def status():
+    binary = find_binary()
+    engine = find_engine()
+    return {
+        "available": bool(binary and engine),
+        "binary": binary,
+        "engine": engine,
+        "model": MODEL_NAME,
+    }
+
+
+def available():
+    return bool(find_binary() and find_engine())
+
+
+def _fail(msg, **extra):
+    out = {"ok": False, "error": msg, "detections": []}
+    out.update(extra)
+    return out
+
+
+def _clean_detection(d):
+    if not isinstance(d, dict):
+        return None
+    box = d.get("box")
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return None
+    try:
+        vals = [float(v) for v in box]
+        conf = float(d.get("conf", d.get("confidence", 0.0)))
+    except (TypeError, ValueError):
+        return None
+    x, y, w, h = vals
+    x = max(0.0, min(100.0, x))
+    y = max(0.0, min(100.0, y))
+    w = max(0.0, min(100.0 - x, w))
+    h = max(0.0, min(100.0 - y, h))
+    label = str(d.get("label") or "object").strip().lower()
+    try:
+        cid = int(d.get("class_id", -1))
+    except (TypeError, ValueError):
+        cid = -1
+    return {"label": label, "class_id": cid, "conf": round(conf, 3),
+            "box": [round(x, 1), round(y, 1), round(w, 1), round(h, 1)]}
+
+
+def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0):
+    """Run tx1-detect once on a JPEG. Serialized so two calls never share the GPU."""
+    if not jpeg_bytes:
+        return _fail("no camera frame")
+    binary = find_binary()
+    engine = find_engine()
+    if not binary:
+        return _fail("tx1-detect is not built yet (%s)" % SETUP_HINT, available=False)
+    if not engine:
+        return _fail("yolov5n.engine is not built yet (%s)" % SETUP_HINT, available=False)
+    with _LOCK:
+        tmp_path = None
+        proc = None
+        t0 = time.time()
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix="tx1_detect_", suffix=".jpg")
+            with os.fdopen(fd, "wb") as f:
+                f.write(jpeg_bytes)
+            cmd = [binary, "--engine", engine, "--image", tmp_path,
+                   "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
+                   "--max-det", str(int(max_det))]
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError as e:
+                return _fail("could not start tx1-detect: %s" % e)
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except TypeError:
+                # Python < 3.3 has no timeout argument; not expected on the TX1.
+                out, err = proc.communicate()
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.communicate()
+                except Exception:
+                    pass
+                return _fail("tx1-detect timed out after %.0fs" % float(timeout))
+            text = (out or b"").decode("utf-8", "replace").strip()
+            line = ""
+            for ln in reversed(text.splitlines()):
+                if ln.strip().startswith("{"):
+                    line = ln.strip()
+                    break
+            if not line:
+                tail = (err or b"").decode("utf-8", "replace").strip().splitlines()
+                return _fail("tx1-detect returned no JSON (exit %s)%s" % (
+                    proc.returncode, (": " + tail[-1][:160]) if tail else ""))
+            try:
+                data = json.loads(line)
+            except ValueError:
+                return _fail("tx1-detect returned malformed JSON")
+            if not isinstance(data, dict):
+                return _fail("tx1-detect returned malformed JSON")
+            if proc.returncode != 0 or not data.get("ok"):
+                return _fail(str(data.get("error") or ("tx1-detect exited %s" % proc.returncode)))
+            dets = []
+            for d in data.get("detections") or []:
+                c = _clean_detection(d)
+                if c is not None:
+                    dets.append(c)
+            dets.sort(key=lambda d: d["conf"], reverse=True)
+            elapsed = data.get("elapsed_ms")
+            try:
+                elapsed = float(elapsed)
+            except (TypeError, ValueError):
+                elapsed = round((time.time() - t0) * 1000.0, 1)
+            return {"ok": True, "detections": dets, "elapsed_ms": elapsed,
+                    "width": data.get("width"), "height": data.get("height"),
+                    "available": True}
+        finally:
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+
+def _norm_words(text):
+    t = (text or "").lower().replace("\u2019", "'")
+    t = re.sub(r"[^a-z0-9' ]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _singular(word):
+    w = word
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 4 and (w.endswith("ches") or w.endswith("shes") or w.endswith("xes") or w.endswith("sses")):
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def _phrase_in(phrase, words):
+    pw = phrase.split()
+    n = len(pw)
+    if n == 0 or n > len(words):
+        return False
+    for i in range(len(words) - n + 1):
+        ok = True
+        for j in range(n):
+            a = words[i + j]
+            b = pw[j]
+            if a != b and _singular(a) != b and a != _singular(b) and _singular(a) != _singular(b):
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def query_labels(query_text):
+    """COCO labels the query refers to (exact names, plurals, synonyms)."""
+    words = _norm_words(query_text).split()
+    if not words:
+        return []
+    found = []
+    # Synonyms first (longest phrase first) so "coffee mug" maps before "mug".
+    for phrase in sorted(SYNONYMS.keys(), key=len, reverse=True):
+        if _phrase_in(phrase, words):
+            for lab in SYNONYMS[phrase]:
+                if lab not in found:
+                    found.append(lab)
+    for lab in sorted(COCO_CLASSES, key=len, reverse=True):
+        if _phrase_in(lab, words) and lab not in found:
+            # "couch" is a synonym entry mapping to couch; plain labels too.
+            found.append(lab)
+    # "glasses" should not also match nothing else; fine.
+    return found
+
+
+def match_detections(detections, query_text):
+    """Detections whose COCO label matches the user's query."""
+    labels = query_labels(query_text)
+    if not labels:
+        return []
+    out = []
+    for d in detections or []:
+        if isinstance(d, dict) and str(d.get("label") or "").lower() in labels:
+            out.append(d)
+    return out
+
+
+def detections_to_overlays(detections, color="#22d3ee"):
+    """[x_pct, y_pct, w_pct, h_pct] (0..100) -> overlay dicts in 0..1000."""
+    out = []
+    for d in detections or []:
+        c = _clean_detection(d)
+        if c is None:
+            continue
+        x, y, w, h = c["box"]
+        pct = int(round(max(0.0, min(1.0, c["conf"])) * 100.0))
+        out.append({
+            "type": "box",
+            "x": round(x * 10.0, 1),
+            "y": round(y * 10.0, 1),
+            "w": round(max(w, 0.1) * 10.0, 1),
+            "h": round(max(h, 0.1) * 10.0, 1),
+            "label": "%s %d%%" % (c["label"], pct),
+            "color": color,
+        })
+    return out
+
+
+def format_detections_context(detections):
+    dets = [d for d in (_clean_detection(x) for x in (detections or [])) if d is not None]
+    if not dets:
+        return "Detected objects (on-demand TensorRT): none."
+    parts = []
+    for d in dets[:20]:
+        x, y, w, h = d["box"]
+        parts.append("%s %d%% at (%d%%,%d%%,%d%%,%d%%)" % (
+            d["label"], int(round(d["conf"] * 100.0)),
+            int(round(x)), int(round(y)), int(round(w)), int(round(h))))
+    return "Detected objects (on-demand TensorRT): " + "; ".join(parts) + "."
+
+
+def detection_box_pct(det):
+    """Detection -> {x, y, w, h} percentages for zoom_crop."""
+    c = _clean_detection(det)
+    if c is None:
+        return None
+    x, y, w, h = c["box"]
+    if w <= 0.5 or h <= 0.5:
+        return None
+    return {"x": x, "y": y, "w": w, "h": h, "fallback": False, "label": c["label"]}
+
+
+def pick_central_detection(detections):
+    """Highest confidence, preferring objects near the center on ties."""
+    best = None
+    best_score = None
+    for d in detections or []:
+        c = _clean_detection(d)
+        if c is None:
+            continue
+        x, y, w, h = c["box"]
+        cx = x + w / 2.0
+        cy = y + h / 2.0
+        dist = ((cx - 50.0) ** 2 + (cy - 50.0) ** 2) ** 0.5 / 70.7
+        score = c["conf"] - 0.15 * dist
+        if best_score is None or score > best_score:
+            best_score = score
+            best = d
+    return best
+
+
+# ------------------------------------------------------------------ chat intent
+
+_CLEAR_RE = re.compile(r"\b(?:clear|erase|remove)\b.*\boverlays?\b", re.I)
+
+_OVERLAY_RE = re.compile(
+    r"\b(?:draw|drawing)\b.*\b(?:overlay|overlays|box|boxes|circle|rectangle|outline)\b"
+    r"|\boverlays?\b"
+    r"|\b(?:put|place|add)\s+(?:a\s+|an\s+)?(?:box|boxes|circle|marker)\b"
+    r"|\bbox(?:es)?\s+(?:around|on)\b"
+    r"|\b(?:highlight|outline|locate|mark)\b"
+    r"|\bpoint\s+(?:to|at|out)\b"
+    r"|\bwhere(?:'s|\s+is|\s+are)\b"
+    r"|\bshow\s+(?:me\s+)?where\b"
+    r"|\bfind\s+(?:the|my|a|an)\b"
+    r"|\bdetect(?:\s+(?:the|all|every|objects?|everything))?\b",
+    re.I,
+)
+
+_ALL_RE = re.compile(
+    r"\b(?:everything|every\s+object|all\s+(?:the\s+)?objects|all\s+objects|each\s+object|"
+    r"detect\s+(?:objects|everything|all)|what\s+objects|which\s+objects|objects\s+(?:do\s+you|can\s+you|are)\b|"
+    r"boxes\s+around\s+(?:everything|all|each)|around\s+(?:everything|all\s+objects|every\s+object))",
+    re.I,
+)
+
+_SPATIAL_RE = re.compile(
+    r"\bhow\s+many\b|\bwhere(?:'s|\s+is|\s+are)\b|\bwhat(?:'s|\s+is)\s+(?:on|in|next\s+to|beside|under|near)\b"
+    r"|\bwhat\s+(?:objects|things)\b|\bcount\s+(?:the|how)\b|\bis\s+there\s+(?:a|an|any)\b|\bare\s+there\s+(?:any)?\b",
+    re.I,
+)
+
+
+def is_clear_overlay(text):
+    return bool(_CLEAR_RE.search(text or ""))
+
+
+def wants_overlay(text):
+    s = text or ""
+    if not s.strip() or is_clear_overlay(s):
+        return False
+    return bool(_OVERLAY_RE.search(s)) or wants_all_objects(s)
+
+
+def wants_all_objects(text):
+    return bool(_ALL_RE.search(text or ""))
+
+
+def wants_spatial(text):
+    s = text or ""
+    if not s.strip() or is_clear_overlay(s):
+        return False
+    return bool(_SPATIAL_RE.search(s))
+
+
+def wants_detector(text):
+    """True only for overlay / locate / count questions (never plain chat)."""
+    return wants_overlay(text) or wants_spatial(text)
+
+
+_GENERIC_OVERLAY_RE = re.compile(
+    r"\b(?:video\s+)?overlays?\b|\bdetect\b|\beverything\b|\bobjects?\b",
+    re.I,
+)
+
+
+def is_generic_overlay(text):
+    """Overlay request that does not name a target, e.g. "draw a video overlay"."""
+    s = text or ""
+    if query_labels(s):
+        return False
+    if not _GENERIC_OVERLAY_RE.search(s):
+        return False
+    # "highlight the bracket" names a target the detector may not know: not generic.
+    m = re.search(r"\b(?:highlight|outline|locate|mark|find|box|circle)\s+(?:around\s+)?(?:the|my|a|an|that|this)\s+([a-z][a-z\- ]*)", s, re.I)
+    if m and not re.match(r"(?:objects?|things?|scene|view|video|frame|image)\b", m.group(1).strip(), re.I):
+        return False
+    return True

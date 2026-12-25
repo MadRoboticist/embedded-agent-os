@@ -29,6 +29,7 @@ import weight_index
 import web_trainer
 import zoom_crop
 import review_queue
+import trt_detector
 
 _TOOL_CALL_RE = re.compile(
     r"\b(web_search|fetch_images|learn_index)\s*\(([^\)\n]*)\)",
@@ -273,17 +274,21 @@ def _choose_zoom_box(user_text, res, image_jpeg, locate=None):
         b = zoom_crop.parse_box_coords("zoom_inspect(%s)" % m.group(1), fallback=False)
         if b:
             return b
+    # User may have typed coordinates, e.g. "zoom in on 10, 20, 30, 40".
+    if re.search(r"\d", user_text or ""):
+        b = zoom_crop.parse_box_coords(user_text, fallback=False)
+        if b:
+            return b
+    # On-demand TensorRT: a tight detector box beats a rough VLM guess or overlay.
+    tb = trt_zoom_box(user_text, image_jpeg)
+    if tb:
+        return tb
     b = zoom_crop.parse_box_coords(raw, fallback=False) if "draw_box" in raw.lower() else None
     if b:
         return b
     b = _box_from_overlays((res or {}).get("overlays"))
     if b:
         return b
-    # User may have typed coordinates, e.g. "zoom in on 10, 20, 30, 40".
-    if re.search(r"\d", user_text or ""):
-        b = zoom_crop.parse_box_coords(user_text, fallback=False)
-        if b:
-            return b
     locate_fn = locate or web_trainer.locate_camera_object
     try:
         with agent_router.LLM_LOCK:
@@ -291,6 +296,47 @@ def _choose_zoom_box(user_text, res, image_jpeg, locate=None):
     except Exception:
         located = ""
     return zoom_crop.parse_box_coords(located)
+
+
+def trt_zoom_box(user_text, image_jpeg):
+    """Tight TensorRT box for a chat zoom-in, or None to fall back to SmolVLM locate.
+
+    Uses the detection matching the user's words; for "what is that?" / "zoom in"
+    with no named object, uses the most confident / central detection.
+    """
+    if not image_jpeg:
+        return None
+    try:
+        if not trt_detector.available():
+            return None
+        res = trt_detector.detect_jpeg(image_jpeg)
+    except Exception:
+        return None
+    if not res.get("ok"):
+        return None
+    dets = res.get("detections") or []
+    if not dets:
+        return None
+    matched = trt_detector.match_detections(dets, user_text)
+    if matched:
+        pick = trt_detector.pick_central_detection(matched)
+    elif _names_unknown_target(user_text):
+        # Named something the detector does not know (custom part): let SmolVLM locate it.
+        return None
+    else:
+        pick = trt_detector.pick_central_detection(dets)
+    return trt_detector.detection_box_pct(pick) if pick else None
+
+
+def _names_unknown_target(user_text):
+    """True when the user names a target ("zoom in on the bracket") that is not a COCO label."""
+    if trt_detector.query_labels(user_text):
+        return False
+    m = re.search(r"\b(?:on|at|into|around)\s+(?:the|my|a|an|that|this)?\s*([a-z][a-z\-]*)", user_text or "", re.I)
+    if not m:
+        return False
+    word = m.group(1).lower()
+    return word not in ("it", "that", "this", "there", "here", "something", "object", "thing", "center", "middle")
 
 
 def zoom_inspect(image_jpeg, box, question=None, describe_zoom=None):
@@ -430,17 +476,60 @@ def _handle_local_chat_core(text, index_override=None, detections=None, history=
                 "error": None if tres.get("ok") else tres.get("error"),
             }
 
+    # 1b. On-demand TensorRT for overlay / locate / count questions only.
+    trt_info = None
+    if image_jpeg and trt_detector.wants_detector(clean):
+        try:
+            if trt_detector.available():
+                trt_info = trt_detector.detect_jpeg(image_jpeg)
+        except Exception as e:
+            trt_info = {"ok": False, "error": str(e)[:120], "detections": []}
+    trt_overlays = None
+    model_detections = detections
+    if trt_info is not None and trt_info.get("ok"):
+        dets = trt_info.get("detections") or []
+        model_detections = {"detections": dets, "status": "ok",
+                            "trt_context": trt_detector.format_detections_context(dets)}
+        if trt_detector.wants_overlay(clean):
+            if trt_detector.wants_all_objects(clean) or trt_detector.is_generic_overlay(clean):
+                chosen = dets
+            else:
+                chosen = trt_detector.match_detections(dets, clean)
+            if chosen:
+                trt_overlays = trt_detector.detections_to_overlays(chosen)
+
     # 2. Step 1: Normal local VLM call via agent_router.handle_chat
+    chat_text = clean
+    if isinstance(model_detections, dict) and model_detections.get("trt_context"):
+        chat_text = clean  # context is passed through detections (see agent_router)
     res = agent_router.handle_chat(
-        clean,
+        chat_text,
         ask_grok_flag=False,
         ask_claude_flag=False,
         index_override=index_override,
-        detections=detections,
+        detections=model_detections,
         history=history,
         image_jpeg=image_jpeg,
         vlm_mode=vlm_mode,
     )
+    if trt_info is not None:
+        res["trt_detector"] = {
+            "ok": bool(trt_info.get("ok")),
+            "elapsed_ms": trt_info.get("elapsed_ms"),
+            "count": len(trt_info.get("detections") or []),
+        }
+        if not trt_info.get("ok"):
+            res["trt_detector"]["error"] = trt_info.get("error")
+    if trt_overlays:
+        res["overlays"] = trt_overlays
+        res["trt_overlay"] = True
+        res["clear_overlay"] = False
+        if not (res.get("reply") or "").strip():
+            names = ", ".join(sorted(set(o.get("label", "") for o in trt_overlays)))
+            res["reply"] = "Drew %d box%s from the on-demand detector: %s." % (
+                len(trt_overlays), "" if len(trt_overlays) == 1 else "es", names)
+        if trt_detector.wants_overlay(clean) and res.get("index") != "vision_overlay":
+            res["index"] = "vision_overlay"
 
     # 3. Step 2 (bounded to 1 tool round-trip): check if VLM emitted a non-drawing tool call
     raw_reply = res.get("raw_reply") or res.get("reply") or ""
