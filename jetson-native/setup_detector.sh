@@ -168,9 +168,9 @@ for d in /usr/lib/aarch64-linux-gnu /usr/lib; do
     if [ -e "$d/libnvinfer.so" ]; then TRT_LIBDIR="-L$d"; break; fi
 done
 OUT_LOCAL="$HERE/detector/tx1-detect"
-echo "$CXX -O2 -std=c++11 $CPP -I$TRT_INC -o $OUT_LOCAL $TRT_LIBDIR -lnvinfer -lcudart $CV_CFLAGS $CV_LIBS"
+echo "$CXX -O2 -std=c++11 $CPP -I$TRT_INC -I/usr/local/cuda/include -o $OUT_LOCAL $TRT_LIBDIR -L/usr/local/cuda/lib64 -lnvinfer -lcudart $CV_CFLAGS $CV_LIBS"
 # shellcheck disable=SC2086
-"$CXX" -O2 -std=c++11 "$CPP" -I"$TRT_INC" -o "$OUT_LOCAL" $TRT_LIBDIR -lnvinfer -lcudart $CV_CFLAGS $CV_LIBS
+"$CXX" -O2 -std=c++11 "$CPP" -I"$TRT_INC" -I/usr/local/cuda/include -o "$OUT_LOCAL" $TRT_LIBDIR -L/usr/local/cuda/lib64 -lnvinfer -lcudart $CV_CFLAGS $CV_LIBS
 echo "Compiled: $OUT_LOCAL"
 BIN="$OUT_LOCAL"
 if [ -w /usr/local/bin ]; then

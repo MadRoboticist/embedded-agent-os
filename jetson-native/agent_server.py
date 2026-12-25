@@ -184,6 +184,35 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 }
 #talkHead { flex-wrap: wrap; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+#trainMonitor.tm-collapsed #tmBody { display: none; }
+#trainMonitor.tm-collapsed .tmhead { margin-bottom: 0 !important; }
+#tmToggleBtn { margin-left: auto; }
+#trainPaneBtn.on { outline: 2px solid #9be7b5; }
+/* Phone layout: the page itself never scrolls. The live video (and status pills
+   + Training Monitor header) stay pinned at the top, and the chat history
+   scrolls inside its own box, so reading chat never moves the video. */
+@media (max-width: 719px) {
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  .wrap { flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden; gap: 6px; padding: 6px; }
+  .left { flex: 0 0 auto; position: sticky; top: 0; z-index: 6; background: #0d0f12; }
+  /* Fixed-height video pane so it keeps its size before the stream arrives or if the camera drops. */
+  .video { height: 32vh; max-height: 32vh; flex: 0 0 auto; }
+  .video-stage { height: 100%; max-width: 100%; display: inline-flex; align-items: center; justify-content: center; }
+  .video-stage img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+  .pills { margin: 4px 0 2px 0; gap: 4px; }
+  .pills .pill, .pills button.mini { font-size: 12px; padding: 3px 8px; }
+  #detStatus:empty { display: none; }
+  #trainMonitor { margin-top: 4px !important; padding: 6px 8px !important; }
+  #trainMonitor:not(.tm-collapsed) #tmBody { max-height: 30vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .right { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .right > .row, .right > .small { flex: 0 0 auto; }
+  /* overflow-y:auto lets a flex item shrink to nothing, so keep drawers at their own height (capped). */
+  .right .chatdrawer { flex: 0 0 auto; max-height: 30vh; -webkit-overflow-scrolling: touch; }
+  #chat { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  #talkHead { margin: 2px 0; }
+  .right > .small:last-child { display: none; }
+}
 </style></head>
 <body><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div class="wrap">
@@ -201,16 +230,19 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
     <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
     <span class="pill" id="trtPill" title="On-demand TensorRT YOLOv5n detector">TRT: ...</span>
     <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
+    <button class="mini" id="trainPaneBtn" onclick="toggleTrainMonitor()" aria-pressed="true" title="Show or hide the Training Monitor">Training: on</button>
   </div>
   <div class="small" id="detStatus"></div>
 
   <div id="trainMonitor" style="margin-top:10px; background:#12161b; border:1px solid #2c3642; border-radius:10px; padding:10px 12px;">
-    <div class="row" style="margin:0 0 8px 0; flex-wrap:wrap;">
+    <div class="row tmhead" style="margin:0 0 8px 0; flex-wrap:wrap;">
       <strong style="font-size:14px;">Training Monitor</strong>
       <span class="pill" id="tmState">Idle</span>
       <span class="small" id="tmJob">No training yet</span>
-      <button class="mini bad" id="tmCancelBtn" style="display:none; margin-left:auto;" onclick="cancelTraining()">Cancel</button>
+      <button class="mini" id="tmToggleBtn" onclick="toggleTrainMonitor()" aria-expanded="true" title="Show or hide the Training Monitor">Hide</button>
+      <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel</button>
     </div>
+    <div id="tmBody">
     <div id="tmGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:6px;"></div>
     <svg id="tmSpark" viewBox="0 0 320 90" preserveAspectRatio="none" style="width:100%; height:90px; margin-top:8px; background:#0d1014; border-radius:6px; display:none;"></svg>
     <div class="small" id="tmQueue" style="margin-top:6px;"></div>
@@ -222,6 +254,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
       <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
     </div>
     <div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
+    </div>
   </div>
 </div>
 <div class="right">
@@ -1776,6 +1809,55 @@ function clearReviewQueue() {
     afterReviewChange();
   }).catch(function(){});
 }
+var TRAIN_PANE_KEY = 'tx1TrainMonitor';
+function trainPaneIsPhone() {
+  return !!(window.matchMedia && window.matchMedia('(max-width: 719px)').matches);
+}
+function storedTrainPane() {
+  try {
+    var v = localStorage.getItem(TRAIN_PANE_KEY);
+    if (v === 'open' || v === 'closed') return v;
+  } catch (e) {}
+  return null;
+}
+function applyTrainPane(open) {
+  var mon = document.getElementById('trainMonitor');
+  if (!mon) return;
+  var collapsed = (' ' + mon.className + ' ').indexOf(' tm-collapsed ') >= 0;
+  if (open && collapsed) mon.className = (' ' + mon.className + ' ').replace(' tm-collapsed ', ' ').replace(/^\s+|\s+$/g, '');
+  if (!open && !collapsed) mon.className += ' tm-collapsed';
+  var btn = document.getElementById('tmToggleBtn');
+  if (btn) {
+    btn.innerText = open ? 'Hide' : 'Show';
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  var bar = document.getElementById('trainPaneBtn');
+  if (bar) {
+    bar.innerText = open ? 'Training: on' : 'Training: off';
+    bar.setAttribute('aria-pressed', open ? 'true' : 'false');
+    var barOn = (' ' + bar.className + ' ').indexOf(' on ') >= 0;
+    if (open && !barOn) bar.className += ' on';
+    if (!open && barOn) bar.className = (' ' + bar.className + ' ').replace(' on ', ' ').replace(/^\s+|\s+$/g, '');
+  }
+}
+function trainPaneOpen() {
+  var mon = document.getElementById('trainMonitor');
+  return !mon || (' ' + mon.className + ' ').indexOf(' tm-collapsed ') < 0;
+}
+function toggleTrainMonitor() {
+  var open = !trainPaneOpen();
+  applyTrainPane(open);
+  try { localStorage.setItem(TRAIN_PANE_KEY, open ? 'open' : 'closed'); } catch (e) {}
+}
+function initTrainPane() {
+  var stored = storedTrainPane();
+  // No saved choice yet: open on desktop, collapsed on phones so the video and chat fill the screen.
+  applyTrainPane(stored === null ? !trainPaneIsPhone() : stored === 'open');
+}
+initTrainPane();
+window.addEventListener('resize', function() {
+  if (storedTrainPane() === null) applyTrainPane(!trainPaneIsPhone());
+});
 loadConversation(null);
 refresh();
 refreshTimer = setInterval(refresh, 1500);
