@@ -58,6 +58,7 @@ class FakeMega(object):
                    release=False):
         self.sent.append((x, y))
         self.arms = (l_arm, r_arm)
+        self.dial = dial
         if estop:
             self.st.update(estop=1, estop_by="usb", autonomy=0)
         elif clear and not self.clear and self.st["estop_by"] == "usb":
@@ -187,7 +188,7 @@ svc.clear_estop()
 
 # ---- plans
 def step(say, secs, f=0.0, t=0.0, left=None, right=None):
-    return {"say": say, "seconds": secs, "forward": f, "turn": t, "left": left, "right": right}
+    return {"say": say, "seconds": secs, "forward": f, "turn": t, "left": left, "right": right, "speed": None}
 
 
 svc.arm()
@@ -268,10 +269,10 @@ for t, want in (
         ("Please turn right for a second.", [R + (1,)]), ("Twisty, move your wheels", [F + (1,)]),
         ("Can you move your wheels?", [F + (1,)]), ("spin your wheels backwards", [B + (1,)]),
         ("hey twisty can you please drive forward for half a second", [F + (0.5,)]),
-        ("drive forward slowly for 2 seconds, then turn left", [(0.35, 0, 2), L + (1,)]),
+        ("drive forward slowly for 2 seconds, then turn left", [F + (2,), L + (1,)]),
         ("slowly drive forward at 20% for three seconds", None),
-        ("drive forward at 20 percent for three seconds", [(0.2, 0, 3)]),
-        ("back up at half speed and then wait 2 seconds and turn right a little", [(-0.5, 0, 1), (0, 0, 2), R + (0.5,)]),
+        ("drive forward at 20 percent for three seconds", [F + (3,)]),
+        ("back up at half speed and then wait 2 seconds and turn right a little", [B + (1,), (0, 0, 2), R + (0.5,)]),
         ("I want you to drive straight ahead for 1.5 seconds. Then stop.", [F + (1.5,)]),
         ("turn left and then stop", [L + (1,)]), ("turn to the right fast", [R + (1,)]),
         ("test your wheels", [F + (1,), (0, 0, .5), B + (1,), (0, 0, .5), L + (1,), (0, 0, .5), R + (1,)])):
@@ -292,6 +293,29 @@ check("chat follows the arm power slider", P("raise your left arm")["steps"][0][
 rl.ARM_POWER[0] = 0.5
 check("arm power is limited", svc.set_arm_power(500)["arm_power"] == 100 and svc.set_arm_power(50)["arm_power"] == 50
       and not svc.set_arm_power("x")["ok"])
+for t, want in (("move forward 2 seconds at full speed", 1.0), ("move forward for 2 seconds at half speed", 0.5),
+                ("slowly drive forward", 0.35), ("back up very slowly", 0.2), ("turn left at quarter speed", 0.25),
+                ("go forward as fast as you can for 1 second", 1.0), ("drive forward", None), ("test your wheels slowly", 0.35)):
+    c = P(t) or {}
+    check("speed: %s" % t, [s["speed"] for s in c.get("steps", [{"speed": "?"}])][0] == want, c)
+for t, want in (("slowly lower your arms", (-.35, -.35)), ("Twisty, slowly lower his arms", (-.35, -.35)),
+                ("raise your left arm at full speed", (1.0, None)), ("lower your arms slowly for 2 seconds", (-.35, -.35)),
+                ("lift both arms at half power", (.5, .5))):
+    c = P(t) or {}
+    check("arm speed: %s" % t, [(s["left"], s["right"]) for s in c.get("steps", [])] == [want], c)
+run = robot_service.run_command
+for t, want in (("set your speed to 8", 8), ("set speed to 50%", 7), ("go faster", 10), ("slow down", 7), ("slower", 4),
+                ("set the speed to full", 14), ("speed up", 14), ("set your speed to 3", 3)):
+    run(svc, P(t))
+    check("dial by chat: %s" % t, svc.dial == want, svc.dial)
+check("bad speed refused", P("set your speed to 50")["cmd"] == "refuse" and P("speed limit") is None and P("faster internet") is None)
+svc.arm()
+svc.run_plan(P("drive forward for half a second at full speed, then turn left for half a second")["steps"])
+check("named speed sets the dial", wait(lambda: mega.dial == 14 and mega.sent[-1] == (100, 0), 0.4), mega.dial)
+check("the next step uses the slider again", wait(lambda: mega.dial == 3 and mega.sent[-1] == (0, -100), 1), mega.dial)
+check("and so does everything after", wait(lambda: not svc.agent_moving(), 1.5) and mega.dial == 3 and svc.dial == 3)
+svc.disarm()
+time.sleep(0.5)
 for t in ("drive forward if the path is clear", "drive forward until I say stop", "drive forward two feet",
           "turn left 90 degrees", "spin around", "drive forward for 60 seconds", "drive forward at 200%",
           "drive forward at 0%", "drive forward but don't turn", "drive forward for 10 seconds, " * 3 + "back up"):
@@ -409,7 +433,7 @@ asked = []
 agent_server._robot_model = lambda m, g: asked.append(m[-1]["content"]) or "drive forward at 25% for 0.5 seconds"
 res = say("scoot ahead a touch")
 check("loose wording asks first", "Say \"go\"" in res["reply"] and not svc.agent_moving() and asked == ["scoot ahead a touch"], res)
-check("go runs it", say("go")["reply"] == "Drive forward at 25% for 0.5 s." and wait(lambda: (25, 0) in mega.sent[-8:]))
+check("go runs it", say("go")["reply"] == "Drive forward at 25% for 0.5 s." and wait(lambda: (100, 0) in mega.sent[-8:] and mega.dial == 4, 0.4))
 svc.halt()
 say("scoot ahead a touch")
 check("cancel", "won't move" in say("cancel")["reply"] and agent_server.ROBOT_PENDING[0] is None)

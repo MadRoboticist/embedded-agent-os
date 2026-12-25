@@ -9,7 +9,8 @@ translate() handles other wording that looks like a motion request. The local la
 model may only answer with phrases parse() accepts. Small models misread things, so the
 operator has to confirm the result before anything moves.
 
-A plan is a list of steps: {"forward", "turn", "left", "right": -1..1, "seconds", "say"}.
+A plan is a list of steps: {"forward", "turn", "left", "right": -1..1, "seconds", "say", "speed"}.
+speed is 0..1 of the wheelbase's own speed dial, or None to use the operator's setting.
 
 Python 3.6 compatible.
 """
@@ -36,14 +37,19 @@ _HALT = re.compile(r"^(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the
 
 _RESUME = re.compile(r"^(?:resume|continue|carry on|restart|start again|take (?:over|control)|you have control|you (?:can|may) (?:move|drive)(?: again)?|resume (?:control|moving|driving))$")
 
-_DUR = re.compile(r"(?:\bfor )?(?:about )?(?<![\w.])%s ?(?:s|secs?|seconds?)\b" % _N)
+_SET_SPEED = re.compile(r"^(?:set|change) (?:your |the )?(?:driving |wheel )?speed to (.+)$|^(?:use|go to) speed (\d+)$")
+_FASTER = re.compile(r"^(?:(?:go|drive|move) )?(?:a (?:little|bit) )?(faster|slower)$|^(speed up|slow down)(?: a (?:little|bit))?$")
+
+_DUR = re.compile(r"(?:\bfor )?(?:about )?(?<![\w.])%s(?:(?<=\d) ?| )(?:s|secs?|seconds?)\b" % _N)
 _BRIEF = re.compile(r"\b(?:for )?(?:just )?a (?:little(?: bit)?|bit|moment|tiny bit)\b|\b(?:briefly|slightly)\b")
 _PCT = re.compile(r"\b(?:at )?(\d+) ?(?:%|percent)(?: (?:speed|power))?(?!\w)")
 _SPEEDS = (
-    (re.compile(r"\b(?:at )?(?:full (?:speed|power)|top speed)\b|\b(?:fast|quickly)\b"), 1.0),
+    (re.compile(r"\b(?:at )?(?:full (?:speed|power)|(?:top|max(?:imum)?) speed)\b|\bas fast as you can\b|\b(?:fast|quickly)\b"), 1.0),
+    (re.compile(r"\b(?:at )?three[- ]quarters? (?:speed|power)\b"), 0.75),
     (re.compile(r"\b(?:at )?half (?:speed|power)\b"), 0.5),
+    (re.compile(r"\b(?:at )?(?:a )?quarter (?:speed|power)\b"), 0.25),
     (re.compile(r"\bvery slowly\b"), 0.2),
-    (re.compile(r"\b(?:slowly|slow|gently|at low speed)\b"), 0.35),
+    (re.compile(r"\b(?:slowly|slow|gently|at (?:low|slow) speed)\b"), 0.35),
 )
 
 _VERB = r"(?:drive|go|move|roll|run|head|spin|turn|creep|scoot)"
@@ -67,7 +73,7 @@ _END = re.compile(r"^(?:stop|halt)$")
 _SPLIT = re.compile(r"\s*(?:[,;]|\.(?!\d)|\band then\b|\bthen\b|\band\b)\s*")
 _CONDITION = re.compile(r"\b(?:if|unless|until|till|when|while|before|after|once|as soon as|as long as)\b")
 _NEGATED = re.compile(r"\b(?:don'?t|do not|never|without|not|stop)\b")
-_MEASURE = re.compile(r"(?:\b%s ?(?:feet|foot|ft|inch(?:es)?|in|meters?|metres?|m|cm|yards?|degrees?|deg|turns?|times)\b"
+_MEASURE = re.compile(r"(?:\b%s(?:(?<=\d) ?| )(?:feet|foot|ft|inch(?:es)?|in|meters?|metres?|m|cm|yards?|degrees?|deg|turns?|times)\b"
                       r"|\d ?°|\b(?:all the way )?around\b|\bin a circle\b)" % _N)
 _MOTION = re.compile(r"^(?:(?:drive|move|roll|reverse|rotate|spin|pivot|creep|scoot|inch|nudge|steer|advance|veer"
                      r"|swing|wiggle|raise|lower|lift|wave|extend|retract)\b|back (?:up|off|away)\b"
@@ -90,8 +96,8 @@ def _number(word):
     return float(_NUM[word]) if word in _NUM else float(word)
 
 
-def _step(say, seconds, forward=0.0, turn=0.0, left=None, right=None):
-    return {"say": say, "seconds": seconds, "forward": forward, "turn": turn, "left": left, "right": right}
+def _step(say, seconds, forward=0.0, turn=0.0, left=None, right=None, speed=None):
+    return {"say": say, "seconds": seconds, "speed": speed, "forward": forward, "turn": turn, "left": left, "right": right}
 
 
 def _take(regex, text):
@@ -126,19 +132,20 @@ def _clause(text):
         seconds = DEFAULT_S
     if _WAIT.match(text):
         return [_step("wait", seconds)] if speed is None else None
-    v = 1.0 if speed is None else speed
-    how = "" if speed is None else " at %d%%" % round(v * 100)
+    how = "" if speed is None else " at %d%%" % round(speed * 100)
     if _FWD.match(text) or _WHEELS_ONLY.match(text):
-        return [_step("drive forward" + how, seconds, forward=v)]
+        return [_step("drive forward" + how, seconds, forward=1.0, speed=speed)]
     if _BACK.match(text):
-        return [_step("back up" + how, seconds, forward=-v)]
+        return [_step("back up" + how, seconds, forward=-1.0, speed=speed)]
     m = _TURN.match(text)
     if m:
-        return [_step("turn %s%s" % (m.group(1), how), seconds, turn=-v if m.group(1) == "left" else v)]
+        return [_step("turn %s%s" % (m.group(1), how), seconds, turn=-1.0 if m.group(1) == "left" else 1.0,
+                      speed=speed)]
     if _TEST.match(text):
         out = []
-        for say, f, t in (("drive forward", v, 0.0), ("back up", -v, 0.0), ("turn left", 0.0, -v), ("turn right", 0.0, v)):
-            out += [_step(say + how, seconds, f, t), _step("wait", 0.5)]
+        for say, f, t in (("drive forward", 1.0, 0.0), ("back up", -1.0, 0.0), ("turn left", 0.0, -1.0),
+                          ("turn right", 0.0, 1.0)):
+            out += [_step(say + how, seconds, f, t, speed=speed), _step("wait", 0.5)]
         return out[:-1]
     a = ARM_POWER[0] if speed is None else speed
     for regex in (_ARM_GO, _ARM_RAISE, _ARM_LOWER):
@@ -181,13 +188,28 @@ def _check(steps):
     for s in steps:
         if not 0 < s["seconds"] <= MAX_STEP_S:
             return "Each step can last at most %g seconds. I didn't move." % MAX_STEP_S
-        if not all(0 < abs(v) <= 1 for v in (s["forward"], s["turn"], s["left"], s["right"]) if v):
+        if not all(0 < abs(v) <= 1 for v in (s["forward"], s["turn"], s["left"], s["right"]) if v) \
+                or (s["speed"] is not None and not 0 < s["speed"] <= 1):
             return "Speed must be 1 to 100%. I didn't move."
     if sum(s["seconds"] for s in steps) > MAX_PLAN_S:
         return "A plan can last at most %g seconds in total. I didn't move." % MAX_PLAN_S
     if not any(s["forward"] or s["turn"] or s["left"] or s["right"] for s in steps):
         return "That has no movement in it."
     return None
+
+
+def _speed(text):
+    m = re.match(r"^(\d+) ?(%|percent)?$", text)
+    if m:
+        n = int(m.group(1))
+        if m.group(2) and n <= 100:
+            return {"cmd": "speed", "to": n / 100.0}
+        if not m.group(2) and n <= 14:
+            return {"cmd": "speed", "dial": n}
+    for word, v in (("full", 1.0), ("max", 1.0), ("maximum", 1.0), ("half", 0.5), ("low", 0.35), ("slow", 0.35)):
+        if text == word:
+            return {"cmd": "speed", "to": v}
+    return {"cmd": "refuse", "why": "Speed goes from 0 to 14, or use a percentage, like \"set your speed to 50%\"."}
 
 
 def describe(steps):
@@ -200,7 +222,7 @@ def describe(steps):
 
 def parse(text):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "halt", "resume", "plan" (with "steps"), "refuse" (with "why"), or
+    "estop", "halt", "resume", "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
     "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -217,6 +239,12 @@ def parse(text):
         return {"cmd": "halt"}
     if _RESUME.match(core):
         return {"cmd": "resume"}
+    m = _SET_SPEED.match(core)
+    if m:
+        return _speed(m.group(1) or m.group(2))
+    m = _FASTER.match(core)
+    if m:
+        return {"cmd": "speed", "by": 3 if m.group(0).find("fast") >= 0 or "up" in m.group(0) else -3}
     steps = _plan(core)
     if steps:
         why = _check(steps)

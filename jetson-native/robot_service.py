@@ -163,7 +163,10 @@ class RobotService(object):
                 if now >= self._arms[side][1]:
                     del self._arms[side]
             stopped = (robot_base.ARM_STOP, 0)
-            args = dict(dial=self.dial, l_arm=self._arms.get("left", stopped)[0],
+            dial = self.dial
+            if self._plan_step is not None and self._plan_step.get("speed") is not None:
+                dial = int(round(self._plan_step["speed"] * robot_base.MAX_DIAL))
+            args = dict(dial=dial, l_arm=self._arms.get("left", stopped)[0],
                         r_arm=self._arms.get("right", stopped)[0], estop=self._estop_since is not None,
                         enable=self._enable, clear=now < self._clear_until, release=now < self._release_until)
         if base.ser is None or not base.send_drive(x, y, **args):
@@ -513,6 +516,12 @@ def run_command(service, cmd):
         res = service.halt()
     elif cmd["cmd"] == "resume":
         res = service.resume()
+    elif cmd["cmd"] == "speed":
+        if "to" in cmd:
+            dial = round(cmd["to"] * robot_base.MAX_DIAL)
+        else:
+            dial = cmd["dial"] if "dial" in cmd else service.dial + cmd["by"]
+        return "Speed is now %d out of %d." % (service.set_dial(dial)["dial"], robot_base.MAX_DIAL)
     else:
         res = service.run_plan(cmd["steps"])
         if res["ok"]:

@@ -69,7 +69,8 @@ def write_model(path, embd=128, ff=256, heads=4, layers=4, vocab=512):
         f.write(head + b"\0" * (-len(head) % 32) + data)
 
 
-BIN = os.path.join(TMP, "tx1-lora-train")
+# Not named tx1-lora-train: other tests stop every process with that name.
+BIN = os.path.join(TMP, "trainer-under-test")
 subprocess.check_call(["g++", "-O3", "-std=c++11", "-fopenmp", "-pthread", "-o", BIN,
                        os.path.join(HERE, "lora", "tx1_lora_train.cpp")])
 MODEL, SAMPLES, STATE = (os.path.join(TMP, n) for n in ("m.gguf", "s.json", "state.bin"))
