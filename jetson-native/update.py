@@ -44,9 +44,8 @@ SCRIPTS = {
                 ("setup_lora_trainer.sh", "lora/tx1_lora_train.cpp", "lora/tx1_img_embed.cpp")),
     "detector": ("Object detector (rebuild)", ["bash", "setup_detector.sh"], True, ("setup_detector.sh", "detector/tx1_detect.cpp")),
     "vlm": ("Local model and llama.cpp (an hour or more)", ["bash", "setup_vlm.sh"], True, ()),
-    "ssd": ("Move big folders to the SSD", ["sudo", "-n", sys.executable, "move_to_ssd.py", "--go"], True, ()),
 }
-ORDER = ["ssd", "trainer", "detector", "vlm", "speech"]
+ORDER = ["trainer", "detector", "vlm", "speech"]
 
 ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes", LC_ALL="C.UTF-8")
 _LOCK = threading.Lock()
@@ -129,7 +128,7 @@ def status(fetch=False):
     files = git("diff", "--name-only", "HEAD...@{upstream}")[1].splitlines() if log else []
     sudo = can_sudo()
     out["scripts"] = [{"id": k, "label": SCRIPTS[k][0], "blocked": SCRIPTS[k][2] and not sudo,
-                       "command": " ".join(["sudo" if c == "sudo" else c for c in SCRIPTS[k][1] if c != "-n"]).replace(sys.executable, "python3"),
+                       "command": " ".join(SCRIPTS[k][1]),
                        "suggested": any(f == "jetson-native/" + n for f in files for n in SCRIPTS[k][3])} for k in ORDER]
     return out
 
@@ -143,7 +142,7 @@ def request(pull, scripts):
         return {"ok": False, "error": "Nothing to do."}
     if pull and shutil.disk_usage(REPO).free < MIN_FREE_MB * 1048576:
         return {"ok": False, "error": "The internal disk is full. Move big folders to the SSD first: "
-                                      "sudo python3 jetson-native/move_to_ssd.py --go"}
+                                      "sudo python3 jetson-native/move_to_ssd.py"}
     if any(SCRIPTS[n][2] for n in names) and not can_sudo():
         return {"ok": False, "error": "These scripts need your password. Run them in a terminal."}
     try:

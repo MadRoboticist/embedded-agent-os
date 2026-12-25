@@ -61,6 +61,7 @@ try:
     os.symlink("../../" + os.path.basename(H) + "/my proj/build", H + "/small/in")
     os.symlink(H + "/my proj/build/big.bin", H + "/abs")
     os.symlink("nowhere", H + "/dangling")
+    os.symlink(H + "/my proj/build", SSD + "/from-ssd")
     write(H + "/busy/data", 101)
     write(H + "/model.gguf", 105)
     write(H + "/.config/stays", 101)
@@ -81,7 +82,7 @@ try:
     holder = subprocess.Popen(["sleep", "100"], cwd=H + "/busy")
     code, out = tool("--go")
     print(out)
-    check("moves", code == 0 and "0 of them are broken" in out)
+    check("moves", code == 0 and ", 0 broken" in out)
     check("a folder in use is skipped", "in use by sleep" in out and not os.path.ismount(H + "/busy") and os.path.getsize(H + "/busy/data") > 1e8)
     check("the folder is on the SSD at its old path", os.path.ismount(H + "/my proj") and os.stat(H + "/my proj").st_dev == os.stat(SSD).st_dev)
     check("links work in both directions", all(os.path.exists(p) for p in
@@ -92,7 +93,32 @@ try:
     tab = open(R + "/etc/fstab").read()
     check("fstab keeps its lines and gains the mounts", tab.startswith("# keep me\n/dev/root / ext4 defaults 0 1\nUUID=") and
           "my\\040proj none bind,nofail" in tab and os.path.exists(R + "/etc/fstab.before-ssd"), tab)
-    check("originals are gone", not [n for d in (H, R + "/usr/local") for n in os.listdir(d) if n.endswith(".before-ssd")])
+    olds = lambda: [d + "/" + n for d in (H, R + "/usr/local", R + "/usr/lib/aarch64-linux-gnu") for n in os.listdir(d) if n.endswith(".before-ssd")]
+    check("nothing is deleted yet", len(olds()) == 4 and os.path.getsize(H + "/my proj.before-ssd/build/big.bin") == 120 * 1048576
+          and os.path.getsize(H + "/model.gguf.before-ssd") == 105 * 1048576, olds())
+    code, out = tool()
+    check("the plan says what waits for --finish", code == 0 and "not deleted yet" in out and ".before-ssd" not in out, out)
+
+    code, out = tool("--undo")
+    check("undo", code == 0 and not olds() and not os.path.ismount(H + "/my proj") and not os.path.islink(H + "/model.gguf")
+          and "moved" not in open(R + "/etc/fstab").read(), out)
+    check("undo brings back exactly the same", [l for l in snapshot.split(b"# keep")[0].splitlines() if b"/etc/" not in l] == [l for l in
+          sh("cd {0} && find . -xdev -printf '%p %y %m %U %l\\n' | sort".format(R)).stdout.splitlines() if b"/etc/" not in l])
+    code, out = tool("--finish")
+    check("finish has nothing to do then", code != 0 and "no originals" in out, out)
+    code, out = tool("--go")
+    check("and it can be done again", code == 0 and len(olds()) == 4, out)
+
+    os.rename(SSD + "/moved/home/ubuntu/my proj/build", SSD + "/moved/home/ubuntu/my proj/build2")
+    code, out = tool("--finish")
+    check("a broken link stops the deletion", code != 0 and "BROKEN" in out and "Nothing was deleted" in out and len(olds()) == 4, out)
+    os.rename(SSD + "/moved/home/ubuntu/my proj/build2", SSD + "/moved/home/ubuntu/my proj/build")
+    sh("umount {0}/usr/local/cuda-10.2".format(R))
+    code, out = tool("--finish")
+    check("a missing mount stops the deletion", code != 0 and "NOT ON THE SSD" in out and len(olds()) == 4, out)
+    sh("mount -T {0}/etc/fstab {0}/usr/local/cuda-10.2".format(R))
+    code, out = tool("--finish")
+    check("finish deletes the originals", code == 0 and not olds() and os.path.exists(H + "/small/in/big.bin") and os.path.getsize(H + "/abs") == 120 * 1048576, out)
 
     # a reboot, as fstab has it
     sh("umount '{0}/my proj' {1}/usr/local/cuda-10.2".format(H, R))

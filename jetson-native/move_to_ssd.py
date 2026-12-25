@@ -2,13 +2,16 @@
 """
 Move big folders from the TX1's internal disk to the SSD without changing any path.
 
-  sudo python3 jetson-native/move_to_ssd.py         show what would move. Changes nothing
-  sudo python3 jetson-native/move_to_ssd.py --go    move it
+  sudo python3 jetson-native/move_to_ssd.py            show what would move. Changes nothing
+  sudo python3 jetson-native/move_to_ssd.py --go       copy, switch over, check all links. Deletes nothing
+  sudo python3 jetson-native/move_to_ssd.py --finish   check again, then delete the originals
+  sudo python3 jetson-native/move_to_ssd.py --undo     or put the originals back
 
-Each folder is copied to /mnt/ssd/moved/<same path>, compared byte by byte, and mounted back at its
-old path (a bind mount, kept across reboots in /etc/fstab). Programs, relative links and absolute
-links see the same paths as before. The original is deleted only after all that worked. Big single
-files become symbolic links. If the power fails half way, run it again: it finishes or undoes.
+Each folder is copied to /mnt/ssd/moved/<same path>, compared byte by byte, and mounted at its old
+path (a bind mount, kept across reboots in /etc/fstab). Programs, relative links and absolute links
+see the same paths as before. Big single files become symbolic links. The original stays next to it
+as <name>.before-ssd. Every link that worked before must lead to the same place afterwards; if one
+does not, --finish refuses to delete anything. If the power fails half way, run --go again.
 
 Moved: big folders in /home, CUDA, /opt (not the parts used at boot) and static libraries.
 Not moved: anything the system needs to start, and anything a program has open.
@@ -16,6 +19,7 @@ Not moved: anything the system needs to start, and anything a program has open.
 Python 3.6 compatible, needs only what Ubuntu has.
 """
 import argparse
+import json
 import os
 import shutil
 import stat
@@ -290,6 +294,7 @@ def move_file(full, dest):
         raise Skip("it has hard links elsewhere, which a move would break")
     copy(full, dest)
     os.symlink(dest, full + ".link")
+    os.rename(full, full + OLD)
     os.rename(full + ".link", full)
 
 
@@ -303,27 +308,42 @@ def move_dir(full, dest, ssd):
         shutil.rmtree(dest)
         raise
     st = os.lstat(full)
-    old = full + OLD
-    os.rename(full, old)
+    os.rename(full, full + OLD)
     try:
         os.mkdir(full)
         os.chown(full, st.st_uid, st.st_gid)
         os.chmod(full, stat.S_IMODE(st.st_mode))
         with open(full + "/" + NOTE, "w") as f:
             f.write("This folder is on the SSD, in %s.\nYou see this file because the SSD is not mounted.\n" % dest)
-        run("mount", "--bind", dest, full)
-        if os.stat(full).st_ino != os.stat(dest).st_ino or os.stat(full).st_dev != os.stat(dest).st_dev:
-            raise Skip("the mount does not show the copy")
         add_fstab("%s %s none bind,nofail,x-systemd.requires-mounts-for=%s,x-gvfs-hide 0 0" % (esc(dest), esc(full), esc(ssd)))
+        run("mount", "-T", ROOT + "/etc/fstab", full)       # the same line that is used at boot
+        if not on_ssd(full):
+            raise Skip("the mount does not show the copy")
     except (Skip, OSError, IOError) as e:
         put_back(full)
         shutil.rmtree(dest, ignore_errors=True)
         raise Skip("%s. Put back as it was" % e)
     os.sync()
-    shutil.rmtree(old)
+
+
+def dest_of(full):
+    return SSD_DIR + full[len(ROOT):]
+
+
+def on_ssd(full):
+    """Is the copy on the SSD what one sees at this path, now and after a reboot?"""
+    dest = dest_of(full)
+    if os.path.islink(full):
+        return os.readlink(full) == dest and os.path.isfile(dest)
+    if not os.path.isdir(dest) or not os.path.isdir(full):
+        return False
+    a, b = os.stat(full), os.stat(dest)
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) and in_fstab(full)
 
 
 def put_back(full):
+    if os.path.islink(full):
+        os.remove(full)
     if full in mounts():
         run("umount", full)
     if in_fstab(full):
@@ -335,27 +355,115 @@ def put_back(full):
     os.rename(full + OLD, full)
 
 
-def recover():
-    """Finish or undo a move that was cut short."""
-    places = ["/opt", "/opt/nvidia", "/usr/local"] + \
+def kept():
+    """Paths whose original is still on the internal disk."""
+    places = ["/opt", "/opt/nvidia", "/usr/local", "/usr/lib/aarch64-linux-gnu"] + \
         ["/home/" + n for n in (os.listdir(ROOT + "/home") if os.path.isdir(ROOT + "/home") else [])]
-    for d in places:
-        for n in (os.listdir(ROOT + d) if os.path.isdir(ROOT + d) else []):
-            if not n.endswith(OLD):
-                continue
-            old = ROOT + d + "/" + n
-            full = old[:-len(OLD)]
-            if in_fstab(full) and full in mounts():
-                print("Finishing an earlier move of %s" % full)
-                shutil.rmtree(old)
-            elif not in_fstab(full):
-                print("Undoing an earlier, unfinished move of %s" % full)
-                put_back(full)
-                dest = SSD_DIR + full[len(ROOT):]
-                if os.path.isdir(dest):
-                    shutil.rmtree(dest)
-            else:
-                sys.exit("%s should be on the SSD but is not mounted. Run: sudo mount -a   and try again." % full)
+    return [ROOT + d + "/" + n[:-len(OLD)] for d in places if os.path.isdir(ROOT + d)
+            for n in sorted(os.listdir(ROOT + d)) if n.endswith(OLD)]
+
+
+def recover():
+    """Undo a move that was cut short."""
+    for full in kept():
+        if on_ssd(full):
+            continue
+        if in_fstab(full) and full not in mounts():
+            sys.exit("%s should be on the SSD but is not mounted. Run: sudo mount -a   and try again." % full)
+        print("Undoing an earlier, unfinished move of %s" % full)
+        put_back(full)
+        dest = dest_of(full)
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        elif os.path.exists(dest):
+            os.remove(dest)
+
+
+# ----------------------------------------------------------------- links
+
+def note_links(links):
+    """{link: [its text, where it leads]} for the links that work. Remembered until --finish."""
+    path = SSD_DIR + "/links.json"
+    try:
+        with open(path) as f:
+            known = json.load(f)
+    except (OSError, IOError, ValueError):
+        known = {}
+    for l in links:
+        if os.path.exists(l):
+            known.setdefault(l, [os.readlink(l), os.path.realpath(l)])
+    with open(path, "w") as f:
+        json.dump(known, f)
+    return known
+
+
+def broken_links(known, strict):
+    """[(link, problem)]. strict: links that are gone or were changed count too."""
+    bad = []
+    moved = kept()
+    for l, (text, real) in sorted(known.items()):
+        if not os.path.islink(l) or os.readlink(l) != text:
+            if strict and not any(l == m for m in moved):
+                bad.append((l, "changed"))
+            continue
+        if not os.path.exists(l):
+            bad.append((l, "leads nowhere"))
+            continue
+        now = os.path.realpath(l)
+        if now != real and now != dest_of(real) and any(real == m or real.startswith(m + "/") for m in moved):
+            bad.append((l, "leads to %s instead of %s" % (now, real)))
+    return bad
+
+
+def report_links(known, strict):
+    bad = broken_links(known, strict)
+    print("\nLinks: %d checked, %d broken." % (len(known), len(bad)))
+    for l, why in bad[:20]:
+        print("  BROKEN  %s: %s" % (l, why))
+    return bad
+
+
+def finish():
+    moved = kept()
+    if not moved:
+        sys.exit("There are no originals to delete. Run --go first.")
+    wrong = [p for p in moved if not on_ssd(p)]
+    for p in wrong:
+        print("  NOT ON THE SSD  %s" % p)
+    bad = report_links(note_links([]), False)
+    if wrong or bad:
+        sys.exit("Nothing was deleted. To put the originals back: --undo")
+    before = free_mb(ROOT or "/")
+    for p in moved:
+        print("Deleting the original of %s" % p)
+        old = p + OLD
+        if os.path.isdir(old) and not os.path.islink(old):
+            shutil.rmtree(old)
+        else:
+            os.remove(old)
+    os.remove(SSD_DIR + "/links.json")
+    print("\nFreed %s. The internal disk now has %s free." % (gb((free_mb(ROOT or "/") - before) * MB), gb(free_mb(ROOT or "/") * MB)))
+    return 0
+
+
+def undo():
+    code = 0
+    for p in kept():
+        dest = dest_of(p)
+        try:
+            if p in mounts():
+                check_unused(p)
+            put_back(p)
+            if os.path.exists(dest):
+                os.rename(dest, "%s.undone-%d" % (dest, time.time()))
+            print("Put back: %s" % p)
+        except (Skip, OSError) as e:
+            code = 1
+            print("NOT put back: %s: %s" % (p, e))
+    print("The copies stay in %s, in case something changed in them since the move." % SSD_DIR)
+    if not code and os.path.exists(SSD_DIR + "/links.json"):
+        os.remove(SSD_DIR + "/links.json")
+    return code
 
 
 def free_mb(path):
@@ -373,7 +481,10 @@ SSD_DIR = ""
 def main():
     global SSD_DIR
     ap = argparse.ArgumentParser(description="Move big folders to the SSD without changing any path.")
-    ap.add_argument("--go", action="store_true", help="move. Without it, only show the plan")
+    what = ap.add_mutually_exclusive_group()
+    what.add_argument("--go", action="store_true", help="copy and switch over. Deletes nothing")
+    what.add_argument("--finish", action="store_true", help="check everything again, then delete the originals")
+    what.add_argument("--undo", action="store_true", help="put the originals back")
     ap.add_argument("--ssd", default="/mnt/ssd")
     args = ap.parse_args()
     if os.geteuid() != 0:
@@ -394,6 +505,10 @@ def main():
         sys.exit("The SSD is mounted with %s, so programs would not run from it. Change that in /etc/fstab first." % ",".join(bad))
     if os.stat(ssd).st_dev == os.stat(root).st_dev:
         sys.exit("%s is on the internal disk, not on the SSD." % ssd)
+    if args.finish:
+        return finish()
+    if args.undo:
+        return undo()
     if args.go:
         recover()
 
@@ -406,6 +521,8 @@ def main():
     finally:
         run("umount", view)
         os.rmdir(view)
+    print("Looking for links on the SSD...")
+    links = [ROOT + l for l in links] + [ssd + l for l in scan(ssd)[1] if not l.startswith("/moved/")]
     hidden = [m[len(ROOT):] for m in mounts() if m != root and m.startswith(ROOT + "/")]
     todo = candidates(sizes, hidden)
 
@@ -420,7 +537,12 @@ def main():
         print("\nHidden on the internal disk under something mounted on top (not touched):")
         for h, size in shadow:
             print("  %8s  %s" % (gb(size), h))
-    moving = [p for p, _ in todo]
+    originals = [(p, sizes.get(p, 0)) for p in (k[len(ROOT):] + OLD for k in kept())]
+    if originals:
+        print("\nAlready on the SSD, original not deleted yet (that is what --finish does):")
+        for p, size in originals:
+            print("  %8s  %s" % (gb(size), p[:-len(OLD)]))
+    moving = [p for p, _ in todo + originals]
     rest = [(p, s) for p, s in sizes.items() if s > 300 * MB and p != "/" and p.count("/") <= 3 and
             not any(p == m or p.startswith(m + "/") or m.startswith(p + "/") for m in moving)]
     if rest:
@@ -432,10 +554,9 @@ def main():
         print("\nNothing was changed. To move: add --go")
         return 0
     if not todo:
-        print("\nNothing to move.")
+        print("\nNothing more to move.")
         return 0
 
-    worked = [l for l in links if os.path.exists(ROOT + l)]
     if not in_fstab(ssd):
         uuid = run("blkid", "-s", "UUID", "-o", "value", source)
         if not uuid:
@@ -443,7 +564,7 @@ def main():
         add_fstab("UUID=%s %s %s defaults,nofail 0 2" % (uuid, esc(ssd), kind))
         print("\nAdded the SSD to /etc/fstab, so it is mounted at every boot.")
     os.makedirs(SSD_DIR, 0o711, exist_ok=True)
-    before, skipped = free_mb(root), []
+    known, skipped = note_links(links), []
     for p, size in todo:
         full = ROOT + p
         print("\n%s (%s)" % (p, gb(size)))
@@ -463,14 +584,15 @@ def main():
             print("      SKIPPED, unchanged: %s" % e)
     subprocess.call(["systemctl", "daemon-reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if shutil.which("systemctl") else None
 
-    broken = [l for l in worked if not os.path.exists(ROOT + l)]
-    print("\nLinks: %d worked before, %d of them are broken now." % (len(worked), len(broken)))
-    for l in broken[:20]:
-        print("  BROKEN %s -> %s" % (l, os.readlink(ROOT + l) if os.path.islink(ROOT + l) else "gone"))
-    print("Freed %s. The internal disk now has %s free." % (gb((free_mb(root) - before) * MB), gb(free_mb(root) * MB)))
+    bad = report_links(known, True)
     if skipped:
         print("Skipped %d, see the reasons above." % len(skipped))
-    return 1 if broken else 0
+    print("\nNothing was deleted: the originals are still there, with %s added to their names." % OLD)
+    if bad:
+        print("Do NOT finish. Put everything back with: --undo")
+        return 1
+    print("Reboot, check that everything works, then free the space with: --finish   (or go back with: --undo)")
+    return 0
 
 
 if __name__ == "__main__":

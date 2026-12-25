@@ -78,4 +78,4 @@ Start the agent with `run.sh` for this to work. Git must be able to pull without
 
 ## Internal disk full
 
-`sudo python3 jetson-native/move_to_ssd.py` shows which big folders can move to the SSD, `--go` moves them. Every path stays the same, so links and scripts keep working. Each copy is compared byte by byte before the original is deleted. Stop the agent and `cd ~` first: folders in use are skipped.
+`sudo python3 jetson-native/move_to_ssd.py` shows which big folders can move to the SSD, `--go` copies them, switches over and checks every link, but deletes nothing. After a reboot, `--finish` checks again and deletes the originals; it refuses if any link is broken. `--undo` puts the originals back. Every path stays the same, so links and scripts keep working. Stop the agent and `cd ~` first: folders in use are skipped.
