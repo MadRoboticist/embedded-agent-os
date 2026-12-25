@@ -174,6 +174,13 @@ button.apiask { min-width: 96px; }
     <svg id="tmSpark" viewBox="0 0 320 90" preserveAspectRatio="none" style="width:100%; height:90px; margin-top:8px; background:#0d1014; border-radius:6px; display:none;"></svg>
     <div class="small" id="tmQueue" style="margin-top:6px;"></div>
     <div class="small" id="tmLog" style="margin-top:4px; color:#c9d3dd;"></div>
+    <div class="row" id="tmLearnRow" style="margin:8px 0 0 0; flex-wrap:wrap; gap:6px; align-items:center;">
+      <button class="mini" id="idleLearnBtn" onclick="toggleIdleLearn()" title="When idle, the local model looks at the camera and learns about what it sees">Idle camera learn: On</button>
+      <span class="small" id="idleLearnInfo"></span>
+      <input id="learnTopicInput" type="text" placeholder="Learn topic..." maxlength="120" style="flex:1; min-width:120px; background:#0d1014; color:#e6edf3; border:1px solid #2c3642; border-radius:6px; padding:5px 7px;" onkeydown="if(event.key==='Enter'){learnTopic();}">
+      <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
+    </div>
+    <div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
   </div>
 </div>
 <div class="right">
@@ -452,7 +459,7 @@ function tmKind(j) {
   if (!j) return '';
   var k = j.kind || 'training';
   if (k === 'fix_model') return 'Fix model' + (j.provider ? ' (' + providerLabel(j.provider) + ')' : '');
-  if (k === 'web_learn') return 'Web training';
+  if (k === 'web_learn') return j.source === 'idle_camera' ? 'Idle camera web training' : 'Web training';
   if (k === 'auto_incremental') return 'Auto incremental training';
   return k;
 }
@@ -520,7 +527,7 @@ function renderTrainingMonitor(t) {
   if (j) {
     var passTxt = (j.pass_num != null) ? (' (Pass ' + j.pass_num + ')') : '';
     var p1 = j.pass1_avg, cur = j.pass_avg;
-    var passAvg = (p1 != null && j.pass_num && j.pass_num > 1) ? (tmNum(p1) + ' \u2192 ' + tmNum(cur)) : tmNum(cur != null ? cur : p1);
+    var passAvg = (p1 != null && parseFloat(p1) > 0 && j.pass_num && j.pass_num >= 2) ? (tmNum(p1, 2) + ' \u2192 ' + tmNum(cur, 2)) : tmNum(cur != null ? cur : p1);
     var sample = (j.sample_idx != null) ? ('#' + j.sample_idx + (j.num_samples ? '/' + j.num_samples : '') + ' \u00b7 ' + tmNum(j.loss)) : tmNum(j.loss);
     var lr = (j.lr != null) ? Number(j.lr).toExponential(1) : '-';
     var ra = lr + ' / ' + (j.rank != null ? j.rank : '-') + (j.alpha != null ? (', \u03b1 ' + j.alpha) : '');
@@ -584,6 +591,46 @@ function updateTrainStrip(t) {
   }
   txt.innerText = line;
 }
+var IDLE_LEARN_ON = true;
+function renderIdleLearn(s) {
+  var btn = document.getElementById('idleLearnBtn');
+  if (!btn || !s) return;
+  IDLE_LEARN_ON = !!s.idle_auto_learn;
+  btn.innerText = 'Idle camera learn: ' + (IDLE_LEARN_ON ? 'On' : 'Off');
+  btn.className = IDLE_LEARN_ON ? 'mini ok' : 'mini';
+  var info = document.getElementById('idleLearnInfo');
+  if (info) {
+    var bits = [];
+    if (s.idle_last_topic) bits.push('last camera topic: ' + s.idle_last_topic);
+    if (IDLE_LEARN_ON && s.idle_next_in_s != null && !(s.training && s.training.active)) bits.push('next check in ~' + s.idle_next_in_s + 's');
+    info.innerText = bits.join(' \u00b7 ');
+  }
+}
+function toggleIdleLearn() {
+  fetch('/api/learn/idle', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: !IDLE_LEARN_ON})})
+    .then(function(r){ return r.json(); })
+    .then(function(res){ renderIdleLearn(res); })
+    .catch(function(e){ var n = document.getElementById('learnTopicNote'); if (n) n.innerText = 'Could not change idle learning: ' + e; });
+}
+function learnTopic() {
+  var inp = document.getElementById('learnTopicInput');
+  var note = document.getElementById('learnTopicNote');
+  var topic = inp ? inp.value.trim() : '';
+  if (!topic) { if (note) note.innerText = 'Type a topic to learn first.'; return; }
+  if (note) note.innerText = 'Starting web learning for "' + topic + '"...';
+  fetch('/api/learn', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({topic: topic})})
+    .then(function(r){ return r.json(); })
+    .then(function(res){
+      if (res && res.ok) {
+        if (note) note.innerText = res.queued ? ('Queued web learning for "' + topic + '" (#' + (res.queue_position || 1) + ').') : ('Started web learning for "' + topic + '".');
+        if (inp) inp.value = '';
+      } else if (note) {
+        note.innerText = 'Could not start learning: ' + ((res && res.error) || 'unknown error');
+      }
+    })
+    .catch(function(e){ if (note) note.innerText = 'Could not start learning: ' + e; });
+}
+
 function cancelTraining() {
   var cb = document.getElementById('cancelTrainBtn');
   if (cb) { cb.disabled = true; cb.innerText = 'Canceling...'; }
@@ -609,6 +656,7 @@ function refresh() {
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
     renderTrainingMonitor(s.training);
+    renderIdleLearn(s);
     var mp = document.getElementById('modelPill');
     var prefix = s.vlm_mode ? 'VLM: ' : 'LLM: ';
     var lbl = s.model_label || (s.vlm_mode ? 'SmolVLM-500M' : 'Qwen-0.5B');
@@ -1431,6 +1479,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/learn":
             self._learn(data)
             return
+        if path == "/api/learn/idle":
+            self._learn_idle(data)
+            return
         if path == "/api/shutdown":
             self._shutdown()
             return
@@ -1453,6 +1504,9 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(stopped, dict):
             stopped["camera_released"] = bool(cam)
         SHUTTING_DOWN.set()
+        stopped_idle = stop_idle_watcher()
+        if isinstance(stopped, dict):
+            stopped["idle_watcher_stopped"] = bool(stopped_idle)
         self._json({
             "ok": True,
             "stopped": stopped,
@@ -1487,6 +1541,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
     def _chat(self, data):
+        note_activity()
         text = str(data.get("message") or data.get("text") or "")
         ask = bool(data.get("ask_grok"))
         ask_claude = bool(data.get("ask_claude"))
@@ -1683,6 +1738,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(out)
 
     def _fix(self, data):
+        note_activity()
         """Explicit Grok/Claude fix. Only reached when a fix button is clicked."""
         mode = str(data.get("mode") or "").strip().lower()
         action = str(data.get("action") or "").strip().lower()
@@ -1756,6 +1812,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(result)
 
     def _learn(self, data):
+        note_activity()
         topic = str(data.get("topic") or data.get("query") or "").strip()
         if not topic:
             self._json({"ok": False, "error": "topic is required"}, 400)
@@ -1766,6 +1823,14 @@ class Handler(BaseHTTPRequestHandler):
         res = web_trainer.start_web_learn_job(
             topic, query=query, include_images=include_images, image_count=image_count
         )
+        self._json(res, 200 if res.get("ok") else 400)
+
+    def _learn_idle(self, data):
+        if "enabled" not in data:
+            self._json({"ok": False, "error": "enabled is required"}, 400)
+            return
+        res = agent_router.set_idle_auto_learn(data.get("enabled"))
+        res.update(idle_status_fields())
         self._json(res, 200 if res.get("ok") else 400)
 
     def _models(self, data):
@@ -2021,6 +2086,7 @@ def status():
     out["training"] = lora_trainer.job_status()
     out["training_busy"] = lora_trainer.training_busy()
     out["auto_train_every"] = lora_trainer.auto_train_every()
+    out.update(idle_status_fields())
     out.update(agent_router.model_selection_status())
     try:
         out.update(conversation_store.status_fields())
@@ -2080,6 +2146,7 @@ def _signal_shutdown(signum, frame):
     SHUTTING_DOWN.set()
 
     def _cleanup_and_exit():
+        stop_idle_watcher(wait_s=1.0)
         try:
             lora_trainer.cancel_all_processes(stop_llama=True)
         except Exception:
@@ -2097,6 +2164,150 @@ def _signal_shutdown(signum, frame):
     t.start()
 
 
+
+# ------------------------------------------------------------------ idle camera auto-learn
+
+LAST_ACTIVITY_TS = [time.time()]
+IDLE_STATE = {
+    "last_job_ts": 0.0,
+    "last_topic": None,
+    "last_check_ts": 0.0,
+    "last_note": "",
+    "thread": None,
+}
+IDLE_STOP = threading.Event()
+IDLE_LOCK = threading.Lock()
+
+
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def idle_learn_seconds():
+    return max(1.0, _env_float("AGENT_IDLE_LEARN_SECONDS", 90))
+
+
+def idle_learn_cooldown():
+    return max(0.0, _env_float("AGENT_IDLE_LEARN_COOLDOWN", 180))
+
+
+def note_activity():
+    LAST_ACTIVITY_TS[0] = time.time()
+
+
+def idle_status_fields():
+    now = time.time()
+    enabled = agent_router.get_idle_auto_learn()
+    wait_idle = idle_learn_seconds() - (now - LAST_ACTIVITY_TS[0])
+    wait_cool = idle_learn_cooldown() - (now - float(IDLE_STATE.get("last_job_ts") or 0.0))
+    nxt = max(0.0, wait_idle, wait_cool)
+    return {
+        "idle_auto_learn": bool(enabled),
+        "idle_next_in_s": int(round(nxt)) if enabled else None,
+        "idle_last_topic": IDLE_STATE.get("last_topic"),
+        "idle_note": IDLE_STATE.get("last_note") or "",
+    }
+
+
+def _grab_camera_jpeg():
+    v = VISION
+    if v is None:
+        return None
+    try:
+        jpg = v.get_latest_raw_jpeg(max_width=512, quality=80)
+    except Exception:
+        jpg = None
+    return jpg or None
+
+
+def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None):
+    """One idle-watcher check. Returns a short reason string (for tests/status)."""
+    now = time.time() if now is None else now
+    if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
+        return "shutdown"
+    if not agent_router.get_idle_auto_learn():
+        return "disabled"
+    if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
+        return "active"
+    last_job = float(IDLE_STATE.get("last_job_ts") or 0.0)
+    if last_job and now - last_job < idle_learn_cooldown():
+        return "cooldown"
+    if lora_trainer.training_busy():
+        return "training"
+    healthy = llama_ok() if llama_ok is not None else weight_index.llama_health()
+    if not healthy:
+        return "llama_down"
+    jpg = (grab_frame or _grab_camera_jpeg)()
+    if not jpg:
+        IDLE_STATE["last_note"] = "No camera frame"
+        return "no_frame"
+    # Only the local model looks at the camera; skip if a chat is using it.
+    if not agent_router.LLM_LOCK.acquire(False):
+        return "llm_busy"
+    try:
+        text = (describe or web_trainer.describe_camera_objects)(jpg)
+    except Exception as e:
+        IDLE_STATE["last_note"] = "Camera look failed: %s" % str(e)[:120]
+        return "describe_failed"
+    finally:
+        agent_router.LLM_LOCK.release()
+    IDLE_STATE["last_check_ts"] = now
+    candidates = web_trainer.parse_camera_topics(text)
+    if not candidates:
+        IDLE_STATE["last_note"] = "No clear objects in view"
+        return "no_topics"
+    topic = web_trainer.pick_idle_topic(candidates, now=now)
+    if not topic:
+        IDLE_STATE["last_note"] = "Already learned what the camera sees recently"
+        return "all_recent"
+    # Re-check right before submitting: the user may have started chatting/training.
+    if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
+        return "active"
+    res = web_trainer.start_web_learn_job(topic, query=topic, include_images=True, source="idle_camera")
+    if not res.get("ok"):
+        IDLE_STATE["last_note"] = "Could not start idle learning: %s" % (res.get("error") or "")
+        return "start_failed"
+    IDLE_STATE["last_job_ts"] = time.time()
+    IDLE_STATE["last_topic"] = topic
+    IDLE_STATE["last_note"] = "Idle camera learning: %s" % topic
+    web_trainer.record_idle_learned(topic)
+    return "started"
+
+
+def _idle_loop():
+    poll = max(0.2, _env_float("AGENT_IDLE_LEARN_POLL", 5))
+    while not IDLE_STOP.is_set() and not SHUTTING_DOWN.is_set():
+        try:
+            idle_learn_tick()
+        except Exception as e:
+            IDLE_STATE["last_note"] = "Idle watcher error: %s" % str(e)[:120]
+        IDLE_STOP.wait(poll)
+
+
+def start_idle_watcher():
+    with IDLE_LOCK:
+        t = IDLE_STATE.get("thread")
+        if t is not None and t.is_alive():
+            return t
+        IDLE_STOP.clear()
+        LAST_ACTIVITY_TS[0] = time.time()
+        t = threading.Thread(target=_idle_loop, name="idle-camera-learn")
+        t.daemon = True
+        IDLE_STATE["thread"] = t
+        t.start()
+        return t
+
+
+def stop_idle_watcher(wait_s=3.0):
+    IDLE_STOP.set()
+    t = IDLE_STATE.get("thread")
+    if t is not None and t.is_alive() and t is not threading.current_thread():
+        t.join(wait_s)
+    return not (t is not None and t.is_alive())
+
 def main():
     global VISION, SERVER
     weight_index.ensure_index()
@@ -2106,6 +2317,7 @@ def main():
         print("conversation store load failed: %s" % e)
     VISION = vision_detector.get_vision()
     VISION.start()
+    start_idle_watcher()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -2119,6 +2331,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        stop_idle_watcher(wait_s=1.0)
         try:
             lora_trainer.cancel_all_processes(stop_llama=True)
         except Exception:

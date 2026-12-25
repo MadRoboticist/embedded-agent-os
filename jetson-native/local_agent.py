@@ -40,6 +40,18 @@ _NL_LEARN_PATTERNS = [
     re.compile(r"(?:^|\b)create\s+(?:a\s+)?(?:new\s+)?index\s+(?:for|on|about)\s+(.+?)\s+from\s+the\s+(?:web|internet)\b", re.I),
 ]
 
+# Imperative directed-learning requests. Anchored at the start (after an optional
+# "please" / "can you" / "go") so questions like "what did you learn?" or
+# "how do I learn python?" are never treated as learning commands.
+_LEAD = r"^(?:(?:please|hey|ok|okay)[,!]?\s+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+_TAIL = r"(?:\s+(?:from|on|using)\s+the\s+(?:web|internet))?(?:\s+please)?[.!?]*$"
+_NL_LEARN_IMPERATIVE = [
+    re.compile(_LEAD + r"(?:go\s+(?:and\s+)?)?(?:learn|study|research|read\s+up)\s+about\s+(.+?)" + _TAIL, re.I),
+    re.compile(_LEAD + r"(?:go\s+(?:and\s+)?)?study\s+(.+?)\s+(?:from|on)\s+the\s+(?:web|internet)(?:\s+please)?[.!?]*$", re.I),
+    re.compile(_LEAD + r"web[\s-]*train(?:ing)?\s+(?:on|about)\s+(.+?)" + _TAIL, re.I),
+    re.compile(_LEAD + r"(?:go\s+(?:and\s+)?)?(?:learn|study)\s+(.+?)\s+(?:from|on)\s+the\s+(?:web|internet)(?:\s+please)?[.!?]*$", re.I),
+]
+
 _NL_SEARCH_RE = re.compile(r"^/search\s+(.+)$", re.I)
 _NL_IMAGES_RE = re.compile(r"^/images\s+(.+)$", re.I)
 _NL_CLEAR_RE = re.compile(r"^(?:/clear|clear\s+(?:the\s+)?overlays?|erase\s+(?:the\s+)?overlays?|remove\s+(?:the\s+)?overlays?)[.!?]*$", re.I)
@@ -71,6 +83,13 @@ def detect_direct_command(text):
     m = _NL_IMAGES_RE.match(s)
     if m:
         return {"tool": "fetch_images", "args": {"query": m.group(1).strip(), "count": 6}}
+    for pat in _NL_LEARN_IMPERATIVE:
+        m = pat.match(s)
+        if m:
+            topic, inc_img = _clean_topic(m.group(1))
+            if topic and not topic.endswith("?"):
+                return {"tool": "learn_index", "args": {"topic": topic, "query": topic,
+                                                        "include_images": inc_img, "directed": True}}
     for pat in _NL_LEARN_PATTERNS:
         m = pat.search(s)
         if m:
@@ -172,10 +191,16 @@ def execute_tool(call):
         job_res = web_trainer.start_web_learn_job(topic, query=q, include_images=inc)
         if job_res.get("ok"):
             mode = "web text + Wikimedia images" if inc else "web text only"
-            reply = (
-                "Started training index '%s' for '%s' (%s). "
-                "Watch live progress below; llama-server will reload automatically when done."
-            ) % (job_res["index"], topic, mode)
+            if job_res.get("queued"):
+                reply = (
+                    "Queued web learning for '%s' (index '%s', %s) at position #%s. "
+                    "It runs after the current training finishes; watch live progress below."
+                ) % (topic, job_res["index"], mode, max(1, int(job_res.get("queue_position") or 1)))
+            else:
+                reply = (
+                    "Started web learning for '%s' into index '%s' (%s). "
+                    "Watch live progress below; llama-server will reload automatically when done."
+                ) % (topic, job_res["index"], mode)
             return {
                 "ok": True,
                 "tool": "learn_index",

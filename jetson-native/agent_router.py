@@ -545,6 +545,38 @@ def _atomic_write_json(path, obj):
         raise
 
 
+def _env_flag(name):
+    v = os.environ.get(name)
+    if v is None or not str(v).strip():
+        return None
+    return str(v).strip().lower() not in ("0", "false", "off", "no")
+
+
+def get_idle_auto_learn():
+    """Idle camera auto-learn toggle. AGENT_IDLE_LEARN=0|1 overrides the saved pref."""
+    env = _env_flag("AGENT_IDLE_LEARN")
+    if env is not None:
+        return env
+    raw = _read_prefs_raw()
+    if "idle_auto_learn" in raw:
+        return bool(raw.get("idle_auto_learn"))
+    return True
+
+
+def set_idle_auto_learn(enabled):
+    """Persist idle_auto_learn in model_prefs.json, keeping other prefs."""
+    if isinstance(enabled, str):
+        enabled = enabled.strip().lower() not in ("0", "false", "off", "no", "")
+    with MODEL_PREFS_LOCK:
+        raw = _read_prefs_raw()
+        raw["idle_auto_learn"] = bool(enabled)
+        try:
+            _atomic_write_json(model_prefs_path(), raw)
+        except (IOError, OSError) as e:
+            return {"ok": False, "error": "could not save idle_auto_learn: %s" % e}
+    return {"ok": True, "idle_auto_learn": get_idle_auto_learn(), "saved": bool(enabled) == bool(raw["idle_auto_learn"])}
+
+
 def save_model_selection(grok_model=None, claude_model=None, active_provider=None, active_model=None,
                          provider=None, model=None, **provider_models):
     """Persist picks. Accepts legacy grok_model / claude_model, the unified
@@ -2982,6 +3014,8 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
         if (p["prompt"], p["reply"]) not in have:
             train_pairs.append(p)
     hp = patch.get("lora") if isinstance(patch.get("lora"), dict) else patch.get("hyperparameters")
+    # Newest fix examples first + small replay, trained for 2 full passes.
+    lora_trainer.set_fix_batch_hint(focus_pairs=pairs, new_count=len(pairs))
     train = lora_trainer.run_training(index_id, pairs=train_pairs, hparams=hp, job=job,
                                       reason="%s fix model" % label)
     if not train.get("ok"):

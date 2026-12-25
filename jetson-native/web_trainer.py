@@ -29,6 +29,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import weight_index
 import lora_trainer
+import agent_router
 
 USER_AGENT = "JetsonTX1LocalAgent/1.0 (https://github.com/MadRoboticist/embedded-agent-os)"
 HTTP_TIMEOUT = 12
@@ -505,7 +506,8 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
     return tr
 
 
-def start_web_learn_job(topic, query=None, include_images=True, image_count=6, hparams=None):
+def start_web_learn_job(topic, query=None, include_images=True, image_count=6, hparams=None,
+                        source="directed"):
     """Launch run_web_learn in a background thread and return job info immediately."""
     topic = (topic or "").strip()
     if not topic:
@@ -523,7 +525,8 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
             lora_trainer.update_job(job, state="failed", error=str(e),
                                     message="Web learning crashed: %s" % e)
 
-    job, queued, pos = lora_trainer.submit_job(index_id, "web_learn", _worker)
+    source = "idle_camera" if source == "idle_camera" else "directed"
+    job, queued, pos = lora_trainer.submit_job(index_id, "web_learn", _worker, source=source)
     return {
         "ok": True,
         "job_id": job["job_id"],
@@ -534,4 +537,139 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
         "topic": topic,
         "query": (query or topic).strip(),
         "include_images": bool(include_images),
+        "source": source,
+        "priority_level": job.get("priority_level"),
     }
+
+
+# ------------------------------------------------------------------ idle camera curiosity
+
+IDLE_GENERIC_WORDS = set([
+    "room", "rooms", "wall", "walls", "background", "image", "images", "person", "people",
+    "none", "nothing", "object", "objects", "thing", "things", "floor", "ceiling", "scene",
+    "photo", "picture", "camera", "view", "area", "space", "item", "items", "stuff",
+    "something", "unknown", "unclear", "n/a", "no objects", "indoor", "indoors", "interior",
+    "the", "a", "an", "and", "or", "some", "various", "several", "there", "is", "are",
+    "visible", "seen", "light", "shadow", "corner", "side", "front", "back", "left", "right",
+])
+
+IDLE_LEARNED_WINDOW_S = 24 * 3600
+
+
+def idle_learned_path():
+    root = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", weight_index.INDEX_ROOT))
+    return os.path.join(root, "idle_learned.json")
+
+
+def load_idle_learned():
+    try:
+        with open(idle_learned_path()) as f:
+            data = json.load(f)
+    except (IOError, OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for k, v in data.items():
+        try:
+            out[str(k)] = float(v)
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def record_idle_learned(topic, ts=None):
+    topic = _normalize_topic(topic)
+    if not topic:
+        return
+    data = load_idle_learned()
+    data[topic] = float(ts if ts is not None else time.time())
+    # Drop entries older than 7 days to keep the file small.
+    cutoff = time.time() - 7 * 24 * 3600
+    data = dict((k, v) for k, v in data.items() if v >= cutoff)
+    path = idle_learned_path()
+    try:
+        d = os.path.dirname(path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+    except (IOError, OSError):
+        pass
+
+
+def _normalize_topic(raw):
+    t = (raw or "").strip().lower()
+    t = re.sub(r"^[\s\-*\d.)\"'\[\]#:]+", "", t)
+    t = re.sub(r"[.!?;:\"'\[\]()]+", " ", t)
+    t = re.sub(r"\s+", " ", t).strip(" -,")
+    t = re.sub(r"^(?:a|an|the|some|one|two|three)\s+", "", t)
+    return t.strip()
+
+
+def parse_camera_topics(text):
+    """Turn the local VLM's comma-separated object list into clean topic strings."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    # Drop a leading sentence like "I see:" and keep the list.
+    text = re.sub(r"^.*?:\s*", "", text) if ":" in text[:40] else text
+    parts = re.split(r"[,;\n]|\band\b", text)
+    out = []
+    for p in parts:
+        t = _normalize_topic(p)
+        if not t or len(t) < 3 or len(t) > 60:
+            continue
+        if t in IDLE_GENERIC_WORDS:
+            continue
+        words = [w for w in t.split() if w not in ("a", "an", "the")]
+        if words and all(w in IDLE_GENERIC_WORDS for w in words):
+            continue
+        if not re.search(r"[a-z]", t):
+            continue
+        if len(words) > 5:
+            continue
+        if t not in out:
+            out.append(t)
+    return out[:3]
+
+
+def pick_idle_topic(candidates, now=None, window_s=IDLE_LEARNED_WINDOW_S, learned=None):
+    """Pick the first candidate not learned in the last window.
+
+    If every visible topic was already covered recently, returns None (skip)
+    rather than re-learning the same thing.
+    """
+    now = time.time() if now is None else now
+    learned = load_idle_learned() if learned is None else learned
+    for c in candidates or []:
+        ts = learned.get(c)
+        if ts is None or (now - float(ts)) >= window_s:
+            return c
+    return None
+
+
+CAMERA_TOPIC_PROMPT = (
+    "List 1 to 3 concrete physical objects you can see in this camera image. "
+    "Reply with only a comma-separated list of short object names, nothing else."
+)
+
+
+def describe_camera_objects(image_jpeg, timeout=90):
+    """Ask ONLY the local llama-server (SmolVLM) what objects are in the frame.
+
+    Never calls Grok/Claude/OpenAI or any external API.
+    """
+    if not image_jpeg:
+        return ""
+    content = [
+        {"type": "image_url", "image_url": {"url": agent_router._image_data_uri(image_jpeg)}},
+        {"type": "text", "text": CAMERA_TOPIC_PROMPT},
+    ]
+    messages = [
+        {"role": "system", "content": "You name objects visible in images. Answer briefly."},
+        {"role": "user", "content": content},
+    ]
+    return agent_router.llama_chat(messages, max_tokens=24, temperature=0.2, timeout=timeout)

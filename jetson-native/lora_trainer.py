@@ -388,6 +388,89 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
     return samples
 
 
+# ------------------------------------------------------------------ fix_model batch selection
+
+# Set by agent_router.fix_model right before run_training so the new fix examples
+# are identified exactly. Kept out of the run_training signature for compatibility.
+_FIX_BATCH_HINT = [None]
+
+
+def set_fix_batch_hint(focus_pairs=None, new_count=None):
+    _FIX_BATCH_HINT[0] = {"focus_pairs": list(focus_pairs or []), "new_count": new_count}
+
+
+def _pair_key(p):
+    return ((p.get("prompt") or "").strip(), (p.get("reply") or "").strip())
+
+
+def select_fix_model_batch(pairs, new_count=None, focus_pairs=None, max_batch=None):
+    """Pick the training batch for a Fix model run.
+
+    The newest examples (the ones the fix just appended, or the newest 8) come
+    FIRST so pass 1 trains on the exact fix, followed by up to 4 evenly spaced
+    older examples for replay. Total is capped at AGENT_TRAIN_MAX_BATCH (12).
+    focus_pairs, when given, identifies the new examples explicitly (so a fix
+    example that duplicates an older one still counts as new).
+    """
+    pairs = list(pairs or [])
+    if max_batch is None:
+        max_batch = _env_int("AGENT_TRAIN_MAX_BATCH", 12)
+    max_batch = max(1, max_batch)
+    if not pairs and not focus_pairs:
+        return []
+    newest = []
+    if focus_pairs:
+        seen = set()
+        for f in focus_pairs:
+            k = _pair_key(f)
+            if k in seen or not k[0] or not k[1]:
+                continue
+            seen.add(k)
+            newest.append(f)
+    if not newest:
+        if new_count is None:
+            new_count = _env_int("AGENT_TRAIN_NEW_COUNT", 8)
+        try:
+            new_count = int(new_count)
+        except (TypeError, ValueError):
+            new_count = 8
+        new_count = max(1, min(new_count, len(pairs)))
+        newest = pairs[-new_count:]
+    if len(newest) > max_batch:
+        newest = newest[-max_batch:]
+    new_keys = set(_pair_key(p) for p in newest)
+    older = [p for p in pairs if _pair_key(p) not in new_keys]
+    batch = list(newest)
+    room = max_batch - len(batch)
+    replay_n = min(_env_int("AGENT_TRAIN_REPLAY", 4), room, len(older))
+    if replay_n > 0:
+        if len(older) <= replay_n:
+            replay = list(older)
+        else:
+            idxs = []
+            for i in range(replay_n):
+                if replay_n == 1:
+                    idx = len(older) - 1
+                else:
+                    idx = int(round(i * (len(older) - 1) / float(replay_n - 1)))
+                if idx not in idxs:
+                    idxs.append(idx)
+            replay = [older[i] for i in idxs]
+        batch.extend(replay)
+    return batch
+
+
+def fix_model_steps(batch_len, requested_steps):
+    """Steps for a Fix model run: at least 2 full passes over the batch."""
+    max_steps = max(2, _env_int("AGENT_TRAIN_MAX_STEPS", 40))
+    try:
+        req = int(requested_steps or 0)
+    except (TypeError, ValueError):
+        req = 0
+    want = max(2 * int(batch_len or 0), req)
+    return max(2, min(max_steps, want))
+
+
 # ------------------------------------------------------------------ hyperparameters
 
 def clamp_hparams(h, resumed_rank=None):
@@ -422,7 +505,16 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def new_job(index_id, kind):
+def priority_level_for(kind, source=None):
+    """0 = manual Fix model, 1 = user-directed web_learn, 2 = idle camera / auto."""
+    if kind == "fix_model":
+        return 0
+    if kind == "web_learn" and source != "idle_camera":
+        return 1
+    return 2
+
+
+def new_job(index_id, kind, source=None):
     with TRAIN_LOCK:
         _JOB_SEQ[0] += 1
         jid = "job%d_%d" % (int(time.time()), _JOB_SEQ[0])
@@ -440,7 +532,9 @@ def new_job(index_id, kind):
             "started_ts": time.time(),
             "cancel_requested": False,
             "pause_requested": False,
-            "priority": "high" if kind == "fix_model" else "low",
+            "priority": "high" if kind == "fix_model" else ("low" if kind != "web_learn" else "medium"),
+            "priority_level": priority_level_for(kind),
+            "source": None,
             "resumes": 0,
             "provider": None,
             "loss_history": [],
@@ -732,10 +826,11 @@ def cancel_active_training(reason="Training canceled", cancel_queued=False, wait
             targets.append(running)
             kill = True
         if cancel_queued:
-            for j in list(_HIGH_Q) + list(_LOW_Q):
+            for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q):
                 if j.get("state") == "queued":
                     targets.append(j)
             del _HIGH_Q[:]
+            del _MED_Q[:]
             del _LOW_Q[:]
         for j in targets:
             j["cancel_requested"] = True
@@ -914,6 +1009,23 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     if not pairs:
         return {"ok": False, "error": "no training pairs for index %s" % index_id}
     hp = clamp_hparams(hparams)
+    batch_info = None
+    hint = _FIX_BATCH_HINT[0]
+    _FIX_BATCH_HINT[0] = None
+    newest_batch = "fix model" in (reason or "").lower()
+    new_count = None
+    focus_pairs = None
+    if newest_batch and isinstance(hint, dict):
+        new_count = hint.get("new_count")
+        focus_pairs = hint.get("focus_pairs")
+    if newest_batch:
+        archive_len = len(pairs)
+        pairs = select_fix_model_batch(pairs, new_count=new_count, focus_pairs=focus_pairs)
+        if not pairs:
+            return {"ok": False, "error": "no training pairs for index %s" % index_id}
+        hp["steps"] = fix_model_steps(len(pairs), hp.get("steps"))
+        batch_info = {"archive_pairs": archive_len, "batch_pairs": len(pairs),
+                      "newest_first": True, "passes": round(hp["steps"] / float(len(pairs)), 2)}
     os.makedirs(TRAIN_DIR, exist_ok=True)
     os.makedirs(LORAS_DIR, exist_ok=True)
 
@@ -1052,6 +1164,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         "loaded_by_server": loaded,
         "reason": reason,
     }
+    if batch_info is not None:
+        result["batch"] = batch_info
+        result["num_samples"] = len(samples)
     if not reload_info.get("ok"):
         result["warning"] = reload_info.get("detail")
     elif reload_info.get("restarted") and not loaded:
@@ -1114,7 +1229,8 @@ def maybe_auto_train(index_id):
 # auto_incremental is simply canceled.
 
 _HIGH_Q = []
-_LOW_Q = []
+_MED_Q = []   # user-directed web_learn (priority 1)
+_LOW_Q = []   # idle-camera web_learn and auto_incremental (priority 2)
 _RUNNERS = {}
 _RUNNING_JOB = [None]
 _SCHED_WORKER = [None]
@@ -1122,24 +1238,39 @@ _SCHED_CV = threading.Condition(TRAIN_LOCK)
 
 
 def _queue_position_locked(job):
-    order = list(_HIGH_Q) + list(_LOW_Q)
+    order = list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q)
     for i, j in enumerate(order):
         if j is job:
             return i + 1
     return 0
 
 
-def submit_job(index_id, kind, runner):
+def _queue_for_level(level):
+    if level <= 0:
+        return _HIGH_Q
+    if level == 1:
+        return _MED_Q
+    return _LOW_Q
+
+
+def _is_idle_job(j):
+    return j is not None and j.get("kind") == "web_learn" and j.get("source") == "idle_camera"
+
+
+def submit_job(index_id, kind, runner, source=None):
     """Create a job and put it on the priority queue. Returns (job, queued, position)."""
-    job = new_job(index_id, kind)
+    job = new_job(index_id, kind, source)
+    level = priority_level_for(kind, source)
+    job["priority_level"] = level
+    job["source"] = source
+    job["priority"] = {0: "high", 1: "medium", 2: "low"}[level]
     with _SCHED_CV:
         job["state"] = "queued"
         _RUNNERS[job["job_id"]] = runner
-        if job["priority"] == "high":
+        if level == 0:
             _HIGH_Q.append(job)
             running = _RUNNING_JOB[0]
-            if running is not None and running.get("priority") != "high" \
-                    and running.get("state") == "running":
+            if running is not None and running.get("priority_level", 2) != 0                     and running.get("state") == "running":
                 if running.get("kind") == "web_learn":
                     running["pause_requested"] = True
                     running["message"] = "Pausing for Fix model..."
@@ -1150,6 +1281,16 @@ def submit_job(index_id, kind, runner):
                     running["error"] = "canceled"
                     running["finished"] = _now()
                     running["finished_ts"] = time.time()
+                _kill_training_procs()
+        elif level == 1:
+            _MED_Q.append(job)
+            job["message"] = "Queued"
+            running = _RUNNING_JOB[0]
+            # A user-directed topic pauses a running idle-camera web job so it starts now.
+            if _is_idle_job(running) and running.get("state") == "running":
+                running["pause_requested"] = True
+                running["pause_reason"] = "directed"
+                running["message"] = "Pausing for your Learn topic..."
                 _kill_training_procs()
         else:
             _LOW_Q.append(job)
@@ -1192,6 +1333,10 @@ def _next_job_locked():
         j = _HIGH_Q.pop(0)
         if j.get("state") == "queued" and not j.get("cancel_requested"):
             return j
+    while _MED_Q:
+        j = _MED_Q.pop(0)
+        if j.get("state") == "queued" and not j.get("cancel_requested"):
+            return j
     while _LOW_Q:
         j = _LOW_Q.pop(0)
         if j.get("state") == "queued" and not j.get("cancel_requested"):
@@ -1229,10 +1374,14 @@ def _scheduler_loop():
                 job["pause_requested"] = False
                 job["state"] = "queued"
                 job["resumes"] = int(job.get("resumes") or 0) + 1
-                job["message"] = "Paused for Fix model — will resume when queue is empty"
+                if job.get("pause_reason") == "directed":
+                    job["message"] = "Paused for your Learn topic — will resume when higher-priority training is done"
+                else:
+                    job["message"] = "Paused for Fix model — will resume when queue is empty"
+                job["pause_reason"] = None
                 job["finished"] = None
                 job.pop("finished_ts", None)
-                _LOW_Q.insert(0, job)
+                _queue_for_level(int(job.get("priority_level", 2) or 0)).insert(0, job)
             elif job.get("state") in ("queued", "running"):
                 # Runner returned without a terminal state.
                 job["state"] = "canceled" if job.get("cancel_requested") else "done"
