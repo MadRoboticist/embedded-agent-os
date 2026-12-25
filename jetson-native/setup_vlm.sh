@@ -157,6 +157,9 @@ cd "$BUILD_DIR"
 git fetch --tags origin
 git checkout --force "$LLAMA_TAG"
 
+if [ -x build/bin/llama-server ] && [ -x build/bin/llama-mtmd-cli ]; then
+    echo "Already built: build/bin/llama-server and build/bin/llama-mtmd-cli (skipping compile)."
+else
 git checkout -- ggml/src/ggml-cuda/ 2>/dev/null || true
 echo "Applying CUDA 10.2 / sm_53 / GCC 8 patches..."
 python3 - "$BUILD_DIR" <<'PY'
@@ -307,6 +310,8 @@ echo ""
 echo "=== Compiling llama-server & llama-mtmd-cli (-j2, ~20-35 min on TX1) ==="
 "$CMAKE_BIN" --build build --config Release --target llama-server llama-mtmd-cli -j2
 
+fi
+
 # 7. Install binaries and shared libraries
 echo ""
 echo "=== Installing binaries to /usr/local/bin and libs to /usr/local/lib ==="
@@ -314,11 +319,17 @@ sudo install -m 0755 build/bin/llama-server /usr/local/bin/llama-server
 if [ -f build/bin/llama-mtmd-cli ]; then
     sudo install -m 0755 build/bin/llama-mtmd-cli /usr/local/bin/llama-mtmd-cli
 fi
-find build -maxdepth 3 -name 'lib*.so*' \( -type f -o -type l \) -exec sudo cp -a {} /usr/local/lib/ \;
+find build -name 'lib*.so*' \( -type f -o -type l \) -exec sudo cp -a {} /usr/local/lib/ \;
+echo "/usr/local/lib" | sudo tee /etc/ld.so.conf.d/llama-local.conf >/dev/null
 sudo ldconfig
 
-if ! /usr/local/bin/llama-server --help 2>&1 | grep -q -- "--mmproj"; then
+HELP_OUT="$(LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}" /usr/local/bin/llama-server --help 2>&1 || true)"
+if ! printf '%s\n' "$HELP_OUT" | grep -q -- "--mmproj"; then
     echo "ERROR: Installed llama-server does not list --mmproj!"
+    echo "--- llama-server --help output (first 40 lines) ---"
+    printf '%s\n' "$HELP_OUT" | head -n 40
+    echo "--- ldd /usr/local/bin/llama-server ---"
+    ldd /usr/local/bin/llama-server || true
     exit 1
 fi
 echo "Verified: /usr/local/bin/llama-server supports --mmproj."
