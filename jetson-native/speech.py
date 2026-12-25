@@ -9,8 +9,8 @@ wake word said alone within ATTENTION_S. It is sent like typed chat, so the same
 motion, and it can be corrected or excluded from training on the chat message afterwards. With
 "check before sending" on it waits in the text box of the web UI instead. Two things act at once:
 
-  "stop"             without the wake word while the agent is moving. Acts on the word itself,
-                     before the sentence is over
+  "Twisty, stop"     while the agent is moving. Acts on the word itself, before the sentence is
+                     over. "stop" without the wake word does nothing
   "emergency stop"   without the wake word, always
 
 Each sentence is recognized twice: with the open vocabulary, and with only the words used in
@@ -140,6 +140,13 @@ class Recognizer(object):
         self._commands = vosk.KaldiRecognizer(model, RATE, json.dumps(phrases + list(extra)))
         self._commands.SetWords(True)
         self._audio = bytearray()
+        self._last = ""
+
+    def _command_pass(self, audio):
+        self._commands.AcceptWaveform(audio)
+        res = json.loads(self._commands.FinalResult())
+        self._commands.Reset()
+        return res.get("text", ""), res.get("result") or []
 
     def reset(self):
         self._open.Reset()
@@ -150,17 +157,21 @@ class Recognizer(object):
         self._audio += data
         del self._audio[:-15 * RATE * 2]
         if not self._open.AcceptWaveform(data):
-            return "partial", json.loads(self._open.PartialResult()).get("partial", "")
+            text = json.loads(self._open.PartialResult()).get("partial", "")
+            if text != self._last and _STOP.search(text) and self._wake not in text:
+                # The open vocabulary often mishears the wake word. Do not wait for the sentence to end.
+                self._last = text
+                said = self._command_pass(bytes(self._audio))[0]
+                if self._wake in said and _STOP.search(said):
+                    return "partial", said
+            return "partial", text
         res = json.loads(self._open.Result())
         audio, self._audio = bytes(self._audio), bytearray()
         text = res.get("text", "")
         if not text:
             return "final", "", "", ""
-        self._commands.AcceptWaveform(audio)
-        cmd = json.loads(self._commands.FinalResult())
-        self._commands.Reset()
+        said, words = self._command_pass(audio)
         n = len(self._wake.split())
-        words, said = cmd.get("result") or [], cmd.get("text", "")
         after = ""
         if said.split()[:n] == self._wake.split() and len(words) >= n and res.get("result"):
             # Times of the two passes differ by an offset; both start at the first word heard.
@@ -215,6 +226,7 @@ class Listener(object):
 
     def _use_wake(self, wake):
         self.wake = wake
+        self._stop = re.compile(r"\b%s\b.*%s" % (re.escape(wake), _STOP.pattern))
         self._name = re.compile(r"^(?:(?:hey|hi|ok|okay|a|the) )?%s\b ?" % re.escape(wake))
 
     def _save(self):
@@ -235,7 +247,8 @@ class Listener(object):
         if _ESTOP.search(text):
             self._acted = True
             self._robot.estop()
-        elif _STOP.search(text) and self._robot.agent_moving():
+        elif (self._stop.search(text) or (time.monotonic() < self._attention and _STOP.search(text))) \
+                and self._robot.agent_moving():
             self._acted = True
             self._robot.halt()
 
@@ -245,6 +258,7 @@ class Listener(object):
         if not text:
             return None
         self.partial(text)
+        self.partial(command)           # it may have caught the wake word where the other pass did not
         acted, self._acted = self._acted, False
         self.heard = text
         if acted:

@@ -106,13 +106,23 @@ waiting[0] = True
 check("go answers a waiting plan, other talk does not", say("go") == "go" and say("nice weather") is None)
 waiting[0] = False
 bot.moving = True
-lis.partial("oh no sto")
-check("half a word does nothing", bot.calls == [])
 lis.partial("oh no stop")
-lis.partial("oh no stop now")
-check("stop acts in mid sentence, once", bot.calls == ["halt"] and say("oh no stop now") is None and bot.calls == ["halt"])
 say("stop")
-check("the next stop works too", bot.calls == ["halt", "halt"])
+say("please stop that twisty")
+check("stop without the wake word before it does nothing", bot.calls == [], bot.calls)
+lis.partial("twisty sto")
+check("half a word does nothing", bot.calls == [])
+lis.partial("no twisty stop")
+lis.partial("no twisty stop now")
+check("Twisty stop acts in mid sentence, once", bot.calls == ["halt"] and say("no twisty stop now") is None and bot.calls == ["halt"])
+say("twisty stop")
+check("the next one works too", bot.calls == ["halt", "halt"])
+say("which the stop", "twisty stop", "stop")
+check("also when only the command pass heard the name", bot.calls == ["halt"] * 3)
+say("twisty")
+say("stop")
+check("Twisty, pause, stop", bot.calls == ["halt"] * 4)
+lis._attention = 0
 bot.moving, bot.calls = False, []
 say("they should stop that")
 check("stop in conversation does nothing at rest", bot.calls == [])
@@ -235,6 +245,16 @@ if MODEL and os.path.isdir(MODEL) and shutil.which("espeak-ng") and shutil.which
             if got != speech.tidy(t):
                 print("  %-9s %-45s => %s" % (voice, t, got))
     check("real model: most commands are right", good >= total * 0.85, (good, total))
+    bot.moving, stops = True, {}
+    for t in ("Twisty, stop", "Twisty stop now", "emergency stop", "stop", "please stop", "the bus stop is over there", "we should stop talking"):
+        for voice in ("en-us", "en-us+f3", "en-gb"):
+            bot.calls, lis._attention, lis._acted = [], 0, False
+            hear(voice, t)
+            stops.setdefault(t, []).append("".join(bot.calls))
+    bot.moving = False
+    print(" ", stops)
+    check("real model: Twisty stop and emergency stop", all(all(v) for k, v in stops.items() if k[0] in "Te" ), stops)
+    check("real model: other stops do nothing", not any(any(v) for k, v in stops.items() if k[0] not in "Te"), stops)
     lis._attention = 0
     talk = [t for t in ("we should drive to the store and turn left", "the misty morning drive was slow", "this is the evening news",
                         "he said back up your files", "yes", "well", "huh", "go ahead and move the chair") if hear("en-us", t) or lis._attention]

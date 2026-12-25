@@ -62,7 +62,7 @@ Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_spe
 - He acts on it right away, and what he heard appears in chat as your message. "Heard right" grades it. "Fix" corrects it afterwards, with the option to correct the same mishearing every time and to send it again. "Don't train on this" keeps the message, its reply and its ratings out of the training data. "Fix" and "Don't train on this" work on typed messages too.
 - Excluding a message does not change weights that were already trained on it.
 - "Check before sending" makes what he heard wait in the text box until you press Send.
-- "stop" works without the wake word while the agent is moving, and acts before you finish the sentence. "Emergency stop" always works. Neither goes through chat.
+- "Twisty, stop" stops him while he is moving, and acts before you finish the sentence. "stop" without the wake word does nothing. "Emergency stop" always works, without the wake word. Neither goes through chat.
 - Commands follow the same rules as typed ones. Audio is never saved. Sentences meant for him are logged with corrections and grades in `~/ssd-weights/speech_log.jsonl`.
 - `AGENT_MIC=plughw:2,0` picks a device, `AGENT_SPEECH=0` turns speech off.
 
