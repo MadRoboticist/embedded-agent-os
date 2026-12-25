@@ -329,12 +329,14 @@ def training_pairs(index_id, limit=64):
             target = r.get("response") or ""
         elif kind in ("correction", "teacher_correction"):
             target = r.get("correction") or r.get("corrected_reply") or ""
-        elif kind in ("fix_model_example", "web_learn_example", "router_example"):
+        elif kind in ("fix_model_example", "web_learn_example", "router_example", "drive_example"):
             target = r.get("ideal_reply") or r.get("response") or ""
         target = (target or "").strip()
         if not target:
             continue
         img_emb = (r.get("image_emb") or "").strip()
+        if kind == "drive_example" and not os.path.isfile(img_emb):
+            continue      # means nothing without its camera view
         key = (prompt, target, img_emb)
         if key in seen:
             continue

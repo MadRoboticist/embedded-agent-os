@@ -353,7 +353,7 @@ check("used index kept", "old_used_topic" in ids)
 check("protected indices never pruned",
       set(["general", "vision_scene", "vision_overlay", "robot_control", "router"]) <= set(ids), str(ids))
 check("protected set", weight_index.PROTECTED_INDICES == set(
-    ["general", "vision_scene", "vision_overlay", "robot_control", "router"]))
+    ["general", "vision_scene", "vision_overlay", "robot_control", "router", "driving"]))
 
 weight_index._LAST_MAINTENANCE[0] = time.time()
 check("maintenance throttled to hourly", weight_index.idle_maintenance() is None)

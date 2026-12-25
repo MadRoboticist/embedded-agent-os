@@ -1233,7 +1233,7 @@ def keyword_route(text):
 def _catalog_text():
     lines = []
     for e in weight_index.list_indices():
-        if e.get("id") == "router":
+        if e.get("id") in weight_index.UNROUTED:
             continue
         lines.append("- %s: %s" % (e.get("id"), e.get("description") or e.get("name")))
     return "\n".join(lines)
@@ -1255,7 +1255,7 @@ def _parse_route_json(reply):
     if not isinstance(idx, str):
         return None
     entry = weight_index.get_index(idx.strip())
-    if entry is None or entry.get("id") == "router":
+    if entry is None or entry.get("id") in weight_index.UNROUTED:
         return None
     uv = obj.get("use_vision", False)
     if isinstance(uv, str):
@@ -1557,7 +1557,7 @@ def _best_existing(tokens, entries, auto_only=False):
     best = None
     best_score = 0.0
     for entry in entries:
-        if entry.get("id") == "router":
+        if entry.get("id") in weight_index.UNROUTED:
             continue
         if auto_only and not entry.get("auto_created"):
             continue
@@ -1725,7 +1725,7 @@ def is_followup(text):
 def previous_conversation_index():
     active = weight_index.get_active() or {}
     idx = active.get("id")
-    if not idx or idx in ("general", "router"):
+    if not idx or idx == "general" or idx in weight_index.UNROUTED:
         return None
     if weight_index.get_index(idx) is None:
         return None
@@ -1802,7 +1802,7 @@ def apply_auto_index(text, decision):
 
     # Also reuse a custom (non-starter, non-auto) index on keyword overlap.
     custom = []
-    starters = set(["general", "vision_scene", "vision_overlay", "robot_control", "router"])
+    starters = set(["general", "vision_scene", "vision_overlay", "robot_control"]) | set(weight_index.UNROUTED)
     for e in entries:
         if e.get("id") not in starters and not e.get("auto_created"):
             custom.append(e)
@@ -3337,7 +3337,7 @@ def record_routing_example(user_text, target_index, use_vision, source="route"):
         return {"saved": False}
     weight_index.ensure_router_index()
     entry = weight_index.get_index(target_index)
-    if entry is None or entry.get("id") == "router":
+    if entry is None or entry.get("id") in weight_index.UNROUTED:
         return {"saved": False, "reason": "invalid target"}
     target_index = entry.get("id")
     norm = normalize_route_text(user_text)
@@ -3488,7 +3488,7 @@ def note_route_for_training(text, decision, source="route"):
         if not isinstance(decision, dict):
             return None
         idx = decision.get("index")
-        if not idx or idx == "router":
+        if not idx or idx in weight_index.UNROUTED:
             return None
         return record_routing_example(text, idx, bool(decision.get("use_vision")), source=source)
     except Exception:
@@ -3508,7 +3508,7 @@ def router_catalog_signature():
     """Stable signature of the non-router index catalog."""
     import hashlib
     ids = sorted(set(str(e.get("id")) for e in weight_index.list_indices()
-                     if e.get("id") and e.get("id") != "router"))
+                     if e.get("id") and e.get("id") not in weight_index.UNROUTED))
     return hashlib.sha1("|".join(ids).encode("utf-8")).hexdigest()[:16]
 
 
@@ -3539,7 +3539,7 @@ def _dataset_prompt_groups(exclude_norms):
     seen = set(exclude_norms)
     for entry in weight_index.list_indices():
         iid = entry.get("id")
-        if not iid or iid == "router":
+        if not iid or iid in weight_index.UNROUTED:
             continue
         recs = weight_index.load_examples(iid)
         items = []
@@ -3578,7 +3578,7 @@ def build_router_training_pairs(max_pairs=24):
             tgt = json.loads(r["ideal_reply"]).get("index")
         except (ValueError, AttributeError):
             tgt = r.get("target_index")
-        if not tgt or tgt == "router" or weight_index.get_index(tgt) is None:
+        if not tgt or tgt in weight_index.UNROUTED or weight_index.get_index(tgt) is None:
             continue
         seen.add(norm)
         logged_pairs.append({"prompt": r["prompt"].strip(), "reply": r["ideal_reply"].strip(),

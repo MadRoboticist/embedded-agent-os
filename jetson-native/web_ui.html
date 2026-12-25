@@ -277,6 +277,10 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
         <label class="small" for="robotArmPower">Arm power <span id="robotArmPct">50%</span></label>
         <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet(this.value)">
       </div>
+      <div class="robotSlide" id="robotRecRow" style="display:none">
+        <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving for training</label>
+        <span class="small" id="robotRecInfo"></span>
+      </div>
     </div>
   </div>
 
@@ -2143,6 +2147,13 @@ function renderRobot(s) {
   document.getElementById('robotResumeBtn').style.display = s.agent_paused ? '' : 'none';
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
+  var rec = s.record;
+  document.getElementById('robotRecRow').style.display = rec ? '' : 'none';
+  if (rec) {
+    document.getElementById('robotRec').checked = rec.on;
+    document.getElementById('robotRecInfo').innerText = rec.recording ? '\u25cf recording'
+      : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.pending ? ', ' + rec.pending + ' to train' : ''));
+  }
   if (!robotArmPowerBusy && s.arm_power) {
     document.getElementById('robotArmPower').value = s.arm_power;
     robotArmPowerShow(s.arm_power);

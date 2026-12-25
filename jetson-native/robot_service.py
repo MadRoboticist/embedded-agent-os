@@ -28,6 +28,7 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "external", "overlay", "opt", "agent", "hardware"))
 
+import drive_recorder
 import motion_priority
 import robot_base
 import robot_language
@@ -297,6 +298,30 @@ class RobotService(object):
         with self._lock:
             return bool(self.planning or self._plan or self._plan_step is not None)
 
+    def human_control(self):
+        """What a person is commanding right now, for drive_recorder. None if nobody is."""
+        with self._lock:
+            if self.agent_moving() or self._link_problem(time.monotonic()) or self._flag("estop"):
+                return None
+            st = self._stat
+            out = {"by": st.get("source"), "x": st.get("x") or 0, "y": st.get("y") or 0, "dial": st.get("dial") or 0,
+                   "left": 0.0, "right": 0.0, "took_over": self._paused}
+            if out["by"] == "xbox":
+                arms = (st.get("rh", 128), st.get("rv", 128))
+            elif out["by"] == "joy":
+                arms = (robot_base.ARM_STOP, robot_base.ARM_STOP)
+            elif self._motion is not None or self._arms:
+                stopped = (robot_base.ARM_STOP, 0)
+                x, y = self._motion[:2] if self._motion else (0, 0)
+                out.update(by="web", x=x, y=y, dial=self.dial)
+                arms = (self._arms.get("left", stopped)[0], self._arms.get("right", stopped)[0])
+            else:
+                return None
+            # Same signs as plan steps: positive is stick right (left arm) and stick up (right arm).
+            out["left"] = round((arms[0] - robot_base.ARM_STOP) / 127.0, 2)
+            out["right"] = round((robot_base.ARM_STOP - arms[1]) / 127.0, 2)
+            return out
+
     def _interrupt(self):
         """A person used the web controls. If the agent was moving, it waits for resume()."""
         if self.agent_moving():
@@ -331,6 +356,7 @@ class RobotService(object):
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial,
                 "arm_power": int(round(robot_language.ARM_POWER[0] * 100)),
+                "record": drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None,
                 "stat": dict(self._stat) if fresh else None,
             }
 
@@ -544,6 +570,7 @@ def start():
 
 
 def stop():
+    drive_recorder.stop()
     motion_priority.stop()
     if SERVICE is not None:
         SERVICE.stop()

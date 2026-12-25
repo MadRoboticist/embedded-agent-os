@@ -630,7 +630,7 @@ def resolve_idle_camera_target_index(topic):
     if not isinstance(decision, dict):
         return fallback
     idx = decision.get("index")
-    if not idx or idx in ("router", "general", "vision_scene", "vision_overlay"):
+    if not idx or idx in ("router", "driving", "general", "vision_scene", "vision_overlay"):
         return fallback
     entry = weight_index.get_index(idx)
     if entry is None:

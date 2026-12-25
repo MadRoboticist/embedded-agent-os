@@ -36,6 +36,7 @@ See `README-agent-os.md` for full details.
 - **Not supported yet:** distances, angles, destinations and conditions ("if the path is clear"). It says so and does not move.
 - **While the agent moves the robot by itself** (chat commands), the trainer saves its progress and exits, which frees its CPU and RAM, and the object detector and idle learning are paused. Training continues from its last finished step. This lasts until 15 seconds after its last movement, or as soon as a person takes over. The camera stream and llama-server keep running. Driving with the Xbox, the built-in joystick or the web controls does not affect training.
 - **Interrupting the agent:** using any web drive or arm button, or Stop, while the agent is moving ends its plan and gives you control. It refuses motion commands until you press Resume, say "resume", or hand over again with Arm or Share. The old plan does not continue. Typing "stop" in chat only ends the plan.
+- **Recording your driving:** while a person drives with the Xbox, the built-in joystick or the web controls, camera frames and commands are saved 5 times a second under `~/ssd-weights/driving`. The agent's own motion is not recorded. Two seconds after you stop, the drive is queued as a low-priority `drive_learn` job, which trains a separate `driving` index: camera view in, next move out. The checkbox in the Robot panel turns recording off. Nothing uses the `driving` index to drive yet.
 - Nothing checks for obstacles.
 
 | Variable | Default | Meaning |
@@ -44,6 +45,9 @@ See `README-agent-os.md` for full details.
 | `ROBOT_PORT` | found automatically | needed if the Mega is a `ttyUSB` device |
 | `ROBOT_MAX_SPEED` | 100 | percent used for a full-speed agent command |
 | `ROBOT_TRAIN_HOLD` | 15 | seconds training stays on hold after the last movement |
+| `ROBOT_RECORD` | 1 | 0 turns recording off |
+| `ROBOT_RECORD_MAX_MB` | 4000 | size limit for recordings, oldest deleted first |
+| `ROBOT_LESSONS` | 24 | camera frames used per training job |
 | `ROBOT_DIAL` | 0 | agent speed dial at startup, at most 14 |
 
 Starting the agent opens the port, which resets the Mega. Xbox control pauses for about 2 seconds.

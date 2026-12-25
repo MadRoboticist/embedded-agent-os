@@ -777,7 +777,8 @@ if __name__ == "__main__":
 
 # ------------------------------------------------------------------ router index + index hygiene
 
-PROTECTED_INDICES = set(["general", "vision_scene", "vision_overlay", "robot_control", "router"])
+PROTECTED_INDICES = set(["general", "vision_scene", "vision_overlay", "robot_control", "router", "driving"])
+UNROUTED = ("router", "driving")     # never picked to answer a chat message
 
 ROUTER_INDEX_SPEC = {
     "id": "router",
