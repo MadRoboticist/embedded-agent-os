@@ -267,6 +267,32 @@ if old_vld in src:
     print("Patched:", impl_h)
 else:
     print("Already patched:", impl_h)
+
+# Patch 4: CUDA 10.2 does not allow __device__ variables to be marked constexpr
+cuda_dir = os.path.join(root, "ggml", "src", "ggml-cuda")
+patched_cuda = 0
+for dirpath, _, filenames in os.walk(cuda_dir):
+    for fn in filenames:
+        if not (fn.endswith(".cu") or fn.endswith(".cuh")):
+            continue
+        fp = os.path.join(dirpath, fn)
+        with open(fp, "r") as f:
+            csrc = f.read()
+        nsrc = (
+            csrc
+            .replace("static constexpr __device__", "static __device__")
+            .replace("constexpr __device__", "const __device__")
+            .replace("__device__ constexpr", "__device__ const")
+            .replace("constexpr __constant__", "const __constant__")
+            .replace("__constant__ constexpr", "__constant__ const")
+        )
+        if nsrc != csrc:
+            with open(fp, "w") as f:
+                f.write(nsrc)
+            patched_cuda += 1
+            print("Patched constexpr __device__ in:", fp)
+if patched_cuda == 0:
+    print("No remaining constexpr __device__ in ggml-cuda.")
 PY
 
 # 6. Configure and compile llama-server + llama-mtmd-cli (live output, -j2 for 4 GB RAM)
