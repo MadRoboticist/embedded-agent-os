@@ -1150,7 +1150,7 @@ def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=N
 
     messages.append({"role": "user", "content": content})
     data = {"model": model, "messages": messages, "temperature": 0.3}
-    result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=90)
+    result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=240)
     raw_reply = result["choices"][0]["message"]["content"]
     return parse_overlays(raw_reply)
 
@@ -1509,7 +1509,7 @@ def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900, 
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
-        result = _post_json(ANTHROPIC_URL, data, headers=headers, timeout=90)
+        result = _post_json(ANTHROPIC_URL, data, headers=headers, timeout=240)
         parts = []
         for b in result.get("content") or []:
             if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
@@ -1705,7 +1705,7 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
         '{"diagnosis": "1-2 sentences on why the small model failed", '
         '"training_examples": [{"prompt": "user request", "ideal_reply": "the answer the local model should give"}], '
         '"lora": {"rank": 8, "alpha": 8, "lr": 0.0003, "steps": 12}}\n'
-        "Give 10 to 16 diverse training examples anchored on the failed prompt: include the failed prompt itself "
+        "Give 6 to 10 diverse training examples anchored on the failed prompt: include the failed prompt itself "
         "with the ideal reply, close paraphrases, and nearby requests of the same kind. Keep ideal replies short, "
         "in the style the index system prompt asks for. If the index uses OVERLAY lines, keep that format in the "
         "ideal replies. Do not change the system prompt; the weights are what get updated."
