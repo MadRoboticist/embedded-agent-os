@@ -39,6 +39,8 @@ MODEL_LABEL = os.environ.get("AGENT_MODEL_LABEL", "SmolVLM-500M" if agent_router
 VISION = None
 HISTORY = []
 HISTORY_LOCK = threading.Lock()
+HISTORY_MAX = 200
+LAST_CONTEXT = {"context_messages": 0, "history_messages_used": 0}
 OVERLAYS = []
 OVERLAY_LOCK = threading.Lock()
 
@@ -121,6 +123,10 @@ button[disabled] { opacity: 0.55; cursor: default; }
   <div class="small" id="detStatus"></div>
 </div>
 <div class="right">
+  <div class="row" id="talkHead">
+    <span class="pill" id="ctxPill">Context: 0 msgs</span>
+    <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
+  </div>
   <div class="row">
     <label class="small" for="idx">Weight index</label>
     <select id="idx" onchange="switchIndex()"></select>
@@ -342,8 +348,23 @@ function addMsg(role, text, meta) {
   chat.scrollTop = chat.scrollHeight;
   return div;
 }
+function ctxLabel(n) {
+  n = parseInt(n, 10);
+  if (isNaN(n) || n < 0) n = 0;
+  return 'Context: ' + n + (n === 1 ? ' msg' : ' msgs');
+}
+function setContextPill(n) {
+  var pill = document.getElementById('ctxPill');
+  if (pill) pill.innerText = ctxLabel(n);
+}
+function clearContext() {
+  postJSON('/api/context/clear', {}).then(function(res) {
+    setContextPill(res && res.context_messages != null ? res.context_messages : 0);
+  }).catch(function(){});
+}
 function refresh() {
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
+    if (s.context_messages != null) setContextPill(s.context_messages);
     var mp = document.getElementById('modelPill');
     var prefix = s.vlm_mode ? 'VLM: ' : 'LLM: ';
     var lbl = s.model_label || (s.vlm_mode ? 'SmolVLM-500M' : 'Qwen-0.5B');
@@ -412,7 +433,12 @@ function send(target) {
       var meta = document.createElement('div');
       meta.className = 'meta';
       var ovNote = (res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '';
-      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote;
+      var ctxNote = '';
+      if (res.context_messages != null) {
+        ctxNote = ' | ctx ' + res.context_messages + (res.context_messages === 1 ? ' msg' : ' msgs');
+        setContextPill(res.context_messages);
+      }
+      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote + ctxNote;
       pending.appendChild(meta);
       if (res.auto_created_index) {
         var badge = document.createElement('span');
@@ -683,6 +709,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models":
             self._models(data)
             return
+        if path == "/api/context/clear":
+            self._context_clear()
+            return
         if path == "/api/learn":
             self._learn(data)
             return
@@ -749,11 +778,17 @@ class Handler(BaseHTTPRequestHandler):
         elif result.get("overlays"):
             set_overlays(result["overlays"])
         if result.get("reply"):
-            with HISTORY_LOCK:
-                HISTORY.append({"role": "user", "content": text})
-                HISTORY.append({"role": "assistant", "content": result["reply"]})
-                del HISTORY[:-8]
+            _remember_turn(text, result)
+        _note_context(result)
         self._json(result)
+
+    def _context_clear(self):
+        with HISTORY_LOCK:
+            del HISTORY[:]
+            LAST_CONTEXT["context_messages"] = 0
+            LAST_CONTEXT["history_messages_used"] = 0
+        self._json({"ok": True, "context_messages": 0, "history_total": 0})
+
 
     def _overlay(self, data):
         if data.get("clear"):
@@ -839,8 +874,9 @@ class Handler(BaseHTTPRequestHandler):
             set_overlays(result["overlays"])
         if result.get("ok") and mode == "output" and result.get("reply"):
             with HISTORY_LOCK:
-                HISTORY.append({"role": "assistant", "content": result["reply"]})
-                del HISTORY[:-8]
+                HISTORY.append({"role": "assistant", "text": result["reply"], "index": result.get("index"), "ts": time.time()})
+                if len(HISTORY) > HISTORY_MAX:
+                    del HISTORY[:-HISTORY_MAX]
         self._json(result)
 
     def _learn(self, data):
@@ -893,6 +929,47 @@ class Handler(BaseHTTPRequestHandler):
 
 
 
+def _history_snapshot():
+    with HISTORY_LOCK:
+        return list(HISTORY)
+
+
+def _remember_turn(text, result):
+    idx = result.get("index")
+    now = time.time()
+    with HISTORY_LOCK:
+        HISTORY.append({"role": "user", "text": text, "index": idx, "ts": now})
+        HISTORY.append({"role": "assistant", "text": result.get("reply") or "", "index": idx, "ts": time.time()})
+        if len(HISTORY) > HISTORY_MAX:
+            del HISTORY[:-HISTORY_MAX]
+
+
+def _note_context(result):
+    if not isinstance(result, dict):
+        return
+    with HISTORY_LOCK:
+        total = len(HISTORY)
+        if result.get("context_messages") is None:
+            result["context_messages"] = 0
+        result["history_total"] = total
+        LAST_CONTEXT["context_messages"] = int(result.get("context_messages") or 0)
+        LAST_CONTEXT["history_messages_used"] = int(result.get("history_messages_used") or 0)
+
+
+def context_status():
+    with HISTORY_LOCK:
+        total = len(HISTORY)
+        last = dict(LAST_CONTEXT)
+    n_ctx = agent_router.llama_context_size()
+    return {
+        "context_messages": last.get("context_messages", 0),
+        "history_messages_used": last.get("history_messages_used", 0),
+        "history_total": total,
+        "context_size": n_ctx,
+        "context_size_source": agent_router.context_size_source(),
+    }
+
+
 def index_summaries():
     summaries = []
     for e in weight_index.list_indices():
@@ -931,6 +1008,7 @@ def status():
         "model_label": MODEL_LABEL,
         "overlays": get_overlays(),
     })
+    out.update(context_status())
     out.update(agent_router.model_selection_status())
     return out
 

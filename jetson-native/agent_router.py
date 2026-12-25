@@ -20,6 +20,7 @@ import sys
 import json
 import tempfile
 import base64
+import time
 import threading
 import urllib.request
 import urllib.error
@@ -1167,6 +1168,72 @@ def _maybe_llm_proposal(text):
     return {"id": idx.strip(), "description": desc.strip(), "keywords": kws}
 
 
+
+FOLLOWUP_PHRASES = set([
+    "try again", "again", "do it", "do that", "do it again", "redo", "retry",
+    "closer", "close", "yes", "no", "thanks", "thank you", "ok", "okay",
+    "move it left", "move it right", "a bit higher", "a bit lower", "a bit left",
+    "a bit right", "higher", "lower", "more", "less", "almost", "not quite",
+    "that is close", "thats close", "go on", "continue", "keep going", "once more",
+    "one more time", "same again", "fix it", "adjust it", "nope", "yep", "yeah",
+])
+
+FOLLOWUP_WORDS = set([
+    "close", "closer", "closest", "quite", "try", "retry", "redo", "again",
+    "almost", "bit", "slightly", "little", "more", "less", "left", "right",
+    "higher", "lower", "bigger", "smaller", "larger", "move", "shift",
+    "nudge", "adjust", "off", "wrong", "perfect", "better", "worse", "once",
+    "time", "same", "still", "exactly", "spot", "there", "here", "it",
+    "that", "this", "one", "fix", "correct", "correction", "refine", "tweak",
+    "up", "down", "little", "much", "too", "far", "near", "onto", "on",
+    "not", "but", "please", "yes", "no", "thanks", "thank", "ok", "okay",
+    "yep", "nope", "yeah", "continue", "keep", "going", "go", "do", "done",
+])
+
+
+def is_followup(text):
+    """Short conversational refinement that refers to the previous turn."""
+    raw = (text or "").strip()
+    if not raw or raw.startswith("/"):
+        return False
+    norm = _normalize_utterance(raw)
+    if not norm:
+        return False
+    if norm in FOLLOWUP_PHRASES or norm in CHITCHAT_PHRASES:
+        return True
+    toks = _tokens(norm)
+    if not toks or len(toks) > 16:
+        return False
+    cue = False
+    joined = " " + norm + " "
+    for phrase in ("try again", "not quite", "close but", "a bit", "once more", "do it", "do that"):
+        if (" " + phrase + " ") in joined:
+            cue = True
+            break
+    leftover = []
+    for t in toks:
+        st = _stem(t)
+        if t in FOLLOWUP_WORDS or st in FOLLOWUP_WORDS or t in STOPWORDS or t in CHITCHAT_WORDS:
+            if t in ("try", "again", "closer", "close", "quite", "adjust", "nudge", "retry", "redo"):
+                cue = True
+            continue
+        leftover.append(t)
+    if leftover:
+        return False
+    # All words are refinement / conversational. Treat as follow-up when short.
+    return True
+
+
+def previous_conversation_index():
+    active = weight_index.get_active() or {}
+    idx = active.get("id")
+    if not idx or idx in ("general", "router"):
+        return None
+    if weight_index.get_index(idx) is None:
+        return None
+    return idx
+
+
 def apply_auto_index(text, decision):
     """Decide existing match vs chitchat vs new auto index.
 
@@ -1181,6 +1248,18 @@ def apply_auto_index(text, decision):
     entries = weight_index.list_indices()
     ids = [e.get("id") for e in entries]
     distinctive = distinctive_tokens(text)
+    # Short follow-ups / refinements stay on the previous non-general index
+    # instead of minting something like "close_quite_try".
+    prev = previous_conversation_index()
+    if prev and is_followup(text):
+        decision["index"] = prev
+        prev_entry = weight_index.get_index(prev) or {}
+        if prev == "vision_overlay" or prev == "vision_scene" or "camera" in (prev_entry.get("tools") or []):
+            decision["use_vision"] = True
+        decision["method"] = "followup"
+        weight_index.note_usage(prev)
+        return decision
+
     kw_early = keyword_route(text)
     # Explicit drawing / overlay requests always stay on vision_overlay instead of
     # spawning bogus auto-indices like "produce_json_small".
@@ -1365,6 +1444,154 @@ def _image_data_uri(image_jpeg):
     return "data:image/jpeg;base64," + b64
 
 
+
+# ---------------------------------------------------------------- conversation context
+# Pack as many recent plain-text history turns as fit in llama-server's n_ctx.
+# Old turns never carry images; only the current user message gets the live frame.
+
+IMAGE_TOKEN_RESERVE = int(os.environ.get("AGENT_IMAGE_TOKENS", "640"))
+CONTEXT_SAFETY_TOKENS = 96
+CLOUD_HISTORY_TOKEN_BUDGET = 24000
+_CTX_CACHE = {"n_ctx": None, "ts": 0.0, "source": ""}
+
+
+def estimate_tokens(text):
+    """Conservative, zero-latency token estimate (overestimates typical text)."""
+    if not isinstance(text, str):
+        text = "" if text is None else str(text)
+    return max(1, len(text) // 3) + 6
+
+
+def _env_ctx():
+    raw = (os.environ.get("LLAMA_CTX") or "").strip()
+    try:
+        n = int(raw)
+        if n > 0:
+            return n
+    except ValueError:
+        pass
+    return 4096
+
+
+def llama_context_size(force=False):
+    """Active n_ctx: llama-server /props when reachable, else LLAMA_CTX, else 4096."""
+    now = time.time()
+    if not force and _CTX_CACHE["n_ctx"] and now - _CTX_CACHE["ts"] < 30:
+        return _CTX_CACHE["n_ctx"]
+    n_ctx = None
+    source = ""
+    try:
+        req = urllib.request.Request(LLAMA_URL + "/props")
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            props = json.loads(resp.read().decode("utf-8", "replace"))
+        cand = None
+        if isinstance(props, dict):
+            dgs = props.get("default_generation_settings")
+            if isinstance(dgs, dict):
+                cand = dgs.get("n_ctx")
+            if cand is None:
+                cand = props.get("n_ctx")
+        if cand is not None and int(cand) > 0:
+            n_ctx = int(cand)
+            source = "props"
+    except Exception:
+        n_ctx = None
+    if n_ctx is None:
+        n_ctx = _env_ctx()
+        source = "LLAMA_CTX" if (os.environ.get("LLAMA_CTX") or "").strip() else "default"
+    _CTX_CACHE["n_ctx"] = n_ctx
+    _CTX_CACHE["ts"] = now
+    _CTX_CACHE["source"] = source
+    return n_ctx
+
+
+def context_size_source():
+    llama_context_size()
+    return _CTX_CACHE.get("source") or ""
+
+
+def history_text(h):
+    """Plain text of a history entry. Drops any image parts from old turns."""
+    if not isinstance(h, dict):
+        return ""
+    val = h.get("text")
+    if val is None:
+        val = h.get("content")
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        parts = []
+        for p in val:
+            if isinstance(p, dict) and p.get("type") == "text" and p.get("text"):
+                parts.append(str(p.get("text")))
+            elif isinstance(p, str):
+                parts.append(p)
+        return "\n".join(parts)
+    return ""
+
+
+def history_messages(history):
+    out = []
+    for h in history or []:
+        if not isinstance(h, dict) or h.get("role") not in ("user", "assistant"):
+            continue
+        txt = history_text(h).strip()
+        if not txt:
+            continue
+        out.append({"role": h["role"], "content": txt})
+    return out
+
+
+def pack_history(history, budget_tokens):
+    """Most recent history turns that fit in budget_tokens, chronological order."""
+    items = history_messages(history)
+    chosen = []
+    used = 0
+    for msg in reversed(items):
+        cost = estimate_tokens(msg["content"])
+        if used + cost > budget_tokens:
+            if not chosen and budget_tokens > 24:
+                keep = (budget_tokens - 6) * 3
+                if keep > 0:
+                    chosen.append({"role": msg["role"], "content": msg["content"][-keep:]})
+            break
+        chosen.append(msg)
+        used += cost
+    chosen.reverse()
+    # Start on a user turn when possible so roles alternate naturally.
+    if len(chosen) > 1 and chosen[0]["role"] == "assistant":
+        chosen = chosen[1:]
+    return chosen
+
+
+def history_token_budget(n_ctx, fixed_texts, max_tokens, has_image):
+    reserved = 0
+    for t in fixed_texts:
+        reserved += estimate_tokens(t)
+    reserved += int(max_tokens or 0)
+    reserved += CONTEXT_SAFETY_TOKENS
+    if has_image:
+        reserved += IMAGE_TOKEN_RESERVE
+    return max(0, int(n_ctx) - reserved)
+
+
+def is_context_overflow(err):
+    low = str(err or "").lower()
+    if "context" in low and ("exceed" in low or "too long" in low or "larger" in low or "size" in low):
+        return True
+    return "exceed_context" in low or "n_ctx" in low
+
+
+def _drop_oldest_half(msgs):
+    if not msgs:
+        return []
+    keep = len(msgs) // 2
+    out = msgs[len(msgs) - keep:] if keep else []
+    if len(out) > 1 and out[0]["role"] == "assistant":
+        out = out[1:]
+    return out
+
+
 def execute(text, index_id, use_vision, detections=None, history=None, image_jpeg=None, vlm_mode=None):
     """Pass 2: switch to the index weights and answer."""
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
@@ -1376,10 +1603,6 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     system = entry.get("system_prompt") or "You are a helpful local assistant. Answer briefly."
     messages = [{"role": "system", "content": system}]
     messages.extend(weight_index.few_shot_messages(index_id, 3))
-    if history:
-        for h in history[-4:]:
-            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
-                messages.append({"role": h["role"], "content": str(h["content"])[:500]})
 
     data_uri = _image_data_uri(image_jpeg) if (is_vlm and use_vision) else None
     if data_uri:
@@ -1396,16 +1619,54 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
         if use_vision:
             user_content = text + "\n[" + _detections_text(detections) + "]"
 
-    messages.append({"role": "user", "content": user_content})
+    user_msg = {"role": "user", "content": user_content}
     use_grammar = None
     if index_id == "vision_overlay" and os.environ.get("AGENT_DRAW_GRAMMAR", "1") != "0":
         use_grammar = DRAWING_GBNF
-    raw_reply = llama_chat(messages, lora=request, max_tokens=220, temperature=0.4, grammar=use_grammar)
+
+    max_tokens = 220
+    fixed = [system]
+    for m in messages[1:]:
+        fixed.append(m.get("content") if isinstance(m.get("content"), str) else "")
+    fixed.append(user_text_for_budget(user_content, text))
+    n_ctx = llama_context_size()
+    budget = history_token_budget(n_ctx, fixed, max_tokens, bool(data_uri))
+    hist_msgs = pack_history(history, budget)
+
+    raw_reply = None
+    overflow_retries = 0
+    while True:
+        attempt = [messages[0]] + messages[1:] + hist_msgs + [user_msg]
+        try:
+            raw_reply = llama_chat(attempt, lora=request, max_tokens=max_tokens, temperature=0.4, grammar=use_grammar)
+            break
+        except RuntimeError as e:
+            if hist_msgs and overflow_retries < 4 and is_context_overflow(e):
+                hist_msgs = _drop_oldest_half(hist_msgs)
+                overflow_retries += 1
+                continue
+            raise
     reply, overlays, cleared = parse_overlays_ex(raw_reply)
     swap = dict(swap or {})
     swap["raw_reply"] = raw_reply
     swap["clear_overlay"] = cleared
+    swap["context_messages"] = len(hist_msgs) + 1
+    swap["history_messages_used"] = len(hist_msgs)
+    swap["context_size"] = n_ctx
+    swap["context_overflow_retries"] = overflow_retries
     return reply, swap, overlays
+
+
+def user_text_for_budget(user_content, text):
+    if isinstance(user_content, list):
+        parts = []
+        for p in user_content:
+            if isinstance(p, dict) and p.get("type") == "text":
+                parts.append(str(p.get("text") or ""))
+        return "\n".join(parts)
+    if isinstance(user_content, str):
+        return user_content
+    return text or ""
 
 
 def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=None, model=None):
@@ -1421,10 +1682,8 @@ def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=N
     if use_vision:
         system = system + "\n" + OVERLAY_INSTRUCTIONS
     messages = [{"role": "system", "content": system}]
-    if history:
-        for h in history[-6:]:
-            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
-                messages.append({"role": h["role"], "content": str(h["content"])[:800]})
+    grok_hist = pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)
+    messages.extend(grok_hist)
 
     data_uri = _image_data_uri(image_jpeg) if use_vision else None
     if data_uri:
@@ -1479,17 +1738,16 @@ def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg
         system = system + "\n" + OVERLAY_INSTRUCTIONS
 
     messages = []
-    if history:
-        for h in history[-6:]:
-            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
-                role = h["role"]
-                content_str = str(h["content"])[:800]
-                if messages and messages[-1]["role"] == role:
-                    messages[-1]["content"] = messages[-1]["content"] + "\n" + content_str
-                else:
-                    messages.append({"role": role, "content": content_str})
-        if messages and messages[0]["role"] != "user":
-            messages = messages[1:]
+    claude_hist = pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)
+    for h in claude_hist:
+        role = h["role"]
+        content_str = h["content"]
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"] = messages[-1]["content"] + "\n" + content_str
+        else:
+            messages.append({"role": role, "content": content_str})
+    if messages and messages[0]["role"] != "user":
+        messages = messages[1:]
 
     user_text = text
     det_list = (detections or {}).get("detections") if isinstance(detections, dict) else detections
@@ -1594,6 +1852,7 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 claude_used = resolve_call_model("claude", grok_model=grok_model, claude_model=claude_model, model=model)
                 reply, overlays = ask_claude(clean, detections, claude_vision, history, image_jpeg=image_jpeg,
                                              model=claude_used)
+                cloud_ctx = len(pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)) + 1
                 source = "claude"
                 error = None
             except Exception as e:
@@ -1601,6 +1860,7 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 overlays = []
                 source = "claude"
                 error = str(e)
+                cloud_ctx = len(pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)) + 1
             if claude_used:
                 weight_index.log_example(index_id, {
                     "type": "claude",
@@ -1620,6 +1880,8 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 "use_vision": claude_vision,
                 "vlm_mode": is_vlm,
                 "route_method": decision.get("method"),
+                "context_messages": cloud_ctx,
+                "history_messages_used": max(0, cloud_ctx - 1),
                 "auto_created_index": bool(decision.get("auto_created_index")),
                 "auto_created_id": decision.get("auto_created_id"),
                 "auto_created_description": decision.get("auto_created_description"),
@@ -1635,6 +1897,7 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                                                with_image=grok_img)
                 reply, overlays = ask_grok(clean, detections, grok_vision, history, image_jpeg=image_jpeg,
                                            model=grok_used)
+                cloud_ctx = len(pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)) + 1
                 source = "grok"
                 error = None
             except Exception as e:
@@ -1642,6 +1905,7 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 overlays = []
                 source = "grok"
                 error = str(e)
+                cloud_ctx = len(pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)) + 1
             if grok_used:
                 weight_index.log_example(index_id, {
                     "type": "grok",
@@ -1661,6 +1925,8 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 "use_vision": grok_vision,
                 "vlm_mode": is_vlm,
                 "route_method": decision.get("method"),
+                "context_messages": cloud_ctx,
+                "history_messages_used": max(0, cloud_ctx - 1),
                 "auto_created_index": bool(decision.get("auto_created_index")),
                 "auto_created_id": decision.get("auto_created_id"),
                 "auto_created_description": decision.get("auto_created_description"),
@@ -1694,6 +1960,10 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
             "use_vision": use_vision,
             "vlm_mode": is_vlm,
             "route_method": decision.get("method"),
+            "context_messages": swap.get("context_messages", 1),
+            "history_messages_used": swap.get("history_messages_used", 0),
+            "context_size": swap.get("context_size"),
+            "context_overflow_retries": swap.get("context_overflow_retries", 0),
                 "auto_created_index": bool(decision.get("auto_created_index")),
                 "auto_created_id": decision.get("auto_created_id"),
                 "auto_created_description": decision.get("auto_created_description"),

@@ -126,13 +126,13 @@ USE_VLM=0
 if [ -n "$SMOL_MODEL" ] && [ -n "$SMOL_MMPROJ" ] && echo "$HELP" | grep -q -- "--mmproj"; then
     USE_VLM=1
     MODEL="$SMOL_MODEL"
-    CTX_SIZE=2048
+    CTX_SIZE="${LLAMA_CTX:-4096}"
     export AGENT_VLM_MODE=1
     export AGENT_MODEL_LABEL="SmolVLM-500M"
     echo "VLM mode enabled: $(basename "$SMOL_MODEL") + $(basename "$SMOL_MMPROJ")"
 else
     MODEL="$FALLBACK_MODEL"
-    CTX_SIZE=1024
+    CTX_SIZE="${LLAMA_CTX:-4096}"
     export AGENT_VLM_MODE=0
     export AGENT_MODEL_LABEL="Qwen-0.5B"
     if [ ! -f "$MODEL" ]; then
@@ -143,6 +143,15 @@ else
     fi
     echo "Fallback LLM mode: $(basename "$MODEL") (run bash jetson-native/setup_vlm.sh for SmolVLM-500M)"
 fi
+
+# Context window for llama-server. Default 4096 is safe on the 4 GB TX1 for
+# SmolVLM-500M (~416 MB + ~190 MB mmproj); override with LLAMA_CTX.
+case "$CTX_SIZE" in
+    ''|*[!0-9]*) CTX_SIZE=4096 ;;
+esac
+export LLAMA_CTX="$CTX_SIZE"
+export AGENT_LLAMA_CTX="$CTX_SIZE"
+echo "llama-server context size: $CTX_SIZE tokens"
 
 python3 "$HERE/weight_index.py" >/dev/null || true
 
