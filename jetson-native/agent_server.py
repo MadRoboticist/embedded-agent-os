@@ -16,7 +16,7 @@ TX1 local agent web UI + API on port 8888.
   GET  /api/conversation[?id=]   full saved conversation (default: active)
   POST /api/conversations/new|select|rename|delete   manage saved conversations
   GET  /api/robot/status    robot base link, telemetry, and why it cannot move
-  POST /api/robot/estop|clear_estop|arm|disarm|heartbeat|move|arms|halt|dial   (see robot_service.py)
+  POST /api/robot/estop|clear_estop|arm|disarm|heartbeat|move|arms|halt|resume|dial   (see robot_service.py)
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
@@ -366,7 +366,9 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "dial":
             res = svc.set_dial(data.get("dial"))
         elif action == "halt":
-            res = svc.halt()
+            res = svc.halt(by_controls=True)
+        elif action == "resume":
+            res = svc.resume()
         elif action == "move":
             res = svc.move(data.get("forward", 0), data.get("turn", 0), data.get("seconds", 0.5))
         else:
@@ -1482,19 +1484,24 @@ def robot_chat_reply(svc, text, for_api=False):
                 return "OK, I won't move.", "direct command"
             return robot_service.run_command(svc, {"cmd": "plan", "steps": pending[0]}), "confirmed plan"
     cmd = robot_language.parse(text)
-    if cmd is None or (cmd["cmd"] in ("ask", "refuse") and for_api):
+    if cmd is None or (cmd["cmd"] in ("ask", "refuse") and for_api) or (cmd["cmd"] == "resume" and not svc.paused()):
         return None, None
     if cmd["cmd"] != "ask":
         return robot_service.run_command(svc, cmd), "direct command"
     why = svc.why_blocked()
     if why:
         return why, "direct command"
-    motion_priority.note_motion()      # clear the TX1 for planning
+    svc.planning = True      # clears the TX1 for planning
+    motion_priority.note_motion()
     try:
         steps = robot_language.translate(cmd["text"], _robot_model)
     except Exception as e:
         print("[robot] planning failed: %s" % e)
         return "The local model isn't available to work that out. " + robot_language.EXAMPLE, "local planner"
+    finally:
+        svc.planning = False
+    if svc.paused():
+        return robot_service.TAKEN_OVER, "local planner"
     if not steps:
         return "I couldn't turn that into a movement, so I didn't move. " + robot_language.EXAMPLE, "local planner"
     ROBOT_PENDING[0] = (steps, time.monotonic() + ROBOT_CONFIRM_S)

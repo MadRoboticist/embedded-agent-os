@@ -195,34 +195,62 @@ del mega.sent[:]
 check("plan starts", svc.run_plan([step("a", 0.3, 0.5), step("wait", 0.2), step("b", 0.3, 0, -1), step("c", 0.2, left=1.0)])["ok"])
 check("plan shows its step", wait(lambda: svc.status()["step"] == "a" and svc.status()["steps_left"] == 3, 0.3), svc.status())
 check("plan reaches the arm step", wait(lambda: mega.arms == (255, 128)))
-check("plan ends", wait(lambda: not svc.moving() and mega.arms == (128, 128)) and svc.status()["step"] is None)
+check("plan ends", wait(lambda: not svc.agent_moving() and mega.arms == (128, 128)) and svc.status()["step"] is None)
 order = [v for n, v in enumerate(mega.sent) if n == 0 or mega.sent[n - 1] != v]
 check("plan steps ran in order", [v for v in order if v != (0, 0)] == [(50, 0), (0, -100)] and (0, 0) in order[1:-1], order)
 svc.run_plan([step("a", 5, 1), step("b", 5, -1)])
 time.sleep(0.15)
 svc.halt()
 time.sleep(0.2)
-check("halt drops the whole plan", mega.sent[-1] == (0, 0) and not svc.moving())
+check("halt drops the whole plan", mega.sent[-1] == (0, 0) and not svc.agent_moving())
 svc.run_plan([step("a", 0.2, 1), step("b", 5, -1)])
 time.sleep(0.1)
 mega.st["connected"] = 0
 time.sleep(0.4)
-check("losing the wheelbase ends the plan", not svc.moving() and "stopped early" in svc.status()["note"], svc.status()["note"])
+check("losing the wheelbase ends the plan", not svc.agent_moving() and "stopped early" in svc.status()["note"], svc.status()["note"])
 mega.st["connected"] = 1
 time.sleep(0.15)
-check("the plan does not come back", not svc.moving() and mega.sent[-1] == (0, 0))
+check("the plan does not come back", not svc.agent_moving() and mega.sent[-1] == (0, 0))
 svc.run_plan([step("a", 5, 1), step("b", 5, -1)])
 time.sleep(0.1)
 mega.st["autonomy"] = 0
-check("losing control ends the plan", wait(lambda: not svc.moving()))
+check("losing control ends the plan", wait(lambda: not svc.agent_moving()))
 check("plan refused without control", not svc.run_plan([step("a", 1, 1)])["ok"])
-mega.st.update(x=0, y=40)
-check("Xbox driving counts as moving", wait(svc.moving))
-mega.st.update(x=0, y=0, source="xbox", rh=200, rv=128)
-check("Xbox arms count as moving", wait(svc.moving))
-mega.st.update(rh=126, rv=126)
-check("a resting Xbox does not", wait(lambda: not svc.moving()))
+mega.st.update(x=0, y=40, source="xbox", rh=200)
+time.sleep(0.15)
+check("Xbox driving is not agent motion", not svc.agent_moving())
+mega.st.update(x=0, y=0, rh=126)
 mega.st["source"] = "idle"
+
+# ---- a person interrupts the agent
+svc.arm()
+for name, act in (("drive", lambda: svc.move(-1, 0, 0.2)), ("arm", lambda: svc.arms(left=1, seconds=0.2)),
+                  ("Stop", lambda: svc.halt(by_controls=True))):
+    svc.run_plan([step("a", 5, 0.5), step("b", 5, 0.5)])
+    wait(lambda: mega.sent[-1] == (50, 0))
+    act()
+    check("%s button takes over" % name, svc.paused() and not svc.agent_moving()
+          and wait(lambda: mega.sent[-1] == ((-100, 0) if name == "drive" else (0, 0)), 0.2), mega.sent[-1])
+    check("agent refuses until resumed (%s)" % name, "Resume" in svc.run_plan([step("a", 1, 1)]).get("error", ""))
+    time.sleep(0.3)
+    check("person can still drive (%s)" % name, svc.move(1, 0, 0.1)["ok"])
+    time.sleep(0.25)
+    check("resume lets the agent move, without the old plan (%s)" % name,
+          svc.resume()["ok"] and not svc.agent_moving() and svc.run_plan([step("a", 0.1, 1)])["ok"])
+    time.sleep(0.3)
+svc.halt(by_controls=True)
+svc.move(1, 0, 0.5)
+check("web driving alone does not pause the agent", not svc.paused())
+check("agent does not grab the wheel from a person", "driving" in svc.run_plan([step("a", 1, 1)]).get("error", ""))
+svc.halt()
+svc.run_plan([step("a", 5, 1)])
+svc.halt(by_controls=True)
+svc.disarm()
+time.sleep(0.5)
+svc.arm()
+check("Arm is also a restart signal", not svc.paused() and svc.run_plan([step("a", 0.1, 1)])["ok"])
+svc.disarm()
+time.sleep(0.5)
 
 # ---- language
 import robot_language as rl
@@ -289,7 +317,7 @@ def pstate():
 
 import trt_detector
 motion_priority.HOLD_S = 0.6
-motion_priority.start(svc.moving)
+motion_priority.start(svc.agent_moving)
 time.sleep(0.3)
 check("trainer runs while the robot is still", pstate() == "S" and not motion_priority.held(), pstate())
 time.sleep(0.4)
@@ -302,12 +330,25 @@ ran = []
 job = lora_trainer.submit_job("general", "fix_model", lambda j: ran.append(1))
 time.sleep(0.8)
 check("still frozen near the end of the plan", pstate() == "T" and not ran)
-check("trainer continues after the hold", wait(lambda: pstate() == "S", 2.5) and not svc.moving(), pstate())
+check("trainer continues after the hold", wait(lambda: pstate() == "S", 2.5) and not svc.agent_moving(), pstate())
 check("a queued job starts after the hold", wait(lambda: ran, 2.5))
 wait(lambda: not lora_trainer.training_busy())
 trt_detector.apply_trt_policy(False)      # the perception loop does this twice a second
 check("detector may run again", wait(lambda: not trt_detector.daemon_status().get("paused"), 1.0))
-svc.run_plan([step("a", 0.5, 1)])
+mega.st.update(x=0, y=40, source="xbox")
+svc.move(1, 0, 1)
+time.sleep(0.4)
+check("people driving does not freeze training", pstate() == "S" and not motion_priority.held())
+mega.st.update(x=0, y=0, source="idle")
+svc.halt()
+motion_priority.HOLD_S = 30
+svc.run_plan([step("a", 5, 1)])
+wait(lambda: pstate() == "T")
+svc.move(1, 0, 0.2)
+check("taking over frees training at once", wait(lambda: pstate() == "S", 0.5), pstate())
+svc.resume()
+svc.halt()
+svc.run_plan([step("a", 5, 1)])
 wait(lambda: pstate() == "T")
 t0 = time.time()
 lora_trainer._terminate_pids([proc.pid], 1.5, [proc])
@@ -363,14 +404,26 @@ def say(text, **kw):
 asked = []
 agent_server._robot_model = lambda m, g: asked.append(m[-1]["content"]) or "drive forward at 25% for 0.5 seconds"
 res = say("scoot ahead a touch")
-check("loose wording asks first", "Say \"go\"" in res["reply"] and not svc.moving() and asked == ["scoot ahead a touch"], res)
+check("loose wording asks first", "Say \"go\"" in res["reply"] and not svc.agent_moving() and asked == ["scoot ahead a touch"], res)
 check("go runs it", say("go")["reply"] == "Drive forward at 25% for 0.5 s." and wait(lambda: (25, 0) in mega.sent[-8:]))
 svc.halt()
 say("scoot ahead a touch")
 check("cancel", "won't move" in say("cancel")["reply"] and agent_server.ROBOT_PENDING[0] is None)
 say("scoot ahead a touch")
 say("stop")
-check("stop also cancels a waiting plan", agent_server.ROBOT_PENDING[0] is None and not svc.moving())
+check("stop also cancels a waiting plan", agent_server.ROBOT_PENDING[0] is None and not svc.agent_moving())
+
+
+say("drive forward for 5 seconds")
+post("/api/robot/halt", {})
+check("Stop button pauses the agent in chat too", "Resume" in say("drive forward")["reply"] and not svc.agent_moving())
+check("chat resume", say("Twisty, resume")["reply"].startswith("Ready") and "Drive" in say("drive forward")["reply"])
+svc.halt()
+check("resume means nothing when not paused", agent_server.robot_chat_reply(svc, "continue") == (None, None))
+agent_server._robot_model = lambda m, g: svc.halt(by_controls=True) and "drive forward for 1 seconds"
+check("taking over while it is planning", "Resume" in say("scoot ahead a touch")["reply"] and svc.paused()
+      and agent_server.ROBOT_PENDING[0] is None and not svc.planning)
+svc.resume()
 
 
 def down(m, g):
@@ -378,7 +431,7 @@ def down(m, g):
 
 
 agent_server._robot_model = down
-check("no model, no motion", "isn't available" in say("scoot ahead a touch")["reply"] and not svc.moving())
+check("no model, no motion", "isn't available" in say("scoot ahead a touch")["reply"] and not svc.agent_moving())
 svc.disarm()
 time.sleep(0.5)
 n = len(asked)

@@ -38,6 +38,7 @@ OPERATOR_TIMEOUT_S = 3.0
 REOPEN_S = 2.0
 MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in robot_language
 MIN_FIRMWARE = 4
+TAKEN_OVER = "You took over, so I'm waiting. Press Resume or say \"resume\" when I may move again."
 
 
 def _env_int(name, default, lo, hi):
@@ -66,6 +67,8 @@ class RobotService(object):
         self._plan = []            # steps still to run, see robot_language
         self._plan_step = None     # the step running now
         self._plan_until = 0.0
+        self._paused = False       # a person interrupted the agent and has not resumed it
+        self.planning = False      # the language model is working out a motion
         self._enable = False       # web arm requested or active
         self._confirmed = False    # the Mega has granted that request
         self._token = None
@@ -179,6 +182,10 @@ class RobotService(object):
             self._note = "Share handed control to the agent"
         if self._confirmed and now - self._heartbeat_at > OPERATOR_TIMEOUT_S:
             self._release("Stopped: the page that armed the base went away")
+        if not self._flag("autonomy"):
+            self._paused = False       # getting control back takes Arm or Share, which is a restart signal
+            if motion_priority.held():
+                motion_priority.end_hold()
         blocked = self._blocked(now)
         if blocked:
             self._arms.clear()
@@ -282,18 +289,31 @@ class RobotService(object):
             time.sleep(0.02)
         return False
 
-    def moving(self):
-        """True while anything drives the base or the arms, the Xbox and built-in joystick included."""
+    def agent_moving(self):
+        """True while the agent plans or runs its own motion. People driving do not count."""
         with self._lock:
-            if self._motion is not None or self._arms or self._plan or self._plan_step is not None:
-                return True
-            if self._link_problem(time.monotonic()) is not None:
-                return False
-            st = self._stat
-            if st.get("x") or st.get("y"):
-                return True
-            # The right stick runs the arms and does not show up in x and y.
-            return st.get("source") == "xbox" and any(abs((st.get(k) or 128) - 128) > 20 for k in ("rh", "rv"))
+            return bool(self.planning or self._plan or self._plan_step is not None)
+
+    def _interrupt(self):
+        """A person used the web controls. If the agent was moving, it waits for resume()."""
+        if self.agent_moving():
+            self._drop_plan()
+            self._motion = None
+            self._arms.clear()
+            self._paused = True
+            self._note = TAKEN_OVER
+        motion_priority.end_hold()
+
+    def paused(self):
+        with self._lock:
+            return self._paused
+
+    def resume(self):
+        """The restart signal after an interruption. The interrupted plan does not continue."""
+        with self._lock:
+            self._paused = False
+            self._note = "The agent may move again"
+        return {"ok": True, "message": "Ready. I won't finish the old plan, so tell me what to do."}
 
     def status(self):
         with self._lock:
@@ -305,7 +325,7 @@ class RobotService(object):
                 "drive_blocked": self._drive_blocked(now), "armed": self._confirmed,
                 "moving": self._motion is not None or bool(self._arms) or self._plan_step is not None,
                 "step": self._plan_step["say"] if self._plan_step else None, "steps_left": len(self._plan),
-                "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
+                "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial,
                 "stat": dict(self._stat) if fresh else None,
             }
@@ -384,7 +404,10 @@ class RobotService(object):
         return dict(self.status(), ok=ok)
 
     def move(self, forward=0.0, turn=0.0, seconds=0.5):
-        """forward and turn are -1..1 of max_speed. Positive is forward and right."""
+        """For a person at the web controls; the agent uses run_plan().
+
+        forward and turn are -1..1 of max_speed. Positive is forward and right.
+        """
         try:
             forward, turn, seconds = float(forward), float(turn), float(seconds)
         except (TypeError, ValueError):
@@ -397,9 +420,8 @@ class RobotService(object):
             p = self._drive_blocked(now)
             if p:
                 return {"ok": False, "error": p}
-            self._drop_plan()
+            self._interrupt()
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
-        motion_priority.note_motion()
         self._wake.set()
         return {"ok": True, "seconds": seconds}
 
@@ -408,6 +430,10 @@ class RobotService(object):
         with self._lock:
             now = time.monotonic()
             p = self._drive_blocked(now) if self._drives(steps) else self._blocked(now)
+            if p is None and self._paused:
+                p = TAKEN_OVER
+            if p is None and self._plan_step is None and (self._motion is not None or self._arms):
+                p = "You're driving right now, so I didn't move."
             if p:
                 return {"ok": False, "error": p}
             self._drop_plan()
@@ -418,7 +444,7 @@ class RobotService(object):
 
     def why_blocked(self):
         with self._lock:
-            return self._blocked(time.monotonic())
+            return self._blocked(time.monotonic()) or (TAKEN_OVER if self._paused else None)
 
     def arms(self, left=None, right=None, seconds=0.5):
         """Run the arm motors at -1..1 of full power. None leaves that arm as it is.
@@ -439,9 +465,8 @@ class RobotService(object):
             p = self._blocked(now)
             if p:
                 return {"ok": False, "error": p}
-            self._drop_plan()
+            self._interrupt()
             self._set_arms(want.get("left"), want.get("right"), now + seconds)
-        motion_priority.note_motion()
         self._wake.set()
         return {"ok": True, "seconds": seconds}
 
@@ -455,9 +480,11 @@ class RobotService(object):
             self.dial = robot_base.clamp_int(dial, 0, robot_base.MAX_DIAL)
             return {"ok": True, "dial": self.dial}
 
-    def halt(self):
-        """Stop the wheels and both arms. The agent keeps control."""
+    def halt(self, by_controls=False):
+        """Stop the wheels and both arms. by_controls: a web button, which interrupts the agent."""
         with self._lock:
+            if by_controls:
+                self._interrupt()
             self._motion = None
             self._arms.clear()
             self._drop_plan()
@@ -474,6 +501,8 @@ def run_command(service, cmd):
         res = service.estop()
     elif cmd["cmd"] == "halt":
         res = service.halt()
+    elif cmd["cmd"] == "resume":
+        res = service.resume()
     else:
         res = service.run_plan(cmd["steps"])
         if res["ok"]:
@@ -491,7 +520,7 @@ def start():
         return None
     if SERVICE is None:
         SERVICE = RobotService().start()
-        motion_priority.start(SERVICE.moving)
+        motion_priority.start(SERVICE.agent_moving)
     return SERVICE
 
 

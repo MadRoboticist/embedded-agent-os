@@ -33,7 +33,8 @@ See `README-agent-os.md` for full details.
 - **Chat commands:** "drive forward", "turn left for 2 seconds", "back up slowly, then turn right", "move your wheels", "test your wheels", "move your right arm up", "stop", "e-stop". These run at once, without the language model. A step lasts 1 second unless you say otherwise, at most 10, and a plan at most 30. "stop" ends a plan at any point.
 - **Other wording** ("scoot ahead a touch") goes to the local model. It shows how it read the request and waits for "go".
 - **Not supported yet:** distances, angles, destinations and conditions ("if the path is clear"). It says so and does not move.
-- **While the robot moves,** by chat, web UI, Xbox or the built-in joystick, training is frozen and the object detector and idle learning are paused. They continue 15 seconds after the last movement. The camera stream and llama-server keep running.
+- **While the agent moves the robot by itself** (chat commands), training is frozen and the object detector and idle learning are paused. They continue 15 seconds after its last movement, or as soon as a person takes over. The camera stream and llama-server keep running. Driving with the Xbox, the built-in joystick or the web controls does not affect training.
+- **Interrupting the agent:** using any web drive or arm button, or Stop, while the agent is moving ends its plan and gives you control. It refuses motion commands until you press Resume, say "resume", or hand over again with Arm or Share. The old plan does not continue. Typing "stop" in chat only ends the plan.
 - Nothing checks for obstacles.
 
 | Variable | Default | Meaning |

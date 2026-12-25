@@ -34,6 +34,8 @@ _ESTOP = re.compile(r"^(?:e[- ]?stop|emergency stop)$")
 _HALT = re.compile(r"^(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right|it|everything"
                    r"|(?:your |the )?(?:wheels|arms)))?$")
 
+_RESUME = re.compile(r"^(?:resume|continue|carry on|restart|start again|take (?:over|control)|you have control|you (?:can|may) (?:move|drive)(?: again)?|resume (?:control|moving|driving))$")
+
 _DUR = re.compile(r"(?:\bfor )?(?:about )?(?<![\w.])%s ?(?:s|secs?|seconds?)\b" % _N)
 _BRIEF = re.compile(r"\b(?:for )?(?:just )?a (?:little(?: bit)?|bit|moment|tiny bit)\b|\b(?:briefly|slightly)\b")
 _PCT = re.compile(r"\b(?:at )?(\d+) ?(?:%|percent)(?: (?:speed|power))?(?!\w)")
@@ -181,7 +183,7 @@ def describe(steps):
 
 def parse(text):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "halt", "plan" (with "steps"), "refuse" (with "why"), or
+    "estop", "halt", "resume", "plan" (with "steps"), "refuse" (with "why"), or
     "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -196,6 +198,8 @@ def parse(text):
         return {"cmd": "estop"}
     if _HALT.match(core):
         return {"cmd": "halt"}
+    if _RESUME.match(core):
+        return {"cmd": "resume"}
     steps = _plan(core)
     if steps:
         why = _check(steps)

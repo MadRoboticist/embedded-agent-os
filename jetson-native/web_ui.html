@@ -250,6 +250,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       <span class="pill" id="robotPill">...</span>
       <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent. Keep this page open.">Arm</button>
       <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
+      <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
     </div>
     <div class="small" id="robotMsg"></div>
@@ -2127,12 +2128,13 @@ function renderRobot(s) {
   panel.style.display = off ? 'none' : '';
   document.getElementById('estopBtn').style.display = off ? 'none' : '';
   if (off) return;
-  var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? 'agent in control'
+  var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? (s.agent_paused ? 'you have control' : 'agent in control')
     : st.source === 'xbox' ? 'Xbox in control' : st.source === 'joy' ? 'joystick in control' : 'idle';
   pill.innerText = txt;
   pill.className = 'pill ' + (s.fresh && !st.estop ? 'ok' : 'warn');
   document.getElementById('estopBtn').className = 'mini' + (st.estop ? ' latched' : '');
   document.getElementById('robotClearBtn').style.display = st.estop ? '' : 'none';
+  document.getElementById('robotResumeBtn').style.display = s.agent_paused ? '' : 'none';
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
   if (!robotDialBusy) {

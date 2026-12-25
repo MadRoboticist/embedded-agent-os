@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-Gives the TX1 to motion while the robot moves.
+Gives the TX1 to motion while the agent moves the robot by itself.
+
+People driving with the Xbox, the built-in joystick or the web controls do not trigger this.
 
 From the moment a motion is asked for until HOLD_S after the last movement:
   - running trainer processes are frozen in place (SIGSTOP), so they use no CPU or GPU
@@ -23,7 +25,7 @@ try:
 except ValueError:
     HOLD_S = 15.0
 
-MESSAGE = "On hold while the robot is moving"
+MESSAGE = "On hold while the agent moves the robot"
 
 _LOCK = threading.Lock()
 _HELD = threading.Event()
@@ -44,6 +46,13 @@ def note_motion():
     with _LOCK:
         _LAST[0] = time.monotonic()
         _HELD.set()
+    _WAKE.set()
+
+
+def end_hold():
+    """A person took over: let training continue now."""
+    with _LOCK:
+        _LAST[0] = -HOLD_S - 1.0
     _WAKE.set()
 
 
