@@ -49,25 +49,68 @@ while IFS= read -r p; do
         ARGS+=(--lora "$p")
         N=$((N+1))
     fi
-done < <(python3 - "$INDEX" <<'PY'
-import json, os, sys
+done < <(python3 - "$INDEX" "$MODEL" <<'PY'
+import json, os, struct, sys
+
+def gguf_arch(path):
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return None
+            ver, n_tensors, n_kv = struct.unpack("<IQQ", f.read(20))
+            def rd_str():
+                n = struct.unpack("<Q", f.read(8))[0]
+                return f.read(n).decode("utf-8", "replace")
+            sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+            def skip_val(vt):
+                if vt == 8:
+                    n = struct.unpack("<Q", f.read(8))[0]
+                    f.seek(n, 1)
+                elif vt == 9:
+                    at, cnt = struct.unpack("<IQ", f.read(12))
+                    if at in sizes:
+                        f.seek(sizes[at] * cnt, 1)
+                    else:
+                        for _ in range(cnt):
+                            skip_val(at)
+                elif vt in sizes:
+                    f.seek(sizes[vt], 1)
+                else:
+                    raise ValueError(vt)
+            for _ in range(min(n_kv, 256)):
+                k = rd_str()
+                vt = struct.unpack("<I", f.read(4))[0]
+                if k == "general.architecture" and vt == 8:
+                    return rd_str()
+                skip_val(vt)
+    except Exception:
+        return None
+    return None
+
 try:
     data = json.load(open(sys.argv[1]))
 except Exception:
     data = {}
+base_arch = gguf_arch(sys.argv[2]) if len(sys.argv) > 2 else None
 seen = set()
 for e in data.get("adapters", []):
     p = (e.get("path") or e.get("lora_path") or "").strip()
     if not p:
         continue
     full = os.path.expanduser(p)
-    if full in seen:
+    if full in seen or not os.path.isfile(full):
         continue
     seen.add(full)
+    if base_arch:
+        la = gguf_arch(full)
+        if la and la != base_arch:
+            sys.stderr.write("Skipping LoRA %s (arch %s != base %s)\n" % (full, la, base_arch))
+            continue
     print(full)
 PY
 )
-if [ "$N" -gt 0 ] && "$LLAMA_BIN" --help 2>&1 | grep -q -- "--lora-init-without-apply"; then
+LAUNCH_HELP="$("$LLAMA_BIN" --help 2>&1 || true)"
+if [ "$N" -gt 0 ] && [[ "$LAUNCH_HELP" == *"--lora-init-without-apply"* ]]; then
     ARGS+=(--lora-init-without-apply)
 fi
 exec "$LLAMA_BIN" "${ARGS[@]}"
@@ -126,7 +169,7 @@ for cand in "$MODELS_DIR"/mmproj-SmolVLM-500M-Instruct-f16.gguf "$MODELS_DIR"/mm
 done
 
 USE_VLM=0
-if [ -n "$SMOL_MODEL" ] && [ -n "$SMOL_MMPROJ" ] && echo "$HELP" | grep -q -- "--mmproj"; then
+if [ -n "$SMOL_MODEL" ] && [ -n "$SMOL_MMPROJ" ] && [[ "$HELP" == *"--mmproj"* ]]; then
     USE_VLM=1
     MODEL="$SMOL_MODEL"
     CTX_SIZE="${LLAMA_CTX:-4096}"
@@ -145,6 +188,7 @@ else
         exit 1
     fi
     echo "Fallback LLM mode: $(basename "$MODEL") (run bash jetson-native/setup_vlm.sh for SmolVLM-500M)"
+    echo "  (VLM check: model=${SMOL_MODEL:-missing}, mmproj=${SMOL_MMPROJ:-missing}, llama-server --mmproj=$([[ "$HELP" == *"--mmproj"* ]] && echo yes || echo no))"
 fi
 
 # Context window for llama-server. Default 4096 is safe on the 4 GB TX1 for
@@ -163,7 +207,7 @@ if health_ok; then
     write_launch_script
 else
     LORA_ARGS=()
-    if echo "$HELP" | grep -q -- "--lora"; then
+    if [[ "$HELP" == *"--lora"* ]]; then
         while IFS= read -r p; do
             [ -n "$p" ] || continue
             p="${p/#\~/$HOME}"
@@ -200,7 +244,7 @@ for e in data.get("adapters", []):
     print(full)
 PY
 )
-        if [ "${#LORA_ARGS[@]}" -gt 0 ] && echo "$HELP" | grep -q -- "--lora-init-without-apply"; then
+        if [ "${#LORA_ARGS[@]}" -gt 0 ] && [[ "$HELP" == *"--lora-init-without-apply"* ]]; then
             LORA_ARGS+=(--lora-init-without-apply)
         fi
     fi
