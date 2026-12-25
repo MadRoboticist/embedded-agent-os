@@ -157,6 +157,7 @@ cd "$BUILD_DIR"
 git fetch --tags origin
 git checkout --force "$LLAMA_TAG"
 
+git checkout -- ggml/src/ggml-cuda/ 2>/dev/null || true
 echo "Applying CUDA 10.2 / sm_53 / GCC 8 patches..."
 python3 - "$BUILD_DIR" <<'PY'
 import os
@@ -269,30 +270,19 @@ else:
     print("Already patched:", impl_h)
 
 # Patch 4: CUDA 10.2 does not allow __device__ variables to be marked constexpr
-cuda_dir = os.path.join(root, "ggml", "src", "ggml-cuda")
-patched_cuda = 0
-for dirpath, _, filenames in os.walk(cuda_dir):
-    for fn in filenames:
-        if not (fn.endswith(".cu") or fn.endswith(".cuh")):
-            continue
-        fp = os.path.join(dirpath, fn)
-        with open(fp, "r") as f:
-            csrc = f.read()
-        nsrc = (
-            csrc
-            .replace("static constexpr __device__", "static __device__")
-            .replace("constexpr __device__", "const __device__")
-            .replace("__device__ constexpr", "__device__ const")
-            .replace("constexpr __constant__", "const __constant__")
-            .replace("__constant__ constexpr", "__constant__ const")
-        )
-        if nsrc != csrc:
-            with open(fp, "w") as f:
-                f.write(nsrc)
-            patched_cuda += 1
-            print("Patched constexpr __device__ in:", fp)
-if patched_cuda == 0:
-    print("No remaining constexpr __device__ in ggml-cuda.")
+# Only patch the variable kvalues_iq4nl in common.cuh (keep constexpr __device__ functions intact!).
+common_cuh = os.path.join(root, "ggml", "src", "ggml-cuda", "common.cuh")
+with open(common_cuh, "r") as f:
+    csrc = f.read()
+old_line = "static constexpr __device__ int8_t kvalues_iq4nl[16]"
+new_line = "static __device__ int8_t kvalues_iq4nl[16]"
+if old_line in csrc:
+    csrc = csrc.replace(old_line, new_line, 1)
+    with open(common_cuh, "w") as f:
+        f.write(csrc)
+    print("Patched kvalues_iq4nl in:", common_cuh)
+else:
+    print("Already patched:", common_cuh)
 PY
 
 # 6. Configure and compile llama-server + llama-mtmd-cli (live output, -j2 for 4 GB RAM)
