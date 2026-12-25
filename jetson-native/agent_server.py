@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import weight_index
+import lora_trainer
 import agent_router
 import vision_detector
 
@@ -464,6 +465,45 @@ function showFixStrip(div, item) {
   div._strip = strip;
   document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
 }
+function pollTrain(jobId, mode, label, item, strip, buttons, note) {
+  fetch('/api/train/status?job=' + encodeURIComponent(jobId))
+    .then(function(r){ return r.json(); })
+    .then(function(st) {
+      if (st.state === 'done') {
+        buttons.forEach(function(x){ x.disabled = false; });
+        var res = st.result || {};
+        note.className = 'small';
+        note.innerText = 'Model weights updated by ' + label + ' for ' + (res.index || item.index || '-');
+        var m = addMsg('bot', res.summary || 'Model weights updated.');
+        m.className += ' fixmsg';
+        var meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-') + ' | local weights after LoRA training';
+        m.appendChild(meta);
+        if (res.overlays && res.overlays.length) renderOverlays(res.overlays);
+        if (res.reply) attachFeedback(m, {prompt: item.prompt, response: res.reply || '', index: res.index || item.index});
+        refresh();
+        return;
+      }
+      if (st.state === 'error') {
+        buttons.forEach(function(x){ x.disabled = false; });
+        note.className = 'small fixerr';
+        var msg = st.error || st.message || 'Training failed';
+        var raw = st.result && st.result.raw;
+        if (raw) msg += ' Reply preview: ' + raw;
+        note.innerText = msg;
+        return;
+      }
+      note.className = 'small';
+      note.innerText = st.message || 'Training...';
+      setTimeout(function(){ pollTrain(jobId, mode, label, item, strip, buttons, note); }, 1500);
+    })
+    .catch(function(e){
+      buttons.forEach(function(x){ x.disabled = false; });
+      note.className = 'small fixerr';
+      note.innerText = 'Training status failed: ' + e;
+    });
+}
 function runFix(mode, provider, item, strip, buttons, note) {
   var label = provider === 'grok' ? 'Grok' : 'Claude';
   buttons.forEach(function(x){ x.disabled = true; });
@@ -475,10 +515,15 @@ function runFix(mode, provider, item, strip, buttons, note) {
       buttons.forEach(function(x){ x.disabled = false; });
       if (!res.ok) {
         note.className = 'small fixerr';
-        note.innerText = res.error || 'Fix failed';
+        note.innerText = (res.error || 'Fix failed') + (res.raw ? (' Reply preview: ' + res.raw) : '');
+        return;
+      }
+      if (mode === 'model' && res.async && res.job_id) {
+        pollTrain(res.job_id, mode, label, item, strip, buttons, note);
         return;
       }
       note.innerText = mode === 'output' ? ('Fixed output from ' + label + ' saved for ' + res.index) : ('Model fix from ' + label + ' applied to ' + res.index);
+      if (mode === 'output' && res.training) note.innerText += '. ' + res.training;
       var m;
       if (mode === 'output') {
         m = addMsg('bot', res.reply || '');
@@ -570,6 +615,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/video_feed":
             self._stream()
+            return
+        if path == "/api/train/status":
+            job = None
+            if "?" in self.path:
+                from urllib.parse import parse_qs
+                q = parse_qs(self.path.split("?", 1)[1])
+                job = (q.get("job") or [None])[0]
+            self._json(lora_trainer.job_status(job))
             return
         if path == "/api/status":
             self._json(status())
@@ -688,7 +741,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"saved": False, "error": "empty correction"}, 400)
                 return
         path = weight_index.record_example(index_id, rec)
-        self._json({"saved": True, "index": index_id, "path": path})
+        out = {"saved": True, "index": index_id, "path": path}
+        if kind == "good":
+            try:
+                job = lora_trainer.maybe_auto_train(index_id)
+                if job:
+                    out["train_job"] = job["job_id"]
+            except Exception:
+                pass
+        self._json(out)
 
     def _fix(self, data):
         """Explicit Grok/Claude fix. Only reached when a fix button is clicked."""
@@ -714,10 +775,16 @@ class Handler(BaseHTTPRequestHandler):
         if chosen in (None, ""):
             chosen = data.get("model") or None
         try:
-            result = agent_router.supervised_fix(
-                mode, provider, prompt, bad_reply, index_id=index_id,
-                image_jpeg=img, detections=dets, model=chosen,
-            )
+            if mode == "model" and not data.get("wait"):
+                result = agent_router.start_fix_model_job(
+                    provider, prompt, bad_reply, index_id=index_id,
+                    image_jpeg=img, detections=dets, model=chosen,
+                )
+            else:
+                result = agent_router.supervised_fix(
+                    mode, provider, prompt, bad_reply, index_id=index_id,
+                    image_jpeg=img, detections=dets, model=chosen,
+                )
         except Exception as e:
             result = {"ok": False, "mode": mode, "provider": provider, "error": "Fix failed: %s" % e}
         if result.get("ok") and mode == "output" and result.get("overlays"):

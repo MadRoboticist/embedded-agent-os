@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for Good/Bad supervised feedback and explicit Grok/Claude fixes."""
 import os
+import time
 import sys
 import ast
 import json
@@ -144,61 +145,81 @@ try:
     check("fix output claude logged", last.get("source") == "claude_fix_output" and last.get("bad_reply") == "a dog"
           and last.get("corrected_reply") == MOCK["reply"])
 
-    # ---- Fix model (Grok)
+    # ---- Fix model (Grok): now trains LoRA weights instead of patching the prompt
+    import lora_trainer
+    TRAINED = []
+
+    def fake_train(index_id, pairs=None, hparams=None, job=None, reason=""):
+        TRAINED.append({"index": index_id, "pairs": list(pairs or []), "hparams": hparams, "reason": reason})
+        return {"ok": True, "index": index_id, "lora_path": "/tmp/fake.gguf", "backup": None,
+                "started_from": "base model (fresh LoRA)", "steps": 12, "rank": 8, "alpha": 8,
+                "lr": 0.0003, "samples": len(pairs or []), "loss_start": 2.0, "loss_end": 1.0}
+
+    def fake_execute(text, index_id, use_vision, detections=None, history=None, image_jpeg=None, vlm_mode=None):
+        return "trained reply for " + text, {"detail": "mock"}, []
+
+    lora_trainer.run_training = fake_train
+    lora_trainer.trainer_binary = lambda: "/bin/true"
+    agent_router.execute = fake_execute
+
+    def wait_job(res, timeout=20):
+        if not res.get("async"):
+            return res
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            st = json.loads(get("/api/train/status?job=" + res["job_id"]))
+            if st.get("state") in ("done", "error"):
+                out = dict(st.get("result") or {})
+                out.setdefault("ok", st.get("state") == "done")
+                if st.get("state") == "error":
+                    out["ok"] = False
+                    out["error"] = st.get("error") or out.get("error")
+                return out
+            time.sleep(0.1)
+        return {"ok": False, "error": "timeout"}
+
     orig = weight_index.get_index("robot_control")
     orig_prompt = orig.get("system_prompt")
-    MOCK["reply"] = ('Here is the patch:\n```json\n' + json.dumps({
-        "diagnosis": "The prompt does not ask for a step list. The reply was vague.",
-        "system_prompt": "You are the robot control helper. Reply with a numbered list of short motion steps.",
-        "keywords": ["drive", "Turn", "motors"],
-        "overlay_hint": "",
-        "retrain_recommended": True,
-        "training_note": "Collect ~25 examples and train a LoRA.",
-    }) + '\n```')
+    batch = [{"prompt": "drive forward", "ideal_reply": "I would drive forward."},
+             {"prompt": "go ahead", "ideal_reply": "I would move ahead."}]
+    MOCK["reply"] = json.dumps({"diagnosis": "The reply was vague.", "training_examples": batch,
+                               "lora": {"rank": 8, "alpha": 8, "lr": 0.0003, "steps": 12}})
     before = len(ds("robot_control"))
     code, res = post("/api/fix", {"mode": "model", "provider": "grok", "prompt": "drive forward",
                                   "response": "ok", "index": "robot_control"})
-    check("fix model grok ok", code == 200 and res.get("ok"), json.dumps(res))
+    check("fix model grok returns async job", code == 200 and res.get("ok") and res.get("async") and res.get("job_id"), json.dumps(res))
+    res = wait_job(res)
+    check("fix model grok ok", res.get("ok") and res.get("weights_updated"), json.dumps(res))
     sent = CALLS[-1]["user"]
     check("fix model sends config", all(k in sent for k in ['"id"', '"description"', '"system_prompt"', '"keywords"',
-                                                           '"overlay_hint"', '"example_count"', '"lora_path"']))
-    with open(weight_index.INDEX_FILE) as f:
-        disk = json.load(f)
-    ent = [e for e in disk["adapters"] if e["id"] == "robot_control"][0]
-    check("fix model prompt updated on disk", ent["system_prompt"].startswith("You are the robot control helper. Reply with a numbered"))
-    check("fix model keywords updated", ent.get("keywords") == ["drive", "turn", "motors"], str(ent.get("keywords")))
-    hist = ent.get("prompt_history") or []
-    check("fix model prompt_history preserved", len(hist) == 1 and hist[0]["system_prompt"] == orig_prompt
-          and ent.get("previous_system_prompt") == orig_prompt, json.dumps(hist))
-    check("fix model no tmp left", not os.path.exists(weight_index.INDEX_FILE + ".tmp"))
-    last = ds("robot_control")[-1]
-    check("fix model logged", len(ds("robot_control")) == before + 1 and last["type"] == "model_fix"
-          and last["source"] == "grok_fix_model" and last["bad_reply"] == "ok"
-          and last["previous_system_prompt"] == orig_prompt, json.dumps(last))
-    check("fix model summary", "Diagnosis:" in res.get("summary", "") and "prompt_history" in res.get("summary", "")
-          and "retraining recommended" in res.get("summary", ""), res.get("summary"))
+                                                           '"overlay_hint"']))
+    check("fix model trained weights", len(TRAINED) == 1 and TRAINED[0]["index"] == "robot_control"
+          and any(p["prompt"] == "go ahead" for p in TRAINED[0]["pairs"]), json.dumps(TRAINED))
+    ent = weight_index.get_index("robot_control")
+    check("fix model leaves system prompt alone", ent.get("system_prompt") == orig_prompt)
+    recs = ds("robot_control")
+    batch_recs = [r for r in recs if r.get("source") == "grok_fix_model_batch"]
+    check("fix model batch logged", len(batch_recs) == 2 and batch_recs[0]["ideal_reply"] == "I would drive forward.")
+    check("fix model summary has loss and new reply", "Loss" in res.get("summary", "")
+          and "trained reply for drive forward" in res.get("summary", ""), res.get("summary"))
+    check("fix model returns new local reply", res.get("reply") == "trained reply for drive forward")
 
-    # ---- Fix model (Claude), second change keeps both history entries
-    prev2 = ent["system_prompt"]
+    # ---- Fix model (Claude)
     MOCK["reply"] = json.dumps({"diagnosis": "Needs safety note.",
-                                "system_prompt": "You are the robot control helper. List steps and mention safety.",
-                                "retrain_recommended": False})
+                                "training_examples": [{"prompt": "drive forward", "ideal_reply": "I would drive forward slowly."}]})
     code, res = post("/api/fix", {"mode": "model", "provider": "claude", "prompt": "drive forward",
                                   "response": "ok", "index": "robot_control"})
-    ent = weight_index.get_index("robot_control")
-    hist = ent.get("prompt_history") or []
-    check("fix model claude ok", res.get("ok") and CALLS[-1]["provider"] == "claude")
-    check("fix model claude history grows", len(hist) == 2 and hist[1]["system_prompt"] == prev2
-          and hist[0]["system_prompt"] == orig_prompt and hist[1]["provider"] == "claude")
-    check("fix model claude keywords kept when omitted", ent.get("keywords") == ["drive", "turn", "motors"])
-    check("fix model claude logged", ds("robot_control")[-1]["source"] == "claude_fix_model")
+    res = wait_job(res)
+    check("fix model claude ok", res.get("ok") and res.get("provider") == "claude", json.dumps(res))
+    check("fix model claude logged", any(r.get("source") == "claude_fix_model_batch" for r in ds("robot_control")))
 
     # ---- Fix model non-JSON reply changes nothing
     MOCK["reply"] = "I cannot help with that."
-    snap = json.dumps(weight_index.get_index("robot_control"), sort_keys=True)
+    ntrain = len(TRAINED)
     code, res = post("/api/fix", {"mode": "model", "provider": "grok", "prompt": "x", "response": "y", "index": "robot_control"})
-    check("fix model non-json graceful", not res.get("ok") and "JSON" in res.get("error", ""))
-    check("fix model non-json unchanged", json.dumps(weight_index.get_index("robot_control"), sort_keys=True) == snap)
+    res = wait_job(res)
+    check("fix model non-json graceful", not res.get("ok") and "JSON" in res.get("error", ""), json.dumps(res))
+    check("fix model non-json does not train", len(TRAINED) == ntrain)
 
     # ---- Missing keys (real call_provider path, no network because key check comes first)
     agent_router.call_provider = real_call = None
@@ -209,6 +230,8 @@ try:
     for prov in ("grok", "claude"):
         for mode in ("output", "model"):
             code, res = post("/api/fix", {"mode": mode, "provider": prov, "prompt": "hi", "response": "bad", "index": "general"})
+            if mode == "model" and res.get("async"):
+                res = wait_job(res)
             keyfile = "xai_key" if prov == "grok" else "anthropic_key"
             check("missing %s key %s" % (prov, mode), code == 200 and not res.get("ok")
                   and keyfile in res.get("error", ""), json.dumps(res))
@@ -235,7 +258,7 @@ try:
     check("UI Ask Grok/Claude kept", "Ask Grok" in html and "Ask Claude" in html)
 
     # ---- Python 3.6 AST
-    for fn in ("agent_server.py", "agent_router.py", "weight_index.py"):
+    for fn in ("agent_server.py", "agent_router.py", "weight_index.py", "lora_trainer.py"):
         src = open(os.path.join(HERE, fn)).read()
         ast.parse(src, feature_version=(3, 6))
         check("py36 ast " + fn, "from __future__ import annotations" not in src and ":=" not in src)

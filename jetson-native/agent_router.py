@@ -26,6 +26,7 @@ import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import weight_index
+import lora_trainer
 
 LLAMA_URL = weight_index.LLAMA_URL
 VLM_MODE = os.environ.get("AGENT_VLM_MODE", "0") == "1"
@@ -1149,7 +1150,7 @@ def ask_grok(text, detections=None, use_vision=False, history=None, image_jpeg=N
 
     messages.append({"role": "user", "content": content})
     data = {"model": model, "messages": messages, "temperature": 0.3}
-    result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=60)
+    result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=90)
     raw_reply = result["choices"][0]["message"]["content"]
     return parse_overlays(raw_reply)
 
@@ -1435,8 +1436,16 @@ def provider_key_available(provider):
         return False
 
 
-def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900, model=None):
-    """Single explicit call to Grok or Claude. Returns the raw text reply."""
+LAST_FINISH = threading.local()
+
+
+def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900, model=None, json_mode=False):
+    """Single explicit call to Grok or Claude. Returns the raw text reply.
+
+    Grok reasoning models spend part of their budget thinking, so Grok is not
+    capped with max_tokens (same as ask_grok). json_mode asks Grok for a JSON object.
+    """
+    LAST_FINISH.reason = None
     provider = (provider or "").strip().lower()
     if provider == "grok":
         key = _get_xai_key()
@@ -1458,13 +1467,19 @@ def call_provider(provider, system, user_text, image_jpeg=None, max_tokens=900, 
                 {"role": "user", "content": content},
             ],
             "temperature": 0.2,
-            "max_tokens": max_tokens,
         }
-        result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=90)
+        if json_mode:
+            data["response_format"] = {"type": "json_object"}
+        result = _post_json(XAI_URL, data, headers={"Authorization": "Bearer " + key}, timeout=120)
         try:
-            return (result["choices"][0]["message"]["content"] or "").strip()
-        except (KeyError, IndexError, TypeError):
+            choice = result["choices"][0]
+            LAST_FINISH.reason = choice.get("finish_reason")
+            content = (choice["message"].get("content") or "").strip()
+        except (KeyError, IndexError, TypeError, AttributeError):
             raise RuntimeError("unexpected Grok reply: %s" % str(result)[:200])
+        if not content:
+            raise RuntimeError("Grok returned empty content (finish_reason=%s)" % LAST_FINISH.reason)
+        return content
 
     if provider == "claude":
         key = _get_anthropic_key()
@@ -1543,11 +1558,22 @@ def _resolve_index(index_id):
     return entry, (entry.get("id") or "general")
 
 
+def _call_fix_provider(provider, system, user_text, image_jpeg, max_tokens, model, json_mode=False):
+    try:
+        return call_provider(provider, system, user_text, image_jpeg=image_jpeg, max_tokens=max_tokens,
+                             model=model, json_mode=json_mode)
+    except TypeError:
+        # Test doubles may not accept json_mode.
+        return call_provider(provider, system, user_text, image_jpeg=image_jpeg, max_tokens=max_tokens,
+                             model=model)
+
+
 def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
     """Ask Grok/Claude for the corrected answer to a reply rated Bad.
 
-    Logs a teacher correction with bad_reply + corrected_reply.
-    Returns a dict suitable for JSON. Never raises for provider errors.
+    Logs a teacher correction with bad_reply + corrected_reply, then starts a
+    background incremental LoRA training job when enough new examples have
+    accumulated since the index's last LoRA train.
     """
     provider = (provider or "").strip().lower()
     entry, index_id = _resolve_index(index_id)
@@ -1578,8 +1604,7 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         lines.append("The attached image is the live camera snapshot at the time of the request.")
     try:
         used_model = model or resolve_call_model(provider, with_image=bool(image_jpeg))
-        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=700,
-                            model=used_model)
+        raw = _call_fix_provider(provider, system, "\n".join(lines), image_jpeg, 700, used_model)
     except Exception as e:
         return {"ok": False, "mode": "output", "provider": provider, "index": index_id,
                 "error": "%s fix failed: %s" % (_provider_label(provider), e)}
@@ -1601,7 +1626,13 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         "overlays": overlays,
         "had_image": bool(image_jpeg),
     })
-    return {
+    job = None
+    auto_err = None
+    try:
+        job = lora_trainer.maybe_auto_train(index_id)
+    except Exception as e:
+        auto_err = str(e)
+    out = {
         "ok": True,
         "mode": "output",
         "provider": provider,
@@ -1612,41 +1643,72 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
         "overlays": overlays,
         "saved": True,
         "path": path,
+        "usable_examples": lora_trainer.usable_example_count(index_id),
+        "auto_train_every": lora_trainer.auto_train_every(),
     }
+    if job:
+        out["train_job"] = job["job_id"]
+        out["training"] = "Background LoRA training started on the TX1 for index %s." % index_id
+    elif auto_err:
+        out["training"] = "Could not start background training: %s" % auto_err
+    return out
 
 
-def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
-    """Ask Grok/Claude to diagnose a Bad reply and patch the index config.
+def _parse_training_batch(patch):
+    raw = patch.get("training_examples") or patch.get("examples") or []
+    if isinstance(raw, dict):
+        raw = [raw]
+    pairs = []
+    if not isinstance(raw, list):
+        return pairs
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        p = item.get("prompt") or item.get("input") or item.get("user")
+        a = item.get("ideal_reply") or item.get("reply") or item.get("output") or item.get("assistant")
+        if isinstance(p, str) and isinstance(a, str) and p.strip() and a.strip():
+            pairs.append({"prompt": p.strip()[:1000], "reply": a.strip()[:1500]})
+    return pairs
 
-    Applies system_prompt / keywords / overlay_hint atomically (previous prompt
-    kept in prompt_history) and logs a model_fix record.
+
+def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None,
+             job=None, rerun=True):
+    """Ask Grok/Claude for a corrective training batch, then really train the index LoRA.
+
+    The trainer starts from the index's current LoRA weights when they exist.
+    After training, the new adapter is loaded and the failed prompt is re-run
+    on the updated local weights.
     """
     provider = (provider or "").strip().lower()
     entry, index_id = _resolve_index(index_id)
-    prog = weight_index.index_progress(entry) if entry else {}
+    label = _provider_label(provider)
+    if job:
+        lora_trainer.update_job(job, state="running", message="Generating training batch with %s..." % label)
+    if not lora_trainer.trainer_binary():
+        err = ("LoRA trainer is not installed, so weights cannot be updated. "
+               "Run: bash jetson-native/setup_lora_trainer.sh")
+        if job:
+            lora_trainer.update_job(job, state="error", error=err, message=err)
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id, "error": err}
     config = {
         "id": index_id,
         "description": entry.get("description") or "",
         "system_prompt": entry.get("system_prompt") or "",
         "keywords": list(entry.get("keywords") or []),
         "overlay_hint": entry.get("overlay_hint") or "",
-        "example_count": prog.get("example_count", 0),
-        "lora_path": prog.get("lora_path"),
+        "has_lora": bool(lora_trainer.current_lora(index_id)),
     }
     system = (
-        "You are an expert at improving small local language/vision models (about 0.5B parameters) "
-        "that run on a Jetson TX1 robot. Each task index has its own system prompt, routing keywords, "
-        "and optional overlay hint. The user rated the local model's answer bad. Diagnose why the "
-        "small model failed for this index and propose a better configuration.\n"
-        "Reply with ONLY a JSON object with these keys:\n"
-        '{"diagnosis": "1-2 sentences on why it failed", '
-        '"system_prompt": "improved full system prompt for this index", '
-        '"keywords": ["optional", "updated", "routing", "keywords"], '
-        '"overlay_hint": "optional updated overlay hint", '
-        '"retrain_recommended": true or false, '
-        '"training_note": "short note on whether more examples or LoRA retraining is recommended"}\n'
-        "Keep the improved system prompt concise and concrete, suited to a tiny model. "
-        "Omit keywords or overlay_hint if they do not need to change."
+        "You are training a small local vision-language model (SmolVLM-500M) that runs on a Jetson TX1 robot. "
+        "The user rated its answer bad. Your job is to produce training data that will be used to update this "
+        "task index's LoRA weights on the device. Reply with ONLY a JSON object:\n"
+        '{"diagnosis": "1-2 sentences on why the small model failed", '
+        '"training_examples": [{"prompt": "user request", "ideal_reply": "the answer the local model should give"}], '
+        '"lora": {"rank": 8, "alpha": 8, "lr": 0.0003, "steps": 12}}\n'
+        "Give 10 to 16 diverse training examples anchored on the failed prompt: include the failed prompt itself "
+        "with the ideal reply, close paraphrases, and nearby requests of the same kind. Keep ideal replies short, "
+        "in the style the index system prompt asks for. If the index uses OVERLAY lines, keep that format in the "
+        "ideal replies. Do not change the system prompt; the weights are what get updated."
     )
     lines = [
         "Current index config:",
@@ -1659,107 +1721,152 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
     lines.append("Bad local reply: %s" % (bad_reply or "(empty)"))
     if image_jpeg:
         lines.append("The attached image is the live camera snapshot at the time of the request.")
+        lines.append("The trainer learns from text, so describe the relevant visible scene inside the example prompts when it matters.")
     try:
         used_model = model or resolve_call_model(provider, with_image=bool(image_jpeg))
-        raw = call_provider(provider, system, "\n".join(lines), image_jpeg=image_jpeg, max_tokens=1200,
-                            model=used_model)
+        raw = _call_fix_provider(provider, system, "\n".join(lines), image_jpeg, 4096, used_model, json_mode=True)
     except Exception as e:
-        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
-                "error": "%s fix failed: %s" % (_provider_label(provider), e)}
+        err = "%s fix failed: %s" % (label, e)
+        if job:
+            lora_trainer.update_job(job, state="error", error=err, message=err)
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id, "error": err}
     patch = _extract_json_object(raw)
     if patch is None:
+        finish_reason = getattr(LAST_FINISH, "reason", None)
+        err = "%s did not return a JSON training batch. Nothing was changed." % label
+        if finish_reason:
+            err += " finish_reason=%s." % finish_reason
+        if job:
+            lora_trainer.update_job(job, state="error", error=err, message=err)
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
-                "error": "%s did not return a JSON patch. Nothing was changed." % _provider_label(provider),
-                "raw": raw[:500]}
-
-    new_prompt = patch.get("system_prompt")
-    if not isinstance(new_prompt, str):
-        new_prompt = None
-    new_keywords = patch.get("keywords")
-    if isinstance(new_keywords, str):
-        new_keywords = [k for k in re.split(r"[,\n]", new_keywords)]
-    if not isinstance(new_keywords, list):
-        new_keywords = None
-    new_hint = patch.get("overlay_hint")
-    if not isinstance(new_hint, str):
-        new_hint = None
+                "error": err, "raw": (raw or "")[:300]}
+    pairs = _parse_training_batch(patch)
     diagnosis = str(patch.get("diagnosis") or "").strip()
-    training_note = str(patch.get("training_note") or "").strip()
-    retrain = patch.get("retrain_recommended")
-    if isinstance(retrain, str):
-        retrain = retrain.strip().lower() in ("true", "yes", "1")
-    retrain = bool(retrain) if retrain is not None else None
-
-    source = "%s_fix_model" % provider
-    upd = weight_index.update_index_config(
-        index_id,
-        system_prompt=new_prompt,
-        keywords=new_keywords,
-        overlay_hint=new_hint,
-        source=source,
-        diagnosis=diagnosis,
-        provider=provider,
-    )
-    if not upd.get("ok"):
+    if not pairs:
+        err = "%s returned no usable training examples. Weights were not changed." % label
+        if job:
+            lora_trainer.update_job(job, state="error", error=err, message=err)
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
-                "error": upd.get("error") or "could not update index"}
-    changed = upd.get("changed") or []
-    updated_entry = upd.get("entry") or {}
-    path = weight_index.record_example(index_id, {
+                "error": err, "raw": (raw or "")[:300]}
+
+    source = "%s_fix_model_batch" % provider
+    for p in pairs:
+        weight_index.record_example(index_id, {
+            "type": "fix_model_example",
+            "source": source,
+            "provider": provider,
+            "model": used_model,
+            "prompt": p["prompt"],
+            "ideal_reply": p["reply"],
+            "failed_prompt": prompt,
+            "bad_reply": bad_reply,
+        })
+    weight_index.record_example(index_id, {
         "type": "model_fix",
-        "source": source,
+        "source": "%s_fix_model" % provider,
         "provider": provider,
         "model": used_model,
         "prompt": prompt,
-        "response": bad_reply,
         "bad_reply": bad_reply,
         "diagnosis": diagnosis,
-        "changed": changed,
-        "previous_system_prompt": upd.get("previous_system_prompt") or "",
-        "system_prompt": updated_entry.get("system_prompt") or "",
-        "keywords": list(updated_entry.get("keywords") or []),
-        "overlay_hint": updated_entry.get("overlay_hint") or "",
-        "retrain_recommended": retrain,
-        "training_note": training_note,
+        "batch_size": len(pairs),
         "had_image": bool(image_jpeg),
     })
 
-    label = _provider_label(provider)
-    summary = ["Model fix by %s for index '%s'." % (label, index_id)]
+    train_pairs = lora_trainer.training_pairs(index_id)
+    have = set((p["prompt"], p["reply"]) for p in train_pairs)
+    for p in pairs:
+        if (p["prompt"], p["reply"]) not in have:
+            train_pairs.append(p)
+    hp = patch.get("lora") if isinstance(patch.get("lora"), dict) else patch.get("hyperparameters")
+    train = lora_trainer.run_training(index_id, pairs=train_pairs, hparams=hp, job=job,
+                                      reason="%s fix model" % label)
+    if not train.get("ok"):
+        err = train.get("error") or "training failed"
+        if job:
+            lora_trainer.update_job(job, state="error", error=err, message="Training failed: %s" % err)
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
+                "error": err, "diagnosis": diagnosis, "batch_size": len(pairs)}
+
+    new_reply = None
+    new_overlays = []
+    rerun_error = None
+    if rerun:
+        if job:
+            lora_trainer.update_job(job, message="Re-running the original prompt on the updated local weights...")
+        try:
+            weight_index.apply_index_weights(index_id)
+            new_reply, _swap, new_overlays = execute(
+                prompt, index_id, bool(image_jpeg) or _index_is_visual(entry, prompt),
+                detections=detections, image_jpeg=image_jpeg)
+        except Exception as e:
+            rerun_error = str(e)
+
+    summary = ["Model fix by %s for index '%s': LoRA weights trained on the TX1." % (label, index_id)]
     if diagnosis:
         summary.append("Diagnosis: " + diagnosis)
-    if "system_prompt" in changed:
-        summary.append("System prompt updated (previous prompt saved in prompt_history).")
-        summary.append("New system prompt: " + (updated_entry.get("system_prompt") or ""))
-    if "keywords" in changed:
-        summary.append("Keywords updated: " + ", ".join(updated_entry.get("keywords") or []))
-    if "overlay_hint" in changed:
-        summary.append("Overlay hint updated: " + (updated_entry.get("overlay_hint") or ""))
-    if not changed:
-        summary.append("No config changes were needed; the index was left as it was.")
-    if retrain is True:
-        summary.append("Training: more examples / LoRA retraining recommended." + (" " + training_note if training_note else ""))
-    elif retrain is False:
-        summary.append("Training: retraining not needed right now." + (" " + training_note if training_note else ""))
-    elif training_note:
-        summary.append("Training: " + training_note)
-    return {
+    summary.append("Training batch: %d examples from %s, %s samples trained." % (
+        len(pairs), label, train.get("samples")))
+    summary.append("Started from: %s" % train.get("started_from"))
+    summary.append("LoRA: rank %s, alpha %s, lr %s, %s steps. Loss %s -> %s." % (
+        train.get("rank"), train.get("alpha"), train.get("lr"), train.get("steps"),
+        lora_trainer._fmt(train.get("loss_start")), lora_trainer._fmt(train.get("loss_end"))))
+    summary.append("Adapter: %s" % train.get("lora_path"))
+    if train.get("backup"):
+        summary.append("Previous adapter backed up to %s" % train.get("backup"))
+    if train.get("warning"):
+        summary.append("Note: %s" % train.get("warning"))
+    if new_reply is not None:
+        summary.append("New reply from the updated local weights: " + new_reply)
+    elif rerun_error:
+        summary.append("Could not re-run the prompt: " + rerun_error)
+    result = {
         "ok": True,
         "mode": "model",
         "provider": provider,
         "source": source,
         "model": used_model,
         "index": index_id,
-        "changed": changed,
         "diagnosis": diagnosis,
-        "retrain_recommended": retrain,
-        "training_note": training_note,
-        "system_prompt": updated_entry.get("system_prompt") or "",
-        "previous_system_prompt": upd.get("previous_system_prompt") or "",
+        "batch_size": len(pairs),
+        "training": train,
+        "reply": new_reply,
+        "overlays": new_overlays,
         "summary": "\n".join(summary),
+        "weights_updated": True,
         "saved": True,
-        "path": path,
     }
+    if job:
+        lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=result,
+                               message="Done. New reply from the updated weights is ready.")
+    return result
+
+
+def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
+    """Run Fix model in a background thread. Returns the job id immediately."""
+    entry, index_id = _resolve_index(index_id)
+    if lora_trainer.training_busy():
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
+                "error": "A training job is already running. Wait for it to finish."}
+    job = lora_trainer.new_job(index_id, "fix_model")
+
+    def worker():
+        try:
+            res = fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model, job=job)
+            if not res.get("ok"):
+                lora_trainer.update_job(job, state="error", error=res.get("error"),
+                                       message=res.get("error") or "Fix model failed", result=res,
+                                       finished=lora_trainer._now())
+        except Exception as e:
+            lora_trainer.update_job(job, state="error", error=str(e), message="Fix model failed: %s" % e,
+                                   finished=lora_trainer._now())
+
+    t = threading.Thread(target=worker)
+    t.daemon = True
+    t.start()
+    return {"ok": True, "async": True, "job_id": job["job_id"], "mode": "model",
+            "provider": provider, "index": index_id,
+            "message": "Generating training batch with %s..." % _provider_label(provider)}
 
 
 def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None,

@@ -17,6 +17,65 @@ INDEX="${AGENT_WEIGHTS_ROOT:-$HOME/ssd-weights}/index.json"
 LLAMA_BIN="${LLAMA_SERVER:-/usr/local/bin/llama-server}"
 LLAMA_LOG="${LLAMA_LOG:-/tmp/llama-server-agent.log}"
 LLAMA_PID=""
+
+WEIGHTS_ROOT="${AGENT_WEIGHTS_ROOT:-$HOME/ssd-weights}"
+LAUNCH_SCRIPT="$WEIGHTS_ROOT/llama_launch.sh"
+PID_FILE="$WEIGHTS_ROOT/llama_server.pid"
+
+# Record how llama-server is launched so the LoRA trainer can restart it after
+# writing a new adapter (llama-server b5488 only loads LoRA files at startup).
+# LoRA paths are re-read from index.json each time, so newly trained adapters load.
+write_launch_script() {
+    mkdir -p "$WEIGHTS_ROOT"
+    {
+        echo '#!/bin/bash'
+        echo '# Written by start_agent.sh. Restarts llama-server with every GGUF LoRA listed in index.json.'
+        echo 'export LD_LIBRARY_PATH="/usr/local/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"'
+        printf 'INDEX=%q\n' "$INDEX"
+        printf 'LLAMA_BIN=%q\n' "$LLAMA_BIN"
+        printf 'MODEL=%q\n' "$MODEL"
+        printf 'CTX_SIZE=%q\n' "$CTX_SIZE"
+        printf 'MMPROJ=%q\n' "${SMOL_MMPROJ:-}"
+        printf 'USE_VLM=%q\n' "$USE_VLM"
+        cat <<'EOS'
+ARGS=(-m "$MODEL" -ngl 99 -c "$CTX_SIZE" -b 256 --no-mmap --host 127.0.0.1 --port 8080)
+if [ "$USE_VLM" = "1" ] && [ -n "$MMPROJ" ]; then
+    ARGS+=(--mmproj "$MMPROJ")
+fi
+N=0
+while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -f "$p" ] && [ "$(head -c 4 "$p")" = "GGUF" ]; then
+        ARGS+=(--lora "$p")
+        N=$((N+1))
+    fi
+done < <(python3 - "$INDEX" <<'PY'
+import json, os, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception:
+    data = {}
+seen = set()
+for e in data.get("adapters", []):
+    p = (e.get("path") or e.get("lora_path") or "").strip()
+    if not p:
+        continue
+    full = os.path.expanduser(p)
+    if full in seen:
+        continue
+    seen.add(full)
+    print(full)
+PY
+)
+if [ "$N" -gt 0 ] && "$LLAMA_BIN" --help 2>&1 | grep -q -- "--lora-init-without-apply"; then
+    ARGS+=(--lora-init-without-apply)
+fi
+exec "$LLAMA_BIN" "${ARGS[@]}"
+EOS
+    } > "$LAUNCH_SCRIPT.tmp"
+    mv "$LAUNCH_SCRIPT.tmp" "$LAUNCH_SCRIPT"
+    chmod +x "$LAUNCH_SCRIPT"
+}
 STARTED_LLAMA=0
 
 cleanup() {
@@ -24,6 +83,9 @@ cleanup() {
     echo "Stopping agent..."
     if [ -n "${AGENT_PID:-}" ]; then
         kill "$AGENT_PID" 2>/dev/null || true
+    fi
+    if [ -f "$PID_FILE" ]; then
+        kill "$(cat "$PID_FILE")" 2>/dev/null || true
     fi
     if [ "$STARTED_LLAMA" -eq 1 ] && [ -n "$LLAMA_PID" ]; then
         kill "$LLAMA_PID" 2>/dev/null || true
@@ -86,6 +148,7 @@ python3 "$HERE/weight_index.py" >/dev/null || true
 
 if health_ok; then
     echo "llama-server already running on 127.0.0.1:8080; reusing it."
+    write_launch_script
 else
     LORA_ARGS=()
     if echo "$HELP" | grep -q -- "--lora"; then
@@ -135,19 +198,11 @@ PY
         MMPROJ_ARGS=(--mmproj "$SMOL_MMPROJ")
     fi
 
+    write_launch_script
     echo "Starting llama-server..."
-    "$LLAMA_BIN" \
-        -m "$MODEL" \
-        ${MMPROJ_ARGS[@]+"${MMPROJ_ARGS[@]}"} \
-        -ngl 99 \
-        -c "$CTX_SIZE" \
-        -b 256 \
-        --no-mmap \
-        --host 127.0.0.1 \
-        --port 8080 \
-        ${LORA_ARGS[@]+"${LORA_ARGS[@]}"} \
-        > "$LLAMA_LOG" 2>&1 &
+    bash "$LAUNCH_SCRIPT" > "$LLAMA_LOG" 2>&1 &
     LLAMA_PID=$!
+    echo "$LLAMA_PID" > "$PID_FILE"
     STARTED_LLAMA=1
 
     echo "Waiting for llama-server health (first GPU start can take a minute)..."

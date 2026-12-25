@@ -7,6 +7,7 @@ import json
 import shutil
 import tempfile
 import threading
+import time
 import urllib.request
 import urllib.error
 
@@ -111,7 +112,36 @@ def has_image(call):
 
 
 PREFS = os.path.join(CFG, "model_prefs.json")
-MODEL_PATCH = json.dumps({"diagnosis": "Too vague.", "system_prompt": "Be specific and brief."})
+MODEL_PATCH = json.dumps({"diagnosis": "Too vague.", "training_examples": [{"prompt": "drive", "ideal_reply": "I would drive forward."}]})
+
+
+import lora_trainer
+
+
+def _fake_train(index_id, pairs=None, hparams=None, job=None, reason=""):
+    return {"ok": True, "index": index_id, "lora_path": "/tmp/fake.gguf", "started_from": "base",
+            "steps": 4, "rank": 8, "alpha": 8, "lr": 0.0003, "samples": len(pairs or []),
+            "loss_start": 2.0, "loss_end": 1.0}
+
+
+def _fake_execute(text, index_id, use_vision, detections=None, history=None, image_jpeg=None, vlm_mode=None):
+    return "updated local reply", {"detail": "mock"}, []
+
+
+def wait_job(res, timeout=20):
+    if not res.get("async"):
+        return res
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        st = get_json("/api/train/status?job=" + res["job_id"])
+        if st.get("state") in ("done", "error"):
+            out = dict(st.get("result") or {})
+            if st.get("state") == "error":
+                out["ok"] = False
+                out["error"] = st.get("error") or out.get("error")
+            return out
+        time.sleep(0.1)
+    return {"ok": False, "error": "timeout"}
 
 try:
     weight_index.ensure_index()
@@ -223,14 +253,19 @@ try:
           str(last_model()))
 
     # ---- Fix model
+    lora_trainer.run_training = _fake_train
+    lora_trainer.trainer_binary = lambda: "/bin/true"
+    agent_router.execute = _fake_execute
     REPLY["text"] = MODEL_PATCH
     code, res = post("/api/fix", {"mode": "model", "provider": "grok", "prompt": "drive", "response": "ok",
                                   "index": "general"})
+    res = wait_job(res)
     check("fix model grok ok", res.get("ok"), json.dumps(res))
     check("fix model grok sends selected model", last_model() == "grok-4.6", str(last_model()))
     check("fix model grok reports model", res.get("model") == "grok-4.6")
     code, res = post("/api/fix", {"mode": "model", "provider": "claude", "prompt": "drive", "response": "ok",
                                   "index": "general", "model": "claude-haiku-4-5-20251001"})
+    res = wait_job(res)
     check("fix model claude ok", res.get("ok"), json.dumps(res))
     check("fix model claude model override", last_model() == "claude-haiku-4-5-20251001", str(last_model()))
     recs = weight_index.load_examples("general")
