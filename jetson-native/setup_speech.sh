@@ -41,7 +41,16 @@ python3 -m pip install --user --upgrade "pip>=21,<22"
 python3 -m pip install --user cffi requests tqdm srt
 # --no-deps leaves out websockets, which only its server needs.
 python3 -m pip install --user --no-deps "vosk==0.3.45"
-mkdir -p "$MODELS_DIR"
+[ -d "$MODELS_DIR" ] || mkdir -p "$MODELS_DIR" 2>/dev/null || sudo install -d -o "$(id -un)" "$MODELS_DIR"
+if [ ! -w "$MODELS_DIR" ]; then
+    # Only the folder itself. The models in it stay as they are.
+    echo "$MODELS_DIR belongs to $(stat -Lc %U "$MODELS_DIR"). Giving the folder to $(id -un)"
+    sudo chown "$(id -un)" "$MODELS_DIR"
+    sudo chmod u+rwx "$MODELS_DIR"
+fi
+if [ -d "$MODELS_DIR/$NAME" ] && [ ! -w "$MODELS_DIR/$NAME" ]; then
+    sudo chown -R "$(id -un)" "$MODELS_DIR/$NAME"
+fi
 COMPAT="$MODELS_DIR/vosk_compat.so"
 LIB="$(python3 -c "import importlib.util as u; print(u.find_spec('vosk').submodule_search_locations[0])")/libvosk.so"
 rm -f "$COMPAT"
