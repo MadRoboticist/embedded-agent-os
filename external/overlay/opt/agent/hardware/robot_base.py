@@ -31,6 +31,7 @@ import glob
 import json
 import os
 import subprocess
+import termios
 import time
 from typing import Dict, Optional
 
@@ -118,6 +119,17 @@ def parse_stat_line(line):
     return data
 
 
+def keep_running(ser):
+    """Closing the port must not drop DTR: the next open would then reset the Mega, and that ends
+    its session with the wheelbase. Only the first open after the TX1 starts still resets it."""
+    try:
+        attrs = termios.tcgetattr(ser.fileno())
+        attrs[2] &= ~termios.HUPCL
+        termios.tcsetattr(ser.fileno(), termios.TCSANOW, attrs)
+    except Exception as e:
+        print("[RobotBase] the Mega will reset on every open: {0}".format(e))
+
+
 def find_mega_port():
     """Path of the Mega, or None if it is absent or ambiguous.
 
@@ -161,7 +173,8 @@ class RobotBase:
             return False
         try:
             self.ser = serial.Serial(self.device, self.baud, timeout=0.1, write_timeout=0.3)
-            time.sleep(2)  # Mega resets when USB serial opens
+            keep_running(self.ser)
+            time.sleep(2)  # the first open resets the Mega
             self._rx = b""
             self._status = None
             self.status_time = 0.0

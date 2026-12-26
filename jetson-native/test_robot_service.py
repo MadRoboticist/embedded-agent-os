@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import robot_service
+import weight_index
 
 PASS = FAIL = 0
 
@@ -466,6 +467,28 @@ time.sleep(0.5)
 n = len(asked)
 check("not armed is said before asking the model", "Arm" in say("scoot ahead a touch")["reply"] and len(asked) == n)
 server.shutdown()
+
+log = lambda: open(os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")).read()
+mega.st.update(connected=1, up=500, drops=0)
+time.sleep(0.2)
+mega.st.update(connected=0, up=1200, drops=1, drop_after=900, drop_idle=600, ctl_last="37FE")
+time.sleep(0.2)
+check("a lost wheelbase is explained and logged", "15 min connected, 10 min after the last drive" in svc._wheels_note and "NOT connected" in log(), svc._wheels_note)
+mega.st.update(connected=1)
+time.sleep(0.2)
+mega.st.update(connected=0, up=3)
+time.sleep(0.2)
+check("so is a Mega restart", svc._wheels_note == "The Mega restarted." and "last bytes 37FE" in log(), svc._wheels_note)
+
+import pty
+import termios
+fd, tty_fd = pty.openpty()
+attrs = termios.tcgetattr(tty_fd)
+attrs[2] |= termios.HUPCL
+termios.tcsetattr(tty_fd, termios.TCSANOW, attrs)
+port = os.fdopen(tty_fd, "rb", 0)
+robot_service.robot_base.keep_running(port)
+check("closing the port does not reset the Mega", not termios.tcgetattr(port.fileno())[2] & termios.HUPCL)
 
 svc.stop()
 check("shutdown sends stop and closes the port", mega.sent[-1] == (0, 0) and mega.ser is None)

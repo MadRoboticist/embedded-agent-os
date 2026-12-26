@@ -32,6 +32,7 @@ import drive_recorder
 import motion_priority
 import robot_base
 import robot_language
+import weight_index
 
 PERIOD_S = 0.05
 STAT_STALE_S = 1.0
@@ -39,6 +40,7 @@ OPERATOR_TIMEOUT_S = 3.0
 REOPEN_S = 2.0
 MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in robot_language
 MIN_FIRMWARE = 4
+LOG_MAX = 200000
 TAKEN_OVER = "You took over, so I'm waiting. Press Resume or say \"resume\" when I may move again."
 
 
@@ -49,12 +51,19 @@ def _env_int(name, default, lo, hi):
         return default
 
 
+def _span(seconds):
+    s = int(seconds or 0)
+    return "%d s" % s if s < 120 else "%d min" % (s // 60)
+
+
 class RobotService(object):
     def __init__(self, base_factory=None, find_port=None):
         self._make_base = base_factory or robot_base.RobotBase
         self._find_port = find_port or robot_base.find_mega_port
         self.max_speed = _env_int("ROBOT_MAX_SPEED", 100, 0, robot_base.USB_MAX_SPEED)
         self.dial = _env_int("ROBOT_DIAL", 0, 0, robot_base.MAX_DIAL)
+        self._wheels = None         # (connected, drops, seconds the Mega runs) of the last status
+        self._wheels_note = ""      # how the wheelbase was last lost
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._quit = threading.Event()
@@ -152,6 +161,7 @@ class RobotService(object):
         with self._lock:
             now = time.monotonic()
             self._stat, self._stat_at = stat, base.status_time
+            self._watch_wheels(stat)
             self._update(now)
             self._advance(now)
             x = y = 0
@@ -172,6 +182,39 @@ class RobotService(object):
                         enable=self._enable, clear=now < self._clear_until, release=now < self._release_until)
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
+
+    def _watch_wheels(self, stat):
+        """Note every loss of the wheelbase and what came before it."""
+        if not stat:
+            return
+        on, drops, up = bool(stat.get("connected")), int(stat.get("drops") or 0), int(stat.get("up") or 0)
+        old, self._wheels = self._wheels, (on, drops, up)
+        if "up" not in stat:            # older firmware
+            why = "Lost." if old and old[0] and not on else None
+        elif old and up < old[2]:
+            why = "The Mega restarted." if old[0] else None
+        elif old and drops != old[1]:
+            why = "It stopped answering after %s connected, %s after the last drive command." % (
+                _span(stat.get("drop_after")), _span(stat.get("drop_idle")))
+        else:
+            why = None
+        if why:
+            self._wheels_note = why
+        if why or old is None or on != old[0]:
+            self._log("%s | %s | Mega up %s s, last bytes %s" % ("connected" if on else "NOT connected", why or "-", up, stat.get("ctl_last")))
+
+    @staticmethod
+    def _log(line):
+        line = "%s wheelbase %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), line)
+        print("[robot] " + line)
+        path = os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > LOG_MAX:
+                os.replace(path, path + ".old")
+            with open(path, "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
 
     def _update(self, now):
         """Apply telemetry and timeouts. Called with the lock held."""
@@ -280,7 +323,7 @@ class RobotService(object):
         """Why the wheels would not move, or None. The arms do not need the wheelbase."""
         p = self._blocked(now)
         if p is None and not self._flag("connected"):
-            p = "The Mega is not connected to the wheelbase. The arms still work."
+            p = "The Mega is not connected to the wheelbase. %sThe arms still work." % (self._wheels_note and self._wheels_note + " ")
         return p
 
     def _wait(self, test, timeout):
