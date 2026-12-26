@@ -199,6 +199,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/camera":
             self._json(VISION.cameras() if VISION else {"cameras": [], "camera": None})
             return
+        if path == "/api/commands":
+            lis = speech.LISTENER
+            self._json({"wake": lis.wake if lis else speech.WAKE, "mic": lis.mic if lis else None, "take": robot_language.TAKE[0], "help": robot_language.HELP,
+                        "custom": [{"say": k, "do": v} for k, v in sorted(robot_language.CUSTOM.items())]})
+            return
         if path == "/api/speech/status":
             self._json(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None})
             return
@@ -282,6 +287,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/camera":
             self._json(VISION.choose(data.get("camera")) if VISION else {"ok": False, "error": "The camera is not running."})
+            return
+        if path == "/api/commands":
+            self._commands(data)
             return
         if path == "/api/speech":
             lis = speech.LISTENER
@@ -532,6 +540,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._shutdown()
             else:
                 self._json(res)
+
+    def _commands(self, data):
+        """Add or remove a command the operator made up."""
+        lis = speech.LISTENER
+        if data.get("remove"):
+            res = robot_language.custom_remove(str(data["remove"]))
+        else:
+            say = " ".join(str(data.get("say") or "").lower().replace(",", " ").split())
+            if lis and say.startswith(lis.wake + " "):
+                say = say[len(lis.wake) + 1:]
+            unknown = lis.unknown(robot_language.custom_check(say, "")[0]) if lis else None
+            res = {"ok": False, "error": "The speech model does not know the word \"%s\", so he would not hear it. Choose another phrase." % unknown} \
+                if unknown else robot_language.custom_add(say, data.get("do"))
+        if res["ok"] and lis:
+            lis.relearn()
+        self._json(res)
 
     def _poweroff(self):
         # Another web site open in the same browser can send a form here, but not this type.

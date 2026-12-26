@@ -474,7 +474,8 @@ time.sleep(0.15)
 check("not while the joystick is in use", "sticks are centered" in speak("drive forward") and not mega.st["autonomy"] and not svc.agent_moving())
 mega.in_use = False
 svc.estop()
-clear = "Twisty, clear the emergency stop"
+clear = "Twisty, all clear"
+check("the words emergency stop never clear it", "all clear" in say("clear the emergency stop")["reply"] and mega.st["estop"] == 1)
 mega.st["xbox"] = 1
 time.sleep(0.15)
 check("no clearing by voice with an Xbox connected", "Xbox is connected" in speak(clear) and mega.st["estop"] == 1)
@@ -516,6 +517,37 @@ check("control words", [cmd(t) for t in ("Twisty, take control", "take control o
       == ["take"] * 3 + ["release"] * 3)
 check("the arm motors are something else", [cmd(t) for t in ("raise your arm", "move your left arm up", "test your arms")] == ["plan"] * 3
       and [cmd(t) for t in ("arm yourself", "release the hounds", "take control of the tv")] == [None] * 3)
+# the operator's own commands
+svc.arm()
+add = lambda s, d: post("/api/commands", {"say": s, "do": d})[1]
+check("add a command", add("Do a dance!", "turn left, then turn right, then wave your left arm") == {"ok": True, "error": None, "say": "do a dance"})
+check("it runs like the commands it stands for", say("Twisty, do a dance please")["reply"].startswith("Turn left for 1 s, then turn right") and svc.agent_moving())
+svc.halt()
+check("a phrase that would need the model can be one", add("spin around", "turn left for 5 seconds")["ok"] and cmd("spin around") == "plan")
+bad = [("stop now", "turn left"), ("emergency", "turn left"), ("turn left", "turn right"), ("take control", "turn left"), ("all clear", "turn left"), ("go ahead", "turn left"),
+       ("do not move", "turn left"), ("ab", "turn left"), ("wild ride", "drive forward for 60 seconds"), ("hop", "jump up"), ("party", "do a dance"),
+       ("freedom", "take control"), ("sorry", "all clear"), ("", ""), ("nothing", "")]
+check("what can't be one", not [b for b in bad if add(*b)["ok"]], [b for b in bad if add(*b)["ok"]])
+rl.CUSTOM.clear()
+rl.custom_load()
+check("kept over a restart", sorted(rl.CUSTOM) == ["do a dance", "spin around"])
+with open(rl.CUSTOM_PATH) as f:
+    kept = f.read()
+with open(rl.CUSTOM_PATH, "w") as f:
+    f.write('{"stop": "drive forward", "ok fine": "turn left", "nod": "fly"}')
+rl.custom_load()
+check("a file edited by hand is checked too", "stop" not in rl.CUSTOM and cmd("stop") == "halt" and "nod" not in rl.CUSTOM, rl.CUSTOM)
+with open(rl.CUSTOM_PATH, "w") as f:
+    f.write(kept)
+rl.custom_load()
+check("remove", post("/api/commands", {"remove": "do a dance"})[1]["ok"] and cmd("do a dance") is None and not post("/api/commands", {"remove": "x"})[1]["ok"])
+with urllib.request.urlopen(URL + "/api/commands") as r:
+    got = json.loads(r.read().decode())
+check("the help lists them", got["custom"] == [{"say": "spin around", "do": "turn left for 5 seconds"}] and got["take"] == "take control" and got["wake"] == "twisty", got["custom"])
+import chat_turns
+rows = [r[0].replace("TAKE", got["take"]) for g in got["help"] for r in g["rows"]]
+check("everything in the help works", len(rows) > 20 and all(cmd(t) not in (None, "ask", "refuse") or rl.answer(t) is not None or chat_turns.correction(t) for t in rows),
+      [t for t in rows if cmd(t) in (None, "ask", "refuse")])
 svc.arm()
 svc.run_plan(forward(5))
 wait(svc.agent_moving)

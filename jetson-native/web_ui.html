@@ -225,6 +225,15 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
 #settings { display: none; }
+#help { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; }
+body.help-open #help { display: block; }
+body.help-open .wrap { display: none; }
+.setrow.wide { flex-wrap: wrap; gap: 4px 12px; }
+.setrow.wide label, .setrow.wide input:not([type=checkbox]) { flex: 1 1 100%; }
+.cmd { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid #263043; }
+.cmd:first-of-type { border-top: 0; }
+.cmd button.say { flex: 0 1 auto; text-align: left; background: #1b2430; padding: 6px 10px; font-size: 14px; }
+.cmd .small { flex: 1 1 40%; min-width: 0; overflow-wrap: anywhere; }
 .setcard, #settings #updatePanel { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
 .setcard strong { font-size: 14px; }
 .setrow { display: flex; align-items: center; gap: 12px; min-height: 40px; }
@@ -263,7 +272,19 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
-<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
+<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
+<div id="help">
+  <div class="row" style="margin:0 0 4px;"><strong style="font-size:16px; flex:1;">Commands</strong><button class="mini" onclick="helpToggle(false)">Close</button></div>
+  <div class="small" id="helpIntro"></div>
+  <div class="setcard">
+    <strong>Your own commands</strong>
+    <div id="helpCustom"></div>
+    <div class="setrow"><label for="cmdSay">When I say</label><input id="cmdSay" maxlength="40" placeholder="spin around" autocomplete="off"></div>
+    <div class="setrow wide"><label for="cmdDo">He does</label><input id="cmdDo" maxlength="300" placeholder="turn left for 3 seconds, then wave both arms" autocomplete="off"></div>
+    <div class="row" style="margin:4px 0 0;"><span class="small" id="cmdNote" style="flex:1;"></span><button class="mini good" id="cmdAdd" onclick="commandAdd()">Save command</button></div>
+  </div>
+  <div id="helpList"></div>
+</div>
 <div class="wrap">
 <div class="left">
   <div class="video">
@@ -1376,6 +1397,63 @@ function powerOff() {
     off();
   }).catch(function(e) { alert('No answer from the TX1, so it may not be shutting down: ' + e); });
 }
+
+// ---- Help: what he understands, and commands the operator makes up
+function helpToggle(open) {
+  var b = document.body, on = open === undefined ? !b.classList.contains('help-open') : open;
+  b.classList.toggle('help-open', on);
+  document.getElementById('helpBtn').className = 'mini' + (on ? ' on' : '');
+  if (on) helpLoad();
+}
+function helpTry(text) {
+  helpToggle(false);
+  setPhoneTab('chat'); setDesktopTab('chat');
+  var m = document.getElementById('msg');
+  m.value = text; m.focus();
+}
+function helpRow(say, what) {
+  var d = document.createElement('div'), b = document.createElement('button'), t = document.createElement('span');
+  d.className = 'cmd'; b.className = 'mini say'; b.innerText = say; b.title = 'Put it in the chat box';
+  b.onclick = function() { helpTry(say); };
+  t.className = 'small'; t.innerText = what;
+  d.appendChild(b); d.appendChild(t);
+  return d;
+}
+function helpLoad() {
+  return fetch('/api/commands').then(function(r) { return r.json(); }).then(function(s) {
+    var name = s.wake.charAt(0).toUpperCase() + s.wake.slice(1);
+    document.getElementById('helpIntro').innerText = 'Say \u201c' + name + '\u201d first, like \u201c' + name + ', drive forward\u201d. In the chat box you can leave his name out. Tap a command to put it there. Anything else you say or type, he answers as a question.';
+    var own = document.getElementById('helpCustom'), list = document.getElementById('helpList');
+    own.innerHTML = ''; list.innerHTML = '';
+    if (!s.custom.length) own.appendChild(helpNote('None yet. Give a name to any of the driving, arm and speed commands below, joined with \u201cthen\u201d.'));
+    s.custom.forEach(function(c) {
+      var d = helpRow(c.say, c.do), ed = document.createElement('button'), x = document.createElement('button');
+      ed.className = 'mini'; ed.innerText = 'Edit';
+      ed.onclick = function() { document.getElementById('cmdSay').value = c.say; document.getElementById('cmdDo').value = c.do; document.getElementById('cmdDo').focus(); };
+      x.className = 'mini bad'; x.innerText = 'Delete';
+      x.onclick = function() { if (confirm('Delete \u201c' + c.say + '\u201d?')) commandPost({remove: c.say}); };
+      d.appendChild(ed); d.appendChild(x);
+      own.appendChild(d);
+    });
+    s.help.forEach(function(g) {
+      var card = document.createElement('div'), h = document.createElement('strong');
+      card.className = 'setcard'; h.innerText = g.title; card.appendChild(h);
+      if (g.note) card.appendChild(helpNote(g.note));
+      g.rows.forEach(function(r) { card.appendChild(helpRow(r[0] === 'TAKE' ? s.take : r[0], r[1])); });
+      list.appendChild(card);
+    });
+  }).catch(function(e) { document.getElementById('helpIntro').innerText = 'Could not load the commands: ' + e; });
+}
+function helpNote(text) { var d = document.createElement('div'); d.className = 'small'; d.innerText = text; return d; }
+function commandPost(o) {
+  var note = document.getElementById('cmdNote');
+  return postJSON('/api/commands', o).then(function(res) {
+    note.innerText = res.ok ? (o.remove ? 'Deleted.' : 'Saved. Say \u201c' + res.say + '\u201d.') : res.error;
+    if (res.ok && !o.remove) { document.getElementById('cmdSay').value = ''; document.getElementById('cmdDo').value = ''; }
+    return helpLoad();
+  }).catch(function(e) { note.innerText = 'Could not save: ' + e; });
+}
+function commandAdd() { commandPost({say: document.getElementById('cmdSay').value, do: document.getElementById('cmdDo').value}); }
 
 // ---- Saved conversations (persisted on the TX1, shared across devices) ----
 var convId = null;

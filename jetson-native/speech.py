@@ -69,12 +69,11 @@ W at full speed|W slowly lower your arms|W raise your left arm|W raise your righ
 W move your left arm up|W move your right arm down|W test your wheels|W move your wheels|W test your arms
 W wave your right arm|and then turn left|then turn right|and then back up|then wait two seconds|for four seconds
 for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
-W speed up|W resume|W take control|W clear the emergency stop|W clear emergency stop|W all clear|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
+W speed up|W resume|W take control|W all clear|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
 """
 
 _STOP = re.compile(r"\b(?:stop|halt|freeze|whoa)\b")
 _ESTOP = re.compile(r"\b(?:emergency stop|e stop)\b")
-_CLEARING = re.compile(r"\b(?:clear|reset|lift)(?: the| that| your| my)? (?:emergency|e) stop\b")
 
 _ONES = dict((w, i) for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
@@ -352,8 +351,6 @@ class Listener(object):
         """Words so far. Only stopping happens before the sentence is over."""
         if self._acted or not self._robot:
             return
-        if _CLEARING.search(text) and self._robot.estopped():
-            return                      # to be cleared, see final(). Without an E-stop it counts as a call for one
         if _ESTOP.search(text):
             self._acted = True
             self._did("emergency stop", text)
@@ -375,8 +372,7 @@ class Listener(object):
         if not text:
             return None
         self.partial(text)
-        if not (_CLEARING.search(text) and self._robot and self._robot.estopped()):
-            self.partial(command)       # it may have caught the wake word where the other pass did not
+        self.partial(command)           # it may have caught the wake word where the other pass did not
         acted, self._acted = self._acted, False
         if acted:
             self._attention = 0.0
@@ -502,14 +498,22 @@ class Listener(object):
         self.log(what, item["heard"], item["text"], str(data.get("text") or ""))
         return {"ok": True}
 
+    def unknown(self, phrase):
+        """The first word the speech model does not know, or None. It can only tell once it is loaded."""
+        knows = self._knows
+        return next((w for w in phrase.split() if knows and not knows(w)), None)
+
+    def relearn(self):
+        """Load the recognizer again, with the commands there are now."""
+        self._reload = True
+
     def configure(self, data):
         """Settings from the web UI: on, auto, wake, take (the phrase that gives him control)."""
         if "take" in data:
             take, why = robot_language.take_phrase(data["take"])
-            knows = self._knows
-            unknown = [w for w in (take or "").split() if knows and not knows(w)]
+            unknown = self.unknown(take or "")
             if unknown:
-                why = "The speech model does not know the word \"%s\". Choose another phrase." % unknown[0]
+                why = "The speech model does not know the word \"%s\". Choose another phrase." % unknown
             if why:
                 return {"ok": False, "error": why}
             if take != robot_language.TAKE[0]:
@@ -586,7 +590,7 @@ class Listener(object):
                     self._reload = False
                     self.state = "loading"
                     recognizer = Recognizer(self.wake, [t for t in self.fixes.values() if _is_command(t)]
-                                            + [robot_language.TAKE[0], self.wake + " " + robot_language.TAKE[0]])
+                                            + [p for t in [robot_language.TAKE[0]] + sorted(robot_language.CUSTOM) for p in (t, self.wake + " " + t)])
                     self._knows = getattr(recognizer, "knows", None)
                 self._listen(mic[0], recognizer)
                 if self._reload:

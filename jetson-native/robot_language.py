@@ -14,6 +14,8 @@ speed is 0..1 of the wheelbase's own speed dial, or None to use the operator's s
 
 Python 3.6 compatible.
 """
+import json
+import os
 import re
 
 MAX_STEP_S = 10.0
@@ -32,7 +34,7 @@ _TAIL = re.compile(r"(?:[, ]+(?:please|now|twisty|robot|for me))+$")
 _ASK = re.compile(r"^(?:%s[, ]+)?(?:please )?(?:can|could|would|will) you\b" % _NAME)
 
 _ESTOP = re.compile(r"^(?:e[- ]?stop|emergency stop)$")
-_CLEAR = re.compile(r"^(?:(?:clear|reset|lift)(?: the| that| your| my)? (?:e[- ]?stop|emergency stop|stop)|all clear)$")
+_CLEAR = re.compile(r"^all clear$")       # the words "emergency stop" only ever stop
 _HALT = re.compile(r"^(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right|it|everything"
                    r"|(?:your |the )?(?:wheels|arms)))?$")
 
@@ -249,7 +251,94 @@ def describe(steps):
     return text[:1].upper() + text[1:]
 
 
-def parse(text):
+HELP = [
+    {"title": "Control", "rows": [
+        ["TAKE", "Gives him control of the base. Also clears an E-stop, if no Xbox is connected"],
+        ["release control", "He gives it up"],
+        ["resume", "He may move again after you interrupted him on the web page"],
+        ["all clear", "Clears an E-stop, if no Xbox is connected. He does not take control"]]},
+    {"title": "Stopping", "rows": [
+        ["stop", "Ends what he is doing"],
+        ["emergency stop", "Latches the E-stop. Needs no wake word"]]},
+    {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
+        ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
+        ["drive forward at half speed, then turn right", ""], ["test your wheels", "Each direction for a second"]]},
+    {"title": "Arms", "rows": [
+        ["raise your left arm", ""], ["lower both arms", ""], ["move your right arm down for 2 seconds", ""],
+        ["wave your right arm", "Up, then down"], ["test your arms", "Both, up and down"]]},
+    {"title": "Speed", "rows": [
+        ["set your speed to 8", "0 to 14, or a percentage"], ["faster", "3 steps up"], ["slower", "3 steps down"]]},
+    {"title": "While he is thinking or asking", "rows": [
+        ["go", "Yes, do what you proposed"], ["cancel", "No, or never mind"], ["no, I meant turn left", "Replaces the last command"]]},
+]
+
+# Phrases the operator made up, and the commands they stand for: {"do a dance": "turn left, then turn right"}
+CUSTOM_PATH = os.path.join(os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights"), "commands.json")
+CUSTOM = {}
+MAX_CUSTOM = 100
+
+
+def _save_custom(new):
+    with open(CUSTOM_PATH + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(new, f, indent=1, sort_keys=True)
+    os.replace(CUSTOM_PATH + ".tmp", CUSTOM_PATH)
+    CUSTOM.clear()
+    CUSTOM.update(new)
+
+
+def custom_check(say, do):
+    """(phrase, commands, why not). The phrase must be free, the commands ones he knows without the model."""
+    text = " ".join(re.sub(r"[^a-z' ]", " ", _clean(say)).split())
+    core, do = _core(text), str(do or "").strip()
+    if len(core) < 3 or len(core) > 30 or len(core.split()) > 4:
+        return core, do, "The phrase must be 1 to 4 words, 3 to 30 letters."
+    now = parse(core, False)
+    if (now and now["cmd"] not in ("ask", "refuse")) or answer(core) is not None or _NEGATED.search(core) or _CONDITION.search(core) \
+            or re.search(r"\b(?:stop|halt|freeze|whoa|cancel|never ?mind|emergency)\b", core):
+        return core, do, "\"%s\" already means something to him, or sounds like stopping. Choose another phrase." % core
+    got = parse(do, False) if len(do) <= 300 else None
+    if got and got["cmd"] == "refuse":
+        return core, do, got["why"]
+    if not got or got["cmd"] not in ("plan", "speed"):
+        return core, do, "He can't turn \"%s\" into movements. Use the driving, arm and speed commands from this page, joined with \"then\"." % do[:80]
+    return core, do, None
+
+
+def custom_add(say, do):
+    core, do, why = custom_check(say, do)
+    if why is None and core not in CUSTOM and len(CUSTOM) >= MAX_CUSTOM:
+        why = "There are already %d commands. Delete one first." % MAX_CUSTOM
+    if why is None:
+        try:
+            _save_custom(dict(CUSTOM, **{core: do}))
+        except (OSError, IOError) as e:
+            why = "Could not save it: %s" % e
+    return {"ok": why is None, "error": why, "say": core}
+
+
+def custom_remove(say):
+    if say not in CUSTOM:
+        return {"ok": False, "error": "There is no such command."}
+    try:
+        _save_custom(dict((k, v) for k, v in CUSTOM.items() if k != say))
+    except (OSError, IOError) as e:
+        return {"ok": False, "error": "Could not save it: %s" % e}
+    return {"ok": True}
+
+
+def custom_load():
+    try:
+        with open(CUSTOM_PATH, encoding="utf-8") as f:
+            saved = json.load(f)
+        CUSTOM.clear()
+        CUSTOM.update((k, v) for k, v in saved.items() if custom_check(k, v)[::2] == (k, None))
+    except (OSError, IOError):
+        pass
+    except (ValueError, AttributeError) as e:
+        print("[robot] %s can't be read: %s" % (CUSTOM_PATH, e))
+
+
+def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
     "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
     "ask" for a motion request in words only translate() might understand.
@@ -268,6 +357,8 @@ def parse(text):
         return {"cmd": "halt"}
     if _CLEAR.match(core):
         return {"cmd": "clear"}
+    if re.match(r"^(?:clear|reset|release|lift|undo) (?:the )?(?:e[- ]?stop|emergency stop)$", core):
+        return {"cmd": "refuse", "why": "To clear the E-stop, say \"all clear\"."}
     if _RESUME.match(core):
         return {"cmd": "resume"}
     if _TAKE.match(core) or core == _core(TAKE[0]):
@@ -280,6 +371,8 @@ def parse(text):
     m = _FASTER.match(core)
     if m:
         return {"cmd": "speed", "by": 3 if m.group(0).find("fast") >= 0 or "up" in m.group(0) else -3}
+    if custom and core in CUSTOM:
+        return parse(CUSTOM[core], False)
     steps = _plan(core)
     if steps:
         why = _check(steps)
@@ -337,3 +430,6 @@ def answer(text):
     """True for "go", False for "cancel", None for anything else."""
     core = _TAIL.sub("", _clean(text).rstrip(".! ")).strip()
     return True if _YES.match(core) else False if _NO.match(core) else None
+
+
+custom_load()
