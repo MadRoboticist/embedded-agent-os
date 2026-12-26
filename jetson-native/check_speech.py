@@ -13,7 +13,6 @@ Python 3.6 compatible.
 import argparse
 import array
 import os
-import re
 import subprocess
 import sys
 import time
@@ -43,25 +42,6 @@ def peak(data):
     return 100.0 * max(max(s), -min(s)) / 32768 if s else 0.0
 
 
-def out(cmd):
-    try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
-        return p.returncode, p.stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, str(e)
-
-
-def capture_controls(card):
-    """[(name, percent or None, on)] of the inputs in the sound card's mixer."""
-    found = []
-    for block in ("\n" + out(["amixer", "-c", card])[1]).split("\nSimple mixer control ")[1:]:
-        m = re.match(r"'([^']+)'", block)
-        line = re.search(r"^ .*Capture \d+ \[(\d+)%\].*$", block, re.M)
-        if m and line:
-            found.append((m.group(1), int(line.group(1)), "[off]" not in line.group(0).split("Capture")[-1]))
-    return found
-
-
 class Mic(object):
     def __init__(self, device):
         self.proc = speech.open_mic(device)
@@ -88,7 +68,7 @@ class Mic(object):
 def main():
     ap = argparse.ArgumentParser(description="Check the USB microphone and speech to text.")
     ap.add_argument("--play", action="store_true", help="play your voice back on the green jack")
-    ap.add_argument("--volume", type=int, metavar="PERCENT", help="set the microphone volume")
+    ap.add_argument("--volume", type=int, metavar="PERCENT", help="set the microphone volume, for the agent too")
     ap.add_argument("--seconds", type=int, default=40, help="how long to listen (default 40)")
     args = ap.parse_args()
 
@@ -98,17 +78,21 @@ def main():
         fail("No USB microphone input found.", "Check the plug with: lsusb   and: arecord -l   Try another USB port.")
     device, name = mic
     ok("%s (%s)" % (name, device))
-    m = re.search(r":(?:CARD=)?(\w+)", device)
-    card = m.group(1) if m else "0"
 
     print("2. Microphone volume")
-    controls = capture_controls(card)
+    controls = speech.capture_controls(device)
     if args.volume is not None:
-        for c in controls:
-            code, text = out(["amixer", "-c", card, "sset", c[0], "%d%%" % min(100, max(0, args.volume)), "cap"])
-            if code:
-                warn("Could not set %s: %s" % (c[0], text.strip()[-100:]))
-        controls = capture_controls(card)
+        percent = min(100, max(1, args.volume))
+        wrong = speech.set_volume(device, percent)
+        if wrong:
+            warn(wrong)
+        elif controls:
+            saved = speech.Listener(lambda text, heard: None).keep_volume(percent)
+            if saved["ok"]:
+                ok("Saved. The agent will use %d%% too" % percent)
+            else:
+                warn("Set for now, but the agent will not remember it. " + saved["error"])
+        controls = speech.capture_controls(device)
     if not controls:
         warn("The sound card shows no microphone volume control. Going on without it.")
     for c in controls:

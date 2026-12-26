@@ -215,6 +215,9 @@ if old_path is not None:
     os.environ["PYTHONPATH"] = old_path
 
 speech.Recognizer = Fake
+volumes = []
+speech.set_volume = lambda device, percent: volumes.append(percent) or ""
+new().keep_volume(80)
 lis = new(lambda t, heard: sent.append(t)).start()
 lis.configure({"auto": True})
 time.sleep(0.4)
@@ -224,6 +227,7 @@ check("missing model is explained", wait(lambda: "setup_speech.sh" in lis.note))
 os.makedirs(speech.MODEL)
 Fake.script = ["twisty turn left"]
 check("microphone plugged in: it listens", wait(lambda: sent == ["turn left"]) and lis.status()["state"] == "listening" and lis.level > 50 and not lis.note, (sent, lis.status()))
+check("the volume from the check is used", volumes == [80] and new().volume == 80, volumes)
 lis.configure({"wake": "xyzzy"})
 check("an unknown wake word is explained", wait(lambda: "does not know" in lis.note), lis.note)
 lis.configure({"wake": "rosie"})

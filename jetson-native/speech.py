@@ -122,6 +122,40 @@ def find_mic(root="/proc/asound"):
     return min(found)[2:] if found else None
 
 
+def _out(cmd):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def _card(device):
+    m = re.search(r":(?:CARD=)?(\w+)", device)
+    return m.group(1) if m else "0"
+
+
+def capture_controls(device):
+    """[(name, percent or None, on)] of the inputs in the sound card's mixer."""
+    found = []
+    for block in ("\n" + _out(["amixer", "-c", _card(device)])[1]).split("\nSimple mixer control ")[1:]:
+        m = re.match(r"'([^']+)'", block)
+        line = re.search(r"^ .*Capture \d+ \[(\d+)%\].*$", block, re.M)
+        if m and line:
+            found.append((m.group(1), int(line.group(1)), "[off]" not in line.group(0).split("Capture")[-1]))
+    return found
+
+
+def set_volume(device, percent):
+    """Set the microphone volume and unmute it. Returns "" or what went wrong."""
+    wrong = ""
+    for c in capture_controls(device):
+        code, text = _out(["amixer", "-c", _card(device), "sset", c[0], "%d%%" % percent, "cap"])
+        if code:
+            wrong = "Could not set %s: %s" % (c[0], text.strip()[-100:])
+    return wrong
+
+
 def open_mic(device):
     return subprocess.Popen(["arecord", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(RATE)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -250,6 +284,7 @@ class Listener(object):
             os.environ.get("AGENT_SPEECH", "1").strip().lower() not in ("0", "false", "no", "off")
         self.auto = bool(cfg.get("auto", True))
         self.fixes = cfg.get("fixes") if isinstance(cfg.get("fixes"), dict) else {}
+        self.volume = cfg["volume"] if type(cfg.get("volume")) is int and 0 < cfg["volume"] <= 100 else None
         self._use_wake(str(cfg.get("wake") or WAKE))
 
     def _use_wake(self, wake):
@@ -260,7 +295,8 @@ class Listener(object):
     def _save(self):
         try:
             with open(SETTINGS + ".tmp", "w") as f:
-                json.dump({"on": self.on, "auto": self.auto, "wake": self.wake, "fixes": self.fixes}, f)
+                json.dump({"on": self.on, "auto": self.auto, "wake": self.wake, "fixes": self.fixes,
+                           "volume": self.volume}, f)
             os.replace(SETTINGS + ".tmp", SETTINGS)
         except (OSError, IOError) as e:
             return {"ok": False, "error": "Could not save the setting: %s" % e}
@@ -458,7 +494,15 @@ class Listener(object):
                 self.note = str(e)[:160]
             self._quit.wait(SCAN_S)
 
+    def keep_volume(self, percent):
+        """Use this microphone volume from now on. The sound card forgets it when it is unplugged."""
+        self.volume = percent
+        return self._save()
+
     def _listen(self, device, recognizer):
+        if self.volume is not None:
+            wrong = set_volume(device, self.volume)
+            print("[speech] microphone volume: %s" % (wrong or "%d%%" % self.volume))
         try:
             proc = open_mic(device)
         except OSError:
