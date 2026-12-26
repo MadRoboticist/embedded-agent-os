@@ -32,10 +32,11 @@ GAP_S = 0.5                     # a longer pause between pictures and it starts 
 class Moves(object):
     """feed() gray pictures; x, y, h is where he is seen to be, from where it began."""
 
-    def __init__(self, sizes=None, ahead=None):
-        self.sizes, self.ahead = sizes or simulator.sizes, ahead or simulator.camera_ahead
+    def __init__(self, mount=simulator.mount):
+        self.mount = mount      # () -> how the camera sits, see simulator.mount
         self.x = self.y = self.h = 0.0
         self.lost()
+        self.places = []        # what was measured beside the way: [((x, y, h) then, [(right, forward, up, error)])]
         self.stuck = None       # parts of the picture that never move with the rest: his own arms
 
     def lost(self):
@@ -49,10 +50,10 @@ class Moves(object):
     # Directions are (right, forward, up), level, from the camera. A turn is clockwise.
 
     def _prepare(self, w, h):
-        s = self.sizes()
-        self.f = w / 2.0 / math.tan(s["fov"] / 2 * (1.0 if s["fov"] < 3.2 else math.pi / 180))
+        s = self.mount()
+        self.f = w / 2.0 / math.tan(math.radians(s["fov"]) / 2)
         t = s["tilt"] * math.pi / 180
-        self.ct, self.st, self.high, self.c, self.w, self.hh = math.cos(t), math.sin(t), s["camera"], self.ahead(), w, h
+        self.ct, self.st, self.high, self.c, self.w, self.hh = math.cos(t), math.sin(t), s["camera"], s["ahead"], w, h
 
     def _rays(self, p):
         a, b = (p[:, 0] - self.w / 2.0) / self.f, (p[:, 1] - self.hh / 2.0) / self.f
@@ -139,6 +140,27 @@ class Moves(object):
         on = (qa < CAP * CAP) & (qa <= qb + 0.5)
         return best[0], best[1], np.minimum(qa, qb) < CAP * CAP, int(on.sum()) if on.sum() >= FLOOR_SHARE * (floor & ((qa < CAP * CAP) | (np.abs(after - before).max(1) > 0.7))).sum() else 0
 
+    def _measure(self, before, after, agree, way, turn):
+        """Where the points are, from the two directions they were seen in: nothing is assumed about them."""
+        if abs(way) < 0.08:
+            return
+        a, b = self._rays(before[agree]), self._rays(after[agree])
+        c, s = math.cos(turn), math.sin(turn)
+        a = np.stack([a[:, 0] * c - a[:, 1] * s, a[:, 0] * s + a[:, 1] * c, a[:, 2]], 1)
+        a, b = a / np.linalg.norm(a, axis=1)[:, None], b / np.linalg.norm(b, axis=1)[:, None]
+        r, f = self._seen_from(way, turn, np.zeros(1), np.full(1, self.c))
+        o = np.array([r[0], f[0], 0.0])                  # the first camera, from the second
+        ab, ao, bo = (a * b).sum(1), a.dot(o), b.dot(o)
+        n = np.maximum(1 - ab * ab, 1e-9)
+        far = (bo - ab * ao) / n                         # along b, where it comes closest to a
+        err = far * (0.7 / self.f) / np.sqrt(n)
+        spot = b * far[:, None]
+        ok = (far > 0.3) & (far < 7) & (err < 0.12 * far) & (bo * ab - ao > 0)
+        if ok.any():
+            up = np.abs(b[:, 2]) * err + 0.01
+            self.places.append(((self.x, self.y, self.h), [(float(p[0]), float(p[1]) + self.c, float(p[2]) + self.high, float(u)) for p, u in zip(spot[ok], up[ok])]))
+            del self.places[:-20]
+
     # ------------------------------------------------------------- pictures
 
     def _find(self, img):
@@ -220,6 +242,8 @@ class Moves(object):
         x, y, h = self.at
         self.x, self.y, self.h = x + k * math.sin(h + turn / 2), y + k * math.cos(h + turn / 2), h + turn
         if abs(way) > 0.2 or abs(turn) > 0.14 or fine.sum() < 0.5 * len(self.key_pts) or len(self.key_pts) < 60:
+            if self.good_way:
+                self._measure(before, after, agree, way, turn)
             self._new_key(img)
         else:
             self.last, self.pts, self.key_pts = img, q[fine], before
@@ -227,11 +251,12 @@ class Moves(object):
 
 
 class Eyes(object):
-    """Watches the camera while he moves, for the map."""
+    """Watches one camera while he moves, for the map. back: it looks backward."""
 
-    def __init__(self, frame, moving):
+    def __init__(self, frame, moving, back=False):
+        self.back = back
         self.frame, self.moving = frame, moving     # () -> (number, picture) or None; whether he may be moving
-        self.m = Moves() if cv2 is not None else None
+        self.m = Moves(lambda: simulator.mount(back)) if cv2 is not None else None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._taken, self._at, self._way = (0.0, 0.0, 0.0), 0.0, True
@@ -271,6 +296,22 @@ class Eyes(object):
                 self.m.lost()
                 self._stop.wait(5)
 
+    def places(self):
+        """[(right, forward, up, error)] measured since the last call, from where he stood at the last take()."""
+        if self.m is None:
+            return []
+        with self._lock:
+            got, self.m.places = self.m.places, []
+            x0, y0, h0 = self._taken
+            out = []
+            for (x, y, h), spots in got:
+                c, s = math.cos(h - h0), math.sin(h - h0)
+                dx, dy = x - x0, y - y0
+                r0, f0 = dx * math.cos(h0) - dy * math.sin(h0), dx * math.sin(h0) + dy * math.cos(h0)
+                side = -1 if self.back else 1       # to the camera's right and ahead of it is to his left and behind him
+                out += [(side * (r0 + r * c + f * s), side * (f0 - r * s + f * c), up, err) for r, f, up, err in spots]
+            return out
+
     def see(self, img, afresh=False):
         with self._lock:
             if afresh:
@@ -290,4 +331,5 @@ class Eyes(object):
             if not self.m.good or time.monotonic() - self._at > GAP_S:
                 return None
             dx, dy = self.m.x - x, self.m.y - y
-            return dx * math.cos(h) - dy * math.sin(h), dx * math.sin(h) + dy * math.cos(h), self.m.h - h, self._way
+            side = -1 if self.back else 1
+            return side * (dx * math.cos(h) - dy * math.sin(h)), side * (dx * math.sin(h) + dy * math.cos(h)), self.m.h - h, self._way

@@ -19,6 +19,7 @@ body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-syste
 .video { flex-shrink: 0; }
 .video-stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
 .video-stage img { width: 100%; max-height: 75vh; object-fit: contain; display: block; }
+#camSwap { position: absolute; right: 8px; bottom: 8px; line-height: 1.3; background: rgba(18,22,27,0.8); }
 .video-stage svg#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
 .pill { background: #1b2129; border: 1px solid #2c3642; border-radius: 999px; padding: 4px 10px; font-size: 13px; }
@@ -322,6 +323,7 @@ body.help-open .wrap { display: none; }
     <div class="video-stage">
       <img id="cam" src="/video_feed" alt="camera">
       <svg id="overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+      <button class="mini" id="camSwap" onclick="camSwap()" style="display:none;"></button>
     </div>
   </div>
   <div class="phonetabs" id="phoneTabs" role="tablist">
@@ -463,6 +465,7 @@ body.help-open .wrap { display: none; }
       <div class="row" id="mapLook"><select id="mapWho" aria-label="Which API looks at the picture"></select><button id="mapGo" onclick="mapPost({action: 'look', provider: document.getElementById('mapWho').value})">Look around</button></div>
       <div class="setrow"><label for="mapAuto">Look again after he has moved<span class="small">Sends one picture each time he stops somewhere new</span></label><input type="checkbox" id="mapAuto" onchange="mapPost({action: 'auto', on: this.checked})"></div>
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
+      <div class="small" id="mapClose"></div>
       <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Red posts show what it measures. It does not stop him or steer him yet</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
       <div id="laserSet" style="display:none;">
         <div class="robotSlide"><label class="small" for="laserTurn">Turned <span id="laserTurnVal">0</span>°</label><input id="laserTurn" type="range" min="-180" max="180" step="1" value="0" oninput="document.getElementById('laserTurnVal').innerText = this.value" onchange="mapPost({action: 'laser', turn: +this.value})"></div>
@@ -515,6 +518,11 @@ body.help-open .wrap { display: none; }
     <div class="setcard">
       <strong>Camera</strong>
       <div class="setrow" id="cameraRow"><label for="cameraPick">Use</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
+      <div id="secondRows" style="display:none;">
+        <div class="setrow"><label for="secondPick">Second camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
+        <div class="setrow"><label for="secondBack">It is mounted looking backward<span class="small">Tick this once it is. He then uses it to measure his moves and what is behind him</span></label><input type="checkbox" id="secondBack" onchange="secondSet({points: this.checked ? 'back' : ''})"></div>
+        <div class="setrow"><label for="secondFlip">Turn its picture upside down</label><input type="checkbox" id="secondFlip" onchange="secondSet({flip: this.checked})"></div>
+      </div>
     </div>
     <div class="setcard">
       <div class="row" style="margin:0; flex-wrap:wrap;"><strong style="flex:1;">Models</strong>
@@ -549,6 +557,7 @@ body.help-open .wrap { display: none; }
     <div class="small" id="updLast"></div>
     <div id="updBody"></div>
     <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
+      <button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button>
       <button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button>
       <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
       <span class="small">Shut it down before you switch its power off.</span>
@@ -849,8 +858,9 @@ function cameraLoad() {
   if (agentStopped || document.hidden) return;
   fetch('/api/camera').then(function(r) { return r.json(); }).then(function(s) {
     var sig = JSON.stringify(s), pick = document.getElementById('cameraPick');
-    if (sig === cameraSig || document.activeElement === pick) return;
+    if (sig === cameraSig || document.activeElement === pick || document.activeElement === document.getElementById('secondPick')) return;
     cameraSig = sig;
+    secondShow(s);
     pick.innerHTML = '';
     var known = false;
     s.cameras.forEach(function(c) {
@@ -862,6 +872,38 @@ function cameraLoad() {
     if (!known) pick.selectedIndex = -1;
     document.getElementById('cameraRow').style.display = s.cameras.length ? '' : 'none';
   }).catch(function() {});
+}
+var camSecond = false;
+function secondShow(s) {
+  var c = s.second, pick = document.getElementById('secondPick'), others = s.cameras.filter(function(x) { return x.id !== s.camera; });
+  document.getElementById('secondRows').style.display = c && (others.length || c.live) ? '' : 'none';
+  simBehind = !!(c && c.points === 'back');
+  if (!c) return;
+  pick.innerHTML = '';
+  [{id: 'auto', name: 'Whichever is there'}].concat(others, [{id: 'off', name: 'Off'}]).forEach(function(x) {
+    var o = document.createElement('option');
+    o.value = x.id; o.innerText = x.name; o.selected = x.id === c.camera;
+    pick.appendChild(o);
+  });
+  document.getElementById('secondNote').innerText = c.live ? 'Working: ' + (c.name || 'camera') : c.camera === 'off' ? '' : c.error || 'No picture yet';
+  document.getElementById('secondBack').checked = c.points === 'back';
+  document.getElementById('secondFlip').checked = c.flip;
+  document.getElementById('camSwap').style.display = c.live ? '' : 'none';
+  if (camSecond && !c.live) camSwap();
+  camLabel();
+}
+var simBehind = false;
+function secondSet(v) {
+  document.getElementById('secondPick').blur();
+  postJSON('/api/camera', {second: v}).then(function(res) { if (!res.ok) alert(res.error); }).catch(function(e) { alert('Could not change the camera: ' + e); })
+    .then(function() { cameraSig = ''; simFieldSig = ''; cameraLoad(); });
+}
+function camLabel() { document.getElementById('camSwap').innerText = camSecond ? 'Main camera' : simBehind ? 'Look behind' : 'Second camera'; }
+function camSwap() {
+  camSecond = !camSecond;
+  document.getElementById('cam').src = '/video_feed' + (camSecond ? '?second=' : '?main=') + Date.now();
+  document.getElementById('overlay').style.display = camSecond ? 'none' : '';     // the marks belong to the main picture
+  camLabel();
 }
 function cameraChoose(id) {
   document.getElementById('cameraPick').blur();
@@ -1498,24 +1540,26 @@ function powerOff() {
   }).catch(function(e) { alert('No answer from the TX1, so it may not be shutting down: ' + e); });
 }
 
-function reboot() {
+function reboot(robotOnly) {
   if (agentStopped) return;
-  if (!window.confirm('Restart the TX1? The robot stops and is released, and a training run in progress is cut short. It takes a few minutes.')) return;
-  postJSON('/api/reboot', {}).then(function(res) {
+  var what = robotOnly ? 'The robot' : 'The TX1';
+  if (!window.confirm((robotOnly ? 'Restart the robot? This restarts his software and the base controller. The TX1 stays on.' : 'Restart the TX1?') +
+      ' The robot stops and is released, and a training run in progress is cut short. It takes ' + (robotOnly ? 'a minute or two.' : 'a few minutes.'))) return;
+  postJSON(robotOnly ? '/api/restart' : '/api/reboot', {}).then(function(res) {
     if (!res.ok) { alert(res.error || 'Could not restart.'); return; }
     var banner = document.getElementById('exitBanner'), begun = Date.now();
     showStopped();
-    if (!res.autostart) { banner.innerText = 'The TX1 is restarting. Twisty is not set to start by himself, so he has to be started by hand afterwards.'; return; }
-    banner.innerText = 'The TX1 is restarting. This page comes back by itself in a few minutes.';
+    if (!robotOnly && !res.autostart) { banner.innerText = 'The TX1 is restarting. Twisty is not set to start by himself, so he has to be started by hand afterwards.'; return; }
+    banner.innerText = what + ' is restarting. This page comes back by itself in ' + (robotOnly ? 'a minute or two.' : 'a few minutes.');
     (function look() {
       setTimeout(function() {
-        if (Date.now() - begun > 480000) banner.innerText = 'The TX1 has not come back after 8 minutes. Check that it is on and on the Wi-Fi. This page keeps trying.';
+        if (Date.now() - begun > 480000) banner.innerText = what + ' has not come back after 8 minutes. Check that the TX1 is on and on the Wi-Fi. This page keeps trying.';
         var give = window.AbortController ? new AbortController() : null;
         if (give) setTimeout(function() { give.abort(); }, 5000);
         fetch('/api/update', give ? {signal: give.signal} : {}).then(function(r) { if (!r.ok) throw 0; location.reload(); }).catch(look);
       }, Date.now() - begun < 1000 ? 15000 : 4000);
     })();
-  }).catch(function(e) { alert('No answer from the TX1, so it may not be restarting: ' + e); });
+  }).catch(function(e) { alert('No answer from the TX1, so nothing may be restarting: ' + e); });
 }
 
 // ---- Help: what he understands, and commands the operator makes up
@@ -3095,7 +3139,7 @@ setInterval(robotPoll, 1000);
 setDesktopTab(storedDesktopTab(), false);
 // ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
 var simState = null, simShown = null, simTrail = [], simHolds = {}, simMode = 'follow', simBusy = false;
-var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '';
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '';
 function simVisible() {
   var el = document.getElementById('sim');
   return !!el && el.offsetParent !== null && !document.hidden && !agentStopped;
@@ -3123,11 +3167,12 @@ function simSay() {
   box.select();
 }
 function simFields(fields) {
-  var box = document.getElementById('simFields'), made = document.getElementById('simRoom'), sig = JSON.stringify(fields);
+  var box = document.getElementById('simFields'), made = document.getElementById('simRoom'), sig = JSON.stringify(fields) + simBehind;
   if (sig === simFieldSig || box.contains(document.activeElement) || made.contains(document.activeElement)) return;
   simFieldSig = sig;
   box.innerHTML = made.innerHTML = '';
   fields.forEach(function(f) {
+    if (f.key.indexOf('back_') === 0 && !simBehind) return;
     var row = document.createElement('div'), label = document.createElement('label'), hint = document.createElement('span'), input = document.createElement('input');
     row.className = 'setrow';
     label.htmlFor = input.id = 'simField_' + f.key;
@@ -3452,6 +3497,7 @@ function mapTake(st) {
   document.getElementById('mapGo').disabled = st.busy;
   document.getElementById('mapAuto').checked = st.auto;
   laserTake(st.laser);
+  document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;
   document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'camera' ? 'Last move: seen by the camera' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
   var who = document.getElementById('mapWho'), able = (apiProviders || []).filter(function(p) { return p.ready; }), sig = able.map(function(p) { return p.id; }).join();
@@ -3693,7 +3739,7 @@ function simPicture(mode, x, y, w, h) {
     simDrawMesh('wheel', simMul(me, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
   });
   gl.depthMask(false);        // see-through last
-  if (simMap && mode !== 'eyes') { simDrawMesh('laser', me, 0.85); simDrawMesh('sight', me, 0.13); }
+  if (simMap && mode !== 'eyes') { simDrawMesh('laser', me, 0.85); simDrawMesh('near', me, 0.6); simDrawMesh('sight', me, 0.13); }
   simGl.things.forEach(function(t) { if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
   gl.depthMask(true);
 }
@@ -3741,6 +3787,20 @@ function simFrame() {
     }
     simPut('trail', line.v);
     simDrawn = '';
+  }
+  var close = simMap && st.near ? st.near : null, closeSig = JSON.stringify(close);
+  if (closeSig !== simNear) {
+    simNear = closeSig; simDrawn = '';
+    var tiles = new SimMesh(), cn = close ? Math.cos(close.turn) : 1, sn = close ? Math.sin(close.turn) : 0;
+    var tile = function(p, z, h, part, color) {      // the squares lie as he first stood, not as he stands now
+      var e = close.cell / 2 * part;
+      tiles.slab([[-e, -e], [e, -e], [e, e], [-e, e]].map(function(q) { return [p[0] + q[0] * cn - q[1] * sn, p[1] + q[0] * sn + q[1] * cn, z]; }), [0, 0, h], color);
+    };
+    if (close) {
+      close.free.forEach(function(p) { tile(p, 0.004, 0.004, 0.92, [0.15, 0.62, 0.36]); });
+      close.stands.forEach(function(p) { tile(p, 0.01, Math.max(0.05, p[2]), 0.8, [1, 0.6, 0.15]); });
+    }
+    simPut('near', tiles.v);
   }
   var laser = simMap && st.laser ? st.laser.dots : [], seen = JSON.stringify(laser);
   if (seen !== simLaser) {

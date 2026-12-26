@@ -294,6 +294,17 @@ def status(fetch=False, firmware=None):
     return out
 
 
+def request_restart():
+    """Only start the agent again. The caller shuts it down when this returns ok."""
+    if os.environ.get("AGENT_CAN_UPDATE") != "1":
+        return {"ok": False, "error": "Start the agent with: bash jetson-native/run.sh   to restart from here."}
+    try:
+        write_json(REQUEST, {"restart": True})
+    except (OSError, IOError) as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True}
+
+
 def request(pull, scripts):
     """Write the request. The caller shuts the agent down when this returns ok."""
     if os.environ.get("AGENT_CAN_UPDATE") != "1":
@@ -443,6 +454,8 @@ def pull(repo, progress):
 def apply():
     req = read_json(REQUEST)
     remove(REQUEST)             # first, so that a crash here can't repeat it for ever
+    if req.get("restart"):
+        return
     progress = Progress()
     progress.serve(int(os.environ.get("AGENT_PORT", "8888")))
     problems, done = [], []

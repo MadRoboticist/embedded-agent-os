@@ -13,6 +13,7 @@ TX1 local agent web UI + API on port 8888.
   POST /api/models    save the Grok / Claude model picks (never calls them)
   POST /api/poweroff  the same, then switch the TX1 off
   POST /api/reboot    the same, then restart the TX1
+  POST /api/restart   the same, then restart the base controller and the agent; the TX1 stays on
   POST /api/shutdown  Exit button: cancel training, stop llama-server, release camera, exit
   GET  /api/conversations        list saved conversations (newest first)
   GET  /api/conversation[?id=]   full saved conversation (default: active)
@@ -59,6 +60,7 @@ import robot_language
 import robot_service
 import simulator
 import awareness
+import lidar
 import planner
 import speech
 import update
@@ -71,6 +73,9 @@ HISTORY = []
 HISTORY_LOCK = threading.Lock()
 HISTORY_MAX = 200
 LAST_CONTEXT = {"context_messages": 0, "history_messages_used": 0}
+# questions for the camera that looks backward
+BEHIND = re.compile(r"\b(?:behind (?:you|him|twisty)|in back of (?:you|him)|(?:back|rear|native|built-?in|second|backward) (?:facing )?camera)\b", re.I)
+SENSORS = re.compile(r"^(?:(?:hey |ok )?twisty,? )?(?:what|which) (?:sensors?|cameras?)(?: and (?:sensors?|cameras?))? (?:do|can|are|does)\b[a-z ]*\??$", re.I)
 OVERLAYS = []
 OVERLAY_LOCK = threading.Lock()
 SCENE_GRAPH = scene_graph.SceneGraph()
@@ -176,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_html(load_web_ui())
             return
         if path == "/video_feed":
-            self._stream()
+            self._stream("second" in self.path)
             return
         if path == "/api/train/status":
             job = None
@@ -213,7 +218,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, img, "image/jpeg")
             return
         if path == "/api/camera":
-            self._json(VISION.cameras() if VISION else {"cameras": [], "camera": None})
+            second = VISION.second if VISION else None
+            self._json(dict(VISION.cameras() if VISION else {"cameras": [], "camera": None}, second=second.state() if second else None))
             return
         if path == "/api/commands":
             lis = speech.LISTENER
@@ -316,6 +322,10 @@ class Handler(BaseHTTPRequestHandler):
                        else {"ok": False, "error": "The recorder is not running."})
             return
         if path == "/api/camera":
+            if isinstance(data.get("second"), dict) and VISION and VISION.second:
+                why = VISION.second.change(data["second"])
+                self._json({"ok": not why, "error": why})
+                return
             self._json(VISION.choose(data.get("camera")) if VISION else {"ok": False, "error": "The camera is not running."})
             return
         if path == "/api/commands":
@@ -387,6 +397,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/reboot":
             self._poweroff("reboot")
+            return
+        if path == "/api/restart":
+            self._poweroff("restart")
             return
         if path == "/api/shutdown":
             self._shutdown()
@@ -506,6 +519,8 @@ class Handler(BaseHTTPRequestHandler):
         reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
         if reply is None and awareness.MAP is not None and not (data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")):
             reply, how = awareness.MAP.chat(text), "his map"
+        if reply is None and SENSORS.match(text.strip()):
+            reply, how = _sensors(), "his sensors"
         if reply is None:
             return False
         note_activity()
@@ -602,6 +617,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "JSON only"}, 415)
         elif svc is not None and (svc.agent_moving() or svc.human_control() is not None):
             self._json({"ok": False, "error": "The robot is being driven. Stop first."})
+        elif what == "restart":
+            res = update.request_restart()
+            if res["ok"]:
+                self._shutdown(reset_base=True)
+            else:
+                self._json(res)
         elif not (update.service_can_power() or update.can_sudo()):
             self._json({"ok": False, "error": "Twisty may not do this yet. Restart the TX1 once from its own screen (power symbol at the top right). "
                         "After that this button works." if os.path.exists(update.UNIT) else "This needs your password. In a terminal run: sudo " + what})
@@ -609,10 +630,10 @@ class Handler(BaseHTTPRequestHandler):
             POWEROFF[0] = what
             self._shutdown()
 
-    def _shutdown(self):
+    def _shutdown(self, reset_base=False):
         """Exit button: stop training, llama-server and the camera, then exit the agent."""
         speech.stop()
-        robot_service.stop()
+        robot_service.stop(reset_base)
         awareness.stop()
         try:
             stopped = lora_trainer.cancel_all_processes(stop_llama=True)
@@ -637,7 +658,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         schedule_exit(SERVER)
 
-    def _stream(self):
+    def _stream(self, second=False):
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
         self.send_header("Cache-Control", "no-store")
@@ -645,7 +666,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             while not SHUTTING_DOWN.is_set():
-                jpg = VISION.get_latest_jpeg() if VISION else None
+                if second:
+                    jpg = VISION.second.jpeg(640, 70) if VISION and VISION.second else None
+                    if jpg is None:         # the page goes back to the main one
+                        return
+                else:
+                    jpg = VISION.get_latest_jpeg() if VISION else None
                 if jpg is None and VISION is not None:
                     jpg = VISION.placeholder_jpeg()
                 if jpg:
@@ -686,7 +712,15 @@ class Handler(BaseHTTPRequestHandler):
         if sg_summary:
             dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
             dets["scene_graph"] = sg_summary
+        second = getattr(VISION, "second", None)
+        behind = second.jpeg() if second and BEHIND.search(text) and second.set["points"] == "back" else None
+        if behind:                      # the boxes belong to the other picture
+            img, dets = behind, {"detections": [], "scene_graph": "This picture is from the camera that looks backward: it shows what is behind the robot."}
+            sg_summary = dets["scene_graph"]
         around = awareness.MAP.summary() if awareness.MAP else ""
+        close = awareness.MAP.close_words() if awareness.MAP else ""
+        if close:
+            around = (around + ". " if around else "") + "Measured close to him: " + close
         if around:
             dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
             dets["scene_graph"] = (sg_summary + "\n" if sg_summary else "") + "From his map, may be out of view: " + around
@@ -732,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
         result["seconds"] = int(round(time.monotonic() - started))
         if result.get("clear_overlay"):
             set_overlays([])
-        elif result.get("overlays"):
+        elif result.get("overlays") and not behind:
             set_overlays(result["overlays"])
         if result.get("reply"):
             if is_active:
@@ -1636,6 +1670,8 @@ def stop_camera():
     if v is None:
         return False
     try:
+        if v.second is not None:
+            v.second.stop()
         v.stop()
         return True
     except Exception:
@@ -1862,6 +1898,23 @@ def _grab_camera_jpeg():
     except Exception:
         jpg = None
     return jpg or None
+
+
+def _sensors():
+    """What he can sense with at this moment, in words."""
+    out = []
+    if VISION:
+        s = VISION.second.state() if VISION.second else {}
+        out.append("the main camera" if VISION.camera_ok else "the main camera (no picture now)")
+        if s.get("live"):
+            out.append("the %s, %s" % (s["name"].lower() or "second camera", "looking backward" if s["points"] == "back" else "which nobody has told me the direction of"))
+    if lidar.SCANNER and lidar.SCANNER.set["on"]:
+        out.append("the laser scanner" + ("" if lidar.SCANNER.dots() else " (it measures nothing now)"))
+    if speech.LISTENER is not None and speech.LISTENER.mic:
+        out.append("the microphone")
+    if _wheels_told() is not None:
+        out.append("what the wheels are told to do")
+    return "I can use " + "; ".join(out) + "." if out else "I have no working sensor now."
 
 
 def _wheels_told():
@@ -2153,7 +2206,10 @@ def main():
     VISION.start()
     if robot_service.SERVICE is not None:
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg)
-    awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame)
+    second = vision_detector.get_second()
+    second.start()
+    awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
+                    lambda: second.jpeg() if second.behind() else None)
     simulator.practice_in(awareness.MAP.for_simulator)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:

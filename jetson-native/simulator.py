@@ -44,6 +44,10 @@ FIELDS = [
     ("camera", "Camera height", "in", INCH, 45, 4, 90),
     ("tilt", "Camera points down by", "degrees", 1, 15, -45, 80),
     ("fov", "Camera sees, side to side", "degrees", 1, 60, 20, 150),
+    ("back_camera", "Back camera height", "in", INCH, 30, 4, 90),
+    ("back_tilt", "Back camera points down by", "degrees", 1, 0, -45, 80),
+    ("back_fov", "Back camera sees, side to side", "degrees", 1, 60, 20, 150),
+    ("back_off", "Back camera, behind the middle of the big wheels", "in", INCH, 6, -40, 60),
     ("speed", "Forward speed at setting 14", "feet a second", FOOT, 5.9, 0.2, 15),
     ("turn", "Turning speed at setting 14", "degrees a second", 1, 90, 5, 360),
     ("room_w", "Made-up room, side to side", "ft", FOOT, 16, 10, 60),
@@ -381,6 +385,14 @@ def sizes():
 def camera_ahead():
     """How far his camera is in front of the big wheels' axle, as drawn."""
     return 0.05 * size("axle") / 0.52
+
+
+def mount(back=False):
+    """How a camera sits: height, how far it points down and how wide it sees in degrees, how far it is from the
+    axle in the direction it looks, and whether that is backward."""
+    if back:
+        return {"camera": size("back_camera"), "tilt": size("back_tilt"), "fov": size("back_fov"), "ahead": size("back_off"), "back": True}
+    return {"camera": size("camera"), "tilt": size("tilt"), "fov": size("fov"), "ahead": camera_ahead(), "back": False}
 
 
 def request(data=None):

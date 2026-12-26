@@ -46,17 +46,27 @@ FLOOR, WALL, BOX = pattern(60), pattern(35), pattern(70)
 BOXES = [(-2.4, -1.5, 0.5, 2.4, 0.8), (1.3, 2.4, 1.2, 1.9, 0.75), (-0.4, 0.1, 3.2, 3.6, 0.5)]
 ROOM = (-2.6, 2.6, -2.2, 4.4)
 ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
-F = W / 2 / math.tan(FOV / 2)
-a, b = (xs - W / 2) / F, (ys - H / 2) / F
-RIGHT, FORWARD, UP = a, math.cos(TILT) - b * math.sin(TILT), -math.sin(TILT) - b * math.cos(TILT)
+
+
+def rays(tilt, fov):
+    f = W / 2 / math.tan(fov / 2)
+    a, b = (xs - W / 2) / f, (ys - H / 2) / f
+    return a, math.cos(tilt) - b * math.sin(tilt), -math.sin(tilt) - b * math.cos(tilt)
+
+
+RAYS = rays(TILT, FOV)
 
 
 def look(tex, u, v):
     return tex[(v * 200).astype(int) & 1023, (u * 200).astype(int) & 1023]
 
 
-def picture(x, y, h, arm=True, light=1.0, person=None):
+def picture(x, y, h, arm=True, light=1.0, person=None, mount=None):
     """What he sees with the middle of his axle at x, y, facing h clockwise from +y."""
+    (RIGHT, FORWARD, UP), HIGH, AHEAD = RAYS, globals()["HIGH"], globals()["AHEAD"]
+    if mount:
+        (RIGHT, FORWARD, UP), HIGH, AHEAD = rays(math.radians(mount["tilt"]), math.radians(mount["fov"])), mount["camera"], mount["ahead"]
+        h += math.pi if mount["back"] else 0
     dx, dy = RIGHT * math.cos(h) + FORWARD * math.sin(h), -RIGHT * math.sin(h) + FORWARD * math.cos(h)
     cx, cy = x + AHEAD * math.sin(h), y + AHEAD * math.cos(h)
     far, img = np.full((H, W), 1e9, np.float32), np.zeros((H, W), np.float32)

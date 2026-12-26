@@ -41,6 +41,8 @@ class H(BaseHTTPRequestHandler):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
         if d.get("check"): self.out(update.status(fetch=True, firmware=d.get("fw"))); return
         if d.get("dot"): self.out({"n": update.WAITING[0]}); return
+        if d.get("restart"):
+            r = update.request_restart(); self.out(r); threading.Thread(target=self.server.shutdown).start(); return
         if d.get("page"): self.out(update.update_page()); return
         r = update.request(d.get("pull"), d.get("scripts")); self.out(r)
         if r["ok"]: threading.Thread(target=self.server.shutdown).start()
@@ -162,6 +164,10 @@ try:
     check("code pulled by hand still needs the restart", not get("/", {"check": 1})["page_only"])
     get("/", {"pull": True})
     check("which works as before", wait(lambda: get().get("boot", boot) != boot) and get()["v"] == "2" and get()["page_only"])
+
+    boot, before = get()["boot"], get()["last"]
+    get("/", {"restart": 1})
+    check("Restart robot: it comes back by itself, nothing else changes", wait(lambda: get().get("boot", boot) != boot) and get()["last"] == before, (before, get().get("last")))
 
     s = get("/", {"check": 1})
     check("no arduino-cli: says so and refuses", "arduino-cli" in mega(s)["why"] and not get("/", {"pull": False, "scripts": ["mega"]})["ok"], mega(s))

@@ -615,6 +615,32 @@ svc.stop()
 check("shutdown sends stop and closes the port", mega.sent[-1] == (0, 0) and mega.ser is None)
 
 
+class Port(object):
+    """Notes what is done to the line that resets the Mega."""
+    did = []
+
+    def __setattr__(self, name, value):
+        self.did.append((name, value, mega.sent[-1:]))
+
+    def flush(self):
+        self.did.append(("flush",))
+
+
+for again in (False, True):
+    mega = FakeMega()
+    mega.ser, Port.did = Port(), []
+    s = robot_service.RobotService(base_factory=lambda port: mega, find_port=lambda: "fake").start()
+    for _ in range(100):
+        if s._base is not None:
+            break
+        time.sleep(0.02)
+    s.stop(reset_base=again)
+    if again:
+        check("Restart robot: he stops first, then the Mega restarts", Port.did == [("flush",), ("dtr", False, [(0, 0)]), ("dtr", True, [(0, 0)])] and mega.ser is None, Port.did)
+    else:
+        check("a plain exit doesn't restart the Mega", Port.did == [] and mega.ser is None, Port.did)
+
+
 class Refused(FakeMega):
     error = OSError(13, "could not open port")
 

@@ -51,6 +51,8 @@ NMS_THRESH = float(os.environ.get("DETECTOR_NMS", "0.45"))
 
 
 CHOICE_PATH = os.path.join(WEIGHTS_ROOT, "camera.json")
+SECOND_PATH = os.path.join(WEIGHTS_ROOT, "camera2.json")
+SECOND_RETRY_S = 20.0
 SYS_VIDEO = "/sys/class/video4linux"
 
 
@@ -397,6 +399,46 @@ def garbled(frame):
         return False
 
 
+def open_camera(label, device=None):
+    """(capture, first picture, "") or (None, None, why). device: the number of a USB camera, None for the built-in one."""
+    import cv2
+    cap = None
+    try:
+        if device is None:
+            cap = cv2.VideoCapture(CSI_PIPELINE, cv2.CAP_GSTREAMER)
+        else:
+            cap = cv2.VideoCapture(cv2.CAP_V4L2 + device)
+            # Compressed: a raw picture takes most of the USB bandwidth, which the microphone shares.
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_FPS, 15)
+        if cap.isOpened():
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                return cap, frame, ""
+        why = "gives no picture"
+    except Exception as e:
+        why = str(e)
+    if cap is not None:
+        cap.release()
+    return None, None, "%s: %s" % (label, why)
+
+
+def small_jpeg(frame, max_width=512, quality=80):
+    try:
+        import cv2
+    except Exception:
+        return None
+    h, w = frame.shape[:2]
+    if max_width and w > int(max_width):
+        scale = float(max_width) / float(w)
+        nh = max(1, int(round(h * scale)))
+        frame = cv2.resize(frame, (int(max_width), nh), interpolation=cv2.INTER_AREA)
+    ok, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    return jpg.tobytes() if ok else None
+
+
 class VisionSystem(object):
     def __init__(self, engine_path=ENGINE_PATH):
         self.engine_path = engine_path
@@ -419,6 +461,7 @@ class VisionSystem(object):
         self._cap = None
         self._cap_lock = threading.Lock()
         self._switch = False
+        self.second = None                  # the SecondCamera, if there is one
         self._wake = threading.Event()      # ends a wait early: stop, or another camera
         try:
             saved = json.loads(_sys_text(CHOICE_PATH) or "{}")
@@ -492,6 +535,8 @@ class VisionSystem(object):
             return {"ok": False, "error": "That camera is not connected."}
         if camera != self.choice:
             self.choice, self.choice_name = camera, found[0]["name"]
+            if self.second is not None:
+                self.second.let_go(camera)
             self._switch = True
             self._wake.set()
         try:
@@ -527,29 +572,11 @@ class VisionSystem(object):
         return None, None, None
 
     def _try_camera(self, camera, label, device=None):
-        import cv2
-        cap = None
-        try:
-            if device is None:
-                cap = cv2.VideoCapture(CSI_PIPELINE, cv2.CAP_GSTREAMER)
-            else:
-                cap = cv2.VideoCapture(cv2.CAP_V4L2 + device)
-                # Compressed: a raw picture takes most of the USB bandwidth, which the microphone shares.
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                cap.set(cv2.CAP_PROP_FPS, 15)
-            if cap.isOpened():
-                ok, frame = cap.read()
-                if ok and frame is not None:
-                    return cap, camera, frame
-            why = "gives no picture"
-        except Exception as e:
-            why = str(e)
-        if cap is not None:
-            cap.release()
-        self.camera_error = (self.camera_error + ", " if self.camera_error else "") + "%s: %s" % (label, why)
-        return None, None, None
+        cap, frame, why = open_camera(label, device)
+        if cap is None:
+            self.camera_error = (self.camera_error + ", " if self.camera_error else "") + why
+            return None, None, None
+        return cap, camera, frame
 
     def _no_picture(self):
         """Never show or use an old frame as if it were live."""
@@ -713,19 +740,7 @@ class VisionSystem(object):
         """Return a clean, resized JPEG of the newest raw camera frame for VLM input."""
         with self.lock:
             frame = None if self.latest_frame is None else self.latest_frame.copy()
-        if frame is None:
-            return None
-        try:
-            import cv2
-        except Exception:
-            return None
-        h, w = frame.shape[:2]
-        if max_width and w > int(max_width):
-            scale = float(max_width) / float(w)
-            nh = max(1, int(round(h * scale)))
-            frame = cv2.resize(frame, (int(max_width), nh), interpolation=cv2.INTER_AREA)
-        ok, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
-        return jpg.tobytes() if ok else None
+        return None if frame is None else small_jpeg(frame, max_width, quality)
 
     def get_latest_detections(self):
         with self.lock:
@@ -754,7 +769,168 @@ class VisionSystem(object):
         return jpg.tobytes() if ok else None
 
 
-_VISION = None
+class SecondCamera(object):
+    """Every picture but the main one: a camera that the main view does not use, usually looking backward.
+    It only opens what the main view leaves free, and lets go when the main view wants it."""
+
+    def __init__(self, main):
+        self.main = main
+        self.lock = threading.Lock()
+        self.latest_frame, self.frame_seq = None, 0
+        self.camera, self.error, self.at = None, "", 0.0
+        self._quit, self._wake, self._let_go = threading.Event(), threading.Event(), threading.Event()
+        self._busy, self._refused = threading.Lock(), {}
+        self._thread = None
+        self.set = {"camera": "auto", "points": "", "flip": False}     # points: "" until somebody says it is mounted, "back"
+        try:
+            got = json.loads(_sys_text(SECOND_PATH) or "{}")
+            self.set.update((k, got[k]) for k in self.set if k in got and type(got[k]) is type(self.set[k]))
+        except (ValueError, TypeError):
+            pass
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="second-camera")
+        self._thread.daemon = True
+        self._thread.start()
+
+    def stop(self):
+        self._quit.set()
+        self._wake.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(3.0)
+
+    def change(self, data):
+        """{"camera": id, "auto" or "off", "points": "" | "back", "flip": bool}. None or what is wrong."""
+        new = dict(self.set)
+        if "camera" in data:
+            if data["camera"] not in ["auto", "off"] + [c["id"] for c in self.main.cameras()["cameras"]]:
+                return "That camera is not connected."
+            new["camera"] = data["camera"]
+        if "points" in data:
+            if data["points"] not in ("", "back"):
+                return "Unknown direction."
+            new["points"] = data["points"]
+        if "flip" in data:
+            new["flip"] = data["flip"] is True
+        self.set = new
+        self._refused.clear()
+        self._wake.set()
+        try:
+            with open(SECOND_PATH + ".tmp", "w") as f:
+                json.dump(new, f)
+            os.replace(SECOND_PATH + ".tmp", SECOND_PATH)
+        except (OSError, IOError) as e:
+            return "Changed, but not remembered for the next start: %s" % e
+        return None
+
+    def state(self):
+        live = self.frame() is not None
+        name = [c["name"] for c in self.main.cameras()["cameras"] if c["id"] == self.camera]
+        return dict(self.set, live=live, using=self.camera if live else None, name=name[0] if live and name else "", error=self.error)
+
+    def _wanted(self):
+        """The camera to use now, or None."""
+        main = self.main
+        if self.set["camera"] == "off" or not main.running:
+            return None
+        if main.choice is None and not main.camera_ok:
+            return None                 # the main view is still looking for one, it comes first
+        taken = main.choice or main.camera_source
+        ids = [c["id"] for c in usb_cameras()] + (["csi"] if main.csi_seen or has_csi() else [])
+        if self.set["camera"] != "auto":
+            ids = [c for c in ids if c == self.set["camera"]]
+        now = time.monotonic()
+        ids = sorted((c for c in ids if c != taken and self._refused.get(c, 0) < now), key=lambda c: c != "csi")
+        return self.camera if self.camera in ids else ids[0] if ids else None
+
+    def let_go(self, camera):
+        """The main view is about to open this one."""
+        if self.camera == camera and self._thread is not None:
+            self._let_go.clear()
+            self._wake.set()
+            self._let_go.wait(3.0)
+
+    def _run(self):
+        cap, bad = None, 0
+        try:
+            while not self._quit.is_set():
+                want = self._wanted()
+                if cap is not None and want != self.camera:
+                    cap.release()
+                    cap = None
+                    self._nothing()
+                self._let_go.set()
+                if cap is None:
+                    if want is not None:
+                        device = [c["device"] for c in usb_cameras() if c["id"] == want]
+                        got, frame, self.error = open_camera("Second camera", device[0] if device else None) if device or want == "csi" else (None, None, "")
+                        if got is None:
+                            self._refused[want] = time.monotonic() + SECOND_RETRY_S
+                        else:
+                            cap, self.camera = got, want
+                    if cap is None:
+                        self._wake.wait(2.0)
+                        self._wake.clear()
+                        continue
+                else:
+                    ok, frame = cap.read()
+                    if not ok or frame is None:
+                        cap.release()
+                        cap = None
+                        self._refused[self.camera] = time.monotonic() + 2.0
+                        self._nothing()
+                        continue
+                if garbled(frame):          # the main view restarts a camera for this; here a pause does
+                    bad += 1
+                    if bad >= 3:
+                        bad = 0
+                        cap.release()
+                        cap = None
+                        self._refused[self.camera] = time.monotonic() + GARBLED_CLOSED_S
+                        self._nothing()
+                    continue
+                bad = 0
+                if self.set["flip"]:
+                    frame = frame[::-1, ::-1].copy()
+                with self.lock:
+                    self.latest_frame, self.at = frame, time.monotonic()
+                    self.frame_seq += 1
+        except Exception as e:
+            self.error = "Second camera: %s" % e
+            print("[camera] %s" % self.error)
+        finally:
+            if cap is not None:
+                cap.release()
+            self._nothing()
+            self._let_go.set()
+
+    def _nothing(self):
+        self.camera = None
+        with self.lock:
+            self.latest_frame = None
+
+    def frame(self):
+        """(number, picture), or None. Never an old one."""
+        with self.lock:
+            return (self.frame_seq, self.latest_frame) if self.latest_frame is not None and time.monotonic() - self.at < 2.0 else None
+
+    def behind(self):
+        """The same, but only if it is known to look backward."""
+        return self.frame() if self.set["points"] == "back" else None
+
+    def jpeg(self, max_width=512, quality=80):
+        got = self.frame()
+        return small_jpeg(got[1], max_width, quality) if got else None
+
+
+_VISION = _SECOND = None
+
+
+def get_second():
+    global _SECOND
+    if _SECOND is None:
+        _SECOND = get_vision().second = SecondCamera(get_vision())
+    return _SECOND
 
 
 def get_vision():

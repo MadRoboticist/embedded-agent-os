@@ -151,6 +151,41 @@ check("no choice and no CSI: the USB camera is used", seen(b"4"))
 check("two of the same kind", ids() == ["usb:1111:2222", "usb:1111:2222#2"] and s.choose("usb:1111:2222#2")["ok"] and seen(b"5"), s.cameras())
 s.stop()
 
+# the second camera
+unplug(4), unplug(5)
+os.remove(v.CHOICE_PATH)
+plug(0, None, "", "", "vi-output, ov5693 6-0036")
+plug(6, "1-2", "046d", "0825", "UVC Camera")
+garbled, v.garbled = v.garbled, lambda f: False
+shape = lambda c: None if c is None else c.camera
+got = lambda: shape((two.frame() or (0, None))[1])
+s = v.VisionSystem()
+s.choose(cam)
+two = s.second = v.SecondCamera(s)
+s.start()
+two.start()
+check("the built-in camera runs beside the USB camera", seen(b"6") and wait(lambda: got() == "csi") and two.state()["live"], two.state())
+check("until it is said to look backward, it is only a picture", two.behind() is None and two.change({"points": "back"}) is None and two.behind() is not None)
+MOST[0] = 0
+check("the main view can take it", s.choose("csi")["ok"] and seen(b"csi") and MOST[0] <= 2, MOST)
+check("then the other one is the second", wait(lambda: got() == 6, 8), two.state())
+check("and back", s.choose(cam)["ok"] and seen(b"6") and wait(lambda: got() == "csi", 8), two.state())
+check("no camera is open twice", len(OPEN) == 2 and set(c.what for c in OPEN) == {"csi", 6}, [c.what for c in OPEN])
+check("off", two.change({"camera": "off"}) is None and wait(lambda: got() is None) and len(OPEN) == 1)
+check("nonsense is refused", two.change({"camera": "usb:9:9"}) and two.change({"points": "up"}))
+check("the settings survive a restart", v.SecondCamera(s).set == {"camera": "off", "points": "back", "flip": False})
+two.change({"camera": "auto"})
+wait(lambda: got() == "csi")
+unplug(0)
+check("gone: no old picture", wait(lambda: two.frame() is None))
+two.stop()
+s.stop()
+check("both let go", wait(lambda: OPEN == []))
+unplug(6)
+put(v.CHOICE_PATH, '{"id": "usb:1111:2222"}')
+plug(4, "1-1", "1111", "2222", "Cam A")
+v.garbled = garbled
+
 # a camera that starts with scrambled colors
 import numpy as np
 yy, xx = np.mgrid[0:480, 0:640]

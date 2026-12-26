@@ -93,6 +93,7 @@ class RobotService(object):
         self._quit = threading.Event()
         self._thread = None
         self._base = None
+        self._reset_base = False
         self._link = "not connected"
         self._stat = None
         self._stat_at = 0.0
@@ -120,10 +121,11 @@ class RobotService(object):
             self._thread.start()
         return self
 
-    def stop(self, wait_s=1.0):
-        """Stop the base and release the port."""
+    def stop(self, wait_s=1.0, reset_base=False):
+        """Stop the base and release the port. reset_base: and restart the Mega, as its reset button does."""
         with self._lock:
             self._release("Agent stopped")
+        self._reset_base = reset_base
         self._quit.set()
         self._wake.set()
         if self._thread is not None and self._thread is not threading.current_thread():
@@ -145,6 +147,17 @@ class RobotService(object):
             self._wake.clear()
         if self._base is not None:
             self._base.send_drive(0, 0, self.dial)
+            if self._reset_base:
+                try:
+                    ser = self._base.ser
+                    ser.flush()
+                    time.sleep(0.05)        # it has stopped
+                    ser.dtr = False
+                    time.sleep(0.1)
+                    ser.dtr = True          # this edge resets the board
+                    time.sleep(0.05)
+                except Exception as e:
+                    print("[robot] could not restart the Mega: %s" % e)
             self._base.close()
             self._base = None
 
@@ -716,8 +729,8 @@ def start():
     return SERVICE
 
 
-def stop():
+def stop(reset_base=False):
     drive_recorder.stop()
     motion_priority.stop()
     if SERVICE is not None:
-        SERVICE.stop()
+        SERVICE.stop(reset_base=reset_base)

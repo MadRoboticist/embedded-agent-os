@@ -262,6 +262,8 @@ def main():
     check("poweroff without passwordless sudo says what to do", not res["ok"] and "sudo poweroff" in res["error"] and child.poll() is None, res)
     os.remove(os.path.join(TMP_ROOT, "nosudo"))
     check("a form from another site can't do it", not power(kind="text/plain")["ok"] and not power("reboot", "text/plain")["ok"] and child.poll() is None)
+    res = power("restart")
+    check("Restart robot needs run.sh, which starts him again", not res["ok"] and "run.sh" in res["error"] and child.poll() is None, res)
     check("poweroff accepted", power()["ok"])
     try:
         rc = child.wait(15)

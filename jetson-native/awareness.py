@@ -23,6 +23,7 @@ import time
 
 import eyes
 import lidar
+import near
 import simulator
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
@@ -86,11 +87,16 @@ def jpeg_shape(jpeg):
 
 
 class Awareness(object):
-    def __init__(self, grab=None, wheels=None, tracks=None, ask=None, clock=time.time, seen=None):
+    def __init__(self, grab=None, wheels=None, tracks=None, ask=None, clock=time.time, seen=None, places=None, back=None, laser=None):
         self.grab = grab                # newest JPEG, or None
         self.wheels = wheels            # (x, y, dial) that the wheels are being told, or None if unknown
         self.tracks = tracks            # boxes of the detector
         self.seen = seen                # take() of eyes.Eyes: how he moved, by the camera
+        self.places = places            # () -> [(places measured by one camera, its mount)], see eyes.Eyes.places
+        self.back = back                # newest JPEG of the camera that looks backward, or None
+        self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
+        self.near = near.Near(clock)
+        self.view = simulator.mount()   # the camera that the picture at hand is from
         self.by = ""                    # what his last move was measured with: "camera" or "wheels"
         self.ask = ask                  # ask(provider, system, text, jpeg) -> dict
         self._clock = clock
@@ -152,6 +158,10 @@ class Awareness(object):
                 p["err"] = min(5.0, p["err"] + off * math.hypot(way, side) + 0.03 * abs(turn))
                 p["herr"] = min(1.5, p["herr"] + (0.2 if got is None or not self.m["watch"] else 0.03) * abs(turn) + 0.03 * abs(way))
                 self._still_since, self._changed = now, True
+                self.near.moved(side, way, turn, off >= 0.1)
+            for spots, view in self.places() if self.places else []:
+                if self.m["watch"]:
+                    self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"]))
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
                 if gone and not th["told"] and now - th["seen"] > gone:
@@ -195,8 +205,8 @@ class Awareness(object):
 
     def _ray(self, x, y, shape):
         """Direction of a point in the picture (percent), as parts to the right, forward and up."""
-        k = 2 * math.tan(math.radians(simulator.size("fov")) / 2)
-        tilt = math.radians(simulator.size("tilt"))
+        k = 2 * math.tan(math.radians(self.view["fov"]) / 2)
+        tilt = math.radians(self.view["tilt"])
         right, down = (x / 100.0 - 0.5) * k, (y / 100.0 - 0.5) * k * shape
         return right, math.cos(tilt) - down * math.sin(tilt), -math.sin(tilt) - down * math.cos(tilt)
 
@@ -205,13 +215,15 @@ class Awareness(object):
         r, f, u = self._ray(x, y, shape)
         if u > -0.05 or f <= 0.05:
             return None
-        k = simulator.size("camera") / -u
+        k = self.view["camera"] / -u
         return (r * k, f * k) if math.hypot(r * k, f * k) <= REACH_M else None
 
     def _place(self, right, forward):
         """From camera to map."""
         p = self.m["pose"]
-        forward += simulator.camera_ahead()
+        forward += self.view["ahead"]
+        if self.view["back"]:
+            right, forward = -right, -forward
         return (p["x"] + right * math.cos(p["h"]) + forward * math.sin(p["h"]), p["y"] - right * math.sin(p["h"]) + forward * math.cos(p["h"]))
 
     def _from_me(self, x, y):
@@ -242,7 +254,7 @@ class Awareness(object):
         got = []                                  # (distance, its error)
         if spot:
             d = math.hypot(*spot)
-            got.append((d, 0.1 + 0.05 * d * d / max(0.5, simulator.size("camera"))))
+            got.append((d, 0.1 + 0.05 * d * d / max(0.5, self.view["camera"])))
         if guess:
             d = guess * FOOT * self._scale()
             got.append((d, 0.15 + 0.4 * d))
@@ -254,7 +266,7 @@ class Awareness(object):
             return None
         a, b = self._ray(box[0], 50, shape), self._ray(box[2], 50, shape)
         wide = min(5.0, max(0.05, d * abs(math.atan2(b[0], b[1]) - math.atan2(a[0], a[1]))))
-        height = lambda y: simulator.size("camera") + d * self._ray(cx, y, shape)[2] / max(0.2, self._ray(cx, y, shape)[1])
+        height = lambda y: self.view["camera"] + d * self._ray(cx, y, shape)[2] / max(0.2, self._ray(cx, y, shape)[1])
         low = 0.0 if spot else max(0.0, height(box[3]))
         if low < 0.15 or t.get("on_floor") is True:
             low = 0.0
@@ -267,9 +279,16 @@ class Awareness(object):
         return {"cut": cut, "name": name, "right": middle * math.sin(bearing), "forward": middle * math.cos(bearing), "err": err, "w": wide, "l": depth, "h": tall, "z": low,
                 "bearing": bearing, "guess": guess * FOOT if guess else None, "near": d, "sure": _num(t.get("sure"), 0, 1) or 0.5}
 
-    def _see(self, things, walls, shape, by, full=False):
-        """Bring what one picture shows into the map. full: everything in view was listed."""
-        p, now = self.m["pose"], self._clock()
+    def _see(self, things, walls, shape, by, full=False, view=None):
+        """Bring what one picture shows into the map. full: everything in view was listed. view: how the camera sits."""
+        self.view = view or simulator.mount()
+        try:
+            return self._seen(things, walls, shape, by, full)
+        finally:
+            self.view = simulator.mount()
+
+    def _seen(self, things, walls, shape, by, full):
+        p, now, turned = self.m["pose"], self._clock(), math.pi if self.view["back"] else 0.0
         seen = [s for s in (self._measure(t, shape) for t in things[:40] if isinstance(t, dict)) if s]
         pairs, used = [], set()
 
@@ -302,14 +321,14 @@ class Awareness(object):
             if th is None:
                 if any(_same(w["name"], s["name"]) and math.hypot(w["x"] - x, w["y"] - y) < 0.9 for w in self.m["wrong"]) or len(self.m["things"]) >= MAX_THINGS:
                     continue
-                th = {"id": self.m["next"], "name": s["name"], "x": x, "y": y, "z": s["z"], "w": s["w"], "l": s["l"], "h": s["h"], "turn": p["h"] + s["bearing"],
+                th = {"id": self.m["next"], "name": s["name"], "x": x, "y": y, "z": s["z"], "w": s["w"], "l": s["l"], "h": s["h"], "turn": _turned(p["h"] + s["bearing"] + turned),
                       "err": err, "sure": s["sure"] * 0.6, "told": [], "by": by, "count": 1, "missed": 0}
                 self.m["next"] += 1
                 self.m["things"].append(th)
             else:
                 # Seeing it again from the same spot repeats the same mistake, so it makes him no surer.
                 was = th.get("from")
-                again = was is not None and math.hypot(p["x"] - was[0], p["y"] - was[1]) < 0.3 and abs(_turned(p["h"] - was[2])) < 0.2
+                again = was is not None and (was[3:] or [False])[0] == self.view["back"] and math.hypot(p["x"] - was[0], p["y"] - was[1]) < 0.3 and abs(_turned(p["h"] - was[2])) < 0.2
                 k = 0.2 if again else th["err"] ** 2 / (th["err"] ** 2 + err ** 2)
                 if "place" not in th["told"]:
                     th["x"] += k * (x - th["x"])
@@ -323,17 +342,17 @@ class Awareness(object):
                 if by == "look" and th["by"] == "detector" and "name" not in th["told"]:
                     th["name"], th["by"] = s["name"], by
             th.update(seen=now, missed=0)
-            th["from"] = [p["x"], p["y"], p["h"]]
+            th["from"] = [p["x"], p["y"], p["h"], self.view["back"]]
             if s["guess"]:
                 th["guess"] = {"said": s["guess"], "x": p["x"], "y": p["y"], "h": p["h"]}
             used.add(th["id"])
         if full:
-            half = math.radians(simulator.size("fov")) / 2
+            half = math.radians(self.view["fov"]) / 2
             for th in list(self.m["things"]):
                 d, b = self._from_me(th["x"], th["y"])
                 hidden = any(o["id"] in used and self._from_me(o["x"], o["y"])[0] < d - 0.3 and
                              abs(_turned(self._from_me(o["x"], o["y"])[1] - b)) < math.atan2(o["w"] / 2, max(0.3, d)) for o in self.m["things"])
-                if th["id"] in used or hidden or not 1.2 < d < 5.0 or abs(b) > half * 0.75:
+                if th["id"] in used or hidden or not 1.2 < d < 5.0 or abs(_turned(b - turned)) > half * 0.75:
                     continue
                 th["missed"] += 1
                 if not th["told"]:
@@ -409,8 +428,8 @@ class Awareness(object):
 
     # ------------------------------------------------------------- looking, with an API
 
-    def look(self, provider=None):
-        """Show the camera picture to the API once, in the background."""
+    def look(self, provider=None, asked=False):
+        """Show the camera picture to the API once, in the background. If the operator asks, the one from behind too."""
         with self._lock:
             if self.busy:
                 return {"ok": False, "error": "He is looking already."}
@@ -423,29 +442,37 @@ class Awareness(object):
             pose = dict(self.m["pose"])
             self.busy, self.note = True, "Looking..."
             self.m["looked"] = dict(x=pose["x"], y=pose["y"], h=pose["h"], t=self._clock())
-            half = math.radians(simulator.size("fov")) / 2 + 0.1
-            known = sorted(set(t["name"] for t in self.m["things"] if abs(self._from_me(t["x"], t["y"])[1]) < half))
-        t = threading.Thread(target=self._look, args=(provider, jpeg, pose, known), name="awareness-look")
+            views = [(jpeg, simulator.mount())]
+            behind = self.back() if self.back and asked else None
+            if behind:
+                views.append((behind, simulator.mount(True)))
+        t = threading.Thread(target=self._look, args=(provider, views, pose), name="awareness-look")
         t.daemon = True
         t.start()
         return {"ok": True}
 
-    def _look(self, provider, jpeg, pose, known):
-        text = "Map what this picture shows."
-        if known:
-            text += " Names used so far in this direction, for the same things if you see them: %s." % ", ".join(known[:20])
+    def _look(self, provider, views, pose):
         try:
-            got = self.ask(provider, SYSTEM, text, jpeg)
-            things, walls = got.get("things"), got.get("walls")
-            if not isinstance(things, list):
-                raise ValueError("the answer was not a list of things")
-            with self._lock:
-                p = self.m["pose"]
-                if math.hypot(p["x"] - pose["x"], p["y"] - pose["y"]) > 0.15 or abs(_turned(p["h"] - pose["h"])) > 0.1:
-                    self.note = "He moved while he was looking, so that look doesn't count."
-                    return
-                n = self._see(things, walls if isinstance(walls, list) else [], jpeg_shape(jpeg), "look", True)
-                self.note = "He recognized %d thing%s." % (n, "" if n == 1 else "s")
+            n = 0
+            for jpeg, view in views:
+                with self._lock:
+                    half = math.radians(view["fov"]) / 2 + 0.1
+                    known = sorted(set(t["name"] for t in self.m["things"] if abs(_turned(self._from_me(t["x"], t["y"])[1] - (math.pi if view["back"] else 0))) < half))
+                text = "Map what this picture shows."
+                if known:
+                    text += " Names used so far in this direction, for the same things if you see them: %s." % ", ".join(known[:20])
+                got = self.ask(provider, SYSTEM, text, jpeg)
+                things, walls = got.get("things"), got.get("walls")
+                if not isinstance(things, list):
+                    raise ValueError("the answer was not a list of things")
+                with self._lock:
+                    p = self.m["pose"]
+                    if math.hypot(p["x"] - pose["x"], p["y"] - pose["y"]) > 0.15 or abs(_turned(p["h"] - pose["h"])) > 0.1:
+                        self.note = "He moved while he was looking, so that look doesn't count."
+                        return
+                    n += self._see(things, walls if isinstance(walls, list) else [], jpeg_shape(jpeg), "look", True, view)
+                    pose = dict(p)              # what he knows may have corrected it
+            self.note = "He recognized %d thing%s%s." % (n, "" if n == 1 else "s", " ahead and behind him" if len(views) > 1 else "")
         except Exception as e:
             self.note = "Looking failed: %s" % str(e)[:200]
         finally:
@@ -550,6 +577,7 @@ class Awareness(object):
                 keep = self.m["ratios"], self.m["auto"], self.m["watch"]
                 self._empty()
                 self.m["ratios"], self.m["auto"], self.m["watch"] = keep
+                self.near.clear()
             else:
                 return "Unknown action."
             self._changed = True
@@ -568,6 +596,48 @@ class Awareness(object):
             "to the %s" % side if a < 120 else "behind me to the %s" % side if a < 165 else "behind me"
         return "%s %s %s" % ("about" if t["err"] < 0.6 else "maybe", "%d feet" % round(d) if d >= 1.5 else "a foot" if d > 0.4 else "right here,", where)
 
+    def close(self):
+        """near.around(), with the names that the map has for things, and the things that only the map knows."""
+        with self._lock:
+            laser, p = self.laser(), self.m["pose"]
+            out = self.near.around(laser)
+            known = []
+            for t in self.m["things"]:
+                if t["sure"] >= 0.5 and t["z"] < 1.2 and t["err"] < 1.0:
+                    dx, dy, c, s = t["x"] - p["x"], t["y"] - p["y"], math.cos(p["h"]), math.sin(p["h"])
+                    known.append((t, dx * c - dy * s, dx * s + dy * c))
+            for a in out:
+                a["name"] = ""
+                if a["state"] == "thing":
+                    hits = sorted((math.hypot(r - a["right"], f - a["forward"]) - max(t["w"], t["l"]) / 2, t["name"]) for t, r, f in known)
+                    if hits and hits[0][0] < 0.5:
+                        a["name"] = hits[0][1]
+            for t, r, f in known:
+                gap = max(0.0, self.near.gap(r, f) - min(t["w"], t["l"]) / 2)
+                a = out[self.near.side(r, f)]
+                if gap < near.REACH_M and (a["state"] != "thing" or gap < a["gap"] - 0.5):
+                    a.update(state="thing", gap=round(gap, 2), right=round(r, 2), forward=round(f, 2), name=t["name"])
+            return out
+
+    def close_words(self, sides=None):
+        """What close() says, as sentences. Empty when nothing at all is known."""
+        got = [a for n, a in enumerate(self.close()) if sides is None or n in sides]
+        feet = lambda m: "less than a foot" if m < 0.25 else "a foot" if m < 0.45 else "%d feet" % int(m / FOOT + 0.3)
+        an = lambda n: "something" if not n else n if n.endswith("s") else ("an " if n[0] in "aeiou" else "a ") + n
+        things = ["%s %s %s" % (an(a["name"]), feet(a["gap"]) + (" away" if a["side"][:2] == "on" else ""), a["side"]) for a in sorted((a for a in got if a["state"] == "thing"), key=lambda a: a["gap"])]
+        free = ["%s for %s" % (a["side"], feet(a["gap"])) for a in got if a["state"] == "free"]
+        blind = [a["side"] for a in got if a["state"] == "unknown"]
+        if not things and not free:
+            return ""
+        out = []
+        if things:
+            out.append("There is " + "; ".join(things))
+        if free:
+            out.append("The floor is clear " + ", ".join(free))
+        if blind:
+            out.append("I have not seen what is " + ", ".join(blind))
+        return ". ".join(out) + "."
+
     def summary(self, most=8):
         """What he believes, for a chat model. Empty when there is nothing."""
         with self._lock:
@@ -580,8 +650,20 @@ class Awareness(object):
         s = re.sub(r"^(?:(?:hey |ok |okay )?twisty|no|actually|please|well|hey)[, ]+", "", re.sub(r"^(?:(?:hey |ok |okay )?twisty)[, ]+", "", s))
         with self._lock:
             if re.match(r"^(?:what(?:'s| is| things are| do you know (?:is|that is|that's)?) ?(?:all )?(?:around|near) you|what do you know about (?:the|this) room|describe (?:your surroundings|the room from memory|your map))$", s):
-                got = self.summary()
-                return "From my map: %s." % got if got else "My map is empty. Use Look around on the Sim tab, or tell me, like \"there is a couch 6 feet ahead\"."
+                got, by = self.summary(), self.close_words()
+                return "%s%s" % ("From my map: %s. " % got if got else "", "Close to me: " + by if by else "") if got or by else "My map is empty. Use Look around on the Sim tab, or tell me, like \"there is a couch 6 feet ahead\"."
+            m = re.match(r"^(?:is there (?:anything|something|someone|anybody|anyone)|what(?:'s| is)|is it (?:clear|free|safe)|is the (?:way|path|floor) (?:clear|free)|is (?:anything|something|someone)|how much (?:room|space) (?:is there|do you have))"
+                         r" ?(?:right )?(?:(behind|in back of|in front of|ahead(?: of)?|(?:to|on) (?:your |the )?(left|right)(?: of| side)?)(?: you)?)?$", s)
+            if m and (m.group(1) or "way" in s or "path" in s):
+                where = m.group(2) or ("behind" if (m.group(1) or "").startswith(("behind", "in back")) else "ahead")
+                if s.startswith("what") and (where == "ahead" or where == "behind" and self.back and self.back()):
+                    return None                     # a question for the camera
+                sides = {"left": (5, 6, 7), "right": (1, 2, 3), "behind": (3, 4, 5), "ahead": (7, 0, 1)}[where]
+                if not self.close_words(sides) and (where == "ahead" and self.grab and self.grab() or where == "behind" and self.back and self.back()):
+                    return None                     # nothing measured, but he can look
+                return self.close_words(sides) or \
+                    "I don't know. I have not measured what is %s me. I learn that while I drive%s." % (
+                        {"left": "to the left of", "right": "to the right of", "ahead": "in front of"}.get(where, where), " and a camera looks there" if where != "ahead" else "")
             m = re.match(r"^(?:where(?:'s| is| are)|how far (?:away )?is) (?:the |my |your |a )?([a-z' -]{2,40}?)(?: from you| away)?$", s)
             if m:
                 hits = self._find(m.group(1))
@@ -650,34 +732,51 @@ class Awareness(object):
             things.sort(key=lambda t: t["distance"])
             return {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "auto": self.m["auto"], "watch": self.m["watch"], "by": self.by, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
+                    "auto": self.m["auto"], "watch": self.m["watch"], "by": self.by, "learned": len(self.m["ratios"]), "size": simulator.sizes(), "near": self.near.picture(), "close": self.close(), "close_words": self.close_words()}
 
 
-MAP = EYES = None
+MAP = EYES = BACK_EYES = None
 
 
-def start(grab, wheels, tracks, ask, frame=None):
-    """frame() -> (number, picture) of the camera, or None."""
-    global MAP, EYES
+def one_move(front, back):
+    """What both cameras say he did, as one: (right, forward, turn, whether forward was seen), or None."""
+    got = [g for g in (front, back) if g is not None]
+    if len(got) < 2:
+        return got[0] if got else None
+    way = [g for g in got if g[3]]
+    turn = (front[2] + back[2]) / 2
+    if not way:
+        return front[0], front[1], turn, False
+    return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
+
+
+def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None):
+    """frame() and behind() -> (number, picture) of the cameras that look ahead and backward, or None. back() -> JPEG of the latter."""
+    global MAP, EYES, BACK_EYES
 
     def moving():
         w = wheels()
         return bool(MAP.m["watch"] and w and w[2] and max(abs(w[0]), abs(w[1])) > 6)
 
     EYES = eyes.Eyes(frame, moving) if frame else None
-    MAP = Awareness(grab, wheels, tracks, ask, seen=EYES.take if EYES else None)
-    if EYES:
-        EYES.start()
-    MAP.start()
+    BACK_EYES = eyes.Eyes(behind, moving, True) if behind else None
+    both = [e for e in (EYES, BACK_EYES) if e]
+    MAP = Awareness(grab, wheels, tracks, ask, seen=(lambda: one_move(EYES.take(), BACK_EYES.take() if BACK_EYES else None)) if EYES else None,
+                    places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
+                    laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
+    for e in both:
+        e.start()
     lidar.start()
+    MAP.start()
     return MAP
 
 
 def stop():
     if MAP is not None:
         MAP.stop()
-    if EYES is not None:
-        EYES.stop()
+    for e in (EYES, BACK_EYES):
+        if e is not None:
+            e.stop()
     lidar.stop()
 
 
@@ -688,7 +787,7 @@ def request(data=None):
     data = data if isinstance(data, dict) else {}
     error = None
     if data.get("action") == "look":
-        res = MAP.look(data.get("provider"))
+        res = MAP.look(data.get("provider"), True)
         error = res.get("error")
     elif data.get("action") == "laser":
         error = lidar.SCANNER.change(data) if lidar.SCANNER else "The laser scanner is not running."
