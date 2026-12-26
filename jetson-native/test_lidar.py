@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""The laser scanner against a stand-in that speaks its protocol. No hardware."""
+import math
+import os
+import sys
+import tempfile
+import time
+
+os.environ["AGENT_WEIGHTS_ROOT"] = tempfile.mkdtemp()
+os.environ.pop("LIDAR_PORT", None)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lidar
+
+good = bad = 0
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, "" if ok else detail)
+
+
+def wait(test, timeout=6):
+    end = time.time() + timeout
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def point(start, angle, dist, quality=15):
+    """Five bytes, as in sl_lidar_cmd.h."""
+    q6, q2 = int(round(angle * 64)), int(round(dist * 4000))
+    return bytes([quality << 2 | (1 if start else 2), (q6 & 127) << 1 | 1, q6 >> 7, q2 & 255, q2 >> 8])
+
+
+def room(angle):
+    """A wall 2 m in front (0 degrees), 1 m to the right, 3 m behind, 4 m to the left."""
+    s, c = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+    return min([2 / c] if c > 1e-9 else [3 / -c] if c < -1e-9 else [99]) if abs(s) < 1e-9 else min(
+        (1 / s if s > 0 else 4 / -s), (2 / c if c > 1e-9 else 3 / -c if c < -1e-9 else 99))
+
+
+TURN = b"".join(point(a == 0, a, room(a)) for a in range(360))
+MADE = []
+
+
+class Fake(object):
+    silent = stall = False
+    fault = 0
+
+    def __init__(self, port):
+        self.out, self.got, self.scanning, self.pwm, self.dtr, self.open, self.at = b"", [], False, 0, True, True, 0
+        MADE.append(self)
+
+    def reset_input_buffer(self):
+        self.out = b""
+
+    def write(self, data):
+        self.got.append(data)
+        if self.silent:
+            return
+        head = lambda size, kind, mode=0: b"\xa5\x5a" + (size | mode << 30).to_bytes(4, "little") + bytes([kind])
+        code = data[1]
+        if len(data) > 2:
+            check_sum = 0
+            for b in data:
+                check_sum ^= b
+            assert check_sum == 0 and data[2] == len(data) - 4, data
+        if code == 0x50:
+            self.out += head(20, 0x04) + bytes([0x28, 25, 1, 5]) + bytes(16)
+        elif code == 0x52:
+            self.out += head(3, 0x06) + bytes([self.fault, 7, 0])
+        elif code == 0xFF:
+            self.out += head(4, 0xFF) + b"\1\0\0\0"
+        elif code == 0xF0:
+            self.pwm = data[3] | data[4] << 8
+        elif code == 0x20:
+            self.out += head(5, 0x81, 1)
+            self.scanning = True
+        elif code == 0x25:
+            self.scanning = False
+
+    def read(self, n):
+        if self.out:
+            data, self.out = self.out[:n], self.out[n:]
+            return data
+        time.sleep(0.005)
+        if not self.scanning or self.stall or not self.pwm:
+            return b""
+        data = (TURN + TURN)[self.at:self.at + n]
+        self.at = (self.at + n) % len(TURN)
+        return data
+
+    def close(self):
+        self.open = False
+
+
+p = lidar.Points()
+turns = p.feed(TURN) + p.feed(TURN[:700]) + p.feed(TURN[700:]) + p.feed(TURN[:5])
+check("a turn arrives whole", len(turns) == 2 and len(turns[0]) == 360 and abs(turns[1][90][1] - 1) < 0.001 and turns[1][90][0] == 90, [len(t) for t in turns])
+p = lidar.Points()
+turns = p.feed(TURN[3:] + TURN[:333] + TURN[335:] + TURN * 2)
+check("lost bytes cost a few points, not the scan", len(turns) >= 2 and len(turns[-1]) == 360 and all(len(t) > 330 for t in turns), [len(t) for t in turns])
+check("no echo gives no point", all(d > 0 for t in lidar.Points().feed((point(True, 0, 0) + TURN[5:]) * 3) for _, d in t))
+
+port = ["/dev/x"]
+l = lidar.Lidar(Fake, lambda: port[0])
+l.start()
+time.sleep(0.2)
+check("off until switched on", not MADE and l.state()["on"] is False and l.state()["dots"] == [])
+l.change({"on": True})
+check("it scans", wait(lambda: l.state()["ok"]), l.state()["note"])
+s, m = l.state(), MADE[-1]
+near = lambda x, y: any(abs(a - x) < 0.03 and abs(b - y) < 0.03 for a, b in l.state()["dots"])
+check("model and motor", s["model"] == "A2M8, firmware 1.25" and m.pwm == 660 and m.dtr is False, (s["model"], m.pwm))
+check("right is right and front is front", near(0, 2) and near(1, 0) and near(0, -3) and near(-4, 0), s["dots"][:5])
+l.change({"turn": 90})
+check("turned a quarter to the right", near(2, 0) and near(0, -1))
+l.change({"turn": 0, "flip": True})
+check("upside down", near(-1, 0) and near(4, 0) and near(0, 2))
+l.change({"flip": False, "ahead": 0.4})
+check("in front of the axle", near(0, 2.4) and near(1, 0.4))
+check("nonsense is refused", l.change({"turn": "x"}) and l.change({"ahead": float("nan")}) and l.set["ahead"] == 0.4)
+Fake.stall = True
+check("silence is noticed, and no old points are shown", wait(lambda: "stopped sending" in l.note and l.state()["dots"] == [] and not m.open), l.note)
+Fake.stall = False
+check("and it comes back by itself", wait(lambda: l.state()["ok"]))
+m = MADE[-1]
+l.change({"on": False})
+check("off stops laser and motor", wait(lambda: not m.open) and m.pwm == 0 and not m.scanning and m.dtr is True and wait(lambda: l.note == ""))
+port[0] = None
+l.change({"on": True})
+check("not plugged in", wait(lambda: "not connected" in l.note))
+Fake.silent, port[0] = True, "/dev/x"
+l.change({})
+check("something else on that port", wait(lambda: "does not answer" in l.note), l.note)
+Fake.silent, Fake.fault = False, 2
+l.change({})
+check("a fault is told", wait(lambda: "code 7" in l.note), l.note)
+Fake.fault = 0
+l.change({})
+wait(lambda: l.state()["ok"])
+l.stop()
+check("ends cleanly", not MADE[-1].open and MADE[-1].pwm == 0 and not l._thread.is_alive())
+l = lidar.Lidar(Fake, lambda: None)
+check("settings are kept", l.set["on"] and l.set["ahead"] == 0.4)
+glob_was, lidar.glob.glob = lidar.glob.glob, lambda p: ["/dev/b", "/dev/a"]
+try:
+    lidar.find_port()
+    check("two adapters: it does not guess", False)
+except lidar.Problem as e:
+    check("two adapters: it does not guess", "LIDAR_PORT" in str(e))
+lidar.glob.glob = glob_was
+print("RESULT %d passed, %d failed" % (good, bad))
+sys.exit(1 if bad else 0)

@@ -63,7 +63,7 @@ autostart_on() {
         user="$SUDO_USER"; home="$(getent passwd "$user" | cut -d: -f6)"
     fi
     [ -n "$own" ] || own="$(env)"
-    for var in PATH LANG AGENT_WEIGHTS_ROOT AGENT_PORT ROBOT_PORT ROBOT_BASE_REPO ROBOT_MAX_SPEED ROBOT_DIAL ROBOT_RECORD LLAMA_SERVER; do
+    for var in PATH LANG AGENT_WEIGHTS_ROOT AGENT_PORT ROBOT_PORT ROBOT_BASE_REPO ROBOT_MAX_SPEED ROBOT_DIAL ROBOT_RECORD LIDAR_PORT LLAMA_SERVER; do
         val="$(sed -n "s/^$var=//p" <<< "$own" | head -1)"
         [ "$var" = LANG ] && case "$val" in *UTF-8|*utf8) ;; *) val=C.UTF-8 ;; esac
         [ -n "$val" ] && envs+="Environment=\"$var=${val//%/%%}\""$'\n'

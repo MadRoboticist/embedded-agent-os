@@ -1,0 +1,271 @@
+"""The laser scanner (Slamtec RPLIDAR A2M8 on its USB adapter): distances all around him, ten times a second.
+
+For now it is only shown on his map. Nothing steers by it and it does not stop him.
+Protocol: Slamtec's sl_lidar_cmd.h and sl_lidar_driver.cpp. The plain SCAN command gives 5 bytes per point.
+LIDAR_PORT names the port, when there are more USB serial adapters of this kind.
+
+Python 3.6 compatible.
+"""
+import glob
+import json
+import math
+import os
+import threading
+import time
+
+try:
+    import serial
+except ImportError:
+    serial = None
+
+import simulator
+
+PATH = os.path.join(simulator.ROOT, "lidar.json")
+BAUD = 115200
+PWM = 660               # Slamtec's normal speed, about 10 turns a second
+NEAR_M, FAR_M = 0.15, 12.0
+STALE_S = 1.5
+RETRY_S = 3.0
+DEFAULTS = {"on": False, "turn": 0.0, "ahead": 0.0, "flip": False}
+STOP, SCAN, INFO, HEALTH, SET_PWM, BOARD = 0x25, 0x20, 0x50, 0x52, 0xF0, 0xFF
+
+
+class Problem(Exception):
+    """Said to the user as it is."""
+
+
+def find_port():
+    """The one adapter that can be it, or None. An ESP32 can have the same chip: then LIDAR_PORT decides."""
+    own = os.environ.get("LIDAR_PORT", "").strip()
+    hits = [own] if own and os.path.exists(own) else [] if own else glob.glob("/dev/serial/by-id/*CP210*")
+    if len(hits) > 1:
+        raise Problem("More than one USB adapter looks like the laser scanner. Set LIDAR_PORT to the right one: " + ", ".join(sorted(hits)))
+    return hits[0] if hits else None
+
+
+def command(code, payload=None):
+    if payload is None:
+        return bytes([0xA5, code])
+    out = bytes([0xA5, code, len(payload)]) + payload
+    check = 0
+    for b in out:
+        check ^= b
+    return out + bytes([check])
+
+
+class Points(object):
+    """Bytes of a scan -> whole turns of (degrees clockwise, meters)."""
+
+    def __init__(self):
+        self.buf, self.turn, self.begun, self.lost = b"", [], False, 4
+
+    def feed(self, data):
+        """The turns that these bytes complete."""
+        buf, i, done = self.buf + data, 0, []
+        while i + 5 <= len(buf):
+            b = buf[i]
+            # the start bit comes with its inverse, and the next byte has a fixed bit: else it is out of step
+            angle = ((buf[i + 1] >> 1) | (buf[i + 2] << 7)) / 64.0
+            fits = (b & 1) != ((b >> 1) & 1) and buf[i + 1] & 1 and angle < 361.0 and not (b & 1 and 20 < angle < 340)
+            if not fits:
+                self.lost = 4           # that many must fit in a row before they count again
+                i += 1
+                continue
+            if self.lost:
+                if i + 5 * self.lost > len(buf):
+                    break
+                if any((buf[k] & 1) == ((buf[k] >> 1) & 1) or not buf[k + 1] & 1 for k in range(i + 5, i + 5 * self.lost, 5)):
+                    i += 1
+                    continue
+                self.lost = 0
+            if b & 1:
+                if self.begun and len(self.turn) >= 20:
+                    done.append(self.turn)
+                self.turn, self.begun = [], True
+            dist = (buf[i + 3] | (buf[i + 4] << 8)) / 4000.0
+            if NEAR_M <= dist <= FAR_M and len(self.turn) < 4000:
+                self.turn.append((angle, dist))
+            i += 5
+        self.buf = buf[i:]
+        return done
+
+
+class Lidar(object):
+    def __init__(self, make=None, find=None):
+        self._make = make or (lambda port: serial.Serial(port, BAUD, timeout=0.1, write_timeout=0.5))
+        self._find = find or find_port
+        self._can = make is not None or serial is not None
+        self._lock = threading.Lock()
+        self._wake, self._quit = threading.Event(), False
+        self._thread = None
+        self.note, self.model, self._turn, self._at, self._n = "", "", [], 0.0, 0
+        self.set = dict(DEFAULTS)
+        try:
+            with open(PATH, encoding="utf-8") as f:
+                self.set.update((k, v) for k, v in json.load(f).items() if k in DEFAULTS)
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="lidar")
+        self._thread.daemon = True
+        self._thread.start()
+
+    def stop(self):
+        self._quit = True
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(3.0)
+
+    def change(self, data):
+        """{"on", "turn" (degrees to the right that its front is off), "ahead" (meters before the wheel axle), "flip"}. None or what is wrong."""
+        new = dict(self.set)
+        try:
+            for k in ("on", "flip"):
+                if k in data:
+                    new[k] = bool(data[k])
+            if "turn" in data:
+                new["turn"] = (float(data["turn"]) + 180.0) % 360.0 - 180.0
+            if "ahead" in data:
+                new["ahead"] = float(data["ahead"])
+            if not all(math.isfinite(new[k]) for k in ("turn", "ahead")):
+                return "That is not a number."
+            new["ahead"] = max(-2.0, min(2.0, new["ahead"]))
+        except (TypeError, ValueError):
+            return "That is not a number."
+        self.set = new
+        self._wake.set()
+        try:
+            with open(PATH + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(new, f)
+            os.replace(PATH + ".tmp", PATH)
+        except (OSError, IOError) as e:
+            return "Changed, but not remembered for the next start: %s" % e
+        return None
+
+    def dots(self):
+        """[(right, forward)] in meters from the middle of his wheel axle, without himself."""
+        s = self.set
+        with self._lock:
+            turn = self._turn if time.monotonic() - self._at < STALE_S else []
+        size, out = simulator.sizes(), []
+        side, front = size["width"] / 2, size["axle"]
+        for angle, dist in turn:
+            a = math.radians((-angle if s["flip"] else angle) + s["turn"])
+            x, y = dist * math.sin(a), dist * math.cos(a) + s["ahead"]
+            if not (abs(x) <= side and front - size["length"] <= y <= front):
+                out.append((x, y))
+        return out
+
+    def state(self):
+        dots = self.dots() if self.set["on"] else []
+        step = max(1, int(math.ceil(len(dots) / 360.0)))
+        return dict(self.set, note=self.note, model=self.model, n=self._n, ok=bool(dots),
+                    dots=[[round(x, 2), round(y, 2)] for x, y in dots[::step]])
+
+    # ------------------------------------------------------------- the scanner
+
+    def _run(self):
+        while not self._quit:
+            self._wake.clear()
+            if not self.set["on"]:
+                self.note = ""
+                self._wake.wait()
+                continue
+            ser = None
+            try:
+                if not self._can:
+                    raise Problem("pyserial is not installed (sudo apt-get install python3-serial)")
+                port = self._find()
+                if not port:
+                    raise Problem("The laser scanner is not connected.")
+                self.note = "Starting the laser scanner..."
+                ser = self._make(port)
+                self._scan(ser)
+            except Problem as e:
+                self.note = str(e)
+            except Exception as e:
+                self.note = "Twisty has no permission to use the laser scanner." if getattr(e, "errno", None) == 13 else "Laser scanner: %s" % str(e)[:120]
+            finally:
+                if ser is not None:
+                    self._rest(ser)
+            with self._lock:
+                self._turn = []
+            if self.set["on"] and not self._quit:
+                self._wake.clear()
+                self._wake.wait(RETRY_S)
+
+    def _rest(self, ser):
+        """Laser and motor off."""
+        try:
+            ser.write(command(STOP))
+            time.sleep(0.02)
+            ser.write(command(SET_PWM, b"\0\0"))
+            ser.dtr = True
+            time.sleep(0.02)
+        except Exception:
+            pass
+        try:
+            ser.close()
+        except Exception:
+            pass
+
+    def _answer(self, ser, code, kind, payload=None, wait_s=1.0):
+        """The bytes of an answer of this kind, or None."""
+        ser.write(command(code, payload))
+        buf, end = b"", time.monotonic() + wait_s
+        while time.monotonic() < end and not self._quit:
+            buf += ser.read(64)
+            at = buf.find(b"\xa5\x5a")
+            while at >= 0 and len(buf) >= at + 7:
+                size = int.from_bytes(buf[at + 2:at + 6], "little") & 0x3FFFFFFF
+                if buf[at + 6] != kind or size > 64:
+                    at = buf.find(b"\xa5\x5a", at + 2)
+                    continue
+                if len(buf) >= at + 7 + size:
+                    return buf[at + 7:at + 7 + size]
+                break
+        return None
+
+    def _scan(self, ser):
+        ser.dtr = False                 # with some adapters this line is the motor switch
+        ser.write(command(STOP))
+        time.sleep(0.1)
+        ser.reset_input_buffer()
+        info = self._answer(ser, INFO, 0x04)
+        if not info or len(info) < 20:
+            raise Problem("Something is connected, but it does not answer as a laser scanner. Check the cable between the scanner and its adapter.")
+        self.model = "A%dM%d, firmware %d.%02d" % (info[0] >> 4, info[0] & 15, info[2], info[1])
+        health = self._answer(ser, HEALTH, 0x06)
+        if health and health[0] == 2:
+            raise Problem("The laser scanner reports a fault (code %d). Unplug it and plug it in again." % (health[1] | health[2] << 8))
+        board = self._answer(ser, BOARD, 0xFF, b"\0\0\0\0", 0.5)
+        if board and board[0] & 1:
+            ser.write(command(SET_PWM, bytes([PWM & 255, PWM >> 8])))
+        time.sleep(0.5)
+        ser.reset_input_buffer()
+        if self._answer(ser, SCAN, 0x81, wait_s=2.0) is None:
+            raise Problem("The laser scanner does not start scanning.")
+        points, last = Points(), time.monotonic() + 3.0      # the motor needs a moment
+        while self.set["on"] and not self._quit:
+            for turn in points.feed(ser.read(256)):
+                last = time.monotonic()
+                with self._lock:
+                    self._turn, self._at, self._n = turn, last, self._n + 1
+                self.note = ""
+            if time.monotonic() - last > STALE_S:
+                raise Problem("The laser scanner stopped sending. Its motor may not be turning: it needs a strong USB port.")
+
+
+SCANNER = None
+
+
+def start():
+    global SCANNER
+    SCANNER = Lidar()
+    SCANNER.start()
+
+
+def stop():
+    if SCANNER is not None:
+        SCANNER.stop()

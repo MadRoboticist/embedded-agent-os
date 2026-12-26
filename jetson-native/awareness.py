@@ -21,6 +21,7 @@ import re
 import threading
 import time
 
+import lidar
 import simulator
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
@@ -642,12 +643,14 @@ def start(grab, wheels, tracks, ask):
     global MAP
     MAP = Awareness(grab, wheels, tracks, ask)
     MAP.start()
+    lidar.start()
     return MAP
 
 
 def stop():
     if MAP is not None:
         MAP.stop()
+    lidar.stop()
 
 
 def request(data=None):
@@ -659,9 +662,13 @@ def request(data=None):
     if data.get("action") == "look":
         res = MAP.look(data.get("provider"))
         error = res.get("error")
+    elif data.get("action") == "laser":
+        error = lidar.SCANNER.change(data) if lidar.SCANNER else "The laser scanner is not running."
     elif data.get("action"):
         error = MAP.correct(data)
     out = MAP.state()
+    if lidar.SCANNER:
+        out["laser"] = lidar.SCANNER.state()
     if error:
         out.update(ok=False, error=error)
     return out

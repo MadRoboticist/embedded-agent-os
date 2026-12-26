@@ -460,6 +460,12 @@ body.help-open .wrap { display: none; }
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
       <div class="row" id="mapLook"><select id="mapWho" aria-label="Which API looks at the picture"></select><button id="mapGo" onclick="mapPost({action: 'look', provider: document.getElementById('mapWho').value})">Look around</button></div>
       <div class="setrow"><label for="mapAuto">Look again after he has moved<span class="small">Sends one picture each time he stops somewhere new</span></label><input type="checkbox" id="mapAuto" onchange="mapPost({action: 'auto', on: this.checked})"></div>
+      <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Red posts show what it measures. It does not stop him or steer him yet</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
+      <div id="laserSet" style="display:none;">
+        <div class="robotSlide"><label class="small" for="laserTurn">Turned <span id="laserTurnVal">0</span>°</label><input id="laserTurn" type="range" min="-180" max="180" step="1" value="0" oninput="document.getElementById('laserTurnVal').innerText = this.value" onchange="mapPost({action: 'laser', turn: +this.value})"></div>
+        <div class="setrow"><label for="laserAhead">Inches in front of the big wheels’ axle<span class="small">Less than 0 is behind it</span></label><input type="number" step="any" id="laserAhead" onchange="if (this.value !== '') mapPost({action: 'laser', ahead: this.value * 0.0254})"></div>
+        <div class="setrow"><label for="laserFlip">Mounted upside down</label><input type="checkbox" id="laserFlip" onchange="mapPost({action: 'laser', flip: this.checked})"></div>
+      </div>
       <div class="setcard" id="mapCard" style="display:none;"></div>
       <div id="mapList"></div>
       <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapAdd()">Add a thing</button><button class="mini" onclick="simPost({action: 'world', to: 'known'}).then(function() { simChoose('sim'); })">Practice in this map</button><button class="mini" onclick="if (confirm('Forget everything on his map and start over from where he stands?')) mapPost({action: 'clear'})">Start over</button></div>
@@ -3061,7 +3067,7 @@ setInterval(robotPoll, 1000);
 setDesktopTab(storedDesktopTab(), false);
 // ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
 var simState = null, simShown = null, simTrail = [], simHolds = {}, simMode = 'follow', simBusy = false;
-var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '';
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '';
 function simVisible() {
   var el = document.getElementById('sim');
   return !!el && el.offsetParent !== null && !document.hidden && !agentStopped;
@@ -3415,6 +3421,7 @@ function mapTake(st) {
   note.innerText = st.error || st.note || (st.things.length ? '' : 'His map is empty. Let him look around, or add a thing.');
   document.getElementById('mapGo').disabled = st.busy;
   document.getElementById('mapAuto').checked = st.auto;
+  laserTake(st.laser);
   var who = document.getElementById('mapWho'), able = (apiProviders || []).filter(function(p) { return p.ready; }), sig = able.map(function(p) { return p.id; }).join();
   if (who.getAttribute('data-sig') !== sig || !who.options.length) {
     who.setAttribute('data-sig', sig);
@@ -3423,6 +3430,15 @@ function mapTake(st) {
   }
   sig = JSON.stringify([mapSel, st.things.map(function(t) { return [t.id, t.name, t.words, t.told, t.sure > 0.6]; })]);
   if (sig !== mapSig) { mapSig = sig; mapRows(st); mapCard(); }
+}
+function laserTake(l) {
+  function put(id, key, v) { var i = document.getElementById(id); if (document.activeElement !== i) i[key] = v; }
+  if (!l) return;
+  document.getElementById('laserOn').checked = l.on;
+  document.getElementById('laserSet').style.display = l.on ? '' : 'none';
+  document.getElementById('laserNote').innerText = !l.on ? 'Red posts show what it measures. It does not stop him or steer him yet' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach'));
+  put('laserTurn', 'value', Math.round(l.turn)); document.getElementById('laserTurnVal').innerText = document.getElementById('laserTurn').value;
+  put('laserAhead', 'value', Math.round(l.ahead / 0.0254 * 10) / 10); put('laserFlip', 'checked', l.flip);
 }
 function mapRows(st) {
   var box = document.getElementById('mapList');
@@ -3645,7 +3661,7 @@ function simPicture(mode, x, y, w, h) {
     simDrawMesh('wheel', simMul(me, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
   });
   gl.depthMask(false);        // see-through last
-  if (simMap && mode !== 'eyes') simDrawMesh('sight', me, 0.13);
+  if (simMap && mode !== 'eyes') { simDrawMesh('laser', me, 0.85); simDrawMesh('sight', me, 0.13); }
   simGl.things.forEach(function(t) { if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
   gl.depthMask(true);
 }
@@ -3693,6 +3709,13 @@ function simFrame() {
     }
     simPut('trail', line.v);
     simDrawn = '';
+  }
+  var laser = simMap && st.laser ? st.laser.dots : [], seen = JSON.stringify(laser);
+  if (seen !== simLaser) {
+    simLaser = seen; simDrawn = '';
+    var posts = new SimMesh();
+    laser.forEach(function(d) { posts.box(d[0], d[1], 0.01, 0.04, 0.04, 0.3, [1, 0.25, 0.2]); });
+    simPut('laser', posts.v);
   }
   var way = JSON.stringify(st.way || []);
   if (way !== simWay) {
