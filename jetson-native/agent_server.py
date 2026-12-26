@@ -38,6 +38,7 @@ import weight_index
 import lora_trainer
 import agent_router
 import local_agent
+import chat_turns
 import conversation_store
 import web_trainer
 import vision_detector
@@ -281,13 +282,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(lis.teach_name() if data.get("what") == "name" else lis.review(data) if "what" in data else lis.configure(data))
             return
-        if path == "/api/chat" and self._robot_chat(data):
+        if path == "/api/chat/cancel":
+            n = chat_turns.cancel(str(data["id"]) if data.get("id") else None)
+            self._json({"ok": n > 0, "error": None if n else "He has already answered that."})
+            return
+        if path == "/api/chat":
+            self._chat_turn(path, data)
             return
         if path in USER_INPUT_PATHS or path.startswith("/api/review-queue/"):
             note_user_input(path)
-        if path == "/api/chat":
-            self._chat(data)
-            return
         if path == "/api/overlay":
             self._overlay(data)
             return
@@ -419,6 +422,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(res)
 
+    def _chat_turn(self, path, data):
+        """One message, typed or spoken, for the robot or the model. Can be canceled until it is answered."""
+        text = str(data.get("message") or data.get("text") or "")
+        instead = chat_turns.correction(text) if chat_turns.waiting() else None
+        if instead is not None:
+            chat_turns.cancel()
+            if not instead:
+                self._json({"ok": True, "reply": "", "canceled": True})
+                return
+            data["message"] = instead
+            text = instead
+        turn = chat_turns.begin(text, data.get("heard"), data.get("conversation_id") or conversation_store.active_id(), data.get("turn"))
+        try:
+            if self._robot_chat(data):
+                return
+            note_user_input(path)
+            self._chat(data)
+        except chat_turns.Canceled:
+            self._json({"ok": True, "reply": "", "canceled": True})
+        finally:
+            chat_turns.end(turn)
+
     def _robot_chat(self, data):
         """Answer the message here if it is about moving the robot. See robot_language.py."""
         svc = robot_service.SERVICE
@@ -546,18 +571,14 @@ class Handler(BaseHTTPRequestHandler):
     def _chat(self, data):
         note_activity()
         CHAT_INFLIGHT[0] += 1
-        # Shown on every open page until the answer is saved. Spoken words come from no page at all.
-        item = {"text": str(data.get("message") or data.get("text") or "")[:500], "spoken": bool(data.get("heard")),
-                "conversation_id": data.get("conversation_id") or conversation_store.active_id(), "at": time.monotonic()}
-        CHAT_WAITING.append(item)
         try:
-            return self._chat_inner(data, item)
+            return self._chat_inner(data)
         finally:
-            CHAT_WAITING.remove(item)
             CHAT_INFLIGHT[0] = max(0, CHAT_INFLIGHT[0] - 1)
             note_activity()
 
-    def _chat_inner(self, data, item):
+    def _chat_inner(self, data):
+        started, turn = time.monotonic(), chat_turns.current()
         text = str(data.get("message") or data.get("text") or "")
         ask = bool(data.get("ask_grok"))
         ask_claude = bool(data.get("ask_claude"))
@@ -611,7 +632,9 @@ class Handler(BaseHTTPRequestHandler):
                 history=hist,
                 image_jpeg=img,
             )
-        result["seconds"] = int(round(time.monotonic() - item["at"]))
+        if turn is not None:
+            turn.commit()
+        result["seconds"] = int(round(time.monotonic() - started))
         if result.get("clear_overlay"):
             set_overlays([])
         elif result.get("overlays"):
@@ -1474,9 +1497,7 @@ def status():
     out.update(agent_router.model_selection_status())
     try:
         out.update(conversation_store.status_fields())
-        now = time.monotonic()
-        out["chat_waiting"] = [{"text": w["text"], "spoken": w["spoken"], "conversation_id": w["conversation_id"],
-                                "seconds": int(now - w["at"])} for w in list(CHAT_WAITING)]
+        out["chat_waiting"] = chat_turns.waiting()
     except Exception as e:
         out["conversation_error"] = str(e)
     return out
@@ -1633,6 +1654,8 @@ def robot_chat_reply(svc, text, for_api=False):
         svc.planning = False
     if svc.paused():
         return robot_service.TAKEN_OVER, "local planner"
+    if chat_turns.current() is not None:
+        chat_turns.current().commit()
     if not steps:
         return "I couldn't turn that into a movement, so I didn't move. " + robot_language.EXAMPLE, "local planner"
     ROBOT_PENDING[0] = (steps, time.monotonic() + ROBOT_CONFIRM_S)
@@ -1964,7 +1987,6 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
 
 
 CHAT_INFLIGHT = [0]
-CHAT_WAITING = []       # messages being answered
 
 
 def queue_resume_idle_seconds():

@@ -235,6 +235,8 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #voiceLine { display: none; align-items: center; margin: 4px 0; min-width: 0; }
 #voiceLine .bar { flex: 0 0 40px; height: 8px; margin-right: 8px; background: #263043; border-radius: 4px; overflow: hidden; }
 #voiceLine .bar span { display: block; height: 100%; width: 0; background: #4ade80; }
+.waitrow { margin-top: 6px; }
+.waitrow button { margin-right: 6px; }
 #voiceName { flex: 0 0 auto; margin-left: 8px; }
 #voiceText { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 #speechBar { display: none; margin: 4px 0; }
@@ -1010,17 +1012,30 @@ function send(target, voiceWhat) {
   var slashProv = slashProviderOf(t);
   chatBusy++;
   sentHere[t] = true;
+  var turn = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), over = false;
   var sendConv = convId;
   var mine = addMsg('you', t);
   var waitProv = slashProv ? (slashProv === 'api' ? apiSel.provider : slashProv) : (askApi ? apiSel.provider : '');
   var waitTxt = waitProv ? ('Asking ' + providerLabel(waitProv) + '...') : 'Thinking locally...';
   var pending = addMsg('bot', waitTxt);
+  var takeBack = function() {
+    if (over) return;
+    over = true;
+    delete sentHere[t];
+    [mine, pending].forEach(function(e) { if (e.parentNode) e.parentNode.removeChild(e); });
+    chatDone();
+  };
+  waitButtons(mine, {id: turn, text: t, heard: heard}, takeBack);
   fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({message: t, heard: heard, ask_api: askApi, provider: askApi ? apiSel.provider : null, index: manualIndex || null,
+    body: JSON.stringify({message: t, heard: heard, turn: turn, ask_api: askApi, provider: askApi ? apiSel.provider : null, index: manualIndex || null,
       conversation_id: sendConv || null})})
     .then(function(r){ return r.json(); })
     .then(function(res) {
+      if (over) return;
+      if (res.canceled) { takeBack(); return; }
+      over = true;
       delete sentHere[t];
+      dropWaitButtons(mine);
       noteConv(res);
       pending.childNodes[0].nodeValue = res.reply || res.error || '(no reply)';
       if (res.clear_overlay) {
@@ -1062,7 +1077,7 @@ function send(target, voiceWhat) {
       chatDone();
       refresh();
     })
-    .catch(function(e){ delete sentHere[t]; pending.childNodes[0].nodeValue = 'Request failed: ' + e; chatDone(); });
+    .catch(function(e){ if (over) return; over = true; delete sentHere[t]; dropWaitButtons(mine); pending.childNodes[0].nodeValue = 'Request failed: ' + e; chatDone(); });
 }
 function pollLearnJob(jobId, note) {
   if (agentStopped) return;
@@ -1627,16 +1642,55 @@ function loadConversation(id, force) {
   }).catch(function(){ convLoading = false; });
 }
 // Messages that are being answered and did not come from this page: spoken ones, or another device's.
-var sentHere = {};
+var sentHere = {}, takenBack = {}, waitingIds = '';
+function dropWaitButtons(div) {
+  var row = div.querySelector('.waitrow');
+  if (row) div.removeChild(row);
+}
+// Cancel and Edit on a message that he is still thinking about.
+function waitButtons(div, w, done) {
+  var row = document.createElement('div');
+  row.className = 'waitrow';
+  var add = function(label, title, edit) {
+    var b = document.createElement('button');
+    b.className = 'mini';
+    b.innerText = label;
+    b.title = title;
+    b.onclick = function() {
+      postJSON('/api/chat/cancel', {id: w.id}).then(function(res) {
+        if (!res || !res.ok) { alert((res && res.error) || 'Could not cancel.'); return; }
+        takenBack[w.id] = true;
+        done();
+        var box = document.getElementById('msg');
+        if (!edit || box.value.trim()) return;            // never overwrite what someone is typing
+        box.value = w.text;
+        if (w.heard) { voice = {heard: w.heard, text: w.text, used: true, takenBack: true}; voiceDraw(); }
+        box.focus();
+      }).catch(function() { alert('Could not cancel.'); });
+    };
+    row.appendChild(b);
+  };
+  add('Cancel', 'Forget this message', false);
+  add('Edit', 'Stop thinking and put it back in the text box', true);
+  div.appendChild(row);
+}
 function drawWaiting(list) {
   var chat = document.getElementById('chat');
+  list = list.filter(function(w) { return w.conversation_id === convId && !sentHere[w.text] && !takenBack[w.id]; });
   var old = chat.querySelectorAll('.waiting');
+  var ids = list.map(function(w) { return w.id; }).join(' ');
+  if (old.length && old.length === 2 * list.length && ids === waitingIds) {      // keep the buttons under the finger
+    list.forEach(function(w, i) { old[2 * i + 1].innerText = 'Thinking... ' + w.seconds + ' s'; });
+    return;
+  }
+  waitingIds = ids;
   for (var i = 0; i < old.length; i++) chat.removeChild(old[i]);
   var down = (chat.scrollHeight - chat.scrollTop - chat.clientHeight) < 60 || !old.length;
   var top = chat.scrollTop;
   list.forEach(function(w) {
-    if (w.conversation_id !== convId || sentHere[w.text]) return;
-    addMsg('you', w.text, w.spoken ? 'Spoken' : '').className += ' waiting';
+    var mine = addMsg('you', w.text, w.spoken ? 'Spoken' : '');
+    mine.className += ' waiting';
+    waitButtons(mine, w, function() { drawWaiting([]); });
     addMsg('bot', 'Thinking... ' + w.seconds + ' s').className += ' waiting';
   });
   if (!down) chat.scrollTop = top;
@@ -2540,7 +2594,7 @@ function speechSet(o) {
   }).catch(speechPoll);
 }
 function voiceTell(what, text) {
-  return postJSON('/api/speech', {what: what, id: voice.id, text: text || ''}).catch(function() {});
+  return postJSON('/api/speech', {what: what, id: voice.id, text: text || '', heard: voice.takenBack ? voice.heard : null}).catch(function() {});
 }
 function voiceDraw() {
   var box = document.getElementById('msg');
@@ -2575,7 +2629,7 @@ function voiceFix() {
   send('local', 'fix');
 }
 function voiceItem(item) {
-  if (!item) { if (voice) voiceClear(); return; }      // handled on another page
+  if (!item) { if (voice && !voice.takenBack) voiceClear(); return; }      // handled on another page
   if (item.id === voiceSeen) return;
   var first = voiceSeen === 0;
   voiceSeen = item.id;
@@ -2603,6 +2657,7 @@ function voiceStatus(s) {
   if (s.result && s.ago < 20) {
     if (s.result === 'ignored') return 'Heard ' + q + '\u2013 ignored, it did not start with ' + name + '.';
     if (s.result === 'name') return s.ago < 8 ? 'Yes? Go on...' : 'Listening. Say \u201c' + name + ', ...\u201d';
+    if (s.result === 'canceled') return 'OK, canceled.';
     if (s.result === 'failed') return 'Heard ' + q + '\u2013 but no answer came back. Try again.';
     if (s.result === 'sent') return 'Heard ' + q + '\u2013 sent.';
     if (s.result === 'check') return 'Heard ' + q + '\u2013 waiting for you to press Send.';

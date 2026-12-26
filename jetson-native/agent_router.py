@@ -27,6 +27,7 @@ import urllib.request
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chat_turns
 import weight_index
 import lora_trainer
 
@@ -1131,6 +1132,15 @@ def _post_json(url, payload, headers=None, timeout=120):
     hdrs = {"Content-Type": "application/json"}
     if headers:
         hdrs.update(headers)
+    turn = chat_turns.current()
+    if turn is not None:
+        turn.check()
+        if url.startswith("http://"):       # llama-server: can be cut off half way
+            status, body = turn.post(url, json.dumps(payload).encode("utf-8"), hdrs, timeout)
+            body = body.decode("utf-8", "replace")
+            if status >= 400:
+                raise RuntimeError("HTTP %s from %s %s" % (status, url, body[:300]))
+            return json.loads(body)
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

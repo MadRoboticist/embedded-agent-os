@@ -38,6 +38,7 @@ import threading
 import time
 import urllib.request
 
+import chat_turns
 import robot_language
 import weight_index
 
@@ -271,7 +272,7 @@ def post_chat(port, text, heard):
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=300) as r:
         res = json.loads(r.read().decode("utf-8", "replace"))
-    if res.get("error") and not res.get("reply"):
+    if res.get("error") and not res.get("reply") and not res.get("canceled"):
         raise RuntimeError(res["error"])
 
 
@@ -429,6 +430,19 @@ class Listener(object):
     def _meant(self, said, now):
         """These words are for the robot."""
         self._attention = 0.0
+        busy = bool(chat_turns.waiting()) or not self._out.empty()
+        instead = chat_turns.correction(said) if busy else None
+        if instead is not None:             # "never mind", "no, I meant ..."
+            while not self._out.empty():
+                try:
+                    self._out.get_nowait()
+                except queue.Empty:
+                    break
+            chat_turns.cancel()
+            if not instead:
+                self._did("canceled", said)
+                return None
+            said = instead
         with self._lock:
             self._ids += 1
             guess = self.fixes.get(said, said)
@@ -469,6 +483,8 @@ class Listener(object):
         """The item in the text box is done. what: "bad" (cleared), "sent" or "fix" (sent, and
         remember the correction)."""
         what = data.get("what")
+        if what == "fix" and data.get("heard"):         # of a sentence that was taken back to correct it
+            return self.learn(str(data["heard"])[:500], data.get("text"), True)
         with self._lock:
             item = self._item
             if item is None or data.get("id") != item["id"]:
