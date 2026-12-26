@@ -73,7 +73,7 @@ def move_words(row):
         left, right = row.get("left") or 0.0, row.get("right") or 0.0
         if max(abs(left), abs(right)) < 0.15:
             return "wait"
-        side, power = ("left", left) if abs(left) >= abs(right) else ("right", right)
+        side, power = ("left", left * robot_language.LEFT_ARM_UP) if abs(left) >= abs(right) else ("right", right)
         name = "move %s arm %s" % (side, "up" if power > 0 else "down")
         power = abs(power)
     return "%s at %d%%" % (name, min(100, max(25, int(round(power * 4)) * 25)))

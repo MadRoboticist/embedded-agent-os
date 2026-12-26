@@ -67,7 +67,7 @@ check("web takeover is recorded as such", (c["by"], c["x"], c["took_over"]) == (
 # ---- words
 row = lambda **k: dict({"x": 0, "y": 0, "dial": 14, "left": 0, "right": 0}, **k)
 for r, want in ((row(x=100), "drive forward at 100%"), (row(x=-60, y=20, dial=7), "drive backward at 25%"),
-                (row(x=20, y=-90), "turn left at 100%"), (row(left=-0.5), "move left arm down at 50%"),
+                (row(x=20, y=-90), "turn left at 100%"), (row(left=-0.5), "move left arm up at 50%"),
                 (row(right=1.01), "move right arm up at 100%"), (row(x=5), "wait"), (row(x=100, dial=0), "drive forward at 25%")):
     w = dr.move_words(r)
     check("words: %s" % want, w == want, w)
@@ -190,7 +190,7 @@ drive(1.0, right=1.0)
 now["c"] = None
 queue_new()
 check("its drive can be queued again, with others", wait(lambda: len(trained) == 5 and not rec.queued(), 8)
-      and any("left arm up" in p["reply"] for p in trained[4][1]))
+      and any("left arm down" in p["reply"] for p in trained[4][1]))
 
 outcome["hook"] = lambda job: busy.append(rec.act("delete", [rec.list()[0]["id"]]))
 busy = []

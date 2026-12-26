@@ -281,15 +281,16 @@ for t, want in (
     check("plan: %s" % t, got == want, c)
 c = P("move your left arm left, then move the right arm up at 80% for 2 seconds") or {}
 check("arm phrases", [(s["left"], s["right"], s["seconds"]) for s in c.get("steps", [])] == [(-0.5, None, 1), (None, 0.8, 2)], c)
-for t, want in (("raise your left arm", [(.5, None)]), ("Twisty, lift your arms", [(.5, .5)]), ("lower the right arm", [(None, -.5)]),
-                ("move your left arm up", [(.5, None)]), ("move both arms down", [(-.5, -.5)]),
-                ("move your left arm", [(.5, None), (None, None), (-.5, None)]),
-                ("test your arms", [(.5, None), (None, None), (-.5, None), (None, None), (None, .5), (None, None), (None, -.5)]),
+for t, want in (("raise your left arm", [(-.5, None)]), ("Twisty, lift your arms", [(-.5, .5)]), ("lower the right arm", [(None, -.5)]),
+                ("move your left arm up", [(-.5, None)]), ("move both arms down", [(.5, -.5)]),
+                ("move your left arm right", [(.5, None)]), ("lower your left arm", [(.5, None)]),
+                ("move your left arm", [(-.5, None), (None, None), (.5, None)]),
+                ("test your arms", [(-.5, None), (None, None), (.5, None), (None, None), (None, .5), (None, None), (None, -.5)]),
                 ("wave your right arm", [(None, .5), (None, None), (None, -.5)])):
     c = P(t) or {}
     check("arms: %s" % t, [(s["left"], s["right"]) for s in c.get("steps", [])] == want, c)
 rl.ARM_POWER[0] = 1.0
-check("chat follows the arm power slider", P("raise your left arm")["steps"][0]["left"] == 1.0)
+check("chat follows the arm power slider", P("raise your left arm")["steps"][0]["left"] == -1.0)
 rl.ARM_POWER[0] = 0.5
 check("arm power is limited", svc.set_arm_power(500)["arm_power"] == 100 and svc.set_arm_power(50)["arm_power"] == 50
       and not svc.set_arm_power("x")["ok"])
@@ -298,9 +299,9 @@ for t, want in (("move forward 2 seconds at full speed", 1.0), ("move forward fo
                 ("go forward as fast as you can for 1 second", 1.0), ("drive forward", None), ("test your wheels slowly", 0.35)):
     c = P(t) or {}
     check("speed: %s" % t, [s["speed"] for s in c.get("steps", [{"speed": "?"}])][0] == want, c)
-for t, want in (("slowly lower your arms", (-.35, -.35)), ("Twisty, slowly lower his arms", (-.35, -.35)),
-                ("raise your left arm at full speed", (1.0, None)), ("lower your arms slowly for 2 seconds", (-.35, -.35)),
-                ("lift both arms at half power", (.5, .5))):
+for t, want in (("slowly lower your arms", (.35, -.35)), ("Twisty, slowly lower his arms", (.35, -.35)),
+                ("raise your left arm at full speed", (-1.0, None)), ("lower your arms slowly for 2 seconds", (.35, -.35)),
+                ("lift both arms at half power", (-.5, .5))):
     c = P(t) or {}
     check("arm speed: %s" % t, [(s["left"], s["right"]) for s in c.get("steps", [])] == [want], c)
 run = robot_service.run_command

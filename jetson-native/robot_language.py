@@ -60,6 +60,7 @@ _TURN = re.compile(r"^(?:turn|rotate|spin|pivot|go|steer|move)(?: %s)? (?:to (?:
 _WHEELS_ONLY = re.compile(r"^(?:move|spin|turn|run|roll) %s$" % _WHEELS)
 _TEST = re.compile(r"^(?:test|check|exercise|try)(?: out)? %s$" % _WHEELS)
 _WHICH = r"(?:(?:your|the|my|his|her|its|their|both|both your|both of your) )?(?:(left|right) )?arms?(?: motors?)?"
+LEFT_ARM_UP = -1.0      # the left arm goes up with the Xbox right stick to the left
 _ARM_UP = r"up|upwards?|right|forwards?|out"
 _ARM_DOWN = r"down|downwards?|left|back|backwards?|in"
 _ARM_GO = re.compile(r"^(?:move|swing|run|put|bring|raise|lift|lower|drop|turn) %s (?:to (?:the|your) )?(?:(%s)|(%s))$"
@@ -164,9 +165,11 @@ def _clause(text):
 
 
 def _arm(side, word, power, seconds):
-    """side is "left", "right" or None for both."""
+    """side is "left", "right" or None for both. power is positive for up (or right).
+    The words left and right mean the stick, which moves the left arm sideways on the Xbox."""
+    left = power if word in ("left", "right") else power * LEFT_ARM_UP
     return _step("move %s %s at %d%%" % ("the %s arm" % side if side else "both arms", word, round(abs(power) * 100)),
-                 seconds, left=power if side != "right" else None, right=power if side != "left" else None)
+                 seconds, left=left if side != "right" else None, right=power if side != "left" else None)
 
 
 def _plan(text):
