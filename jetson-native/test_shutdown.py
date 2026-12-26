@@ -244,22 +244,24 @@ def main():
     env.pop("AGENT_TEST_NO_EXIT")
     code = ("import agent_server as a; s = a.ThreadingHTTPServer(('127.0.0.1', 0), a.Handler); a.SERVER = s\n"
             "print(s.server_address[1], flush=True); s.serve_forever(); import time; time.sleep(9)")
-    child = subprocess.Popen([sys.executable, "-c", code], cwd=HERE, env=env, stdout=subprocess.PIPE)
-    CHILDREN.append(child)
-    url = "http://127.0.0.1:%d/api/poweroff" % int(child.stdout.readline())
+    def begin():
+        child = subprocess.Popen([sys.executable, "-c", code], cwd=HERE, env=env, stdout=subprocess.PIPE)
+        CHILDREN.append(child)
+        return child, "http://127.0.0.1:%d/api/" % int(child.stdout.readline())
 
-    def power(kind="application/json"):
-        req = urllib.request.Request(url, data=b"{}", headers={"Content-Type": kind})
+    def power(what="poweroff", kind="application/json"):
+        req = urllib.request.Request(url + what, data=b"{}", headers={"Content-Type": kind})
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             return json.loads(e.read().decode("utf-8"))
 
+    child, url = begin()
     res = power()
     check("poweroff without passwordless sudo says what to do", not res["ok"] and "sudo poweroff" in res["error"] and child.poll() is None, res)
     os.remove(os.path.join(TMP_ROOT, "nosudo"))
-    check("a form from another site can't do it", not power("text/plain")["ok"] and child.poll() is None)
+    check("a form from another site can't do it", not power(kind="text/plain")["ok"] and not power("reboot", "text/plain")["ok"] and child.poll() is None)
     check("poweroff accepted", power()["ok"])
     try:
         rc = child.wait(15)
@@ -268,6 +270,16 @@ def main():
     with open(os.path.join(TMP_ROOT, "sudo.log")) as f:
         said = f.read()
     check("the agent ends cleanly, then the TX1 is switched off", rc == 0 and said.count("-n systemctl poweroff") == 1, (rc, said))
+    child, url = begin()
+    res = power("reboot")
+    check("reboot accepted, and it says whether he starts by himself", res["ok"] and res["autostart"] in (True, False), res)
+    try:
+        rc = child.wait(15)
+    except subprocess.TimeoutExpired:
+        rc = None
+    with open(os.path.join(TMP_ROOT, "sudo.log")) as f:
+        said = f.read()
+    check("the agent ends cleanly, then the TX1 restarts", rc == 0 and said.count("-n systemctl reboot") == 1 and said.count("poweroff") == 1, (rc, said))
 
     # ---- syntax
     for fn in ("agent_server.py", "lora_trainer.py", "vision_detector.py", "web_trainer.py",

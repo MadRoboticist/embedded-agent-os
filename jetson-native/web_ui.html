@@ -544,8 +544,9 @@ body.help-open .wrap { display: none; }
     <div class="small" id="updLast"></div>
     <div id="updBody"></div>
     <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
+      <button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button>
       <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
-      <span class="small">Do this before you switch its power off.</span>
+      <span class="small">Shut it down before you switch its power off.</span>
     </div>
   </div>
   </div>
@@ -1491,6 +1492,26 @@ function powerOff() {
     if (!res.ok) { alert(res.error || 'Could not shut down.'); return; }
     off();
   }).catch(function(e) { alert('No answer from the TX1, so it may not be shutting down: ' + e); });
+}
+
+function reboot() {
+  if (agentStopped) return;
+  if (!window.confirm('Restart the TX1? The robot stops and is released, and a training run in progress is cut short. It takes a few minutes.')) return;
+  postJSON('/api/reboot', {}).then(function(res) {
+    if (!res.ok) { alert(res.error || 'Could not restart.'); return; }
+    var banner = document.getElementById('exitBanner'), begun = Date.now();
+    showStopped();
+    if (!res.autostart) { banner.innerText = 'The TX1 is restarting. Twisty is not set to start by himself, so he has to be started by hand afterwards.'; return; }
+    banner.innerText = 'The TX1 is restarting. This page comes back by itself in a few minutes.';
+    (function look() {
+      setTimeout(function() {
+        if (Date.now() - begun > 480000) banner.innerText = 'The TX1 has not come back after 8 minutes. Check that it is on and on the Wi-Fi. This page keeps trying.';
+        var give = window.AbortController ? new AbortController() : null;
+        if (give) setTimeout(function() { give.abort(); }, 5000);
+        fetch('/api/update', give ? {signal: give.signal} : {}).then(function(r) { if (!r.ok) throw 0; location.reload(); }).catch(look);
+      }, Date.now() - begun < 1000 ? 15000 : 4000);
+    })();
+  }).catch(function(e) { alert('No answer from the TX1, so it may not be restarting: ' + e); });
 }
 
 // ---- Help: what he understands, and commands the operator makes up

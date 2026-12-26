@@ -12,6 +12,7 @@ TX1 local agent web UI + API on port 8888.
   POST /api/index     switch active index or add a new one
   POST /api/models    save the Grok / Claude model picks (never calls them)
   POST /api/poweroff  the same, then switch the TX1 off
+  POST /api/reboot    the same, then restart the TX1
   POST /api/shutdown  Exit button: cancel training, stop llama-server, release camera, exit
   GET  /api/conversations        list saved conversations (newest first)
   GET  /api/conversation[?id=]   full saved conversation (default: active)
@@ -382,7 +383,10 @@ class Handler(BaseHTTPRequestHandler):
             self._learn_idle(data)
             return
         if path == "/api/poweroff":
-            self._poweroff()
+            self._poweroff("poweroff")
+            return
+        if path == "/api/reboot":
+            self._poweroff("reboot")
             return
         if path == "/api/shutdown":
             self._shutdown()
@@ -589,7 +593,7 @@ class Handler(BaseHTTPRequestHandler):
             lis.relearn()
         self._json(res)
 
-    def _poweroff(self):
+    def _poweroff(self, what):
         # Another web site open in the same browser can send a form here, but not this type.
         svc = robot_service.SERVICE
         if "application/json" not in (self.headers.get("Content-Type") or ""):
@@ -597,9 +601,9 @@ class Handler(BaseHTTPRequestHandler):
         elif svc is not None and (svc.agent_moving() or svc.human_control() is not None):
             self._json({"ok": False, "error": "The robot is being driven. Stop first."})
         elif not update.can_sudo():
-            self._json({"ok": False, "error": "This needs your password. In a terminal run: sudo poweroff"})
+            self._json({"ok": False, "error": "This needs your password. In a terminal run: sudo " + what})
         else:
-            POWEROFF[0] = True
+            POWEROFF[0] = what
             self._shutdown()
 
     def _shutdown(self):
@@ -621,6 +625,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({
             "ok": True,
             "stopped": stopped,
+            "autostart": os.path.exists(update.UNIT),
             "message": "Agent, llama-server, and background training stopped.",
         })
         try:
@@ -1633,7 +1638,7 @@ def stop_camera():
         return False
 
 
-POWEROFF = [False]        # switch the TX1 off once the agent has stopped
+POWEROFF = [None]         # "poweroff" or "reboot": what the TX1 does once the agent has stopped
 
 
 def _exit_worker(server, delay):
@@ -1646,11 +1651,11 @@ def _exit_worker(server, delay):
         pass
     stop_camera()
     if POWEROFF[0]:
-        print("Switching the TX1 off.")
+        print("Switching the TX1 off." if POWEROFF[0] == "poweroff" else "Restarting the TX1.")
         try:
-            subprocess.call(["sudo", "-n", "systemctl", "poweroff"], stdin=subprocess.DEVNULL, timeout=20)
+            subprocess.call(["sudo", "-n", "systemctl", POWEROFF[0]], stdin=subprocess.DEVNULL, timeout=20)
         except Exception as e:
-            print("poweroff failed: %s" % e)
+            print("%s failed: %s" % (POWEROFF[0], e))
     try:
         sys.stdout.flush()
         sys.stderr.flush()
