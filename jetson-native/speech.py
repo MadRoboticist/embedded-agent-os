@@ -180,6 +180,21 @@ def check_vosk():
         raise ImportError("Vosk does not load: %s. %s" % (why[0], SETUP))
 
 
+class MicStopped(Exception):
+    pass
+
+
+def mic_trouble(why):
+    """arecord's last words, for people."""
+    if "Input/output error" in why:
+        return "The USB microphone stopped sending sound. Trying again. If this stays, replug it, straight into the TX1 if you can."
+    if "busy" in why:
+        return "Another program is using the microphone. Trying again."
+    if not why or "No such" in why:
+        return "The microphone stopped. Is it still plugged in?"
+    return "The microphone stopped: %s. Trying again." % why.splitlines()[-1][:100]
+
+
 class Recognizer(object):
     """Open vocabulary while the sentence runs, then a second pass with command words only."""
 
@@ -524,12 +539,17 @@ class Listener(object):
                 data = proc.stdout.read(CHUNK)
                 if len(data) < CHUNK:
                     why = proc.stderr.read().decode("utf-8", "replace").strip()
-                    raise RuntimeError("The microphone stopped: %s" % (why[-100:] or "unplugged"))
+                    print("[speech] the microphone stopped: %s" % (why or "unplugged"))
+                    raise MicStopped(mic_trouble(why))
                 self._chunk(data, recognizer)
         finally:
             self.level, self.talking = 0, ""
-            proc.kill()
-            proc.communicate()
+            proc.terminate()                # lets arecord close the USB stream
+            try:
+                proc.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
 
     def _chunk(self, data, recognizer):
         samples = array.array("h", data)

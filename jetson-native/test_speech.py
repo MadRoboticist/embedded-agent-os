@@ -248,6 +248,11 @@ check("no answer is reported", talk.status()["result"] == "failed" and done == [
 talk.stop()
 speech.find_mic = old_find
 
+why = "Home directory not accessible: Permission denied\narecord: pcm_read:2103: read error: Input/output error"
+check("a USB dropout is explained", "stopped sending sound" in speech.mic_trouble(why) and "directory" not in speech.mic_trouble(why))
+check("other trouble shows the last line only", "sample format" in speech.mic_trouble("x\narecord: sample format not available")
+      and "x\n" not in speech.mic_trouble("x\narecord: sample format not available"))
+
 speech.Recognizer = Fake
 volumes = []
 speech.set_volume = lambda device, percent: volumes.append(percent) or ""
@@ -281,7 +286,14 @@ open(short, "wb").write(b"\1\2" * 5000)
 here[0] = (short, "USB Audio")
 lis.configure({"on": True})
 check("a microphone that stops is reported", wait(lambda: "stopped" in lis.note), lis.note)
+speech.RETRY_S, before = 60, len(loads)
+here[0] = ("/dev/urandom", "USB Audio")
+check("it listens again soon after a dropout, without loading the model again",
+      wait(lambda: lis.status()["state"] == "listening" and lis.level > 50 and not lis.note) and len(loads) == before, lis.status())
+lis.configure({"on": False})        # the stand-in file never ends by itself
+wait(lambda: lis.status()["state"] == "")
 here[0] = None
+lis.configure({"on": True})
 check("unplugged: it goes quiet", wait(lambda: lis.mic is None and lis.note == ""))
 lis.stop()
 
