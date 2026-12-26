@@ -200,7 +200,8 @@ class RobotService(object):
         if why:
             self._wheels_note = why
         if why or old is None or on != old[0]:
-            self._log("%s | %s | Mega up %s s, last bytes %s" % ("connected" if on else "NOT connected", why or "-", up, stat.get("ctl_last")))
+            self._log("%s | %s | Mega up %s s, last bytes %s, reply %s, %s valid, %s not" % (
+                "connected" if on else "NOT connected", why or "-", up, stat.get("ctl_last"), stat.get("reply"), stat.get("ctl_ok"), stat.get("ctl_bad")))
 
     @staticmethod
     def _log(line):
@@ -345,7 +346,7 @@ class RobotService(object):
                 return None
             st = self._stat
             out = {"by": st.get("source"), "x": st.get("x") or 0, "y": st.get("y") or 0, "dial": st.get("dial") or 0,
-                   "left": 0.0, "right": 0.0, "took_over": self._paused}
+                   "left": 0.0, "right": 0.0, "took_over": self._paused, "reply": st.get("reply")}
             if out["by"] == "xbox":
                 arms = (st.get("rh", 128), st.get("rv", 128))
             elif out["by"] == "joy":

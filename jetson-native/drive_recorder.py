@@ -20,6 +20,9 @@ not queued. Deleting a drive also deletes the lessons made from it.
 One drive in four is never trained on (TEST marks it). He is asked for the move at moments of those
 drives, the same way as live, and new training is kept only if he gets no worse.
 
+The operator can label a moment or a whole drive with what happened (labels.json). He learns the
+labels as answers to "What is happening?". A drive marked "the wheels didn't move" teaches him no moves.
+
 With suggestions on, he says what he would do while a person drives. He never acts on it.
 
 Environment: ROBOT_RECORD=0 disables it, ROBOT_RECORD_MAX_MB (default 4000) limits the
@@ -35,6 +38,7 @@ import shutil
 import threading
 import time
 
+import camera_set
 import lora_trainer
 import robot_language
 import weight_index
@@ -47,7 +51,9 @@ SETTINGS = os.path.join(ROOT, "settings.json")
 INDEX = "driving"
 KIND = "drive_learn"
 PROMPT = "These are the views 1 second ago, half a second ago and now. What is the next move?"
-SYSTEM = "You drive a robot. Look at the camera views and answer with one drive command."
+SYSTEM = "You drive a robot and see through its camera. Answer shortly."
+WHAT = "These are the views 1 second ago, half a second ago and now. What is happening?"
+STILL = 2.0                     # mean change of 32x32 gray pictures in a second, at most, when nothing moves
 VIEWS_S = (1.0, 0.5, 0.0)       # how long before the move each view was taken
 FORMAT = 2                      # of the lessons. 1 had one view
 TEST_EVERY, TESTS = 4, 12       # one drive in four is for testing, and the moments asked about
@@ -136,8 +142,69 @@ def kind(words):
     return m.group(1) if m else None
 
 
+def read_labels(path):
+    """{"stuck": the wheels didn't move, "labels": [{"frame": its moment or None for the whole drive, "text"}]}"""
+    try:
+        with open(os.path.join(path, "labels.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"stuck": False, "labels": []}
+
+
+def label_lessons(path):
+    """[((frame path, ...), label)] for "What is happening?". A label for the whole drive gets three moments of it."""
+    data, out = read_labels(path), []
+    if not data["labels"]:
+        return out
+    rows = [r for r in read_log(path) if r.get("frame")]
+    moving = [r for r in rows if move_words(r) != "wait"] or rows
+    for l in data["labels"]:
+        at = [r for r in rows if r["frame"] == l["frame"]] if l["frame"] else [moving[len(moving) * k // 4] for k in (1, 2, 3)] if moving else []
+        for r in at:
+            seen = views(rows, r["t"])
+            files = tuple(os.path.join(path, s["frame"]) for s in seen or [])
+            if files and all(os.path.isfile(f) for f in files) and (files, l["text"]) not in out:
+                out.append((files, l["text"]))
+    return out
+
+
+def change(a, b):
+    """How much two camera pictures differ, or None without OpenCV."""
+    a, b = camera_set._thumb(a), camera_set._thumb(b)
+    return None if a is None or b is None else float(abs(a - b).mean())
+
+
+def pushed(row):
+    """Whether the person clearly told the wheels to move."""
+    return max(abs(row.get("x") or 0), abs(row.get("y") or 0)) >= 30
+
+
+def looks_still(path):
+    """Whether the camera view stayed the same while the wheels were told to move. None if that can't be told."""
+    rows, found = [r for r in read_log(path) if r.get("frame")], []
+    for a, b in zip(rows, rows[5:]):
+        if pushed(a) and pushed(b) and b["t"] - a["t"] < 1.6:
+            found.append((a, b))
+    found = found[::max(1, len(found) // 9)][:9]
+    diffs = []
+    for pair in found:
+        jpegs = []
+        for r in pair:
+            try:
+                with open(os.path.join(path, r["frame"]), "rb") as f:
+                    jpegs.append(f.read())
+            except OSError:
+                return None
+        diffs.append(change(*jpegs))
+    if len(diffs) < 3 or None in diffs:
+        return None
+    return sorted(diffs)[len(diffs) // 2] <= STILL
+
+
 def session_lessons(path):
     """[((frame path, ...), reply)], one for each second or so of a drive."""
+    if read_labels(path)["stuck"]:
+        return []
     rows, out, last = read_log(path), [], None
     for i, row in enumerate(rows):
         if not row.get("frame") or (last is not None and row["t"] - last < LOOKAHEAD_S):
@@ -155,7 +222,7 @@ def ask(jpegs, adapter=True):
     import agent_router
     content = [{"type": "image_url", "image_url": {"url": agent_router._image_data_uri(j)}} for j in jpegs]
     with agent_router.LLM_LOCK:
-        return agent_router.llama_chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": content + [{"type": "text", "text": PROMPT}]}],
+        return agent_router.llama_chat([{"role": "system", "content": (weight_index.get_index(INDEX) or {}).get("system_prompt") or SYSTEM}, {"role": "user", "content": content + [{"type": "text", "text": PROMPT}]}],
                                        lora=weight_index.lora_request_for(INDEX if adapter else None)[0], max_tokens=16, temperature=0.0)
 
 
@@ -192,6 +259,7 @@ class DriveRecorder(object):
         self._recent = collections.deque(maxlen=75)     # the last rows, with their pictures
         self._suggesting = threading.Event()
         self.suggestion = None
+        self.still = False          # told to move, but the view doesn't change
         self._lock = threading.RLock()
         self._infos = {}
         self._summary = {"drives": 0, "queued": 0, "new": 0, "mb": 0}
@@ -250,7 +318,7 @@ class DriveRecorder(object):
         self._save(format=FORMAT)
 
     def status(self):
-        return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note,
+        return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note, still=self.still,
                     suggest=self._suggesting.is_set(), suggestion=self.suggestion, test=self._settings.get("test"))
 
     def _run(self):
@@ -299,6 +367,16 @@ class DriveRecorder(object):
             self._write(*self._recent[-1])
         self._log.flush()
         self._moving += moving
+        if self._count % 5 == 0:
+            self._watch_view(now)
+
+    def _watch_view(self, now):
+        """Notice within seconds that the wheels are told to move and the camera sees no change."""
+        last = [(r, jpg) for r, jpg in self._recent if now - r["at"] <= 3.0 and jpg]
+        self.still = False
+        if len(last) >= 12 and all(pushed(r) for r, _ in last):
+            diffs = [change(last[0][1], last[k][1]) for k in (len(last) // 2, -1)]
+            self.still = None not in diffs and max(diffs) <= STILL
 
     def _write(self, row, jpg):
         row["t"] = round(row["at"] - self._began, 3)
@@ -331,6 +409,7 @@ class DriveRecorder(object):
         path, self._path = self._path, None
         self._log.close()
         self._recent.clear()
+        self.still = False
         if self._moving < MIN_MOVING_ROWS:
             shutil.rmtree(path, ignore_errors=True)      # a bumped stick
         elif not any(r.get("frame") for r in read_log(path)):
@@ -404,8 +483,28 @@ class DriveRecorder(object):
                 "id": name, "seconds": int(round(rows[-1]["t"])) if rows else 0,
                 "by": max(sorted(by, key=str), key=by.get) if by else "",
                 "moves": ["%s %.0f s" % (m, max(1, moves[m])) for m in sorted(moves, key=moves.get, reverse=True)[:4]],
-                "frames": [r["frame"] for r in rows if r.get("frame")]}
+                "frames": [r["frame"] for r in rows if r.get("frame")],
+                "dial": max([r.get("dial") or 0 for r in rows if pushed(r)] or [0]),
+                "reply": next((r["reply"] for r in reversed(rows) if r.get("reply")), ""),
+                "still": self._still(path)}
+            self._infos[name].update(read_labels(path))
+            at = dict((r["frame"], r["t"]) for r in rows if r.get("frame"))
+            self._infos[name]["labels"] = [dict(l, t=at.get(l["frame"])) for l in self._infos[name]["labels"]]
         return dict(self._infos[name], state="training" if path in self._busy else self._state(path))
+
+    @staticmethod
+    def _still(path):
+        """looks_still, worked out once for each drive."""
+        file = os.path.join(path, "still.json")
+        try:
+            with open(file) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            pass
+        still = looks_still(path)
+        with open(file, "w") as f:
+            json.dump(still, f)
+        return still
 
     def list(self, limit=100):
         """Newest first."""
@@ -438,12 +537,13 @@ class DriveRecorder(object):
                 paths = [p for p in paths if self._info(p)["frames"] and self._state(p) != "test"]
                 if not paths:
                     return {"ok": False, "error": "This drive has no camera frames, so it can't be used for training."}
+                paths = [p for p in paths if not read_labels(p)["stuck"] or read_labels(p)["labels"]]
+                if not paths:
+                    return {"ok": False, "error": "The wheels didn't move, so there are no moves to learn. Add a label if he should learn what happened."}
             for p in paths:
                 if action == "delete":
                     shutil.rmtree(p, ignore_errors=True)
-                    for f in os.listdir(LESSONS):
-                        if f.startswith(os.path.basename(p) + "_") and f.endswith(".jpg"):
-                            self._remove_lesson(f)
+                    self._forget(p)
                 else:
                     self._mark(p, "QUEUED", action == "queue")
             if action == "queue":
@@ -451,6 +551,53 @@ class DriveRecorder(object):
                 self._want = True
             self._recount()
             return {"ok": True, "count": len(paths)}
+
+    def _forget(self, path):
+        """Remove the lessons made from a drive."""
+        for f in os.listdir(LESSONS):
+            if f.startswith(os.path.basename(path) + "_") and f.endswith(".jpg"):
+                self._remove_lesson(f)
+
+    def label(self, drive, text=None, frame=None, remove=None, stuck=None):
+        """Say what happened in a drive: add a label, remove one by its place in the list, or set whether the wheels failed to move."""
+        with self._lock:
+            path = dict((os.path.basename(p), p) for p in self._paths()).get(drive)
+            if path is None:
+                return {"ok": False, "error": "That drive is gone."}
+            if path in self._busy:
+                return {"ok": False, "error": "He is training on that drive now. Cancel the training job first."}
+            data = read_labels(path)
+            was = data["stuck"]
+            if text is not None:
+                text = re.sub(r"\s+", " ", str(text)).strip()
+                if not 3 <= len(text) <= 160:
+                    return {"ok": False, "error": "Write 3 to 160 letters."}
+                if frame is not None and frame not in self._info(path)["frames"]:
+                    return {"ok": False, "error": "That picture is gone."}
+                if len(data["labels"]) >= 20:
+                    return {"ok": False, "error": "A drive can have 20 labels."}
+                data["labels"].append({"frame": frame, "text": text})
+                if re.search(r"\b(?:wheels?|base|chair|robot|he|it)\b.*\b(?:didn'?t|did not|never|wouldn'?t|not) (?:actually |really )?(?:move|moving|turn|roll|drive)", text.replace("\u2019", "'"), re.I) and frame is None:
+                    data["stuck"] = True
+            if remove is not None:
+                if not isinstance(remove, int) or not 0 <= remove < len(data["labels"]):
+                    return {"ok": False, "error": "That label is gone."}
+                data["labels"].pop(remove)
+            if stuck is not None:
+                data["stuck"] = bool(stuck)
+            if remove is not None or data["stuck"] and not was:
+                self._forget(path)          # what he learned from it was wrong
+                self._mark(path, "TRAINED", False)
+            if data["stuck"]:
+                self._mark(path, "TEST", False)
+                if not data["labels"]:
+                    self._mark(path, "QUEUED", False)
+            with open(os.path.join(path, "labels.json.tmp"), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(os.path.join(path, "labels.json.tmp"), os.path.join(path, "labels.json"))
+            self._infos.pop(drive, None)
+            self._recount()
+            return {"ok": True, "stuck": data["stuck"]}
 
     # ------------------------------------------------------------- training
 
@@ -485,6 +632,12 @@ class DriveRecorder(object):
     def _ensure_index():
         weight_index.create_index(INDEX, description="Next drive command from the camera view, learned from people driving.",
                                   system_prompt=SYSTEM, tools=["camera"], auto_created=False)
+        with weight_index._LOCK:
+            data = weight_index._read()
+            for entry in data["adapters"]:
+                if entry.get("id") == INDEX and entry.get("system_prompt") != SYSTEM:
+                    entry["system_prompt"] = SYSTEM
+                    weight_index._write(data)
 
     def train(self, job):
         """Job runner: turn queued drives into lessons and train on them."""
@@ -521,13 +674,17 @@ class DriveRecorder(object):
         import web_trainer
         self._ensure_index()
         learn, tests = self._split(sessions)
-        used = set(tuple(r.get("image_embs") or ()) for r in weight_index.load_examples(INDEX))
+        used = set(tuple(r.get("image_embs") or ()) for r in weight_index.load_examples(INDEX) if r.get("prompt") == PROMPT)
         found = [x for path in learn for x in session_lessons(path) if tuple(self._emb(f) for f in x[0]) not in used]
+        told = [x for path in learn for x in label_lessons(path)]
+        known = set((tuple(r.get("image_embs") or ()), r.get("ideal_reply")) for r in weight_index.load_examples(INDEX))
+        told = [x for x in told if (tuple(self._emb(f) for f in x[0]), x[1]) not in known][-MAX_LESSONS:]
         picked = pick_lessons(found, MAX_LESSONS)
-        if not any(not reply.startswith("wait") for _, reply in picked):
-            return {"ok": False, "error": "no new movement in these drives to learn from"}
+        if not told and not any(not reply.startswith("wait") for _, reply in picked):
+            return {"ok": False, "error": "no new movement or labels in these drives to learn from"}
+        picked = [(f, reply, PROMPT) for f, reply in picked] + [(f, text, WHAT) for f, text in told]
         new, error, bad = [], "", set()
-        for n, (frames, reply) in enumerate(picked):
+        for n, (frames, reply, question) in enumerate(picked):
             for frame in frames:
                 if lora_trainer.stop_requested(job):
                     return {"ok": False, "canceled": True}
@@ -545,7 +702,7 @@ class DriveRecorder(object):
                         os.remove(emb)
             embs = [self._emb(f) for f in frames]
             if not bad.intersection(embs):
-                new.append({"prompt": PROMPT, "reply": reply, "image_embs": embs, "source": "driving"})
+                new.append({"prompt": question, "reply": reply, "image_embs": embs, "source": "driving"})
         if lora_trainer.stop_requested(job):
             return {"ok": False, "canceled": True}
         if not new:

@@ -330,6 +330,61 @@ check("worse training is undone", "not kept" in res["text"] and undone == ["back
 new = [p["image_embs"] for p in trained[-1][1]][-10:]
 check("training again takes other moments", not [e for e in new if e in first])
 
+# ---- labels
+lab = made("e0")
+check("a normal drive teaches moves", len(dr.session_lessons(lab)) > 5 and not dr.label_lessons(lab))
+emb = rec._emb(os.path.join(lab, "00020.jpg"))
+for f in (emb, emb[:-len(".emb.bin")] + ".jpg"):
+    open(f, "w").close()
+rec._mark(lab, "TRAINED", True)
+r = rec.label("e0", "the base showed connected but the wheels didn\u2019t move")
+check("your example marks the wheels as stuck", r["ok"] and r["stuck"] and dr.read_labels(lab)["stuck"], r)
+check("then it teaches no moves, and earlier lessons are gone", not dr.session_lessons(lab) and not os.path.exists(emb) and rec._state(lab) == "new")
+told = dr.label_lessons(lab)
+check("but it teaches what happened", len(told) == 3 and all(len(f) == 3 and "connected" in t for f, t in told), told)
+r = rec.label("e0", "He bumps into the chair", "00030.jpg")
+told = dr.label_lessons(lab)
+check("a label can be for one moment", len(told) == 4 and told[-1][0][-1].endswith("00030.jpg") and told[-1][0][0].endswith("00025.jpg"), told[-1])
+info = [d for d in rec.list() if d["id"] == "e0"][0]
+check("the list shows them", info["stuck"] and [l["t"] for l in info["labels"]] == [None, 6.0] and info["dial"] == 14, info["labels"])
+check("wrong input is refused", not rec.label("nope", "hello")["ok"] and not rec.label("e0", "x")["ok"] and not rec.label("e0", "hello", "../x.jpg")["ok"] and not rec.label("e0", remove=9)["ok"])
+lora_trainer.run_training = training(True)
+res = rec._train(job, [lab])
+got = trained[-1][1][-4:]
+check("labels are trained on as answers", res["ok"] and all(p["prompt"] == dr.WHAT for p in got) and got[-1]["reply"] == "He bumps into the chair", got)
+check("only once", "no new movement or labels" in rec._train(job, [lab]).get("error", ""))
+rec.label("e0", remove=1)
+rec.label("e0", remove=0)
+check("without labels there is nothing to queue", "didn't move" in rec.act("queue", ["e0"])["error"])
+rec.label("e0", stuck=False)
+check("and it can be undone", len(dr.session_lessons(lab)) > 5)
+for text, want in (("the chair did not move at all", True), ("he didn't hit the wall", False), ("he moved to the door", False), ("wheels never turned", True)):
+    rec.label("e0", stuck=False)
+    check("stuck or not: %s" % text, rec.label("e0", text).get("stuck") is want)
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    print("SKIP noticing that the view doesn't change (no OpenCV)")
+else:
+    def view(shift, noise):
+        big = np.kron(np.random.RandomState(3).randint(0, 255, (12, 40), np.uint8), np.ones((20, 20), np.uint8))
+        img = big[:, shift:shift + 320].astype(int) + np.random.randint(-noise, noise + 1, (240, 320))
+        return cv2.imencode(".jpg", np.clip(img, 0, 255).astype(np.uint8))[1].tobytes()
+
+    for name, step, want in (("s0", 0, True), ("s1", 4, False)):
+        p = made(name)
+        for i in range(60):
+            with open(os.path.join(p, "%05d.jpg" % i), "wb") as g:
+                g.write(view(i * step, 12))
+        check("wheels told to move, view %s" % ("stays" if want else "changes"), dr.looks_still(p) is want)
+        rec._recent.clear()
+        for i in range(16):
+            rec._recent.append((dict(row(x=80), at=i * 0.2), view(i * step, 12)))
+        rec._watch_view(3.0)
+        check("noticed while driving", rec.still is want)
+    rec._recent.clear()
+
 # ---- what he would do
 rec._path, now0 = "x", time.monotonic()
 knows[0] = True

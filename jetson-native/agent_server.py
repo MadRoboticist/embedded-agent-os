@@ -293,6 +293,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
+            if rec and data.get("action") == "label":
+                self._json(rec.label(data.get("id"), data.get("text"), data.get("frame"), data.get("remove"), data.get("stuck")))
+                return
             self._json(rec.act(data.get("action"), data.get("ids")) if rec
                        else {"ok": False, "error": "The recorder is not running."})
             return

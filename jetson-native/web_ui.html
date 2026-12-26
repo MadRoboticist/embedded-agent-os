@@ -249,6 +249,8 @@ body.help-open .wrap { display: none; }
 .drive { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid #263043; }
 .drive img { width: 112px; height: 84px; object-fit: cover; border-radius: 6px; background: #000; cursor: pointer; flex: none; }
 .drive .fb { margin-top: 6px; }
+.drive > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.drive button { flex: none; }
 #updatePanel { margin-top: 8px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
 #updBody { margin-top: 6px; }
 #updBody label { display: block; margin: 6px 0; font-size: 13px; }
@@ -1654,8 +1656,8 @@ function drivesLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/drives').then(function(r) { return r.json(); }).then(function(res) {
     document.getElementById('drivesTest').innerText = res.test || '';
-    var sig = JSON.stringify(res.drives.map(function(d) { return [d.id, d.state]; }));
-    if (sig === drivesSig) return;
+    var sig = JSON.stringify(res.drives.map(function(d) { return [d.id, d.state, d.stuck, d.labels]; }));
+    if (sig === drivesSig || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
     drivesSig = sig;
     drivesDraw(res.drives);
   }).catch(function() {});
@@ -1663,6 +1665,14 @@ function drivesLoad() {
 function driveAct(action, ids) {
   if (action === 'delete' && !confirm('Delete this drive, and what training kept from it? This cannot be undone.')) return;
   postJSON('/api/drives', {action: action, ids: ids}).then(function(res) {
+    if (!res.ok) alert(res.error);
+    drivesSig = '';
+    drivesLoad();
+  }).catch(function(e) { alert('Could not reach the robot: ' + e); });
+}
+function driveLabel(o) {
+  o.action = 'label';
+  postJSON('/api/drives', o).then(function(res) {
     if (!res.ok) alert(res.error);
     drivesSig = '';
     drivesLoad();
@@ -1678,28 +1688,37 @@ function drivesDraw(drives) {
   drives.forEach(function(d) {
     var row = document.createElement('div');
     row.className = 'drive';
+    var where = document.createElement('input');       // label the moment on screen, not the whole drive
+    where.type = 'checkbox';
+    where.style.cssText = 'flex:none; width:auto; height:auto; vertical-align:middle; margin-right:6px;';
+    where.onchange = function() { if (where.checked && shown === null) { where.checked = false; alert('Tap the picture to play the drive, then tap again at the moment you mean.'); } };
     var src = function(i) { return '/api/drives/frame?id=' + encodeURIComponent(d.id) + '&f=' + encodeURIComponent(d.frames[i]); };
     if (d.frames.length) {
       var img = document.createElement('img');
       img.loading = 'lazy';
-      img.title = 'Tap to play';
+      img.title = 'Tap to play or pause';
       img.src = src(Math.floor(d.frames.length / 2));
       img.onclick = function() {
-        var i = 0;
+        if (img.playing) { clearInterval(drivePlay); img.playing = false; return; }
+        var i = shown === null || shown >= d.frames.length - 1 ? 0 : shown;
         clearInterval(drivePlay);
+        img.playing = true;
         drivePlay = setInterval(function() {
           if (!img.complete) return;                   // wait on a slow link
-          if (i >= d.frames.length) { clearInterval(drivePlay); return; }
+          if (i >= d.frames.length) { clearInterval(drivePlay); img.playing = false; return; }
+          shown = i;
+          where.checked = true;
           img.src = src(i++);
         }, 200);
       };
       row.appendChild(img);
     }
+    var shown = null;          // the picture on screen, once it was played or paused
     var t = d.id.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/) || [];
     var info = document.createElement('div');
     info.className = 'small';
     info.innerText = t[1] + '-' + t[2] + '-' + t[3] + ' ' + t[4] + ':' + t[5] + ' \u00b7 ' + d.seconds + ' s \u00b7 ' + (who[d.by] || d.by)
-      + (states[d.state] ? ' \u00b7 ' + states[d.state] : '') + '\n' + d.moves.join(', ') + (d.frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
+      + (states[d.state] ? ' \u00b7 ' + states[d.state] : '') + '\n' + d.moves.join(', ') + (d.moves.length ? '\nSpeed setting ' + d.dial + ' of 14' + (d.reply ? ' \u00b7 wheelbase said ' + d.reply : '') : '') + (d.frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
     var bar = document.createElement('div');
     bar.className = 'fb';
     var button = function(text, cls, action) {
@@ -1712,6 +1731,41 @@ function drivesDraw(drives) {
     if (d.state === 'queued') button('Remove from queue', '', 'unqueue');
     if (d.state !== 'training') button('Delete', 'bad', 'delete');
     info.appendChild(bar);
+    if (d.still && !d.stuck) {
+      var hint = document.createElement('div');
+      hint.style.color = '#ffd23f';
+      hint.innerText = 'The view didn\u2019t change while the wheels were told to move. Did they move?';
+      info.appendChild(hint);
+    }
+    var stuck = document.createElement('label'), box2 = document.createElement('input');
+    stuck.style.cssText = 'display:block; margin-top:6px;';
+    box2.type = 'checkbox'; box2.checked = d.stuck;
+    box2.style.cssText = 'flex:none; width:auto; height:auto; vertical-align:middle; margin-right:6px;';
+    box2.onchange = function() { driveLabel({id: d.id, stuck: box2.checked}); };
+    stuck.appendChild(box2);
+    stuck.appendChild(document.createTextNode('The wheels didn\u2019t move (he learns no moves from it)'));
+    info.appendChild(stuck);
+    d.labels.forEach(function(l, n) {
+      var line = document.createElement('div'), x = document.createElement('button');
+      line.innerText = (l.frame ? 'At ' + Math.round(l.t || 0) + ' s: ' : 'Whole drive: ') + l.text + ' ';
+      x.className = 'mini'; x.innerText = 'Remove'; x.onclick = function() { driveLabel({id: d.id, remove: n}); };
+      line.appendChild(x);
+      info.appendChild(line);
+    });
+    if (d.frames.length) {
+      var form = document.createElement('div'), text = document.createElement('input'), add = document.createElement('button');
+      var pick = document.createElement('label');
+      form.style.cssText = 'display:flex; gap:6px; margin-top:6px;';
+      text.className = 'driveLabel'; text.maxLength = 160; text.placeholder = 'What happened?';
+      add.className = 'mini'; add.innerText = 'Add label';
+      add.onclick = function() { text.blur(); driveLabel({id: d.id, text: text.value, frame: where.checked && shown !== null ? d.frames[shown] : null}); };
+      text.onkeydown = function(e) { if (e.key === 'Enter') add.onclick(); };
+      pick.style.cssText = 'display:block; margin-top:4px;';
+      pick.appendChild(where);
+      pick.appendChild(document.createTextNode('Only the moment in the picture. Tap it to play, tap again to pause.'));
+      form.appendChild(text); form.appendChild(add);
+      info.appendChild(form); info.appendChild(pick);
+    }
     row.appendChild(info);
     box.appendChild(row);
   });
@@ -2752,7 +2806,7 @@ function renderRobot(s) {
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
       : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s');
-    document.getElementById('robotRecInfo').innerText = rec.recording ? '\u25cf recording'
+    document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. Are the wheels moving?' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }
   if (!robotArmPowerBusy && s.arm_power) {
@@ -2768,7 +2822,7 @@ function renderRobot(s) {
   robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || s.note) + (s.training_hold ? ' | training on hold' : ''));
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
   document.getElementById('robotPads').innerText = !s.fresh ? '' :
-    'Wheelbase ' + (st.connected ? 'on' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
+    'Wheelbase ' + (st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : 'on') : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
     (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
 }
 function robotPoll() {
