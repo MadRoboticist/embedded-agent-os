@@ -2529,7 +2529,6 @@ function setDesktopTab(tab, save) {
 }
 
 // ---- Robot base ----
-var robotToken = null;      // set while this page holds the arm; without its heartbeats a running plan ends
 var robotErrUntil = 0;
 var ROBOT_BTNS = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'View', 'Share', 'Menu', 'Guide', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right'];
 function robotMsg(text, isErr) {
@@ -2541,12 +2540,11 @@ function robotMsg(text, isErr) {
 }
 function robotPost(action, body) {
   return postJSON('/api/robot/' + action, body || {}).then(function(res) {
-    if (!res.ok && action !== 'heartbeat') robotMsg(res.error || 'Failed', true);
+    if (!res.ok) robotMsg(res.error || 'Failed', true);
     return res;
   });
 }
 function robotEstop() {
-  robotToken = null;
   robotStopHold();
   var fail = function(msg) {
     robotMsg(msg, true);
@@ -2560,11 +2558,10 @@ function robotEstop() {
 function robotClear() { robotPost('clear_estop').then(robotPoll).catch(robotOffline); }
 function robotArm() {
   robotPost('arm').then(function(res) {
-    if (res.ok) robotToken = res.token;
     robotPoll();
   }).catch(robotOffline);
 }
-function robotRelease() { robotToken = null; robotPost('disarm').then(robotPoll).catch(robotOffline); }
+function robotRelease() { robotPost('disarm').then(robotPoll).catch(robotOffline); }
 var robotArmPowerBusy = false;
 function robotArmPowerShow(v, dragging) { if (dragging) robotArmPowerBusy = true; document.getElementById('robotArmPct').innerText = v + '%'; }
 function robotArmPowerSet(v) {
@@ -2627,13 +2624,7 @@ function renderRobot(s) {
 }
 function robotPoll() {
   if (agentStopped) return;
-  var hb = robotToken;
-  var req = hb ? robotPost('heartbeat', {token: hb})
-    : fetch('/api/robot/status').then(function(r) { return r.json(); });
-  return req.then(function(s) {
-    if (hb && !s.ok && robotToken === hb) robotToken = null;
-    renderRobot(s);
-  }).catch(robotOffline);
+  return fetch('/api/robot/status').then(function(r) { return r.json(); }).then(renderRobot).catch(robotOffline);
 }
 // Hold to move: short commands are renewed while a button is down, so letting go or
 // losing the connection ends the motion within half a second. Each finger is separate,

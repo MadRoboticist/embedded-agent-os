@@ -8,9 +8,8 @@ changes the state that thread sends.
 
 The base moves on a TX1 command only while the Mega reports autonomy=1:
   - Share on the Xbox grants it.
-  - arm() from the web UI grants it, with or without an Xbox. If that page
-    closes or Wi-Fi drops during a plan, the plan ends. The agent keeps control either way, so
-    that it can be commanded by voice with no page open.
+  - arm() from the web UI grants it, with or without an Xbox. It does not depend on
+    that page staying open, so the agent can be commanded by voice alone.
 Losing the Xbox does not end it. An Xbox connecting or waking up does.
 
 Every motion has an end time, so nothing keeps driving because a caller vanished.
@@ -37,7 +36,6 @@ import weight_index
 
 PERIOD_S = 0.05
 STAT_STALE_S = 1.0
-OPERATOR_TIMEOUT_S = 3.0
 REOPEN_S = 2.0
 MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in robot_language
 MIN_FIRMWARE = 4
@@ -83,8 +81,6 @@ class RobotService(object):
         self._enable = False       # web arm requested or active
         self._confirmed = False    # the Mega has granted that request
         self._token = None
-        self._heartbeat_at = 0.0
-        self._page_gone = False
         self._estop_since = None   # unconfirmed E-stop request
         self._clear_until = 0.0
         self._release_until = 0.0
@@ -229,14 +225,6 @@ class RobotService(object):
                 self._release("Control was taken back from the agent")
         elif self._flag("autonomy") and now >= self._release_until:
             self._note = "Share handed control to the agent"
-        if self._confirmed and not self._page_gone and now - self._heartbeat_at > OPERATOR_TIMEOUT_S:
-            self._page_gone = True
-            self._note = "The page that armed the base was closed. The agent still has control"
-            if self._plan_step is not None or self._plan:
-                self._motion = None
-                self._arms.clear()
-                self._drop_plan()
-                self._note = "Plan stopped: the page that armed the base went away. The agent still has control"
         if not self._flag("autonomy"):
             self._paused = False       # getting control back takes Arm or Share, which is a restart signal
             if motion_priority.held():
@@ -443,7 +431,7 @@ class RobotService(object):
         return {"ok": False, "error": "The Mega kept the E-stop. Check that all sticks are centered."}
 
     def arm(self):
-        """Ask for autonomy. The Mega refuses while the Xbox is in use. Returns the heartbeat token."""
+        """Ask for autonomy. The Mega refuses while the Xbox is in use."""
         with self._lock:
             now = time.monotonic()
             p = self._problem(now)
@@ -456,12 +444,10 @@ class RobotService(object):
             self._enable = True
             self._confirmed = False
             token = self._token = uuid.uuid4().hex
-            self._heartbeat_at = now
-            self._page_gone = False
         if self._wait(lambda: self._confirmed and self._token == token, 1.0):
             with self._lock:
                 self._note = "Armed from the web UI"
-            return {"ok": True, "token": token, "message": "Armed."}
+            return {"ok": True, "message": "Armed."}
         with self._lock:
             if self._token == token:
                 self._release("Arming failed")
@@ -477,14 +463,6 @@ class RobotService(object):
             self._release("Released")
         self._wake.set()
         return {"ok": True, "message": "Released."}
-
-    def heartbeat(self, token):
-        with self._lock:
-            ok = bool(token) and token == self._token
-            if ok:
-                self._heartbeat_at = time.monotonic()
-                self._page_gone = False
-        return dict(self.status(), ok=ok)
 
     def move(self, forward=0.0, turn=0.0, seconds=0.5):
         """For a person at the web controls; the agent uses run_plan().

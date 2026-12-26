@@ -118,8 +118,6 @@ time.sleep(0.15)
 check("arms work without the wheelbase, driving does not", svc.arms(left=1, seconds=0.2)["ok"] and not svc.move(1, 0, 1)["ok"])
 mega.st["connected"] = 1
 time.sleep(0.15)
-check("wrong heartbeat token rejected", not svc.heartbeat("nope")["ok"] and not svc.heartbeat(None)["ok"])
-check("right heartbeat token accepted", svc.heartbeat(armed["token"])["ok"])
 
 svc.move(1, 0, 3)
 svc.arms(1, 1, 3)
@@ -139,21 +137,13 @@ time.sleep(0.15)
 mega.st["autonomy"] = 0
 check("Mega taking control back ends motion and arm",
       wait(lambda: not svc.status()["armed"] and mega.sent[-1] == (0, 0)))
-old, robot_service.OPERATOR_TIMEOUT_S = robot_service.OPERATOR_TIMEOUT_S, 0.4
 forward = lambda s: [dict(forward=1.0, turn=0.0, left=None, right=None, dial=None, seconds=s, say="forward")]
-page = svc.arm()["token"]
-check("a plan starts", svc.run_plan(forward(5))["ok"] and wait(lambda: mega.sent[-1] != (0, 0)))
-check("the page goes away: the plan ends", wait(lambda: mega.sent[-1] == (0, 0), 1.5) and not svc.agent_moving())
-check("but control stays, and it says so", svc.status()["armed"] and mega.st["autonomy"] and "still has control" in svc.status()["note"], svc.status())
-check("commands work with no page", svc.run_plan(forward(1.2))["ok"] and wait(lambda: mega.sent[-1] != (0, 0)))
-time.sleep(0.7)
-check("and are not cut short", mega.sent[-1] != (0, 0))
-check("they end by themselves", wait(lambda: mega.sent[-1] == (0, 0), 2))
-check("the page comes back and counts again", svc.heartbeat(page)["ok"] and svc.run_plan(forward(5))["ok"] and wait(lambda: mega.sent[-1] != (0, 0))
-      and wait(lambda: mega.sent[-1] == (0, 0), 1.5))
+svc.arm()
+check("a plan runs to its end with no page", svc.run_plan(forward(4))["ok"] and not wait(lambda: mega.sent[-1] == (0, 0) and not svc.agent_moving(), 3.7)
+      and wait(lambda: mega.sent[-1] == (0, 0) and not svc.agent_moving(), 1.5))
+check("and control stays", svc.status()["armed"] and mega.st["autonomy"])
 mega.st["autonomy"] = 0
 check("the Xbox still takes control back", wait(lambda: not svc.status()["armed"]) and not svc.run_plan(forward(1))["ok"])
-robot_service.OPERATOR_TIMEOUT_S = old
 
 mega.st["xbox"] = 1
 time.sleep(0.15)
@@ -420,7 +410,6 @@ robot_service.SERVICE = svc
 code, res = post("/api/robot/arm", {})
 check("HTTP arm", code == 200 and res["ok"], res)
 check("HTTP dial", post("/api/robot/dial", {"dial": 5})[1].get("dial") == 5)
-check("HTTP heartbeat", post("/api/robot/heartbeat", {"token": res.get("token")})[1]["ok"])
 check("cross-site style request refused", post("/api/robot/move", {"forward": 1}, "text/plain")[0] == 415)
 check("HTTP arms", post("/api/robot/arms", {"left": 0.5, "seconds": 0.1})[1]["ok"])
 check("HTTP move", post("/api/robot/move", {"forward": 1, "seconds": 0.2})[1]["ok"])

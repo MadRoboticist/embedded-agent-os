@@ -25,7 +25,7 @@ See `README-agent-os.md` for full details.
 
 - **E-STOP** is in the top bar of the web UI on every tab. It reports failure unless the Mega confirms it. It depends on Wi-Fi and the TX1, so keep a physical way to cut power.
 - **Handing control to the agent:** press Share on the Xbox, or Arm in the Robot panel (Controls tab on a phone). Arm works with or without an Xbox, but fails if the Xbox was used in the last 2 seconds.
-- **Closing the page** does not end control, so voice commands go on working. If the page that pressed Arm goes silent for 3 seconds during a plan (closed, or Wi-Fi lost), that plan stops; the next command works as usual.
+- **Closing the page** or losing Wi-Fi changes nothing: he keeps control, finishes what he was told to do and goes on taking voice commands.
 - **Taking it back:** move a stick, press Share, or press Release. An Xbox that connects or wakes up also takes control.
 - **Losing the Xbox** while the agent is driving does not stop the base.
 - **Arm motors:** hold the buttons in the Robot panel. They match the Xbox right stick: left/right is the left arm, up/down is the right arm. Arm power sets how hard they run, here and for chat commands. In chat, "raise" and "lower" mean what the arm does: the left arm goes up with stick left, the right arm with stick up. "Move your left arm left" or "right" follows the stick. They work without the wheelbase.
