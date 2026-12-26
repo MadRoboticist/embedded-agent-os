@@ -5,6 +5,7 @@
 #   bash jetson-native/run.sh stop           stop (same as Exit in the web UI)
 #   bash jetson-native/run.sh status         is it running, and where
 #   bash jetson-native/run.sh log            follow what it prints (Ctrl-C only stops watching)
+#   bash jetson-native/run.sh autostart on   start when the TX1 powers on (or: off)
 #   bash jetson-native/run.sh --foreground   run in this terminal, Ctrl-C stops the agent
 set -u
 
@@ -14,6 +15,7 @@ MODELS_DIR="$DATA/models"
 PID="$DATA/agent.pid"
 LOG="$DATA/agent.log"
 PORT="${AGENT_PORT:-8888}"
+UNIT="${AGENT_UNIT:-/etc/systemd/system/twisty-agent.service}"
 
 # The process id stays the same through an update, see start_agent.sh and update.py.
 running() {
@@ -27,6 +29,68 @@ address() {
     local ip
     ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
     echo "http://${ip:-127.0.0.1}:$PORT"
+}
+
+keep_log() {
+    mkdir -p "$DATA"
+    [ -f "$LOG" ] && mv -f "$LOG" "$LOG.old"
+}
+
+# A systemd service that starts the agent as it runs now: same user, home and settings.
+autostart_on() {
+    local user home var val path paths="" envs="" own="" SUDO=""
+    [ "$(id -u)" -eq 0 ] || SUDO=sudo
+    user="$(id -un)"; home="$HOME"
+    if running && [ -r "/proc/$P/environ" ]; then
+        own="$(tr '\0' '\n' < "/proc/$P/environ")"
+        user="$(stat -c %U "/proc/$P")"
+        home="$(sed -n 's/^HOME=//p' <<< "$own" | head -1)"
+    elif [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        user="$SUDO_USER"; home="$(getent passwd "$user" | cut -d: -f6)"
+    fi
+    [ -n "$own" ] || own="$(env)"
+    for var in PATH LANG AGENT_WEIGHTS_ROOT AGENT_PORT ROBOT_PORT ROBOT_BASE_REPO ROBOT_MAX_SPEED ROBOT_DIAL ROBOT_RECORD LLAMA_SERVER; do
+        val="$(sed -n "s/^$var=//p" <<< "$own" | head -1)"
+        [ "$var" = LANG ] && case "$val" in *UTF-8|*utf8) ;; *) val=C.UTF-8 ;; esac
+        [ -n "$val" ] && envs+="Environment=\"$var=${val//%/%%}\""$'\n'
+    done
+    # Wait for the SSD: folders that were moved there are links or bind mounts.
+    val="$(sed -n 's/^AGENT_WEIGHTS_ROOT=//p' <<< "$own" | head -1)"
+    for path in "$SCRIPT_DIR" "${val:-$home/ssd-weights}" "$home/.local"; do
+        [ -e "$path" ] && paths+=" \"$(readlink -f "$path")\""
+    done
+    $SUDO tee "$UNIT" > /dev/null <<EOF || return 1
+# Written by jetson-native/run.sh autostart on
+[Unit]
+Description=Twisty, the TX1 agent
+RequiresMountsFor=$paths
+After=local-fs.target network.target nvargus-daemon.service
+
+[Service]
+User=$user
+Environment="HOME=$home"
+${envs}WorkingDirectory=$(dirname "$SCRIPT_DIR")
+# As root, because the swap file on the SSD is not switched on at boot by itself
+ExecStartPre=-+/bin/bash -c 'swapon --show | grep -q swapfile || bash "$SCRIPT_DIR/setup_ssd_swap.sh"'
+ExecStart=/bin/bash "$SCRIPT_DIR/run.sh" --service
+TimeoutStartSec=600
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    $SUDO systemctl daemon-reload && $SUDO systemctl enable "$(basename "$UNIT")" || return 1
+    echo "The agent now starts when the TX1 powers on, as $user."
+}
+autostart_off() {
+    local SUDO=""
+    [ "$(id -u)" -eq 0 ] || SUDO=sudo
+    if [ -f "$UNIT" ]; then
+        $SUDO systemctl disable "$(basename "$UNIT")" || return 1
+        $SUDO rm -f "$UNIT"
+        $SUDO systemctl daemon-reload
+    fi
+    echo "The agent no longer starts by itself."
 }
 
 prepare() {
@@ -47,8 +111,14 @@ prepare() {
 }
 
 case "${1:-start}" in
+    --service)              # started by systemd
+        if running || answers; then echo "Already running."; exit 0; fi
+        keep_log
+        exec bash "$SCRIPT_DIR/run.sh" --foreground >> "$LOG" 2>&1
+        ;;
     --foreground)
         mkdir -p "$DATA"
+        export PYTHONUNBUFFERED=1       # so that the log is up to date
         echo $$ > "$PID"
         [ "${2:-}" = "--prepared" ] || prepare
         exec bash "$SCRIPT_DIR/start_agent.sh"
@@ -59,8 +129,7 @@ case "${1:-start}" in
             exit 0
         fi
         prepare             # here, because it may ask for your password
-        mkdir -p "$DATA"
-        [ -f "$LOG" ] && mv -f "$LOG" "$LOG.old"
+        keep_log
         setsid nohup bash "$SCRIPT_DIR/run.sh" --foreground --prepared < /dev/null >> "$LOG" 2>&1 &
         NEW=$!
         echo "Starting in the background. This can take a few minutes; you can close this window at any time."
@@ -101,11 +170,18 @@ case "${1:-start}" in
         elif running; then echo "Starting or stopping. See: bash jetson-native/run.sh log"
         else echo "Not running."; exit 1; fi
         ;;
+    autostart)
+        case "${2:-}" in
+            on) autostart_on ;;
+            off) autostart_off ;;
+            *) if [ -f "$UNIT" ]; then echo "on"; else echo "off"; fi ;;
+        esac
+        ;;
     log)
         tail -n 50 -F "$LOG"
         ;;
     *)
-        sed -n '2,8p' "${BASH_SOURCE[0]}"
+        sed -n '2,9p' "${BASH_SOURCE[0]}"
         exit 1
         ;;
 esac

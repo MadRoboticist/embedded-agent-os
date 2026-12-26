@@ -26,7 +26,7 @@ def check(name, cond, detail=""):
 
 
 T = tempfile.mkdtemp(prefix="upd-")
-ENV = dict(os.environ, HOME=T, AGENT_WEIGHTS_ROOT=T + "/weights", AGENT_PORT=str(PORT), LLAMA_SERVER=T + "/llama", PATH=T + "/bin:" + os.environ["PATH"],
+ENV = dict(os.environ, HOME=T, AGENT_UNIT=T + "/twisty.service", ROBOT_DIAL="7", AGENT_WEIGHTS_ROOT=T + "/weights", AGENT_PORT=str(PORT), LLAMA_SERVER=T + "/llama", PATH=T + "/bin:" + os.environ["PATH"],
            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 AGENT = '''import json, os, sys, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -159,6 +159,20 @@ try:
     write(T + "/basedev/Twisty/Twisty.ino", ino % 5 + "// fix\n")
     sh("git commit -qam 'same number' && git push -q", T + "/basedev")
     check("a firmware change without a new number is noticed", mega(get("/", {"check": 1, "fw": 5}))["suggested"])
+    if os.geteuid() == 0:
+        # the agent runs as root, but the folder and the GitHub key belong to someone else
+        base = T + "/robot-base-controller"
+        write(T + "/bin/ssh", "#!/bin/bash\n[ $(id -un) = nobody ] || { echo 'Host key verification failed.' >&2; exit 255; }\nexec git-upload-pack %s/base.git\n" % T, 0o755)
+        sh("chmod 755 %s; chown -R nobody %s %s/base.git; chown -R root %s/.git/objects" % (T, base, T, base))
+        sh("git -c safe.directory='*' remote set-url origin git@git.test:x/base.git", base)
+        s = get("/", {"check": 1, "fw": 5})
+        check("a private repo is read as its owner", s["base"]["changes"] == ["same number"] and "error" not in s["base"], s["base"])
+        check("no files of root are left in it", sh("find %s -user root" % base) == "")
+        write(T + "/bin/ssh", "#!/bin/bash\necho 'Host key verification failed.' >&2\nexit 255\n", 0o755)
+        s = get("/", {"check": 1, "fw": 5})
+        check("else it says who has to log in", "as nobody and run once: cd %s && git pull" % base in s["base"].get("error", ""), s["base"])
+        sh("chown -R root %s %s/base.git" % (base, T))
+        sh("git remote set-url origin %s/base.git" % T, base)
     write(T + "/robot-base-controller/Twisty/Twisty.ino", "mine\n")
     get("/", {"pull": True, "scripts": ["mega"]})
     check("local edits there: nothing is overwritten or flashed", wait(lambda: "was not flashed" in last()) and len(open(T + "/flashes").readlines()) == 1
@@ -206,7 +220,29 @@ try:
     get("/", {"pull": True, "scripts": ["speech"]})
     check("an update can't be stopped half way", wait(lambda: get("/api/update").get("state") == "updating") and "installing an update" in sh(run + "stop"))
     check("and works in the background, same process", wait(lambda: get().get("v") == "5") and open(T + "/weights/agent.pid").read() == pid)
+    # start at power on, switched on from the web UI
+    write(T + "/bin/systemctl", "#!/bin/bash\necho $@ >> %s/systemctl\n" % T, 0o755)
+    ids = lambda: [x["id"] for x in get().get("scripts", []) if "autostart" in x["id"]]
+    check("offered when off", ids() == ["autostart"])
+    get("/", {"pull": False, "scripts": ["autostart"]})
+    check("switched on from the web UI", wait(lambda: ids() == ["autostart_off"]) and "enable twisty.service" in open(T + "/systemctl").read(), get().get("last"))
+    unit = open(T + "/twisty.service").read()
+    want = ['Environment="HOME=%s"' % T, 'Environment="AGENT_PORT=%d"' % PORT, 'Environment="ROBOT_DIAL=7"', "UTF-8", "User=" + sh("id -un"), os.path.realpath(T + "/weights")]
+    check("as the same user with the same settings", all(w in unit for w in want), unit)
+    if shutil.which("systemd-analyze"):
+        shutil.copy(T + "/twisty.service", T + "/check.service")
+        said = [l for l in sh("systemd-analyze verify %s/check.service" % T).splitlines() if "check.service" in l]
+        check("systemd accepts it", said == [], said)
     check("stop", "Stopped" in sh(run + "stop") and not get() and "Not running" in sh(run + "status"), open(T + "/weights/agent.log").read()[-500:])
+    # what systemd does at power on: nothing but the environment in the file
+    only = dict(l[len('Environment="'):-1].split("=", 1) for l in unit.splitlines() if l.startswith("Environment="))
+    boot = subprocess.Popen(["bash", R + "/jetson-native/run.sh", "--service"], env=dict(only, AGENT_UNIT=T + "/twisty.service"), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
+    check("starts from the service file alone", wait(lambda: get().get("v") == "5"), open(T + "/weights/agent.log").read()[-600:])
+    check("run.sh sees it", "already running" in sh(run))
+    boot.send_signal(signal.SIGTERM)
+    check("and it ends cleanly when the TX1 shuts down", wait(lambda: boot.poll() is not None, 10) and not get())
+    check("switched off", "no longer" in sh(run + "autostart off") and not os.path.exists(T + "/twisty.service") and sh(run + "autostart") == "off")
     write(R + "/jetson-native/agent_server.py", "import nothing_like_this\n")
     check("a failed start is shown", "did not start" in sh(run) and "nothing_like_this" in sh(run), sh(run)[-500:])
 finally:

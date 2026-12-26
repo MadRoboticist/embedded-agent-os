@@ -76,6 +76,8 @@ A noisy robot can drown out your voice. Do not rely on speech as the only way to
 
 `bash jetson-native/run.sh` starts the agent in the background and returns when it is ready. It keeps running when you close the SSH session, and does not need an open web page. `run.sh stop`, `run.sh status` and `run.sh log` do what they say; the output is in `~/ssd-weights/agent.log`. `run.sh --foreground` runs it in the terminal instead.
 
+`run.sh autostart on` makes it start when the TX1 powers on, `autostart off` undoes that; both are also in the update panel under **Advanced**. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes Arm or Share.
+
 One thing does need the page: control taken with **Arm** is given back when that page closes, as a safety stop. Control handed over with **Share** on the Xbox controller is not tied to a page.
 
 ## Updates from the web UI

@@ -19,6 +19,7 @@ Python 3.6 compatible.
 """
 import json
 import os
+import pwd
 import re
 import shutil
 import socketserver
@@ -49,19 +50,42 @@ SCRIPTS = {
     "detector": ("Object detector (rebuild)", ["bash", "setup_detector.sh"], True, ("setup_detector.sh", "detector/tx1_detect.cpp")),
     "mega": ("Mega firmware: flash the robot base", ["bash", os.path.join(BASE, "scripts", "flash_mega.sh")]
              + [p for p in [os.environ.get("ROBOT_PORT", "").strip()] if p], False, ()),
+    "autostart": ("Start by itself when the TX1 powers on", ["bash", "run.sh", "autostart", "on"], True, ()),
+    "autostart_off": ("Stop starting by itself when the TX1 powers on", ["bash", "run.sh", "autostart", "off"], True, ()),
     "vlm": ("Local model and llama.cpp (an hour or more)", ["bash", "setup_vlm.sh"], True, ()),
 }
-ORDER = ["mega", "trainer", "detector", "vlm", "speech"]
+ORDER = ["mega", "trainer", "detector", "vlm", "speech", "autostart", "autostart_off"]
+UNIT = os.environ.get("AGENT_UNIT") or "/etc/systemd/system/twisty-agent.service"      # see run.sh
 
 ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes", LC_ALL="C.UTF-8")
 TOOLS = os.pathsep.join([os.path.expanduser("~/.local/bin"), os.path.expanduser("~/bin"), os.environ.get("PATH", "")])
 _LOCK = threading.Lock()
 
 
+def owner(repo):
+    """The account to use git as when the agent runs as root, or None. The GitHub login is theirs."""
+    try:
+        who = pwd.getpwuid(os.stat(repo).st_uid)
+    except (OSError, KeyError):
+        return None
+    return who if os.geteuid() == 0 and who.pw_uid != 0 else None
+
+
+def give_back(repo):
+    """Files that an earlier update as root left behind would block their owner."""
+    who = owner(repo)
+    if who:
+        subprocess.call(["find", repo, "-xdev", "-user", "root", "-exec", "chown", "-h", "%d:%d" % (who.pw_uid, who.pw_gid), "{}", "+"],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def git(*args, **kw):
     """(ok, output)"""
+    repo = kw.get("repo", REPO)
+    who = owner(repo)
+    as_owner = ["runuser", "-u", who.pw_name, "--", "env", "HOME=" + who.pw_dir] if who else []
     try:
-        p = subprocess.run(["git", "-C", kw.get("repo", REPO)] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run(as_owner + ["git", "-C", repo] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, env=ENV, timeout=kw.get("timeout", 20))
         return p.returncode == 0, p.stdout.decode("utf-8", "replace").strip()
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -91,8 +115,11 @@ def remove(path):
         pass
 
 
-def explain(text):
+def explain(text, repo=REPO):
     """Git's words, with what to do about the usual ones."""
+    if re.search(r"Host key verification failed|Permission denied \(publickey", text):
+        who = owner(repo) or pwd.getpwuid(os.geteuid())
+        return "GitHub did not let %s in over SSH. Log in to the robot as %s and run once: cd %s && git pull" % (who.pw_name, who.pw_name, repo)
     if re.search(r"could not read Username|Authentication failed|Permission denied|terminal prompts disabled", text):
         return "GitHub asked for a login, which can't be typed here. In a terminal run once: " \
                "git config --global credential.helper store   then git pull, and log in."
@@ -119,9 +146,10 @@ def newer(repo, fetch):
     """What a pull would bring: {version, branch, changes, error}"""
     out = {"changes": []}
     if fetch:
+        give_back(repo)
         ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
         if not ok:
-            out["error"] = explain(text)
+            out["error"] = explain(text, repo)
     ok, head = git("log", "-1", "--format=%h %cd %s", "--date=short", repo=repo)
     if not ok:
         return dict(out, error=explain(head))
@@ -170,6 +198,8 @@ def status(fetch=False, firmware=None):
     sudo = can_sudo()
     out["scripts"] = []
     for k in ORDER:
+        if k == ("autostart" if os.path.exists(UNIT) else "autostart_off"):
+            continue
         label, cmd, needs_sudo, sources = SCRIPTS[k]
         why = mega_blocked() if k == "mega" else ""
         if needs_sudo and not sudo:
@@ -317,12 +347,13 @@ def loads(progress):
 
 def pull(repo, progress):
     """Returns (old commit, new commit, what went wrong or "")."""
+    give_back(repo)
     old = git("rev-parse", "HEAD", repo=repo)[1]
     ok, text = git("fetch", timeout=180, repo=repo)
     if ok:
         ok, text = git("merge", "--ff-only", "@{upstream}", timeout=60, repo=repo)
     progress.log.write((text + "\n").encode("utf-8"))
-    return old, git("rev-parse", "HEAD", repo=repo)[1], "" if ok else explain(text)
+    return old, git("rev-parse", "HEAD", repo=repo)[1], "" if ok else explain(text, repo)
 
 
 def apply():
