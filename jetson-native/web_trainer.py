@@ -17,6 +17,7 @@ Python 3.6 compatible. Stdlib only.
 import os
 import re
 import sys
+import hashlib
 import json
 import html
 import time
@@ -171,7 +172,6 @@ def fetch_images(query, count=6, slug=None, timeout=HTTP_TIMEOUT):
 
     pages = ((data.get("query") or {}).get("pages") or {})
     downloaded = []
-    idx = 0
     for page in pages.values():
         if len(downloaded) >= count:
             break
@@ -195,8 +195,8 @@ def fetch_images(query, count=6, slug=None, timeout=HTTP_TIMEOUT):
         if not caption:
             caption = title[:120] or q
 
-        idx += 1
-        fname = "img_%02d%s" % (idx, ext)
+        # named after its address, so another search never puts a new picture under an old label
+        fname = "web_%s%s" % (hashlib.md5(img_url.encode("utf-8")).hexdigest()[:16], ext)
         dest = os.path.join(out_dir, fname)
         try:
             img_bytes = _http_get(img_url, timeout=timeout)
@@ -314,10 +314,15 @@ _CAPTION_NOISE_RE = re.compile(
     re.I,
 )
 
-_NEGATIVE_DISTRACTORS = [
-    "bicycle", "coffee mug", "laptop", "chair", "water bottle",
-    "keyboard", "backpack", "scissors", "toaster", "umbrella",
-]
+# For the "No" answers. A caption that doesn't mention a chair doesn't mean there is none, so these are
+# things no one would leave out.
+_NEGATIVE_DISTRACTORS = ["elephant", "airplane", "giraffe", "sailboat", "volcano", "steam train", "whale", "helicopter", "camel", "fire truck"]
+
+
+def with_article(name):
+    if re.search(r"[^s]s$", name):
+        return "some " + name
+    return ("an " if name[:1].lower() in "aeiou" else "a ") + name
 
 
 def clean_web_caption(caption, topic=""):
@@ -333,12 +338,11 @@ def clean_web_caption(caption, topic=""):
     return s[:140]
 
 
-def _pick_distractor(topic, idx=0):
-    low = (topic or "").strip().lower()
-    choices = [d for d in _NEGATIVE_DISTRACTORS if d not in low and low not in d]
-    if not choices:
-        return "bicycle"
-    return choices[idx % len(choices)]
+def _pick_distractor(caption, idx=0):
+    """Something that isn't in a picture with this caption."""
+    words = set(re.findall(r"[a-z]+", (caption or "").lower()))
+    choices = [d for d in _NEGATIVE_DISTRACTORS if not any(w in words or w + "s" in words for w in d.split())]
+    return choices[idx % len(choices)] if choices else "submarine"
 
 
 def _names_topic(caption, topic):
@@ -375,16 +379,16 @@ def build_web_training_pairs(topic, search_results, encoded_images=None):
             "source": src,
         })
         visual_pairs.append({
-            "prompt": "Is there a %s in this image?" % topic,
+            "prompt": "Is there %s in this image?" % with_article(topic),
             "reply": "Yes, I see %s." % (short_cap.rstrip(".") if topic.lower() in short_cap.lower() else ("%s (%s)" % (topic, short_cap.rstrip(".")))),
             "image_emb": emb,
             "source": src,
         })
         # Balanced negative pair to prevent an always-"Yes" bias
-        neg = _pick_distractor(topic, idx_i)
+        neg = _pick_distractor("%s %s %s" % (topic, img.get("title") or "", img.get("caption") or ""), idx_i)
         visual_pairs.append({
-            "prompt": "Is there a %s in this image?" % neg,
-            "reply": "No, this shows %s, not a %s." % (topic, neg),
+            "prompt": "Is there %s in this image?" % with_article(neg),
+            "reply": "No, there is no %s." % neg,
             "image_emb": emb,
             "source": src + "_neg",
         })

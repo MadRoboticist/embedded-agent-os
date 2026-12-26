@@ -225,14 +225,6 @@ def broken(*a, **k):
 agent_router._call_fix_provider = broken
 res = round_()
 check("a failed request is reported and keeps the pictures", res["state"] == "error" and "401" in res["message"] and cs.status()["new"] == 20 and not cs.busy(), res)
-pictures(cs, camera_set.GOAL)
-runs = []
-cs.train = lambda: runs.append(1) or {"ok": True}
-check("he doesn't start by himself unless told to", cs.offer() == "full" and not runs and not cs.status()["auto"])
-cs.set_auto(True)
-check("then at most once a day", cs.offer() == "started" and cs.offer() == "full" and len(runs) == 1 and cs.status()["auto"])
-check("also after a restart", camera_set.CameraSet(cs.grab).offer() == "full")
-cs.set_auto(False)
 check("new pictures can be deleted, labelled ones stay", cs.discard()["ok"] and cs.status()["new"] == 0 and cs.status()["train"] > 20)
 
 try:
@@ -244,20 +236,6 @@ else:
     import time
     camera_set.EVERY_S = camera_set.STEADY_S = 0.01
     jpg = lambda v: cv2.imencode(".jpg", np.full((90, 120, 3), v, np.uint8))[1].tobytes()
-    view = [40]
-    cs.grab = lambda: jpg(view[0])
-    got = []
-    for v in (40, 42, 90, 5, 91, 200):
-        view[0] = v
-        got.append(cs.offer())
-    check("idle keeps what is new to him, and nothing dark", got == ["saved", "seen", "saved", "no_frame", "seen", "saved"], got)
-    turns = iter(range(40, 250, 10))
-    cs.grab = lambda: jpg(next(turns))
-    check("nothing while the view is moving", cs.offer() == "no_frame")
-    pictures(cs, camera_set.GOAL)
-    cs.grab = lambda: jpg(140)
-    check("and no more than one round", cs.offer() == "full")
-    cs.discard()
     feed = iter([v for v in (20, 40, 41, 90, 200) for _ in range(6)] * 40)
     cs.grab = lambda: jpg(next(feed))
     cs.collect(True)

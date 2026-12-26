@@ -44,6 +44,7 @@ import local_agent
 import chat_turns
 import conversation_store
 import camera_set
+import idle_learning
 import training_sets
 import web_trainer
 import vision_detector
@@ -287,8 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/camera_set":
             cs = camera_set.SET
-            act = {"collect": lambda: cs.collect(True), "pause": lambda: cs.collect(False), "discard": cs.discard, "train": cs.train,
-                   "auto_on": lambda: cs.set_auto(True), "auto_off": lambda: cs.set_auto(False)}.get(data.get("action")) if cs else None
+            act = {"collect": lambda: cs.collect(True), "pause": lambda: cs.collect(False), "discard": cs.discard, "train": cs.train}.get(data.get("action")) if cs else None
             self._json(act() if act else {"ok": False, "error": "unknown action"})
             return
         if path == "/api/drives":
@@ -1681,6 +1681,7 @@ def _signal_shutdown(signum, frame):
 
 LAST_ACTIVITY_TS = [time.time()]
 IDLE_STATE = {
+    "last_look_ts": 0.0,
     "last_note": "",
     "thread": None,
 }
@@ -1802,8 +1803,7 @@ def idle_status_fields():
     enabled = agent_router.get_idle_auto_learn()
     return {
         "idle_auto_learn": bool(enabled),
-        "idle_pictures": len(camera_set.SET.new()) if camera_set.SET else 0,
-        "idle_pictures_goal": camera_set.GOAL,
+        "idle_last": idle_learning.last().get("text") or "",
         "idle_note": IDLE_STATE.get("last_note") or "",
     }
 
@@ -1820,10 +1820,9 @@ def _grab_camera_jpeg():
 
 
 def idle_learn_tick(now=None):
-    """One idle check: save a picture for the camera training set if he sees something new.
+    """One idle check: guess what is in view and study captioned web pictures of it (idle_learning.py).
 
-    He never names what he sees himself. Only a person or the chosen big model labels the pictures,
-    when "Label and train" is pressed. Returns a short reason string (for tests/status).
+    Uses only the local model. Returns a short reason string (for tests/status).
     """
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
@@ -1834,10 +1833,25 @@ def idle_learn_tick(now=None):
         return "disabled"
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return "active"
-    pictures = camera_set.SET
-    if pictures is None:
-        return "no_camera_set"
-    return pictures.offer()
+    if trt_detector.is_user_active(now):
+        return "user_active"
+    if now - IDLE_STATE["last_look_ts"] < _env_float("AGENT_IDLE_LEARN_COOLDOWN", 180):
+        return "cooldown"
+    if lora_trainer.training_busy():
+        return "training"
+    if not weight_index.llama_health():
+        return "llama_down"
+    jpeg = _grab_camera_jpeg()
+    if not jpeg:
+        return "no_frame"
+    IDLE_STATE["last_look_ts"] = now
+    subject = idle_learning.guess(jpeg)
+    if not subject:
+        return "nothing_new"
+    if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
+        return "active"
+    idle_learning.start(subject)
+    return "started"
 
 
 CHAT_INFLIGHT = [0]
@@ -2058,6 +2072,10 @@ def main():
     if robot_service.SERVICE is not None:
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
+    try:
+        idle_learning.undo_untested()
+    except Exception as e:
+        print("[idle] could not undo untested training: %s" % e)
     start_perception_loop()
     start_idle_watcher()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)

@@ -368,7 +368,7 @@ body.help-open .wrap { display: none; }
     <div class="small" id="tmQueue" style="margin-top:6px;"></div>
     <div class="small" id="tmLog" style="margin-top:4px; color:#c9d3dd;"></div>
     <div class="row" id="tmLearnRow" style="margin:8px 0 0 0; flex-wrap:wrap; gap:6px; align-items:center;">
-      <button class="mini" id="idleLearnBtn" onclick="toggleIdleLearn()" title="While idle he saves pictures for the camera training set. He does not label them or train on them by himself">Idle pictures: On</button>
+      <button class="mini" id="idleLearnBtn" onclick="toggleIdleLearn()" title="While no one uses him he guesses what he sees, finds web pictures labeled with that name and trains on those. The picture he guessed from is not used. No tokens.">Idle learning: On</button>
       <span class="small" id="idleLearnInfo"></span>
       <input id="learnTopicInput" type="text" placeholder="Learn topic..." maxlength="120" style="flex:1; min-width:120px; background:#0d1014; color:#e6edf3; border:1px solid #2c3642; border-radius:6px; padding:5px 7px;" onkeydown="if(event.key==='Enter'){learnTopic();}">
       <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
@@ -384,7 +384,6 @@ body.help-open .wrap { display: none; }
         <button class="mini good" id="csTrain" onclick="csTrain()">Label and train</button>
         <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
       </div>
-      <label class="small" style="display:flex; gap:8px; align-items:center; margin-top:8px;"><input type="checkbox" id="csAuto" style="flex:none; width:22px; height:22px; margin:0;" onchange="csAuto(this)"> Label and train by himself when he has enough, once a day at most</label>
     </div>
     <div class="tmsection" id="drivesPanel">
       <strong style="font-size:14px;">Recorded drives</strong>
@@ -991,12 +990,12 @@ function renderIdleLearn(s) {
   var btn = document.getElementById('idleLearnBtn');
   if (!btn || !s) return;
   IDLE_LEARN_ON = !!s.idle_auto_learn;
-  btn.innerText = 'Idle pictures: ' + (IDLE_LEARN_ON ? 'On' : 'Off');
+  btn.innerText = 'Idle learning: ' + (IDLE_LEARN_ON ? 'On' : 'Off');
   btn.className = IDLE_LEARN_ON ? 'mini ok' : 'mini';
   var info = document.getElementById('idleLearnInfo');
   if (info) {
     var bits = [];
-    if (IDLE_LEARN_ON) bits.push(s.idle_pictures >= s.idle_pictures_goal ? 'Enough new pictures. Ready to label and train.' : 'Saves what is new to him while no one uses him.');
+    if (s.idle_last) bits.push(s.idle_last);
     info.innerText = bits.join(' \u00b7 ');
   }
 }
@@ -1625,17 +1624,12 @@ function csDraw() {
   el('csCollect').innerText = cs.collecting ? 'Stop taking pictures' : 'Take pictures';
   el('csCollect').disabled = cs.busy || (!cs.collecting && cs.new >= cs.goal);
   el('csTrain').disabled = cs.busy;
-  el('csAuto').checked = cs.auto;
   el('csDiscard').style.display = cs.new && !cs.busy ? '' : 'none';
 }
 function csPost(action) {
   return postJSON('/api/camera_set', {action: action}).then(function(res) {
     return csLoad().then(function() { if (!res.ok) document.getElementById('csNote').innerText = res.error; });
   });
-}
-function csAuto(box) {
-  if (box.checked && !confirm('Up to once a day, while no one uses him, he will send about ' + cs.goal + ' pictures from his camera to ' + cs.provider + ' to be described, which is up to ' + (2 * cs.goal + 12) + ' paid requests. Turn this on?')) { box.checked = false; return; }
-  csPost(box.checked ? 'auto_on' : 'auto_off');
 }
 function csCollect() { csPost(cs && cs.collecting ? 'pause' : 'collect'); }
 function csDiscard() { if (confirm('Delete the ' + cs.new + ' new pictures?')) csPost('discard'); }

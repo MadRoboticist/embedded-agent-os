@@ -296,7 +296,7 @@ prefs = json.load(open(agent_router.model_prefs_path()))
 check("toggle persisted in model_prefs.json", prefs.get("idle_auto_learn") is False, prefs)
 st = json.loads(get("/api/status"))
 check("status reports idle_auto_learn false", st.get("idle_auto_learn") is False, st.get("idle_auto_learn"))
-check("status counts idle pictures", "idle_pictures" in st and "idle_pictures_goal" in st, list(st.keys()))
+check("status has the last idle result", "idle_last" in st, list(st.keys()))
 agent_router.save_model_selection(active_provider="grok", active_model="grok-4")
 prefs = json.load(open(agent_router.model_prefs_path()))
 check("saving model selection keeps idle_auto_learn", prefs.get("idle_auto_learn") is False, prefs)
@@ -308,7 +308,7 @@ os.environ.pop("AGENT_IDLE_LEARN", None)
 
 html = get("/")
 mon = html[html.find('id="trainMonitor"'):html.find('id="talkHead"')]  # monitor now sits in the right column, above the chat toolbar
-check("Training Monitor has the idle pictures toggle", 'id="idleLearnBtn"' in mon and "Idle pictures" in mon)
+check("Training Monitor has the idle learning toggle", 'id="idleLearnBtn"' in mon and "Idle learning" in mon)
 check("Training Monitor has Learn topic input and Learn button",
       'id="learnTopicInput"' in mon and 'placeholder="Learn topic..."' in mon and 'id="learnTopicBtn"' in mon)
 check("Learn button calls /api/learn", "'/api/learn'" in html and "function learnTopic" in html)
@@ -324,22 +324,17 @@ check("idle tick respects disabled toggle", agent_server.idle_learn_tick() == "d
 agent_router.set_idle_auto_learn(True)
 
 
-class Pictures(object):
-    def offer(self):
-        return "saved"
-
-    def new(self):
-        return ["1", "2"]
-
-
-agent_server.camera_set.SET = Pictures()
-asked = []
-real_chat, agent_router.llama_chat = agent_router.llama_chat, lambda *a, **k: asked.append(1)
-jobs_before = len(lora_trainer._JOBS)
-check("the idle tick only saves a picture", agent_server.idle_learn_tick() == "saved" and not asked and len(lora_trainer._JOBS) == jobs_before)
-agent_router.llama_chat = real_chat
-check("status counts the pictures", json.loads(get("/api/status")).get("idle_pictures") == 2)
-agent_server.camera_set.SET = None
+agent_server.trt_detector.is_user_active = lambda *a: False
+weight_index_health, agent_server.weight_index.llama_health = agent_server.weight_index.llama_health, lambda: True
+real_grab, agent_server._grab_camera_jpeg = agent_server._grab_camera_jpeg, lambda: b"jpeg"
+real_learning, started = (agent_server.idle_learning.guess, agent_server.idle_learning.start), []
+agent_server.idle_learning.guess = lambda jpeg: "coffee mug"
+agent_server.idle_learning.start = started.append
+agent_server.IDLE_STATE["last_look_ts"] = 0
+check("the idle tick studies his guess, not the picture", agent_server.idle_learn_tick() == "started" and started == ["coffee mug"], started)
+check("then waits", agent_server.idle_learn_tick() == "cooldown")
+agent_server.idle_learning.guess, agent_server.idle_learning.start = real_learning
+agent_server._grab_camera_jpeg, agent_server.weight_index.llama_health = real_grab, weight_index_health
 
 # chat resets activity
 agent_server.LAST_ACTIVITY_TS[0] = time.time() - 1000

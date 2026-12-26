@@ -308,6 +308,12 @@ def own_guess(rec):
     return str(rec.get("source") or "").startswith("camera_crop")
 
 
+def _loose_web_label(rec):
+    """Whether this is from when every picture a search found was labelled as the topic, and files were reused."""
+    return str(rec.get("source") or "").startswith("web_image") and bool(
+        re.match(r"img_\d+\.", os.path.basename(rec.get("image_emb") or rec.get("image_path") or "")))
+
+
 def training_pairs(index_id, limit=64):
     """Turn logged records into (prompt, ideal_reply) training pairs.
 
@@ -331,7 +337,7 @@ def training_pairs(index_id, limit=64):
         if not prompt:
             continue
         kind = r.get("type")
-        if own_guess(r):
+        if own_guess(r) or _loose_web_label(r):
             continue
         target = ""
         if kind == "good":
@@ -2149,7 +2155,7 @@ def register_job_rebuilder(kind, fn):
 
 def _rebuild_web(spec):
     if spec.get("source") == "idle_camera":
-        return None        # it would train on his own guess of what he saw
+        return None        # he looks again after a restart
     topic = (spec.get("topic") or spec.get("query") or "").strip()
     if not topic:
         return None
@@ -2515,15 +2521,16 @@ def set_aside_bad_lessons():
     2: camera lessons were cut to the length of their long system prompt, which removed the question and
        most of the picture. The prompts are shortened too.
     3: idle learning trained on his own guesses of what he saw, and the router on its own past choices.
+    4: web pictures were labelled with the topic even if their caption did not name it.
     """
     import agent_router
     with weight_index._LOCK:
         data = weight_index._read()
         had = int(data.get("camera_lessons") or 1)
-        if had >= 3:
+        if had >= 4:
             return []
         new = dict((s["id"], s["system_prompt"]) for s in weight_index.STARTER_INDICES)
-        ids = ["router"]
+        ids = ["router"] if had < 3 else []
         for e in data.get("adapters", []):
             if had < 2 and "camera" in (e.get("tools") or []) and e.get("id") != "robot_control":
                 prompt = e.get("system_prompt") or ""
@@ -2531,9 +2538,9 @@ def set_aside_bad_lessons():
                     prompt = new[e["id"]]
                 e["system_prompt"] = prompt.replace("\n" + agent_router.OVERLAY_INSTRUCTIONS, "")
                 ids.append(e["id"])
-            elif any(own_guess(r) for r in weight_index.load_examples(e.get("id"))):
+            elif any((had < 3 and own_guess(r)) or _loose_web_label(r) for r in weight_index.load_examples(e.get("id"))):
                 ids.append(e["id"])
-        data["camera_lessons"] = 3
+        data["camera_lessons"] = 4
         weight_index._write(data)
     kept = [k for k in (set_aside_lora(i) for i in ids if not _passed_test(i)) if k]
     for k in kept:

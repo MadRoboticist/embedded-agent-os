@@ -1,6 +1,6 @@
 """A training set from Twisty's own camera.
 
-He keeps pictures that differ from each other, when asked and while no one uses him. A big model (the one chosen in the page) describes
+He keeps pictures that differ from each other when asked, a big model (the one chosen in the page) describes
 them, checks each description against the picture again, and he trains on what passed. Every fifth picture is never trained on: it is a test. Before and after
 the training he answers questions about the test pictures, the big model scores the answers without
 knowing which is which, and the best of plain model, old training and new training is kept.
@@ -19,7 +19,6 @@ import weight_index
 DIR = os.path.join(weight_index.INDEX_ROOT, "camera_set")
 INDEX, KIND, SOURCE = "vision_scene", "camera_set", "camera_set"
 GOAL, LEAST = 30, 10            # pictures per round, and the fewest worth training on
-AUTO_EVERY_S = 24 * 3600.0      # by himself at most once a day
 EVERY_S, FOR_S, STEADY_S = 2.0, 900.0, 0.3
 DIFFERENT = 14.0                # mean difference of 32x32 gray thumbnails, 0..255
 TESTS = 6
@@ -63,8 +62,6 @@ class CameraSet(object):
         self.collecting = False
         self._gen = 0
         self._job = None
-        self._thumbs = {}
-        self._auto_last = float(self._auto().get("last") or 0)
 
     # ---------------------------------------------------------- pictures
 
@@ -102,48 +99,6 @@ class CameraSet(object):
             self.collecting = bool(on)
             if on:
                 threading.Thread(target=self._collect, args=(self._gen,), daemon=True).start()
-        return {"ok": True}
-
-    def offer(self):
-        """Keep the picture he sees now if it is sharp enough, light enough and new to him. Returns what happened."""
-        if self.collecting or self.busy():
-            return "busy"
-        with _LOCK:
-            new = self.new()
-            if len(new) >= GOAL:
-                auto = self._auto()
-                if auto.get("on") and time.time() - float(auto.get("last") or 0) > AUTO_EVERY_S:
-                    self.set_auto(True, last=time.time())
-                    return "started" if self.train()["ok"] else "full"
-                return "full"
-            jpeg = self._steady()
-            if jpeg is None:
-                return "no_frame"
-            small = _thumb(jpeg)
-            if small is None:
-                return "no_frame"
-            for i, _ in self.items()[-2 * GOAL:]:
-                if i not in self._thumbs:
-                    self._thumbs[i] = _thumb(self._picture(i))
-                if self._thumbs[i] is not None and abs(small - self._thumbs[i]).mean() <= DIFFERENT:
-                    return "seen"
-            self._keep(jpeg)
-            return "saved"
-
-    @staticmethod
-    def _auto():
-        try:
-            with open(os.path.join(DIR, "auto"), encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return {}
-
-    def set_auto(self, on, last=None):
-        """Whether he labels and trains by himself when he has enough pictures. Off until a person turns it on."""
-        os.makedirs(DIR, exist_ok=True)
-        with open(os.path.join(DIR, "auto"), "w", encoding="utf-8") as f:
-            json.dump({"on": bool(on), "last": last if last is not None else self._auto_last}, f)
-        self._auto_last = last if last is not None else self._auto_last
         return {"ok": True}
 
     def _steady(self):
@@ -205,8 +160,7 @@ class CameraSet(object):
                 "train": len([l for l in done if not l.get("test")]), "test": len([l for l in done if l.get("test")]),
                 "busy": self.busy(), "message": job.get("message") if self.busy() else job.get("error"),
                 "provider": agent_router.PROVIDERS[provider].get("label", provider), "ready": bool(agent_router.provider_ready(provider)),
-                "installed": bool(lora_trainer.trainer_binary() and lora_trainer.img_embed_binary() and lora_trainer.mmproj_path()), "result": result,
-                "auto": bool(self._auto().get("on"))}
+                "installed": bool(lora_trainer.trainer_binary() and lora_trainer.img_embed_binary() and lora_trainer.mmproj_path()), "result": result}
 
     # ---------------------------------------------------------- training
 
