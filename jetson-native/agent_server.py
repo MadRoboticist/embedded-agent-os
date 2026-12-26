@@ -58,6 +58,7 @@ import robot_language
 import robot_service
 import simulator
 import awareness
+import planner
 import speech
 import update
 
@@ -1757,6 +1758,11 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
             why = svc.arm_by_voice() if spoken else None
             return why or robot_service.run_command(svc, {"cmd": "plan", "steps": pending[0]}), "confirmed plan"
     cmd = robot_language.parse(text)
+    where = planner.destination(text) if not for_api and (cmd is None or cmd["cmd"] == "ask") else None
+    if where:
+        # Only the simulator goes places. A guess at the driving steps would send him blindly.
+        known = awareness.MAP.chat("where is the " + where) if awareness.MAP else None
+        return (known + " " if known else "") + "I can't find my own way yet, except in the simulator on the Sim tab. Tell me the steps, like \"drive forward for 2 seconds, then turn left\".", "his map"
     if cmd is None or (cmd["cmd"] in ("ask", "refuse") and for_api) or (cmd["cmd"] == "resume" and not svc.paused()):
         return None, None
     why = svc.arm_by_voice() if spoken and cmd["cmd"] in ("plan", "ask") else None

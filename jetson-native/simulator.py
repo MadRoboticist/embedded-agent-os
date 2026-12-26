@@ -15,7 +15,9 @@ import os
 import threading
 import time
 
+import planner
 import robot_language
+from planner import corners, overlap
 
 ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights")
 PATH = os.path.join(ROOT, "simulator.json")
@@ -56,25 +58,6 @@ THINGS = [
     ("a box", 0.5, 0.4, 0.5, 1.0, 0.1),
     ("the shelf", 0.35, 0.9, 1.8, 0.0, 0.35),
 ]
-
-
-def _corners(x, y, heading, front, back, half):
-    s, c = math.sin(heading), math.cos(heading)
-    return [(x + r * c + f * s, y - r * s + f * c)
-            for f, r in ((front, half), (front, -half), (-back, -half), (-back, half))]
-
-
-def _overlap(a, b):
-    """Whether two convex shapes, given as corner lists, touch."""
-    for shape in (a, b):
-        for i in range(len(shape)):
-            (x1, y1), (x2, y2) = shape[i - 1], shape[i]
-            nx, ny = y2 - y1, x1 - x2
-            pa = [nx * x + ny * y for x, y in a]
-            pb = [nx * x + ny * y for x, y in b]
-            if max(pa) <= min(pb) or max(pb) <= min(pa):
-                return False
-    return True
 
 
 class Simulator(object):
@@ -122,19 +105,20 @@ class Simulator(object):
 
     def _halt(self):
         self._plan, self._step_left, self._hold, self._hold_left = [], 0.0, None, 0.0
+        self._way = None                # from planner.route
         self._moved = [0.0, 0.0]
 
     # ------------------------------------------------------------- moving
 
     def _hits(self, x, y, heading):
         """The name of what he would touch there, or None."""
-        me = _corners(x, y, heading, self.size("axle"), max(0.05, self.size("length") - self.size("axle")),
+        me = corners(x, y, heading, self.size("axle"), max(0.05, self.size("length") - self.size("axle")),
                       self.size("width") / 2)
         w, l = self.size("room_w"), self.size("room_l")
         if self.world != "known" and (min(p[0] for p in me) < 0 or max(p[0] for p in me) > w or min(p[1] for p in me) < 0 or max(p[1] for p in me) > l):
             return "the wall"
         for t in self.things():
-            if t.get("z", 0) < self.size("height") and _overlap(me, _corners(t["x"], t["y"], t.get("turn", 0), t["l"] / 2, t["l"] / 2, t["w"] / 2)):
+            if t.get("z", 0) < self.size("height") and overlap(me, corners(t["x"], t["y"], t.get("turn", 0), t["l"] / 2, t["l"] / 2, t["w"] / 2)):
                 return t["name"]
         return None
 
@@ -159,6 +143,12 @@ class Simulator(object):
             want = self._plan[0]
             self._step_left -= DT
         dial = self.dial / float(MAX_DIAL)
+        if want is None and self._way:
+            go = planner.follow(self._way, (self.x, self.y, self.heading), dial * self.size("speed"), dial * math.radians(self.size("turn")))
+            if go is None:
+                self._way, self.note = None, "Done: he is at %s." % self._way["name"]
+            else:
+                want = {"forward": go[0], "turn": go[1]}
         if want is not None and want.get("speed") is not None:
             dial = round(want["speed"] * MAX_DIAL) / float(MAX_DIAL)
         want = want or {}
@@ -189,6 +179,7 @@ class Simulator(object):
                 self.bumps += 1
             self._bump = (hit, self.x, self.y, self.heading)
             self.note = "He bumped into %s." % hit
+            self._way = None
             return
         if self._bump and (math.hypot(x - self._bump[1], y - self._bump[2]) > 0.05 or abs(heading - self._bump[3]) > 0.05):
             self._bump = None
@@ -211,7 +202,43 @@ class Simulator(object):
 
     # ------------------------------------------------------------- requests
 
+    def go(self, name=None, place=None):
+        """Find a way to a thing or a place, and set off."""
+        self._halt()
+        things = [t for t in self.things()]
+        if self.world != "known":
+            w, l = self.size("room_w"), self.size("room_l")
+            things += [{"name": "the wall", "x": x, "y": y, "w": a, "l": b, "h": 2.3} for x, y, a, b in
+                       ((w / 2, -0.05, w, 0.1), (w / 2, l + 0.05, w, 0.1), (-0.05, l / 2, 0.1, l), (w + 0.05, l / 2, 0.1, l))]
+        things = [t for t in things if t.get("z", 0) < self.size("height")]
+        target = None
+        if name and name in ("start", "beginning", "door") and self.world != "known":
+            place = (self.size("room_w") * 0.45, self.size("room_l") * 0.35)
+            name = "the start"
+        elif name:
+            last = name.split(" ")[-1]
+            hits = [t for t in things if t["name"].split(" ", 1)[-1] == name] or [t for t in things if t["name"].split(" ")[-1] == last]
+            if not hits:
+                self.note = "He knows no %s here." % name
+                return
+            target = min(hits, key=lambda t: planner.away(self.x, self.y, t))
+            name = target["name"]
+        if not self.dial:
+            self.note = "His speed is 0, so his wheels won't turn."
+            return
+        shape = (self.size("axle"), max(0.05, self.size("length") - self.size("axle")), self.size("width") / 2)
+        way = planner.route(shape, things, (self.x, self.y, self.heading), target, place)
+        if "why" in way:
+            self.note = way["why"]
+            return
+        way["name"] = name or "the place you tapped"
+        self._way = way
+        self.note = "On his way to %s." % way["name"]
+
     def say(self, text):
+        if planner.destination(text):
+            self.go(planner.destination(text))
+            return
         cmd = robot_language.parse(text) or {"cmd": ""}
         kind = cmd["cmd"]
         if kind in ("halt", "estop"):
@@ -278,7 +305,7 @@ class Simulator(object):
                     if want[k] != want[k]:
                         want[k] = 0.0
                 if any(want.values()):
-                    if self._plan:
+                    if self._plan or self._way:
                         self._halt()
                     self._hold, self._hold_left = want, HOLD_S
                     self.note = "His speed is 0, so his wheels won't turn." if not self.dial and (want["forward"] or want["turn"]) \
@@ -287,6 +314,13 @@ class Simulator(object):
                     self._hold = None
             elif action == "say":
                 self.say(str(data.get("text") or "")[:300])
+            elif action == "go":
+                try:
+                    place = float(data.get("x")), float(data.get("y"))
+                    if max(abs(place[0]), abs(place[1])) < 100:
+                        self.go(place=place)
+                except (TypeError, ValueError):
+                    error = "Where to?"
             elif action == "halt":
                 self._halt()
                 self.note = "Stopped."
@@ -311,7 +345,8 @@ class Simulator(object):
 
     def _state(self):
         return {"ok": True, "x": self.x, "y": self.y, "heading": self.heading, "arms": dict(self.arms), "roll": dict(self.roll),
-                "dial": self.dial, "world": self.world, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan),
+                "dial": self.dial, "world": self.world, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan or self._way),
+                "way": [[self.x, self.y]] + [[p[0], p[1]] for p in self._way["points"]] if self._way else [],
                 "size": dict((f[0], self.size(f[0])) for f in FIELDS), "things": self.things(),
                 "fields": [{"key": k, "label": label, "unit": unit, "value": self._set.get(k, d), "guess": k not in self._set}
                            for k, label, unit, _, d, _, _ in FIELDS]}

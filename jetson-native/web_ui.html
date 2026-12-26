@@ -465,9 +465,9 @@ body.help-open .wrap { display: none; }
       <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapAdd()">Add a thing</button><button class="mini" onclick="simPost({action: 'world', to: 'known'}).then(function() { simChoose('sim'); })">Practice in this map</button><button class="mini" onclick="if (confirm('Forget everything on his map and start over from where he stands?')) mapPost({action: 'clear'})">Start over</button></div>
     </div>
     <div id="simPanel">
-    <div class="small" style="margin-top:6px;">This is a simulator. Nothing here moves the real Twisty.</div>
+    <div class="small" style="margin-top:6px;">This is a simulator. Nothing here moves the real Twisty. Tap the floor or say where to go, and he finds his way around things.</div>
     <div id="simNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
-    <div class="row"><input id="simSay" maxlength="300" placeholder="drive forward, then turn left" autocomplete="off" onkeydown="if (event.key === 'Enter') simSay()"><button onclick="simSay()">Go</button></div>
+    <div class="row"><input id="simSay" maxlength="300" placeholder="go to the couch" autocomplete="off" onkeydown="if (event.key === 'Enter') simSay()"><button onclick="simSay()">Go</button></div>
     <div id="simCtl">
       <div id="simPad">
         <span></span><button class="hold" data-forward="1">Fwd</button><span></span>
@@ -3061,7 +3061,7 @@ setInterval(robotPoll, 1000);
 setDesktopTab(storedDesktopTab(), false);
 // ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
 var simState = null, simShown = null, simTrail = [], simHolds = {}, simMode = 'follow', simBusy = false;
-var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '';
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '';
 function simVisible() {
   var el = document.getElementById('sim');
   return !!el && el.offsetParent !== null && !document.hidden && !agentStopped;
@@ -3490,7 +3490,10 @@ function mapCard() {
   line('Feet wide', feet(t.w), 'number', function(v) { set({w: v * foot}); });
   line('Feet deep', feet(t.l), 'number', function(v) { set({l: v * foot}); });
   line('Feet high', feet(t.h), 'number', function(v) { set({h: v * foot}); });
-  buttons([['That\u2019s right', function() { mapPost({action: 'right', id: t.id}); }], ['Not there', function() { mapPost({action: 'gone', id: t.id}); }],
+  buttons([['Practice going there', function() {
+    var there = 'go to the ' + t.name;
+    simPost({action: 'world', to: 'known'}).then(function() { simChoose('sim'); return simPost({action: 'say', text: there}); });
+  }], ['That\u2019s right', function() { mapPost({action: 'right', id: t.id}); }], ['Not there', function() { mapPost({action: 'gone', id: t.id}); }],
     ['Turn left', function() { set({turn: mapThing(t.id).turn - step}); }], ['Turn right', function() { set({turn: mapThing(t.id).turn + step}); }], shut]);
 }
 // The floor under a point of the page.
@@ -3628,6 +3631,7 @@ function simPicture(mode, x, y, w, h) {
   simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
   gl.depthMask(false);
   simDrawMesh('trail', id, 0.8);
+  if (mode !== 'eyes') simDrawMesh('way', id, 0.9);
   var me = simMul(simMove(s.x, s.y, 0), simTurnZ(s.heading));
   simDrawMesh('shadow', me, 0.35);
   gl.depthMask(true);
@@ -3657,7 +3661,7 @@ function simFrame() {
   }
   var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([simMap, st.world, st.size, simThings(st), st.world === 'known' ? [Math.round(st.x / 2), Math.round(st.y / 2)] : 0]);
   if (sig !== simBuilt) {
-    simBuilt = sig;
+    simBuilt = sig; simWay = '';
     var r = simGl.robot = simBuildRobot(st.size), room = simBuildRoom(st), dark = new SimMesh(), f = st.size.axle, b = f - st.size.length, w = st.size.width / 2;
     ['body', 'head', 'left', 'right', 'leftbar', 'rightbar', 'leftlink', 'rightlink', 'wheel'].forEach(function(k) { simPut(k, r[k]); });
     simPut('floor', room.floor);
@@ -3688,6 +3692,19 @@ function simFrame() {
       line.solid([[[p[0] + n[0] * h, p[1] + n[1] * h, 0.006], [q[0] + n[0] * h, q[1] + n[1] * h, 0.006], [q[0] - n[0] * h, q[1] - n[1] * h, 0.006], [p[0] - n[0] * h, p[1] - n[1] * h, 0.006]]], [0.2, 0.9, 1]);
     }
     simPut('trail', line.v);
+    simDrawn = '';
+  }
+  var way = JSON.stringify(st.way || []);
+  if (way !== simWay) {
+    simWay = way; simDrawn = '';
+    var path = new SimMesh(), pts = st.way || [];
+    for (i = 1; i < pts.length; i++) {
+      p = pts[i - 1]; q = pts[i];
+      n = simNorm([q[1] - p[1], p[0] - q[0], 0]); h = 0.03;
+      path.solid([[[p[0] + n[0] * h, p[1] + n[1] * h, 0.01], [q[0] + n[0] * h, q[1] + n[1] * h, 0.01], [q[0] - n[0] * h, q[1] - n[1] * h, 0.01], [p[0] - n[0] * h, p[1] - n[1] * h, 0.01]]], [1, 0.8, 0.2]);
+      path.box(q[0], q[1], 0.012, 0.09, 0.09, 0.004, [1, 0.8, 0.2]);
+    }
+    simPut('way', path.v);
   }
   var ratio = Math.min(2, window.devicePixelRatio || 1), W = Math.round(c.clientWidth * ratio), H = Math.round(c.clientHeight * ratio);
   // Nothing new to see: leave the picture as it is.
@@ -3717,7 +3734,8 @@ function simSetMode(mode) {
   var c = document.getElementById('simCanvas'), down = {};
   function zoom(k) { simOrbit.dist = Math.min(12, Math.max(1.2, simOrbit.dist * k)); }
   function spread() { var k = Object.keys(down); return k.length < 2 ? 0 : Math.sqrt(Math.pow(down[k[0]][0] - down[k[1]][0], 2) + Math.pow(down[k[0]][1] - down[k[1]][1], 2)); }
-  c.addEventListener('pointerdown', function(e) { down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
+  var tap = null;
+  c.addEventListener('pointerdown', function(e) { tap = Object.keys(down).length ? null : [e.clientX, e.clientY]; down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
   c.addEventListener('pointermove', function(e) {
     var p = down[e.pointerId];
     if (!p) return;
@@ -3727,7 +3745,12 @@ function simSetMode(mode) {
     simOrbit.yaw += dx * 0.008;
     simOrbit.pitch = Math.min(1.5, Math.max(-0.1, simOrbit.pitch + dy * 0.008));
   });
-  ['pointerup', 'pointercancel'].forEach(function(ev) { c.addEventListener(ev, function(e) { delete down[e.pointerId]; }); });
+  ['pointerup', 'pointercancel'].forEach(function(ev) { c.addEventListener(ev, function(e) {
+    delete down[e.pointerId];
+    if (ev !== 'pointerup' || simMap || !tap || !simGl || !simGl.eye || simMode === 'eyes' || Math.abs(e.clientX - tap[0]) + Math.abs(e.clientY - tap[1]) > 8) return;
+    var p = mapFloor(e);
+    if (p) simPost({action: 'go', x: p[0], y: p[1]});
+  }); });
   c.addEventListener('wheel', function(e) { e.preventDefault(); zoom(e.deltaY > 0 ? 1.1 : 0.9); }, {passive: false});
   c.addEventListener('webglcontextlost', function(e) { e.preventDefault(); });
   c.addEventListener('webglcontextrestored', function() { simGl = null; simBuilt = simDrawn = ''; });
