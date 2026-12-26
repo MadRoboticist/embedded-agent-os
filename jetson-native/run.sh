@@ -50,6 +50,15 @@ access() {
     done
 }
 
+# Run as root once the agent has stopped. It left a word behind if the TX1 is to be restarted or switched off.
+power() {
+    local file="$1/power" what
+    [ -f "$file" ] && [ ! -L "$file" ] || return 0
+    what="$(find "$file" -mmin -3 -exec cat {} \;)"
+    rm -f "$file"
+    case "$what" in reboot|poweroff) systemctl --no-block "$what" ;; esac
+}
+
 # A systemd service that starts the agent as it runs now: same user, home and settings.
 # "autostart_on refresh" brings an existing one up to date with this version, keeping its user and settings.
 autostart_on() {
@@ -80,7 +89,7 @@ autostart_on() {
     for path in "$SCRIPT_DIR" "${val:-$home/ssd-weights}" "$home/.local"; do
         [ -e "$path" ] && paths+=" \"$(readlink -f "$path")\""
     done
-    $SUDO bash "$SCRIPT_DIR/run.sh" access "$user" "$home" "${val:-$home/ssd-weights}"
+    $SUDO bash "$SCRIPT_DIR/run.sh" access-only "$user" "$home" "${val:-$home/ssd-weights}"
     unit="$(cat <<EOF
 # Written by jetson-native/run.sh autostart on
 [Unit]
@@ -94,8 +103,10 @@ Environment="HOME=$home"
 ${envs}WorkingDirectory=$(dirname "$SCRIPT_DIR")
 # As root, because the swap file on the SSD is not switched on at boot by itself
 ExecStartPre=-+/bin/bash -c 'swapon --show | grep -q swapfile || bash "$SCRIPT_DIR/setup_ssd_swap.sh"'
-ExecStartPre=-+/bin/bash "$SCRIPT_DIR/run.sh" access "$user" "$home" "${val:-$home/ssd-weights}"
+ExecStartPre=-+/bin/bash "$SCRIPT_DIR/run.sh" autostart refresh
 ExecStart=/bin/bash "$SCRIPT_DIR/run.sh" --service
+# As root: Restart TX1 and Shut down TX1 in the web UI need no password this way
+ExecStopPost=-+/bin/bash "$SCRIPT_DIR/run.sh" power "${val:-$home/ssd-weights}"
 TimeoutStartSec=600
 TimeoutStopSec=60
 
@@ -106,7 +117,9 @@ EOF
     [ -n "${1:-}" ] && [ "$unit" = "$(cat "$UNIT")" ] && return 0
     $SUDO tee "$UNIT.new" > /dev/null <<< "$unit" && $SUDO mv -f "$UNIT.new" "$UNIT" || return 1
     if [ -n "${1:-}" ]; then
-        $SUDO systemctl daemon-reload || return 1
+        # At power on this runs before the agent. A reload would come in between, so that is done a little later.
+        [ -n "$SUDO" ] || systemd-run --on-active=15 systemctl daemon-reload 2> /dev/null || systemctl daemon-reload || return 1
+        [ -z "$SUDO" ] || $SUDO systemctl daemon-reload || return 1
         echo "The service that starts the agent at power on was brought up to date."
         return 0
     fi
@@ -142,8 +155,14 @@ prepare() {
 }
 
 case "${1:-start}" in
-    access)                 # used by autostart, as root
+    access-only)            # used by autostart, as root
         access "$2" "$3" "$4"
+        ;;
+    access)                 # in the service file of an older version, as root
+        autostart_on refresh
+        ;;
+    power)                  # in the service file, as root
+        power "$2"
         ;;
     --service)              # started by systemd
         if running || answers; then echo "Already running."; exit 0; fi
@@ -211,6 +230,7 @@ case "${1:-start}" in
     autostart)
         case "${2:-}" in
             on) autostart_on ;;
+            refresh) ! grep -qs "run.sh autostart on" "$UNIT" || autostart_on refresh ;;
             off) autostart_off ;;
             *) if [ -f "$UNIT" ]; then echo "on"; else echo "off"; fi ;;
         esac

@@ -600,8 +600,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "JSON only"}, 415)
         elif svc is not None and (svc.agent_moving() or svc.human_control() is not None):
             self._json({"ok": False, "error": "The robot is being driven. Stop first."})
-        elif not update.can_sudo():
-            self._json({"ok": False, "error": "This needs your password. In a terminal run: sudo " + what})
+        elif not (update.service_can_power() or update.can_sudo()):
+            self._json({"ok": False, "error": "Twisty may not do this yet. Restart the TX1 once from its own screen (power symbol at the top right). "
+                        "After that this button works." if os.path.exists(update.UNIT) else "This needs your password. In a terminal run: sudo " + what})
         else:
             POWEROFF[0] = what
             self._shutdown()
@@ -1653,7 +1654,11 @@ def _exit_worker(server, delay):
     if POWEROFF[0]:
         print("Switching the TX1 off." if POWEROFF[0] == "poweroff" else "Restarting the TX1.")
         try:
-            subprocess.call(["sudo", "-n", "systemctl", POWEROFF[0]], stdin=subprocess.DEVNULL, timeout=20)
+            if update.service_can_power():
+                with open(os.path.join(weight_index.INDEX_ROOT, "power"), "w") as f:
+                    f.write(POWEROFF[0])
+            else:
+                subprocess.call(["sudo", "-n", "systemctl", POWEROFF[0]], stdin=subprocess.DEVNULL, timeout=20)
         except Exception as e:
             print("%s failed: %s" % (POWEROFF[0], e))
     try:

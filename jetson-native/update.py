@@ -173,6 +173,20 @@ def explain(text, repo=REPO):
     return text[-300:]
 
 
+def service_can_power():
+    """Whether the service this runs in restarts or switches off the TX1 when the agent leaves word, see power() in run.sh."""
+    name = os.path.basename(UNIT)
+    try:
+        with open("/proc/self/cgroup") as f:
+            if "/" + name not in f.read():
+                return False
+        said = subprocess.run(["systemctl", "show", "-p", "ExecStopPost", name], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=10).stdout
+        return b"run.sh power" in said.replace(b'"', b"")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def can_sudo():
     try:
         return subprocess.call(["sudo", "-n", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

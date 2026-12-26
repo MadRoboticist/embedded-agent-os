@@ -250,7 +250,7 @@ try:
     unit = open(T + "/twisty.service").read()
     want = ['Environment="HOME=%s"' % T, 'Environment="AGENT_PORT=%d"' % PORT, 'Environment="ROBOT_DIAL=7"', "UTF-8", "User=" + sh("id -un"), os.path.realpath(T + "/weights")]
     check("as the same user with the same settings", all(w in unit for w in want), unit)
-    check("access is put right at every start", "run.sh\" access" in unit, unit)
+    check("access is put right at every start", "run.sh\" autostart refresh" in unit and "ExecStopPost=-+" in unit, unit)
     if os.geteuid() == 0:
         home = T + "/nohome"
         os.makedirs(home + "/data/sub")
@@ -260,7 +260,7 @@ try:
         os.symlink(home + "/data", home + "/ssd-weights")
         write(T + "/bin/usermod", "#!/bin/bash\necho $@ >> %s/usermod\n" % T, 0o755)
         before = os.stat("/etc/hostname").st_uid
-        sh(run + "access nobody %s %s/ssd-weights" % (home, home))
+        sh(run + "access-only nobody %s %s/ssd-weights" % (home, home))
         uid = lambda f: os.lstat(home + "/data/" + f).st_uid
         nobody = int(sh("id -u nobody"))
         check("files of root go back to the user", [uid(f) for f in ("speech_log.jsonl", "sub/x", "link", "tx1-swapfile")] == [nobody] * 3 + [0]
@@ -273,7 +273,7 @@ try:
         check("systemd accepts it", said == [], said)
     check("stop", "Stopped" in sh(run + "stop") and not get() and "Not running" in sh(run + "status"), open(T + "/weights/agent.log").read()[-500:])
     # a service file of an older version, with settings of its own
-    old = "\n".join(l for l in unit.splitlines() if "access" not in l).replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%") + "\n"
+    old = "\n".join(l for l in unit.splitlines() if "autostart refresh" not in l and "ExecStopPost" not in l).replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%") + "\n"
     write(T + "/twisty.service", old)
     write(T + "/systemctl", "")
     # what systemd does at power on: nothing but the environment in the file
@@ -283,6 +283,25 @@ try:
     check("starts from the service file alone", wait(lambda: get().get("v") == "5"), open(T + "/weights/agent.log").read()[-600:])
     now = open(T + "/twisty.service").read()
     check("an old service file is brought up to date by itself", now == unit.replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%") and "daemon-reload" in open(T + "/systemctl").read(), now)
+    for how in ("setup_ssd_swap.sh", "run.sh access a b c", "run.sh autostart refresh"):       # as root at power on, from any version of the file
+        write(T + "/twisty.service", old)
+        shutil.copy(HERE + "/setup_ssd_swap.sh", R + "/jetson-native/setup_ssd_swap.sh")
+        write(T + "/bin/df", "#!/bin/bash\nexit 1\n", 0o755)          # no swap file is made here
+        sh("bash %s/jetson-native/%s" % (R, how))
+        check("root brings it up to date: " + how, open(T + "/twisty.service").read() == now)
+    os.remove(T + "/bin/df")
+    done = lambda: [l for l in open(T + "/systemctl").read().splitlines() if "no-block" in l]
+    power = lambda: sh(run + "power %s/weights" % T)
+    power()
+    write(T + "/weights/power", "rm -rf /")
+    power()
+    write(T + "/weights/power", "reboot")
+    os.utime(T + "/weights/power", (1, 1))
+    power()
+    check("no word, a wrong one or an old one: nothing happens", done() == [] and not os.path.exists(T + "/weights/power"), done())
+    write(T + "/weights/power", "reboot")
+    power(), power()
+    check("the word restarts the TX1, once", done() == ["--no-block reboot"], done())
     check("run.sh sees it", "already running" in sh(run))
     boot.send_signal(signal.SIGTERM)
     check("and it ends cleanly when the TX1 shuts down", wait(lambda: boot.poll() is not None, 10) and not get())

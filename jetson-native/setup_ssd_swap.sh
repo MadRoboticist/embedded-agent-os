@@ -9,6 +9,10 @@
 # at least 16 GB free. Refuses any filesystem with less than 16 GB free.
 set -uo pipefail
 
+# The service that starts the agent runs this as root at power on, also the service file of an older version,
+# which is brought up to date here: without root the agent can't do that itself.
+[ "$(id -u)" -ne 0 ] || bash "$(dirname "$0")/run.sh" autostart refresh < /dev/null
+
 SWAP_GB=8
 MIN_FREE_GB=16
 SWAP_NAME="tx1-agent-swapfile"

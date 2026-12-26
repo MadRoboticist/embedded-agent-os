@@ -281,6 +281,19 @@ def main():
         said = f.read()
     check("the agent ends cleanly, then the TX1 restarts", rc == 0 and said.count("-n systemctl reboot") == 1 and said.count("poweroff") == 1, (rc, said))
 
+    # as the service: it leaves word instead of using sudo
+    code = "import update; update.service_can_power = lambda: True; update.can_sudo = lambda: False; " + code
+    child, url = begin()
+    ok = power("poweroff")["ok"]
+    try:
+        rc = child.wait(15)
+    except subprocess.TimeoutExpired:
+        rc = None
+    word = os.path.join(TMP_ROOT, "power", "power")
+    with open(os.path.join(TMP_ROOT, "sudo.log")) as f:
+        same = f.read() == said
+    check("the service gets the word, without sudo", ok and rc == 0 and open(word).read() == "poweroff" and same)
+
     # ---- syntax
     for fn in ("agent_server.py", "lora_trainer.py", "vision_detector.py", "web_trainer.py",
                "test_shutdown.py"):
