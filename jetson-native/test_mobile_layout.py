@@ -93,7 +93,7 @@ check("Chat tab hides status, toolbar, pickers, monitor", "body.phone-tab-chat .
 check("yellow training banner hidden everywhere (Cancel lives in the Training tab)", "#trainStrip { display: none !important; }" in style)
 check("Training tab shows full monitor even if hidden on desktop", "body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important;" in mobile)
 check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
-check("Training tab badge shows step", "tab.innerText = 'Training' + prog;" in srv)
+check("the Training tab only ever reads Training", not re.search(r"abTraining'\)\.innerText|innerText = 'Training' \+", srv) and "waitingBadge" not in srv)
 check("Controls tab hides chat and input", "body.phone-tab-controls #chat, body.phone-tab-controls #sendRow { display: none !important; }" in mobile)
 tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
 check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
@@ -124,7 +124,6 @@ check("desktop tabs sit above the Training Monitor", right_html.index('id="deskT
 check("Cancel training button is inside the Training Monitor", 'id="tmCancelBtn"' in right_html.split('id="trainMonitor"', 1)[1].split('id="talkHead"', 1)[0] and ">Cancel training</button>" in srv)
 check("desktop tab remembered in localStorage", "localStorage.setItem(DESK_TAB_KEY, tab)" in srv and "localStorage.getItem(DESK_TAB_KEY)" in srv)
 check("desktop defaults to Chat tab", "return 'chat';" in srv.split("function storedDesktopTab()", 1)[1].split("\n}", 1)[0])
-check("desktop Training tab badge shows step", "dtab.innerText = 'Training' + prog;" in srv)
 desk_fn = srv.split("function setDesktopTab(", 1)[1].split("\n}\n", 1)[0]
 check("desktop tab switching never calls training APIs", "fetch(" not in desk_fn and "cancelTraining" not in desk_fn, desk_fn)
 check("phone Training tab shows monitor from the right column", "body.phone-tab-training .right { display: flex;" in mobile)

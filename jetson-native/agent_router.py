@@ -29,6 +29,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chat_turns
 import weight_index
+import training_sets
 import lora_trainer
 
 LLAMA_URL = weight_index.LLAMA_URL
@@ -676,6 +677,22 @@ VISION_WORDS = [
     "picture", "image", "show me", "holding", "desk", "table", "room",
     "read", "text", "sign", "color", "wearing",
 ]
+# Questions about what is in front of him that name nothing from VISION_WORDS.
+_SCENE_RE = re.compile(
+    r"^(?:(?:hey|ok|okay|so|and|now|please|can you|could you) )*(?:"
+    r"describe (?:the|this|that|these|those|your surroundings|what|everything)\b"
+    r"|(?:is|are) there (?:a|an|any|anyone|anybody|anything|some|someone|somebody|something|people|more)\b"
+    r"|(?:is|are) (?:the|that|this|those|these) .*\b(?:open|closed|on|off|empty|full|lit|there|here|dirty|clean)$"
+    r"|(?:is|are) (?:anyone|anybody|someone|somebody|anything|something) (?:there|here|around|outside|home|in|at|on|near)\b"
+    r"|what colou?r\b|what do you notice\b|what(?: is|s|'s) (?:behind|under|beneath|below|above|beside|between|next to|near|on top of|inside|on|in) (?:the|that|this|my)\b"
+    r"|what(?: is|s|'s) happening\b|how many .*\b(?:on|in|under|near|behind|beside) the\b|how many (?:people|chairs|things) (?:are|do)\b"
+    r"|read (?:the|this|that|me)\b|tell me about (?:the|this|that) (?:picture|image|scene|view)\b)")
+
+
+def is_scene_question(text):
+    return bool(_SCENE_RE.match(re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower()).strip()))
+
+
 OVERLAY_WORDS = [
     "highlight", "point", "point out", "point to", "circle", "arrow",
     "draw", "overlay", "mark", "label", "where is", "where's", "locate",
@@ -1229,6 +1246,8 @@ def _has_word(text, words):
 
 def keyword_route(text):
     ids = [e.get("id") for e in weight_index.list_indices()]
+    if is_scene_question(text) and "vision_scene" in ids:
+        return {"index": "vision_scene", "use_vision": True, "method": "keywords"}
     if _has_word(text, OVERLAY_WORDS) and "vision_overlay" in ids:
         return {"index": "vision_overlay", "use_vision": True, "method": "keywords"}
     if _has_word(text, ROBOT_ACTION_WORDS) and "robot_control" in ids:
@@ -1635,8 +1654,8 @@ def _system_prompt_for(index_id, visual):
         "Answer briefly and practically about %s, in one to three sentences."
         % (topic, topic)
     )
-    if visual:
-        prompt = prompt + "\n" + OVERLAY_INSTRUCTIONS
+    if visual:      # short, see STARTER_INDICES
+        prompt += " Say only what you can see in the live camera picture."
     return prompt
 
 
@@ -1767,6 +1786,24 @@ def apply_auto_index(text, decision):
         if decision.get("method") not in ("model", "model+keywords", "manual"):
             decision["method"] = "keywords"
         weight_index.note_usage("vision_overlay")
+        return decision
+
+    # What he knows about himself.
+    about = training_sets.ABOUT
+    if about in ids and not kw_early.get("use_vision") and not is_chitchat(text) and training_sets.about_question(text):
+        decision.update(index=about, use_vision=False, method="keywords")
+        weight_index.note_usage(about)
+        return decision
+
+    # A question about the picture gets the picture, and never a topic of its own: a new topic has
+    # learned nothing. Only a camera topic that has been trained is a better place for it.
+    if kw_early.get("index") == "vision_scene" and not is_followup(text):
+        topic, score = _best_existing(distinctive or content_tokens(text), entries, auto_only=True)
+        trained = topic is not None and score >= 0.34 and "camera" in (topic.get("tools") or []) and lora_trainer.current_lora(topic["id"])
+        decision.update(index=topic["id"] if trained else "vision_scene", use_vision=True)
+        if decision.get("method") not in ("model", "model+keywords", "manual"):
+            decision["method"] = "keywords"
+        weight_index.note_usage(decision["index"])
         return decision
 
     # Short follow-ups / refinements stay on the previous non-general index
@@ -2108,6 +2145,14 @@ def _drop_oldest_half(msgs):
     return out
 
 
+_BACK_RE = re.compile(r"\b(?:it|its|it's|they|them|their|those|these|he|she|him|her|else|again|other|what about|how about|you said|you meant)\b", re.I)
+
+
+def _refers_back(text):
+    """Whether a camera question makes sense only with the exchange before it ("what color is it?")."""
+    return bool(_BACK_RE.search(text or "")) or is_followup(text)
+
+
 def execute(text, index_id, use_vision, detections=None, history=None, image_jpeg=None, vlm_mode=None):
     """Pass 2: switch to the index weights and answer."""
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
@@ -2118,13 +2163,19 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
 
     system = entry.get("system_prompt") or "You are a helpful local assistant. Answer briefly."
     messages = [{"role": "system", "content": system}]
-    messages.extend(weight_index.few_shot_messages(index_id, 3))
+    fewshot = weight_index.few_shot_messages(index_id, 3, text)
 
     sg_text = ""
     if isinstance(detections, dict) and detections.get("scene_graph"):
         sg_text = str(detections.get("scene_graph") or "").strip()
 
     data_uri = _image_data_uri(image_jpeg) if (is_vlm and use_vision) else None
+    if data_uri:
+        # Old answers describe old pictures, and a model this small repeats them instead of looking.
+        history = history_messages(history)[-2:] if _refers_back(text) else []
+        if index_id != "vision_overlay":
+            fewshot = []
+    messages.extend(fewshot)
     if data_uri:
         user_text = text
         det_list = (detections or {}).get("detections") if isinstance(detections, dict) else detections
@@ -2878,25 +2929,32 @@ def _call_fix_provider(provider, system, user_text, image_jpeg, max_tokens, mode
                              model=model)
 
 
-def _save_and_embed_snapshot(index_id, image_jpeg, tag="fix"):
-    """Save a camera JPEG snapshot for Fix output / Fix model and encode its visual embedding.
-
-    Returns (image_path, emb_path). Never raises; falls back gracefully when
-    tx1-img-embed or mmproj is unavailable.
-    """
+def save_snapshot(index_id, image_jpeg, tag):
+    """Save a camera picture for training. Returns its path, or "" if that failed."""
     if not image_jpeg or not isinstance(image_jpeg, (bytes, bytearray)):
-        return "", ""
+        return ""
     try:
         root = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", weight_index.INDEX_ROOT))
         img_dir = os.path.join(root, "fix_images")
         if not os.path.isdir(img_dir):
             os.makedirs(img_dir)
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(index_id or "general")).strip("_") or "general"
-        fname = "%s_%s_%d.jpg" % (slug, tag, int(time.time() * 1000))
-        img_path = os.path.join(img_dir, fname)
+        img_path = os.path.join(img_dir, "%s_%s_%d.jpg" % (slug, tag, int(time.time() * 1000)))
         with open(img_path, "wb") as f:
             f.write(bytes(image_jpeg))
+        return img_path
     except (IOError, OSError):
+        return ""
+
+
+def _save_and_embed_snapshot(index_id, image_jpeg, tag="fix"):
+    """Save a camera JPEG snapshot for Fix output / Fix model and encode its visual embedding.
+
+    Returns (image_path, emb_path). Never raises; falls back gracefully when
+    tx1-img-embed or mmproj is unavailable.
+    """
+    img_path = save_snapshot(index_id, image_jpeg, tag)
+    if not img_path:
         return "", ""
     emb_path = ""
     try:

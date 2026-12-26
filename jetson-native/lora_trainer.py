@@ -320,6 +320,7 @@ def training_pairs(index_id, limit=64):
             pass
     pairs = []
     seen = set()
+    camera = index_id != "vision_overlay" and "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or [])
     for r in weight_index.load_examples(index_id):
         prompt = (r.get("prompt") or "").strip()
         if not prompt:
@@ -338,7 +339,13 @@ def training_pairs(index_id, limit=64):
         img_emb = (r.get("image_emb") or "").strip()
         if kind == "drive_example" and not os.path.isfile(img_emb):
             continue      # means nothing without its camera view
-        key = (prompt, target, img_emb)
+        img = (r.get("image_path") or "").strip()
+        img = img if os.path.isfile(img) else ""
+        if not os.path.isfile(img_emb):
+            img_emb = _emb_path(img) if img and os.path.isfile(_emb_path(img)) else ""
+        if camera and not img and not img_emb and kind in ("good", "correction", "teacher_correction", "fix_model_example"):
+            continue      # a description without its picture teaches him to say it whatever he sees
+        key = (prompt, target, img_emb or img)
         if key in seen:
             continue
         seen.add(key)
@@ -347,8 +354,42 @@ def training_pairs(index_id, limit=64):
             item["image_emb"] = img_emb
             if r.get("image_pos") is not None:
                 item["image_pos"] = int(r.get("image_pos"))
+        elif img and camera:
+            item["image_path"] = img
         pairs.append(item)
     return pairs[-limit:]
+
+
+def _emb_path(image_path):
+    return os.path.splitext(image_path)[0] + ".emb.bin"
+
+
+def embed_pictures(pairs, job=None):
+    """Encode the pictures that have not been yet. A pair whose picture can't be encoded is left out."""
+    if not (img_embed_binary() and mmproj_path()):
+        return pairs
+    import web_trainer
+    out, failed = [], set()
+    for p in pairs:
+        img = p.get("image_path")
+        if not img or p.get("image_emb"):
+            out.append(p)
+            continue
+        emb = _emb_path(img)
+        if not os.path.isfile(emb) and img not in failed:
+            if job:
+                update_job(job, message="Encoding the pictures...")
+            res = web_trainer.encode_image_embedding(img, out_path=emb + ".tmp", job=job)
+            if stop_requested(job):
+                break
+            if res.get("ok"):
+                os.replace(emb + ".tmp", emb)
+            else:
+                failed.add(img)
+                print("[train] can't encode %s: %s" % (img, res.get("error")))
+        if os.path.isfile(emb):
+            out.append(dict(p, image_emb=emb))
+    return out
 
 
 def usable_example_count(index_id):
@@ -387,9 +428,10 @@ def tokenize(text, base_url=None, timeout=30):
 
 
 def train_max_tokens(index_id):
-    """Longest training sample. The router needs more, for its list of skills."""
+    """Longest training sample, picture included. The router needs more for its list of skills, the camera for the picture."""
     n = _env_int("AGENT_TRAIN_MAX_TOKENS", 192)
-    return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 256)) if index_id == "router" else n
+    long_one = index_id == "router" or "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or [])
+    return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 256)) if long_one else n
 
 
 def build_router_samples(pairs, base_url=None, max_tokens=256):
@@ -443,6 +485,9 @@ def build_router_samples(pairs, base_url=None, max_tokens=256):
     return samples
 
 
+EMB_WIDTH = 960       # numbers per picture token in SmolVLM-500M
+
+
 def build_samples(index_id, pairs, base_url=None, max_tokens=256):
     if index_id == "router":
         return build_router_samples(pairs, base_url, max_tokens)
@@ -468,6 +513,15 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
                 n += 1
             loss_from = max(1, n)
 
+        emb = (p.get("image_emb") or "").strip()
+        if emb and os.path.isfile(emb):
+            # The trainer counts the picture too and would cut it, or the question, to fit. A lesson
+            # without either teaches him to answer blind, so shorten the answer or leave the lesson out.
+            room = max_tokens - os.path.getsize(emb) // (4 * EMB_WIDTH)
+            if len(ft) > room and room - loss_from < min(12, len(ft) - loss_from):
+                print("[train] left out a camera lesson that does not fit: %s" % p["prompt"][:60])
+                continue
+            ft = ft[:room]
         protect_end = min(max(1, sys_len), max(1, loss_from - 1))
         # Safe truncation: NEVER drop the system prompt from the front. Trim the
         # middle of the user prompt first (keeping the Assistant: boundary), then
@@ -1380,6 +1434,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
                       "newest_first": True, "passes": None}
     elif "web_learn" in (reason or "").lower():
         pairs = mix_replay_pairs(index_id, pairs)
+    pairs = embed_pictures(pairs, job)
+    if stop_requested(job):
+        return _canceled_result(index_id)
+    if not pairs:
+        return {"ok": False, "error": "none of the pictures for index %s could be encoded" % index_id}
     os.makedirs(TRAIN_DIR, exist_ok=True)
     os.makedirs(LORAS_DIR, exist_ok=True)
 
@@ -2426,6 +2485,48 @@ def record_training_result(index_id, loss_end):
                 entry["last_trained_at"] = time.time()
                 break
         weight_index._write(data)
+
+
+def set_aside_lora(index_id):
+    """Go back to the model's own weights for this index. The adapter file stays, renamed. Returns its new name."""
+    cur = current_lora(index_id)
+    if not cur:
+        return None
+    kept = "%s.%s.off" % (cur, time.strftime("%Y%m%d-%H%M%S"))
+    os.replace(cur, kept)
+    with weight_index._LOCK:
+        data = weight_index._read()
+        for e in data.get("adapters", []):
+            if e.get("id") == index_id:
+                e["path"], e["lora_path"], e["lora_trained_examples"] = "", None, 0
+        weight_index._write(data)
+    return kept
+
+
+def repair_camera_lessons():
+    """Once: camera lessons used to be cut to the length of their long system prompt, which removed the
+    question and most of the picture. Shorten the prompts and set those adapters aside."""
+    import agent_router
+    with weight_index._LOCK:
+        data = weight_index._read()
+        if data.get("camera_lessons") == 2:
+            return []
+        new = dict((s["id"], s["system_prompt"]) for s in weight_index.STARTER_INDICES)
+        ids = []
+        for e in data.get("adapters", []):
+            if "camera" not in (e.get("tools") or []) or e.get("id") == "robot_control":
+                continue
+            prompt = e.get("system_prompt") or ""
+            if e["id"] in new and prompt.startswith("You are the vision assistant of a Jetson TX1 robot"):
+                prompt = new[e["id"]]
+            e["system_prompt"] = prompt.replace("\n" + agent_router.OVERLAY_INSTRUCTIONS, "")
+            ids.append(e["id"])
+        data["camera_lessons"] = 2
+        weight_index._write(data)
+    kept = [k for k in (set_aside_lora(i) for i in ids) if k]
+    for k in kept:
+        print("[train] set aside %s: it was trained on cut-off camera lessons" % k)
+    return kept
 
 
 def rollback_lora(index_id):

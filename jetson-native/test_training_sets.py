@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""What he knows about himself, where questions go, and the training set from his own camera."""
+import json
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.environ["AGENT_WEIGHTS_ROOT"] = tempfile.mkdtemp(prefix="training_sets_")
+os.environ["LLAMA_CTX"] = "4096"
+
+import agent_router
+import camera_set
+import local_agent
+import lora_trainer
+import robot_language
+import training_sets as ts
+import weight_index
+
+RESULTS = [0, 0]
+
+
+def check(name, ok, detail=""):
+    RESULTS[0 if ok else 1] += 1
+    print("%s %s %s" % ("PASS" if ok else "FAIL", name, "" if ok else detail))
+
+
+# ---- about himself
+weight_index.ensure_index()
+check("installed once", ts.install() and not ts.install())
+with open(ts.ABOUT_FILE, encoding="utf-8") as f:
+    rows = json.load(f)
+wrong = [q for qs, a in rows for q in qs if ts.known_answer(q) != a or robot_language.parse(q)]
+check("every question gets its own answer, and none is a command", not wrong, wrong)
+others = ["what is the capital of France", "what do you see", "what is that", "can you see the helmet", "how many arms does the chair have", "who is that", "how are you",
+          "can you see me", "what is the name of that tool", "how do I change a tire", "do you see my shoes", "tell me a joke", ""]
+check("other questions don't", not [q for q in others if ts.known_answer(q)], [q for q in others if ts.known_answer(q)])
+res = local_agent.handle_local_chat("How do I clear the e-stop?")
+check("answered without the model", "all clear" in res["reply"] and res["index"] == ts.ABOUT, res)
+q = "What is your name?"
+weight_index.record_example(ts.ABOUT, {"type": "bad", "prompt": q, "response": ts.known_answer(q)})
+check("a bad rating retires an answer", ts.known_answer(q) != rows[0][1], ts.known_answer(q))
+weight_index.record_example(ts.ABOUT, {"type": "correction", "prompt": q, "correction": "Call me Twist."})
+check("a correction replaces it", ts.known_answer(q) == "Call me Twist.")
+shots = weight_index.few_shot_messages(ts.ABOUT, 3, "what is the xbox guide button")
+check("close questions become the examples", "Guide" in shots[-1]["content"], shots)
+
+# ---- where questions go
+def goes(text):
+    d = agent_router.apply_auto_index(text, agent_router.keyword_route(text))
+    return d["index"], d["use_vision"], d["auto_created_index"]
+
+
+scene = ["describe the helmet", "how many boots are on the floor", "read the label on the box", "is anyone there", "what color is the helmet", "describe the room",
+         "is the door open", "what do you notice", "do you see my shoes", "what is behind the table", "What do you see", "is there a person in the room"]
+check("camera questions get the picture and no new topic", all(goes(t) == ("vision_scene", True, False) for t in scene), [(t, goes(t)) for t in scene if goes(t)[0] != "vision_scene"])
+check("pointing out", goes("draw a box around the helmet")[0] == "vision_overlay" and goes("where are the boots")[0] == "vision_overlay")
+check("about himself", goes("what computer are you running on") == (ts.ABOUT, False, False), goes("what computer are you running on"))
+check("other topics still get their own", goes("what is a servo")[2])
+weight_index.create_index("stepper_motor", auto_created=True, tools=["camera"], keywords=["stepper"])
+check("an untrained camera topic is passed over", goes("do you see a stepper")[0] == "vision_scene", goes("do you see a stepper"))
+lora = lora_trainer.lora_path_for("stepper_motor")
+os.makedirs(os.path.dirname(lora), exist_ok=True)
+open(lora, "w").close()
+check("a trained one is used", goes("do you see a stepper")[:2] == ("stepper_motor", True), goes("do you see a stepper"))
+
+# ---- lessons keep the question and the picture
+def tok(text, base_url=None, timeout=30):
+    return text.replace("\n", " \n ").split(" ")
+
+
+lora_trainer.tokenize = tok
+emb = os.path.join(ROOT, "x.emb.bin")
+with open(emb, "wb") as f:
+    f.write(b"\0" * (64 * 960 * 4))
+lesson = {"prompt": "What do you see", "reply": " ".join("word%d" % i for i in range(40)), "image_emb": emb}
+limit = lora_trainer.train_max_tokens("vision_scene")
+s = lora_trainer.build_samples("vision_scene", [lesson], max_tokens=limit)[0]
+check("a camera lesson fits whole", s["tokens"][-1].startswith("word39") and "What" in s["tokens"] and len(s["tokens"]) + 64 <= limit, s)
+with weight_index._LOCK:
+    data = weight_index._read()
+    data.pop("camera_lessons", None)
+    for e in data["adapters"]:
+        if e["id"] == "vision_scene":
+            e["system_prompt"] = "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. " + "draw " * 180
+            e["path"] = lora_trainer.lora_path_for("vision_scene")
+        if e["id"] == "stepper_motor":
+            e["system_prompt"] = "Steppers.\n" + agent_router.OVERLAY_INSTRUCTIONS
+    weight_index._write(data)
+with open(lora_trainer.lora_path_for("vision_scene"), "w") as f:
+    f.write("old")
+check("one that can't fit is left out, not cut", lora_trainer.build_samples("vision_scene", [lesson], max_tokens=limit) == [])
+kept = lora_trainer.repair_camera_lessons()
+check("adapters from cut lessons are set aside, not deleted", len(kept) == 2 and all(os.path.isfile(k) for k in kept) and not lora_trainer.current_lora("vision_scene"), kept)
+check("prompts are short again", len(weight_index.get_index("vision_scene")["system_prompt"]) < 200 and weight_index.get_index("stepper_motor")["system_prompt"] == "Steppers.")
+check("only once", lora_trainer.repair_camera_lessons() == [])
+
+# ---- the camera set
+now = [0]
+
+
+def pictures(cs, n):
+    os.makedirs(camera_set.DIR, exist_ok=True)
+    for _ in range(n):
+        now[0] += 1
+        with open(os.path.join(camera_set.DIR, "%05d.jpg" % now[0]), "wb") as f:
+            f.write(b"\xff\xd8\xff%05d" % now[0])
+
+
+GOOD = {"plain": 3, "before": 5, "new": 8}
+state = {"trained": [], "ask": 0, "blind": 0}
+
+
+def big(provider, system, text, jpeg, max_tokens, model, json_mode=False):
+    state["ask"] += 1
+    if system == camera_set.LABEL_SYSTEM:
+        if jpeg.endswith(b"4"):
+            return '{"usable": false}'
+        return json.dumps({"usable": True, "scene": "Scene %s." % jpeg[3:].decode(), "questions": [{"q": "What color is it?", "a": "Red."}, {"q": "Is there a dog?", "a": "No."}]})
+    if any(n in text for n in GOOD):
+        state["blind"] += 1
+    marks = {"m1": "plain", "m2": "before", "m3": "new"}
+    return json.dumps({"scores": [dict((line[0], GOOD[marks[line[3:]]]) for line in part.split("\n")[1:]) for part in text.split("\n\n")]})
+
+
+def small(messages, lora=None, **kw):
+    path = lora_trainer.current_lora("vision_scene")
+    if not lora:
+        return "m1"
+    with open(path) as f:
+        return "m3" if f.read() == "new" else "m2"
+
+
+def train(index_id, pairs=None, job=None, reason="", hparams=None):
+    state["trained"] = pairs
+    tmp = os.path.join(ROOT, "new.gguf")
+    with open(tmp, "w") as f:
+        f.write("new")
+    lora_trainer.install_lora(index_id, tmp)
+    return {"ok": True}
+
+
+agent_router._call_fix_provider = big
+agent_router.llama_chat = small
+agent_router.provider_ready = lambda p: True
+weight_index.lora_request_for = lambda i, *a, **k: ([1] if i else [], bool(i))
+lora_trainer.run_training = train
+lora_trainer.ensure_lora_loaded = lambda *a, **k: {"ok": True}
+lora_trainer.trainer_binary = lora_trainer.img_embed_binary = lora_trainer.mmproj_path = lambda: "x"
+cs = camera_set.start(lambda: b"")
+
+
+def round_(n=20):
+    pictures(cs, n)
+    res = cs.train()
+    if not res["ok"]:
+        return res
+    return lora_trainer.wait_for_job(cs._job["job_id"], timeout=30)
+
+
+check("too few pictures", not round_(3)["ok"])
+adapter = lambda: (lambda p: open(p).read() if p else None)(lora_trainer.current_lora("vision_scene"))
+res = round_()
+st = cs.status()
+check("first round", res["state"] == "done" and st["result"]["kept"] == "new" and adapter() == "new" and "before" not in st["result"]["scores"], (res, st))
+tests = [i for i, l in cs.items() if l["test"]]
+used = set(os.path.basename(p["image_path"])[:-4] for p in state["trained"])
+check("test pictures are never trained on", len(tests) >= 3 and not used & set(tests) and used == set(i for i, l in cs.items() if not l["test"]), (tests, used))
+check("unclear pictures are dropped", not [i for i, _ in cs.items() if i.endswith("4")])
+check("the scorer isn't told which is which", state["blind"] == 0)
+check("lessons are kept with their pictures", len(lora_trainer.training_pairs("vision_scene", limit=1000)) == len(state["trained"]))
+
+with open(lora_trainer.lora_path_for("vision_scene"), "w") as f:
+    f.write("old")
+GOOD["new"] = 4
+res = round_()
+check("a worse training is undone", res["state"] == "done" and cs.status()["result"]["kept"] == "before" and adapter() == "old", (res.get("message"), adapter()))
+GOOD.update(plain=6, before=5, new=6)
+res = round_()
+check("old training that made him worse is dropped, and a tie doesn't count", cs.status()["result"]["kept"] == "plain" and adapter() is None, (res.get("message"), adapter()))
+check("each round trains on its new pictures", len(set(p["image_path"] for p in state["trained"])) < 20)
+
+
+def broken(*a, **k):
+    raise RuntimeError("HTTP 401")
+
+
+agent_router._call_fix_provider = broken
+res = round_()
+check("a failed request is reported and keeps the pictures", res["state"] == "error" and "401" in res["message"] and cs.status()["new"] == 20 and not cs.busy(), res)
+check("new pictures can be deleted, labelled ones stay", cs.discard()["ok"] and cs.status()["new"] == 0 and cs.status()["train"] > 20)
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    print("SKIP collecting (no OpenCV)")
+else:
+    camera_set.EVERY_S = 0.02
+    frames = [cv2.imencode(".jpg", np.full((90, 120, 3), v, np.uint8))[1].tobytes() for v in (20, 22, 90, 91, 200)]
+    feed = iter(frames * 40)
+    cs.grab = lambda: next(feed, None)
+    cs.collect(True)
+    import time
+    time.sleep(1)
+    cs.collect(False)
+    check("only pictures that differ are kept", cs.status()["new"] == 3 and not cs.status()["collecting"], cs.status())
+print("RESULT %d passed, %d failed" % tuple(RESULTS))
+os._exit(1 if RESULTS[1] else 0)

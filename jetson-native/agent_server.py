@@ -22,6 +22,7 @@ TX1 local agent web UI + API on port 8888.
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
 import os
+import re
 import sys
 import json
 import signal
@@ -42,6 +43,8 @@ import agent_router
 import local_agent
 import chat_turns
 import conversation_store
+import camera_set
+import training_sets
 import web_trainer
 import vision_detector
 import zoom_crop
@@ -188,6 +191,9 @@ class Handler(BaseHTTPRequestHandler):
             rec = drive_recorder.RECORDER
             self._json({"ok": True, "drives": rec.list() if rec else []})
             return
+        if path == "/api/camera_set":
+            self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
+            return
         if path == "/api/drives/frame":
             rec, q = drive_recorder.RECORDER, parse_qs(urlparse(self.path).query)
             img = rec.frame(q.get("id", [""])[0], q.get("f", [""])[0]) if rec else None
@@ -279,6 +285,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/update":
             self._update(data)
+            return
+        if path == "/api/camera_set":
+            cs = camera_set.SET
+            act = {"collect": lambda: cs.collect(True), "pause": lambda: cs.collect(False), "discard": cs.discard, "train": cs.train}.get(data.get("action")) if cs else None
+            self._json(act() if act else {"ok": False, "error": "unknown action"})
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
@@ -699,6 +710,7 @@ class Handler(BaseHTTPRequestHandler):
                     result["conversation_version"] = saved["version"]
                     result["user_message_id"] = umsg["id"]
                     result["assistant_message_id"] = bmsg["id"]
+                    keep_frame(bmsg["id"], img)
                     result["conversation_title"] = saved.get("title")
             except Exception as e:
                 result["conversation_save_error"] = str(e)
@@ -880,6 +892,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"saved": False, "error": "empty correction"}, 400)
                 return
         skip = self._no_training(data) is not None
+        if kind != "bad" and not skip and entry and agent_router._index_is_visual(entry, rec["prompt"]):
+            seen = frame_of(data.get("message_id"))
+            if seen:
+                rec["image_path"] = agent_router.save_snapshot(index_id, seen, tag="rated")      # encoded when it is trained on
         path = None if skip else weight_index.record_example(index_id, rec)
         if not skip and kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
             try:
@@ -939,8 +955,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         index_id = data.get("index") or None
         dets = VISION.get_latest_detections() if VISION else None
-        img = None
-        if VISION is not None:
+        img = frame_of(data.get("message_id"))
+        if img:
+            dets = None      # it is what he was looking at, not what is in front of him now
+        elif VISION is not None:
             try:
                 img = VISION.get_latest_raw_jpeg(max_width=512, quality=80)
             except Exception:
@@ -1420,6 +1438,40 @@ def _history_snapshot():
         return list(HISTORY)
 
 
+FRAMES_DIR = os.path.join(weight_index.INDEX_ROOT, "frames")
+FRAMES_MAX = 200
+
+
+def _frame_path(message_id):
+    mid = str(message_id or "")
+    return os.path.join(FRAMES_DIR, mid + ".jpg") if re.match(r"^[A-Za-z0-9_-]{1,80}$", mid) else None
+
+
+def keep_frame(message_id, jpeg):
+    """Keep the picture an answer was about, for rating or fixing it later. The newest FRAMES_MAX stay."""
+    path = _frame_path(message_id)
+    if not path or not jpeg:
+        return
+    try:
+        os.makedirs(FRAMES_DIR, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(jpeg)
+        files = [os.path.join(FRAMES_DIR, n) for n in os.listdir(FRAMES_DIR) if n.endswith(".jpg")]
+        for old in sorted(files, key=os.path.getmtime)[:-FRAMES_MAX]:
+            os.remove(old)
+    except OSError as e:
+        print("[chat] can't keep the picture: %s" % e)
+
+
+def frame_of(message_id):
+    path = _frame_path(message_id)
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except (OSError, TypeError):
+        return None
+
+
 def _remember_turn(text, result):
     idx = result.get("index")
     now = time.time()
@@ -1500,6 +1552,7 @@ def status():
         try:
             held = lora_trainer.queue_held()
             out["training"]["queue_held"] = held
+            out["training"]["paused"] = motion_priority.held()
             out["training"]["pending_restored"] = lora_trainer.restored_pending_count() if held else 0
         except Exception:
             out["training"]["queue_held"] = False
@@ -2247,6 +2300,11 @@ def main():
     weight_index.ensure_index()
     weight_index.ensure_router_index()
     try:
+        lora_trainer.repair_camera_lessons()
+        training_sets.install()
+    except Exception as e:
+        print("training sets: %s" % e)
+    try:
         restored = lora_trainer.restore_persisted_queue()
         if restored.get("count"):
             print("Restored %d training job(s) from last session; they resume when idle." % restored["count"])
@@ -2261,6 +2319,7 @@ def main():
     VISION.start()
     if robot_service.SERVICE is not None:
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg)
+    camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     start_perception_loop()
     start_idle_watcher()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)

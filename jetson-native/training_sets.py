@@ -1,0 +1,114 @@
+"""What Twisty knows about himself, and finding saved examples that are like a question.
+
+training_sets_data/about_twisty.json holds [[questions], answer] pairs. They go into the index
+about_twisty. A question that matches one is answered from it at once; one that is only close goes
+to the model with the closest pairs as examples.
+"""
+import json
+import math
+import os
+import re
+
+import weight_index
+
+ABOUT = "about_twisty"
+ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
+VERSION = 1          # raise it when the file changes
+SOURCE = "starter_set"
+KNOWN, ROUTE, LIKE = 0.9, 0.62, 0.35
+
+_SAME = {"whats": "what is", "what's": "what is", "who's": "who is", "how's": "how is", "you're": "you are", "e-stop": "estop", "emergency stop": "estop",
+         "can't": "can not", "don't": "do not", "won't": "will not", "doesn't": "does not", "jetson": "computer", "tx1": "computer",
+         "wheel base": "wheelbase", "controller": "controller", "quick": "fast", "quickly": "fast", "colour": "color"}
+_SKIP = set("a an the please twisty hey ok okay so well just really currently".split())
+_CACHE = {}
+
+
+def words(text):
+    text = " " + re.sub(r"[^a-z0-9'\- ]+", " ", (text or "").lower()) + " "
+    for a, b in _SAME.items():
+        text = text.replace(" " + a + " ", " " + b + " ")
+    out = set()
+    for w in re.sub(r"[-']", " ", text).split():
+        if w not in _SKIP:
+            out.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return out
+
+
+def _pairs(index_id):
+    """[(question, answer, words, record type)] of an index, newest last, and how rare each word is."""
+    path = weight_index._examples_path(weight_index._slug(index_id))
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime, st.st_size)
+    except OSError:
+        return [], {}
+    if _CACHE.get(index_id, (None,))[0] != sig:
+        found = {}
+        for r in weight_index.load_examples(index_id):
+            q, kind = (r.get("prompt") or "").strip(), r.get("type")
+            a = {"good": r.get("response"), "correction": r.get("correction"), "teacher_correction": r.get("corrected_reply") or r.get("correction"),
+                 "fix_model_example": r.get("ideal_reply"), "web_learn_example": r.get("ideal_reply")}.get(kind)
+            key = frozenset(words(q))
+            if kind == "bad" and key in found and (r.get("response") or "").strip() == found[key][1]:
+                del found[key]                 # he was told this answer is wrong
+            elif key and a and a.strip():
+                found.pop(key, None)
+                found[key] = (q, a.strip(), key)
+        rows = list(found.values())
+        n = {}
+        for row in rows:
+            for w in row[2]:
+                n[w] = n.get(w, 0) + 1
+        _CACHE[index_id] = (sig, rows, dict((w, math.log(1.0 + float(len(rows)) / c)) for w, c in n.items()))
+    return _CACHE[index_id][1:]
+
+
+def similar(index_id, text, limit=3, least=LIKE):
+    """[(question, answer, likeness 0..1)] of the saved examples most like text, the closest last."""
+    mine = words(text)
+    rows, rare = _pairs(index_id) if mine else ([], {})
+    unknown = math.log(1.0 + len(rows))
+    size = lambda ws: math.sqrt(sum(rare.get(w, unknown) ** 2 for w in ws))
+    out = []
+    for q, a, ws in rows:
+        both = sum(rare[w] ** 2 for w in mine & ws)
+        if both:
+            like = both / (size(mine) * size(ws))
+            if like >= least:
+                out.append((q, a, like))
+    out.sort(key=lambda r: r[2])
+    return out[-limit:]
+
+
+def known_answer(text):
+    """His answer to a question about himself, or None."""
+    best = similar(ABOUT, text, 1, KNOWN)
+    return best[0][1] if best and weight_index.get_index(ABOUT) else None
+
+
+def about_question(text):
+    return bool(similar(ABOUT, text, 1, ROUTE))
+
+
+def install():
+    """Add or refresh about_twisty. If the operator deleted the index it stays deleted."""
+    weight_index.ensure_index()
+    with weight_index._LOCK:
+        data = weight_index._read()
+        had = (data.get("starter_sets") or {}).get(ABOUT)
+    if had == VERSION or (had and weight_index.get_index(ABOUT) is None):
+        return False
+    with open(ABOUT_FILE, encoding="utf-8") as f:
+        rows = json.load(f)
+    weight_index.create_index(ABOUT, description="Questions about Twisty himself: who he is, his parts, his commands and his limits.",
+                              system_prompt="You are Twisty, a robot built on a wheelchair base. Answer questions about yourself in one or two sentences. If you do not know, say so.",
+                              auto_created=False)
+    keep = [r for r in weight_index.load_examples(ABOUT, excluded=True) if r.get("source") != SOURCE]
+    new = [{"type": "fix_model_example", "source": SOURCE, "prompt": q, "ideal_reply": a} for qs, a in rows for q in qs]
+    weight_index.rewrite_examples(ABOUT, new + keep)
+    with weight_index._LOCK:
+        data = weight_index._read()
+        data.setdefault("starter_sets", {})[ABOUT] = VERSION
+        weight_index._write(data)
+    return True

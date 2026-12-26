@@ -122,7 +122,9 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 #trainMonitor.tm-collapsed { display: none !important; }
 #trainPaneBtn.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f0b35a; margin-right: 5px; vertical-align: middle; }
 .phonetabs { display: none; }
-#tabTraining.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f0b35a; margin-right: 5px; vertical-align: middle; }
+#tabTraining::before, #deskTabTraining::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3ddc84; margin-right: 5px; vertical-align: middle; }
+#tabTraining[data-dot=training]::before, #deskTabTraining[data-dot=training]::before { background: #ffd23f; }
+#tabTraining[data-dot=stopped]::before, #deskTabTraining[data-dot=stopped]::before { background: #ff5252; }
 #tmToggleBtn { margin-left: auto; }
 #trainPaneBtn.on { outline: 2px solid #9be7b5; }
 /* Phone layout: the page itself never scrolls. The live video stays pinned at the top,
@@ -191,7 +193,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
    live video and status pills. The Training Monitor (with Cancel) lives in the Training tab. */
 .desktabs { display: none; }
 #trainStrip { display: none !important; }
-#deskTabTraining.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f0b35a; margin-right: 5px; vertical-align: middle; }
 @media (min-width: 720px) {
   .desktabs { display: flex; flex: 0 0 auto; gap: 4px; margin: 0 0 8px 0; padding: 3px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
   .desktab { flex: 1 1 0; min-width: 0; padding: 7px 10px; font-size: 14px; border-radius: 8px; background: transparent; border-color: transparent; color: #c7d0d9; }
@@ -373,6 +374,16 @@ body.help-open .wrap { display: none; }
       <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
     </div>
     <div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
+    </div>
+    <div class="tmsection" id="cameraSet">
+      <strong style="font-size:14px;">Camera training set</strong>
+      <div class="small" id="csNote"></div>
+      <div class="small" id="csResult" style="margin-top:4px;"></div>
+      <div class="row" style="margin:6px 0 0; flex-wrap:wrap;">
+        <button class="mini" id="csCollect" onclick="csCollect()">Take pictures</button>
+        <button class="mini good" id="csTrain" onclick="csTrain()">Label and train</button>
+        <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
+      </div>
     </div>
     <div class="tmsection" id="drivesPanel">
       <strong style="font-size:14px;">Recorded drives</strong>
@@ -1595,6 +1606,42 @@ function updateApply(pull, scripts, boot) {
   }).catch(function(e) { alert('Could not start the update: ' + e); });
 }
 fetch('/api/update').then(function(r) { return r.json(); }).then(updateShow).catch(function() {});
+// Pictures from his own camera that a big model labels for him to learn from.
+var cs = null;
+function csLoad() {
+  if (!trainingShown()) return Promise.resolve();
+  return fetch('/api/camera_set').then(function(r) { return r.json(); }).then(function(s) {
+    if (s.ok) { cs = s; csDraw(); }
+  }).catch(function() {});
+}
+function csDraw() {
+  var el = function(id) { return document.getElementById(id); };
+  var note = cs.busy ? cs.message
+    : cs.collecting ? 'Taking pictures: ' + cs.new + ' of ' + cs.goal + '. Drive or carry him around, with stops, so he sees different things.'
+    : cs.new ? cs.new + ' new pictures' + (cs.new < cs.least ? '. He needs at least ' + cs.least + '.' : '. Ready to label and train.')
+    : 'He takes pictures while you move him around, ' + cs.provider + ' describes them, and he learns from them.';
+  if (!cs.busy && cs.message) note = 'Failed: ' + cs.message + ' ' + note;
+  if (el('csNote').innerText !== note) el('csNote').innerText = note;
+  el('csResult').innerText = cs.result ? cs.result.text : '';
+  el('csCollect').innerText = cs.collecting ? 'Stop taking pictures' : 'Take pictures';
+  el('csCollect').disabled = cs.busy || (!cs.collecting && cs.new >= cs.goal);
+  el('csTrain').disabled = cs.busy;
+  el('csDiscard').style.display = cs.new && !cs.busy ? '' : 'none';
+}
+function csPost(action) {
+  return postJSON('/api/camera_set', {action: action}).then(function(res) {
+    return csLoad().then(function() { if (!res.ok) document.getElementById('csNote').innerText = res.error; });
+  });
+}
+function csCollect() { csPost(cs && cs.collecting ? 'pause' : 'collect'); }
+function csDiscard() { if (confirm('Delete the ' + cs.new + ' new pictures?')) csPost('discard'); }
+function csTrain() {
+  if (!cs) return;
+  if (cs.new + cs.train >= cs.least && !confirm('Send ' + cs.new + ' pictures from his camera to ' + cs.provider + ' to be described? With the tests that is up to ' + (cs.new + 12) + ' paid requests. Training then takes a while.')) return;
+  csPost('train');
+}
+setInterval(csLoad, 3000);
+
 // Recorded drives: the operator queues each one for training or deletes it.
 var drivesSig = '', drivePlay = null;
 function drivesLoad() {
@@ -2137,25 +2184,15 @@ function reviewCountBadge(s) {
   var txt = n > 0 ? ('Review (' + n + ')') : 'Review';
   if (btn._txt !== txt) { btn.innerText = txt; btn._txt = txt; }
   btn.className = n > 0 ? 'mini warn' : 'mini';
-  waiting.photos = n;
-  waitingBadge();
 }
-// Things on the Training page that wait for a decision, counted on its tab.
-var waiting = {photos: 0, drives: 0}, trainingWasShown = false;
-function waitingBadge() {
-  var n = waiting.photos + waiting.drives, txt = 'Training' + (n ? ' (' + n + ')' : '');
-  ['tabTraining', 'deskTabTraining'].forEach(function(id) {
-    var el = document.getElementById(id);
-    if (el.innerText !== txt) el.innerText = txt;
-  });
-}
+var trainingWasShown = false;
 function trainingShown() {
   return document.getElementById('trainMonitor').offsetParent !== null;
 }
 function trainingPageLoad() {
   var shown = trainingShown();
   if (shown) loadReviewQueue();
-  if (shown && !trainingWasShown) { loadCustomClasses(); drivesLoad(); }
+  if (shown && !trainingWasShown) { loadCustomClasses(); drivesLoad(); csLoad(); }
   trainingWasShown = shown;
 }
 function toggleReview() {
@@ -2499,20 +2536,21 @@ function updateTrainPaneLabel() {
     if (prog) cls += 'running ';
     bar.className = cls.replace(/^\s+|\s+$/g, '');
   }
-  var tab = document.getElementById('tabTraining');
-  if (tab) {
-    tab.innerText = 'Training' + prog;
-    var tcls = (' ' + tab.className + ' ').replace(' running ', ' ');
-    if (prog) tcls += 'running ';
-    tab.className = tcls.replace(/^\s+|\s+$/g, '');
-  }
-  var dtab = document.getElementById('deskTabTraining');
-  if (dtab) {
-    dtab.innerText = 'Training' + prog;
-    var dcls = (' ' + dtab.className + ' ').replace(' running ', ' ');
-    if (prog) dcls += 'running ';
-    dtab.className = dcls.replace(/^\s+|\s+$/g, '');
-  }
+  // The tab always reads "Training". Its dot is green when idle, yellow in training, red when stopped.
+  ['tabTraining', 'deskTabTraining'].forEach(function(id) {
+    var el = document.getElementById(id), d = trainDot();
+    if (el.getAttribute('data-dot') === d) return;
+    el.setAttribute('data-dot', d);
+    el.title = {idle: 'Idle', training: 'Training now', stopped: 'Training is stopped'}[d];
+  });
+}
+function trainDot() {
+  var t = TRAIN_PANE_STATUS;
+  if (!t) return 'idle';
+  var waits = (t.queued || []).length > 0;
+  if ((t.active || waits) && (t.paused || (t.queue_held && !t.active))) return 'stopped';
+  if (t.active || waits) return 'training';
+  return t.last_done && t.last_done.state !== 'done' ? 'stopped' : 'idle';
 }
 function trainPaneOpen() {
   var mon = document.getElementById('trainMonitor');
@@ -2702,8 +2740,6 @@ function renderRobot(s) {
   document.getElementById('robotRecRow').style.display = rec ? '' : 'none';
   if (rec) {
     document.getElementById('robotRec').checked = rec.on;
-    waiting.drives = rec['new'] || 0;
-    waitingBadge();
     document.getElementById('robotRecInfo').innerText = rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }

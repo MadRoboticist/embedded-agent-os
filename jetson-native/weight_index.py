@@ -62,13 +62,9 @@ STARTER_INDICES = [
         "description": "Questions about what the camera sees: objects, people, tools, parts, text, or the scene.",
         "path": "",
         "system_prompt": (
-            "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. "
-            "Answer clearly in one to three sentences based on what you actually see. "
-            "Whenever pointing something out on the video helps answer the user, call a drawing function at the end:\n"
-            "draw_circle(x, y, r, \"label\", \"color\") or draw_box(x, y, w, h, \"label\", \"color\")\n"
-            "Coordinates are 0..1000 (0,0 top-left; 1000,1000 bottom-right). "
-            "Also available: draw_line(x1, y1, x2, y2, \"label\", \"color\"), draw_label(x, y, \"text\", \"color\"), clear_overlay(). "
-            "Only draw if pointing something out helps."
+            # Short on purpose: prompt, picture, question and answer share one small training sample.
+            "You are a robot looking at this live camera picture. "
+            "Answer in one to three sentences, only about what you can see in it."
         ),
         "tools": ["camera"],
         "scale": 1.0,
@@ -79,14 +75,10 @@ STARTER_INDICES = [
         "description": "Pointing out, highlighting, circling, locating, or labeling things directly on the live camera video.",
         "path": "",
         "system_prompt": (
-            "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. "
-            "Answer in one short sentence and ALWAYS end with one or more simple drawing calls in 0..1000 coordinates "
-            "(0,0 top-left; 1000,1000 bottom-right):\n"
-            "draw_circle(x, y, r, \"label\", \"color\")\n"
-            "draw_box(x, y, w, h, \"label\", \"color\")\n"
-            "draw_line(x1, y1, x2, y2, \"label\", \"color\")\n"
-            "draw_label(x, y, \"text\", \"color\")\n"
-            "clear_overlay()"
+            "You are a robot looking at this live camera picture. Answer in one short sentence, then draw. "
+            "Coordinates are 0..1000 from the top left:\n"
+            "draw_box(x, y, w, h, \"label\", \"color\") draw_circle(x, y, r, \"label\", \"color\") "
+            "draw_line(x1, y1, x2, y2, \"label\", \"color\") draw_label(x, y, \"text\", \"color\") clear_overlay()"
         ),
         "tools": ["camera"],
         "scale": 1.0,
@@ -443,8 +435,14 @@ def recent_corrections(index_id, limit=3):
     return picked
 
 
-def few_shot_messages(index_id, limit=3):
+def few_shot_messages(index_id, limit=3, text=""):
+    """Examples to answer like: those most like the question, or else the latest corrections."""
+    import training_sets
     msgs = []
+    for q, a, _ in training_sets.similar(index_id, text, limit):
+        msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
+    if msgs:
+        return msgs
     for r in recent_corrections(index_id, limit):
         prompt = (r.get("prompt") or "").strip()
         if not prompt:
