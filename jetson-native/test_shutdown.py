@@ -233,6 +233,42 @@ def main():
     check("UI disables controls", "controls[i].disabled = true" in html)
     check("UI stops camera stream", "cam.removeAttribute('src')" in html)
 
+    # ---- Shut down TX1: a real agent process with a stand-in sudo
+    fake = os.path.join(TMP_ROOT, "bin")
+    os.makedirs(fake)
+    with open(os.path.join(fake, "sudo"), "w") as f:
+        f.write("#!/bin/bash\n[ -e %s/nosudo ] && exit 1\nprintf '%%s ' \"$@\" >> %s/sudo.log\n" % (TMP_ROOT, TMP_ROOT))
+    os.chmod(os.path.join(fake, "sudo"), 0o755)
+    open(os.path.join(TMP_ROOT, "nosudo"), "w").close()
+    env = dict(os.environ, PATH=fake + ":" + os.environ["PATH"], AGENT_WEIGHTS_ROOT=os.path.join(TMP_ROOT, "power"))
+    env.pop("AGENT_TEST_NO_EXIT")
+    code = ("import agent_server as a; s = a.ThreadingHTTPServer(('127.0.0.1', 0), a.Handler); a.SERVER = s\n"
+            "print(s.server_address[1], flush=True); s.serve_forever(); import time; time.sleep(9)")
+    child = subprocess.Popen([sys.executable, "-c", code], cwd=HERE, env=env, stdout=subprocess.PIPE)
+    CHILDREN.append(child)
+    url = "http://127.0.0.1:%d/api/poweroff" % int(child.stdout.readline())
+
+    def power(kind="application/json"):
+        req = urllib.request.Request(url, data=b"{}", headers={"Content-Type": kind})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read().decode("utf-8"))
+
+    res = power()
+    check("poweroff without passwordless sudo says what to do", not res["ok"] and "sudo poweroff" in res["error"] and child.poll() is None, res)
+    os.remove(os.path.join(TMP_ROOT, "nosudo"))
+    check("a form from another site can't do it", not power("text/plain")["ok"] and child.poll() is None)
+    check("poweroff accepted", power()["ok"])
+    try:
+        rc = child.wait(15)
+    except subprocess.TimeoutExpired:
+        rc = None
+    with open(os.path.join(TMP_ROOT, "sudo.log")) as f:
+        said = f.read()
+    check("the agent ends cleanly, then the TX1 is switched off", rc == 0 and said.count("-n systemctl poweroff") == 1, (rc, said))
+
     # ---- syntax
     for fn in ("agent_server.py", "lora_trainer.py", "vision_detector.py", "web_trainer.py",
                "test_shutdown.py"):

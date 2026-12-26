@@ -326,6 +326,10 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     </div>
     <div class="small" id="updLast"></div>
     <div id="updBody"></div>
+    <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
+      <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
+      <span class="small">Do this before you switch its power off.</span>
+    </div>
   </div>
 </div>
 <div class="right">
@@ -1300,6 +1304,20 @@ function exitAgent() {
       // The server closes the connection as it exits; that still means it stopped.
       showStopped();
     });
+}
+
+function powerOff() {
+  if (agentStopped) return;
+  if (!window.confirm('Shut down the TX1? The robot stops and is released. To start it again you have to switch the power off and on, or press its power button.')) return;
+  var off = function() {
+    showStopped();
+    document.getElementById('exitBanner').innerText = 'The TX1 is shutting down. Wait 30 seconds and until its lights are out, then switch the power off.';
+    alert('The TX1 is shutting down. Wait 30 seconds and until its lights are out, then switch the power off.');
+  };
+  postJSON('/api/poweroff', {}).then(function(res) {
+    if (!res.ok) { alert(res.error || 'Could not shut down.'); return; }
+    off();
+  }).catch(function(e) { alert('No answer from the TX1, so it may not be shutting down: ' + e); });
 }
 
 // ---- Saved conversations (persisted on the TX1, shared across devices) ----

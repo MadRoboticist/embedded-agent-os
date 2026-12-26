@@ -78,6 +78,8 @@ A noisy robot can drown out your voice. Do not rely on speech as the only way to
 
 `run.sh autostart on` makes it start when the TX1 powers on, `autostart off` undoes that; both are also in the update panel under **Advanced**. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes Arm or Share.
 
+**Shut down TX1**, at the bottom of the Controls page, stops the agent and switches the TX1 off cleanly. Use it before cutting the power. It needs `sudo` without a password.
+
 One thing does need the page: control taken with **Arm** is given back when that page closes, as a safety stop. Control handed over with **Share** on the Xbox controller is not tied to a page.
 
 ## Updates from the web UI
