@@ -951,6 +951,7 @@ function refresh() {
   if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     syncConversation(s);
+    drawWaiting(s.chat_waiting || []);
     reviewCountBadge(s);
     trainingPageLoad();
     if (s.context_messages != null) setContextPill(s.context_messages);
@@ -1006,6 +1007,7 @@ function send(target, voiceWhat) {
   var askApi = (target === 'api' || target === 'grok' || target === 'claude' || target === true);
   var slashProv = slashProviderOf(t);
   chatBusy++;
+  sentHere[t] = true;
   var sendConv = convId;
   var mine = addMsg('you', t);
   var waitProv = slashProv ? (slashProv === 'api' ? apiSel.provider : slashProv) : (askApi ? apiSel.provider : '');
@@ -1016,6 +1018,7 @@ function send(target, voiceWhat) {
       conversation_id: sendConv || null})})
     .then(function(r){ return r.json(); })
     .then(function(res) {
+      delete sentHere[t];
       noteConv(res);
       pending.childNodes[0].nodeValue = res.reply || res.error || '(no reply)';
       if (res.clear_overlay) {
@@ -1038,7 +1041,7 @@ function send(target, voiceWhat) {
         ctxNote = ' | ctx ' + res.context_messages + (res.context_messages === 1 ? ' msg' : ' msgs');
         setContextPill(res.context_messages);
       }
-      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote + ctxNote;
+      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote + ctxNote + (res.seconds >= 2 ? ' | ' + res.seconds + ' s' : '');
       pending.appendChild(meta);
       if (res.auto_created_index) {
         var badge = document.createElement('span');
@@ -1057,7 +1060,7 @@ function send(target, voiceWhat) {
       chatDone();
       refresh();
     })
-    .catch(function(e){ pending.childNodes[0].nodeValue = 'Request failed: ' + e; chatDone(); });
+    .catch(function(e){ delete sentHere[t]; pending.childNodes[0].nodeValue = 'Request failed: ' + e; chatDone(); });
 }
 function pollLearnJob(jobId, note) {
   if (agentStopped) return;
@@ -1534,6 +1537,7 @@ function metaLine(m) {
   if (m.weights) parts.push(m.weights);
   if (m.overlays && m.overlays.length) parts.push(m.overlays.length + ' overlay' + (m.overlays.length > 1 ? 's' : ''));
   if (m.context_messages != null && m.kind !== 'fix') parts.push('ctx ' + m.context_messages + (m.context_messages === 1 ? ' msg' : ' msgs'));
+  if (m.seconds >= 2) parts.push(m.seconds + ' s');
   return parts.join(' | ');
 }
 function renderConversation(conv) {
@@ -1619,6 +1623,21 @@ function loadConversation(id, force) {
     if (convReloadPending && chatBusy === 0) { convReloadPending = false; loadConversation(null); }
     if (drawerOpen) loadConversationList();
   }).catch(function(){ convLoading = false; });
+}
+// Messages that are being answered and did not come from this page: spoken ones, or another device's.
+var sentHere = {};
+function drawWaiting(list) {
+  var chat = document.getElementById('chat');
+  var old = chat.querySelectorAll('.waiting');
+  for (var i = 0; i < old.length; i++) chat.removeChild(old[i]);
+  var down = (chat.scrollHeight - chat.scrollTop - chat.clientHeight) < 60 || !old.length;
+  var top = chat.scrollTop;
+  list.forEach(function(w) {
+    if (w.conversation_id !== convId || sentHere[w.text]) return;
+    addMsg('you', w.text, w.spoken ? 'Spoken' : '').className += ' waiting';
+    addMsg('bot', 'Thinking... ' + w.seconds + ' s').className += ' waiting';
+  });
+  if (!down) chat.scrollTop = top;
 }
 function syncConversation(s) {
   if (!s || s.active_conversation_id == null) return;
@@ -2578,6 +2597,7 @@ function voiceStatus(s) {
   if (s.result && s.ago < 20) {
     if (s.result === 'ignored') return 'Heard ' + q + '\u2013 ignored, it did not start with ' + name + '.';
     if (s.result === 'name') return s.ago < 8 ? 'Yes? Go on...' : 'Listening. Say \u201c' + name + ', ...\u201d';
+    if (s.result === 'failed') return 'Heard ' + q + '\u2013 but no answer came back. Try again.';
     if (s.result === 'sent') return 'Heard ' + q + '\u2013 sent.';
     if (s.result === 'check') return 'Heard ' + q + '\u2013 waiting for you to press Send.';
     return 'Heard ' + q + '\u2013 ' + s.result + '.';

@@ -242,7 +242,9 @@ def post_chat(port, text, heard):
     req = urllib.request.Request("http://127.0.0.1:%d/api/chat" % port, data=json.dumps({"message": text, "heard": heard}).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=300) as r:
-        r.read()
+        res = json.loads(r.read().decode("utf-8", "replace"))
+    if res.get("error") and not res.get("reply"):
+        raise RuntimeError(res["error"])
 
 
 def _is_command(text):
@@ -260,6 +262,7 @@ class Listener(object):
         self._thread = None
         self._lock = threading.Lock()
         self._out = queue.Queue(4)      # answers can take long; listening goes on
+        self._now = queue.Queue(4)      # robot commands do not wait behind an answer
         self._attention = 0.0
         self._acted = False             # this sentence already stopped the robot
         self._loud_at = 0.0
@@ -319,7 +322,8 @@ class Listener(object):
             self._robot.halt()
 
     def _did(self, result, heard):
-        """result: sent, check, name (only the wake word so far), ignored, stopped, emergency stop"""
+        """result: sent, check, name (only the wake word so far), ignored, failed (no answer),
+        stopped, emergency stop"""
         self.heard, self.result, self._result_at = heard, result, time.monotonic()
 
     def final(self, text, command="", after=""):
@@ -363,7 +367,8 @@ class Listener(object):
         if self.auto:
             self.log("sent", said, guess, guess)
             try:
-                self._out.put_nowait((guess, said))
+                now = _is_command(guess) or (self._waiting() and robot_language.answer(guess) is not None)
+                (self._now if now else self._out).put_nowait((guess, said))
             except queue.Full:
                 self.note = "Still busy with what you said before."
         return guess
@@ -426,7 +431,8 @@ class Listener(object):
     # ------------------------------------------------------------- threads
 
     def start(self):
-        for target, name in ((self._run, "speech"), (self._sender, "speech-send")):
+        for target, name in ((self._run, "speech"), (lambda: self._sender(self._out), "speech-send"),
+                             (lambda: self._sender(self._now), "speech-command")):
             t = threading.Thread(target=target, name=name)
             t.daemon = True
             t.start()
@@ -448,16 +454,17 @@ class Listener(object):
                 "ago": round(time.monotonic() - self._result_at, 1) if self.result else None,
                 "wake": self.wake, "auto": self.auto, "item": item}
 
-    def _sender(self):
+    def _sender(self, lane):
         while not self._quit.is_set():
             try:
-                text, heard = self._out.get(timeout=0.5)
+                text, heard = lane.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
                 self._send(text, heard)
             except Exception as e:
-                self.note = "Could not pass on what you said: %s" % str(e)[:100]
+                print("[speech] no answer to %r: %s" % (text, e))
+                self._did("failed", text)
 
     def _run(self):
         recognizer = None

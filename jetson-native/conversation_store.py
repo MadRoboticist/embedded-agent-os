@@ -24,7 +24,7 @@ TITLE_MAX = 48
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 
 # Assistant metadata copied onto saved assistant messages when present.
-ASSISTANT_META_KEYS = (
+ASSISTANT_META_KEYS = ("seconds", 
     "source", "provider", "model", "index", "route_method", "weights", "lora_status",
     "context_messages", "overlays", "clear_overlay", "tool_used", "train_job_id",
     "auto_created_index", "auto_created_id", "auto_created_description", "error",

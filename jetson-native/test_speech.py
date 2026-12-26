@@ -91,6 +91,8 @@ def say(*text):
     got = lis.final(*text)
     while not lis._out.empty():
         lis._out.get()
+    while not lis._now.empty():
+        lis._now.get()
     return got
 
 
@@ -213,6 +215,38 @@ for body, kind, name in (("import os, signal\nos.kill(os.getpid(), signal.SIGSEG
 os.environ.pop("PYTHONPATH")
 if old_path is not None:
     os.environ["PYTHONPATH"] = old_path
+
+# ---- a slow answer must not delay a robot command said after it
+import threading
+slow, done = threading.Event(), []
+
+
+def answers(text, heard):
+    if "see" in text:
+        slow.wait(5)
+    if "joke" in text:
+        raise RuntimeError("no model")
+    done.append(text)
+
+
+old_find, speech.find_mic = speech.find_mic, lambda: None
+talk = new(answers)
+talk.auto = True
+talk.start()
+talk.final("twisty what do you see")
+talk.final("twisty turn left")
+t0 = time.time()
+while not done and time.time() - t0 < 3:
+    time.sleep(0.02)
+check("a command does not wait behind a slow answer", done == ["turn left"], done)
+slow.set()
+talk.final("twisty tell me a joke")
+t0 = time.time()
+while talk.status()["result"] != "failed" and time.time() - t0 < 3:
+    time.sleep(0.02)
+check("no answer is reported", talk.status()["result"] == "failed" and done == ["turn left", "what do you see"], (done, talk.status()))
+talk.stop()
+speech.find_mic = old_find
 
 speech.Recognizer = Fake
 volumes = []

@@ -546,13 +546,18 @@ class Handler(BaseHTTPRequestHandler):
     def _chat(self, data):
         note_activity()
         CHAT_INFLIGHT[0] += 1
+        # Shown on every open page until the answer is saved. Spoken words come from no page at all.
+        item = {"text": str(data.get("message") or data.get("text") or "")[:500], "spoken": bool(data.get("heard")),
+                "conversation_id": data.get("conversation_id") or conversation_store.active_id(), "at": time.monotonic()}
+        CHAT_WAITING.append(item)
         try:
-            return self._chat_inner(data)
+            return self._chat_inner(data, item)
         finally:
+            CHAT_WAITING.remove(item)
             CHAT_INFLIGHT[0] = max(0, CHAT_INFLIGHT[0] - 1)
             note_activity()
 
-    def _chat_inner(self, data):
+    def _chat_inner(self, data, item):
         text = str(data.get("message") or data.get("text") or "")
         ask = bool(data.get("ask_grok"))
         ask_claude = bool(data.get("ask_claude"))
@@ -606,6 +611,7 @@ class Handler(BaseHTTPRequestHandler):
                 history=hist,
                 image_jpeg=img,
             )
+        result["seconds"] = int(round(time.monotonic() - item["at"]))
         if result.get("clear_overlay"):
             set_overlays([])
         elif result.get("overlays"):
@@ -1468,6 +1474,9 @@ def status():
     out.update(agent_router.model_selection_status())
     try:
         out.update(conversation_store.status_fields())
+        now = time.monotonic()
+        out["chat_waiting"] = [{"text": w["text"], "spoken": w["spoken"], "conversation_id": w["conversation_id"],
+                                "seconds": int(now - w["at"])} for w in list(CHAT_WAITING)]
     except Exception as e:
         out["conversation_error"] = str(e)
     return out
@@ -1955,6 +1964,7 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
 
 
 CHAT_INFLIGHT = [0]
+CHAT_WAITING = []       # messages being answered
 
 
 def queue_resume_idle_seconds():
