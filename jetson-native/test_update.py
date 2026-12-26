@@ -272,11 +272,17 @@ try:
         said = [l for l in sh("systemd-analyze verify %s/check.service" % T).splitlines() if "check.service" in l]
         check("systemd accepts it", said == [], said)
     check("stop", "Stopped" in sh(run + "stop") and not get() and "Not running" in sh(run + "status"), open(T + "/weights/agent.log").read()[-500:])
+    # a service file of an older version, with settings of its own
+    old = "\n".join(l for l in unit.splitlines() if "access" not in l).replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%") + "\n"
+    write(T + "/twisty.service", old)
+    write(T + "/systemctl", "")
     # what systemd does at power on: nothing but the environment in the file
     only = dict(l[len('Environment="'):-1].split("=", 1) for l in unit.splitlines() if l.startswith("Environment="))
     boot = subprocess.Popen(["bash", R + "/jetson-native/run.sh", "--service"], env=dict(only, AGENT_UNIT=T + "/twisty.service"), stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
     check("starts from the service file alone", wait(lambda: get().get("v") == "5"), open(T + "/weights/agent.log").read()[-600:])
+    now = open(T + "/twisty.service").read()
+    check("an old service file is brought up to date by itself", now == unit.replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%") and "daemon-reload" in open(T + "/systemctl").read(), now)
     check("run.sh sees it", "already running" in sh(run))
     boot.send_signal(signal.SIGTERM)
     check("and it ends cleanly when the TX1 shuts down", wait(lambda: boot.poll() is not None, 10) and not get())

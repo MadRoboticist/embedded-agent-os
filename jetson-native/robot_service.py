@@ -72,7 +72,7 @@ def open_problem(port, error):
     code = getattr(error, "errno", None)
     if code == errno.EACCES:
         return ("the Mega is plugged in, but Twisty has no permission to use it. "
-                "Run: bash jetson-native/run.sh autostart on   and restart the TX1")
+                "Restarting the TX1 should give it to him")
     if code == errno.EBUSY:
         return "the Mega is plugged in, but another program is using it"
     return "could not open the Mega (%s)" % (error or port)

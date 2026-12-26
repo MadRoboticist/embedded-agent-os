@@ -51,11 +51,18 @@ access() {
 }
 
 # A systemd service that starts the agent as it runs now: same user, home and settings.
+# "autostart_on refresh" brings an existing one up to date with this version, keeping its user and settings.
 autostart_on() {
-    local user home var val path paths="" envs="" own="" SUDO=""
+    local user home var val path unit paths="" envs="" own="" SUDO=""
     [ "$(id -u)" -eq 0 ] || SUDO=sudo
+    [ -z "$SUDO" ] || [ -z "${1:-}" ] || SUDO="sudo -n"
     user="$(id -un)"; home="$HOME"
-    if running && [ -r "/proc/$P/environ" ]; then
+    if [ -n "${1:-}" ]; then
+        own="$(sed -n 's/^Environment="\(.*\)"$/\1/p' "$UNIT" | sed 's/%%/%/g')"
+        user="$(sed -n 's/^User=//p' "$UNIT" | head -1)"
+        home="$(sed -n 's/^HOME=//p' <<< "$own" | head -1)"
+        [ -n "$user" ] && [ -n "$home" ] || return 1
+    elif running && [ -r "/proc/$P/environ" ]; then
         own="$(tr '\0' '\n' < "/proc/$P/environ")"
         user="$(stat -c %U "/proc/$P")"
         home="$(sed -n 's/^HOME=//p' <<< "$own" | head -1)"
@@ -74,7 +81,7 @@ autostart_on() {
         [ -e "$path" ] && paths+=" \"$(readlink -f "$path")\""
     done
     $SUDO bash "$SCRIPT_DIR/run.sh" access "$user" "$home" "${val:-$home/ssd-weights}"
-    $SUDO tee "$UNIT" > /dev/null <<EOF || return 1
+    unit="$(cat <<EOF
 # Written by jetson-native/run.sh autostart on
 [Unit]
 Description=Twisty, the TX1 agent
@@ -95,6 +102,14 @@ TimeoutStopSec=60
 [Install]
 WantedBy=multi-user.target
 EOF
+)"
+    [ -n "${1:-}" ] && [ "$unit" = "$(cat "$UNIT")" ] && return 0
+    $SUDO tee "$UNIT.new" > /dev/null <<< "$unit" && $SUDO mv -f "$UNIT.new" "$UNIT" || return 1
+    if [ -n "${1:-}" ]; then
+        $SUDO systemctl daemon-reload || return 1
+        echo "The service that starts the agent at power on was brought up to date."
+        return 0
+    fi
     $SUDO systemctl daemon-reload && $SUDO systemctl enable "$(basename "$UNIT")" || return 1
     echo "The agent now starts when the TX1 powers on, as $user."
 }
@@ -139,6 +154,10 @@ case "${1:-start}" in
         mkdir -p "$DATA"
         export PYTHONUNBUFFERED=1       # so that the log is up to date
         echo $$ > "$PID"
+        # Every start, also the one after an update, comes through here.
+        if grep -qs "run.sh autostart on" "$UNIT"; then
+            autostart_on refresh < /dev/null || echo "Note: could not bring $UNIT up to date (needs sudo without a password)."
+        fi
         [ "${2:-}" = "--prepared" ] || prepare
         exec bash "$SCRIPT_DIR/start_agent.sh"
         ;;
