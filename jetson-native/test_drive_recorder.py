@@ -99,6 +99,25 @@ def fake_train(index_id, pairs=None, hparams=None, job=None, reason=""):
     return dict(outcome["res"])
 
 
+# The real encoder call first, with a program that closes its output before it exits: Python 3.6
+# cannot ask such a program for its output twice.
+slow = os.path.join(TMP, "encoder")
+with open(slow, "w") as f:
+    f.write("#!%s\nimport os, sys, time\nopen(sys.argv[sys.argv.index('--out') + 1], 'w').write('x')\n"
+            "print('{\"n_tokens\": 64}')\nsys.stdout.flush()\nif 'bad' in sys.argv[sys.argv.index('--image') + 1]:\n"
+            "    os.write(2, b'no such model')\n    os._exit(3)\nos.close(1)\nos.close(2)\ntime.sleep(0.8)\n" % sys.executable)
+os.chmod(slow, 0o755)
+real = (lora_trainer.img_embed_binary, lora_trainer.base_model_path, lora_trainer.mmproj_path)
+lora_trainer.img_embed_binary = lora_trainer.base_model_path = lora_trainer.mmproj_path = lambda: slow
+for name in ("good.jpg", "bad.jpg"):
+    open(os.path.join(TMP, name), "w").close()
+res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"))
+check("an encoder that exits slowly is no failure", res["ok"] and res.get("n_tokens") == 64, res)
+res = web_trainer.encode_image_embedding(os.path.join(TMP, "bad.jpg"))
+check("a real encoder failure says why", not res["ok"] and "no such model" in res["error"], res)
+res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"), timeout=0.1)
+check("an encoder that hangs is stopped", not res["ok"] and "timed out" in res["error"], res)
+_, lora_trainer.base_model_path, lora_trainer.mmproj_path = real
 web_trainer.encode_image_embedding = fake_encode
 lora_trainer.run_training = fake_train
 lora_trainer.background_jobs_deferred = lambda now=None: False

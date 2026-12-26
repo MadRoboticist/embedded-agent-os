@@ -617,7 +617,9 @@ class Listener(object):
                 proc.communicate(timeout=1)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate()
+                proc.wait()                 # not communicate() again: Python 3.6 can fail on that
+                proc.stdout.close()
+                proc.stderr.close()
 
     def _chunk(self, data, recognizer):
         samples = array.array("h", data)

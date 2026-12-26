@@ -437,7 +437,7 @@ class DriveRecorder(object):
             found += session_lessons(path)
         picked = pick_lessons(found, MAX_LESSONS)
         if not any(not reply.startswith("wait") for _, reply in picked):
-            return {"ok": True, "lessons": 0}
+            return {"ok": False, "error": "no movement in these drives to learn from"}
         new, error = [], ""
         for n, (frame, reply) in enumerate(picked):
             if lora_trainer.stop_requested(job):

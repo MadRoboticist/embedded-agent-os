@@ -20,6 +20,7 @@ import sys
 import json
 import html
 import time
+import tempfile
 import threading
 import subprocess
 import urllib.request
@@ -260,31 +261,37 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
     if lora_trainer.stop_requested(job):
         return {"ok": False, "canceled": True, "out": out_path, "error": "canceled"}
     proc = None
+    # Files, not pipes: on Python 3.6 a second communicate() after a timeout fails with "Invalid file
+    # object" if the encoder has closed its output but is still freeing memory.
+    out_f, err_f = tempfile.TemporaryFile(), tempfile.TemporaryFile()
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                universal_newlines=True)
+        proc = subprocess.Popen(cmd, stdout=out_f, stderr=err_f)
         lora_trainer.track_process(proc, "embed")
         deadline = time.time() + timeout
         while True:
             try:
-                out, err = proc.communicate(timeout=0.25)
+                proc.wait(timeout=0.25)
                 break
             except subprocess.TimeoutExpired:
                 if lora_trainer.stop_requested(job):
                     proc.kill()
-                    proc.communicate()
+                    proc.wait()
                     return {"ok": False, "canceled": True, "out": out_path, "error": "canceled"}
                 if time.time() > deadline:
                     proc.kill()
-                    proc.communicate()
+                    proc.wait()
                     return {"ok": False, "out": out_path, "error": "tx1-img-embed timed out after %ss" % timeout}
-        proc.stdout_text = out
-        proc.stderr_text = err
+        out_f.seek(0)
+        err_f.seek(0)
+        proc.stdout_text = out_f.read().decode("utf-8", "replace")
+        proc.stderr_text = err_f.read().decode("utf-8", "replace")
     except Exception as e:
         return {"ok": False, "out": out_path, "error": str(e)}
     finally:
         if proc is not None:
             lora_trainer.untrack_process(proc, "embed")
+        out_f.close()
+        err_f.close()
     if lora_trainer.stopped_for_motion(proc) and not lora_trainer.stop_requested(job):
         return encode_image_embedding(image_path=image_path, out_path=out_path, timeout=timeout, job=job)
     if proc.returncode != 0 or not os.path.isfile(out_path):
