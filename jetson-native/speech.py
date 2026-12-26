@@ -57,6 +57,15 @@ SETUP = "Run: bash jetson-native/setup_speech.sh"
 WAKE = "twisty"
 LOG = os.path.join(weight_index.INDEX_ROOT, "speech_log.jsonl")
 MAX_FIXES = 500
+# What the recognizer makes of the wake word when it mishears it. A person can add more.
+SOUNDS_LIKE = {"twisty": ["whiskey", "whisky", "twisted", "twisting", "twist", "twist the", "twist he", "twist it", "twist a",
+                          "twister", "misty", "whisk he", "whisk the"]}
+MAX_NAMES = 30
+# Too common at the start of a sentence to be taken for the wake word
+COMMON = set("a an and are but can come could did do does don't for from get go good had has have he her here his how i i'm "
+             "if in is it it's just let like look make maybe my no not now of oh okay on one or our out put right see she "
+             "should so some stop take that the their then there these they this to turn up was we well were what when "
+             "where which who why will with would yeah yes you your left move drive raise lower wait".split())
 
 # What command sentences are made of. The recognizer may recombine these words.
 PHRASES = """
@@ -302,19 +311,24 @@ class Listener(object):
             os.environ.get("AGENT_SPEECH", "1").strip().lower() not in ("0", "false", "no", "off")
         self.auto = bool(cfg.get("auto", True))
         self.fixes = cfg.get("fixes") if isinstance(cfg.get("fixes"), dict) else {}
+        self.names = dict((str(k), [str(n) for n in v][:MAX_NAMES]) for k, v in cfg["names"].items() if isinstance(v, list)) \
+            if isinstance(cfg.get("names"), dict) else {}       # {wake word: what it was misheard as}
+        self._missed = ""               # the last ignored sentence
         self.volume = cfg["volume"] if type(cfg.get("volume")) is int and 0 < cfg["volume"] <= 100 else None
         self._use_wake(str(cfg.get("wake") or WAKE))
 
     def _use_wake(self, wake):
         self.wake = wake
-        self._stop = re.compile(r"\b%s\b.*%s" % (re.escape(wake), _STOP.pattern))
+        like = sorted(SOUNDS_LIKE.get(wake, []) + self.names.get(wake, []), key=len, reverse=True)
+        self._like = re.compile(r"^(?:(?:hey|hi|ok|okay|a|the) )?(?:%s)\b ?" % "|".join(map(re.escape, like))) if like else None
+        self._stop = re.compile(r"\b(?:%s)\b.*%s" % ("|".join(map(re.escape, [wake] + like)), _STOP.pattern))
         self._name = re.compile(r"^(?:(?:hey|hi|ok|okay|a|the) )?%s\b ?" % re.escape(wake))
 
     def _save(self):
         try:
             with open(SETTINGS + ".tmp", "w") as f:
                 json.dump({"on": self.on, "auto": self.auto, "wake": self.wake, "fixes": self.fixes,
-                           "volume": self.volume}, f)
+                           "volume": self.volume, "names": self.names}, f)
             os.replace(SETTINGS + ".tmp", SETTINGS)
         except (OSError, IOError) as e:
             return {"ok": False, "error": "Could not save the setting: %s" % e}
@@ -358,11 +372,14 @@ class Listener(object):
         m, c = self._name.match(text), self._name.match(command)
         if m:
             said = text[m.end():]
+        elif self._sounds_like(text) is not None:
+            said = self._sounds_like(text)
         elif c:
             said = command[c.end():] if clean else after
         elif attentive or (self._waiting() and robot_language.answer(text) is not None):
             said = text
         else:
+            self._missed = text
             self._did("ignored", text)
             return None
         if clean and (c or attentive):
@@ -373,6 +390,38 @@ class Listener(object):
             self._attention = now + ATTENTION_S
             self._did("name", text)
             return None
+        return self._meant(said, now)
+
+    def _sounds_like(self, text):
+        """The rest of a sentence that starts with a misheard wake word, or None."""
+        m = self._like.match(text) if self._like else None
+        rest = text[m.end():] if m else ""
+        return rest if len(rest.split()) > 1 or _is_command(rest) else None
+
+    def teach_name(self):
+        """A person says that the last ignored sentence did start with the wake word."""
+        words = self._missed.split()
+        if not words or self.result != "ignored":
+            return {"ok": False, "error": "He has heard something else since then."}
+        n = 2 if len(words) > 2 and not _is_command(" ".join(words[1:])) and \
+            (words[0] in COMMON or _is_command(" ".join(words[2:]))) else 1
+        name, rest = " ".join(words[:n]), " ".join(words[n:])
+        if all(w in COMMON for w in words[:n]):
+            return {"ok": False, "error": "He heard \u201c%s\u201d. That is too common to react to. Try again, a bit slower or closer." % name}
+        self._missed = ""
+        names = self.names.setdefault(self.wake, [])
+        if name not in names:
+            names.append(name)
+            del names[:-MAX_NAMES]
+        self._use_wake(self.wake)
+        self.log("name", name, self.wake, rest)
+        saved = self._save()
+        if rest:
+            self._meant(rest, time.monotonic())
+        return saved
+
+    def _meant(self, said, now):
+        """These words are for the robot."""
         self._attention = 0.0
         with self._lock:
             self._ids += 1

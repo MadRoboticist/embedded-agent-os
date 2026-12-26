@@ -112,6 +112,24 @@ say("twisty")
 check("and that he waits for the rest", last()[0] == "name")
 say("turn left")
 check("and that it was sent", last() == ("sent", "turn left"))
+for t, want in (("whiskey lower your left arm", "lower your left arm"), ("twisted what do you see", "what do you see"),
+                ("whiskey reverse", "reverse"), ("whiskey bottle", None), ("some whiskey for the road", None)):
+    check("misheard name: %r" % t, say(t) == want)
+say("frosty lower your left arm")
+check("unknown name is ignored", last()[0] == "ignored")
+check("teaching it saves it and acts on the sentence", lis.teach_name()["ok"] and last() == ("sent", "lower your left arm")
+      and not lis._now.empty() and say("frosty what do you see") == "what do you see" and say("rusty what do you see") is None)
+check("it is remembered", new().names == {"twisty": ["frosty"]} and new()._sounds_like("frosty turn left") == "turn left")
+say("the first thing we do")
+check("two words when the first is too common", lis.teach_name()["ok"] and lis.names["twisty"][-1] == "the first")
+say("this is the best pizza")
+check("too common is refused", "too common" in lis.teach_name()["error"] and lis.names["twisty"] == ["frosty", "the first"])
+lis.names = {}
+lis._use_wake("twisty")
+bot.moving = True
+say("whiskey stop")
+check("whiskey, stop: stops too", bot.calls == ["halt"], bot.calls)
+bot.moving, bot.calls = False, []
 check("name first, then the command", say("twisty") is None and say("turn left") == "turn left" and say("turn left") is None)
 say("twisty")
 lis._attention = time.monotonic() - 1

@@ -279,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
             if not lis:
                 self._json({"ok": False, "error": "Speech is not running."})
             else:
-                self._json(lis.review(data) if "what" in data else lis.configure(data))
+                self._json(lis.teach_name() if data.get("what") == "name" else lis.review(data) if "what" in data else lis.configure(data))
             return
         if path == "/api/chat" and self._robot_chat(data):
             return

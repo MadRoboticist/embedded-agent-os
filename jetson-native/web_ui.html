@@ -235,6 +235,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #voiceLine { display: none; align-items: center; margin: 4px 0; min-width: 0; }
 #voiceLine .bar { flex: 0 0 40px; height: 8px; margin-right: 8px; background: #263043; border-radius: 4px; overflow: hidden; }
 #voiceLine .bar span { display: block; height: 100%; width: 0; background: #4ade80; }
+#voiceName { flex: 0 0 auto; margin-left: 8px; }
 #voiceText { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 #speechBar { display: none; margin: 4px 0; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
@@ -408,7 +409,8 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <span class="small" id="modelSelStatus"></span>
   </div>
   <div id="chat"></div>
-  <div id="voiceLine" class="small"><span class="bar"><span></span></span><span id="voiceText"></span></div>
+  <div id="voiceLine" class="small"><span class="bar"><span></span></span><span id="voiceText"></span>
+    <button class="mini" id="voiceName" style="display:none" onclick="voiceTeach()"></button></div>
   <div id="speechBar" class="small">
     <span id="speechBarText"></span>
     <button class="mini" id="speechUse" onclick="voiceUse()">Use it</button>
@@ -2586,6 +2588,10 @@ function voiceItem(item) {
   voiceDraw();
 }
 document.getElementById('msg').addEventListener('input', voiceDraw);
+function voiceTeach() {
+  document.getElementById('voiceName').style.display = 'none';
+  speechSet({what: 'name'});
+}
 function voiceStatus(s) {
   var name = (s.wake || '').charAt(0).toUpperCase() + (s.wake || '').slice(1);
   var q = '\u201c' + s.heard + '\u201d ';
@@ -2617,6 +2623,10 @@ function speechPoll() {
     if (document.activeElement !== wake) wake.value = s.wake;
     document.getElementById('voiceLine').querySelector('.bar span').style.width = (s.level || 0) + '%';
     document.getElementById('voiceText').innerText = voiceStatus(s);
+    var teach = document.getElementById('voiceName');
+    teach.style.display = s.on && !s.note && !s.talking && s.result === 'ignored' && s.ago < 20 ? '' : 'none';
+    teach.innerText = 'I said ' + s.wake.charAt(0).toUpperCase() + s.wake.slice(1);
+    teach.title = 'He remembers what it sounded like, and acts on what you said';
     document.getElementById('speechLevel').firstChild.style.width = (s.level || 0) + '%';
     document.getElementById('speechInfo').innerText = !s.on ? '' : s.note || (s.heard ? '\u201c' + s.heard + '\u201d' : s.mic);
   }).catch(function() {});
