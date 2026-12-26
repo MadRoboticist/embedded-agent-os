@@ -80,6 +80,7 @@ check("lessons are balanced", len(got) == 24 and n[1] == 3 and n[2] >= 10 and le
 # ---- recording
 now = {"c": None, "jpg": b"\xff\xd8frame"}
 dr.TAIL_S = 0.5
+dr.TEST_EVERY = 1000        # the held-out drives have their own part below
 trained, encoded = [], []
 lora_trainer.trainer_binary = lora_trainer.img_embed_binary = lambda: "/bin/true"
 outcome = {"res": {"ok": True, "loss_start": 1, "loss_end": 0.5}}
@@ -137,7 +138,7 @@ def queue_new():
 
 state = lambda: [d["state"] for d in reversed(rec.list())]      # oldest first
 jobs = lambda: [j for j in lora_trainer._JOBS.values() if j.get("kind") == dr.KIND]
-drive(0.6)
+drive(1.4)
 check("a resting stick starts nothing", not rec.status()["recording"] and not os.listdir(dr.SESSIONS))
 drive(1.3, x=100)
 check("driving records", rec.status()["recording"])
@@ -146,12 +147,13 @@ now["c"] = None
 check("recording ends after the drive", wait(lambda: not rec.status()["recording"], 1.5))
 path = os.path.join(dr.SESSIONS, os.listdir(dr.SESSIONS)[0])
 rows = dr.read_log(path)
-check("about 5 rows a second, each with a frame", 12 <= len(rows) <= 18 and all(os.path.isfile(os.path.join(path, r["frame"])) for r in rows), len(rows))
-check("log holds the commands", rows[1]["x"] == 100 and rows[1]["by"] == "xbox" and rows[-1]["x"] == 0, rows[1])
+check("about 5 rows a second, each with a frame", 12 <= len(rows) <= 24 and all(os.path.isfile(os.path.join(path, r["frame"])) for r in rows), len(rows))
+check("the second before he set off is there too", rows[0]["x"] == 0 and rows[0]["t"] == 0 and 0.8 <= next(r["t"] for r in rows if r["x"]) <= 1.4, rows[:8])
+check("log holds the commands", rows[8]["x"] == 100 and rows[8]["by"] == "xbox" and rows[-1]["x"] == 0, rows[1])
 time.sleep(2.5)
 check("nothing trains until the operator says so", not jobs() and state() == ["new"] and rec.status()["new"] == 1)
 d = rec.list()[0]
-check("the operator sees what is in it", d["by"] == "xbox" and d["seconds"] in (2, 3) and len(d["frames"]) == len(rows)
+check("the operator sees what is in it", d["by"] == "xbox" and d["seconds"] in (3, 4) and len(d["frames"]) == len(rows)
       and sorted(m.rsplit(" ", 2)[0] for m in d["moves"]) == ["drive forward", "turn left"], d)
 check("and can look at it", rec.frame(d["id"], d["frames"][0]) == now["jpg"] and rec.frame(d["id"], "log.jsonl") is None
       and rec.frame("..", "settings.json") is None and rec.frame("../lessons", "x.jpg") is None)
@@ -164,7 +166,11 @@ check("the drive is queued and trained on", wait(lambda: jobs() and jobs()[0]["s
 idx, pairs = trained[0]
 replies = [p["reply"] for p in pairs]
 check("lessons match the drive", idx == "driving" and "drive forward at 100% for 1 seconds" in replies and "turn left at 100% for 1 seconds" in replies, replies)
-check("lessons have their camera view", all(os.path.isfile(p["image_emb"]) and p["image_emb"].startswith(dr.LESSONS) for p in pairs))
+check("lessons have three camera views in order", all(len(p["image_embs"]) == 3 and p["image_embs"] == sorted(p["image_embs"])
+      and all(os.path.isfile(f) and f.startswith(dr.LESSONS) for f in p["image_embs"]) for p in pairs))
+gaps = [[a["t"] - b["t"] for a, b in zip(v[1:], v)] for v in (dr.views(rows, r["t"]) for r in rows if r["t"] >= 1.2) if v]
+check("at the start the first view stands in", [r["t"] for r in dr.views(rows, 0.0)] == [0.0] * 3)
+check("the views are half a second apart", gaps and all(0.2 <= g <= 0.8 for v in gaps for g in v), gaps)
 check("the drive is marked done and kept", state() == ["trained"] and rec.status()["queued"] == 0)
 check("lessons are remembered", len(lora_trainer.training_pairs("driving")) == len(pairs))
 
@@ -253,6 +259,106 @@ check("oldest drives go first when full", before[0] not in os.listdir(dr.SESSION
 check("chat is never routed to driving", "driving" not in agent_router._catalog_text()
       and agent_router._parse_route_json('{"index": "driving"}') is None)
 check("the driving index is protected", weight_index.is_protected_index("driving"))
+
+# ---- tested on whole drives he never trained on
+rec.stop()
+for f in (dr.SESSIONS, dr.LESSONS):
+    shutil.rmtree(f)
+    os.makedirs(f)
+dr.MAX_MB = 4000
+dr.TEST_EVERY = 4
+MOVES = [dict(x=100), dict(y=-100), dict(y=100), dict(x=-100)]
+
+
+def made(name):
+    """A drive in which the picture tells the move."""
+    p = os.path.join(dr.SESSIONS, name)
+    os.makedirs(p)
+    with open(os.path.join(p, "log.jsonl"), "w") as f:
+        for i in range(60):
+            m = MOVES[i // 15]
+            with open(os.path.join(p, "%05d.jpg" % i), "w") as g:
+                g.write(dr.kind(dr.move_words(row(**m))))
+            f.write(json.dumps(dict(row(**m), t=i * 0.2, frame="%05d.jpg" % i, by="xbox")) + "\n")
+    return p
+
+
+rec = dr.DriveRecorder(lambda: None, lambda: None)
+drives = [made("d%d" % i) for i in range(8)]
+learn, tests = rec._split(drives[:3])
+check("too few drives to test on", len(learn) == 3 and not tests)
+learn, tests = rec._split(drives)
+held = [p for p in drives if p not in learn]
+check("two whole drives of eight are kept for tests", len(held) == 2 and len(tests) == 12 and all(os.path.dirname(f) in held for fs, _ in tests for f in fs))
+check("and stay so", rec._split(drives) == (learn, tests))
+check("they can't be queued", not rec.act("queue", [os.path.basename(held[0])])["ok"])
+knows, asked, undone = [False], [], []
+
+
+def model(messages, lora=None, **k):
+    content = messages[1]["content"]
+    asked.append([c["type"] for c in content])
+    last = __import__("base64").b64decode(content[2]["image_url"]["url"].split(",")[1]).decode()
+    return (last if knows[0] else "drive forward") + " at 50% for 1 seconds"
+
+
+agent_router.llama_chat = model
+lora_trainer.set_aside_lora = lambda i: undone.append("aside")
+lora_trainer.rollback_lora = lambda i: undone.append("back")
+real_current, lora_trainer.current_lora = lora_trainer.current_lora, lambda i: None
+
+
+def training(better):
+    def run(index_id, pairs=None, job=None, reason=""):
+        knows[0] = better
+        trained.append((index_id, list(pairs)))
+        return {"ok": True}
+    return run
+
+
+lora_trainer.run_training = training(True)
+job = lora_trainer.new_job(dr.INDEX, dr.KIND)
+res = rec._train(job, drives[:6])
+check("tested before and after, and kept", res["ok"] and int(res["text"].split()[2]) >= 9 and ", 3 before" in res["text"] and "in use" in res["text"] and not undone, (res, undone))
+check("asked with three pictures and the question", asked[0] == ["image_url"] * 3 + ["text"])
+check("nothing of the test drives is trained on", not [f for p in trained[-1][1] for f in p["image_embs"] if any(os.path.basename(h) + "_" in f for h in held)])
+first = [p["image_embs"] for p in trained[-1][1]]
+lora_trainer.run_training = training(False)
+lora_trainer.current_lora = lambda i: "x.gguf"
+res = rec._train(job, drives)
+check("worse training is undone", "not kept" in res["text"] and undone == ["back"], (res, undone))
+new = [p["image_embs"] for p in trained[-1][1]][-10:]
+check("training again takes other moments", not [e for e in new if e in first])
+
+# ---- what he would do
+rec._path, now0 = "x", time.monotonic()
+knows[0] = True
+for i in range(20):
+    rec._recent.append((dict(row(y=-100), at=now0 - 1.4 + i * 0.2), b"turn left"))
+got = rec._suggest_once()
+check("his move next to yours", got and got["his"] == got["yours"] == "turn left", got)
+rec._path = None
+check("nothing when nobody drives", rec._suggest_once() is None)
+lora_trainer.current_lora = lambda i: None
+check("no suggestions before he learned anything", not rec.set_suggest(True)["ok"])
+
+# ---- exactly what the live server sees
+import re
+pieces = lambda t, *a, **k: [sum(map(ord, w)) + 7 for w in re.findall(r"<[^>]*>|\w+|\s|[^\w\s]", t)]
+lora_trainer.tokenize = pieces
+embs = []
+for i in range(3):
+    embs.append(os.path.join(TMP, "v%d.emb.bin" % i))
+    with open(embs[-1], "wb") as f:
+        f.write(b"\0" * (64 * 960 * 4))
+s = lora_trainer.build_samples(dr.INDEX, [{"prompt": dr.PROMPT, "reply": "turn left at 50% for 1 seconds", "image_embs": embs}], max_tokens=lora_trainer.train_max_tokens(dr.INDEX))[0]
+P = [-1] * 64
+a, b = "<fake_token_around_image><global-img>", "<fake_token_around_image>\n"
+want = pieces("<|im_start|>" + dr.SYSTEM + "\n\nUser: " + a) + P + pieces(b + a) + P + pieces(b + a) + P + pieces(b + dr.PROMPT + "<end_of_utterance>\nAssistant:")
+check("a lesson looks like the live question", s["tokens"][:s["loss_from"]] == want and s["image_emb"].split("\n") == embs, (len(want), s["loss_from"]))
+check("and holds the whole answer", s["tokens"][s["loss_from"]:] == pieces(" turn left at 50% for 1 seconds<end_of_utterance>"))
+s = lora_trainer.build_samples(dr.INDEX, [{"prompt": "Hi", "reply": "Yes", "image_emb": embs[0]}])[0]
+check("one picture goes where the server puts it", s["image_pos"] == len(pieces("<|im_start|>" + dr.SYSTEM + "\n\nUser: " + a)) and -1 not in s["tokens"])
 dr.stop()
 shutil.rmtree(TMP, ignore_errors=True)
 print("RESULT %d passed, %d failed" % (PASS, FAIL))

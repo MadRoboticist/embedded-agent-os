@@ -23,6 +23,7 @@
 #include <map>
 #include <utility>
 #include <string>
+#include <sstream>
 #include <vector>
 #include <fcntl.h>
 #include <pthread.h>
@@ -735,6 +736,9 @@ static void rope_apply(Model & m, float * v, int pos, bool backward) {
 static LoRA * LP(Model & m, int idx) { return idx < 0 ? NULL : &m.loras[idx]; }
 
 // ------------------------------------------------------------------ forward
+// Stands for one row of image_emb in the tokens of a sample with several pictures.
+static const int PICTURE_TOKEN = -1;
+
 struct Run {
     std::vector<float> x;       // [T][n_embd]
     std::vector<float> xf;      // final norm
@@ -761,8 +765,14 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run,
     if (V > 0) {
         memcpy(&run.x[(size_t)ipos * E], img_emb, (size_t)V * E * sizeof(float));
     }
+    const float * next_row = V > 0 ? NULL : img_emb;
     for (int t = ipos; t < NT; t++) {
         int id = toks[t];
+        if (id == PICTURE_TOKEN && next_row) {      // the next row of the sample's pictures
+            memcpy(&run.x[(size_t)(t + V) * E], next_row, (size_t)E * sizeof(float));
+            next_row += E;
+            continue;
+        }
         if (id < 0 || id >= m.n_vocab) die("token id out of range");
         dequant_row(m.tok_embd->type, m.tok_embd->data + erb * id, &run.x[(size_t)(t + V) * E], E);
     }
@@ -1268,10 +1278,8 @@ static std::string parse_json_string(const std::string & s, size_t start, size_t
     return out;
 }
 
+// Appends the rows of one picture.
 static void load_img_emb(const std::string & emb_path, int n_embd, std::vector<float> & out, int & n_img) {
-    out.clear();
-    n_img = 0;
-    if (emb_path.empty()) return;
     FILE * f = fopen(emb_path.c_str(), "rb");
     if (!f) die("cannot open image_emb " + emb_path);
     fseek(f, 0, SEEK_END);
@@ -1282,9 +1290,10 @@ static void load_img_emb(const std::string & emb_path, int n_embd, std::vector<f
         fclose(f);
         die("image_emb size is not a multiple of n_embd*4: " + emb_path);
     }
-    n_img = (int)((size_t)sz / row_sz);
+    size_t had = out.size();
+    n_img += (int)((size_t)sz / row_sz);
     out.resize((size_t)n_img * n_embd);
-    if (fread(&out[0], 1, (size_t)sz, f) != (size_t)sz) {
+    if (fread(&out[had], 1, (size_t)sz, f) != (size_t)sz) {
         fclose(f);
         die("short read on image_emb " + emb_path);
     }
@@ -1334,15 +1343,24 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
         if (ep != std::string::npos && ep < objend) {
             size_t c = s.find(':', ep);
             if (c != std::string::npos && c < objend) {
-                std::string emb_path = parse_json_string(s, c + 1, objend);
-                if (!emb_path.empty()) {
-                    load_img_emb(emb_path, n_embd, sm.img_emb, sm.n_img);
+                // One path for each picture, separated by line breaks
+                std::stringstream paths(parse_json_string(s, c + 1, objend));
+                std::string emb_path;
+                while (std::getline(paths, emb_path)) {
+                    if (!emb_path.empty()) load_img_emb(emb_path, n_embd, sm.img_emb, sm.n_img);
                 }
             }
         }
         if (pp != std::string::npos && pp < objend) {
             size_t c = s.find(':', pp);
             if (c != std::string::npos && c < objend) sm.img_pos = atoi(s.c_str() + c + 1);
+        }
+        int inline_rows = (int)std::count(sm.toks.begin(), sm.toks.end(), PICTURE_TOKEN);
+        if (inline_rows) {
+            if (inline_rows != sm.n_img) die("picture tokens do not match image_emb");
+            if ((int)sm.toks.size() > max_tokens) die("a sample with picture tokens is longer than --max-tokens");
+            sm.n_img = 0;       // already counted in the tokens
+            sm.img_pos = 0;
         }
         int sys_len = 0;
         if (sp != std::string::npos && sp < objend) {
@@ -1399,7 +1417,7 @@ static void print_top(Model & m, std::vector<Sample> & samples) {
         Sample & sm = samples[si];
         std::vector<int> prefix(sm.toks.begin(), sm.toks.begin() + sm.loss_from);
         Run run;
-        forward(m, prefix, run, sm.n_img ? &sm.img_emb[0] : NULL, sm.n_img, sm.img_pos);
+        forward(m, prefix, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos);
         std::vector<float> lg(m.n_vocab);
         logits_at(m, &run.xf[(size_t)(run.T - 1) * m.n_embd], &lg[0]);
         float mx = lg[0];
@@ -1437,7 +1455,7 @@ static double eval_loss(Model & m, std::vector<Sample> & samples) {
     for (size_t i = 0; i < samples.size(); i++) {
         Run run;
         const Sample & sm = samples[i];
-        forward(m, sm.toks, run, sm.n_img ? &sm.img_emb[0] : NULL, sm.n_img, sm.img_pos);
+        forward(m, sm.toks, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos);
         int T = run.T;
         int eff_lf = sm.loss_from + sm.n_img;
         std::vector<float> lg(m.n_vocab);
@@ -1476,6 +1494,7 @@ static void usage() {
         "  --steps N            optimizer steps (default 12)\n"
         "  --accum N            samples per optimizer step (default 4)\n"
         "  --max-tokens N       truncate samples to N tokens (default 256)\n"
+        "                       a sample's tokens can hold picture tokens (-1), one for each row of image_emb\n"
         "  --targets LIST       comma list of q,k,v,o,gate,up,down (default q,k,v,o)\n"
         "  --threads N          OpenMP threads\n"
         "  --lora-layers N      train LoRA only on the top N layers (default 0 = all layers)\n"
@@ -1807,7 +1826,7 @@ int main(int argc, char ** argv) {
             Sample & sm = samples[last_sample_idx];
             cursor++;
             Run run;
-            forward(m, sm.toks, run, sm.n_img ? &sm.img_emb[0] : NULL, sm.n_img, sm.img_pos);
+            forward(m, sm.toks, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos);
             double l = 0;
             int nl = 0;
             backward(m, sm.toks, sm.loss_from, run, &l, &nl, sm.n_img);

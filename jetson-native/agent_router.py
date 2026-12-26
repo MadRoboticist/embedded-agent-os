@@ -3358,7 +3358,7 @@ def router_system_prompt(catalog=None):
 def router_training_prefix(user_text, catalog=None):
     """Chat-template text llama-server builds for route()'s messages, up to 'Assistant:'."""
     return (
-        "<|im_start|>System: " + router_system_prompt(catalog).strip() + "<end_of_utterance>\n"
+        "<|im_start|>" + router_system_prompt(catalog) + "\n\n"
         "User: " + ROUTER_FEWSHOT_USER + "<end_of_utterance>\n"
         "Assistant: " + ROUTER_FEWSHOT_REPLY + "<end_of_utterance>\n"
         "User: " + (user_text or "").strip() + "<end_of_utterance>\n"

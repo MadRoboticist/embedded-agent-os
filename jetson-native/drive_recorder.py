@@ -6,22 +6,31 @@ While a person drives (Xbox, built-in joystick or web controls) this saves, 5 ti
 a camera frame and the wheel, speed dial and arm commands. The agent's own motion is never
 recorded. Files are in $AGENT_WEIGHTS_ROOT/driving:
   sessions/<time>/log.jsonl, 00001.jpg, ...   one folder per drive. The empty files
-                                              QUEUED and TRAINED mark its state
+                                              QUEUED, TRAINED and TEST mark its state
   lessons/                                    frames and embeddings used for training
 
 Nothing is trained on until the operator queues a drive in the web UI. Then one low-priority
 "drive_learn" job picks up to MAX_LESSONS moments from all queued drives, balanced across moves,
-and trains the "driving" index: camera view in, next move out, in the words
-robot_language.parse() accepts. Chat is never routed to that index. Canceling the job puts its
-drives back to not queued. Deleting a drive also deletes the lessons made from it.
+and trains the "driving" index: the camera views of the last second in, the next move out, in the
+words robot_language.parse() accepts. Several views let him see motion: what gets closer, and which
+way he turns. He isn't told what the person was doing, because then he would learn to repeat that
+instead of looking. Chat is never routed to that index. Canceling the job puts its drives back to
+not queued. Deleting a drive also deletes the lessons made from it.
+
+One drive in four is never trained on (TEST marks it). He is asked for the move at moments of those
+drives, the same way as live, and new training is kept only if he gets no worse.
+
+With suggestions on, he says what he would do while a person drives. He never acts on it.
 
 Environment: ROBOT_RECORD=0 disables it, ROBOT_RECORD_MAX_MB (default 4000) limits the
 recordings: the oldest are deleted, trained ones first, ROBOT_LESSONS (default 24) is lessons per training job.
 
 Python 3.6 compatible.
 """
+import collections
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -37,15 +46,18 @@ SETTINGS = os.path.join(ROOT, "settings.json")
 
 INDEX = "driving"
 KIND = "drive_learn"
-PROMPT = "What is the next move?"
-SYSTEM = "You drive a robot. Look at the camera view and answer with one drive command."
+PROMPT = "These are the views 1 second ago, half a second ago and now. What is the next move?"
+SYSTEM = "You drive a robot. Look at the camera views and answer with one drive command."
+VIEWS_S = (1.0, 0.5, 0.0)       # how long before the move each view was taken
+FORMAT = 2                      # of the lessons. 1 had one view
+TEST_EVERY, TESTS = 4, 12       # one drive in four is for testing, and the moments asked about
 PERIOD_S = 0.2
 TAIL_S = 2.0             # keep recording this long after the last movement, to capture stops
 MAX_SESSION_S = 600.0
 MIN_MOVING_ROWS = 3
 LOOKAHEAD_S = 1.0        # a lesson is the main move in the second after its frame
 MIN_FREE_MB = 1000
-KEEP_LESSONS = 400
+KEEP_LESSONS = 1500      # views
 INTERRUPTED = "Interrupted by Fix model"
 
 
@@ -93,23 +105,58 @@ def read_log(path):
     return rows
 
 
+def views(rows, t):
+    """The rows whose frames show VIEWS_S before time t, or None if one is missing.
+
+    Before the first row he stood still, so the first view stands in for earlier ones."""
+    rows = [r for r in rows if r.get("frame")]
+    out = []
+    for back in VIEWS_S:
+        want = max(t - back, rows[0]["t"]) if rows else 0
+        near = min(rows, key=lambda r: abs(r["t"] - want), default=None)
+        if near is None or abs(near["t"] - want) > PERIOD_S:
+            return None
+        out.append(near)
+    return out
+
+
+def main_move(rows, t):
+    """What the person mostly did in the second after t."""
+    votes = {}
+    for r in rows:
+        if t <= r["t"] <= t + LOOKAHEAD_S:
+            w = move_words(r)
+            votes[w] = votes.get(w, 0) + 1
+    return max(sorted(votes), key=votes.get) if votes else None
+
+
+def kind(words):
+    """The move without its speed, or None if it isn't one."""
+    m = re.match(r"(drive (?:forward|backward)|turn (?:left|right)|move (?:left|right) arm (?:up|down)|wait)\b", (words or "").strip().lower())
+    return m.group(1) if m else None
+
+
 def session_lessons(path):
-    """[(frame path, reply)], one for each second or so of a drive."""
+    """[((frame path, ...), reply)], one for each second or so of a drive."""
     rows, out, last = read_log(path), [], None
     for i, row in enumerate(rows):
         if not row.get("frame") or (last is not None and row["t"] - last < LOOKAHEAD_S):
             continue
-        votes = {}
-        for later in rows[i:]:
-            if later["t"] - row["t"] > LOOKAHEAD_S:
-                break
-            w = move_words(later)
-            votes[w] = votes.get(w, 0) + 1
-        frame = os.path.join(path, row["frame"])
-        if os.path.isfile(frame):
+        seen = views(rows[max(0, i - 12):i + 1], row["t"])
+        files = tuple(os.path.join(path, r["frame"]) for r in seen or [])
+        if files and all(os.path.isfile(f) for f in files):
             last = row["t"]
-            out.append((frame, "%s for 1 seconds" % max(sorted(votes), key=votes.get)))
+            out.append((files, "%s for 1 seconds" % main_move(rows[i:i + 12], row["t"])))
     return out
+
+
+def ask(jpegs, adapter=True):
+    """The move he would make after these views, asked exactly as in training."""
+    import agent_router
+    content = [{"type": "image_url", "image_url": {"url": agent_router._image_data_uri(j)}} for j in jpegs]
+    with agent_router.LLM_LOCK:
+        return agent_router.llama_chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": content + [{"type": "text", "text": PROMPT}]}],
+                                       lora=weight_index.lora_request_for(INDEX if adapter else None)[0], max_tokens=16, temperature=0.0)
 
 
 def pick_lessons(lessons, limit):
@@ -142,14 +189,19 @@ class DriveRecorder(object):
         self._checked = 0.0
         self._job = None
         self._busy = ()             # drives being trained on now
+        self._recent = collections.deque(maxlen=75)     # the last rows, with their pictures
+        self._suggesting = threading.Event()
+        self.suggestion = None
         self._lock = threading.RLock()
         self._infos = {}
         self._summary = {"drives": 0, "queued": 0, "new": 0, "mb": 0}
         self.note = ""
+        self._settings = {}
         self.on = os.environ.get("ROBOT_RECORD", "1").strip().lower() not in ("0", "false", "no", "off")
         try:
             with open(SETTINGS) as f:
-                self.on = self.on and bool(json.load(f).get("record", True))
+                self._settings = json.load(f)
+            self.on = self.on and bool(self._settings.get("record", True))
         except (OSError, IOError, ValueError, AttributeError):
             pass
 
@@ -158,11 +210,15 @@ class DriveRecorder(object):
             if not os.path.isdir(d):
                 os.makedirs(d)
         lora_trainer.register_job_rebuilder(KIND, lambda spec: self.train)
+        self._upgrade()
         self._tidy()
         self._want = bool(self.queued())
         self._thread = threading.Thread(target=self._run, name="drive-recorder")
         self._thread.daemon = True
         self._thread.start()
+        t = threading.Thread(target=self._suggest_loop, name="drive-suggestions")
+        t.daemon = True
+        t.start()
         return self
 
     def stop(self, wait_s=2.0):
@@ -173,15 +229,29 @@ class DriveRecorder(object):
     def set_on(self, on):
         self.on = bool(on)
         try:
-            with open(SETTINGS + ".tmp", "w") as f:
-                json.dump({"record": self.on}, f)
-            os.replace(SETTINGS + ".tmp", SETTINGS)
+            self._save(record=self.on)
         except OSError as e:
             return {"ok": False, "error": "Could not save the setting: %s" % e}
         return {"ok": True, "record": self.on}
 
+    def _save(self, **new):
+        self._settings = dict(self._settings, **new)
+        with open(SETTINGS + ".tmp", "w") as f:
+            json.dump(self._settings, f)
+        os.replace(SETTINGS + ".tmp", SETTINGS)
+
+    def _upgrade(self):
+        """Lessons with one view are no longer used, so their drives can be queued again."""
+        if self._settings.get("format") == FORMAT:
+            return
+        for p in self._paths():
+            self._mark(p, "TRAINED", False)
+        lora_trainer.set_aside_lora(INDEX)
+        self._save(format=FORMAT)
+
     def status(self):
-        return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note)
+        return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note,
+                    suggest=self._suggesting.is_set(), suggestion=self.suggestion, test=self._settings.get("test"))
 
     def _run(self):
         while not self._quit.is_set():
@@ -207,22 +277,37 @@ class DriveRecorder(object):
         moving = c is not None and move_words(c) != "wait"
         if moving:
             self._active_at = now
+        row = dict(c or {"by": "", "x": 0, "y": 0, "dial": 0, "left": 0.0, "right": 0.0}, at=now)
         if self._path is None:
-            if not moving or not self._open(now):
+            if c is None:
+                self._recent.clear()
                 return
+            self._recent.append((row, self._grab()))
+            if not moving:
+                return
+            # Start with the last second, so that he also learns what makes a person set off
+            before = [r for r in self._recent if now - r[0]["at"] <= VIEWS_S[0] + PERIOD_S]
+            if not self._open(before[0][0]["at"]):
+                return
+            for r, jpg in before:
+                self._write(r, jpg)
         elif not self.on or now - self._active_at > TAIL_S or now - self._began > MAX_SESSION_S:
             self._close()
             return
-        row = dict(c or {"by": "", "x": 0, "y": 0, "dial": 0, "left": 0.0, "right": 0.0}, t=round(now - self._began, 3))
-        self._count += 1
+        else:
+            self._recent.append((row, self._grab()))
+            self._write(*self._recent[-1])
+        self._log.flush()
         self._moving += moving
-        jpg = self._grab()
+
+    def _write(self, row, jpg):
+        row["t"] = round(row["at"] - self._began, 3)
+        self._count += 1
         if jpg:
             row["frame"] = "%05d.jpg" % self._count
             with open(os.path.join(self._path, row["frame"]), "wb") as f:
                 f.write(jpg)
-        self._log.write(json.dumps(row, sort_keys=True) + "\n")
-        self._log.flush()
+        self._log.write(json.dumps(dict((k, v) for k, v in row.items() if k != "at"), sort_keys=True) + "\n")
 
     def _open(self, now):
         st = os.statvfs(ROOT)
@@ -245,6 +330,7 @@ class DriveRecorder(object):
             return
         path, self._path = self._path, None
         self._log.close()
+        self._recent.clear()
         if self._moving < MIN_MOVING_ROWS:
             shutil.rmtree(path, ignore_errors=True)      # a bumped stick
         elif not any(r.get("frame") for r in read_log(path)):
@@ -258,7 +344,7 @@ class DriveRecorder(object):
             for path in self._paths():
                 sizes.append((self._state(path), path, sum(os.path.getsize(os.path.join(path, f)) for f in os.listdir(path))))
             total = sum(x[2] for x in sizes)
-            for state in ("trained", "new"):
+            for state in ("trained", "new", "test"):
                 for item in [x for x in sizes if x[0] == state]:
                     if total > MAX_MB * 1048576:
                         shutil.rmtree(item[1], ignore_errors=True)
@@ -288,6 +374,7 @@ class DriveRecorder(object):
     @staticmethod
     def _state(path):
         return "queued" if os.path.exists(os.path.join(path, "QUEUED")) else \
+            "test" if os.path.exists(os.path.join(path, "TEST")) else \
             "trained" if os.path.exists(os.path.join(path, "TRAINED")) else "new"
 
     @staticmethod
@@ -348,7 +435,7 @@ class DriveRecorder(object):
             if action == "queue":
                 if not lora_trainer.trainer_binary() or not lora_trainer.img_embed_binary():
                     return {"ok": False, "error": "The trainer is not installed. Run: bash jetson-native/setup_lora_trainer.sh"}
-                paths = [p for p in paths if self._info(p)["frames"]]
+                paths = [p for p in paths if self._info(p)["frames"] and self._state(p) != "test"]
                 if not paths:
                     return {"ok": False, "error": "This drive has no camera frames, so it can't be used for training."}
             for p in paths:
@@ -415,7 +502,8 @@ class DriveRecorder(object):
                 for path in sessions:
                     if os.path.isdir(path):
                         self._mark(path, "QUEUED", False)
-                        self._mark(path, "TRAINED", True)
+                        if self._state(path) != "test":
+                            self._mark(path, "TRAINED", True)
                 self._recount()
         elif lora_trainer.job_canceled(job):
             self._canceled(job)
@@ -426,46 +514,150 @@ class DriveRecorder(object):
             self._job = None
             self._unqueue(sessions)
             self.note = "Training failed, so the drives are no longer queued: %s" % str(res.get("error"))[:120]
-        lora_trainer._finish_train_result(job, res, "Learned from %d driving moments" % res.get("lessons", 0),
+        lora_trainer._finish_train_result(job, res, res.get("text") or "Learned from %d driving moments" % res.get("lessons", 0),
                                           "Training on your driving failed")
 
     def _train(self, job, sessions):
         import web_trainer
         self._ensure_index()
-        found = []
-        for path in sessions:
-            found += session_lessons(path)
+        learn, tests = self._split(sessions)
+        used = set(tuple(r.get("image_embs") or ()) for r in weight_index.load_examples(INDEX))
+        found = [x for path in learn for x in session_lessons(path) if tuple(self._emb(f) for f in x[0]) not in used]
         picked = pick_lessons(found, MAX_LESSONS)
         if not any(not reply.startswith("wait") for _, reply in picked):
-            return {"ok": False, "error": "no movement in these drives to learn from"}
-        new, error = [], ""
-        for n, (frame, reply) in enumerate(picked):
-            if lora_trainer.stop_requested(job):
-                return {"ok": False, "canceled": True}
-            lora_trainer.update_job(job, message="Preparing driving frame %d of %d..." % (n + 1, len(picked)))
-            base = os.path.join(LESSONS, "%s_%s" % (os.path.basename(os.path.dirname(frame)), os.path.basename(frame)[:-4]))
-            emb = base + ".emb.bin"
-            if not os.path.isfile(emb):       # kept when an earlier job was interrupted
-                shutil.copyfile(frame, base + ".jpg")
-                er = web_trainer.encode_image_embedding(base + ".jpg", out_path=emb, job=job)
+            return {"ok": False, "error": "no new movement in these drives to learn from"}
+        new, error, bad = [], "", set()
+        for n, (frames, reply) in enumerate(picked):
+            for frame in frames:
+                if lora_trainer.stop_requested(job):
+                    return {"ok": False, "canceled": True}
+                lora_trainer.update_job(job, message="Preparing driving moment %d of %d..." % (n + 1, len(picked)))
+                emb = self._emb(frame)
+                if os.path.isfile(emb) or emb in bad:       # shared with another moment, or an earlier job was interrupted
+                    continue
+                jpg = emb[:-len(".emb.bin")] + ".jpg"
+                shutil.copyfile(frame, jpg)
+                er = web_trainer.encode_image_embedding(jpg, out_path=emb, job=job)
                 if not er.get("ok"):
                     error = er.get("error") or "encoding failed"
+                    bad.add(emb)
                     if os.path.exists(emb):
                         os.remove(emb)
-                    continue
-            new.append({"prompt": PROMPT, "reply": reply, "image_emb": emb, "source": "driving"})
+            embs = [self._emb(f) for f in frames]
+            if not bad.intersection(embs):
+                new.append({"prompt": PROMPT, "reply": reply, "image_embs": embs, "source": "driving"})
         if lora_trainer.stop_requested(job):
             return {"ok": False, "canceled": True}
         if not new:
             return {"ok": False, "error": "could not encode any camera frame: %s" % error}
         old = lora_trainer.training_pairs(INDEX)[-MAX_LESSONS:]      # so earlier drives are not forgotten
+        had = lora_trainer.current_lora(INDEX)
+        before = self._test(job, tests, bool(had))
+        if lora_trainer.stop_requested(job):
+            return {"ok": False, "canceled": True}
         res = lora_trainer.run_training(INDEX, pairs=old + new, job=job, reason="driving lessons")
-        if res.get("ok"):
-            for p in new:
-                weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving",
-                                                 "ideal_reply": p["reply"], "image_emb": p["image_emb"]})
-            res["lessons"] = len(new)
+        if not res.get("ok"):
+            return res
+        after, kept = None, False
+        try:
+            after = self._test(job, tests, True)
+            kept = not lora_trainer.stop_requested(job) and (not tests or after >= before)
+        finally:
+            if not kept:                    # worse, or never tested
+                (lora_trainer.rollback_lora if had else lora_trainer.set_aside_lora)(INDEX)
+        if lora_trainer.stop_requested(job):
+            return {"ok": False, "canceled": True}
+        for p in new:
+            weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving",
+                                             "ideal_reply": p["reply"], "image_embs": p["image_embs"]})
+        res["lessons"] = len(new)
+        if tests:
+            moves = [kind(reply) for _, reply in tests]
+            always = max(moves.count(m) for m in set(moves))
+            res["text"] = "Test drives: %d of %d moves right, %d before. Always giving the same answer would get %d. %s" % (
+                after, len(tests), before, always, "The new training is in use." if kept else "That is worse, so it was not kept.")
+        else:
+            res["text"] = "Learned from %d driving moments. Not tested yet: that starts with %d drives." % (len(new), TEST_EVERY)
+        self._save(test=res["text"])
         return res
+
+    @staticmethod
+    def _emb(frame):
+        return os.path.join(LESSONS, "%s_%s.emb.bin" % (os.path.basename(os.path.dirname(frame)), os.path.basename(frame)[:-4]))
+
+    def _split(self, sessions):
+        """(drives to learn from, test moments). Drives he has trained on are never tests."""
+        with self._lock:
+            has = lambda p, mark: os.path.exists(os.path.join(p, mark))
+            tests = [p for p in self._paths() if has(p, "TEST")]
+            trained = [p for p in self._paths() if has(p, "TRAINED")]
+            fresh = [p for p in sessions if p not in tests and p not in trained]
+            want = (len(tests) + len(trained) + len(fresh)) // TEST_EVERY - len(tests)
+            for path in fresh[1::2]:            # spread out, and never all of them
+                if want > 0 and any(not reply.startswith("wait") for _, reply in session_lessons(path)):
+                    self._mark(path, "TEST", True)
+                    tests.append(path)
+                    want -= 1
+        return [p for p in sessions if p not in tests], pick_lessons([x for p in tests for x in session_lessons(p)], TESTS)
+
+    @staticmethod
+    def _test(job, tests, adapter):
+        good = 0
+        for n, (frames, reply) in enumerate(tests):
+            lora_trainer.wait_for_motion(job)
+            if lora_trainer.stop_requested(job):
+                break
+            lora_trainer.update_job(job, message="Testing on drives he hasn't seen, moment %d of %d..." % (n + 1, len(tests)))
+            jpegs = []
+            for f in frames:
+                with open(f, "rb") as h:
+                    jpegs.append(h.read())
+            good += kind(ask(jpegs, adapter)) == kind(reply)
+        return good
+
+    # ------------------------------------------------------------- suggestions
+
+    def set_suggest(self, on):
+        if on and not lora_trainer.current_lora(INDEX):
+            return {"ok": False, "error": "He hasn't learned from any drives yet. Queue some on the Training tab first."}
+        self.suggestion = None
+        (self._suggesting.set if on else self._suggesting.clear)()
+        return {"ok": True}
+
+    def _suggest_loop(self):
+        right = total = 0
+        while not self._quit.is_set():
+            if not self._suggesting.is_set():
+                right = total = 0
+                self._quit.wait(0.5)
+                continue
+            try:
+                got = self._suggest_once()
+            except Exception as e:
+                got = None
+                self.suggestion = {"error": "No suggestion: %s" % str(e)[:100]}
+                self._quit.wait(2.0)
+            if got and self._suggesting.is_set():
+                total += 1
+                right += got["his"] == got["yours"]
+                self.suggestion = dict(got, right=right, total=total)
+            elif not got:
+                self._quit.wait(0.2)
+
+    def _suggest_once(self):
+        """His move for the current views next to what the person did then, or None if no one is driving."""
+        if self._path is None:
+            return None
+        rows = [dict(r, t=r["at"], jpg=jpg, frame=bool(jpg)) for r, jpg in list(self._recent)]
+        seen = views(rows, rows[-1]["at"]) if rows else None
+        if not seen:
+            return None
+        t, began = rows[-1]["at"], time.monotonic()
+        his = kind(ask([r["jpg"] for r in seen]))
+        took = time.monotonic() - began
+        self._quit.wait(max(0.0, t + LOOKAHEAD_S + PERIOD_S - time.monotonic()))
+        yours = main_move([dict(r, t=r["at"]) for r, _ in list(self._recent) if r["at"] >= t], t)
+        return {"his": his or "no idea", "yours": kind(yours), "seconds": round(took, 1)} if yours else None
 
 
 RECORDER = None

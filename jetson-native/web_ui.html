@@ -346,6 +346,10 @@ body.help-open .wrap { display: none; }
         <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving</label>
         <span class="small" id="robotRecInfo"></span>
       </div>
+      <div class="robotSlide" id="robotSugRow" style="display:none">
+        <label class="small" style="flex:1 1 auto" title="While you drive he says what he would do. He never acts on it."><input type="checkbox" id="robotSug" onchange="robotSuggest(this)" style="width:auto; height:auto; vertical-align:middle"> Show what he would do</label>
+        <span class="small" id="robotSugInfo"></span>
+      </div>
     </div>
   </div>
 </div>
@@ -387,7 +391,8 @@ body.help-open .wrap { display: none; }
     </div>
     <div class="tmsection" id="drivesPanel">
       <strong style="font-size:14px;">Recorded drives</strong>
-      <span class="small">Tap a picture to play it. Only drives you queue are trained on.</span>
+      <span class="small">Tap a picture to play it. Only drives you queue are trained on. One in four is kept to test him.</span>
+      <div class="small" id="drivesTest"></div>
       <div id="drives"></div>
     </div>
     <div class="tmsection" id="reviewPanel">
@@ -1640,11 +1645,15 @@ function csTrain() {
 }
 setInterval(csLoad, 3000);
 
+function robotSuggest(box) {
+  robotPost('suggest', {on: box.checked}).then(function(res) { if (res && res.ok === false) { box.checked = false; alert(res.error); } robotPoll(); }).catch(robotOffline);
+}
 // Recorded drives: the operator queues each one for training or deletes it.
 var drivesSig = '', drivePlay = null;
 function drivesLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/drives').then(function(r) { return r.json(); }).then(function(res) {
+    document.getElementById('drivesTest').innerText = res.test || '';
     var sig = JSON.stringify(res.drives.map(function(d) { return [d.id, d.state]; }));
     if (sig === drivesSig) return;
     drivesSig = sig;
@@ -1665,7 +1674,7 @@ function drivesDraw(drives) {
   box.innerHTML = '';
   if (!drives.length) box.innerHTML = '<div class="small">No drives recorded yet.</div>';
   var who = {xbox: 'Xbox', joy: 'joystick', web: 'web controls'};
-  var states = {'new': '', queued: 'queued for training', training: 'training now', trained: 'trained on'};
+  var states = {'new': '', queued: 'queued for training', training: 'training now', trained: 'trained on', test: 'kept for testing him'};
   drives.forEach(function(d) {
     var row = document.createElement('div');
     row.className = 'drive';
@@ -1699,6 +1708,7 @@ function drivesDraw(drives) {
       bar.appendChild(b);
     };
     if (d.state === 'new' && d.frames.length) button('Queue for training', 'good', 'queue');
+    if (d.state === 'trained' && d.frames.length) button('Train on more of it', 'good', 'queue');
     if (d.state === 'queued') button('Remove from queue', '', 'unqueue');
     if (d.state !== 'training') button('Delete', 'bad', 'delete');
     info.appendChild(bar);
@@ -2735,9 +2745,13 @@ function renderRobot(s) {
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
   var rec = s.record;
-  document.getElementById('robotRecRow').style.display = rec ? '' : 'none';
+  document.getElementById('robotRecRow').style.display = document.getElementById('robotSugRow').style.display = rec ? '' : 'none';
   if (rec) {
     document.getElementById('robotRec').checked = rec.on;
+    document.getElementById('robotSug').checked = rec.suggest;
+    var sg = rec.suggestion || {};
+    document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
+      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s');
     document.getElementById('robotRecInfo').innerText = rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }

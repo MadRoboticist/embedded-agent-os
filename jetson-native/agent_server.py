@@ -189,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
-            self._json({"ok": True, "drives": rec.list() if rec else []})
+            self._json({"ok": True, "drives": rec.list() if rec else [], "test": rec.status()["test"] if rec else None})
             return
         if path == "/api/camera_set":
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
@@ -435,6 +435,9 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "record":
             rec = drive_recorder.RECORDER
             res = rec.set_on(data.get("on") is True) if rec else {"ok": False, "error": "The recorder is not running."}
+        elif action == "suggest":
+            rec = drive_recorder.RECORDER
+            res = rec.set_suggest(data.get("on") is True) if rec else {"ok": False, "error": "The recorder is not running."}
         elif action == "arm_power":
             res = svc.set_arm_power(data.get("percent"))
         elif action == "dial":

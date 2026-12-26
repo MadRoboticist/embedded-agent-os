@@ -350,8 +350,11 @@ def training_pairs(index_id, limit=64):
         if not target:
             continue
         img_emb = (r.get("image_emb") or "").strip()
-        if kind == "drive_example" and not os.path.isfile(img_emb):
-            continue      # means nothing without its camera view
+        if kind == "drive_example":
+            embs = r.get("image_embs") or []      # means nothing without its camera views
+            if embs and all(os.path.isfile(f) for f in embs):
+                pairs.append({"prompt": prompt, "reply": target, "source": "driving", "image_embs": embs})
+            continue
         img = (r.get("image_path") or "").strip()
         img = img if os.path.isfile(img) else ""
         if not os.path.isfile(img_emb):
@@ -365,8 +368,6 @@ def training_pairs(index_id, limit=64):
         item = {"prompt": prompt, "reply": target, "source": r.get("source") or kind}
         if img_emb and os.path.isfile(img_emb):
             item["image_emb"] = img_emb
-            if r.get("image_pos") is not None:
-                item["image_pos"] = int(r.get("image_pos"))
         elif img and camera:
             item["image_path"] = img
         pairs.append(item)
@@ -417,15 +418,15 @@ def _role(role):
 
 
 def format_chat(system, prompt, reply=None):
-    """SmolVLM / SmolLM2 chat format used by llama-server for this model."""
-    text = "<|im_start|>"
-    if system:
-        text += "System: " + system.strip() + "<end_of_utterance>\n"
-    text += "User: " + prompt.strip() + "<end_of_utterance>\n"
-    text += "Assistant:"
-    if reply is not None:
-        text += " " + reply.strip() + "<end_of_utterance>"
-    return text
+    """The text llama-server builds from a chat (llama-chat.cpp, SMOLVLM). Lessons must look the same,
+    or he learns to answer in a setting he is never asked in."""
+    text = "<|im_start|>" + (system + "\n\n" if system else "") + "User: " + prompt.strip() + "<end_of_utterance>\nAssistant:"
+    return text if reply is None else text + " " + reply.strip() + "<end_of_utterance>"
+
+
+# What llama-server (mtmd.cpp, IDEFICS3) puts around each picture. A line break follows each one.
+PICTURE = ("<fake_token_around_image><global-img>", "<fake_token_around_image>\n")
+PICTURE_TOKEN = -1      # in a sample with several pictures, one for each row of their embeddings
 
 
 def tokenize(text, base_url=None, timeout=30):
@@ -443,6 +444,8 @@ def tokenize(text, base_url=None, timeout=30):
 def train_max_tokens(index_id):
     """Longest training sample, picture included. The router needs more for its list of skills, the camera for the picture."""
     n = _env_int("AGENT_TRAIN_MAX_TOKENS", 192)
+    if index_id == "driving":
+        n = max(n, 320)             # several pictures
     long_one = index_id == "router" or "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or [])
     return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 256)) if long_one else n
 
@@ -493,7 +496,7 @@ def build_router_samples(pairs, base_url=None, max_tokens=256):
         while loss_from < min(len(pt), len(ft)) and pt[loss_from] == ft[loss_from]:
             loss_from += 1
         loss_from = max(1, loss_from)
-        head = "<|im_start|>System: " + agent_router.router_system_prompt(listed).strip()
+        head = "<|im_start|>" + agent_router.router_system_prompt(listed)
         samples.append({"tokens": ft, "loss_from": loss_from, "sys_len": min(size(head), max(1, loss_from - 1))})
     return samples
 
@@ -501,20 +504,33 @@ def build_router_samples(pairs, base_url=None, max_tokens=256):
 EMB_WIDTH = 960       # numbers per picture token in SmolVLM-500M
 
 
+def _picture_files(p):
+    return p.get("image_embs") or ([p["image_emb"]] if os.path.isfile(p.get("image_emb") or "") else [])
+
+
 def build_samples(index_id, pairs, base_url=None, max_tokens=256):
     if index_id == "router":
         return build_router_samples(pairs, base_url, max_tokens)
     entry = weight_index.get_index(index_id) or {}
     system = entry.get("system_prompt") or ""
-    hdr = "<|im_start|>" + (("System: " + system.strip() + "<end_of_utterance>\n") if system else "") + "User:"
+    pre = format_chat(system, "")
+    intro = pre[:pre.rindex("User: ") + len("User: ")]
     try:
-        sys_len = len(tokenize(hdr, base_url))
+        sys_len = len(tokenize(intro, base_url))
     except Exception:
         sys_len = 1
     samples = []
     for p in pairs:
-        pre = format_chat(system, p["prompt"])
-        full = format_chat(system, p["prompt"], p["reply"])
+        embs = _picture_files(p)
+        head, picture_rows, pre, full = [], 0, format_chat(system, p["prompt"]), format_chat(system, p["prompt"], p["reply"])
+        if embs:
+            # The server turns the text between two pictures into tokens on its own, so do the same.
+            text = intro
+            for emb in embs:
+                rows = os.path.getsize(emb) // (4 * EMB_WIDTH)
+                head += tokenize(text + PICTURE[0], base_url) + ([PICTURE_TOKEN] * rows if len(embs) > 1 else [])
+                text, picture_rows = PICTURE[1], picture_rows + rows
+            pre, full = text + pre[len(intro):], text + full[len(intro):]
         pt = tokenize(pre, base_url)
         ft = tokenize(full, base_url)
         if ft[:len(pt)] == pt:
@@ -525,12 +541,12 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
             while n < len(pt) and n < len(ft) and pt[n] == ft[n]:
                 n += 1
             loss_from = max(1, n)
+        ft, loss_from = head + ft, len(head) + loss_from
 
-        emb = (p.get("image_emb") or "").strip()
-        if emb and os.path.isfile(emb):
+        if embs:
             # The trainer counts the picture too and would cut it, or the question, to fit. A lesson
             # without either teaches him to answer blind, so shorten the answer or leave the lesson out.
-            room = max_tokens - os.path.getsize(emb) // (4 * EMB_WIDTH)
+            room = max_tokens - (picture_rows if len(embs) == 1 else 0)
             if len(ft) > room and room - loss_from < min(12, len(ft) - loss_from):
                 print("[train] left out a camera lesson that does not fit: %s" % p["prompt"][:60])
                 continue
@@ -560,18 +576,10 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
         if len(ft) <= loss_from:
             continue
         sm = {"tokens": ft, "loss_from": loss_from, "sys_len": protect_end}
-        img_emb = (p.get("image_emb") or "").strip()
-        if img_emb and os.path.isfile(img_emb):
-            sm["image_emb"] = img_emb
-            if p.get("image_pos") is not None:
-                ipos = int(p.get("image_pos"))
-            else:
-                ipos = protect_end
-            if ipos < 0:
-                ipos = 0
-            if ipos > loss_from:
-                ipos = loss_from
-            sm["image_pos"] = ipos
+        if embs:
+            sm["image_emb"] = "\n".join(embs)
+            if len(embs) == 1:
+                sm["image_pos"] = len(head)
         samples.append(sm)
     return samples
 

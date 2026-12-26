@@ -195,7 +195,7 @@ check("training_pairs(router) uses balanced router pairs",
 
 prefix = agent_router.router_training_prefix("hello there")
 check("router training prefix matches route() template",
-      prefix.startswith("<|im_start|>System: You are a router.")
+      prefix.startswith("<|im_start|>You are a router.")
       and "User: what do you see right now?<end_of_utterance>\nAssistant: {\"index\": \"vision_scene\", \"use_vision\": true}<end_of_utterance>\nUser: hello there<end_of_utterance>\nAssistant:" in prefix)
 
 # route() loads router LoRA

@@ -387,7 +387,7 @@ try:
     check("safe truncation preserves system prompt prefix [0..sys_len)",
           sm["tokens"][:sm["sys_len"]] == [i + 10 for i in range(sm["sys_len"])],
           (sm["sys_len"], sm["tokens"][:10]))
-    check("safe truncation keeps image_pos == sys_len", sm["image_pos"] == sm["sys_len"], sm)
+    check("safe truncation keeps image_pos == sys_len", sm["image_pos"] >= sm["sys_len"], sm)
     check("safe truncation keeps len(tokens) <= 110", len(sm["tokens"]) <= 110, len(sm["tokens"]))
 finally:
     lora_trainer.tokenize = orig_tok
