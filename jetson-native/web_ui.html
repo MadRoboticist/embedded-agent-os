@@ -488,6 +488,7 @@ body.help-open .wrap { display: none; }
       <div class="robotSlide"><label class="small" for="simDial">Speed <span id="simDialVal">5</span> of 14</label><input id="simDial" type="range" min="0" max="14" step="1" value="5" oninput="document.getElementById('simDialVal').innerText = this.value" onchange="simPost({action: 'dial', dial: +this.value})"></div>
     </div>
     <div class="setrow"><label for="simWorld">He practices in</label><select id="simWorld" onchange="simTrail = []; simPost({action: 'world', to: this.value})"><option value="room">a made-up room</option><option value="known">the world on his map</option></select></div>
+    <div id="simRoom"></div>
     <div class="row" style="justify-content:flex-end;"><button class="mini" onclick="simTrail = []; simPost({action: 'reset'})">Back to the start</button></div>
     </div>
     <div class="setcard">
@@ -3094,6 +3095,7 @@ function simTake(st) {
   var dial = document.getElementById('simDial');
   if (document.activeElement !== dial) { dial.value = st.dial; document.getElementById('simDialVal').innerText = st.dial; }
   simFields(st.fields);
+  document.getElementById('simRoom').style.display = st.world === 'known' ? 'none' : '';
 }
 function simPost(o) {
   return postJSON('/api/sim', o).then(function(st) { simTake(st); return st; }).catch(simOffline);
@@ -3106,10 +3108,10 @@ function simSay() {
   box.select();
 }
 function simFields(fields) {
-  var box = document.getElementById('simFields'), sig = JSON.stringify(fields);
-  if (sig === simFieldSig || box.contains(document.activeElement)) return;
+  var box = document.getElementById('simFields'), made = document.getElementById('simRoom'), sig = JSON.stringify(fields);
+  if (sig === simFieldSig || box.contains(document.activeElement) || made.contains(document.activeElement)) return;
   simFieldSig = sig;
-  box.innerHTML = '';
+  box.innerHTML = made.innerHTML = '';
   fields.forEach(function(f) {
     var row = document.createElement('div'), label = document.createElement('label'), hint = document.createElement('span'), input = document.createElement('input');
     row.className = 'setrow';
@@ -3125,7 +3127,8 @@ function simFields(fields) {
       input.blur();
       postJSON('/api/sim', {action: 'set', values: v}).then(function(st) { simFieldSig = ''; if (!st.ok) alert(st.error); simTake(st); }).catch(simOffline);
     };
-    label.appendChild(hint); row.appendChild(label); row.appendChild(input); box.appendChild(row);
+    label.appendChild(hint); row.appendChild(label); row.appendChild(input);
+    (f.key.indexOf('room_') === 0 ? made : box).appendChild(row);      // the room is the simulator's, not his
   });
 }
 function simPoll() {

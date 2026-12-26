@@ -46,8 +46,8 @@ FIELDS = [
     ("fov", "Camera sees, side to side", "degrees", 1, 60, 20, 150),
     ("speed", "Forward speed at setting 14", "feet a second", FOOT, 5.9, 0.2, 15),
     ("turn", "Turning speed at setting 14", "degrees a second", 1, 90, 5, 360),
-    ("room_w", "Room, side to side", "ft", FOOT, 16, 10, 60),
-    ("room_l", "Room, front to back", "ft", FOOT, 14, 10, 60),
+    ("room_w", "Made-up room, side to side", "ft", FOOT, 16, 10, 60),
+    ("room_l", "Made-up room, front to back", "ft", FOOT, 14, 10, 60),
 ]
 
 # name, width, depth, height, and the place in the room: 0 is the left or front wall, 1 the opposite one
