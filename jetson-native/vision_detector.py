@@ -380,6 +380,23 @@ def nms(boxes, iou_thresh, np):
 
 # ------------------------------------------------------------------ camera owner
 
+GARBLED = 40            # a normal picture has 2 to 10, a garbled one well over 100
+GARBLED_CLOSED_S = 3.0  # long enough for USB to put the camera to sleep, so that it starts afresh
+
+
+def garbled(frame):
+    """Some USB cameras now and then start with the colors scrambled into small stripes, until
+    they are closed and opened again. The color then jumps every few rows, all over the picture."""
+    try:
+        if frame.ndim != 3 or frame.shape[0] < 60:
+            return False
+        a, b = frame[:-4:5, ::7].astype("int16"), frame[4::5, ::7].astype("int16")
+        jump = sum(abs((a[..., c] - a[..., 1]) - (b[..., c] - b[..., 1])).mean() for c in (0, 2)) / 2
+        return bool(jump > GARBLED)
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 class VisionSystem(object):
     def __init__(self, engine_path=ENGINE_PATH):
         self.engine_path = engine_path
@@ -550,6 +567,7 @@ class VisionSystem(object):
             self.detector_status = self.detector_status
             return
         cap = None
+        bad = restarts = 0
         last_t = time.time()
         frames = 0
         while self.running:
@@ -580,8 +598,7 @@ class VisionSystem(object):
                     self._cap = cap
                 self.camera_source = source
                 self.csi_seen = self.csi_seen or source == "csi"
-                self.camera_ok = True
-                self.camera_error = ""
+                bad = 0
             else:
                 ok, frame = cap.read()
                 if not ok or frame is None:
@@ -591,6 +608,20 @@ class VisionSystem(object):
                     cap = None
                     self._wake.wait(0.5)
                     continue
+            if garbled(frame):          # never shown, and nothing is learned from it
+                bad += 1
+                self._no_picture()
+                self.camera_error = "The camera sent a garbled picture. Restarting it..."
+                if bad >= 3:
+                    restarts += 1
+                    print("[camera] garbled picture, restarting the camera (%d)" % restarts)
+                    self._release_cap(cap)
+                    cap = None
+                    self._wake.wait(GARBLED_CLOSED_S if restarts <= 5 else 10.0)
+                continue
+            bad = restarts = 0
+            self.camera_ok = True
+            self.camera_error = ""
             frames += 1
             now = time.time()
             if now - last_t >= 1.0:

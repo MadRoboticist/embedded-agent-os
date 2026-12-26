@@ -151,5 +151,48 @@ check("no choice and no CSI: the USB camera is used", seen(b"4"))
 check("two of the same kind", ids() == ["usb:1111:2222", "usb:1111:2222#2"] and s.choose("usb:1111:2222#2")["ok"] and seen(b"5"), s.cameras())
 s.stop()
 
+# a camera that starts with scrambled colors
+import numpy as np
+yy, xx = np.mgrid[0:480, 0:640]
+smooth = np.dstack([xx * 255 // 640, yy * 255 // 480, (xx + yy) * 255 // 1120]).astype("uint8")
+colors = np.array([[0, 255, 0], [255, 0, 255], [0, 80, 255], [255, 170, 0]], "uint8")
+scrambled = colors[(yy // 4 + xx // 9 * 3) % 4]
+vivid = colors[(yy // 60 + xx // 80) % 4]
+check("scrambled colors are recognized", v.garbled(scrambled) and not v.garbled(smooth) and not v.garbled(vivid) and not v.garbled(np.zeros((480, 640, 3), "uint8")))
+noise = np.random.RandomState(1).normal(0, 25, smooth.shape)
+check("a noisy picture is not", not v.garbled(np.clip(smooth + noise, 0, 255).astype("uint8")))
+
+
+class Real(np.ndarray):
+    camera = "good"
+
+
+STARTS = [0]
+
+
+class Bad(Cap):
+    def __init__(self, what, api=None):
+        Cap.__init__(self, what, api)
+        STARTS[0] += 1
+        self.bad = STARTS[0] < 3
+
+    def read(self):
+        time.sleep(0.01)
+        return True, (scrambled if self.bad else smooth).view(Real)
+
+
+sys.modules["cv2"].VideoCapture = Bad
+v.GARBLED_CLOSED_S = 0.2
+s = v.VisionSystem()
+shown = []
+draw = v.VisionSystem._draw
+v.VisionSystem._draw = lambda self, frame, dets: shown.append(v.garbled(frame)) or frame
+s.start()
+check("the page says why there is no picture", wait(lambda: "garbled" in s.camera_error) and s.get_latest_jpeg() is None and not s.camera_ok)
+check("it restarts the camera until the picture is good", seen(b"good") and s.camera_ok and s.camera_error == "" and STARTS[0] == 3, (STARTS, s.camera_error))
+check("no scrambled picture was ever used", shown and not any(shown))
+s.stop()
+v.VisionSystem._draw = draw
+
 print("RESULT %d passed, %d failed" % (sum(results), len(results) - sum(results)))
 sys.exit(0 if all(results) else 1)
