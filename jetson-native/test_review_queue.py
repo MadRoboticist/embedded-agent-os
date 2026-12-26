@@ -590,7 +590,7 @@ finally:
 
 # ---------------- UI hooks
 html = agent_server.HTML
-for needle, name in (('id="reviewBtn"', "Review button"), ('id="reviewPanel"', "review drawer"),
+for needle, name in (('id="reviewPanel"', "review drawer"),
                      ("Save & Train", "Save & Train button"), ("Mark illegible", "Mark illegible button"),
                      ("Auto-fill with ", "Auto-fill button"), ("Clear all", "Clear all button"),
                      ("No uncertain crops waiting", "empty state")):

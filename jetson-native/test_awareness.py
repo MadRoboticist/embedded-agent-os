@@ -264,6 +264,36 @@ check("the map survives a restart", [t["name"] for t in m2.state()["things"]] ==
 with open(aw.PATH, "w") as f:
     f.write("[1, 2]")
 check("a broken file doesn't matter", aw.Awareness().state()["ok"])
+# ---- the camera says how he moved
+sees = [None]
+now[0] += 5
+m3 = aw.Awareness(None, lambda: wheels[0], None, None, lambda: now[0], seen=lambda: sees[0])
+m3.correct({"action": "clear"})
+m3.tick()
+
+
+def go3(n, told, seen):
+    wheels[0], sees[0] = told, seen
+    for _ in range(n):
+        now[0] += 0.1
+        m3.tick()
+    wheels[0], sees[0] = (0, 0, 0), None
+    return m3.state()
+
+
+s3 = go3(10, (100, 0, 14), (0.0, 0.05, 0.0, True))
+check("the camera is believed over the wheels", abs(s3["y"] - 0.5) < 0.01 and s3["by"] == "camera", s3)
+s3 = go3(10, (0, 100, 14), (0.0, 0.0, math.pi / 20, True))
+s3 = go3(10, (0, 0, 0), (0.0, 0.03, 0.0, True))
+check("in the direction he faces, also when nobody told the wheels", abs(s3["x"] - 0.3) < 0.01 and abs(s3["y"] - 0.5) < 0.01, s3)
+was = s3["x"]
+s3 = go3(10, (100, 0, 14), (0.0, 0.0, 0.0, False))
+check("without floor in view the wheels give the distance", s3["x"] - was > 1.0 and s3["by"] == "wheels", s3)
+m3.correct({"action": "watch", "on": False})
+was = s3["x"]
+s3 = go3(10, (0, 0, 0), (0.0, 0.05, 0.0, True))
+check("and it can be switched off", abs(s3["x"] - was) < 0.001 and not s3["watch"])
+
 clock = [0.0]
 s = sm.Simulator(lambda: clock[0])
 s.known = m.for_simulator

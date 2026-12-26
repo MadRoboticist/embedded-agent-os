@@ -448,6 +448,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if action == "clear_estop":
             res = svc.clear_estop()
+        elif action == "reconnect":
+            res = svc.reconnect()
         elif action == "arm":
             res = svc.arm()
         elif action == "disarm":
@@ -1869,6 +1871,15 @@ def _wheels_told():
     return svc.wheels()
 
 
+def _camera_frame():
+    """(number, picture) as it came from the camera, or None. Not to be written to."""
+    v = VISION
+    if v is None:
+        return None
+    with v.lock:
+        return None if v.latest_frame is None else (v.frame_seq, v.latest_frame)
+
+
 def _boxes_seen():
     """What the detector sees at this moment."""
     snap = SCENE_GRAPH.snapshot()
@@ -2141,7 +2152,7 @@ def main():
     VISION.start()
     if robot_service.SERVICE is not None:
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg)
-    awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture)
+    awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame)
     simulator.practice_in(awareness.MAP.for_simulator)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:

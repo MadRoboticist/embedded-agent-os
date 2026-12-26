@@ -21,6 +21,7 @@ import re
 import threading
 import time
 
+import eyes
 import lidar
 import simulator
 
@@ -85,10 +86,12 @@ def jpeg_shape(jpeg):
 
 
 class Awareness(object):
-    def __init__(self, grab=None, wheels=None, tracks=None, ask=None, clock=time.time):
+    def __init__(self, grab=None, wheels=None, tracks=None, ask=None, clock=time.time, seen=None):
         self.grab = grab                # newest JPEG, or None
         self.wheels = wheels            # (x, y, dial) that the wheels are being told, or None if unknown
         self.tracks = tracks            # boxes of the detector
+        self.seen = seen                # take() of eyes.Eyes: how he moved, by the camera
+        self.by = ""                    # what his last move was measured with: "camera" or "wheels"
         self.ask = ask                  # ask(provider, system, text, jpeg) -> dict
         self._clock = clock
         self._lock = threading.RLock()
@@ -105,7 +108,7 @@ class Awareness(object):
 
     def _empty(self):
         self.m = {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 0.05, "herr": 0.03}, "things": [], "walls": [], "wrong": [], "ratios": [],
-                  "next": 1, "auto": False, "looked": None}
+                  "next": 1, "auto": False, "looked": None, "watch": True}
 
     def _save(self, force=False):
         now = self._clock()
@@ -128,14 +131,26 @@ class Awareness(object):
             dial = (w[2] if w else 0) / float(simulator.MAX_DIAL)
             v = (w[0] if w and abs(w[0]) > 6 else 0) / 100.0 * dial * simulator.size("speed")
             t = (w[1] if w and abs(w[1]) > 6 else 0) / 100.0 * dial * math.radians(simulator.size("turn"))
-            if v or t:
+            told = bool(v or t)
+            side, way, turn, off = 0.0, v * gap, t * gap, 0.2
+            got = self.seen() if self.seen else None
+            if got is not None and self.m["watch"]:
+                # The camera knows better than the wheels what became of it. Without floor in view it only knows the turn.
+                turn = got[2]
+                if got[3]:
+                    side, way, off = got[0], got[1], 0.05
+                else:
+                    way = v * gap
+            if told or abs(way) + abs(side) + abs(turn) > 0.002:
+                self.by = "camera" if off < 0.1 else "wheels"
                 p = self.m["pose"]
-                mid = p["h"] + t * gap / 2
-                p["x"] += v * gap * math.sin(mid)
-                p["y"] += v * gap * math.cos(mid)
-                p["h"] = _turned(p["h"] + t * gap)
-                p["err"] = min(5.0, p["err"] + 0.2 * abs(v) * gap + 0.03 * abs(t) * gap)
-                p["herr"] = min(1.5, p["herr"] + 0.2 * abs(t) * gap + 0.03 * abs(v) * gap)
+                # what was seen is given from where he stood, what the wheels were told from the middle of the turn
+                mid = p["h"] + (0.0 if off < 0.1 else turn / 2)
+                p["x"] += way * math.sin(mid) + side * math.cos(mid)
+                p["y"] += way * math.cos(mid) - side * math.sin(mid)
+                p["h"] = _turned(p["h"] + turn)
+                p["err"] = min(5.0, p["err"] + off * math.hypot(way, side) + 0.03 * abs(turn))
+                p["herr"] = min(1.5, p["herr"] + (0.2 if got is None or not self.m["watch"] else 0.03) * abs(turn) + 0.03 * abs(way))
                 self._still_since, self._changed = now, True
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
@@ -529,10 +544,12 @@ class Awareness(object):
                     p.update(h=_turned(h), herr=0.06)
             elif action == "auto":
                 self.m["auto"] = data.get("on") is True
+            elif action == "watch":
+                self.m["watch"] = data.get("on") is True
             elif action == "clear":
-                keep = self.m["ratios"], self.m["auto"]
+                keep = self.m["ratios"], self.m["auto"], self.m["watch"]
                 self._empty()
-                self.m["ratios"], self.m["auto"] = keep
+                self.m["ratios"], self.m["auto"], self.m["watch"] = keep
             else:
                 return "Unknown action."
             self._changed = True
@@ -633,15 +650,24 @@ class Awareness(object):
             things.sort(key=lambda t: t["distance"])
             return {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "auto": self.m["auto"], "learned": len(self.m["ratios"]), "size": simulator.sizes()}
+                    "auto": self.m["auto"], "watch": self.m["watch"], "by": self.by, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
 
 
-MAP = None
+MAP = EYES = None
 
 
-def start(grab, wheels, tracks, ask):
-    global MAP
-    MAP = Awareness(grab, wheels, tracks, ask)
+def start(grab, wheels, tracks, ask, frame=None):
+    """frame() -> (number, picture) of the camera, or None."""
+    global MAP, EYES
+
+    def moving():
+        w = wheels()
+        return bool(MAP.m["watch"] and w and w[2] and max(abs(w[0]), abs(w[1])) > 6)
+
+    EYES = eyes.Eyes(frame, moving) if frame else None
+    MAP = Awareness(grab, wheels, tracks, ask, seen=EYES.take if EYES else None)
+    if EYES:
+        EYES.start()
     MAP.start()
     lidar.start()
     return MAP
@@ -650,6 +676,8 @@ def start(grab, wheels, tracks, ask):
 def stop():
     if MAP is not None:
         MAP.stop()
+    if EYES is not None:
+        EYES.stop()
     lidar.stop()
 
 

@@ -111,12 +111,11 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 .ccrow button.ccdel { background: transparent; border-color: #8a3b48; color: #f0a0a0; }
 .ccmsg { font-size: 12px; color: #9be7b5; }
 .ccmsg.err { color: #f0a0a0; }
-#reviewBtn .rqbadge { background: #8a6d1f; color: #fff; border-radius: 999px; padding: 0 6px; margin-left: 4px; font-size: 12px; }
 @media (max-width: 520px) {
   .rqcard { flex-direction: column; }
   .rqcard img { width: 100%; max-width: 100%; max-height: 240px; object-fit: contain; }
 }
-#talkHead { flex-wrap: wrap; }
+#talkHead { flex-wrap: wrap; margin-bottom: 6px; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
 /* Hidden = the whole Training Monitor card goes away (display only; training itself keeps running). */
 #trainMonitor.tm-collapsed { display: none !important; }
@@ -152,10 +151,9 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   #chat { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
   .right > .small:last-child { display: none; }
 
-  /* Chat tab: only the scrollable chat and the input bar below the tabs. */
+  /* Chat tab: the scrollable chat, its own buttons and the input bar below the tabs. */
   body.phone-tab-chat .pills, body.phone-tab-chat #detStatus, body.phone-tab-chat #trainMonitor,
-  body.phone-tab-chat #talkHead, body.phone-tab-chat #idxRow, body.phone-tab-chat #apiModelRow,
-  body.phone-tab-chat .right > .chatdrawer { display: none !important; }
+  body.phone-tab-chat #idxRow, body.phone-tab-chat #apiModelRow { display: none !important; }
 
   /* Training tab: the full Training Monitor fills the lower pane and scrolls there. */
   body.phone-tab-training .left { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
@@ -167,7 +165,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-training #sendRow, body.phone-tab-training .right > .small { display: none !important; }
   body.phone-tab-training #trainMonitor, body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; margin-top: 6px !important; }
 
-  /* Controls tab: status, detector actions, robot panel and chat tools. */
+  /* Controls tab: status, detector actions and robot panel. */
   /* One scroller for the whole tab. display:contents lets the video and the tab bar stick
      to the top of it while the status, robot panel and settings scroll underneath. */
   body.phone-tab-controls .wrap { overflow-y: auto; -webkit-overflow-scrolling: touch; padding-top: 0; }
@@ -179,7 +177,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls .pills, body.phone-tab-controls #robotPanel { margin: 0; }
   body.phone-tab-controls #trainMonitor { display: none !important; }
   body.phone-tab-controls .right { flex: 0 0 auto; overflow: visible; }
-  body.phone-tab-controls #chat, body.phone-tab-controls #sendRow { display: none !important; }
+  body.phone-tab-controls #chat, body.phone-tab-controls #sendRow, body.phone-tab-controls #talkHead, body.phone-tab-controls .right > .chatdrawer { display: none !important; }
   body.phone-tab-controls .right .chatdrawer { max-height: none; }
 
   /* Settings tab: like Training, one panel that scrolls below the video and the tabs. */
@@ -343,6 +341,7 @@ body.help-open .wrap { display: none; }
     <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
       <strong style="font-size:14px;">Robot</strong>
       <span class="pill" id="robotPill">...</span>
+      <button class="mini good" id="robotFindBtn" onclick="robotFind()" style="display:none">Reconnect</button>
       <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button>
       <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
       <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
@@ -460,6 +459,7 @@ body.help-open .wrap { display: none; }
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
       <div class="row" id="mapLook"><select id="mapWho" aria-label="Which API looks at the picture"></select><button id="mapGo" onclick="mapPost({action: 'look', provider: document.getElementById('mapWho').value})">Look around</button></div>
       <div class="setrow"><label for="mapAuto">Look again after he has moved<span class="small">Sends one picture each time he stops somewhere new</span></label><input type="checkbox" id="mapAuto" onchange="mapPost({action: 'auto', on: this.checked})"></div>
+      <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
       <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Red posts show what it measures. It does not stop him or steer him yet</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
       <div id="laserSet" style="display:none;">
         <div class="robotSlide"><label class="small" for="laserTurn">Turned <span id="laserTurnVal">0</span>°</label><input id="laserTurn" type="range" min="-180" max="180" step="1" value="0" oninput="document.getElementById('laserTurnVal').innerText = this.value" onchange="mapPost({action: 'laser', turn: +this.value})"></div>
@@ -550,14 +550,6 @@ body.help-open .wrap { display: none; }
     </div>
   </div>
   </div>
-  <div class="row" id="talkHead">
-    <span class="pill" id="ctxPill">Context: 0 msgs</span>
-    <button class="mini" id="chatsBtn" onclick="toggleChats()">Chats</button>
-    <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
-    <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
-    <button class="mini" id="reviewBtn" onclick="toggleReview()" title="Go to the photos on the Training page">Review</button>
-  </div>
-  <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
   <div class="row" id="trainStrip" style="display:none; flex-wrap: wrap; padding: 6px 8px; border: 1px solid #8a6d1f; border-radius: 8px; background: #2a2414;">
     <span class="small" id="trainStripText" style="color:#f0d27a; flex: 1;"></span>
     <button class="mini bad" id="cancelTrainBtn" onclick="cancelTraining()">Cancel training</button>
@@ -570,6 +562,13 @@ body.help-open .wrap { display: none; }
     <button class="mini" id="speechUse" onclick="voiceUse()">Use it</button>
     <button class="mini bad" id="speechBad" onclick="voiceWrong()" title="Not what I said. Clears it.">Wrong</button>
     <button class="mini good" id="speechFix" onclick="voiceFix()" title="Send the corrected text, and use it whenever he hears this again">Send and remember fix</button>
+  </div>
+  <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
+  <div class="row" id="talkHead">
+    <span class="pill" id="ctxPill">Context: 0 msgs</span>
+    <button class="mini" id="chatsBtn" onclick="toggleChats()">Chats</button>
+    <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
+    <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
   </div>
   <div class="row" id="sendRow">
     <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
@@ -1134,7 +1133,6 @@ function refresh() {
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     syncConversation(s);
     drawWaiting(s.chat_waiting || []);
-    reviewCountBadge(s);
     trainingPageLoad();
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
@@ -2339,14 +2337,6 @@ var reviewDrafts = {};
 var reviewBusy = {};
 var reviewClassDrafts = {};
 var reviewWebDrafts = {};
-function reviewCountBadge(s) {
-  var btn = document.getElementById('reviewBtn');
-  if (!btn || !s) return;
-  var n = s.review_queue_count || 0;
-  var txt = n > 0 ? ('Review (' + n + ')') : 'Review';
-  if (btn._txt !== txt) { btn.innerText = txt; btn._txt = txt; }
-  btn.className = n > 0 ? 'mini warn' : 'mini';
-}
 var trainingWasShown = false;
 function trainingShown() {
   return document.getElementById('trainMonitor').offsetParent !== null;
@@ -2356,12 +2346,6 @@ function trainingPageLoad() {
   if (shown) loadReviewQueue();
   if (shown && !trainingWasShown) { loadCustomClasses(); drivesLoad(); csLoad(); }
   trainingWasShown = shown;
-}
-function toggleReview() {
-  if (trainPaneIsPhone()) setPhoneTab('training'); else setDesktopTab('training');
-  trainingPageLoad();
-  var mon = document.getElementById('trainMonitor');
-  mon.scrollTop += document.getElementById('reviewPanel').getBoundingClientRect().top - mon.getBoundingClientRect().top;
 }
 function fmtMB(b) { return ((b || 0) / (1024 * 1024)).toFixed(1) + ' MB'; }
 function reviewSourceLabel(src) {
@@ -2769,10 +2753,10 @@ function setPhoneTab(tab, save) {
     if (chat) chat.scrollTop = chat.scrollHeight;
   }
 }
-// Opening Chats lands on the Controls tab on phones and API keys on the Settings tab,
+// Opening Chats lands on the Chat tab on phones and API keys on the Settings tab,
 // where those drawers are shown.
-function phoneShowControlsForDrawer() {
-  if (trainPaneIsPhone() && phoneTabCurrent !== 'controls') setPhoneTab('controls');
+function phoneShowChatForDrawer() {
+  if (trainPaneIsPhone() && phoneTabCurrent !== 'chat') setPhoneTab('chat');
 }
 (function() {
   var names = ['toggleChats', 'toggleKeys'];
@@ -2786,7 +2770,7 @@ function phoneShowControlsForDrawer() {
         if (name === 'toggleKeys') wasOpen = !!keysOpen;
         var opening = (force === undefined) ? !wasOpen : !!force;
         if (opening && name === 'toggleKeys') { setPhoneTab('settings', trainPaneIsPhone()); setDesktopTab('settings', !trainPaneIsPhone()); }
-        else if (opening) phoneShowControlsForDrawer();
+        else if (opening) phoneShowChatForDrawer();
         return orig.apply(this, arguments);
       };
     })(names[i]);
@@ -2877,6 +2861,12 @@ function robotDialSet() {
   robotDialBusy = true;
   robotPost('dial', {dial: +document.getElementById('robotDial').value}).then(done, function() { robotOffline(); done(); });
 }
+function robotFind() {
+  var b = document.getElementById('robotFindBtn');
+  b.disabled = true; b.innerText = 'Looking...';
+  postJSON('/api/robot/reconnect', {}).then(function(res) { if (!res.ok) alert(res.error); }, function(e) { alert('No answer from the TX1: ' + e); })
+    .then(function() { b.disabled = false; b.innerText = 'Reconnect'; return robotPoll(); });
+}
 function robotOffline() {
   document.getElementById('robotPill').innerText = 'no answer from the TX1';
   document.getElementById('robotPill').className = 'pill warn';
@@ -2896,6 +2886,7 @@ function renderRobot(s) {
   document.getElementById('estopBtn').className = 'mini' + (st.estop ? ' latched' : '');
   document.getElementById('robotClearBtn').style.display = st.estop ? '' : 'none';
   document.getElementById('robotResumeBtn').style.display = s.agent_paused ? '' : 'none';
+  document.getElementById('robotFindBtn').style.display = s.fresh ? 'none' : '';
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
   var rec = s.record;
@@ -3443,6 +3434,8 @@ function mapTake(st) {
   document.getElementById('mapGo').disabled = st.busy;
   document.getElementById('mapAuto').checked = st.auto;
   laserTake(st.laser);
+  document.getElementById('mapWatch').checked = st.watch;
+  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'camera' ? 'Last move: seen by the camera' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
   var who = document.getElementById('mapWho'), able = (apiProviders || []).filter(function(p) { return p.ready; }), sig = able.map(function(p) { return p.id; }).join();
   if (who.getAttribute('data-sig') !== sig || !who.options.length) {
     who.setAttribute('data-sig', sig);

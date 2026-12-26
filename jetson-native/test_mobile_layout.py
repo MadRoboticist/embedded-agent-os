@@ -89,15 +89,16 @@ for tid in ("phoneTabs", "tabChat", "tabTraining", "tabControls", "tabSim", "tab
 check("tab bar shown only on phones", ".phonetabs { display: none; }" in style and ".phonetabs { display: flex;" in mobile)
 check("phone tab remembered in localStorage", "localStorage.setItem(PHONE_TAB_KEY, tab)" in srv and "localStorage.getItem(PHONE_TAB_KEY)" in srv)
 check("phone defaults to Chat tab", "return 'chat';" in srv.split("function storedPhoneTab()", 1)[1].split("\n}", 1)[0])
-check("Chat tab hides status, toolbar, pickers, monitor", "body.phone-tab-chat .pills" in mobile and "body.phone-tab-chat #talkHead" in mobile and "body.phone-tab-chat #idxRow" in mobile)
+check("Chat tab hides status, pickers, monitor, and has the chat buttons above the input box", "body.phone-tab-chat .pills" in mobile and "body.phone-tab-chat #talkHead" not in mobile and "body.phone-tab-controls #talkHead" in mobile
+      and 0 < srv.index('id="chat"') < srv.index('id="talkHead"') < srv.index('id="sendRow"') and "reviewBtn" not in srv and "body.phone-tab-chat #idxRow" in mobile)
 check("yellow training banner hidden everywhere (Cancel lives in the Training tab)", "#trainStrip { display: none !important; }" in style)
 check("Training tab shows full monitor even if hidden on desktop", "body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important;" in mobile)
 check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
 check("the Training tab only ever reads Training", not re.search(r"abTraining'\)\.innerText|innerText = 'Training' \+", srv) and "waitingBadge" not in srv)
-check("Controls tab hides chat and input", "body.phone-tab-controls #chat, body.phone-tab-controls #sendRow { display: none !important; }" in mobile)
+check("Controls tab hides chat and input", "body.phone-tab-controls #chat, body.phone-tab-controls #sendRow, body.phone-tab-controls #talkHead, body.phone-tab-controls .right > .chatdrawer { display: none !important; }" in mobile)
 tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
 check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
-check("opening Chats/API keys/Review on phone goes to Controls tab", "phoneShowControlsForDrawer" in srv)
+check("opening Chats on a phone goes to the Chat tab", "phoneShowChatForDrawer" in srv)
 settings = srv.split('<div id="settings">', 1)[1].split('id="talkHead"', 1)[0]
 for sid in ("speechWake", "speechTake", "cameraPick", "apiKeysBtn", "idxRow", "apiModelRow", "updCheck", "powerBtn"):
     check("Settings has %s" % sid, 'id="%s"' % sid in settings and srv.count('id="%s"' % sid) == 1)
