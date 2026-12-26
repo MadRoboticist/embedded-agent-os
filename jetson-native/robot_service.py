@@ -364,6 +364,14 @@ class RobotService(object):
         with self._lock:
             return bool(self.planning or self._plan or self._plan_step is not None)
 
+    def wheels(self):
+        """(x, y, dial) that the wheelbase is being told, whoever drives. None if that is unknown."""
+        with self._lock:
+            st = self._stat
+            if self._link_problem(time.monotonic()) or not st or not st.get("connected"):
+                return None
+            return st.get("x") or 0, st.get("y") or 0, st.get("dial") or 0
+
     def human_control(self):
         """What a person is commanding right now, for drive_recorder. None if nobody is."""
         with self._lock:

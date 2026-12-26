@@ -57,6 +57,7 @@ import motion_priority
 import robot_language
 import robot_service
 import simulator
+import awareness
 import speech
 import update
 
@@ -188,6 +189,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sim":
             self._json(simulator.request())
             return
+        if path == "/api/awareness":
+            self._json(awareness.request())
+            return
         if path == "/api/update":
             self._json(update.status())
             return
@@ -289,6 +293,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/sim":              # a drawing on the page; never moves the robot
             self._json(simulator.request(data))
+            return
+        if path == "/api/awareness":        # his map; "look" is the only thing here that asks an API
+            self._json(awareness.request(data))
             return
         if path == "/api/update":
             self._update(data)
@@ -488,15 +495,15 @@ class Handler(BaseHTTPRequestHandler):
     def _robot_chat(self, data):
         """Answer the message here if it is about moving the robot. See robot_language.py."""
         svc = robot_service.SERVICE
-        if svc is None:
-            return False
         text = str(data.get("message") or data.get("text") or "")
-        reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard")))
+        reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
+        if reply is None and awareness.MAP is not None and not (data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")):
+            reply, how = awareness.MAP.chat(text), "his map"
         if reply is None:
             return False
         note_activity()
         result = {"reply": reply, "index": "robot_control",
-                  "route_method": how, "source": "robot base", "overlays": []}
+                  "route_method": how, "source": "his map" if how == "his map" else "robot base", "overlays": []}
         try:
             conv = conversation_store.resolve(data.get("conversation_id") or None)
             if conv is not None:
@@ -598,6 +605,7 @@ class Handler(BaseHTTPRequestHandler):
         """Exit button: stop training, llama-server and the camera, then exit the agent."""
         speech.stop()
         robot_service.stop()
+        awareness.stop()
         try:
             stopped = lora_trainer.cancel_all_processes(stop_llama=True)
         except Exception as e:
@@ -669,6 +677,10 @@ class Handler(BaseHTTPRequestHandler):
         if sg_summary:
             dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
             dets["scene_graph"] = sg_summary
+        around = awareness.MAP.summary() if awareness.MAP else ""
+        if around:
+            dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
+            dets["scene_graph"] = (sg_summary + "\n" if sg_summary else "") + "From his map, may be out of view: " + around
         req_cid = data.get("conversation_id") or None
         conv = conversation_store.resolve(req_cid)
         if conv is None:
@@ -1670,6 +1682,7 @@ def _signal_shutdown(signum, frame):
     def _cleanup_and_exit():
         speech.stop()
         robot_service.stop()
+        awareness.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
@@ -1830,6 +1843,34 @@ def _grab_camera_jpeg():
     except Exception:
         jpg = None
     return jpg or None
+
+
+def _wheels_told():
+    svc = robot_service.SERVICE
+    rec = drive_recorder.RECORDER
+    if svc is None or (rec is not None and rec.still):      # told to move, but the view doesn't change
+        return None
+    return svc.wheels()
+
+
+def _boxes_seen():
+    """What the detector sees at this moment."""
+    snap = SCENE_GRAPH.snapshot()
+    if snap["age_s"] is None or snap["age_s"] > 2.0:
+        return []
+    return [t for t in snap["tracks"] if not t["missed"] and t["conf"] >= 0.45]
+
+
+def _map_picture(provider, system, text, jpeg):
+    """One picture for his map, shown to the chosen API."""
+    provider = agent_router.normalize_provider(provider) or agent_router.get_active_selection()[0]
+    if not agent_router.provider_ready(provider):
+        raise RuntimeError("%s has no API key yet. Add one under Settings." % agent_router.PROVIDERS[provider]["label"])
+    model = agent_router.resolve_call_model(provider, with_image=True)
+    got = agent_router._extract_json_object(agent_router.call_provider(provider, system, text, image_jpeg=jpeg, max_tokens=2500, model=model, json_mode=True))
+    if got is None:
+        raise RuntimeError("%s did not answer with a map" % agent_router.PROVIDERS[provider]["label"])
+    return got
 
 
 def idle_learn_tick(now=None):
@@ -2084,6 +2125,8 @@ def main():
     VISION.start()
     if robot_service.SERVICE is not None:
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg)
+    awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture)
+    simulator.practice_in(awareness.MAP.for_simulator)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
         idle_learning.undo_untested()
@@ -2108,6 +2151,7 @@ def main():
     finally:
         speech.stop()
         robot_service.stop()
+        awareness.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:

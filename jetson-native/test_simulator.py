@@ -51,9 +51,9 @@ r = run(2, {"action": "say", "text": "turn left at 50%, then wave your left arm"
 check("left undoes it", near(math.degrees(r["heading"]), 0, 1.5), math.degrees(r["heading"]))
 run(9)
 r = run(5, {"action": "say", "text": "lower both arms for 4 seconds"})
-check("arms go down to their end", r["arms"] == {"left": 0.0, "right": 0.0}, r["arms"])
+check("arms go down to their end", r["arms"] == {"left": sm.ARM_MIN, "right": sm.ARM_MIN}, r["arms"])
 r = run(2, {"action": "say", "text": "raise your left arm"})
-check("one arm goes up", r["arms"]["left"] > 20 and r["arms"]["right"] == 0, r["arms"])
+check("one arm goes up", r["arms"]["left"] > sm.ARM_MIN + 20 and r["arms"]["right"] == sm.ARM_MIN, r["arms"])
 
 s.request({"action": "reset"})
 y = s.request()["y"]

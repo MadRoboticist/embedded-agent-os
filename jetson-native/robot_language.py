@@ -268,6 +268,12 @@ HELP = [
         ["wave your right arm", "Up, then down"], ["test your arms", "Both, up and down"]]},
     {"title": "Speed", "rows": [
         ["set your speed to 8", "0 to 14, or a percentage"], ["faster", "3 steps up"], ["slower", "3 steps down"]]},
+    {"title": "His map", "note": "The Sim tab shows it. What you tell him counts more than what he sees.", "rows": [
+        ["what's around you", "Tells what is on his map"],
+        ["where is the couch", "Tells where he believes it is"],
+        ["the couch is 6 feet away on your left", "Corrects the place. \"There is a box 3 feet ahead\" adds one"],
+        ["that's not a table, it's a desk", "Corrects the name"],
+        ["there is no chair", "Takes it off his map"]]},
     {"title": "While he is thinking or asking", "rows": [
         ["go", "Yes, do what you proposed"], ["cancel", "No, or never mind"], ["no, I meant turn left", "Replaces the last command"]]},
 ]

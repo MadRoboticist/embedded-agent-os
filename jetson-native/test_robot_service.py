@@ -545,7 +545,7 @@ with urllib.request.urlopen(URL + "/api/commands") as r:
     got = json.loads(r.read().decode())
 check("the help lists them", got["custom"] == [{"say": "spin around", "do": "turn left for 5 seconds"}] and got["take"] == "take control" and got["wake"] == "twisty", got["custom"])
 import chat_turns
-rows = [r[0].replace("TAKE", got["take"]) for g in got["help"] for r in g["rows"]]
+rows = [r[0].replace("TAKE", got["take"]) for g in got["help"] for r in g["rows"] if g["title"] != "His map"]      # test_awareness.py checks those
 check("everything in the help works", len(rows) > 20 and all(cmd(t) not in (None, "ask", "refuse") or rl.answer(t) is not None or chat_turns.correction(t) for t in rows),
       [t for t in rows if cmd(t) in (None, "ask", "refuse")])
 svc.arm()

@@ -3,6 +3,7 @@
 
 This never talks to the robot: it imports nothing that can reach the Mega. It understands the same
 commands as he does (robot_language.py) and moves a model of him, which the web page draws in 3D.
+He practices in a made-up room, or in the world as he knows it (awareness.py).
 Time only passes while someone looks: each request moves the simulation on to now.
 
 Lengths are in metres here and in inches or feet on the page. x is right, y is forward from the door
@@ -24,17 +25,21 @@ DT = 0.02
 MAX_GAP_S = 0.5        # a page that was away for longer finds the simulation paused
 HOLD_S = 0.5           # a held button must be repeated within this time
 REACH_S = 0.35         # seconds from standing still to full speed, a guess
-ARM_DEG_S = 60.0       # forearm speed at full power, a guess
-ARM_MAX = 90.0         # 0 is level to the front, 90 is straight up
+# Each arm is a parallelogram: an upper bar hinged at the shoulder, a lower bar hinged below it, and the
+# forearm joining their ends. The motor sits at the elbow and turns the forearm against the lower bar.
+# The upper bar holds the forearm, so it keeps its tilt and the whole arm swings forward and up instead.
+# The angle is that of the bars, 0 is hanging straight down, 90 is level to the front.
+ARM_DEG_S = 60.0       # at full power, a guess
+ARM_MIN, ARM_MAX = 14.0, 75.0      # the lowest and highest seen on two photos
 
-# key, label, unit, metres (or 1) per unit, default, least, most. The defaults are read off one photo.
+# key, label, unit, metres (or 1) per unit, default, least, most. The defaults are read off photos.
 FIELDS = [
     ("height", "Height, floor to top of the cap", "in", INCH, 53, 20, 90),
     ("length", "Length, front of the basket to the back wheels", "in", INCH, 41, 15, 80),
     ("width", "Width, over the big wheels", "in", INCH, 25, 10, 50),
     ("axle", "Front of the basket to the middle of the big wheels", "in", INCH, 20, 3, 70),
     ("wheel", "Big wheel, across", "in", INCH, 13, 4, 30),
-    ("camera", "Camera height", "in", INCH, 47, 4, 90),
+    ("camera", "Camera height", "in", INCH, 45, 4, 90),
     ("tilt", "Camera points down by", "degrees", 1, 15, -45, 80),
     ("fov", "Camera sees, side to side", "degrees", 1, 60, 20, 150),
     ("speed", "Forward speed at setting 14", "feet a second", FOOT, 5.9, 0.2, 15),
@@ -78,6 +83,9 @@ class Simulator(object):
         self._lock = threading.Lock()
         self._set = {}                  # what the operator measured, in the units on the page
         self.dial = 5
+        self.known = None              # returns (things, pose) of his map
+        self.world = "room"            # or "known"
+        self._map = []
         try:
             with open(PATH, encoding="utf-8") as f:
                 saved = json.load(f)
@@ -95,15 +103,18 @@ class Simulator(object):
         return self._set.get(key, f[4]) * f[3]
 
     def things(self):
+        if self.world == "known":
+            return self._map
         w, l = self.size("room_w"), self.size("room_l")
         return [{"name": n, "x": sw / 2 + px * (w - sw), "y": sl / 2 + py * (l - sl), "w": sw, "l": sl, "h": h}
                 for n, sw, sl, h, px, py in THINGS]
 
     def _reset(self):
-        self.x, self.y = self.size("room_w") * 0.45, self.size("room_l") * 0.35
-        self.heading = 0.0
+        self.x, self.y, self.heading = self.size("room_w") * 0.45, self.size("room_l") * 0.35, 0.0
+        if self.world == "known":
+            self._map, (self.x, self.y, self.heading) = self.known()
         self.v = self.w = 0.0
-        self.arms = {"left": 70.0, "right": 70.0}
+        self.arms = {"left": ARM_MIN, "right": ARM_MIN}
         self.roll = {"left": 0.0, "right": 0.0}
         self.bumps, self.note = 0, ""
         self._bump = None               # what he pushes against, and where he stood
@@ -120,11 +131,10 @@ class Simulator(object):
         me = _corners(x, y, heading, self.size("axle"), max(0.05, self.size("length") - self.size("axle")),
                       self.size("width") / 2)
         w, l = self.size("room_w"), self.size("room_l")
-        if min(p[0] for p in me) < 0 or max(p[0] for p in me) > w or min(p[1] for p in me) < 0 or max(p[1] for p in me) > l:
+        if self.world != "known" and (min(p[0] for p in me) < 0 or max(p[0] for p in me) > w or min(p[1] for p in me) < 0 or max(p[1] for p in me) > l):
             return "the wall"
         for t in self.things():
-            a, b, c, d = t["x"] - t["w"] / 2, t["x"] + t["w"] / 2, t["y"] - t["l"] / 2, t["y"] + t["l"] / 2
-            if _overlap(me, [(a, c), (b, c), (b, d), (a, d)]):
+            if t.get("z", 0) < self.size("height") and _overlap(me, _corners(t["x"], t["y"], t.get("turn", 0), t["l"] / 2, t["l"] / 2, t["w"] / 2)):
                 return t["name"]
         return None
 
@@ -155,7 +165,7 @@ class Simulator(object):
         self._drive((want.get("forward") or 0.0) * dial * self.size("speed"),
                     (want.get("turn") or 0.0) * dial * math.radians(self.size("turn")))
         for side, up in (("left", robot_language.LEFT_ARM_UP), ("right", 1.0)):
-            self.arms[side] = min(ARM_MAX, max(0.0, self.arms[side] + (want.get(side) or 0.0) * up * ARM_DEG_S * DT))
+            self.arms[side] = min(ARM_MAX, max(ARM_MIN, self.arms[side] + (want.get(side) or 0.0) * up * ARM_DEG_S * DT))
         if self._plan and self._hold is None and self._step_left <= DT / 2:
             self._plan.pop(0)
             if self._plan:
@@ -282,6 +292,9 @@ class Simulator(object):
                 self.note = "Stopped."
             elif action == "reset":
                 self._reset()
+            elif action == "world":
+                self.world = "known" if data.get("to") == "known" and self.known else "room"
+                self._reset()
             elif action == "dial":
                 try:
                     self.dial = int(min(MAX_DIAL, max(0, int(data.get("dial")))))
@@ -298,7 +311,7 @@ class Simulator(object):
 
     def _state(self):
         return {"ok": True, "x": self.x, "y": self.y, "heading": self.heading, "arms": dict(self.arms), "roll": dict(self.roll),
-                "dial": self.dial, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan),
+                "dial": self.dial, "world": self.world, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan),
                 "size": dict((f[0], self.size(f[0])) for f in FIELDS), "things": self.things(),
                 "fields": [{"key": k, "label": label, "unit": unit, "value": self._set.get(k, d), "guess": k not in self._set}
                            for k, label, unit, _, d, _, _ in FIELDS]}
@@ -308,9 +321,32 @@ _SIM = None
 _LOCK = threading.Lock()
 
 
-def request(data=None):
+def _get():
     global _SIM
     with _LOCK:
         if _SIM is None:
             _SIM = Simulator()
-    return _SIM.request(data)
+        return _SIM
+
+
+def practice_in(known):
+    """known() returns (things, (x, y, heading)): the world as he believes it."""
+    _get().known = known
+
+
+def size(key):
+    """One of his measurements, in metres, or as it is on the page for angles."""
+    return _get().size(key)
+
+
+def sizes():
+    return dict((f[0], size(f[0])) for f in FIELDS)
+
+
+def camera_ahead():
+    """How far his camera is in front of the big wheels' axle, as drawn."""
+    return 0.05 * size("axle") / 0.52
+
+
+def request(data=None):
+    return _get().request(data)
