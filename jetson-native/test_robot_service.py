@@ -453,6 +453,52 @@ check("taking over while it is planning", "Resume" in say("scoot ahead a touch")
       and agent_server.ROBOT_PENDING[0] is None and not svc.planning)
 svc.resume()
 
+# the microphone alone is enough when no Xbox is connected
+off = lambda: svc.disarm() and wait(lambda: not mega.st["autonomy"]) and time.sleep(0.4) is None
+speak = lambda text: say(text, heard=text)["reply"]
+off()
+check("a typed command still needs Take control", "Take control" in say("drive forward")["reply"] and not mega.st["autonomy"])
+check("a question takes no control", say("stop", heard="stop")["reply"] == "Stopped." and not mega.st["autonomy"])
+check("a spoken command takes control and runs", speak("drive forward") == "Drive forward for 1 s." and wait(lambda: mega.sent[-1] != (0, 0)), svc.status())
+check("and it says so", "spoken" in svc.status()["note"], svc.status()["note"])
+off()
+agent_server._robot_model = lambda m, g: "drive forward for 0.5 seconds"
+check("loose wording too", "Say \"go\"" in speak("scoot ahead a touch") and "Drive" in speak("go"))
+off()
+mega.st["xbox"] = 1
+time.sleep(0.15)
+check("not while an Xbox is connected", "Xbox has control" in speak("drive forward") and not mega.st["autonomy"])
+mega.st["xbox"] = 0
+mega.in_use = True
+time.sleep(0.15)
+check("not while the joystick is in use", "sticks are centered" in speak("drive forward") and not mega.st["autonomy"] and not svc.agent_moving())
+mega.in_use = False
+svc.estop()
+check("not after an E-stop", "E-stop" in speak("drive forward") and mega.st["estop"] == 1 and not mega.st["autonomy"])
+check("nor by asking for it", "E-stop" in speak("take control") and mega.st["estop"] == 1 and not mega.st["autonomy"])
+svc.clear_estop()
+mega.st["xbox"] = 1
+time.sleep(0.15)
+check("armed by voice, with an idle Xbox connected", speak("take control") == "I have control." and mega.st["autonomy"] and not svc.agent_moving())
+check("already armed", "already has control" in speak("take control"))
+check("disarmed by voice", speak("release control") == "Released." and wait(lambda: not mega.st["autonomy"]))
+time.sleep(0.4)
+mega.in_use = True
+check("arming by voice fails while the Xbox is in use", "using the Xbox" in speak("take control") and not mega.st["autonomy"])
+mega.in_use = False
+mega.st["xbox"] = 0
+time.sleep(0.15)
+cmd = lambda t: (rl.parse(t) or {}).get("cmd")
+check("control words", [cmd(t) for t in ("Twisty, take control", "take control of the base", "you have control", "release", "release control", "give up control")]
+      == ["take"] * 3 + ["release"] * 3)
+check("the arm motors are something else", [cmd(t) for t in ("raise your arm", "move your left arm up", "test your arms")] == ["plan"] * 3
+      and [cmd(t) for t in ("arm yourself", "release the hounds", "take control of the tv")] == [None] * 3)
+svc.arm()
+svc.run_plan(forward(5))
+wait(svc.agent_moving)
+svc.halt(by_controls=True)
+check("take control is also a restart signal", svc.paused() and speak("take control").startswith("Ready") and not svc.paused())
+
 
 def down(m, g):
     raise RuntimeError("down")
@@ -463,7 +509,7 @@ check("no model, no motion", "isn't available" in say("scoot ahead a touch")["re
 svc.disarm()
 time.sleep(0.5)
 n = len(asked)
-check("not armed is said before asking the model", "Arm" in say("scoot ahead a touch")["reply"] and len(asked) == n)
+check("not armed is said before asking the model", "take control" in say("scoot ahead a touch")["reply"] and len(asked) == n)
 server.shutdown()
 
 log = lambda: open(os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")).read()

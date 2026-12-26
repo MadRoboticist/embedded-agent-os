@@ -24,7 +24,8 @@ See `README-agent-os.md` for full details.
 `agent_server.py` starts `robot_service.py`, which keeps the USB heartbeat to the Mega running. The firmware is in `robot-base-controller`, and must be flashed first (`fw` 4).
 
 - **E-STOP** is in the top bar of the web UI on every tab. It reports failure unless the Mega confirms it. It depends on Wi-Fi and the TX1, so keep a physical way to cut power.
-- **Handing control to the agent:** press Share on the Xbox, or Arm in the Robot panel (Controls tab on a phone). Arm works with or without an Xbox, but fails if the Xbox was used in the last 2 seconds.
+- **Handing control to the agent:** press Share on the Xbox, or **Take control** in the Robot panel (Controls tab on a phone). The button works with or without an Xbox, but fails if the Xbox was used in the last 2 seconds.
+- **Spoken commands need neither.** With no Xbox connected, a spoken drive or arm command takes control by itself, also right after power-on, unless someone is using the joystick (or did in the last 2 seconds) or the E-stop is latched. "Take control" does the same as the button, also with an idle Xbox connected; "release control" gives it up. The phrase can be changed under **Settings**, next to the wake word; "take control" itself always works. These work typed as well.
 - **Closing the page** or losing Wi-Fi changes nothing: he keeps control, finishes what he was told to do and goes on taking voice commands.
 - **Taking it back:** move a stick, press Share, or press Release. An Xbox that connects or wakes up also takes control.
 - **Losing the Xbox** while the agent is driving does not stop the base.
@@ -35,8 +36,8 @@ See `README-agent-os.md` for full details.
 - **Other wording** ("scoot ahead a touch") goes to the local model. It shows how it read the request and waits for "go".
 - **Not supported yet:** distances, angles, destinations and conditions ("if the path is clear"). It says so and does not move.
 - **While the agent moves the robot by itself** (chat commands), the trainer saves its progress and exits, which frees its CPU and RAM, and the object detector and idle learning are paused. Training continues from its last finished step. This lasts until 15 seconds after its last movement, or as soon as a person takes over. The camera stream and llama-server keep running. Driving with the Xbox, the built-in joystick or the web controls does not affect training.
-- **Interrupting the agent:** using any web drive or arm button, or Stop, while the agent is moving ends its plan and gives you control. It refuses motion commands until you press Resume, say "resume", or hand over again with Arm or Share. The old plan does not continue. Typing "stop" in chat only ends the plan.
-- **Choosing the camera:** with more than one camera connected, a **Camera** menu appears on the Controls page. USB cameras can be plugged in while the agent runs. The choice is kept over restarts and in another USB port. If the chosen camera is missing he has no picture until it is back or you choose another; he does not switch by himself. The microphone is separate from this choice.
+- **Interrupting the agent:** using any web drive or arm button, or Stop, while the agent is moving ends its plan and gives you control. It refuses motion commands until you press Resume, say "resume", or hand over again with **Take control** or Share. The old plan does not continue. Typing "stop" in chat only ends the plan.
+- **Choosing the camera:** pick it under **Settings**. USB cameras can be plugged in while the agent runs. The choice is kept over restarts and in another USB port. If the chosen camera is missing he has no picture until it is back or you choose another; he does not switch by himself. The microphone is separate from this choice.
 
 - **Recording your driving:** while a person drives with the Xbox, the built-in joystick or the web controls, camera frames and commands are saved 5 times a second under `~/ssd-weights/driving`. The agent's own motion is not recorded. Nothing is trained on by itself: open the **Training** page, tap a picture to play the drive, then **Queue for training** or **Delete**. Queued drives train together in one low-priority `drive_learn` job on a separate `driving` index: camera view in, next move out. Canceling the job takes its drives out of the queue. When the recordings reach 4 GB (`ROBOT_RECORD_MAX_MB`), the oldest are deleted, trained ones first; queued ones are kept. The checkbox in the Robot panel turns recording off. Nothing uses the `driving` index to drive yet.
 - Nothing checks for obstacles.
@@ -60,7 +61,7 @@ Test without hardware: `python3 jetson-native/test_robot_service.py`
 
 Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once (without sudo). It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.
 
-- Say the wake word: "Twisty, drive forward for two seconds". Or say "Twisty", then the rest within 8 seconds. The wake word can be changed on the Controls tab. When a sentence is ignored because he misheard his name, tap "I said Twisty" next to it: he remembers that mishearing and acts on the sentence.
+- Say the wake word: "Twisty, drive forward for two seconds". Or say "Twisty", then the rest within 8 seconds. The wake word can be changed on the Settings tab. When a sentence is ignored because he misheard his name, tap "I said Twisty" next to it: he remembers that mishearing and acts on the sentence.
 - He acts on it right away, and what he heard appears in chat as your message. "Heard right" grades it. "Fix" corrects it afterwards, with the option to correct the same mishearing every time and to send it again. "Don't train on this" keeps the message, its reply and its ratings out of the training data. "Fix" and "Don't train on this" work on typed messages too.
 - Excluding a message does not change weights that were already trained on it.
 - The wake word may be anywhere in a sentence, and any word that sounds close to it counts ("whiskey" for Twisty, "rosy" for Rosie). This works for whatever wake word is set.
@@ -78,15 +79,15 @@ A noisy robot can drown out your voice. Do not rely on speech as the only way to
 
 `bash jetson-native/run.sh` starts the agent in the background and returns when it is ready. It keeps running when you close the SSH session, and does not need an open web page. `run.sh stop`, `run.sh status` and `run.sh log` do what they say; the output is in `~/ssd-weights/agent.log`. `run.sh --foreground` runs it in the terminal instead.
 
-`run.sh autostart on` makes it start when the TX1 powers on, `autostart off` undoes that; both are also in the update panel under **Advanced**. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes Arm or Share.
+`run.sh autostart on` makes it start when the TX1 powers on, `autostart off` undoes that; both are also in the update panel under **Advanced**. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes **Take control**, a spoken command or Share.
 
-**Shut down TX1**, at the bottom of the Controls page, stops the agent and switches the TX1 off cleanly. Use it before cutting the power. It needs `sudo` without a password.
+**Shut down TX1**, at the bottom of the Settings page, stops the agent and switches the TX1 off cleanly. Use it before cutting the power. It needs `sudo` without a password.
 
 He also keeps control of the base when the page is closed, until **Release**, the Xbox or the joystick takes it back.
 
 ## Updates from the web UI
 
-**Check for updates** on the Controls page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten. When only the web page, the robot base files, tests or documentation changed, the button says **Update without a restart**: the agent keeps running and the page reloads.
+**Check for updates** on the Settings page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten. When only the web page, the robot base files, tests or documentation changed, the button says **Update without a restart**: the agent keeps running and the page reloads.
 
 The same button also pulls `robot-base-controller`, expected next to this repo (or set `ROBOT_BASE_REPO`). Tick **Mega firmware** to compile it and flash the Mega; it is ticked already when the board has an older version, and otherwise under **Advanced** with the setup scripts. If compiling fails, the board keeps what it has. This needs `arduino-cli`, and the wheelbase may have to be unplugged and plugged back in afterwards.
 

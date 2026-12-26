@@ -126,7 +126,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 #tmToggleBtn { margin-left: auto; }
 #trainPaneBtn.on { outline: 2px solid #9be7b5; }
 /* Phone layout: the page itself never scrolls. The live video stays pinned at the top,
-   one compact tab bar (Chat | Training | Controls) sits under it, and the selected tab
+   one compact tab bar (Chat | Training | Controls | Settings) sits under it, and the selected tab
    gets the rest of the screen. Chat is the default tab. */
 @media (max-width: 719px) {
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -165,7 +165,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-training #sendRow, body.phone-tab-training .right > .small { display: none !important; }
   body.phone-tab-training #trainMonitor, body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; margin-top: 6px !important; }
 
-  /* Controls tab: status, detector actions, chat tools, drawers, and model pickers. */
+  /* Controls tab: status, detector actions, robot panel and chat tools. */
   /* One scroller for the whole tab. display:contents lets the video and the tab bar stick
      to the top of it while the status, robot panel and settings scroll underneath. */
   body.phone-tab-controls .wrap { overflow-y: auto; -webkit-overflow-scrolling: touch; padding-top: 0; }
@@ -174,16 +174,20 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls .video { position: sticky; top: 0; z-index: 7; border-radius: 0; }
   body.phone-tab-controls .phonetabs { position: sticky; top: 28vh; z-index: 7; margin: 0; }
   body.phone-tab-controls #voiceLine { display: none !important; }
-  body.phone-tab-chat #speechRow, body.phone-tab-training #speechRow { display: none !important; }
-  body.phone-tab-chat #cameraRow, body.phone-tab-training #cameraRow { display: none !important; }
   body.phone-tab-controls .pills, body.phone-tab-controls #robotPanel { margin: 0; }
   body.phone-tab-controls #trainMonitor { display: none !important; }
   body.phone-tab-controls .right { flex: 0 0 auto; overflow: visible; }
-  body.phone-tab-controls #updatePanel { order: 9; margin: 8px 0 12px; }
   body.phone-tab-controls #chat, body.phone-tab-controls #sendRow { display: none !important; }
   body.phone-tab-controls .right .chatdrawer { max-height: none; }
+
+  /* Settings tab: like Training, one panel that scrolls below the video and the tabs. */
+  body.phone-tab-settings .pills, body.phone-tab-settings #detStatus, body.phone-tab-settings #voiceLine,
+  body.phone-tab-settings .right > :not(#settings) { display: none !important; }
+  body.phone-tab-settings #settings { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  body.phone-tab-settings .right .chatdrawer { max-height: none; }
+  .phonetab { padding-left: 2px; padding-right: 2px; }
 }
-/* Desktop tabs: Chat | Training at the top of the right column. The left column keeps the
+/* Desktop tabs: Chat | Training | Settings at the top of the right column. The left column keeps the
    live video and status pills. The Training Monitor (with Cancel) lives in the Training tab. */
 .desktabs { display: none; }
 #trainStrip { display: none !important; }
@@ -193,6 +197,8 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   .desktab { flex: 1 1 0; min-width: 0; padding: 7px 10px; font-size: 14px; border-radius: 8px; background: transparent; border-color: transparent; color: #c7d0d9; }
   .desktab.active { background: #263241; border-color: #3a5a80; color: #fff; font-weight: 600; }
   body.desk-tab-chat #trainMonitor { display: none !important; }
+  body.desk-tab-settings #settings { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  body.desk-tab-settings .right > :not(#settings):not(.desktabs) { display: none !important; }
   body.desk-tab-training #trainMonitor, body.desk-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 0 !important; }
   body.desk-tab-training #talkHead, body.desk-tab-training .right > .chatdrawer,
   body.desk-tab-training #idxRow, body.desk-tab-training #apiModelRow,
@@ -218,8 +224,14 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #robotArms .small { grid-column: 1 / 3; text-align: center; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
-#speechRow input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
-#speechWake { width: 90px; padding: 4px 6px; display: inline-block; }
+#settings { display: none; }
+.setcard, #settings #updatePanel { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
+.setcard strong { font-size: 14px; }
+.setrow { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+.setrow label { flex: 1 1 50%; font-size: 14px; }
+.setrow label .small { display: block; }
+.setrow input:not([type=checkbox]), .setrow select { flex: 1 1 50%; min-width: 0; width: 50%; padding: 6px 8px; }
+.setrow input[type=checkbox] { flex: none; width: 22px; height: 22px; margin: 0; }
 .fb.mine input:not([type=checkbox]) { flex: 1 1 100%; }
 .fb.mine button.mini { padding: 2px 9px; font-size: 12px; opacity: .8; }
 .fb.mine input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
@@ -247,7 +259,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
 #robotPad button, #robotArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 719px) {
-  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel, body.phone-tab-chat #updatePanel, body.phone-tab-training #updatePanel { display: none; }
+  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel, body.phone-tab-settings #robotPanel { display: none; }
 }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
@@ -264,6 +276,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <button type="button" class="phonetab" id="tabChat" role="tab" onclick="setPhoneTab('chat')">Chat</button>
     <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="setPhoneTab('training')">Training</button>
     <button type="button" class="phonetab" id="tabControls" role="tab" onclick="setPhoneTab('controls')">Controls</button>
+    <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="setPhoneTab('settings')">Settings</button>
   </div>
   <div class="pills">
     <span class="pill" id="modelPill">model: ...</span>
@@ -274,22 +287,11 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
   </div>
   <div class="small" id="detStatus"></div>
-  <div id="cameraRow" class="small" style="display:none; margin:4px 0;">
-    <label for="cameraPick">Camera</label>
-    <select id="cameraPick" onchange="cameraChoose(this.value)"></select>
-  </div>
-  <div id="speechRow" class="small" style="display:none; margin:4px 0;">
-    <label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"> Listen for</label>
-    <input id="speechWake" size="9" maxlength="30" title="The word he answers to" autocomplete="off" onchange="speechSet({wake: this.value})">
-    <label title="What he hears waits in the text box until you press Send"><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"> Check before sending</label>
-    <span id="speechLevel"><span></span></span>
-    <span id="speechInfo"></span>
-  </div>
   <div id="robotPanel">
     <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
       <strong style="font-size:14px;">Robot</strong>
       <span class="pill" id="robotPill">...</span>
-      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Arm</button>
+      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button>
       <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
       <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
@@ -324,24 +326,12 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       </div>
     </div>
   </div>
-  <div id="updatePanel">
-    <div class="row" style="margin:0; flex-wrap:wrap;">
-      <strong style="font-size:14px;">Software</strong>
-      <button class="mini" id="updCheck" onclick="updateCheck()">Check for updates</button>
-      <span class="small" id="updVersion"></span>
-    </div>
-    <div class="small" id="updLast"></div>
-    <div id="updBody"></div>
-    <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
-      <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
-      <span class="small">Do this before you switch its power off.</span>
-    </div>
-  </div>
 </div>
 <div class="right">
   <div class="desktabs" id="deskTabs" role="tablist">
     <button type="button" class="desktab" id="deskTabChat" role="tab" onclick="setDesktopTab('chat')">Chat</button>
     <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
+    <button type="button" class="desktab" id="deskTabSettings" role="tab" onclick="setDesktopTab('settings')">Settings</button>
   </div>
   <div id="trainMonitor" style="margin-top:10px; background:#12161b; border:1px solid #2c3642; border-radius:10px; padding:10px 12px;">
     <div class="row tmhead" style="margin:0 0 8px 0; flex-wrap:wrap;">
@@ -388,15 +378,25 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       </div>
     </div>
   </div>
-  <div class="row" id="talkHead">
-    <span class="pill" id="ctxPill">Context: 0 msgs</span>
-    <button class="mini" id="chatsBtn" onclick="toggleChats()">Chats</button>
-    <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
-    <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
-    <button class="mini" id="apiKeysBtn" onclick="toggleKeys()">API keys</button>
-    <button class="mini" id="reviewBtn" onclick="toggleReview()" title="Go to the photos on the Training page">Review</button>
-  </div>
-  <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
+  <div id="settings">
+    <div class="setcard">
+      <strong>Voice</strong>
+      <div class="small" id="speechNone">Plug in a USB microphone, or a USB camera that has one, to talk to him.</div>
+      <div id="speechRow" style="display:none">
+        <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
+        <div class="setrow"><label for="speechWake">Wake word<span class="small">What he answers to</span></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
+        <div class="setrow"><label for="speechTake">Control phrase<span class="small">Say it after the wake word to give him control of the base</span></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
+        <div class="setrow"><label for="speechCheck">Check before sending<span class="small">What he hears waits in the text box until you press Send</span></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
+        <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
+      </div>
+    </div>
+    <div class="setcard">
+      <strong>Camera</strong>
+      <div class="setrow" id="cameraRow"><label for="cameraPick">Use</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
+    </div>
+    <div class="setcard">
+      <div class="row" style="margin:0; flex-wrap:wrap;"><strong style="flex:1;">Models</strong>
+        <button class="mini" id="apiKeysBtn" onclick="toggleKeys()">API keys</button></div>
   <div class="chatdrawer keydrawer" id="keysPanel">
     <div class="row" style="margin:2px 4px 6px 4px;">
       <strong style="font-size:14px;">API keys</strong>
@@ -404,10 +404,6 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
       <button class="mini" onclick="toggleKeys(false)">Close</button>
     </div>
     <div id="keysList"></div>
-  </div>
-  <div class="row" id="trainStrip" style="display:none; flex-wrap: wrap; padding: 6px 8px; border: 1px solid #8a6d1f; border-radius: 8px; background: #2a2414;">
-    <span class="small" id="trainStripText" style="color:#f0d27a; flex: 1;"></span>
-    <button class="mini bad" id="cancelTrainBtn" onclick="cancelTraining()">Cancel training</button>
   </div>
   <div class="row" id="idxRow">
     <label class="small" for="idx">Weight index</label>
@@ -419,6 +415,33 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <input id="apiModelCustom" placeholder="custom model id" style="display:none" autocomplete="off">
     <button class="mini" id="apiModelUse" style="display:none" onclick="saveCustomApiModel()">Use</button>
     <span class="small" id="modelSelStatus"></span>
+  </div>
+    </div>
+  <div id="updatePanel">
+    <div class="row" style="margin:0; flex-wrap:wrap;">
+      <strong style="font-size:14px;">Software</strong>
+      <button class="mini" id="updCheck" onclick="updateCheck()">Check for updates</button>
+      <span class="small" id="updVersion"></span>
+    </div>
+    <div class="small" id="updLast"></div>
+    <div id="updBody"></div>
+    <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
+      <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
+      <span class="small">Do this before you switch its power off.</span>
+    </div>
+  </div>
+  </div>
+  <div class="row" id="talkHead">
+    <span class="pill" id="ctxPill">Context: 0 msgs</span>
+    <button class="mini" id="chatsBtn" onclick="toggleChats()">Chats</button>
+    <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
+    <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
+    <button class="mini" id="reviewBtn" onclick="toggleReview()" title="Go to the photos on the Training page">Review</button>
+  </div>
+  <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
+  <div class="row" id="trainStrip" style="display:none; flex-wrap: wrap; padding: 6px 8px; border: 1px solid #8a6d1f; border-radius: 8px; background: #2a2414;">
+    <span class="small" id="trainStripText" style="color:#f0d27a; flex: 1;"></span>
+    <button class="mini bad" id="cancelTrainBtn" onclick="cancelTraining()">Cancel training</button>
   </div>
   <div id="chat"></div>
   <div id="voiceLine" class="small"><span class="bar"><span></span></span><span id="voiceText"></span>
@@ -698,7 +721,6 @@ function runDetect() {
       if (st) st.innerText = 'Detect failed: ' + e;
     });
 }
-// The choice appears when there is more than one camera, or the chosen one is missing.
 var cameraSig = '';
 function cameraLoad() {
   if (agentStopped || document.hidden) return;
@@ -715,7 +737,7 @@ function cameraLoad() {
       pick.appendChild(o);
     });
     if (!known) pick.selectedIndex = -1;
-    document.getElementById('cameraRow').style.display = s.cameras.length > 1 || (s.cameras.length && !known) ? '' : 'none';
+    document.getElementById('cameraRow').style.display = s.cameras.length ? '' : 'none';
   }).catch(function() {});
 }
 function cameraChoose(id) {
@@ -2433,24 +2455,24 @@ window.addEventListener('resize', function() {
   if (storedTrainPane() === null) applyTrainPane(!trainPaneIsPhone());
 });
 
-// Phone tabs (Chat | Training | Controls). Switching tabs only changes what is displayed;
+// Phone tabs (Chat | Training | Controls | Settings). Switching tabs only changes what is displayed;
 // it never starts, stops, pauses, or disables training or idle learning.
 var PHONE_TAB_KEY = 'tx1PhoneTab';
 var phoneTabCurrent = 'chat';
 function storedPhoneTab() {
   try {
     var v = localStorage.getItem(PHONE_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'controls') return v;
+    if (v === 'chat' || v === 'training' || v === 'controls' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setPhoneTab(tab, save) {
-  if (tab !== 'training' && tab !== 'controls') tab = 'chat';
+  if (tab !== 'training' && tab !== 'controls' && tab !== 'settings') tab = 'chat';
   phoneTabCurrent = tab;
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-controls ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-controls ', ' ').replace(' phone-tab-settings ', ' ');
   b.className = (cls + 'phone-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'tabChat', training: 'tabTraining', controls: 'tabControls'};
+  var ids = {chat: 'tabChat', training: 'tabTraining', controls: 'tabControls', settings: 'tabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -2469,7 +2491,7 @@ function setPhoneTab(tab, save) {
     if (chat) chat.scrollTop = chat.scrollHeight;
   }
 }
-// Opening Chats or API keys always lands on the Controls tab on phones,
+// Opening Chats lands on the Controls tab on phones and API keys on the Settings tab,
 // where those drawers are shown.
 function phoneShowControlsForDrawer() {
   if (trainPaneIsPhone() && phoneTabCurrent !== 'controls') setPhoneTab('controls');
@@ -2485,7 +2507,8 @@ function phoneShowControlsForDrawer() {
         if (name === 'toggleChats') wasOpen = !!drawerOpen;
         if (name === 'toggleKeys') wasOpen = !!keysOpen;
         var opening = (force === undefined) ? !wasOpen : !!force;
-        if (opening) phoneShowControlsForDrawer();
+        if (opening && name === 'toggleKeys') { setPhoneTab('settings', trainPaneIsPhone()); setDesktopTab('settings', !trainPaneIsPhone()); }
+        else if (opening) phoneShowControlsForDrawer();
         return orig.apply(this, arguments);
       };
     })(names[i]);
@@ -2493,22 +2516,22 @@ function phoneShowControlsForDrawer() {
 })();
 setPhoneTab(storedPhoneTab(), false);
 
-// Desktop tabs (Chat | Training) in the right column. Switching tabs only changes what is
+// Desktop tabs (Chat | Training | Settings) in the right column. Switching tabs only changes what is
 // displayed; it never starts, stops, pauses, or disables training or idle learning.
 var DESK_TAB_KEY = 'tx1DesktopTab';
 function storedDesktopTab() {
   try {
     var v = localStorage.getItem(DESK_TAB_KEY);
-    if (v === 'chat' || v === 'training') return v;
+    if (v === 'chat' || v === 'training' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setDesktopTab(tab, save) {
-  if (tab !== 'training') tab = 'chat';
+  if (tab !== 'training' && tab !== 'settings') tab = 'chat';
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-settings ', ' ');
   b.className = (cls + 'desk-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'deskTabChat', training: 'deskTabTraining'};
+  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', settings: 'deskTabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -2738,7 +2761,7 @@ function voiceTeach() {
 function voiceStatus(s) {
   var name = (s.wake || '').charAt(0).toUpperCase() + (s.wake || '').slice(1);
   var q = '\u201c' + s.heard + '\u201d ';
-  if (!s.on) return 'Voice is off. Turn it on under Controls.';
+  if (!s.on) return 'Voice is off. Turn it on under Settings.';
   if (s.note) return 'Voice: ' + s.note;
   if (s.state === 'loading') return 'Voice: getting ready...';
   if (s.state !== 'listening') return 'Voice: starting...';
@@ -2758,6 +2781,7 @@ function speechPoll() {
   if (agentStopped) return;
   fetch('/api/speech/status').then(function(r) { return r.json(); }).then(function(s) {
     document.getElementById('speechRow').style.display = s.mic ? '' : 'none';
+    document.getElementById('speechNone').style.display = s.mic ? 'none' : '';
     document.getElementById('voiceLine').style.display = s.mic ? 'flex' : 'none';
     voiceItem(s.item || null);
     if (!s.mic) return;
@@ -2765,6 +2789,8 @@ function speechPoll() {
     document.getElementById('speechCheck').checked = !s.auto;
     var wake = document.getElementById('speechWake');
     if (document.activeElement !== wake) wake.value = s.wake;
+    var take = document.getElementById('speechTake');
+    if (document.activeElement !== take) take.value = s.take;
     document.getElementById('voiceLine').querySelector('.bar span').style.width = (s.level || 0) + '%';
     document.getElementById('voiceText').innerText = voiceStatus(s);
     var teach = document.getElementById('voiceName');

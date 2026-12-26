@@ -207,6 +207,17 @@ check("wake word can change", lis.configure({"wake": " Rosie! "})["ok"] and say(
       and say("twisty turn left") is None and new().wake == "rosie")
 check("bad wake words are refused", not lis.configure({"wake": "a"})["ok"] and not lis.configure({"wake": "1 2"})["ok"] and lis.wake == "rosie")
 lis.configure({"wake": "twisty"})
+cmd = lambda t: (speech.robot_language.parse(t) or {}).get("cmd")
+check("the control phrase can change", lis.configure({"take": " Over to you! "})["ok"] and cmd("over to you") == "take" and lis.status()["take"] == "over to you"
+      and cmd("take control") == "take" and cmd("over to him") is None)
+check("it is kept over a restart", speech.Listener(lambda a, b: None) and speech.robot_language.TAKE[0] == "over to you")
+bad = ["stop", "turn left", "go", "e-stop", "raise your arm", "never mind", "resume", "release", "", "one two three four five"]
+check("phrases that mean something else are refused", not any(lis.configure({"take": t})["ok"] for t in bad) and cmd("over to you") == "take")
+lis._knows = lambda w: w != "xyzzy"
+check("so are words the model can't hear", "xyzzy" in lis.configure({"take": "xyzzy now"})["error"])
+lis._knows = None
+lis.configure({"take": "take control"})
+check("the old phrase is gone after a change", cmd("over to you") is None)
 
 # ---- plugging in and out
 class Fake(object):

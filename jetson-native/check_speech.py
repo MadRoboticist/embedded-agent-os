@@ -177,7 +177,7 @@ def main():
         ok("Working: %d of %d sentences were meant for %s. Start the agent and talk to him." % (understood, heard, w))
         return 0
     if heard:
-        fail("He hears words but not his wake word.", "Speak closer and start with \"%s\". You can change the wake word on the Controls page." % w)
+        fail("He hears words but not his wake word.", "Speak closer and start with \"%s\". You can change the wake word on the Settings page." % w)
     fail("No words were recognized.", "If step 3 showed a warning, fix that first. Otherwise speak closer to the microphone.")
 
 

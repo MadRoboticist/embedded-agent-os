@@ -84,7 +84,7 @@ check("no 'Training: off' label", "Training: off" not in srv)
 check("no 'Training: on' label", "Training: on" not in srv)
 
 # Phone tabs
-for tid in ("phoneTabs", "tabChat", "tabTraining", "tabControls"):
+for tid in ("phoneTabs", "tabChat", "tabTraining", "tabControls", "tabSettings"):
     check("phone tab bar has %s" % tid, ('id="%s"' % tid) in srv)
 check("tab bar shown only on phones", ".phonetabs { display: none; }" in style and ".phonetabs { display: flex;" in mobile)
 check("phone tab remembered in localStorage", "localStorage.setItem(PHONE_TAB_KEY, tab)" in srv and "localStorage.getItem(PHONE_TAB_KEY)" in srv)
@@ -98,12 +98,15 @@ check("Controls tab hides chat and input", "body.phone-tab-controls #chat, body.
 tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
 check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
 check("opening Chats/API keys/Review on phone goes to Controls tab", "phoneShowControlsForDrawer" in srv)
+settings = srv.split('<div id="settings">', 1)[1].split('id="talkHead"', 1)[0]
+for sid in ("speechWake", "speechTake", "cameraPick", "apiKeysBtn", "idxRow", "apiModelRow", "updCheck", "powerBtn"):
+    check("Settings has %s" % sid, 'id="%s"' % sid in settings and srv.count('id="%s"' % sid) == 1)
 check("video cannot be squashed to 0 on short landscape screens", ".video { flex-shrink: 0; }" in style)
 check("old phone Controls panel removed", "controlsPanel" not in srv and "phoneBar" not in srv)
 
 
 # Desktop Chat | Training tabs
-for tid in ("deskTabs", "deskTabChat", "deskTabTraining"):
+for tid in ("deskTabs", "deskTabChat", "deskTabTraining", "deskTabSettings"):
     check("desktop tab bar has %s" % tid, ('id="%s"' % tid) in srv)
 desk = ""
 m2 = re.search(r"@media \(min-width: 720px\) \{\n  \.desktabs(.*?\n)\}\n", style, re.S)

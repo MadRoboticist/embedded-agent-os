@@ -69,7 +69,7 @@ W at full speed|W slowly lower your arms|W raise your left arm|W raise your righ
 W move your left arm up|W move your right arm down|W test your wheels|W move your wheels|W test your arms
 W wave your right arm|and then turn left|then turn right|and then back up|then wait two seconds|for four seconds
 for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
-W speed up|W resume|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
+W speed up|W resume|W take control|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
 """
 
 _STOP = re.compile(r"\b(?:stop|halt|freeze|whoa)\b")
@@ -210,6 +210,8 @@ class Recognizer(object):
         if missing:
             raise ValueError("The speech model does not know the word \"%s\". Choose another wake word." % missing[0])
         phrases = [re.sub(r"\bW\b", wake, p.strip()) for p in PHRASES.replace("\n", "|").split("|") if p.strip()]
+        self.knows = lambda word: model.vosk_model_find_word(word) >= 0
+        extra = [p for p in extra if all(self.knows(w) for w in p.split())]
         self._wake = wake
         self._open = vosk.KaldiRecognizer(model, RATE)
         self._open.SetWords(True)
@@ -267,7 +269,7 @@ def post_chat(port, text, heard):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "speed", "resume", "halt")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "speed", "resume", "halt", "take", "release")
 
 
 class Listener(object):
@@ -311,6 +313,8 @@ class Listener(object):
         self._missed = ""               # the last ignored sentence
         self.volume = cfg["volume"] if type(cfg.get("volume")) is int and 0 < cfg["volume"] <= 100 else None
         self._use_wake(str(cfg.get("wake") or WAKE))
+        self._knows = None              # asks the speech model about a word, once it is loaded
+        robot_language.TAKE[0] = robot_language.take_phrase(cfg.get("take"))[0] or "take control"
 
     def _use_wake(self, wake):
         self.wake = wake
@@ -335,7 +339,7 @@ class Listener(object):
         try:
             with open(SETTINGS + ".tmp", "w") as f:
                 json.dump({"on": self.on, "auto": self.auto, "wake": self.wake, "fixes": self.fixes,
-                           "volume": self.volume, "names": self.names}, f)
+                           "volume": self.volume, "names": self.names, "take": robot_language.TAKE[0]}, f)
             os.replace(SETTINGS + ".tmp", SETTINGS)
         except (OSError, IOError) as e:
             return {"ok": False, "error": "Could not save the setting: %s" % e}
@@ -495,7 +499,18 @@ class Listener(object):
         return {"ok": True}
 
     def configure(self, data):
-        """Settings from the web UI: on, auto, wake."""
+        """Settings from the web UI: on, auto, wake, take (the phrase that gives him control)."""
+        if "take" in data:
+            take, why = robot_language.take_phrase(data["take"])
+            knows = self._knows
+            unknown = [w for w in (take or "").split() if knows and not knows(w)]
+            if unknown:
+                why = "The speech model does not know the word \"%s\". Choose another phrase." % unknown[0]
+            if why:
+                return {"ok": False, "error": why}
+            if take != robot_language.TAKE[0]:
+                robot_language.TAKE[0] = take
+                self._reload = True
         if "wake" in data:
             wake = " ".join(re.sub(r"[^a-z' ]", " ", str(data["wake"]).lower()).split())
             if not 3 <= len(wake) <= 30 or len(wake.split()) > 3:
@@ -535,7 +550,7 @@ class Listener(object):
         return {"on": self.on, "mic": self.mic, "level": self.level, "heard": self.heard, "note": self.note,
                 "state": self.state, "talking": self.talking, "result": self.result,
                 "ago": round(time.monotonic() - self._result_at, 1) if self.result else None,
-                "wake": self.wake, "auto": self.auto, "item": item}
+                "wake": self.wake, "take": robot_language.TAKE[0], "auto": self.auto, "item": item}
 
     def _sender(self, lane):
         while not self._quit.is_set():
@@ -566,7 +581,9 @@ class Listener(object):
                         raise RuntimeError("Speech is not installed. " + SETUP)
                     self._reload = False
                     self.state = "loading"
-                    recognizer = Recognizer(self.wake, [t for t in self.fixes.values() if _is_command(t)])
+                    recognizer = Recognizer(self.wake, [t for t in self.fixes.values() if _is_command(t)]
+                                            + [robot_language.TAKE[0], self.wake + " " + robot_language.TAKE[0]])
+                    self._knows = getattr(recognizer, "knows", None)
                 self._listen(mic[0], recognizer)
                 if self._reload:
                     recognizer = None

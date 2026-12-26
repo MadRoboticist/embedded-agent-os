@@ -10,6 +10,7 @@ The base moves on a TX1 command only while the Mega reports autonomy=1:
   - Share on the Xbox grants it.
   - arm() from the web UI grants it, with or without an Xbox. It does not depend on
     that page staying open, so the agent can be commanded by voice alone.
+  - A spoken motion command does the same as arm() while no Xbox is connected.
 Losing the Xbox does not end it. An Xbox connecting or waking up does.
 
 Every motion has an end time, so nothing keeps driving because a caller vanished.
@@ -226,7 +227,7 @@ class RobotService(object):
         elif self._flag("autonomy") and now >= self._release_until:
             self._note = "Share handed control to the agent"
         if not self._flag("autonomy"):
-            self._paused = False       # getting control back takes Arm or Share, which is a restart signal
+            self._paused = False       # getting control back takes "take control" or Share, which is a restart signal
             if motion_priority.held():
                 motion_priority.end_hold()
         blocked = self._blocked(now)
@@ -311,8 +312,8 @@ class RobotService(object):
             return p
         if not self._flag("autonomy"):
             if self._flag("xbox"):
-                return "The Xbox has control. Press Share on it, or Arm here, to hand over."
-            return "The base is not armed. Press Arm in the Robot panel."
+                return "The Xbox has control. Press Share on it, or say \"%s\"." % robot_language.TAKE[0]
+            return "I don't have control of the base. Press Take control in the Robot panel, or say \"%s\"." % robot_language.TAKE[0]
         return None
 
     def _drive_blocked(self, now):
@@ -427,10 +428,10 @@ class RobotService(object):
         if self._wait(lambda: not self._flag("estop"), 1.0):
             with self._lock:
                 self._note = "E-stop cleared"
-            return {"ok": True, "message": "E-stop cleared. The base is not armed."}
+            return {"ok": True, "message": "E-stop cleared. The agent does not have control yet."}
         return {"ok": False, "error": "The Mega kept the E-stop. Check that all sticks are centered."}
 
-    def arm(self):
+    def arm(self, by="The agent took control from the web UI"):
         """Ask for autonomy. The Mega refuses while the Xbox is in use."""
         with self._lock:
             now = time.monotonic()
@@ -446,15 +447,26 @@ class RobotService(object):
             token = self._token = uuid.uuid4().hex
         if self._wait(lambda: self._confirmed and self._token == token, 1.0):
             with self._lock:
-                self._note = "Armed from the web UI"
-            return {"ok": True, "message": "Armed."}
+                self._note = by
+            return {"ok": True, "message": "I have control."}
         with self._lock:
             if self._token == token:
-                self._release("Arming failed")
+                self._release("Could not take control")
             if self._flag("xbox"):
                 return {"ok": False, "error": "Refused: someone is using the Xbox controller. "
-                                              "Leave it alone for 2 seconds, then press Arm again."}
+                                              "Leave it alone for 2 seconds, then try again."}
         return {"ok": False, "error": "The Mega did not grant control. Check that all sticks are centered."}
+
+    def arm_by_voice(self):
+        """Take control for a spoken command when no Xbox is connected. Returns why that failed, or None.
+        The Mega refuses while the joystick is in use."""
+        with self._lock:
+            now = time.monotonic()
+            if self._flag("autonomy") or self._problem(now) or self._flag("xbox"):
+                return None             # nothing to do, or run_plan() says why not
+        res = self.arm("Took control for a spoken command")
+        with self._lock:
+            return None if res["ok"] or self._flag("autonomy") else res["error"]
 
     def disarm(self):
         """Give up control, whether Share or the web UI granted it."""
@@ -573,6 +585,10 @@ def run_command(service, cmd):
         res = service.halt()
     elif cmd["cmd"] == "resume":
         res = service.resume()
+    elif cmd["cmd"] == "take":
+        res = service.resume() if service.paused() else service.arm("The agent was told to take control")
+    elif cmd["cmd"] == "release":
+        res = service.disarm()
     elif cmd["cmd"] == "speed":
         if "to" in cmd:
             dial = round(cmd["to"] * robot_base.MAX_DIAL)

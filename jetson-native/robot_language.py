@@ -35,7 +35,14 @@ _ESTOP = re.compile(r"^(?:e[- ]?stop|emergency stop)$")
 _HALT = re.compile(r"^(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right|it|everything"
                    r"|(?:your |the )?(?:wheels|arms)))?$")
 
-_RESUME = re.compile(r"^(?:resume|continue|carry on|restart|start again|take (?:over|control)|you have control|you (?:can|may) (?:move|drive)(?: again)?|resume (?:control|moving|driving))$")
+_RESUME = re.compile(r"^(?:resume|continue|carry on|restart|start again|you (?:can|may) (?:move|drive)(?: again)?|resume (?:control|moving|driving))$")
+
+# Control of the base. Not called "arm", because he has arms.
+_OF = r"(?: of (?:yourself|the (?:robot|base|wheels)))?"
+_TAKE = re.compile(r"^(?:take (?:over|(?:back )?control%s)|you have control)$" % _OF)
+_GIVE = re.compile(r"^(?:release(?: (?:control%s|the (?:base|robot)|yourself))?|give up control%s)$" % (_OF, _OF))
+
+TAKE = ["take control"]     # what the operator chose to say for it; the words above work too
 
 _SET_SPEED = re.compile(r"^(?:set|change) (?:your |the )?(?:driving |wheel )?speed to (.+)$|^(?:use|go to) speed (\d+)$")
 _FASTER = re.compile(r"^(?:(?:go|drive|move) )?(?:a (?:little|bit) )?(faster|slower)$|^(speed up|slow down)(?: a (?:little|bit))?$")
@@ -91,6 +98,24 @@ EXAMPLE = "Try something like \"drive forward slowly for 2 seconds, then turn le
 def _clean(text):
     text = str(text or "").lower().replace(u"\u2019", "'")
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _core(text):
+    return _TAIL.sub("", _LEAD.sub("", text)).strip()
+
+
+def take_phrase(text):
+    """(phrase, "") if text can be the phrase that gives him control, else (None, why not)."""
+    text = " ".join(re.sub(r"[^a-z' ]", " ", _clean(text)).split())
+    core = _core(text)
+    if len(core) < 3 or len(text) > 30 or len(text.split()) > 4:
+        return None, "The phrase must be 1 to 4 words, 3 to 30 letters."
+    if _TAKE.match(core):
+        return text, ""
+    if parse(text + " ") is not None and core != _core(TAKE[0]) or answer(core) is not None \
+            or re.search(r"\b(?:stop|halt|freeze|whoa|cancel|never ?mind)\b", text):
+        return None, "\"%s\" already means something else to him. Choose another phrase." % text
+    return text, ""
 
 
 def _number(word):
@@ -225,7 +250,7 @@ def describe(steps):
 
 def parse(text):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "halt", "resume", "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
+    "estop", "halt", "resume", "take", "release", "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
     "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -235,13 +260,17 @@ def parse(text):
         if not _ASK.match(text) or not text.endswith("?"):
             return None
     text = text.rstrip(".!? ")
-    core = _TAIL.sub("", _LEAD.sub("", text)).strip()
+    core = _core(text)
     if _ESTOP.match(core):
         return {"cmd": "estop"}
     if _HALT.match(core):
         return {"cmd": "halt"}
     if _RESUME.match(core):
         return {"cmd": "resume"}
+    if _TAKE.match(core) or core == _core(TAKE[0]):
+        return {"cmd": "take"}
+    if _GIVE.match(core):
+        return {"cmd": "release"}
     m = _SET_SPEED.match(core)
     if m:
         return _speed(m.group(1) or m.group(2))

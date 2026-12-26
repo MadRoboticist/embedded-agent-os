@@ -459,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
         if svc is None:
             return False
         text = str(data.get("message") or data.get("text") or "")
-        reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")))
+        reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard")))
         if reply is None:
             return False
         note_activity()
@@ -1661,7 +1661,7 @@ def robot_plan_waiting():
     return p is not None and time.monotonic() < p[1]
 
 
-def robot_chat_reply(svc, text, for_api=False):
+def robot_chat_reply(svc, text, for_api=False, spoken=False):
     """Returns (reply, how), or (None, None) if the message is not for the robot."""
     pending, ROBOT_PENDING[0] = ROBOT_PENDING[0], None
     if pending is not None and time.monotonic() < pending[1]:
@@ -1669,10 +1669,14 @@ def robot_chat_reply(svc, text, for_api=False):
         if yes is not None:
             if not yes:
                 return "OK, I won't move.", "direct command"
-            return robot_service.run_command(svc, {"cmd": "plan", "steps": pending[0]}), "confirmed plan"
+            why = svc.arm_by_voice() if spoken else None
+            return why or robot_service.run_command(svc, {"cmd": "plan", "steps": pending[0]}), "confirmed plan"
     cmd = robot_language.parse(text)
     if cmd is None or (cmd["cmd"] in ("ask", "refuse") and for_api) or (cmd["cmd"] == "resume" and not svc.paused()):
         return None, None
+    why = svc.arm_by_voice() if spoken and cmd["cmd"] in ("plan", "ask") else None
+    if why:
+        return why, "direct command"
     if cmd["cmd"] != "ask":
         return robot_service.run_command(svc, cmd), "direct command"
     why = svc.why_blocked()
