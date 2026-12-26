@@ -113,29 +113,34 @@ check("and that he waits for the rest", last()[0] == "name")
 say("turn left")
 check("and that it was sent", last() == ("sent", "turn left"))
 for t, want in (("whiskey lower your left arm", "lower your left arm"), ("twisted what do you see", "what do you see"),
-                ("whiskey reverse", "reverse"), ("whiskey bottle", None), ("some whiskey for the road", None)):
-    check("misheard name: %r" % t, say(t) == want)
-for t, want in (("here twisty drive forward for four seconds", "drive forward for 4 seconds"), ("oh here twisty turn left", "turn left"),
-                ("uh whiskey turn left", "turn left"), ("here twisty", None), ("don't let twisty drive forward", None),
-                ("why did twisty turn left", None), ("if twisty turns left", None), ("here we drive forward", None)):
+                ("whiskey reverse", "reverse"), ("whiskey bottle", None), ("misty turn left", "turn left"),
+                ("twenty turn left", None), ("this is the best pizza", None), ("first turn left", None),
+                ("here twisty drive forward for four seconds", "drive forward for 4 seconds"),
+                ("i was thinking that twisty should tell me a joke", "should tell me a joke"),
+                ("so i said hey twisty turn left", "turn left"), ("we drank a lot of whiskey in the old bar", None),
+                ("here twisty", None), ("here we drive forward", None),
+                ("don't let twisty drive forward", "don't let twisty drive forward"),
+                ("why did twisty turn left", "why did twisty turn left")):
     lis._attention = 0
-    check("words before the name: %r" % t, say(t) == want)
-say("whisper twisty turn left")
-check("a new word before the name can be taught", lis.teach_name()["ok"] and last() == ("sent", "turn left")
-      and say("whisper twisty turn right") == "turn right")
-lis.names = {}
+    check("name in: %r" % t, say(t) == want, lis.status())
+    lis._attention = 0
+check("questions and don'ts about him are no commands", not any(
+    robot_language.parse(t) and robot_language.parse(t)["cmd"] == "plan" for t in ("don't let twisty drive forward", "why did twisty turn left")))
+check("in mid sentence a sound-alike needs the second pass",
+      say("we want whiskey to tell a joke", "[unk] twisty [unk]", "to tell a joke") == "to tell a joke")
+for wake, near, far in (("jarvis", "service turn left", "just turn left"), ("rosie", "rosy turn left", "really turn left"),
+                        ("computer", "commuter turn left", "come turn left"), ("hey robot", "hey robert turn left", "hey there turn left")):
+    lis._use_wake(wake)
+    check("other wake word: %s" % wake, say(near) == "turn left" and say(far) is None and say("ok %s turn left" % wake) == "turn left")
 lis._use_wake("twisty")
-say("frosty lower your left arm")
+say("bamboo lower your left arm")
 check("unknown name is ignored", last()[0] == "ignored")
 check("teaching it saves it and acts on the sentence", lis.teach_name()["ok"] and last() == ("sent", "lower your left arm")
-      and not lis._now.empty() and say("frosty what do you see") == "what do you see" and say("rusty what do you see") is None)
-check("it is remembered", new().names == {"twisty": ["frosty"]} and new()._sounds_like("frosty turn left") == "turn left")
+      and not lis._now.empty() and say("bamboo what do you see") == "what do you see" and say("bagel what do you see") is None)
+check("it is remembered", new().names == {"twisty": ["bamboo"]} and new()._find("bamboo turn left")[1] == "turn left")
 say("the first thing we do")
-check("two words when the first is too common", lis.teach_name()["ok"] and lis.names["twisty"][-1] == "the first")
-say("this is the best pizza")
-check("too common is refused", "too common" in lis.teach_name()["error"] and lis.names["twisty"] == ["frosty", "the first"])
+check("too common is refused", "too common" in lis.teach_name()["error"] and lis.names["twisty"] == ["bamboo"])
 lis.names = {}
-lis._use_wake("twisty")
 bot.moving = True
 say("whiskey stop")
 check("whiskey, stop: stops too", bot.calls == ["halt"], bot.calls)

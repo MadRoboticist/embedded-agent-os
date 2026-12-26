@@ -4,8 +4,8 @@ Speech to text from a USB microphone, offline, with Vosk.
 
 Does nothing until a USB capture device shows up, and goes quiet again when it is unplugged.
 
-A sentence counts when it starts with the wake word ("Twisty" unless changed), or follows the
-wake word said alone within ATTENTION_S. It is sent like typed chat, so the same rules apply to
+What follows the wake word ("Twisty" unless changed), or something that sounds like it, counts,
+wherever it is in the sentence. So does the next sentence within ATTENTION_S if nothing follows it. It is sent like typed chat, so the same rules apply to
 motion, and it can be corrected or excluded from training on the chat message afterwards. With
 "check before sending" on it waits in the text box of the web UI instead. Two things act at once:
 
@@ -40,6 +40,7 @@ import urllib.request
 
 import chat_turns
 import robot_language
+import wake_word
 import weight_index
 
 RATE = 16000
@@ -58,19 +59,7 @@ SETUP = "Run: bash jetson-native/setup_speech.sh"
 WAKE = "twisty"
 LOG = os.path.join(weight_index.INDEX_ROOT, "speech_log.jsonl")
 MAX_FIXES = 500
-# What the recognizer makes of the wake word when it mishears it. A person can add more.
-SOUNDS_LIKE = {"twisty": ["whiskey", "whisky", "twisted", "twisting", "twist", "twist the", "twist he", "twist it", "twist a",
-                          "twister", "misty", "whisk he", "whisk the"]}
 MAX_NAMES = 30
-# Up to two of these may come before the wake word: greetings, and what a breath or a noise is heard as.
-# Not just any word: "don't let twisty drive forward" is no command.
-_LEAD = (r"(?:(?:hey|hay|hi|hello|here|hear|there|ok|okay|alright|right|so|well|now|then|and|but|oh|ah|uh|um|huh|hm|hmm|yes|yeah"
-         r"|please|a|the|in|at|it|he|her|i) ){0,2}")
-# Too common at the start of a sentence to be taken for the wake word
-COMMON = set("a an and are but can come could did do does don't for from get go good had has have he her here his how i i'm "
-             "if in is it it's just let like look make maybe my no not now of oh okay on one or our out put right see she "
-             "should so some stop take that the their then there these they this to turn up was we well were what when "
-             "where which who why will with would yeah yes you your left move drive raise lower wait".split())
 
 # What command sentences are made of. The recognizer may recombine these words.
 PHRASES = """
@@ -258,11 +247,12 @@ class Recognizer(object):
         if not text:
             return "final", "", "", ""
         said, words = self._command_pass(audio)
-        n = len(self._wake.split())
-        after = ""
-        if said.split()[:n] == self._wake.split() and len(words) >= n and res.get("result"):
+        name, after = self._wake.split(), ""
+        heard = [w["word"] for w in words]
+        at = [i for i in range(len(heard)) if heard[i:i + len(name)] == name][:1]
+        if at and res.get("result"):
             # Times of the two passes differ by an offset; both start at the first word heard.
-            cut = res["result"][0]["start"] + words[n - 1]["end"] - words[0]["start"] - 0.1
+            cut = res["result"][0]["start"] + words[at[0] + len(name) - 1]["end"] - words[0]["start"] - 0.1
             after = " ".join(w["word"] for w in res["result"] if w["start"] >= cut)
         return "final", text, said, after
 
@@ -324,10 +314,22 @@ class Listener(object):
 
     def _use_wake(self, wake):
         self.wake = wake
-        like = sorted(SOUNDS_LIKE.get(wake, []) + self.names.get(wake, []), key=len, reverse=True)
-        self._like = re.compile(r"^%s(?:%s)\b ?" % (_LEAD, "|".join(map(re.escape, like)))) if like else None
-        self._stop = re.compile(r"\b(?:%s)\b.*%s" % ("|".join(map(re.escape, [wake] + like)), _STOP.pattern))
-        self._name = re.compile(r"^%s%s\b ?" % (_LEAD, re.escape(wake)))
+    def _find(self, text, sure=False):
+        """(words before, words after) the wake word or something that sounds like it, or None.
+
+        sure: the command pass heard it too. Without that, a sound-alike only counts near the start
+        of a sentence that goes on after it."""
+        got = wake_word.find(text, self.wake, self.names.get(self.wake, ()))
+        if got is None:
+            return None
+        before, after, exact = got
+        if not exact and not sure and (len(before) > 2 or (len(after) < 2 and not _is_command(" ".join(after)))):
+            return None
+        return before, " ".join(after)
+
+    def _stops(self, text):
+        got = self._find(text) if _STOP.search(text) else None
+        return got is not None and bool(_STOP.search(got[1]))
 
     def _save(self):
         try:
@@ -349,7 +351,7 @@ class Listener(object):
             self._acted = True
             self._did("emergency stop", text)
             self._robot.estop()
-        elif (self._stop.search(text) or (time.monotonic() < self._attention and _STOP.search(text))) \
+        elif (self._stops(text) or (time.monotonic() < self._attention and _STOP.search(text))) \
                 and self._robot.agent_moving():
             self._acted = True
             self._did("stopped", text)
@@ -374,13 +376,13 @@ class Listener(object):
         now = time.monotonic()
         attentive = now < self._attention
         clean = bool(command) and "[unk]" not in command
-        m, c = self._name.match(text), self._name.match(command)
+        c = wake_word.find(command, self.wake)
+        c = c if c and c[2] else None
+        m = self._find(text, bool(c))
         if m:
-            said = text[m.end():]
-        elif self._sounds_like(text) is not None:
-            said = self._sounds_like(text)
+            said = m[1]
         elif c:
-            said = command[c.end():] if clean else after
+            said = " ".join(c[1]) if clean else after
         elif attentive or (self._waiting() and robot_language.answer(text) is not None):
             said = text
         else:
@@ -388,20 +390,16 @@ class Listener(object):
             self._did("ignored", text)
             return None
         if clean and (c or attentive):
-            alone = command[c.end():] if c else command
+            alone = " ".join(c[1]) if c else command
             if _is_command(alone) and not _is_command(said):
                 said = alone
+        if m and wake_word.about_him(m[0]) and _is_command(said):
+            said = text                 # "why did twisty turn left" is a question, not a command
         if not said:
             self._attention = now + ATTENTION_S
             self._did("name", text)
             return None
         return self._meant(said, now)
-
-    def _sounds_like(self, text):
-        """The rest of a sentence that starts with a misheard wake word, or None."""
-        m = self._like.match(text) if self._like else None
-        rest = text[m.end():] if m else ""
-        return rest if len(rest.split()) > 1 or _is_command(rest) else None
 
     def teach_name(self):
         """A person says that the last ignored sentence did start with the wake word."""
@@ -411,16 +409,15 @@ class Listener(object):
         full = self.wake.split()
         at = [i for i in range(1, 3) if words[i:i + len(full)] == full]
         n = at[0] + len(full) if at else 2 if len(words) > 2 and not _is_command(" ".join(words[1:])) and \
-            (words[0] in COMMON or _is_command(" ".join(words[2:]))) else 1
+            (words[0] in wake_word.COMMON or _is_command(" ".join(words[2:]))) else 1
         name, rest = " ".join(words[:n]), " ".join(words[n:])
-        if all(w in COMMON for w in words[:n]):
+        if all(w in wake_word.COMMON for w in words[:n]):
             return {"ok": False, "error": "He heard \u201c%s\u201d. That is too common to react to. Try again, a bit slower or closer." % name}
         self._missed = ""
         names = self.names.setdefault(self.wake, [])
         if name not in names:
             names.append(name)
             del names[:-MAX_NAMES]
-        self._use_wake(self.wake)
         self.log("name", name, self.wake, rest)
         saved = self._save()
         if rest:

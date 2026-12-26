@@ -58,9 +58,10 @@ Test without hardware: `python3 jetson-native/test_robot_service.py`
 
 Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once (without sudo). It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.
 
-- Start with the wake word: "Twisty, drive forward for two seconds". Or say "Twisty", then the rest within 8 seconds. The wake word can be changed on the Controls tab. Common mishearings of "Twisty", such as "whiskey", count too. A small word before the name ("hey", "here", "so") is fine. When a sentence is ignored because he misheard his name, tap "I said Twisty" next to it: he remembers that mishearing and acts on the sentence.
+- Say the wake word: "Twisty, drive forward for two seconds". Or say "Twisty", then the rest within 8 seconds. The wake word can be changed on the Controls tab. When a sentence is ignored because he misheard his name, tap "I said Twisty" next to it: he remembers that mishearing and acts on the sentence.
 - He acts on it right away, and what he heard appears in chat as your message. "Heard right" grades it. "Fix" corrects it afterwards, with the option to correct the same mishearing every time and to send it again. "Don't train on this" keeps the message, its reply and its ratings out of the training data. "Fix" and "Don't train on this" work on typed messages too.
 - Excluding a message does not change weights that were already trained on it.
+- The wake word may be anywhere in a sentence, and any word that sounds close to it counts ("whiskey" for Twisty, "rosy" for Rosie). This works for whatever wake word is set.
 - **While he is thinking,** Cancel under a message drops it, and Edit also puts it back in the text box. Typing or saying "Twisty, never mind" or "Twisty, no, I meant turn left" does the same. This stops the model; a movement that already runs is ended with "stop".
 - "Check before sending" makes what he heard wait in the text box until you press Send.
 - "Twisty, stop" stops him while he is moving, and acts before you finish the sentence. "stop" without the wake word does nothing. "Emergency stop" always works, without the wake word. Neither goes through chat.
