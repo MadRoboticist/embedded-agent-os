@@ -39,7 +39,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self): self.out(dict(update.status(), v=VERSION))
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
-        if d.get("check"): self.out(update.status(fetch=True)); return
+        if d.get("check"): self.out(update.status(fetch=True, firmware=d.get("fw"))); return
         r = update.request(d.get("pull"), d.get("scripts")); self.out(r)
         if r["ok"]: threading.Thread(target=self.server.shutdown).start()
 if __name__ == "__main__":
@@ -101,6 +101,26 @@ try:
                                        ".gitignore": "__pycache__\n"})
     sh("git clone -q gh.git robot", T)
     R = T + "/robot"
+    # the robot base repo next to it, with a stand-in arduino-cli
+    ino = 'PSTR("STAT {\\"fw\\":%d,\\"connected\\":%%d")\n'
+    sh("git init -q --bare base.git && git clone -q base.git basedev 2>&1", T)
+    write(T + "/basedev/Twisty/Twisty.ino", ino % 4)
+    for f in ("flash_mega.sh", "flash_common.sh"):
+        src = os.path.join(os.path.dirname(os.path.dirname(HERE)), "robot-base-controller", "scripts", f)
+        if os.path.exists(src):
+            write(T + "/basedev/scripts/" + f, open(src).read())
+        else:
+            write(T + "/basedev/scripts/" + f, "arduino-cli compile && git -C \"$(dirname \"$0\")/..\" rev-parse HEAD:Twisty > \"$(dirname \"$0\")/../.flashed_mega\"\n")
+    write(T + "/basedev/.gitignore", ".flashed_mega\n")
+    write(T + "/basedev/scripts/base_ports.py", "print('%s/port')\n" % T)
+    write(T + "/port", "")
+    write(T + "/bin/fuser", "#!/bin/bash\nexit 1\n", 0o755)
+    os.makedirs(T + "/lib")
+    write(T + "/lib/serial.py", "")
+    ENV["PYTHONPATH"] = T + "/lib"
+    sh("git checkout -qb main && git add -A && git commit -qm base1 && git push -qu origin main && git --git-dir ../base.git symbolic-ref HEAD refs/heads/main", T + "/basedev")
+    sh("git clone -q base.git robot-base-controller", T)
+    mega = lambda s: [x for x in s["scripts"] if x["id"] == "mega"][0]
     proc = subprocess.Popen(["bash", R + "/jetson-native/run.sh"], env=ENV, stdout=open(T + "/out", "w"), stderr=subprocess.STDOUT, start_new_session=True)
     check("runs", wait(lambda: get().get("v") == "1"), open(T + "/out").read()[-800:])
     check("nothing new", get("/", {"check": 1})["changes"] == [] and get()["version"].endswith("version one"))
@@ -116,6 +136,33 @@ try:
     check("the result is shown", get()["last"]["ok"] and "version two" in get()["last"]["text"], get()["last"])
     check("own files are kept, same process", os.path.exists(R + "/jetson-native/notes.txt") and proc.poll() is None)
 
+    s = get("/", {"check": 1})
+    check("no arduino-cli: says so and refuses", "arduino-cli" in mega(s)["why"] and not get("/", {"pull": False, "scripts": ["mega"]})["ok"], mega(s))
+    write(T + "/.local/bin/arduino-cli", "#!/bin/bash\n[ $1 = core ] && echo arduino:avr && exit 0\necho flashing $@\n[ -e %s/badflash ] && exit 1\necho x >> %s/flashes\nexit 0\n" % (T, T), 0o755)
+    s = get("/", {"check": 1, "fw": 4})
+    check("same firmware: possible, not suggested", not mega(s)["blocked"] and not mega(s)["suggested"], mega(s))
+    check("older firmware on the board: suggested", mega(get("/", {"check": 1, "fw": 3}))["suggested"])
+    write(T + "/basedev/Twisty/Twisty.ino", ino % 5)
+    sh("git commit -qam 'new firmware' && git push -q", T + "/basedev")
+    s = get("/", {"check": 1, "fw": 4})
+    check("new firmware on GitHub is shown and suggested", s["base"]["changes"] == ["new firmware"] and mega(s)["suggested"], s["base"])
+    last = lambda: get().get("last", {}).get("text", "")
+    open(T + "/badflash", "w").close()
+    get("/", {"pull": True, "scripts": ["mega"]})
+    check("a failed flash is reported and stays suggested", wait(lambda: "robot base: failed" in last()) and mega(get("/", {"check": 1, "fw": 4}))["suggested"], last())
+    check("the base files were updated", '5' in open(T + "/robot-base-controller/Twisty/Twisty.ino").read())
+    os.remove(T + "/badflash")
+    get("/", {"pull": False, "scripts": ["mega"]})
+    check("the Mega is flashed from the web UI", wait(lambda: "Mega flashed" in last()) and os.path.exists(T + "/flashes"), last())
+    check("then it is up to date", not mega(get("/", {"check": 1, "fw": 5}))["suggested"])
+    write(T + "/basedev/Twisty/Twisty.ino", ino % 5 + "// fix\n")
+    sh("git commit -qam 'same number' && git push -q", T + "/basedev")
+    check("a firmware change without a new number is noticed", mega(get("/", {"check": 1, "fw": 5}))["suggested"])
+    write(T + "/robot-base-controller/Twisty/Twisty.ino", "mine\n")
+    get("/", {"pull": True, "scripts": ["mega"]})
+    check("local edits there: nothing is overwritten or flashed", wait(lambda: "was not flashed" in last()) and len(open(T + "/flashes").readlines()) == 1
+          and open(T + "/robot-base-controller/Twisty/Twisty.ino").read() == "mine\n", last())
+
     publish("import nothing_like_this\n", "broken")
     get("/", {"pull": True})
     check("a version that does not load is not used", wait(lambda: "does not load" in get().get("last", {}).get("text", "")) and get()["v"] == "2", get().get("last"))
@@ -129,7 +176,7 @@ try:
           and open(R + "/jetson-native/mine.txt").read() == "my edit\n", get().get("last"))
     write(R + "/jetson-native/mine.txt", "original\n")
     open(T + "/nosudo", "w").close()
-    check("without passwordless sudo scripts are refused", not get("/", {"pull": False, "scripts": ["speech"]})["ok"] and all(x["blocked"] for x in get()["scripts"]))
+    check("without passwordless sudo scripts are refused", not get("/", {"pull": False, "scripts": ["speech"]})["ok"] and all(x["blocked"] for x in get()["scripts"] if x["id"] != "mega"))
     check("but updates work", get("/", {"pull": True})["ok"] and wait(lambda: get().get("v") == "4"))
     os.rename(T + "/gh.git", T + "/away")
     check("GitHub not reachable is reported", "error" in get("/", {"check": 1}))

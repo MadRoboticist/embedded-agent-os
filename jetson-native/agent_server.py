@@ -506,7 +506,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "JSON only"}, 415)
             return
         if data.get("action") == "check":
-            self._json(update.status(fetch=True))
+            svc = robot_service.SERVICE
+            self._json(update.status(fetch=True, firmware=((svc.status() if svc else {}).get("stat") or {}).get("fw")))
             return
         svc = robot_service.SERVICE
         if data.get("action") != "apply":

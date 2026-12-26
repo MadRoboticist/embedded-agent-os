@@ -1338,13 +1338,20 @@ function updateCheck() {
     updateShow(s);
     body.innerHTML = '';
     var line = function(text) { var d = document.createElement('div'); d.className = 'small'; d.innerText = text; body.appendChild(d); };
-    var n = (s.changes || []).length;
-    if (s.error) line(s.error);
-    else line(n ? n + (n === 1 ? ' new change:' : ' new changes:') : 'This is the newest version.');
-    if (n) {
+    var n = 0;
+    var part = function(name, p) {
+      var k = (p.changes || []).length;
+      n += k;
+      line(name + ': ' + (p.error || (k ? k + (k === 1 ? ' new change:' : ' new changes:') : 'this is the newest version.')));
+      if (!k) return;
       var ul = document.createElement('ul');
-      s.changes.slice(0, 15).forEach(function(c) { var li = document.createElement('li'); li.innerText = c; ul.appendChild(li); });
+      p.changes.slice(0, 15).forEach(function(c) { var li = document.createElement('li'); li.innerText = c; ul.appendChild(li); });
       body.appendChild(ul);
+    };
+    part('Agent', s);
+    if (s.base && (s.base.version || s.base.error)) {
+      part('Robot base', s.base);
+      line(s.base.firmware ? 'The Mega runs firmware version ' + s.base.firmware + '.' : 'The Mega is not connected, so its firmware version is unknown.');
     }
     var boxes = [];
     if ((s.scripts || []).length) line('Also run:');
@@ -1353,7 +1360,7 @@ function updateCheck() {
       c.type = 'checkbox'; c.value = x.id; c.disabled = x.blocked; c.checked = x.suggested && !x.blocked;
       l.appendChild(c);
       l.appendChild(document.createTextNode(' ' + x.label + (x.suggested ? ' (needed for this update)' : '')
-        + (x.blocked ? ' \u2013 needs your password, so in a terminal, in jetson-native: ' + x.command : '')));
+        + (x.blocked ? ' \u2013 ' + x.why : '')));
       body.appendChild(l);
       boxes.push(c);
     });
@@ -1376,7 +1383,8 @@ function updateCheck() {
   });
 }
 function updateApply(pull, scripts, boot) {
-  if (!confirm('Stop the agent, ' + (pull ? 'install the update' : 'run the scripts') + ' and start it again? The robot stops and is released.')) return;
+  if (!confirm('Stop the agent, ' + (pull ? 'install the update' : 'run the scripts') + ' and start it again? The robot stops and is released.'
+    + (scripts.indexOf('mega') >= 0 ? ' The Mega is flashed and restarts, so keep clear of the wheels and arms.' : ''))) return;
   postJSON('/api/update', {action: 'apply', pull: pull, scripts: scripts}).then(function(res) {
     if (!res.ok) { alert(res.error); return; }
     showStopped();

@@ -10,6 +10,9 @@ Only a clean fast-forward of the current branch is pulled; local changes are nev
 If the new version can't be loaded, or stops with an error in its first minute, the previous
 version is put back. Only the scripts in SCRIPTS can be run, never a command from the browser.
 
+The robot-base-controller repo next to this one is pulled too, and its firmware can be flashed to
+the Mega. Nothing is written to the board unless it compiled.
+
   python3 jetson-native/update.py status     what the web UI shows
 
 Python 3.6 compatible.
@@ -27,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+BASE = os.path.expanduser(os.environ.get("ROBOT_BASE_REPO") or os.path.join(os.path.dirname(REPO), "robot-base-controller"))
 DIR = os.path.join(os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights"), "update")
 REQUEST = os.path.join(DIR, "request.json")
 TRIAL = os.path.join(DIR, "trial.json")         # the version to go back to, until the new one has run a while
@@ -43,18 +47,21 @@ SCRIPTS = {
     "trainer": ("Trainer (rebuild)", ["bash", "setup_lora_trainer.sh"], True,
                 ("setup_lora_trainer.sh", "lora/tx1_lora_train.cpp", "lora/tx1_img_embed.cpp")),
     "detector": ("Object detector (rebuild)", ["bash", "setup_detector.sh"], True, ("setup_detector.sh", "detector/tx1_detect.cpp")),
+    "mega": ("Mega firmware: flash the robot base", ["bash", os.path.join(BASE, "scripts", "flash_mega.sh")]
+             + [p for p in [os.environ.get("ROBOT_PORT", "").strip()] if p], False, ()),
     "vlm": ("Local model and llama.cpp (an hour or more)", ["bash", "setup_vlm.sh"], True, ()),
 }
-ORDER = ["trainer", "detector", "vlm", "speech"]
+ORDER = ["mega", "trainer", "detector", "vlm", "speech"]
 
 ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes", LC_ALL="C.UTF-8")
+TOOLS = os.pathsep.join([os.path.expanduser("~/.local/bin"), os.path.expanduser("~/bin"), os.environ.get("PATH", "")])
 _LOCK = threading.Lock()
 
 
 def git(*args, **kw):
     """(ok, output)"""
     try:
-        p = subprocess.run(["git", "-C", REPO] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run(["git", "-C", kw.get("repo", REPO)] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, env=ENV, timeout=kw.get("timeout", 20))
         return p.returncode == 0, p.stdout.decode("utf-8", "replace").strip()
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -108,28 +115,68 @@ def can_sudo():
 
 # ----------------------------------------------------------------- for the running agent
 
-def status(fetch=False):
+def newer(repo, fetch):
+    """What a pull would bring: {version, branch, changes, error}"""
+    out = {"changes": []}
+    if fetch:
+        ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
+        if not ok:
+            out["error"] = explain(text)
+    ok, head = git("log", "-1", "--format=%h %cd %s", "--date=short", repo=repo)
+    if not ok:
+        return dict(out, error=explain(head))
+    out["version"] = head
+    out["branch"] = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]
+    ok, log = git("log", "--format=%s", "HEAD..@{upstream}", repo=repo)
+    if ok:
+        out["changes"] = log.splitlines()
+    else:
+        out.setdefault("error", "This branch does not follow one on GitHub.")
+    return out
+
+
+def mega_blocked():
+    """Why the Mega can't be flashed from here, or ""."""
+    if not os.path.isfile(os.path.join(BASE, "scripts", "flash_mega.sh")):
+        return "robot-base-controller was not found at " + BASE
+    if not shutil.which("arduino-cli", path=TOOLS):
+        return "arduino-cli is not installed. scripts/flash_mega.sh in a terminal says how"
+    return ""
+
+
+def mega_outdated(changes, running):
+    """Would flashing put something else on the board? running: the version it reports, or None."""
+    rev = "@{upstream}" if changes else "HEAD"
+    ok, source = git("show", rev + ":Twisty/Twisty.ino", repo=BASE)
+    m = re.search(r'\\"fw\\":(\d+)', source) if ok else None
+    if m and running and int(running) < int(m.group(1)):
+        return True
+    try:
+        with open(os.path.join(BASE, ".flashed_mega")) as f:
+            return f.read().strip() != git("rev-parse", rev + ":Twisty", repo=BASE)[1]
+    except (OSError, IOError):
+        return False
+
+
+def status(fetch=False, firmware=None):
     out = {"ok": True, "state": "idle", "boot": BOOT, "last": read_json(LAST),
            "can_apply": os.environ.get("AGENT_CAN_UPDATE") == "1"}
-    if fetch:
-        ok, text = git("fetch", "--quiet", timeout=60)
-        if not ok:
-            out.update(ok=False, error=explain(text))
-    ok, head = git("log", "-1", "--format=%h %cd %s", "--date=short")
-    if not ok:
-        return dict(out, ok=False, error=explain(head))
-    out["version"] = head
-    out["branch"] = git("rev-parse", "--abbrev-ref", "HEAD")[1]
-    ok, log = git("log", "--format=%s", "HEAD..@{upstream}")
-    if not ok:
-        out.setdefault("error", "This branch does not follow one on GitHub.")
-        log = ""
-    out["changes"] = log.splitlines()
-    files = git("diff", "--name-only", "HEAD...@{upstream}")[1].splitlines() if log else []
+    out.update(newer(REPO, fetch))
+    if "version" not in out:
+        return dict(out, ok=False)
+    files = git("diff", "--name-only", "HEAD...@{upstream}")[1].splitlines() if out["changes"] else []
+    base = newer(BASE, fetch) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
+    out["base"] = dict(base, firmware=firmware)
     sudo = can_sudo()
-    out["scripts"] = [{"id": k, "label": SCRIPTS[k][0], "blocked": SCRIPTS[k][2] and not sudo,
-                       "command": " ".join(SCRIPTS[k][1]),
-                       "suggested": any(f == "jetson-native/" + n for f in files for n in SCRIPTS[k][3])} for k in ORDER]
+    out["scripts"] = []
+    for k in ORDER:
+        label, cmd, needs_sudo, sources = SCRIPTS[k]
+        why = mega_blocked() if k == "mega" else ""
+        if needs_sudo and not sudo:
+            why = "needs your password, so in a terminal, in jetson-native: " + " ".join(cmd)
+        out["scripts"].append({"id": k, "label": label, "blocked": bool(why), "why": why, "suggested":
+                               mega_outdated(base["changes"], firmware) if k == "mega" else
+                               any(f == "jetson-native/" + n for f in files for n in sources)})
     return out
 
 
@@ -145,6 +192,8 @@ def request(pull, scripts):
                                       "sudo python3 jetson-native/move_to_ssd.py"}
     if any(SCRIPTS[n][2] for n in names) and not can_sudo():
         return {"ok": False, "error": "These scripts need your password. Run them in a terminal."}
+    if "mega" in names and mega_blocked():
+        return {"ok": False, "error": "The Mega can't be flashed from here: %s." % mega_blocked()}
     try:
         write_json(REQUEST, {"pull": bool(pull), "scripts": names})
     except (OSError, IOError) as e:
@@ -266,6 +315,16 @@ def loads(progress):
     return progress.run([sys.executable, "-c", "import agent_server"], limit=180)
 
 
+def pull(repo, progress):
+    """Returns (old commit, new commit, what went wrong or "")."""
+    old = git("rev-parse", "HEAD", repo=repo)[1]
+    ok, text = git("fetch", timeout=180, repo=repo)
+    if ok:
+        ok, text = git("merge", "--ff-only", "@{upstream}", timeout=60, repo=repo)
+    progress.log.write((text + "\n").encode("utf-8"))
+    return old, git("rev-parse", "HEAD", repo=repo)[1], "" if ok else explain(text)
+
+
 def apply():
     req = read_json(REQUEST)
     remove(REQUEST)             # first, so that a crash here can't repeat it for ever
@@ -274,14 +333,9 @@ def apply():
     problems, done = [], []
     if req.get("pull"):
         progress.say("Getting the new version from GitHub")
-        old = git("rev-parse", "HEAD")[1]
-        ok, text = git("fetch", timeout=180)
-        if ok:
-            ok, text = git("merge", "--ff-only", "@{upstream}", timeout=60)
-        progress.log.write((text + "\n").encode("utf-8"))
-        new = git("rev-parse", "HEAD")[1]
-        if not ok:
-            problems.append("The update was not installed. " + explain(text))
+        old, new, why = pull(REPO, progress)
+        if why:
+            problems.append("The update was not installed. " + why)
         elif new != old:
             progress.say("Checking that the new version loads")
             if loads(progress):
@@ -293,13 +347,25 @@ def apply():
                                 ("was put back" if back else "should be put back, but that failed: " + why[-200:]))
         else:
             done.append("Already up to date")
+    base_failed = False
+    if req.get("pull") and os.path.isdir(os.path.join(BASE, ".git")):
+        progress.say("Getting the robot base files from GitHub")
+        old, new, why = pull(BASE, progress)
+        base_failed = bool(why)
+        if why:
+            problems.append("The robot base files were not updated. " + why)
+        elif new != old:
+            done.append("Robot base files updated")
     for name in req.get("scripts") or []:
         if name not in SCRIPTS:
+            continue
+        if name == "mega" and base_failed:
+            problems.append("The Mega was not flashed")
             continue
         label, cmd = SCRIPTS[name][:2]
         progress.say("Running: " + label)
         if progress.run(cmd):
-            done.append(label + ": done")
+            done.append("Mega flashed. If the wheelbase does not connect, unplug it and plug it back in" if name == "mega" else label + ": done")
         else:
             problems.append(label + ": failed. See the log.")
     write_json(LAST, {"ok": not problems, "time": time.strftime("%Y-%m-%d %H:%M"), "text": ". ".join(problems + done), "log": tail(3000)})

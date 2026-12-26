@@ -76,6 +76,8 @@ A noisy robot can drown out your voice. Do not rely on speech as the only way to
 
 **Check for updates** on the Controls page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten.
 
+The same button also pulls `robot-base-controller`, expected next to this repo (or set `ROBOT_BASE_REPO`). Tick **Mega firmware** to compile it and flash the Mega; it is ticked already when the board has an older version. If compiling fails, the board keeps what it has. This needs `arduino-cli`, and the wheelbase may have to be unplugged and plugged back in afterwards.
+
 Start the agent with `run.sh` for this to work. Git must be able to pull without asking for a login. The scripts can only run from here if `sudo` works without a password; the page shows the command to run in a terminal otherwise. Anyone who can open the web UI can press these buttons, but only the fixed list in `update.py` can run.
 
 ## Internal disk full
