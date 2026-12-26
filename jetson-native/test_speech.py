@@ -230,6 +230,19 @@ check("so are words the model can't hear", "xyzzy" in lis.configure({"take": "xy
 lis._knows = None
 lis.configure({"take": "take control"})
 check("the old phrase is gone after a change", cmd("over to you") is None)
+for phrase in ("take control", "engage"):
+    lis.configure({"take": phrase})
+    lis._attention = 0
+    check("%s: alone it does nothing" % phrase, say(phrase) is None and say("please %s" % phrase) is None and lis._out.empty())
+    check("%s: nor inside other talk" % phrase, say("he should %s of it" % phrase) is None and cmd("they should %s of it" % phrase) is None
+          and cmd("%s of the situation" % phrase) is None)
+    check("%s: nor before his name" % phrase, say("%s twisty" % phrase) is None)
+    lis._attention = 0
+    check("%s: his name, then the phrase" % phrase, say("twisty %s" % phrase) == phrase and cmd(phrase) == "take")
+    check("%s: it does not stay open afterwards" % phrase, say(phrase) is None)
+lis.configure({"take": "take control"})
+while not lis._out.empty():
+    lis._out.get_nowait()
 
 # ---- plugging in and out
 class Fake(object):
