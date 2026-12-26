@@ -34,6 +34,7 @@ import drive_recorder
 import motion_priority
 import robot_base
 import robot_language
+import usb_ports
 import weight_index
 
 PERIOD_S = 0.05
@@ -383,6 +384,17 @@ class RobotService(object):
             if self._link_problem(time.monotonic()) or not st or not st.get("connected"):
                 return None
             return st.get("x") or 0, st.get("y") or 0, st.get("dial") or 0
+
+    def reconnect(self):
+        """Look for the Mega now, if need be by making the TX1 look at its USB again. Says what is wrong."""
+        def connected():
+            with self._lock:
+                return self._link_problem(time.monotonic()) is None
+        res = usb_ports.find_mega(connected)
+        if res.pop("seen", None):
+            port = res.pop("port")
+            res["error"] = "The Mega is plugged in as %s, but it doesn't answer: %s." % (port, "it sends no status" if self._link == "ok" else self._link)
+        return res
 
     def human_control(self):
         """What a person is commanding right now, for drive_recorder. None if nobody is."""

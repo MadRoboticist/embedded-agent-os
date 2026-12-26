@@ -628,5 +628,44 @@ check("no permission for the port is said in words", "no permission" in svc._lin
 Refused.error = None
 svc._connect()
 check("another reason names the port", "by-id" in svc._link, svc._link)
+
+# ---- plugged in late: usb_ports.py with a made-up sysfs
+import usb_ports
+usb_ports.ROOT, usb_ports.DISKS = tempfile.mkdtemp(), tempfile.mkdtemp()
+
+
+def sysfs(path, **files):
+    os.makedirs(os.path.join(usb_ports.ROOT, path), exist_ok=True)
+    for name, text in files.items():
+        with open(os.path.join(usb_ports.ROOT, path, name), "w") as f:
+            f.write(text + "\n")
+
+
+sysfs("1-1", idVendor="0bda", idProduct="5411", product="Hub", bDeviceClass="09")
+sysfs("1-1.2", idVendor="046d", idProduct="0825", product="Webcam", bDeviceClass="ef")
+up = [False]
+res = usb_ports.find_mega(lambda: up[0], 0.3)
+check("reconnect: not on USB, says what is", not res["ok"] and "It sees: Webcam." in res["error"] and "Restart" in res["error"], res)
+sysfs("usb1", authorized="1", idVendor="1d6b")
+wrote, was = [], usb_ports.time.sleep
+usb_ports.time.sleep = lambda s: wrote.append(open(usb_ports.ROOT + "/usb1/authorized").read()) or was(min(s, 0.05))
+res = usb_ports.find_mega(lambda: up[0], 0.3)
+check("it makes the TX1 look again, and leaves USB on", "0" in wrote and open(usb_ports.ROOT + "/usb1/authorized").read() == "1" and "looking again" in res["error"], (wrote[:3], res))
+os.makedirs(usb_ports.DISKS + "/x/usb1")
+os.symlink(usb_ports.DISKS + "/x/usb1", usb_ports.DISKS + "/sda")
+del wrote[:]
+check("never with a disk on USB", not usb_ports.rescan() and not wrote)
+usb_ports.time.sleep = was
+sysfs("1-1.3", idVendor="2341", idProduct="0042", product="Mega", bDeviceClass="02")
+check("there, without a port", "no serial port" in usb_ports.find_mega(lambda: False, 0.3)["error"])
+sysfs("1-1.3/1-1.3:1.0/tty/ttyACM0")
+svc = robot_service.RobotService(Refused, lambda: "/dev/ttyACM0")
+Refused.error = OSError(13, "x")
+svc._connect()
+find, usb_ports.find_mega = usb_ports.find_mega, lambda c: find(c, 0.3)
+res = svc.reconnect()
+check("there, but not allowed", "ttyACM0" in res["error"] and "no permission" in res["error"] and "seen" not in res, res)
+usb_ports.find_mega = find
+check("connected", usb_ports.find_mega(lambda: True)["ok"])
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))
 sys.exit(1 if FAIL else 0)

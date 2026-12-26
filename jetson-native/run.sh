@@ -45,6 +45,13 @@ access() {
         getent group "$group" > /dev/null || continue
         id -nG "$user" | tr ' ' '\n' | grep -qx "$group" || usermod -aG "$group" "$user"
     done
+    # USB that went to sleep misses what is plugged in later. "authorized" is what the Reconnect button uses.
+    for path in /sys/bus/usb/devices/usb*; do
+        [ -e "$path/authorized" ] || continue
+        echo on > "$path/power/control"
+        echo on > "$(readlink -f "$path")/../power/control"
+        chown "$user" "$path/authorized"
+    done 2> /dev/null
     for path in "$data" "$(dirname "$SCRIPT_DIR")" "${ROBOT_BASE_REPO:-$(dirname "$(dirname "$SCRIPT_DIR")")/robot-base-controller}" "$home/.arduino15"; do
         [ ! -d "$path" ] || find "$path/" -xdev -user root ! -name '*swapfile*' -exec chown -h "$user:" {} +
     done
