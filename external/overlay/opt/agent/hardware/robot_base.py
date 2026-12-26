@@ -166,6 +166,7 @@ class RobotBase:
         self.device = device
         self.baud = baud
         self.ser = None
+        self.error = None       # why open() failed
         self.available = os.path.exists(device)
         self.seq = 0
         self._rx = b""
@@ -194,6 +195,7 @@ class RobotBase:
             self.status_time = 0.0
             return True
         except Exception as e:
+            self.error = e
             print("[RobotBase] open failed: {0}".format(e))
             return False
 

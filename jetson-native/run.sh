@@ -36,6 +36,20 @@ keep_log() {
     [ -f "$LOG" ] && mv -f "$LOG" "$LOG.old"
 }
 
+# Run as root. What an earlier start with sudo left behind belongs to root, and the serial port,
+# microphone and camera need a group: without these an agent that runs as USER fails on them.
+access() {
+    local user="$1" home="$2" data="$3" group path
+    [ "$user" != root ] && id "$user" > /dev/null 2>&1 || return 0
+    for group in dialout audio video; do
+        getent group "$group" > /dev/null || continue
+        id -nG "$user" | tr ' ' '\n' | grep -qx "$group" || usermod -aG "$group" "$user"
+    done
+    for path in "$data" "$(dirname "$SCRIPT_DIR")" "${ROBOT_BASE_REPO:-$(dirname "$(dirname "$SCRIPT_DIR")")/robot-base-controller}" "$home/.arduino15"; do
+        [ ! -d "$path" ] || find "$path/" -xdev -user root ! -name '*swapfile*' -exec chown -h "$user:" {} +
+    done
+}
+
 # A systemd service that starts the agent as it runs now: same user, home and settings.
 autostart_on() {
     local user home var val path paths="" envs="" own="" SUDO=""
@@ -59,6 +73,7 @@ autostart_on() {
     for path in "$SCRIPT_DIR" "${val:-$home/ssd-weights}" "$home/.local"; do
         [ -e "$path" ] && paths+=" \"$(readlink -f "$path")\""
     done
+    $SUDO bash "$SCRIPT_DIR/run.sh" access "$user" "$home" "${val:-$home/ssd-weights}"
     $SUDO tee "$UNIT" > /dev/null <<EOF || return 1
 # Written by jetson-native/run.sh autostart on
 [Unit]
@@ -72,6 +87,7 @@ Environment="HOME=$home"
 ${envs}WorkingDirectory=$(dirname "$SCRIPT_DIR")
 # As root, because the swap file on the SSD is not switched on at boot by itself
 ExecStartPre=-+/bin/bash -c 'swapon --show | grep -q swapfile || bash "$SCRIPT_DIR/setup_ssd_swap.sh"'
+ExecStartPre=-+/bin/bash "$SCRIPT_DIR/run.sh" access "$user" "$home" "${val:-$home/ssd-weights}"
 ExecStart=/bin/bash "$SCRIPT_DIR/run.sh" --service
 TimeoutStartSec=600
 TimeoutStopSec=60
@@ -111,6 +127,9 @@ prepare() {
 }
 
 case "${1:-start}" in
+    access)                 # used by autostart, as root
+        access "$2" "$3" "$4"
+        ;;
     --service)              # started by systemd
         if running || answers; then echo "Already running."; exit 0; fi
         keep_log

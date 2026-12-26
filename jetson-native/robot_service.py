@@ -20,6 +20,7 @@ ROBOT_MAX_SPEED (percent, default 100) and ROBOT_DIAL (starting speed dial, defa
 
 Python 3.6 compatible.
 """
+import errno
 import os
 import sys
 import threading
@@ -64,6 +65,17 @@ def wake_words(wake):
         level = not level
     out.append("then %s" % ("high" if level else "low"))
     return ", ".join(out)
+
+
+def open_problem(port, error):
+    """Why the Mega could not be opened, for people. The full error is in agent.log."""
+    code = getattr(error, "errno", None)
+    if code == errno.EACCES:
+        return ("the Mega is plugged in, but Twisty has no permission to use it. "
+                "Run: bash jetson-native/run.sh autostart on   and restart the TX1")
+    if code == errno.EBUSY:
+        return "the Mega is plugged in, but another program is using it"
+    return "could not open the Mega (%s)" % (error or port)
 
 
 class RobotService(object):
@@ -146,7 +158,7 @@ class RobotService(object):
         self._link = "connecting to %s" % port
         base = self._make_base(port)
         if not base.open():
-            self._link = "could not open %s" % port
+            self._link = open_problem(port, getattr(base, "error", None))
             return False
         with self._lock:
             self._release("")

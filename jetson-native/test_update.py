@@ -250,6 +250,23 @@ try:
     unit = open(T + "/twisty.service").read()
     want = ['Environment="HOME=%s"' % T, 'Environment="AGENT_PORT=%d"' % PORT, 'Environment="ROBOT_DIAL=7"', "UTF-8", "User=" + sh("id -un"), os.path.realpath(T + "/weights")]
     check("as the same user with the same settings", all(w in unit for w in want), unit)
+    check("access is put right at every start", "run.sh\" access" in unit, unit)
+    if os.geteuid() == 0:
+        home = T + "/nohome"
+        os.makedirs(home + "/data/sub")
+        for f in ("speech_log.jsonl", "sub/x", "tx1-swapfile"):
+            open(home + "/data/" + f, "w").close()
+        os.symlink("/etc/hostname", home + "/data/link")
+        os.symlink(home + "/data", home + "/ssd-weights")
+        write(T + "/bin/usermod", "#!/bin/bash\necho $@ >> %s/usermod\n" % T, 0o755)
+        before = os.stat("/etc/hostname").st_uid
+        sh(run + "access nobody %s %s/ssd-weights" % (home, home))
+        uid = lambda f: os.lstat(home + "/data/" + f).st_uid
+        nobody = int(sh("id -u nobody"))
+        check("files of root go back to the user", [uid(f) for f in ("speech_log.jsonl", "sub/x", "link", "tx1-swapfile")] == [nobody] * 3 + [0]
+              and os.stat("/etc/hostname").st_uid == before)
+        check("the user may use the serial port", "-aG dialout nobody" in open(T + "/usermod").read())
+        sh("chown -R root %s" % R)
     if shutil.which("systemd-analyze"):
         shutil.copy(T + "/twisty.service", T + "/check.service")
         said = [l for l in sh("systemd-analyze verify %s/check.service" % T).splitlines() if "check.service" in l]

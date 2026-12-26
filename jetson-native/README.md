@@ -91,7 +91,7 @@ A noisy robot can drown out your voice. Do not rely on speech as the only way to
 
 `bash jetson-native/run.sh` starts the agent in the background and returns when it is ready. It keeps running when you close the SSH session, and does not need an open web page. `run.sh stop`, `run.sh status` and `run.sh log` do what they say; the output is in `~/ssd-weights/agent.log`. `run.sh --foreground` runs it in the terminal instead.
 
-`run.sh autostart on` makes it start when the TX1 powers on, `autostart off` undoes that; both are also in the update panel under **Advanced**. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes **Take control**, a spoken command or Share.
+`run.sh autostart on` makes it start when the TX1 powers on, `autostart off` undoes that; both are also in the update panel under **Advanced**. It also gives that user access to the Mega, microphone and camera, and hands back files that an earlier start with `sudo` left to root. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes **Take control**, a spoken command or Share.
 
 **Shut down TX1**, at the bottom of the Settings page, stops the agent and switches the TX1 off cleanly. Use it before cutting the power. It needs `sudo` without a password.
 

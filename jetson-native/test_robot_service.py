@@ -613,5 +613,20 @@ check("closing the port does not reset the Mega", not termios.tcgetattr(port.fil
 
 svc.stop()
 check("shutdown sends stop and closes the port", mega.sent[-1] == (0, 0) and mega.ser is None)
+
+
+class Refused(FakeMega):
+    error = OSError(13, "could not open port")
+
+    def open(self):
+        return False
+
+
+svc = robot_service.RobotService(Refused, lambda: "/dev/serial/by-id/usb-Arduino")
+svc._connect()
+check("no permission for the port is said in words", "no permission" in svc._link and "by-id" not in svc._link, svc._link)
+Refused.error = None
+svc._connect()
+check("another reason names the port", "by-id" in svc._link, svc._link)
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))
 sys.exit(1 if FAIL else 0)
