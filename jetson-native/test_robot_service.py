@@ -567,6 +567,21 @@ n = len(asked)
 check("not armed is said before asking the model", "take control" in say("scoot ahead a touch")["reply"] and len(asked) == n)
 server.shutdown()
 
+# ---- a stuck joystick or Xbox
+before = dict(mega.st)
+mega.st.update(estop=0, estop_by="", autonomy=0, source="joy", x=2, y=-3)
+time.sleep(0.2)
+check("stop with a resting joystick is no E-stop", svc.stop_all()["ok"] and not mega.st["estop"] and svc.others_moving() is None)
+for who, st, word in (("joy", dict(x=60, y=0), "joystick"), ("xbox", dict(x=0, y=0, rh=128, rv=250), "Xbox")):
+    mega.st.update(estop=0, estop_by="", source=who, **st)
+    time.sleep(0.2)
+    check("letting go of a web button does not E-stop the %s" % who, svc.halt(by_controls=True)["ok"] and not mega.st["estop"])
+    reply = robot_service.run_command(svc, {"cmd": "halt"})
+    check("stop ends what the %s does" % who, mega.st["estop"] == 1 and word in reply and "all clear" in reply, reply)
+mega.st.clear()
+mega.st.update(before)
+time.sleep(0.2)
+
 log = lambda: open(os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")).read()
 mega.st.update(connected=1, up=500, drops=0)
 time.sleep(0.2)

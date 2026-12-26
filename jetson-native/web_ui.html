@@ -342,7 +342,7 @@ body.help-open .wrap { display: none; }
     <div id="robotCtl">
       <div id="robotPad">
         <span></span><button class="hold" data-f="1" data-t="0">Fwd</button><span></span>
-        <button class="hold" data-f="0" data-t="-1">Left</button><button onclick="robotPost('halt')">Stop</button><button class="hold" data-f="0" data-t="1">Right</button>
+        <button class="hold" data-f="0" data-t="-1">Left</button><button onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button><button class="hold" data-f="0" data-t="1">Right</button>
         <span></span><button class="hold" data-f="-1" data-t="0">Back</button><span></span>
       </div>
       <div id="robotArms" title="Same directions as the Xbox right stick">

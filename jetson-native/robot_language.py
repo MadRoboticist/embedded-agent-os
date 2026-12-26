@@ -258,7 +258,7 @@ HELP = [
         ["resume", "He may move again after you interrupted him on the web page"],
         ["all clear", "Clears an E-stop, if no Xbox is connected. He does not take control"]]},
     {"title": "Stopping", "rows": [
-        ["stop", "Ends what he is doing"],
+        ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop"],
         ["emergency stop", "Latches the E-stop. Needs no wake word"]]},
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],

@@ -77,7 +77,7 @@ Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_spe
 - The wake word may be anywhere in a sentence, and any word that sounds close to it counts ("whiskey" for Twisty, "rosy" for Rosie). This works for whatever wake word is set.
 - **While he is thinking,** Cancel under a message drops it, and Edit also puts it back in the text box. Typing or saying "Twisty, never mind" or "Twisty, no, I meant turn left" does the same. This stops the model; a movement that already runs is ended with "stop".
 - "Check before sending" makes what he heard wait in the text box until you press Send.
-- "Twisty, stop" stops him while he is moving, and acts before you finish the sentence. "stop" without the wake word does nothing. "Emergency stop" always works, without the wake word. Neither goes through chat.
+- "Twisty, stop" stops him whoever is driving, and acts before you finish the sentence. If the joystick or the Xbox is moving him, it latches the E-stop, because nothing else ends their commands. The Stop button does the same. "stop" without the wake word does nothing. "Emergency stop" always works, without the wake word. Neither goes through chat.
 - Commands follow the same rules as typed ones. Audio is never saved. Sentences meant for him are logged with corrections and grades in `~/ssd-weights/speech_log.jsonl`.
 - `AGENT_MIC=plughw:2,0` picks a device, `AGENT_SPEECH=0` turns speech off.
 

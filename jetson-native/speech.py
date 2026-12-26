@@ -9,7 +9,8 @@ wherever it is in the sentence. So does the next sentence within ATTENTION_S if 
 motion, and it can be corrected or excluded from training on the chat message afterwards. With
 "check before sending" on it waits in the text box of the web UI instead. Two things act at once:
 
-  "Twisty, stop"     while the agent is moving. Acts on the word itself, before the sentence is
+  "Twisty, stop"     while he moves, whoever drives. If that is the joystick or the Xbox, it
+                     latches the E-stop. Acts on the word itself, before the sentence is
                      over. "stop" without the wake word does nothing
   "emergency stop"   without the wake word, always
 
@@ -356,10 +357,10 @@ class Listener(object):
             self._did("emergency stop", text)
             self._robot.estop()
         elif (self._stops(text) or (time.monotonic() < self._attention and _STOP.search(text))) \
-                and self._robot.agent_moving():
+                and (self._robot.agent_moving() or self._robot.others_moving()):
             self._acted = True
             self._did("stopped", text)
-            self._robot.halt()
+            self._robot.stop_all()
 
     def _did(self, result, heard):
         """result: sent, check, name (only the wake word so far), ignored, failed (no answer),

@@ -603,6 +603,24 @@ class RobotService(object):
             self.dial = robot_base.clamp_int(dial, 0, robot_base.MAX_DIAL)
             return {"ok": True, "dial": self.dial}
 
+    def others_moving(self):
+        """"joy" or "xbox" if that moves the wheels or arms now, else None."""
+        now = self.human_control()
+        if now and now["by"] in WHO and (max(abs(now["x"]), abs(now["y"])) > 10 or max(abs(now["left"]), abs(now["right"])) > 0.16):
+            return now["by"]
+        return None
+
+    def stop_all(self, by_controls=False):
+        """"Twisty stop" or the Stop button: whatever moves him must end. Only an E-stop ends what the
+        joystick or the Xbox commands, for example when one of them is stuck."""
+        res = self.halt(by_controls)
+        by = self.others_moving()
+        if by:
+            res = self.estop()
+            if res["ok"]:
+                res["message"] = "Stopped. The %s was moving me, so the E-stop is on. Let go of it, then say \"all clear\" or press Clear E-stop." % WHO[by]
+        return res
+
     def halt(self, by_controls=False):
         """Stop the wheels and both arms. by_controls: a web button, which interrupts the agent."""
         with self._lock:
@@ -616,6 +634,9 @@ class RobotService(object):
         return {"ok": False, "error": p} if p else {"ok": True, "message": "Stopped."}
 
 
+WHO = {"joy": "joystick", "xbox": "Xbox controller"}
+
+
 def run_command(service, cmd, spoken=False):
     """Carry out a command from robot_language.parse(). Returns the chat reply."""
     if cmd["cmd"] == "refuse":
@@ -625,7 +646,7 @@ def run_command(service, cmd, spoken=False):
     elif cmd["cmd"] == "clear":
         res = service.clear_by_voice() if spoken else service.clear_estop()
     elif cmd["cmd"] == "halt":
-        res = service.halt()
+        res = service.stop_all()
     elif cmd["cmd"] == "resume":
         res = service.resume()
     elif cmd["cmd"] == "take":

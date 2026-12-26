@@ -453,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "dial":
             res = svc.set_dial(data.get("dial"))
         elif action == "halt":
-            res = svc.halt(by_controls=True)
+            res = svc.stop_all(by_controls=True) if data.get("all") is True else svc.halt(by_controls=True)
         elif action == "resume":
             res = svc.resume()
         elif action == "move":

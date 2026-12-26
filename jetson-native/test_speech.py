@@ -69,12 +69,15 @@ check("a sound card is preferred", speech.find_mic(proc) == ("plughw:3,0", "USB 
 # ---- who is being talked to
 class Robot(object):
     def __init__(self):
-        self.moving, self.calls = False, []
+        self.moving, self.others, self.calls = False, None, []
+
+    def others_moving(self):
+        return self.others
 
     def agent_moving(self):
         return self.moving
 
-    def halt(self):
+    def stop_all(self):
         self.calls.append("halt")
 
     def estop(self):
@@ -169,6 +172,14 @@ check("also when only the command pass heard the name", bot.calls == ["halt"] * 
 say("twisty")
 say("stop")
 check("Twisty, pause, stop", bot.calls == ["halt"] * 4)
+bot.moving, bot.others, bot.calls = False, "joy", []
+new_ = new()
+new_.partial("twisty stop")
+check("Twisty stop also acts when the joystick is what moves him", bot.calls == ["halt"], bot.calls)
+new_ = new()
+new_.partial("stop")
+check("but not without his name", bot.calls == ["halt"], bot.calls)
+bot.moving, bot.others, bot.calls = True, None, ["halt"] * 4
 lis._attention = 0
 bot.moving, bot.calls = False, []
 say("they should stop that")
