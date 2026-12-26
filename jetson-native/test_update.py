@@ -87,7 +87,8 @@ def publish(agent, msg, extra=None):
 proc = None
 try:
     # health checks say yes, so no model is started; sudo works; swap exists
-    write(T + "/bin/curl", "#!/bin/bash\nexit 0\n", 0o755)
+    curl = shutil.which("curl")
+    write(T + "/bin/curl", "#!/bin/bash\n[[ \"$*\" == *8080* ]] && exit 0\nexec %s \"$@\"\n" % curl, 0o755)
     write(T + "/bin/swapon", "#!/bin/bash\necho swapfile\n", 0o755)
     write(T + "/bin/sudo", "#!/bin/bash\n[ -e %s/nosudo ] && exit 1\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n" % T, 0o755)
     write(T + "/llama", "#!/bin/bash\n", 0o755)
@@ -121,7 +122,7 @@ try:
     sh("git checkout -qb main && git add -A && git commit -qm base1 && git push -qu origin main && git --git-dir ../base.git symbolic-ref HEAD refs/heads/main", T + "/basedev")
     sh("git clone -q base.git robot-base-controller", T)
     mega = lambda s: [x for x in s["scripts"] if x["id"] == "mega"][0]
-    proc = subprocess.Popen(["bash", R + "/jetson-native/run.sh"], env=ENV, stdout=open(T + "/out", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    proc = subprocess.Popen(["bash", R + "/jetson-native/run.sh", "--foreground"], env=ENV, stdout=open(T + "/out", "w"), stderr=subprocess.STDOUT, start_new_session=True)
     check("runs", wait(lambda: get().get("v") == "1"), open(T + "/out").read()[-800:])
     check("nothing new", get("/", {"check": 1})["changes"] == [] and get()["version"].endswith("version one"))
 
@@ -183,9 +184,35 @@ try:
     os.killpg(proc.pid, signal.SIGINT)
     os.killpg(proc.pid, signal.SIGTERM)
     check("stops like before", wait(lambda: proc.poll() is not None, 8) and not get())
+
+    # started over SSH, which is then closed
+    import pty
+    run = "bash %s/jetson-native/run.sh " % R
+    master, tty = pty.openpty()
+    ssh = subprocess.Popen(["setsid", "--ctty", "bash", "-c", run], env=ENV, stdin=tty, stdout=tty, stderr=tty)
+    os.close(tty)
+    check("run.sh returns once the agent answers", ssh.wait(30) == 0 and get().get("v") == "4")
+    said = os.read(master, 9999).decode()
+    check("it says where", "Running: http" in said, said)
+    os.close(master)                    # hangs up everything that is still attached to the terminal
+    time.sleep(1.5)
+    check("the agent survives the end of the session", get().get("v") == "4")
+    pid = open(T + "/weights/agent.pid").read()
+    check("status, and a second start changes nothing", "Running" in sh(run + "status") and "already running" in sh(run) and open(T + "/weights/agent.pid").read() == pid)
+    write(T + "/dev/jetson-native/setup_speech.sh", "sleep 3\n")
+    os.remove(T + "/nosudo")
+    os.rename(T + "/away", T + "/gh.git")
+    publish(AGENT % 5, "version five")
+    get("/", {"pull": True, "scripts": ["speech"]})
+    check("an update can't be stopped half way", wait(lambda: get("/api/update").get("state") == "updating") and "installing an update" in sh(run + "stop"))
+    check("and works in the background, same process", wait(lambda: get().get("v") == "5") and open(T + "/weights/agent.pid").read() == pid)
+    check("stop", "Stopped" in sh(run + "stop") and not get() and "Not running" in sh(run + "status"), open(T + "/weights/agent.log").read()[-500:])
+    write(R + "/jetson-native/agent_server.py", "import nothing_like_this\n")
+    check("a failed start is shown", "did not start" in sh(run) and "nothing_like_this" in sh(run), sh(run)[-500:])
 finally:
     if proc and proc.poll() is None:
         os.killpg(proc.pid, signal.SIGKILL)
+    sh("bash %s/robot/jetson-native/run.sh stop" % T)
     shutil.rmtree(T, ignore_errors=True)
 print("RESULT %d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

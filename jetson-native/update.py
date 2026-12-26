@@ -391,7 +391,7 @@ def rollback():
 def restart():
     sys.stdout.flush()
     os.chdir(REPO)
-    os.execvp("bash", ["bash", os.path.join(HERE, "run.sh")])
+    os.execvp("bash", ["bash", os.path.join(HERE, "run.sh"), "--foreground"])      # this process is in the background already
 
 
 def main():

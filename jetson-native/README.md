@@ -72,11 +72,17 @@ Check the sound card, microphone and recognition with `python3 jetson-native/che
 
 A noisy robot can drown out your voice. Do not rely on speech as the only way to stop it.
 
+## Starting and stopping
+
+`bash jetson-native/run.sh` starts the agent in the background and returns when it is ready. It keeps running when you close the SSH session, and does not need an open web page. `run.sh stop`, `run.sh status` and `run.sh log` do what they say; the output is in `~/ssd-weights/agent.log`. `run.sh --foreground` runs it in the terminal instead.
+
+One thing does need the page: control taken with **Arm** is given back when that page closes, as a safety stop. Control handed over with **Share** on the Xbox controller is not tied to a page.
+
 ## Updates from the web UI
 
 **Check for updates** on the Controls page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten.
 
-The same button also pulls `robot-base-controller`, expected next to this repo (or set `ROBOT_BASE_REPO`). Tick **Mega firmware** to compile it and flash the Mega; it is ticked already when the board has an older version. If compiling fails, the board keeps what it has. This needs `arduino-cli`, and the wheelbase may have to be unplugged and plugged back in afterwards.
+The same button also pulls `robot-base-controller`, expected next to this repo (or set `ROBOT_BASE_REPO`). Tick **Mega firmware** to compile it and flash the Mega; it is ticked already when the board has an older version, and otherwise under **Advanced** with the setup scripts. If compiling fails, the board keeps what it has. This needs `arduino-cli`, and the wheelbase may have to be unplugged and plugged back in afterwards.
 
 Start the agent with `run.sh` for this to work. Git must be able to pull without asking for a login. The scripts can only run from here if `sudo` works without a password; the page shows the command to run in a terminal otherwise. Anyone who can open the web UI can press these buttons, but only the fixed list in `update.py` can run.
 

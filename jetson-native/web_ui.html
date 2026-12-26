@@ -1377,16 +1377,20 @@ function updateCheck() {
       line(s.base.firmware ? 'The Mega runs firmware version ' + s.base.firmware + '.' : 'The Mega is not connected, so its firmware version is unknown.');
     }
     var boxes = [];
-    if ((s.scripts || []).length) line('Also run:');
+    var more = document.createElement('details'), sum = document.createElement('summary');
+    sum.className = 'small'; sum.innerText = 'Advanced: setup scripts';
+    more.appendChild(sum);
+    if ((s.scripts || []).some(function(x) { return x.suggested; })) line('Also run:');
     (s.scripts || []).forEach(function(x) {
       var l = document.createElement('label'), c = document.createElement('input');
       c.type = 'checkbox'; c.value = x.id; c.disabled = x.blocked; c.checked = x.suggested && !x.blocked;
       l.appendChild(c);
       l.appendChild(document.createTextNode(' ' + x.label + (x.suggested ? ' (needed for this update)' : '')
         + (x.blocked ? ' \u2013 ' + x.why : '')));
-      body.appendChild(l);
+      (x.suggested ? body : more).appendChild(l);
       boxes.push(c);
     });
+    if (more.children.length > 1) body.appendChild(more);
     var go = document.createElement('button');
     go.className = 'mini good';
     var label = function() {
