@@ -236,6 +236,10 @@ class Listener(object):
         self.level = 0
         self.heard = ""
         self.note = ""
+        self.state = ""                 # "loading" or "listening"
+        self.talking = ""               # words of the sentence being spoken
+        self.result = ""                # what was done with the last sentence, see self.heard
+        self._result_at = 0.0
         cfg = {}
         try:
             with open(SETTINGS) as f:
@@ -270,11 +274,17 @@ class Listener(object):
             return
         if _ESTOP.search(text):
             self._acted = True
+            self._did("emergency stop", text)
             self._robot.estop()
         elif (self._stop.search(text) or (time.monotonic() < self._attention and _STOP.search(text))) \
                 and self._robot.agent_moving():
             self._acted = True
+            self._did("stopped", text)
             self._robot.halt()
+
+    def _did(self, result, heard):
+        """result: sent, check, name (only the wake word so far), ignored, stopped, emergency stop"""
+        self.heard, self.result, self._result_at = heard, result, time.monotonic()
 
     def final(self, text, command="", after=""):
         """A whole sentence, see Recognizer.feed(). Returns what was understood, or None."""
@@ -284,7 +294,6 @@ class Listener(object):
         self.partial(text)
         self.partial(command)           # it may have caught the wake word where the other pass did not
         acted, self._acted = self._acted, False
-        self.heard = text
         if acted:
             self._attention = 0.0
             return None
@@ -299,6 +308,7 @@ class Listener(object):
         elif attentive or (self._waiting() and robot_language.answer(text) is not None):
             said = text
         else:
+            self._did("ignored", text)
             return None
         if clean and (c or attentive):
             alone = command[c.end():] if c else command
@@ -306,13 +316,14 @@ class Listener(object):
                 said = alone
         if not said:
             self._attention = now + ATTENTION_S
+            self._did("name", text)
             return None
         self._attention = 0.0
         with self._lock:
             self._ids += 1
             guess = self.fixes.get(said, said)
             self._item = None if self.auto else {"id": self._ids, "heard": said, "text": guess, "at": now}
-        self.heard = guess
+        self._did("sent" if self.auto else "check", guess)
         if self.auto:
             self.log("sent", said, guess, guess)
             try:
@@ -397,6 +408,8 @@ class Listener(object):
         if item:
             item["age"] = round(time.monotonic() - item.pop("at"), 1)
         return {"on": self.on, "mic": self.mic, "level": self.level, "heard": self.heard, "note": self.note,
+                "state": self.state, "talking": self.talking, "result": self.result,
+                "ago": round(time.monotonic() - self._result_at, 1) if self.result else None,
                 "wake": self.wake, "auto": self.auto, "item": item}
 
     def _sender(self):
@@ -418,6 +431,7 @@ class Listener(object):
             if mic is None or not self.on:
                 recognizer = None           # frees the model's memory
                 self.level, self.heard, self.note = 0, "", ""
+                self.state, self.talking, self.result = "", "", ""
                 self._quit.wait(SCAN_S if mic is None else 0.5)
                 continue
             try:
@@ -425,6 +439,7 @@ class Listener(object):
                     if not os.path.isdir(MODEL):
                         raise RuntimeError("Speech is not installed. " + SETUP)
                     self._reload = False
+                    self.state = "loading"
                     recognizer = Recognizer(self.wake, [t for t in self.fixes.values() if _is_command(t)])
                 self._listen(mic[0], recognizer)
                 if self._reload:
@@ -432,11 +447,14 @@ class Listener(object):
                     continue
             except ImportError:
                 self.note = "Speech is not installed. " + SETUP
+                self.state = ""
                 self._quit.wait(RETRY_S)
             except RuntimeError as e:
+                self.state = ""
                 self.note = str(e)[:160]
                 self._quit.wait(RETRY_S)    # each try is a crash
             except Exception as e:
+                self.state = ""
                 self.note = str(e)[:160]
             self._quit.wait(SCAN_S)
 
@@ -446,7 +464,7 @@ class Listener(object):
         except OSError:
             raise RuntimeError("arecord is missing. " + SETUP)
         print("[speech] listening on %s (%s)" % (self.mic, device))
-        self.note = ""
+        self.note, self.state = "", "listening"
         self._acted = False
         self._loud_at = time.monotonic()
         recognizer.reset()
@@ -458,6 +476,7 @@ class Listener(object):
                     raise RuntimeError("The microphone stopped: %s" % (why[-100:] or "unplugged"))
                 self._chunk(data, recognizer)
         finally:
+            self.level, self.talking = 0, ""
             proc.kill()
             proc.communicate()
 
@@ -473,6 +492,7 @@ class Listener(object):
         elif now - self._loud_at > SILENT_S:
             self.note = "No sound from the sound card. Is the microphone plugged in?"
         got = recognizer.feed(data)
+        self.talking = got[1] if got[0] == "partial" else ""
         if got[0] == "final":
             self.final(*got[1:])
         else:

@@ -98,6 +98,18 @@ for t, want in (("twisty drive forward for two seconds", "drive forward for 2 se
                 ("hey twisty what do you see", "what do you see"), ("drive forward", None), ("the", None), ("", None),
                 ("stop", None), ("go", None), ("twisted sister", None)):
     check("heard: %r" % t, say(t) == want)
+
+def last():
+    s = lis.status()
+    return s["result"], s["heard"]
+
+
+say("nice weather today")
+check("the page can tell that a sentence was ignored", last() == ("ignored", "nice weather today") and lis.status()["ago"] < 5)
+say("twisty")
+check("and that he waits for the rest", last()[0] == "name")
+say("turn left")
+check("and that it was sent", last() == ("sent", "turn left"))
 check("name first, then the command", say("twisty") is None and say("turn left") == "turn left" and say("turn left") is None)
 say("twisty")
 lis._attention = time.monotonic() - 1
@@ -211,7 +223,7 @@ here[0] = ("/dev/urandom", "USB Audio")
 check("missing model is explained", wait(lambda: "setup_speech.sh" in lis.note))
 os.makedirs(speech.MODEL)
 Fake.script = ["twisty turn left"]
-check("microphone plugged in: it listens", wait(lambda: sent == ["turn left"]) and lis.level > 50 and not lis.note, (sent, lis.status()))
+check("microphone plugged in: it listens", wait(lambda: sent == ["turn left"]) and lis.status()["state"] == "listening" and lis.level > 50 and not lis.note, (sent, lis.status()))
 lis.configure({"wake": "xyzzy"})
 check("an unknown wake word is explained", wait(lambda: "does not know" in lis.note), lis.note)
 lis.configure({"wake": "rosie"})
@@ -220,7 +232,7 @@ lis.configure({"wake": "twisty"})
 wait(lambda: loads[-1] == "twisty")
 here[0] = ("/dev/zero", "USB Audio")
 lis.configure({"on": False})
-check("turning it off", wait(lambda: lis.level == 0) and lis.status()["mic"] == "USB Audio" and not new().on)
+check("turning it off", wait(lambda: lis.level == 0) and wait(lambda: lis.status()["state"] == "") and lis.status()["mic"] == "USB Audio" and not new().on)
 speech.SILENT_S = 0.2
 lis.configure({"on": True})
 check("a dead input is reported", wait(lambda: lis.note.startswith("No sound")), lis.status())

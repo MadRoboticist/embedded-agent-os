@@ -173,6 +173,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls .left > * { flex: 0 0 auto; }
   body.phone-tab-controls .video { position: sticky; top: 0; z-index: 7; border-radius: 0; }
   body.phone-tab-controls .phonetabs { position: sticky; top: 28vh; z-index: 7; margin: 0; }
+  body.phone-tab-controls #voiceLine { display: none !important; }
   body.phone-tab-chat #speechRow, body.phone-tab-training #speechRow { display: none !important; }
   body.phone-tab-controls .pills, body.phone-tab-controls #robotPanel { margin: 0; }
   body.phone-tab-controls #trainMonitor { display: none !important; }
@@ -231,6 +232,10 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #updBody ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
 #updCover { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 50; background: #0d1014; padding: 16px; overflow-y: auto; }
 #updCover pre, #updLast pre { white-space: pre-wrap; font-size: 12px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px; }
+#voiceLine { display: none; align-items: center; margin: 4px 0; min-width: 0; }
+#voiceLine .bar { flex: 0 0 40px; height: 8px; margin-right: 8px; background: #263043; border-radius: 4px; overflow: hidden; }
+#voiceLine .bar span { display: block; height: 100%; width: 0; background: #4ade80; }
+#voiceText { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 #speechBar { display: none; margin: 4px 0; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
 #speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
@@ -403,6 +408,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <span class="small" id="modelSelStatus"></span>
   </div>
   <div id="chat"></div>
+  <div id="voiceLine" class="small"><span class="bar"><span></span></span><span id="voiceText"></span></div>
   <div id="speechBar" class="small">
     <span id="speechBarText"></span>
     <button class="mini" id="speechUse" onclick="voiceUse()">Use it</button>
@@ -2561,16 +2567,36 @@ function voiceItem(item) {
   voiceDraw();
 }
 document.getElementById('msg').addEventListener('input', voiceDraw);
+function voiceStatus(s) {
+  var name = (s.wake || '').charAt(0).toUpperCase() + (s.wake || '').slice(1);
+  var q = '\u201c' + s.heard + '\u201d ';
+  if (!s.on) return 'Voice is off. Turn it on under Controls.';
+  if (s.note) return 'Voice: ' + s.note;
+  if (s.state === 'loading') return 'Voice: getting ready...';
+  if (s.state !== 'listening') return 'Voice: starting...';
+  if (s.talking) return 'Hearing: ' + s.talking + '...';
+  if (s.result && s.ago < 20) {
+    if (s.result === 'ignored') return 'Heard ' + q + '\u2013 ignored, it did not start with ' + name + '.';
+    if (s.result === 'name') return s.ago < 8 ? 'Yes? Go on...' : 'Listening. Say \u201c' + name + ', ...\u201d';
+    if (s.result === 'sent') return 'Heard ' + q + '\u2013 sent.';
+    if (s.result === 'check') return 'Heard ' + q + '\u2013 waiting for you to press Send.';
+    return 'Heard ' + q + '\u2013 ' + s.result + '.';
+  }
+  return 'Listening. Say \u201c' + name + ', ...\u201d';
+}
 function speechPoll() {
   if (agentStopped) return;
   fetch('/api/speech/status').then(function(r) { return r.json(); }).then(function(s) {
     document.getElementById('speechRow').style.display = s.mic ? '' : 'none';
+    document.getElementById('voiceLine').style.display = s.mic ? 'flex' : 'none';
     voiceItem(s.item || null);
     if (!s.mic) return;
     document.getElementById('speechOn').checked = s.on;
     document.getElementById('speechCheck').checked = !s.auto;
     var wake = document.getElementById('speechWake');
     if (document.activeElement !== wake) wake.value = s.wake;
+    document.getElementById('voiceLine').querySelector('.bar span').style.width = (s.level || 0) + '%';
+    document.getElementById('voiceText').innerText = voiceStatus(s);
     document.getElementById('speechLevel').firstChild.style.width = (s.level || 0) + '%';
     document.getElementById('speechInfo').innerText = !s.on ? '' : s.note || (s.heard ? '\u201c' + s.heard + '\u201d' : s.mic);
   }).catch(function() {});
