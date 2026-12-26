@@ -54,8 +54,8 @@ def out(cmd):
 def capture_controls(card):
     """[(name, percent or None, on)] of the inputs in the sound card's mixer."""
     found = []
-    for block in re.split(r"(?=^Simple mixer control )", out(["amixer", "-c", card])[1], flags=re.M):
-        m = re.match(r"Simple mixer control '([^']+)'", block)
+    for block in ("\n" + out(["amixer", "-c", card])[1]).split("\nSimple mixer control ")[1:]:
+        m = re.match(r"'([^']+)'", block)
         line = re.search(r"^ .*Capture \d+ \[(\d+)%\].*$", block, re.M)
         if m and line:
             found.append((m.group(1), int(line.group(1)), "[off]" not in line.group(0).split("Capture")[-1]))
