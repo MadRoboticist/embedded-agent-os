@@ -61,6 +61,10 @@ MAX_FIXES = 500
 SOUNDS_LIKE = {"twisty": ["whiskey", "whisky", "twisted", "twisting", "twist", "twist the", "twist he", "twist it", "twist a",
                           "twister", "misty", "whisk he", "whisk the"]}
 MAX_NAMES = 30
+# Up to two of these may come before the wake word: greetings, and what a breath or a noise is heard as.
+# Not just any word: "don't let twisty drive forward" is no command.
+_LEAD = (r"(?:(?:hey|hay|hi|hello|here|hear|there|ok|okay|alright|right|so|well|now|then|and|but|oh|ah|uh|um|huh|hm|hmm|yes|yeah"
+         r"|please|a|the|in|at|it|he|her|i) ){0,2}")
 # Too common at the start of a sentence to be taken for the wake word
 COMMON = set("a an and are but can come could did do does don't for from get go good had has have he her here his how i i'm "
              "if in is it it's just let like look make maybe my no not now of oh okay on one or our out put right see she "
@@ -320,9 +324,9 @@ class Listener(object):
     def _use_wake(self, wake):
         self.wake = wake
         like = sorted(SOUNDS_LIKE.get(wake, []) + self.names.get(wake, []), key=len, reverse=True)
-        self._like = re.compile(r"^(?:(?:hey|hi|ok|okay|a|the) )?(?:%s)\b ?" % "|".join(map(re.escape, like))) if like else None
+        self._like = re.compile(r"^%s(?:%s)\b ?" % (_LEAD, "|".join(map(re.escape, like)))) if like else None
         self._stop = re.compile(r"\b(?:%s)\b.*%s" % ("|".join(map(re.escape, [wake] + like)), _STOP.pattern))
-        self._name = re.compile(r"^(?:(?:hey|hi|ok|okay|a|the) )?%s\b ?" % re.escape(wake))
+        self._name = re.compile(r"^%s%s\b ?" % (_LEAD, re.escape(wake)))
 
     def _save(self):
         try:
@@ -403,7 +407,9 @@ class Listener(object):
         words = self._missed.split()
         if not words or self.result != "ignored":
             return {"ok": False, "error": "He has heard something else since then."}
-        n = 2 if len(words) > 2 and not _is_command(" ".join(words[1:])) and \
+        full = self.wake.split()
+        at = [i for i in range(1, 3) if words[i:i + len(full)] == full]
+        n = at[0] + len(full) if at else 2 if len(words) > 2 and not _is_command(" ".join(words[1:])) and \
             (words[0] in COMMON or _is_command(" ".join(words[2:]))) else 1
         name, rest = " ".join(words[:n]), " ".join(words[n:])
         if all(w in COMMON for w in words[:n]):

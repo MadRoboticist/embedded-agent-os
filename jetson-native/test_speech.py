@@ -115,6 +115,16 @@ check("and that it was sent", last() == ("sent", "turn left"))
 for t, want in (("whiskey lower your left arm", "lower your left arm"), ("twisted what do you see", "what do you see"),
                 ("whiskey reverse", "reverse"), ("whiskey bottle", None), ("some whiskey for the road", None)):
     check("misheard name: %r" % t, say(t) == want)
+for t, want in (("here twisty drive forward for four seconds", "drive forward for 4 seconds"), ("oh here twisty turn left", "turn left"),
+                ("uh whiskey turn left", "turn left"), ("here twisty", None), ("don't let twisty drive forward", None),
+                ("why did twisty turn left", None), ("if twisty turns left", None), ("here we drive forward", None)):
+    lis._attention = 0
+    check("words before the name: %r" % t, say(t) == want)
+say("whisper twisty turn left")
+check("a new word before the name can be taught", lis.teach_name()["ok"] and last() == ("sent", "turn left")
+      and say("whisper twisty turn right") == "turn right")
+lis.names = {}
+lis._use_wake("twisty")
 say("frosty lower your left arm")
 check("unknown name is ignored", last()[0] == "ignored")
 check("teaching it saves it and acts on the sentence", lis.teach_name()["ok"] and last() == ("sent", "lower your left arm")
