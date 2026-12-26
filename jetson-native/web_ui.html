@@ -338,6 +338,7 @@ body.help-open .wrap { display: none; }
     </div>
     <div class="small" id="robotMsg"></div>
     <div class="small" id="robotPads"></div>
+    <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
     <div id="robotCtl">
       <div id="robotPad">
         <span></span><button class="hold" data-f="1" data-t="0">Fwd</button><span></span>
@@ -2867,8 +2868,9 @@ function renderRobot(s) {
   for (var i = 0; i < pad.length; i++) pad[i].disabled = !!(pad[i].getAttribute('data-arm') ? s.blocked : s.drive_blocked);
   robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || s.note) + (s.training_hold ? ' | training on hold' : ''));
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
+  document.getElementById('robotButton').innerText = s.button ? 'Joystick power button sent: ' + s.button : '';
   document.getElementById('robotPads').innerText = !s.fresh ? '' :
-    'Wheelbase ' + (st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : 'on') : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
+    'Wheelbase ' + (st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
     (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
 }
 function robotPoll() {

@@ -78,6 +78,8 @@ check("stop exists", callable(robot_base.RobotBase.stop))
 
 
 line2 = 'STAT {"connected":1,"xbox":1,"joy":0,"autonomy":1,"estop":0,"source":"usb","dial":4,"btns":640,"lt":12,"rt":34}'
+check("WAKE parsed", robot_base.parse_wake_line(b'WAKE {"first":0,"us":[120000,5000]}') == {"first": 0, "us": [120000, 5000]})
+check("other lines are not WAKE", robot_base.parse_wake_line(line) is None and robot_base.parse_wake_line("WAKE {x") is None and robot_base.parse_wake_line('WAKE {"first":0}') is None)
 parsed2 = robot_base.parse_stat_line(line2)
 check("STAT btns parsed", parsed2 is not None and parsed2.get("btns") == 640, parsed2)
 check("STAT triggers parsed", parsed2 is not None and parsed2.get("lt") == 12 and parsed2.get("rt") == 34, parsed2)

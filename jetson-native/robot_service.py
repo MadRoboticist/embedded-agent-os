@@ -56,6 +56,16 @@ def _span(seconds):
     return "%d s" % s if s < 120 else "%d min" % (s // 60)
 
 
+def wake_words(wake):
+    """"low 120 ms, high 5 ms, low 0.29 ms" for a WAKE line."""
+    level, out = wake["first"], []
+    for us in wake["us"]:
+        out.append("%s %.3g ms" % ("high" if level else "low", us / 1000.0))
+        level = not level
+    out.append("then %s" % ("high" if level else "low"))
+    return ", ".join(out)
+
+
 class RobotService(object):
     def __init__(self, base_factory=None, find_port=None):
         self._make_base = base_factory or robot_base.RobotBase
@@ -64,6 +74,7 @@ class RobotService(object):
         self.dial = _env_int("ROBOT_DIAL", 0, 0, robot_base.MAX_DIAL)
         self._wheels = None         # (connected, drops, seconds the Mega runs) of the last status
         self._wheels_note = ""      # how the wheelbase was last lost
+        self._button = ""               # what the joystick's power button sent last
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._quit = threading.Event()
@@ -161,6 +172,7 @@ class RobotService(object):
             now = time.monotonic()
             self._stat, self._stat_at = stat, base.status_time
             self._watch_wheels(stat)
+            self._watch_button(base)
             self._update(now)
             self._advance(now)
             x = y = 0
@@ -201,7 +213,20 @@ class RobotService(object):
             self._wheels_note = why
         if why or old is None or on != old[0]:
             self._log("%s | %s | Mega up %s s, last bytes %s, reply %s, %s valid, %s not" % (
-                "connected" if on else "NOT connected", why or "-", up, stat.get("ctl_last"), stat.get("reply"), stat.get("ctl_ok"), stat.get("ctl_bad")))
+                ("connected" + self._way(stat)) if on else "NOT connected", why or "-", up, stat.get("ctl_last"), stat.get("reply"), stat.get("ctl_ok"), stat.get("ctl_bad")))
+
+    @staticmethod
+    def _way(stat):
+        """What the Mega did right before the wheelbase answered."""
+        return {1: " after playing the power button", 2: " after holding the line low", 3: " after 2 silent seconds", 4: " after 10 silent seconds"}.get(stat.get("way"), "")
+
+    def _watch_button(self, base):
+        """Note what the joystick's power button sent."""
+        wake = getattr(base, "wake", None)
+        if wake:
+            base.wake = None
+            self._button = wake_words(wake)
+            self._log("joystick line after a silence: %s" % self._button)
 
     @staticmethod
     def _log(line):
@@ -395,7 +420,7 @@ class RobotService(object):
                 "moving": self._motion is not None or bool(self._arms) or self._plan_step is not None,
                 "step": self._plan_step["say"] if self._plan_step else None, "steps_left": len(self._plan),
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
-                "note": self._note, "max_speed": self.max_speed, "dial": self.dial,
+                "note": self._note, "max_speed": self.max_speed, "dial": self.dial, "button": self._button,
                 "arm_power": int(round(robot_language.ARM_POWER[0] * 100)),
                 "record": drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None,
                 "stat": dict(self._stat) if fresh else None,

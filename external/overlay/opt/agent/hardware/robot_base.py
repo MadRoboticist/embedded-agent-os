@@ -119,6 +119,19 @@ def parse_stat_line(line):
     return data
 
 
+def parse_wake_line(line):
+    """What the joystick's power button put on its line: {"first": level, "us": [microseconds]}, or None."""
+    if isinstance(line, bytes):
+        line = line.decode("utf-8", "replace")
+    if not line.startswith("WAKE "):
+        return None
+    try:
+        data = json.loads(line[5:])
+        return {"first": int(data["first"]), "us": [int(n) for n in data["us"]]}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def keep_running(ser):
     """Closing the port must not drop DTR: the next open would then reset the Mega, and that ends
     its session with the wheelbase. Only the first open after the TX1 starts still resets it."""
@@ -158,6 +171,7 @@ class RobotBase:
         self._rx = b""
         self._status = None  # type: Optional[Dict]
         self.status_time = 0.0  # time.monotonic() of the newest STAT
+        self.wake = None        # the newest WAKE line, until someone takes it
         self._dial = 0
         self._l_arm = ARM_STOP
         self._r_arm = ARM_STOP
@@ -253,6 +267,7 @@ class RobotBase:
             self._rx += chunk
         while b"\n" in self._rx:
             line, self._rx = self._rx.split(b"\n", 1)
+            self.wake = parse_wake_line(line) or self.wake
             parsed = parse_stat_line(line)
             if parsed is not None:
                 self._status = parsed

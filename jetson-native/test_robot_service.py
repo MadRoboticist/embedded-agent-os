@@ -579,6 +579,13 @@ mega.st.update(connected=0, up=3)
 time.sleep(0.2)
 check("so is a Mega restart", svc._wheels_note == "The Mega restarted." and "last bytes 37FE" in log(), svc._wheels_note)
 
+mega.wake = {"first": 0, "us": [120000, 5000, 286]}
+time.sleep(0.2)
+check("the power button's signal is shown and logged", svc.status()["button"] == "low 120 ms, high 5 ms, low 0.286 ms, then high" and "joystick line" in log(), svc._button)
+mega.st.update(connected=0); time.sleep(0.2)
+mega.st.update(connected=1, way=2); time.sleep(0.2)
+check("what brought the wheelbase back is logged", "connected after holding the line low" in log())
+
 import pty
 import termios
 fd, tty_fd = pty.openpty()
