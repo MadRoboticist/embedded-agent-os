@@ -21,7 +21,6 @@ import json
 import html
 import time
 import tempfile
-import threading
 import subprocess
 import urllib.request
 import urllib.parse
@@ -342,11 +341,17 @@ def _pick_distractor(topic, idx=0):
     return choices[idx % len(choices)]
 
 
+def _names_topic(caption, topic):
+    """Whether a caption has every word of the topic, singular or plural."""
+    stem = lambda t: set(w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[a-z0-9]+", t.lower().replace("_", " ")))
+    want = stem(topic)
+    return bool(want) and want <= stem(caption)
+
+
 def build_web_training_pairs(topic, search_results, encoded_images=None):
     """Turn web summaries and optional encoded images into concise training pairs.
 
-    Prioritizes real camera-crop and web visual pairs (including balanced negative
-    yes/no pairs) under the 16-pair cap so visual examples are never dropped in
+    Prioritizes web visual pairs (including balanced negative yes/no pairs) under the 16-pair cap so visual examples are never dropped in
     favor of text-only snippets.
     """
     topic = (topic or "").strip()
@@ -354,23 +359,15 @@ def build_web_training_pairs(topic, search_results, encoded_images=None):
     text_pairs = []
     encoded_images = encoded_images or []
 
-    # 1) Multimodal visual recognition pairs first (camera crops before web images)
-    ordered_imgs = sorted(
-        list(encoded_images),
-        key=lambda im: 0 if (im or {}).get("source") == "camera_crop" else 1,
-    )
-    for idx_i, img in enumerate(ordered_imgs):
+    # 1) Pictures whose own caption names the topic. The search also finds others, and calling
+    # those the topic would teach him something false.
+    for idx_i, img in enumerate(encoded_images):
         emb = img.get("emb_path") or ""
-        if not emb or not os.path.isfile(emb):
+        if not emb or not os.path.isfile(emb) or not _names_topic("%s %s" % (img.get("title") or "", img.get("caption") or ""), topic):
             continue
-        is_cam = img.get("source") == "camera_crop"
-        src = "camera_crop" if is_cam else "web_image"
-        cap = clean_web_caption(img.get("caption") or topic, topic=topic)
-        short_cap = (cap or topic)[:140]
-        if is_cam or topic.lower() in short_cap.lower():
-            desc = "This shows %s." % (short_cap.rstrip(".") if short_cap else topic)
-        else:
-            desc = "This is %s: %s." % (topic, short_cap.rstrip("."))
+        src = "web_image"
+        short_cap = (clean_web_caption(img.get("caption") or topic, topic=topic) or topic)[:140]
+        desc = "This shows %s." % short_cap.rstrip(".") if topic.lower() in short_cap.lower() else "This is %s: %s." % (topic, short_cap.rstrip("."))
         visual_pairs.append({
             "prompt": "What do you see in this image?",
             "reply": desc,
@@ -459,25 +456,8 @@ def _web_canceled(job, index_id):
     return {"ok": False, "canceled": True, "index": index_id, "error": err}
 
 
-def _save_camera_crop(camera_jpeg, slug):
-    """Save a TX1 camera JPEG crop under web_images/<slug>/ for visual grounding."""
-    if not camera_jpeg or not isinstance(camera_jpeg, (bytes, bytearray)):
-        return ""
-    try:
-        out_dir = os.path.join(_web_images_root(), _slugify(slug or "camera"))
-        if not os.path.isdir(out_dir):
-            os.makedirs(out_dir)
-        out_path = os.path.join(out_dir, "camera_crop_%d.jpg" % int(time.time() * 1000))
-        with open(out_path, "wb") as f:
-            f.write(bytes(camera_jpeg))
-        return out_path
-    except (IOError, OSError):
-        return ""
-
-
 def run_web_learn(topic, query=None, include_images=True, image_count=6, job=None, hparams=None,
-                  target_index=None, camera_jpeg=None, camera_image_path=None,
-                  mark_idle_learned=False):
+                  target_index=None):
     """Full pipeline: index -> web search -> camera crop + image fetch -> mmproj embed -> LoRA train."""
     topic = (topic or "").strip()
     search_q = (query or topic).strip()
@@ -505,23 +485,6 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
 
     encoded_images = []
     image_note = ""
-    cam_path = camera_image_path if (camera_image_path and os.path.isfile(camera_image_path)) else ""
-    if not cam_path and camera_jpeg:
-        cam_path = _save_camera_crop(camera_jpeg, _slugify(topic))
-    if include_images and cam_path and lora_trainer.img_embed_binary() and lora_trainer.mmproj_path():
-        if job:
-            lora_trainer.update_job(job, message="Encoding TX1 camera crop for '%s' with mmproj..." % topic)
-        cer = encode_image_embedding(cam_path, job=job)
-        if lora_trainer.stop_requested(job) or cer.get("canceled"):
-            return _web_canceled(job, index_id)
-        if cer.get("ok") and cer.get("out"):
-            encoded_images.append({
-                "path": cam_path,
-                "caption": topic,
-                "emb_path": cer["out"],
-                "n_tokens": cer.get("n_tokens"),
-                "source": "camera_crop",
-            })
     if include_images:
         if job:
             lora_trainer.update_job(job, message="Fetching labeled images for '%s' from Wikimedia Commons..." % search_q)
@@ -593,8 +556,6 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
     tr["images_encoded"] = len(encoded_images)
     if image_note:
         tr["image_note"] = image_note
-    if mark_idle_learned and tr.get("ok"):
-        record_idle_learned(topic)
     if job:
         if tr.get("ok"):
             lora_trainer.update_job(
@@ -618,70 +579,26 @@ def run_web_learn(topic, query=None, include_images=True, image_count=6, job=Non
 
 
 
-def resolve_idle_camera_target_index(topic):
-    """Pick where idle camera learning trains.
-
-    Ask the router whether the topic belongs to an existing specialized index
-    (not general / vision_scene / vision_overlay / router). Otherwise fall back to
-    vision_scene so idle learning never creates single-object silos.
-    """
-    fallback = "vision_scene" if weight_index.get_index("vision_scene") is not None else None
-    topic = (topic or "").strip()
-    if not topic:
-        return fallback
-    try:
-        import agent_router
-        decision = agent_router.route("what do you know about %s that the camera sees?" % topic)
-    except Exception:
-        return fallback
-    if not isinstance(decision, dict):
-        return fallback
-    idx = decision.get("index")
-    if not idx or idx in ("router", "driving", "general", "vision_scene", "vision_overlay"):
-        return fallback
-    entry = weight_index.get_index(idx)
-    if entry is None:
-        return fallback
-    idx = entry.get("id")
-    try:
-        import agent_router
-        agent_router.record_routing_example(
-            "what do you know about %s that the camera sees?" % topic, idx, True,
-            source="route:idle_camera")
-    except Exception:
-        pass
-    return idx
-
 def start_web_learn_job(topic, query=None, include_images=True, image_count=6, hparams=None,
-                        source="directed", target_index=None, camera_jpeg=None,
-                        camera_image_path=None):
-    """Launch run_web_learn in a background thread and return job info immediately."""
+                        source="directed", target_index=None):
+    """Learn a topic a person asked for, in the background. Returns job info immediately."""
     topic = (topic or "").strip()
     if not topic:
         return {"ok": False, "error": "topic is required"}
     if lora_trainer.shutdown_requested():
         return {"ok": False, "error": "agent is shutting down"}
-    source = "idle_camera" if source == "idle_camera" else "directed"
-    # Consolidate idle camera visual learning into vision_scene so overnight
-    # learning actually improves live scene answers instead of dead-end silos.
-    if target_index is None and source == "idle_camera":
-        target_index = resolve_idle_camera_target_index(topic)
+    source = "directed"
     if target_index and weight_index.get_index(target_index) is not None:
         entry, created = weight_index.get_index(target_index), False
     else:
         entry, created = ensure_topic_index(topic, include_images=include_images)
     index_id = entry["id"]
 
-    cam_path = camera_image_path if (camera_image_path and os.path.isfile(camera_image_path)) else ""
-    if not cam_path and camera_jpeg:
-        cam_path = _save_camera_crop(camera_jpeg, _slugify(topic))
-
     def _worker(job):
         try:
             run_web_learn(topic, query=query, include_images=include_images,
                           image_count=image_count, job=job, hparams=hparams,
-                          target_index=index_id, camera_image_path=cam_path or None,
-                          mark_idle_learned=(source == "idle_camera"))
+                          target_index=index_id)
         except Exception as e:
             lora_trainer.update_job(job, state="failed", error=str(e),
                                     message="Web learning crashed: %s" % e)
@@ -695,8 +612,6 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
             job["include_images"] = bool(include_images)
             job["image_count"] = int(image_count or 6)
             job["target_index"] = index_id
-            if cam_path:
-                job["camera_image_path"] = cam_path
             if isinstance(hparams, dict):
                 job["hparams"] = dict(hparams)
         lora_trainer.save_queue()
@@ -717,121 +632,6 @@ def start_web_learn_job(topic, query=None, include_images=True, image_count=6, h
     }
 
 
-# ------------------------------------------------------------------ idle camera curiosity
-
-IDLE_GENERIC_WORDS = set([
-    "room", "rooms", "wall", "walls", "background", "image", "images", "person", "people",
-    "none", "nothing", "object", "objects", "thing", "things", "floor", "ceiling", "scene",
-    "photo", "picture", "camera", "view", "area", "space", "item", "items", "stuff",
-    "something", "unknown", "unclear", "n/a", "no objects", "indoor", "indoors", "interior",
-    "the", "a", "an", "and", "or", "some", "various", "several", "there", "is", "are",
-    "visible", "seen", "light", "shadow", "corner", "side", "front", "back", "left", "right",
-])
-
-IDLE_LEARNED_WINDOW_S = 24 * 3600
-
-
-def idle_learned_path():
-    root = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", weight_index.INDEX_ROOT))
-    return os.path.join(root, "idle_learned.json")
-
-
-def load_idle_learned():
-    try:
-        with open(idle_learned_path()) as f:
-            data = json.load(f)
-    except (IOError, OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    out = {}
-    for k, v in data.items():
-        try:
-            out[str(k)] = float(v)
-        except (TypeError, ValueError):
-            pass
-    return out
-
-
-def record_idle_learned(topic, ts=None):
-    topic = _normalize_topic(topic)
-    if not topic:
-        return
-    data = load_idle_learned()
-    data[topic] = float(ts if ts is not None else time.time())
-    # Drop entries older than 7 days to keep the file small.
-    cutoff = time.time() - 7 * 24 * 3600
-    data = dict((k, v) for k, v in data.items() if v >= cutoff)
-    path = idle_learned_path()
-    try:
-        d = os.path.dirname(path)
-        if d and not os.path.isdir(d):
-            os.makedirs(d)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(data, f, indent=2, sort_keys=True)
-        os.replace(tmp, path)
-    except (IOError, OSError):
-        pass
-
-
-def _normalize_topic(raw):
-    t = (raw or "").strip().lower()
-    t = re.sub(r"^[\s\-*\d.)\"'\[\]#:]+", "", t)
-    t = re.sub(r"[.!?;:\"'\[\]()]+", " ", t)
-    t = re.sub(r"\s+", " ", t).strip(" -,")
-    t = re.sub(r"^(?:a|an|the|some|one|two|three)\s+", "", t)
-    return t.strip()
-
-
-def parse_camera_topics(text):
-    """Turn the local VLM's comma-separated object list into clean topic strings."""
-    text = (text or "").strip()
-    if not text:
-        return []
-    # Drop a leading sentence like "I see:" and keep the list.
-    text = re.sub(r"^.*?:\s*", "", text) if ":" in text[:40] else text
-    parts = re.split(r"[,;\n]|\band\b", text)
-    out = []
-    for p in parts:
-        t = _normalize_topic(p)
-        if not t or len(t) < 3 or len(t) > 60:
-            continue
-        if t in IDLE_GENERIC_WORDS:
-            continue
-        words = [w for w in t.split() if w not in ("a", "an", "the")]
-        if words and all(w in IDLE_GENERIC_WORDS for w in words):
-            continue
-        if not re.search(r"[a-z]", t):
-            continue
-        if len(words) > 5:
-            continue
-        if t not in out:
-            out.append(t)
-    return out[:3]
-
-
-def pick_idle_topic(candidates, now=None, window_s=IDLE_LEARNED_WINDOW_S, learned=None):
-    """Pick the first candidate not learned in the last window.
-
-    If every visible topic was already covered recently, returns None (skip)
-    rather than re-learning the same thing.
-    """
-    now = time.time() if now is None else now
-    learned = load_idle_learned() if learned is None else learned
-    for c in candidates or []:
-        ts = learned.get(c)
-        if ts is None or (now - float(ts)) >= window_s:
-            return c
-    return None
-
-
-CAMERA_TOPIC_PROMPT = (
-    "List 1 to 3 concrete physical objects you can see in this camera image. "
-    "Reply with only a comma-separated list of short object names, nothing else."
-)
-
-
 def _base_lora_request():
     """Return a LoRA payload that zeroes all adapter scales (clean base weights)."""
     try:
@@ -841,34 +641,7 @@ def _base_lora_request():
         return None
 
 
-def describe_camera_objects(image_jpeg, timeout=90):
-    """Ask ONLY the local llama-server (SmolVLM) what objects are in the frame.
-
-    Uses base weights (LoRA scales 0) so helper calls never inherit whatever
-    topic adapter ran last. Never calls Grok/Claude/OpenAI or any external API.
-    """
-    if not image_jpeg:
-        return ""
-    content = [
-        {"type": "image_url", "image_url": {"url": agent_router._image_data_uri(image_jpeg)}},
-        {"type": "text", "text": CAMERA_TOPIC_PROMPT},
-    ]
-    messages = [
-        {"role": "system", "content": "You name objects visible in images. Answer briefly."},
-        {"role": "user", "content": content},
-    ]
-    return agent_router.llama_chat(messages, lora=_base_lora_request(), max_tokens=24, temperature=0.2, timeout=timeout)
-
-
 # ------------------------------------------------------------------ zoom-in local retry
-
-# Vague / generic answers that mean the wide-frame look did not identify a
-# specific object, so a zoomed-in local retry is worth trying.
-IDLE_VAGUE_WORDS = set([
-    "table", "tables", "surface", "surfaces", "blurry", "blur", "desk", "counter",
-    "unknown object", "some object", "an object", "not sure", "unsure", "cannot tell",
-    "can't tell", "hard to tell", "too small", "furniture", "indoors room",
-])
 
 LOCATE_OBJECT_PROMPT = (
     "Give the bounding box of the main or most unfamiliar object in this camera image. "
@@ -879,16 +652,6 @@ LOCATE_OBJECT_PROMPT = (
 ZOOM_NAME_PROMPT = (
     "This is a zoomed-in close-up of one object. Name the exact object in 1 to 4 words."
 )
-
-
-def is_vague_topic(topic):
-    t = _normalize_topic(topic)
-    if not t:
-        return True
-    if t in IDLE_GENERIC_WORDS or t in IDLE_VAGUE_WORDS:
-        return True
-    words = [w for w in t.split() if w not in ("a", "an", "the")]
-    return bool(words) and all(w in IDLE_GENERIC_WORDS or w in IDLE_VAGUE_WORDS for w in words)
 
 
 def _local_image_question(image_jpeg, prompt, max_tokens=32, timeout=90):

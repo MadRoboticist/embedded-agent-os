@@ -164,59 +164,6 @@ lora_trainer.record_progress(job_t, {"step": 10, "steps": 20, "loss": 1.2, "samp
 check("telemetry num_samples is batch size", job_t.get("num_samples") == 10, job_t.get("num_samples"))
 lora_trainer.update_job(job_t, state="done")
 
-# ---------------- 2. camera topic extraction (local only)
-check("parse comma list", web_trainer.parse_camera_topics("brick fireplace, standing fan, beverage can") ==
-      ["brick fireplace", "standing fan", "beverage can"])
-check("parse strips filler and articles", web_trainer.parse_camera_topics("A coffee mug, the wall, room, background.") == ["coffee mug"])
-check("parse drops none/nothing/person/object", web_trainer.parse_camera_topics("none, nothing, person, object, image") == [])
-check("parse handles 'I see:' prefix", web_trainer.parse_camera_topics("I see: a laptop and a keyboard") == ["laptop", "keyboard"])
-
-learned_path = web_trainer.idle_learned_path()
-check("idle_learned.json lives under weights root", learned_path.startswith(TMP), learned_path)
-now = time.time()
-web_trainer.record_idle_learned("standing fan", ts=now - 60)
-check("recently learned topic skipped", web_trainer.pick_idle_topic(["standing fan", "beverage can"], now=now) == "beverage can")
-check("all recent -> skip", web_trainer.pick_idle_topic(["standing fan"], now=now) is None)
-web_trainer.record_idle_learned("brick fireplace", ts=now - 25 * 3600)
-check("topic learned >24h ago is eligible again", web_trainer.pick_idle_topic(["brick fireplace"], now=now) == "brick fireplace")
-
-cloud_calls = []
-orig_post = agent_router._post_json
-local_payloads = []
-
-
-def fake_local_post(url, payload, headers=None, timeout=120):
-    local_payloads.append((url, payload))
-    return {"choices": [{"message": {"content": "coffee mug, wall, notebook"}}]}
-
-
-def fake_cloud(*a, **k):
-    cloud_calls.append(a)
-    raise AssertionError("cloud API called")
-
-
-agent_router._post_json = fake_local_post
-saved_cloud = {}
-for name in ("call_external_provider", "ask_grok", "ask_claude", "call_provider"):
-    if hasattr(agent_router, name):
-        saved_cloud[name] = getattr(agent_router, name)
-        setattr(agent_router, name, fake_cloud)
-desc = web_trainer.describe_camera_objects(b"\xff\xd8\xff fake jpeg")
-agent_router._post_json = orig_post
-for name, fn in saved_cloud.items():
-    setattr(agent_router, name, fn)
-check("camera description parsed", web_trainer.parse_camera_topics(desc) == ["coffee mug", "notebook"], desc)
-check("camera inspection uses local llama-server only",
-      len(local_payloads) == 1 and "/v1/chat/completions" in local_payloads[0][0]
-      and local_payloads[0][0].startswith(agent_router.LLAMA_URL.rstrip("/")[:7]), local_payloads[:1])
-if local_payloads:
-    pl = local_payloads[0][1]
-    check("camera prompt is short with max_tokens 24 and repeat_penalty",
-          pl.get("max_tokens") == 24 and abs(float(pl.get("repeat_penalty", 0)) - 1.15) < 1e-6, pl)
-    content = pl["messages"][-1]["content"]
-    check("camera prompt includes the image", isinstance(content, list) and content[0].get("type") == "image_url", content)
-check("no external cloud API called", not cloud_calls)
-
 # ---------------- 3. priority ordering
 EVENTS = []
 EV_LOCK = threading.Lock()
@@ -349,7 +296,7 @@ prefs = json.load(open(agent_router.model_prefs_path()))
 check("toggle persisted in model_prefs.json", prefs.get("idle_auto_learn") is False, prefs)
 st = json.loads(get("/api/status"))
 check("status reports idle_auto_learn false", st.get("idle_auto_learn") is False, st.get("idle_auto_learn"))
-check("status has idle_next_in_s and idle_last_topic keys", "idle_next_in_s" in st and "idle_last_topic" in st, list(st.keys()))
+check("status counts idle pictures", "idle_pictures" in st and "idle_pictures_goal" in st, list(st.keys()))
 agent_router.save_model_selection(active_provider="grok", active_model="grok-4")
 prefs = json.load(open(agent_router.model_prefs_path()))
 check("saving model selection keeps idle_auto_learn", prefs.get("idle_auto_learn") is False, prefs)
@@ -361,7 +308,7 @@ os.environ.pop("AGENT_IDLE_LEARN", None)
 
 html = get("/")
 mon = html[html.find('id="trainMonitor"'):html.find('id="talkHead"')]  # monitor now sits in the right column, above the chat toolbar
-check("Training Monitor has Idle camera learn toggle", 'id="idleLearnBtn"' in mon and "Idle camera learn" in mon)
+check("Training Monitor has the idle pictures toggle", 'id="idleLearnBtn"' in mon and "Idle pictures" in mon)
 check("Training Monitor has Learn topic input and Learn button",
       'id="learnTopicInput"' in mon and 'placeholder="Learn topic..."' in mon and 'id="learnTopicBtn"' in mon)
 check("Learn button calls /api/learn", "'/api/learn'" in html and "function learnTopic" in html)
@@ -372,30 +319,27 @@ agent_server.LAST_ACTIVITY_TS[0] = time.time()
 check("tick skips while recently active", agent_server.idle_learn_tick() == "active")
 agent_server.LAST_ACTIVITY_TS[0] = time.time() - 1000
 agent_server.IDLE_STATE["last_job_ts"] = 0.0
-check("tick skips without camera frame", agent_server.idle_learn_tick(llama_ok=lambda: True, grab_frame=lambda: None) == "no_frame")
-check("tick skips when llama down", agent_server.idle_learn_tick(llama_ok=lambda: False, grab_frame=lambda: b"x") == "llama_down")
-idle_started = []
-web_trainer.start_web_learn_job = lambda topic, query=None, include_images=True, image_count=6, hparams=None, source="directed": (
-    idle_started.append((topic, source)) or {"ok": True, "job_id": "j", "index": topic})
-try:
-    reason = agent_server.idle_learn_tick(llama_ok=lambda: True, grab_frame=lambda: b"jpeg",
-                                          describe=lambda jpg: "wall, desk lamp, keyboard")
-    check("idle tick starts idle_camera web_learn for seen object",
-          reason == "started" and idle_started == [("desk lamp", "idle_camera")], (reason, idle_started))
-    check("idle topic recorded", agent_server.IDLE_STATE.get("last_topic") == "desk lamp")
-    st = json.loads(get("/api/status"))
-    check("status idle_last_topic", st.get("idle_last_topic") == "desk lamp", st.get("idle_last_topic"))
-    agent_server.IDLE_STATE["last_job_ts"] = 0.0
-    # Simulate training completion (idle_learned is marked only after training succeeds)
-    web_trainer.record_idle_learned("desk lamp")
-    reason = agent_server.idle_learn_tick(llama_ok=lambda: True, grab_frame=lambda: b"jpeg",
-                                          describe=lambda jpg: "desk lamp")
-    check("idle tick skips recently learned topic", reason == "all_recent" and len(idle_started) == 1, reason)
-    agent_router.set_idle_auto_learn(False)
-    check("idle tick respects disabled toggle", agent_server.idle_learn_tick(llama_ok=lambda: True) == "disabled")
-    agent_router.set_idle_auto_learn(True)
-finally:
-    web_trainer.start_web_learn_job = orig_start
+agent_router.set_idle_auto_learn(False)
+check("idle tick respects disabled toggle", agent_server.idle_learn_tick() == "disabled")
+agent_router.set_idle_auto_learn(True)
+
+
+class Pictures(object):
+    def offer(self):
+        return "saved"
+
+    def new(self):
+        return ["1", "2"]
+
+
+agent_server.camera_set.SET = Pictures()
+asked = []
+real_chat, agent_router.llama_chat = agent_router.llama_chat, lambda *a, **k: asked.append(1)
+jobs_before = len(lora_trainer._JOBS)
+check("the idle tick only saves a picture", agent_server.idle_learn_tick() == "saved" and not asked and len(lora_trainer._JOBS) == jobs_before)
+agent_router.llama_chat = real_chat
+check("status counts the pictures", json.loads(get("/api/status")).get("idle_pictures") == 2)
+agent_server.camera_set.SET = None
 
 # chat resets activity
 agent_server.LAST_ACTIVITY_TS[0] = time.time() - 1000

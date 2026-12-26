@@ -156,56 +156,18 @@ search_res = [
     {"title": "T%d" % i, "snippet": "Detailed snippet %d about stepper motors." % i} for i in range(4)
 ]
 enc_imgs = [
-    {"emb_path": fake_emb2, "caption": "DSC_9999_nema17_stepper.jpg", "source": "web_image"},
-    {"emb_path": fake_emb1, "caption": "stepper motor", "source": "camera_crop"},
+    {"emb_path": fake_emb2, "caption": "DSC_9999_nema17_stepper_motor.jpg", "source": "web_image"},
+    {"emb_path": fake_emb1, "caption": "Two stepper motors on a bench", "source": "web_image"},
+    {"emb_path": fake_emb1, "caption": "A red toolbox", "source": "web_image"},
 ]
 wpairs = web_trainer.build_web_training_pairs("stepper motor", search_res, encoded_images=enc_imgs)
 check("web pairs capped at <= 16", len(wpairs) <= 16, len(wpairs))
-check("camera_crop pair comes first", wpairs[0].get("source") == "camera_crop" and wpairs[0].get("image_emb") == fake_emb1, wpairs[0])
+check("a picture whose caption does not name the topic is not used", not any("toolbox" in p["reply"] for p in wpairs), wpairs[:9])
 check("all visual pairs preserved (6 visual pairs for 2 images)",
       sum(1 for p in wpairs if p.get("image_emb")) == 6,
       sum(1 for p in wpairs if p.get("image_emb")))
 check("balanced negative visual pairs present",
       any(p.get("source", "").endswith("_neg") and p["reply"].startswith("No,") for p in wpairs), wpairs[:6])
-
-# 3c. Idle camera start_web_learn_job targets vision_scene & delayed 24h idle_learned marking
-orig_submit = lora_trainer.submit_job
-submitted_jobs = []
-
-
-def _fake_submit(index_id, kind, runner, source=None):
-    j = lora_trainer.new_job(index_id, kind, source=source)
-    submitted_jobs.append((index_id, kind, source, j))
-    return j, False, 0
-
-
-lora_trainer.submit_job = _fake_submit
-try:
-    jres = web_trainer.start_web_learn_job("coffee mug", source="idle_camera", camera_jpeg=make_jpeg())
-    check("idle_camera targets vision_scene", jres.get("ok") and jres.get("index") == "vision_scene", jres)
-    check("camera_image_path saved on job", bool(submitted_jobs[-1][3].get("camera_image_path"))
-          and os.path.isfile(submitted_jobs[-1][3]["camera_image_path"]))
-finally:
-    lora_trainer.submit_job = orig_submit
-
-# Delayed 24h marking: failed run must NOT mark learned; successful run MUST mark learned
-orig_ws = web_trainer.web_search
-orig_fi = web_trainer.fetch_images
-orig_rt = lora_trainer.run_training
-try:
-    web_trainer.web_search = lambda q, max_results=4: [{"title": q, "snippet": "Info about %s." % q}]
-    web_trainer.fetch_images = lambda q, count=6, slug=None: {"images": []}
-    lora_trainer.run_training = lambda idx, pairs=None, hparams=None, job=None, reason="": {"ok": False, "error": "boom"}
-    web_trainer.run_web_learn("oscilloscope", target_index="vision_scene", mark_idle_learned=True)
-    check("failed idle run does NOT mark idle_learned", "oscilloscope" not in web_trainer.load_idle_learned())
-
-    lora_trainer.run_training = lambda idx, pairs=None, hparams=None, job=None, reason="": {"ok": True}
-    web_trainer.run_web_learn("oscilloscope", target_index="vision_scene", mark_idle_learned=True)
-    check("successful idle run DOES mark idle_learned", "oscilloscope" in web_trainer.load_idle_learned())
-finally:
-    web_trainer.web_search = orig_ws
-    web_trainer.fetch_images = orig_fi
-    lora_trainer.run_training = orig_rt
 
 # 3d. Helper VLM calls pass base-weight lora request (scales 0)
 seen_helper_loras = []
@@ -215,11 +177,10 @@ weight_index.lora_request_for = lambda idx: ([{"id": 0, "scale": 0.0}], None)
 agent_router.llama_chat = lambda msgs, lora=None, **kw: (seen_helper_loras.append(lora) or "mug")
 try:
     jpg = make_jpeg()
-    web_trainer.describe_camera_objects(jpg)
     web_trainer.locate_camera_object(jpg)
     web_trainer.describe_zoomed_crop(jpg)
-    check("all 3 helper calls pass base lora scales=0",
-          len(seen_helper_loras) == 3 and all(x == [{"id": 0, "scale": 0.0}] for x in seen_helper_loras),
+    check("both helper calls pass base lora scales=0",
+          len(seen_helper_loras) == 2 and all(x == [{"id": 0, "scale": 0.0}] for x in seen_helper_loras),
           seen_helper_loras)
 finally:
     agent_router.llama_chat = orig_lchat
@@ -232,7 +193,7 @@ orig_enc = web_trainer.encode_image_embedding
 orig_submit2 = lora_trainer.submit_job
 lora_trainer.img_embed_binary = lambda: "/bin/true"
 lora_trainer.mmproj_path = lambda: "/tmp/mmproj.gguf"
-lora_trainer.submit_job = _fake_submit
+lora_trainer.submit_job = lambda index_id, kind, runner, source=None: (lora_trainer.new_job(index_id, kind, source=source), False, 0)
 
 
 def _fake_enc(path, out_path=None, timeout=120, job=None):

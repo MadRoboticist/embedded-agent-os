@@ -229,12 +229,6 @@ def main():
     check("held while llama-server unhealthy", r3 == "llama_down" and lora_trainer.queue_held(), r3)
     check("nothing ran while held", not EVENTS, EVENTS)
 
-    # idle camera must not add a new topic while restored jobs wait
-    agent_server.LAST_ACTIVITY_TS[0] = time.time() - 1000
-    tick = agent_server.idle_learn_tick(grab_frame=lambda: b"jpg", describe=lambda jpg: "a red mug",
-                                        llama_ok=lambda: True)
-    check("idle camera skips while restored jobs wait", tick == "training", tick)
-
     agent_server.LAST_ACTIVITY_TS[0] = time.time() - 60
     r = agent_server.maybe_resume_restored_queue(llama_ok=lambda: True)
     check("resumes once idle and healthy", r == "resumed" and not lora_trainer.queue_held(), r)

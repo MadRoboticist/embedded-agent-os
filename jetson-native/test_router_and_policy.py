@@ -287,8 +287,7 @@ check("hit_count increments", int(g.get("hit_count") or 0) == h1 + 1)
 check("last_used recorded", float(g.get("last_used") or 0) > 0)
 check("router use not counted", weight_index.record_index_use("router") is None)
 rsrc = open(os.path.join(HERE, "agent_router.py")).read()
-check("handle_chat records index use and routing example",
-      "weight_index.record_index_use(index_id)" in rsrc and "note_route_for_training(clean, decision" in rsrc)
+check("handle_chat records index use", "weight_index.record_index_use(index_id)" in rsrc)
 
 # ------------------------------------------------------------ hygiene
 check("divergence: NaN rejected", lora_trainer.divergence_reason(1.0, float("nan")) != "")

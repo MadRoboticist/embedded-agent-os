@@ -79,7 +79,7 @@ s = lora_trainer.build_samples("vision_scene", [lesson], max_tokens=limit)[0]
 check("a camera lesson fits whole", s["tokens"][-1].startswith("word39") and "What" in s["tokens"] and len(s["tokens"]) + 64 <= limit, s)
 with weight_index._LOCK:
     data = weight_index._read()
-    data.pop("camera_lessons", None)
+    data["camera_lessons"] = 1
     for e in data["adapters"]:
         if e["id"] == "vision_scene":
             e["system_prompt"] = "You are the vision assistant of a Jetson TX1 robot looking at a live camera image. " + "draw " * 180
@@ -90,10 +90,42 @@ with weight_index._LOCK:
 with open(lora_trainer.lora_path_for("vision_scene"), "w") as f:
     f.write("old")
 check("one that can't fit is left out, not cut", lora_trainer.build_samples("vision_scene", [lesson], max_tokens=limit) == [])
-kept = lora_trainer.repair_camera_lessons()
+kept = lora_trainer.set_aside_bad_lessons()
 check("adapters from cut lessons are set aside, not deleted", len(kept) == 2 and all(os.path.isfile(k) for k in kept) and not lora_trainer.current_lora("vision_scene"), kept)
 check("prompts are short again", len(weight_index.get_index("vision_scene")["system_prompt"]) < 200 and weight_index.get_index("stepper_motor")["system_prompt"] == "Steppers.")
-check("only once", lora_trainer.repair_camera_lessons() == [])
+check("only once", lora_trainer.set_aside_bad_lessons() == [])
+
+# ---- never on his own guesses
+def redo(version):
+    with weight_index._LOCK:
+        data = weight_index._read()
+        data["camera_lessons"] = version
+        weight_index._write(data)
+    return lora_trainer.set_aside_bad_lessons()
+
+
+routes = lambda: [p["prompt"] for p in agent_router.router_training_pairs(limit=500) + agent_router.build_router_training_pairs(max_pairs=500)]
+truth = json.load(open(ts.ROUTER_FILE))
+bad = [(q, i, agent_router.keyword_route(q)["index"]) for i, qs in truth.items() for q in qs if i.startswith("vision_") and agent_router.keyword_route(q)["index"] != i]
+check("the shipped routes agree with the rules", not bad, bad)
+check("and are trained on", set(q for qs in truth.values() for q in qs) <= set(routes()))
+agent_router.record_routing_example("where he sent it", "general", False, source="route:model")
+agent_router.record_routing_example("where he sent the fixed one", "general", False, source="correction:fix_output")
+agent_router.record_routing_example("an answer rated good", "general", False, source="feedback")
+weight_index.record_example("general", {"type": "chat", "prompt": "just a chat message", "response": "x"})
+got = routes()
+check("his own choices are not", "an answer rated good" in got and not [q for q in got if "he sent" in q or "just a chat" in q])
+os.makedirs(os.path.dirname(emb), exist_ok=True)
+for source in ("camera_crop", "camera_crop_neg", "web_image"):
+    weight_index.record_example("stepper_motor", {"type": "web_learn_example", "source": source, "prompt": "What do you see in this image?", "ideal_reply": source, "image_emb": emb})
+check("old guesses stay out of training", [p["reply"] for p in lora_trainer.training_pairs("stepper_motor")] == ["web_image"])
+check("saved idle jobs are not restored", lora_trainer.rebuild_persisted_job({"kind": "web_learn", "topic": "mug", "source": "idle_camera"}) is None
+      and lora_trainer.rebuild_persisted_job({"kind": "web_learn", "topic": "mug", "source": "directed"}) is not None)
+for i in ("router", "stepper_motor", "vision_scene"):
+    open(lora_trainer.lora_path_for(i), "w").close()
+kept = redo(2)
+check("adapters trained on guesses are set aside, others stay", len(kept) == 2 and lora_trainer.current_lora("vision_scene"), kept)
+lora_trainer.set_aside_lora("vision_scene")
 
 # ---- the camera set
 now = [0]
@@ -117,6 +149,9 @@ def big(provider, system, text, jpeg, max_tokens, model, json_mode=False):
         if jpeg.endswith(b"4"):
             return '{"usable": false}'
         return json.dumps({"usable": True, "scene": "Scene %s." % jpeg[3:].decode(), "questions": [{"q": "What color is it?", "a": "Red."}, {"q": "Is there a dog?", "a": "No."}]})
+    if system == camera_set.CHECK_SYSTEM:
+        # the big model finds one scene wrong, and says there is no "Red." in any picture ending in 7
+        return json.dumps({"pass": [not jpeg.endswith(b"3"), not jpeg.endswith(b"7"), True]})
     if any(n in text for n in GOOD):
         state["blind"] += 1
     marks = {"m1": "plain", "m2": "before", "m3": "new"}
@@ -167,6 +202,8 @@ tests = [i for i, l in cs.items() if l["test"]]
 used = set(os.path.basename(p["image_path"])[:-4] for p in state["trained"])
 check("test pictures are never trained on", len(tests) >= 3 and not used & set(tests) and used == set(i for i, l in cs.items() if not l["test"]), (tests, used))
 check("unclear pictures are dropped", not [i for i, _ in cs.items() if i.endswith("4")])
+check("so are labels that fail the second look", not [i for i, _ in cs.items() if i.endswith("3")]
+      and all([q["a"] for q in l["questions"]] == (["No."] if i.endswith("7") else ["Red.", "No."]) for i, l in cs.items()))
 check("the scorer isn't told which is which", state["blind"] == 0)
 check("lessons are kept with their pictures", len(lora_trainer.training_pairs("vision_scene", limit=1000)) == len(state["trained"]))
 
@@ -188,6 +225,14 @@ def broken(*a, **k):
 agent_router._call_fix_provider = broken
 res = round_()
 check("a failed request is reported and keeps the pictures", res["state"] == "error" and "401" in res["message"] and cs.status()["new"] == 20 and not cs.busy(), res)
+pictures(cs, camera_set.GOAL)
+runs = []
+cs.train = lambda: runs.append(1) or {"ok": True}
+check("he doesn't start by himself unless told to", cs.offer() == "full" and not runs and not cs.status()["auto"])
+cs.set_auto(True)
+check("then at most once a day", cs.offer() == "started" and cs.offer() == "full" and len(runs) == 1 and cs.status()["auto"])
+check("also after a restart", camera_set.CameraSet(cs.grab).offer() == "full")
+cs.set_auto(False)
 check("new pictures can be deleted, labelled ones stay", cs.discard()["ok"] and cs.status()["new"] == 0 and cs.status()["train"] > 20)
 
 try:
@@ -196,14 +241,28 @@ try:
 except ImportError:
     print("SKIP collecting (no OpenCV)")
 else:
-    camera_set.EVERY_S = 0.02
-    frames = [cv2.imencode(".jpg", np.full((90, 120, 3), v, np.uint8))[1].tobytes() for v in (20, 22, 90, 91, 200)]
-    feed = iter(frames * 40)
-    cs.grab = lambda: next(feed, None)
-    cs.collect(True)
     import time
-    time.sleep(1)
+    camera_set.EVERY_S = camera_set.STEADY_S = 0.01
+    jpg = lambda v: cv2.imencode(".jpg", np.full((90, 120, 3), v, np.uint8))[1].tobytes()
+    view = [40]
+    cs.grab = lambda: jpg(view[0])
+    got = []
+    for v in (40, 42, 90, 5, 91, 200):
+        view[0] = v
+        got.append(cs.offer())
+    check("idle keeps what is new to him, and nothing dark", got == ["saved", "seen", "saved", "no_frame", "seen", "saved"], got)
+    turns = iter(range(40, 250, 10))
+    cs.grab = lambda: jpg(next(turns))
+    check("nothing while the view is moving", cs.offer() == "no_frame")
+    pictures(cs, camera_set.GOAL)
+    cs.grab = lambda: jpg(140)
+    check("and no more than one round", cs.offer() == "full")
+    cs.discard()
+    feed = iter([v for v in (20, 40, 41, 90, 200) for _ in range(6)] * 40)
+    cs.grab = lambda: jpg(next(feed))
+    cs.collect(True)
+    time.sleep(1.5)
     cs.collect(False)
-    check("only pictures that differ are kept", cs.status()["new"] == 3 and not cs.status()["collecting"], cs.status())
+    check("collecting keeps only pictures that differ", cs.status()["new"] == 3 and not cs.status()["collecting"], cs.status())
 print("RESULT %d passed, %d failed" % tuple(RESULTS))
 os._exit(1 if RESULTS[1] else 0)

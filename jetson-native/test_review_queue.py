@@ -397,64 +397,6 @@ web_trainer.start_web_learn_job = fake_start
 FRAME = pattern("noise", seed=9, w=640, h=480)
 
 
-def reset_idle():
-    agent_server.LAST_ACTIVITY_TS[0] = time.time() - 10000
-    agent_server.IDLE_STATE["last_job_ts"] = 0.0
-    agent_server.IDLE_STATE["last_zoom_retry"] = False
-
-
-def run_idle(wide, zoom_ans, frame=None):
-    reset_idle()
-    return agent_server.idle_learn_tick(llama_ok=lambda: True, grab_frame=lambda: (frame or FRAME),
-                                        describe=lambda j: wide,
-                                        locate=lambda j: "draw_box(10, 20, 30, 40)",
-                                        describe_zoom=lambda j: zoom_ans)
-
-
-reset_queue()
-reason = run_idle("thing", "object")
-lst = review_queue.list_items()
-check("idle vague stage1 + vague zoom -> queued for review", lst["count"] == 1, (reason, lst["count"]))
-if lst["items"]:
-    it = lst["items"][0]
-    check("queued idle item metadata", it["source"] == "idle_camera" and it["reason"] == "uncertain_after_zoom"
-          and it["local_guess"] == "object" and it.get("crop_box"), it)
-check("idle uncertain returns original miss reason", reason == "no_topics", reason)
-n = review_queue.count()
-run_idle("thing", "object")
-check("same uncertain crop not queued twice (duplicate)", review_queue.count() == n, review_queue.count())
-
-reset_queue()
-run_idle("unknown", "")
-check("idle empty zoom answer -> queued", review_queue.count() == 1, review_queue.count())
-reset_queue()
-run_idle("unclear", "I can't tell what it is, too blurry")
-check("idle uncertain zoom phrase -> queued", review_queue.count() == 1, review_queue.count())
-
-reset_queue()
-reason = run_idle("thing", "coffee mug")
-check("idle zoom finds fresh topic -> learns, not queued", reason == "started_zoomed" and review_queue.count() == 0,
-      (reason, review_queue.count()))
-reset_queue()
-reason = run_idle("desk lamp", "coffee mug")
-check("idle clear stage 1 -> not queued", reason == "started" and review_queue.count() == 0, reason)
-
-# stage 2 answer clear but already learned in last 24h -> not queued
-reset_queue()
-web_trainer.record_idle_learned("tape measure")
-reason = run_idle("unknown", "tape measure")
-check("zoom answer already learned recently -> not queued", review_queue.count() == 0, (reason, review_queue.count()))
-
-# stage 1 all recent, stage 2 vague -> uncertain -> queued
-reset_queue()
-web_trainer.record_idle_learned("standing fan")
-reason = run_idle("standing fan", "blurry")
-check("all-recent stage1 + vague zoom -> queued", review_queue.count() == 1, (reason, review_queue.count()))
-reset_queue()
-web_trainer.record_idle_learned("soldering iron")
-reason = run_idle("standing fan", "soldering iron")
-check("all-recent stage1 + recent zoom answer -> not queued", review_queue.count() == 0, (reason, review_queue.count()))
-
 # ---------------- chat zoom -> review queue
 reset_queue()
 FIRST = {}

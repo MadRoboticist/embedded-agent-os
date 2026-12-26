@@ -2420,9 +2420,6 @@ def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
             weight_index.record_index_use(index_id)
         except Exception:
             pass
-        if not explicit_cloud:
-            note_route_for_training(clean, decision,
-                                    source="route:" + str(decision.get("method") or ""))
 
         if explicit_claude:
             claude_vision = use_vision or bool(image_jpeg) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
@@ -3429,7 +3426,7 @@ def exclude_from_training(prompt, reply, since, excluded=True):
     return n
 
 
-def record_routing_example(user_text, target_index, use_vision, source="route"):
+def record_routing_example(user_text, target_index, use_vision, source="person"):
     """Log one routing decision for the router LoRA.
 
     Deduplicated by normalized user text: a newer decision for the same text
@@ -3492,11 +3489,18 @@ def record_routing_example(user_text, target_index, use_vision, source="route"):
             "train_job": job.get("job_id") if isinstance(job, dict) else None}
 
 
+def _own_choice(r):
+    """Whether this route was his own pick, which no one confirmed. Those are never trained on."""
+    source = str(r.get("source") or "route")
+    # A fix corrects the answer. It does not say that the index was right.
+    return source.startswith(("route", "correction:fix"))
+
+
 def router_training_pairs(limit=64):
     """Balanced router pairs: round-robin across target indices, newest first."""
     groups = {}
     order = []
-    recs = [r for r in _router_records() if r.get("type") == "router_example" and not r.get("excluded")
+    recs = [r for r in _router_records() if r.get("type") == "router_example" and not r.get("excluded") and not _own_choice(r)
             and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     recs.sort(key=lambda r: float(r.get("updated") or 0.0), reverse=True)
     seen = set()
@@ -3522,7 +3526,7 @@ def router_training_pairs(limit=64):
 def router_pending_count():
     n = 0
     for r in _router_records():
-        if r.get("type") == "router_example" and not r.get("trained") and not r.get("excluded"):
+        if r.get("type") == "router_example" and not r.get("trained") and not r.get("excluded") and not _own_choice(r):
             n += 1
     return n
 
@@ -3587,18 +3591,6 @@ def maybe_train_router(force=False):
     return job
 
 
-def note_route_for_training(text, decision, source="route"):
-    try:
-        if not isinstance(decision, dict):
-            return None
-        idx = decision.get("index")
-        if not idx or idx in weight_index.UNROUTED:
-            return None
-        return record_routing_example(text, idx, bool(decision.get("use_vision")), source=source)
-    except Exception:
-        return None
-
-
 # ------------------------------------------------------------------ idle router training (cross-index balanced batch)
 
 def _router_env_int(name, default):
@@ -3649,6 +3641,9 @@ def _dataset_prompt_groups(exclude_norms):
         items = []
         for rec in reversed(recs):
             prompt = (rec.get("prompt") or "").strip()
+            if rec.get("type") not in ("good", "correction", "fix_model_example", "web_learn_example") or lora_trainer.own_guess(rec) \
+                    or str(rec.get("source")).endswith("_fix_model_batch"):
+                continue       # no one confirmed that it belongs here
             if len(prompt) < 3:
                 continue
             norm = normalize_route_text(prompt)
@@ -3670,7 +3665,7 @@ def build_router_training_pairs(max_pairs=24):
     """
     out = []
     seen = set()
-    logged = [r for r in _router_records() if r.get("type") == "router_example"
+    logged = [r for r in _router_records() if r.get("type") == "router_example" and not _own_choice(r)
               and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     logged.sort(key=lambda r: (1 if r.get("corrected") else 0, float(r.get("updated") or 0.0)), reverse=True)
     logged_pairs = []

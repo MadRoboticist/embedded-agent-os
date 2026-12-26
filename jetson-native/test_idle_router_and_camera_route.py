@@ -202,66 +202,6 @@ check("idle loop checks router before idle_camera tick",
       "maybe_idle_router_training()" in loop and loop.index("maybe_idle_router_training()") < loop.index("idle_learn_tick()")
       and "if not router_started:" in loop)
 
-# ---------------------------------------------------------- idle camera target
-calls = []
-
-
-def make_route(idx=None, fail=False):
-    def r(text):
-        calls.append(text)
-        if fail:
-            raise RuntimeError("llama busy")
-        return {"index": idx, "use_vision": True, "method": "model"}
-    return r
-
-
-orig_route = agent_router.route
-before_ids = set(e.get("id") for e in weight_index.list_indices())
-agent_router.route = make_route("cnc_machining")
-check("idle camera uses specialized index from route()",
-      web_trainer.resolve_idle_camera_target_index("cnc mill") == "cnc_machining")
-check("route asked with camera phrasing", calls and calls[-1] == "what do you know about cnc mill that the camera sees?", str(calls[-1:]))
-logged = [r for r in weight_index.load_examples("router") if r.get("prompt") == "what do you know about cnc mill that the camera sees?"]
-check("specialized idle route logged for router with use_vision", logged and logged[-1].get("target_index") == "cnc_machining"
-      and logged[-1].get("use_vision") is True)
-agent_router.route = make_route("robot_control")
-check("robot_control counts as specialized", web_trainer.resolve_idle_camera_target_index("robot arm") == "robot_control")
-for idx in ("general", "vision_scene", "vision_overlay", "router", "does_not_exist"):
-    agent_router.route = make_route(idx)
-    check("falls back to vision_scene when route picks %s" % idx,
-          web_trainer.resolve_idle_camera_target_index("mug") == "vision_scene")
-agent_router.route = make_route(fail=True)
-check("falls back to vision_scene when route fails", web_trainer.resolve_idle_camera_target_index("mug") == "vision_scene")
-agent_router.route = orig_route
-after_ids = set(e.get("id") for e in weight_index.list_indices())
-check("no single-object silo index created", after_ids == before_ids, str(after_ids - before_ids))
-
-# start_web_learn_job wiring
-submitted = []
-orig_submit = lora_trainer.submit_job
-
-
-def fake_submit(index_id, kind, runner, source=None):
-    submitted.append((index_id, source))
-    job = {"job_id": "fake%d" % len(submitted), "index": index_id}
-    return job, False, 0
-
-
-lora_trainer.submit_job = fake_submit
-orig_save = lora_trainer.save_queue
-lora_trainer.save_queue = lambda force=False: True
-agent_router.route = make_route("electronics")
-web_trainer.start_web_learn_job("circuit board", source="idle_camera")
-check("start_web_learn_job idle_camera routes to specialized index", submitted[-1] == ("electronics", "idle_camera"), str(submitted[-1:]))
-agent_router.route = make_route("general")
-web_trainer.start_web_learn_job("mug", source="idle_camera")
-check("start_web_learn_job idle_camera falls back to vision_scene", submitted[-1][0] == "vision_scene", str(submitted[-1:]))
-agent_router.route = make_route("electronics")
-web_trainer.start_web_learn_job("mug", source="idle_camera", target_index="vision_overlay")
-check("explicit target_index override untouched", submitted[-1][0] == "vision_overlay", str(submitted[-1:]))
-lora_trainer.submit_job = orig_submit
-lora_trainer.save_queue = orig_save
-agent_router.route = orig_route
 
 print("\n%d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

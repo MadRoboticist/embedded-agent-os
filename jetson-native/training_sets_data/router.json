@@ -1,0 +1,7 @@
+{
+ "vision_scene": ["what do you see", "describe the room", "is anyone there", "what color is the chair", "is the door open", "how many people are in the room", "read the label on the box", "what is on the table", "what is in front of you", "is there a cat on the floor", "what is that person holding", "did anything move"],
+ "vision_overlay": ["point at the cup", "draw a box around the chair", "circle the door", "where is the helmet", "highlight the red box", "label everything you see", "find the shoes", "clear the overlay"],
+ "general": ["hello", "how are you", "tell me a joke", "thank you", "good morning", "what is two plus two", "what is the capital of France", "tell me something interesting"],
+ "about_twisty": ["who are you", "what can you do", "how do I clear the E-stop", "what batteries do you have", "what computer do you run on", "how do I shut you down", "how do I change your speed", "do you need the internet"],
+ "robot_control": ["how would you drive to the kitchen", "plan a turn around the table", "which way would you turn to face the door", "how would you back out of this corner", "what would you do to lower your arms", "plan how to drive around the chair"]
+}

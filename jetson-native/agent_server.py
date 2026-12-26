@@ -47,7 +47,6 @@ import camera_set
 import training_sets
 import web_trainer
 import vision_detector
-import zoom_crop
 import review_queue
 import trt_detector
 import custom_classes
@@ -288,7 +287,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/camera_set":
             cs = camera_set.SET
-            act = {"collect": lambda: cs.collect(True), "pause": lambda: cs.collect(False), "discard": cs.discard, "train": cs.train}.get(data.get("action")) if cs else None
+            act = {"collect": lambda: cs.collect(True), "pause": lambda: cs.collect(False), "discard": cs.discard, "train": cs.train,
+                   "auto_on": lambda: cs.set_auto(True), "auto_off": lambda: cs.set_auto(False)}.get(data.get("action")) if cs else None
             self._json(act() if act else {"ok": False, "error": "unknown action"})
             return
         if path == "/api/drives":
@@ -1004,17 +1004,6 @@ class Handler(BaseHTTPRequestHandler):
                     del HISTORY[:-HISTORY_MAX]
         if skip:
             agent_router.exclude_from_training(prompt, bad_reply, skip.get("ts") or 0)
-        elif isinstance(result, dict) and result.get("ok") and prompt.strip():
-            try:
-                fixed_idx = result.get("index") or index_id
-                if fixed_idx and fixed_idx != "router" and weight_index.get_index(fixed_idx):
-                    fe = weight_index.get_index(fixed_idx) or {}
-                    agent_router.record_routing_example(
-                        prompt, fixed_idx,
-                        fixed_idx in ("vision_scene", "vision_overlay") or "camera" in (fe.get("tools") or []),
-                        source="correction:fix_" + mode)
-            except Exception:
-                pass
         try:
             _record_fix(data, mode, provider, result)
         except Exception as e:
@@ -1692,9 +1681,6 @@ def _signal_shutdown(signum, frame):
 
 LAST_ACTIVITY_TS = [time.time()]
 IDLE_STATE = {
-    "last_job_ts": 0.0,
-    "last_topic": None,
-    "last_check_ts": 0.0,
     "last_note": "",
     "thread": None,
 }
@@ -1711,11 +1697,6 @@ def _env_float(name, default):
 
 def idle_learn_seconds():
     return max(1.0, _env_float("AGENT_IDLE_LEARN_SECONDS", 90))
-
-
-def idle_learn_cooldown():
-    return max(0.0, _env_float("AGENT_IDLE_LEARN_COOLDOWN", 180))
-
 
 
 ROBOT_PENDING = [None]     # (steps, expiry) waiting for "go"
@@ -1818,16 +1799,11 @@ def note_activity():
 
 
 def idle_status_fields():
-    now = time.time()
     enabled = agent_router.get_idle_auto_learn()
-    wait_idle = idle_learn_seconds() - (now - LAST_ACTIVITY_TS[0])
-    wait_cool = idle_learn_cooldown() - (now - float(IDLE_STATE.get("last_job_ts") or 0.0))
-    nxt = max(0.0, wait_idle, wait_cool)
     return {
         "idle_auto_learn": bool(enabled),
-        "idle_next_in_s": int(round(nxt)) if enabled else None,
-        "idle_last_topic": IDLE_STATE.get("last_topic"),
-        "idle_last_zoom": bool(IDLE_STATE.get("last_zoom_retry")),
+        "idle_pictures": len(camera_set.SET.new()) if camera_set.SET else 0,
+        "idle_pictures_goal": camera_set.GOAL,
         "idle_note": IDLE_STATE.get("last_note") or "",
     }
 
@@ -1843,159 +1819,11 @@ def _grab_camera_jpeg():
     return jpg or None
 
 
-def idle_trt_box(jpg, now=None):
-    """Pick a fresh detected object box from on-demand TensorRT, or None."""
-    if not jpg:
-        return None
-    try:
-        if not trt_detector.available():
-            return None
-        res = trt_detector.detect_jpeg(jpg)
-    except Exception:
-        return None
-    if not res.get("ok"):
-        return None
-    dets = res.get("detections") or []
-    if not dets:
-        return None
-    try:
-        learned = web_trainer.load_idle_learned()
-    except Exception:
-        learned = {}
-    now = time.time() if now is None else now
-    window = getattr(web_trainer, "IDLE_LEARNED_WINDOW_S", 24 * 3600)
-    fresh = []
-    for d in dets:
-        label = str(d.get("label") or "").strip().lower()
-        ts = learned.get(label)
-        if ts is None or (now - float(ts)) >= window:
-            fresh.append(d)
-    if not fresh:
-        return None
-    fresh.sort(key=lambda d: float(d.get("conf") or 0.0), reverse=True)
-    return trt_detector.detection_box_pct(fresh[0])
+def idle_learn_tick(now=None):
+    """One idle check: save a picture for the camera training set if he sees something new.
 
-
-def _idle_describe_crop(crop, used, zoom_fn, now, info):
-    """Ask local SmolVLM about an already-cropped zoom region (TensorRT box path)."""
-    info["crop"] = crop
-    if not agent_router.LLM_LOCK.acquire(False):
-        return None, None, "llm busy"
-    try:
-        text = zoom_fn(crop) or ""
-    except Exception as e:
-        return None, used, "zoom look failed: %s" % str(e)[:100]
-    finally:
-        agent_router.LLM_LOCK.release()
-    info["text"] = text
-    cands = [c for c in web_trainer.parse_camera_topics(text) if not web_trainer.is_vague_topic(c)]
-    says_unsure = local_agent.reply_signals_uncertainty(text)
-    topic = web_trainer.pick_idle_topic(cands, now=now) if (cands and not says_unsure) else None
-    if not topic:
-        unsure = (not cands) or says_unsure
-        info["outcome"] = "uncertain" if unsure else "recent"
-        return None, used, "zoom retry found nothing new"
-    info["outcome"] = "fresh"
-    return topic, used, ""
-
-
-def _idle_stage2_zoom(jpg, describe_zoom=None, locate=None, now=None, allow_real=True, info=None):
-    """Zoom-in local retry: locate the main object, crop it, ask local SmolVLM again.
-
-    Returns (topic, crop_box, note). topic is None when the zoom did not find a
-    fresh, specific object. Only local llama-server calls are made.
-    If info is a dict it receives crop (zoomed JPEG), text (zoom answer), and
-    outcome: "fresh", "uncertain" (empty/vague/unsure answer), "recent"
-    (clear answer, but already learned in the last 24h) or "skipped".
-    """
-    if info is None:
-        info = {}
-    info["outcome"] = "skipped"
-    locate_fn = locate if locate is not None else (web_trainer.locate_camera_object if allow_real else None)
-    zoom_fn = describe_zoom if describe_zoom is not None else (web_trainer.describe_zoomed_crop if allow_real else None)
-    if zoom_fn is None:
-        # A test injected only the wide-frame describe(); do not reach the real model.
-        return None, None, "zoom retry unavailable"
-    # On-demand TensorRT first: crop a real detected object (skipping labels
-    # already learned in the last 24h). Falls back to SmolVLM locate below.
-    trt_box = idle_trt_box(jpg, now=now)
-    if trt_box is not None:
-        info["trt_box"] = True
-        crop, used = zoom_crop.crop_jpeg_region(jpg, trt_box["x"], trt_box["y"], trt_box["w"], trt_box["h"])
-        if crop:
-            return _idle_describe_crop(crop, used, zoom_fn, now, info)
-    raw_box = ""
-    if locate_fn is not None:
-        if not agent_router.LLM_LOCK.acquire(False):
-            return None, None, "llm busy"
-        try:
-            raw_box = locate_fn(jpg) or ""
-        except Exception:
-            raw_box = ""
-        finally:
-            agent_router.LLM_LOCK.release()
-    box = zoom_crop.parse_box_coords(raw_box)
-    crop, used = zoom_crop.crop_jpeg_region(jpg, box["x"], box["y"], box["w"], box["h"])
-    if not crop and not box.get("fallback"):
-        box = zoom_crop.parse_box_coords("")
-        crop, used = zoom_crop.crop_jpeg_region(jpg, box["x"], box["y"], box["w"], box["h"])
-    if not crop:
-        return None, None, "could not crop camera frame"
-    info["crop"] = crop
-    if not agent_router.LLM_LOCK.acquire(False):
-        return None, None, "llm busy"
-    try:
-        text = zoom_fn(crop) or ""
-    except Exception as e:
-        return None, used, "zoom look failed: %s" % str(e)[:100]
-    finally:
-        agent_router.LLM_LOCK.release()
-    info["text"] = text
-    cands = [c for c in web_trainer.parse_camera_topics(text) if not web_trainer.is_vague_topic(c)]
-    says_unsure = local_agent.reply_signals_uncertainty(text)
-    topic = web_trainer.pick_idle_topic(cands, now=now) if (cands and not says_unsure) else None
-    if not topic:
-        unsure = (not cands) or says_unsure
-        info["outcome"] = "uncertain" if unsure else "recent"
-        return None, used, "zoom retry found nothing new"
-    info["outcome"] = "fresh"
-    return topic, used, ""
-
-
-def queue_uncertain_crop(crop, local_guess="", crop_box=None, source="idle_camera",
-                         reason="uncertain_after_zoom", wide_guess=""):
-    """Save an uncertain zoomed crop to the local review queue (never calls an API)."""
-    if not crop:
-        return {"queued": False, "reason": "no_crop"}
-    try:
-        return review_queue.enqueue(crop, local_guess=local_guess, crop_box=crop_box,
-                                    source=source, reason=reason, wide_guess=wide_guess)
-    except Exception as e:
-        return {"queued": False, "reason": "error", "error": str(e)[:120]}
-
-
-def _annotate_zoom_job(job_id, crop_box):
-    """Attach zoom metadata to a submitted idle job so the Training Monitor can show it."""
-    try:
-        with lora_trainer.TRAIN_LOCK:
-            job = lora_trainer._JOBS.get(job_id)
-            if job is not None:
-                job["zoom_retry"] = True
-                if crop_box:
-                    job["crop_box"] = [crop_box.get("x"), crop_box.get("y"),
-                                       crop_box.get("w"), crop_box.get("h")]
-        lora_trainer.save_queue()
-    except Exception:
-        pass
-
-
-def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
-                   locate=None, describe_zoom=None):
-    """One idle-watcher check. Returns a short reason string (for tests/status).
-
-    Stage 1: local SmolVLM names objects in the wide frame.
-    Stage 2 (only when stage 1 is empty, vague, or already learned in 24h):
-    zoom into the main object and ask the local SmolVLM again.
+    He never names what he sees himself. Only a person or the chosen big model labels the pictures,
+    when "Label and train" is pressed. Returns a short reason string (for tests/status).
     """
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
@@ -2006,100 +1834,10 @@ def idle_learn_tick(now=None, grab_frame=None, describe=None, llama_ok=None,
         return "disabled"
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return "active"
-    try:
-        if trt_detector.is_user_active(now):
-            return "user_active"
-    except Exception:
-        pass
-    last_job = float(IDLE_STATE.get("last_job_ts") or 0.0)
-    if last_job and now - last_job < idle_learn_cooldown():
-        return "cooldown"
-    if lora_trainer.training_busy():
-        return "training"
-    healthy = llama_ok() if llama_ok is not None else weight_index.llama_health()
-    if not healthy:
-        return "llama_down"
-    jpg = (grab_frame or _grab_camera_jpeg)()
-    if not jpg:
-        IDLE_STATE["last_note"] = "No camera frame"
-        return "no_frame"
-    # Only the local model looks at the camera; skip if a chat is using it.
-    if not agent_router.LLM_LOCK.acquire(False):
-        return "llm_busy"
-    try:
-        text = (describe or web_trainer.describe_camera_objects)(jpg)
-    except Exception as e:
-        IDLE_STATE["last_note"] = "Camera look failed: %s" % str(e)[:120]
-        return "describe_failed"
-    finally:
-        agent_router.LLM_LOCK.release()
-    IDLE_STATE["last_check_ts"] = now
-    candidates = web_trainer.parse_camera_topics(text)
-    specific = [c for c in candidates if not web_trainer.is_vague_topic(c)]
-    topic = web_trainer.pick_idle_topic(specific, now=now) if specific else None
-    zoom_used = False
-    crop_box = None
-    if not topic:
-        if not candidates:
-            miss = "no_topics"
-            IDLE_STATE["last_note"] = "No clear objects in view"
-        elif not specific:
-            miss = "no_topics"
-            IDLE_STATE["last_note"] = "Only vague objects in view"
-        else:
-            miss = "all_recent"
-            IDLE_STATE["last_note"] = "Already learned what the camera sees recently"
-        # Stage 2: zoom-in local retry (still only the local SmolVLM).
-        if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
-            return "active"
-        z_info = {}
-        z_topic, crop_box, z_note = _idle_stage2_zoom(
-            jpg, describe_zoom=describe_zoom, locate=locate, now=now,
-            allow_real=(describe is None or describe_zoom is not None or locate is not None),
-            info=z_info)
-        if z_note == "llm busy":
-            return "llm_busy"
-        if not z_topic:
-            if z_note:
-                IDLE_STATE["last_note"] = IDLE_STATE["last_note"] + "; " + z_note
-            # Still unsure after zooming in (not merely a known topic seen recently):
-            # save the zoomed crop for David to describe. Local only, zero API cost.
-            if z_info.get("outcome") == "uncertain" and z_info.get("crop"):
-                q = queue_uncertain_crop(z_info.get("crop"), local_guess=z_info.get("text") or "",
-                                         crop_box=crop_box, source="idle_camera",
-                                         reason="uncertain_after_zoom", wide_guess=text or "")
-                if q.get("queued"):
-                    IDLE_STATE["last_note"] += "; saved zoomed crop for review"
-                    IDLE_STATE["last_review_id"] = q.get("id")
-                    return miss  # uncertain crop saved for review
-            return miss
-        topic = z_topic
-        zoom_used = True
-    # Re-check right before submitting: the user may have started chatting/training.
-    if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
-        return "active"
-    cam_crop = (z_info.get("crop") if (zoom_used and z_info.get("crop")) else jpg)
-    try:
-        res = web_trainer.start_web_learn_job(
-            topic, query=topic, include_images=True, source="idle_camera",
-            camera_jpeg=cam_crop)
-    except TypeError:
-        # Test stubs with the legacy signature (topic, query=..., include_images=..., source=...)
-        res = web_trainer.start_web_learn_job(topic, query=topic, include_images=True, source="idle_camera")
-    if not res.get("ok"):
-        IDLE_STATE["last_note"] = "Could not start idle learning: %s" % (res.get("error") or "")
-        return "start_failed"
-    if zoom_used:
-        _annotate_zoom_job(res.get("job_id"), crop_box)
-    IDLE_STATE["last_job_ts"] = time.time()
-    IDLE_STATE["last_topic"] = topic
-    IDLE_STATE["last_zoom_retry"] = bool(zoom_used)
-    if zoom_used:
-        IDLE_STATE["last_note"] = "Idle camera (zoomed): %s" % topic
-    else:
-        IDLE_STATE["last_note"] = "Idle camera learning: %s" % topic
-    # Note: 24h idle_learned mark is recorded inside run_web_learn ONLY after training succeeds.
-    return "started_zoomed" if zoom_used else "started"
+    pictures = camera_set.SET
+    if pictures is None:
+        return "no_camera_set"
+    return pictures.offer()
 
 
 CHAT_INFLIGHT = [0]
@@ -2300,7 +2038,7 @@ def main():
     weight_index.ensure_index()
     weight_index.ensure_router_index()
     try:
-        lora_trainer.repair_camera_lessons()
+        lora_trainer.set_aside_bad_lessons()
         training_sets.install()
     except Exception as e:
         print("training sets: %s" % e)

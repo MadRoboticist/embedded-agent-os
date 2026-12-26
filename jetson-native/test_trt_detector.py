@@ -426,50 +426,6 @@ try:
 finally:
     agent_router.handle_chat = orig_handle
 
-# ---------------- idle stage 2
-set_mode("ok")
-enable()
-learned_path = web_trainer.idle_learned_path()
-if os.path.exists(learned_path):
-    os.remove(learned_path)
-b = agent_server.idle_trt_box(JPG)
-check("idle TRT picks highest-confidence fresh box", b and b.get("label") == "laptop", b)
-web_trainer.record_idle_learned("laptop")
-b = agent_server.idle_trt_box(JPG)
-check("idle TRT skips label learned in last 24h", b and b.get("label") == "cup", b)
-for lab in ("cup", "person", "cell phone", "tv"):
-    web_trainer.record_idle_learned(lab)
-b = agent_server.idle_trt_box(JPG)
-check("idle TRT returns None when all labels recent", b is None, b)
-os.remove(learned_path)
-
-locate_calls = []
-
-
-def idle_locate(j):
-    locate_calls.append(1)
-    return "draw_box(600, 100, 200, 300)"
-
-
-info = {}
-topic, used, note = agent_server._idle_stage2_zoom(JPG, describe_zoom=lambda c: "laptop", locate=idle_locate, info=info)
-check("idle stage 2 uses TRT box", topic == "laptop" and info.get("trt_box") and not locate_calls and used, (topic, used, info, locate_calls))
-if used:
-    check("idle stage 2 TRT crop is around laptop", used["x"] <= 45.0 and used["x"] + used["w"] >= 85.0, used)
-
-disable()
-info = {}
-topic, used, note = agent_server._idle_stage2_zoom(JPG, describe_zoom=lambda c: "stapler", locate=idle_locate, info=info)
-check("idle stage 2 falls back to locate when TRT missing", topic == "stapler" and locate_calls and not info.get("trt_box"),
-      (topic, note, locate_calls))
-
-enable()
-set_mode("empty")
-del locate_calls[:]
-info = {}
-topic, used, note = agent_server._idle_stage2_zoom(JPG, describe_zoom=lambda c: "stapler", locate=idle_locate, info=info)
-check("idle stage 2 falls back when TRT finds nothing", topic == "stapler" and locate_calls, (topic, note))
-
 # ---------------- REST
 set_mode("ok")
 enable()

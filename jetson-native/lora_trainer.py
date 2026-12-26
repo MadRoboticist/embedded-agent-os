@@ -303,6 +303,11 @@ def current_lora(index_id):
 
 # ------------------------------------------------------------------ dataset -> pairs
 
+def own_guess(rec):
+    """Whether he labelled this example himself, as idle learning did with his own camera pictures."""
+    return str(rec.get("source") or "").startswith("camera_crop")
+
+
 def training_pairs(index_id, limit=64):
     """Turn logged records into (prompt, ideal_reply) training pairs.
 
@@ -326,6 +331,8 @@ def training_pairs(index_id, limit=64):
         if not prompt:
             continue
         kind = r.get("type")
+        if own_guess(r):
+            continue
         target = ""
         if kind == "good":
             target = r.get("response") or ""
@@ -2141,6 +2148,8 @@ def register_job_rebuilder(kind, fn):
 
 
 def _rebuild_web(spec):
+    if spec.get("source") == "idle_camera":
+        return None        # it would train on his own guess of what he saw
     topic = (spec.get("topic") or spec.get("query") or "").strip()
     if not topic:
         return None
@@ -2152,8 +2161,6 @@ def _rebuild_web(spec):
         image_count = 6
     hparams = spec.get("hparams") if isinstance(spec.get("hparams"), dict) else None
     target_index = spec.get("target_index") or spec.get("index") or None
-    camera_image_path = spec.get("camera_image_path") or None
-    mark_idle = (spec.get("source") == "idle_camera")
 
     def worker(job):
         import web_trainer
@@ -2161,8 +2168,7 @@ def _rebuild_web(spec):
             web_trainer.run_web_learn(
                 topic, query=query, include_images=bool(include_images),
                 image_count=image_count, job=job, hparams=hparams,
-                target_index=target_index, camera_image_path=camera_image_path,
-                mark_idle_learned=mark_idle,
+                target_index=target_index,
             )
         except Exception as e:
             update_job(job, state="failed", error=str(e), message="Web learning crashed: %s" % e)
@@ -2503,30 +2509,47 @@ def set_aside_lora(index_id):
     return kept
 
 
-def repair_camera_lessons():
-    """Once: camera lessons used to be cut to the length of their long system prompt, which removed the
-    question and most of the picture. Shorten the prompts and set those adapters aside."""
+def set_aside_bad_lessons():
+    """Once for each fault: set aside the adapters it spoiled. Their good examples stay for later training.
+
+    2: camera lessons were cut to the length of their long system prompt, which removed the question and
+       most of the picture. The prompts are shortened too.
+    3: idle learning trained on his own guesses of what he saw, and the router on its own past choices.
+    """
     import agent_router
     with weight_index._LOCK:
         data = weight_index._read()
-        if data.get("camera_lessons") == 2:
+        had = int(data.get("camera_lessons") or 1)
+        if had >= 3:
             return []
         new = dict((s["id"], s["system_prompt"]) for s in weight_index.STARTER_INDICES)
-        ids = []
+        ids = ["router"]
         for e in data.get("adapters", []):
-            if "camera" not in (e.get("tools") or []) or e.get("id") == "robot_control":
-                continue
-            prompt = e.get("system_prompt") or ""
-            if e["id"] in new and prompt.startswith("You are the vision assistant of a Jetson TX1 robot"):
-                prompt = new[e["id"]]
-            e["system_prompt"] = prompt.replace("\n" + agent_router.OVERLAY_INSTRUCTIONS, "")
-            ids.append(e["id"])
-        data["camera_lessons"] = 2
+            if had < 2 and "camera" in (e.get("tools") or []) and e.get("id") != "robot_control":
+                prompt = e.get("system_prompt") or ""
+                if e["id"] in new and prompt.startswith("You are the vision assistant of a Jetson TX1 robot"):
+                    prompt = new[e["id"]]
+                e["system_prompt"] = prompt.replace("\n" + agent_router.OVERLAY_INSTRUCTIONS, "")
+                ids.append(e["id"])
+            elif any(own_guess(r) for r in weight_index.load_examples(e.get("id"))):
+                ids.append(e["id"])
+        data["camera_lessons"] = 3
         weight_index._write(data)
-    kept = [k for k in (set_aside_lora(i) for i in ids) if k]
+    kept = [k for k in (set_aside_lora(i) for i in ids if not _passed_test(i)) if k]
     for k in kept:
-        print("[train] set aside %s: it was trained on cut-off camera lessons" % k)
+        print("[train] set aside %s: it was trained on faulty examples" % k)
     return kept
+
+
+def _passed_test(index_id):
+    """Whether the adapter in use is the one a camera training set tested last."""
+    import camera_set
+    try:
+        with open(os.path.join(camera_set.DIR, "result"), encoding="utf-8") as f:
+            when = json.load(f)["when"]
+        return index_id == camera_set.INDEX and os.path.getmtime(current_lora(index_id)) <= when
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def rollback_lora(index_id):

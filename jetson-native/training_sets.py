@@ -8,12 +8,14 @@ import json
 import math
 import os
 import re
+import time
 
 import weight_index
 
 ABOUT = "about_twisty"
 ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
-VERSION = 1          # raise it when the file changes
+ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
+VERSION = 2          # raise it when the file changes
 SOURCE = "starter_set"
 KNOWN, ROUTE, LIKE = 0.9, 0.62, 0.35
 
@@ -92,7 +94,8 @@ def about_question(text):
 
 
 def install():
-    """Add or refresh about_twisty. If the operator deleted the index it stays deleted."""
+    """Add or refresh about_twisty and the routes everyone agrees on. If the operator deleted the index it stays deleted."""
+    import agent_router
     weight_index.ensure_index()
     with weight_index._LOCK:
         data = weight_index._read()
@@ -104,6 +107,15 @@ def install():
     weight_index.create_index(ABOUT, description="Questions about Twisty himself: who he is, his parts, his commands and his limits.",
                               system_prompt="You are Twisty, a robot built on a wheelchair base. Answer questions about yourself in one or two sentences. If you do not know, say so.",
                               auto_created=False)
+    weight_index.ensure_router_index()
+    with open(ROUTER_FILE, encoding="utf-8") as f:
+        routes = json.load(f)
+    old = [r for r in weight_index.load_examples("router", excluded=True) if r.get("source") != SOURCE]
+    taken = set(" ".join(sorted(words(r.get("prompt")))) for r in old if r.get("corrected"))
+    weight_index.rewrite_examples("router", old + [
+        {"type": "router_example", "source": SOURCE, "prompt": q, "norm": agent_router.normalize_route_text(q), "target_index": i, "use_vision": i.startswith("vision_"),
+         "ideal_reply": json.dumps({"index": i, "use_vision": i.startswith("vision_")}), "trained": False, "updated": time.time(), "index": "router"}
+        for i, qs in sorted(routes.items()) for q in qs if " ".join(sorted(words(q))) not in taken])
     keep = [r for r in weight_index.load_examples(ABOUT, excluded=True) if r.get("source") != SOURCE]
     new = [{"type": "fix_model_example", "source": SOURCE, "prompt": q, "ideal_reply": a} for qs, a in rows for q in qs]
     weight_index.rewrite_examples(ABOUT, new + keep)

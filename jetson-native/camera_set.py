@@ -1,7 +1,7 @@
 """A training set from Twisty's own camera.
 
-He keeps pictures that differ from each other, a big model (the one chosen in the page) describes
-them, and he trains on them. Every fifth picture is never trained on: it is a test. Before and after
+He keeps pictures that differ from each other, when asked and while no one uses him. A big model (the one chosen in the page) describes
+them, checks each description against the picture again, and he trains on what passed. Every fifth picture is never trained on: it is a test. Before and after
 the training he answers questions about the test pictures, the big model scores the answers without
 knowing which is which, and the best of plain model, old training and new training is kept.
 """
@@ -19,7 +19,8 @@ import weight_index
 DIR = os.path.join(weight_index.INDEX_ROOT, "camera_set")
 INDEX, KIND, SOURCE = "vision_scene", "camera_set", "camera_set"
 GOAL, LEAST = 30, 10            # pictures per round, and the fewest worth training on
-EVERY_S, FOR_S = 2.0, 900.0
+AUTO_EVERY_S = 24 * 3600.0      # by himself at most once a day
+EVERY_S, FOR_S, STEADY_S = 2.0, 900.0, 0.3
 DIFFERENT = 14.0                # mean difference of 32x32 gray thumbnails, 0..255
 TESTS = 6
 ASK = ["What do you see?", "Describe the scene.", "What is in front of you?", "What do you see right now?", "Tell me what the camera shows."]
@@ -32,6 +33,10 @@ LABEL_SYSTEM = (
     "Give two different questions a person in the room might ask about this picture: what something is, its color, how many, where it is, or "
     "whether something is there (with \"No\" as the right answer now and then). Use everyday words and say only what is clearly visible. "
     "Set usable to false if the picture is too dark or blurred to tell.")
+CHECK_SYSTEM = (
+    "You check labels before a robot learns from them. Look at the picture and judge each numbered statement. A statement passes only if everything in it is "
+    "clearly true in this picture. If any part is wrong, guessed or can't be seen, it fails. Reply with ONLY a JSON object like {\"pass\": [true, false, true]}, "
+    "one entry for each statement in order.")
 SCORE_SYSTEM = (
     "You score answers about a picture. For each question there are answers by several models, named by letter. Score each answer 0 to 10 for being "
     "true to the picture and answering the question: 0 is made up, 10 is right. Reply with ONLY a JSON object like "
@@ -58,6 +63,8 @@ class CameraSet(object):
         self.collecting = False
         self._gen = 0
         self._job = None
+        self._thumbs = {}
+        self._auto_last = float(self._auto().get("last") or 0)
 
     # ---------------------------------------------------------- pictures
 
@@ -97,20 +104,74 @@ class CameraSet(object):
                 threading.Thread(target=self._collect, args=(self._gen,), daemon=True).start()
         return {"ok": True}
 
+    def offer(self):
+        """Keep the picture he sees now if it is sharp enough, light enough and new to him. Returns what happened."""
+        if self.collecting or self.busy():
+            return "busy"
+        with _LOCK:
+            new = self.new()
+            if len(new) >= GOAL:
+                auto = self._auto()
+                if auto.get("on") and time.time() - float(auto.get("last") or 0) > AUTO_EVERY_S:
+                    self.set_auto(True, last=time.time())
+                    return "started" if self.train()["ok"] else "full"
+                return "full"
+            jpeg = self._steady()
+            if jpeg is None:
+                return "no_frame"
+            small = _thumb(jpeg)
+            if small is None:
+                return "no_frame"
+            for i, _ in self.items()[-2 * GOAL:]:
+                if i not in self._thumbs:
+                    self._thumbs[i] = _thumb(self._picture(i))
+                if self._thumbs[i] is not None and abs(small - self._thumbs[i]).mean() <= DIFFERENT:
+                    return "seen"
+            self._keep(jpeg)
+            return "saved"
+
+    @staticmethod
+    def _auto():
+        try:
+            with open(os.path.join(DIR, "auto"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def set_auto(self, on, last=None):
+        """Whether he labels and trains by himself when he has enough pictures. Off until a person turns it on."""
+        os.makedirs(DIR, exist_ok=True)
+        with open(os.path.join(DIR, "auto"), "w", encoding="utf-8") as f:
+            json.dump({"on": bool(on), "last": last if last is not None else self._auto_last}, f)
+        self._auto_last = last if last is not None else self._auto_last
+        return {"ok": True}
+
+    def _steady(self):
+        """The newest picture, or None while the view is moving or dark."""
+        a = self.grab()
+        time.sleep(STEADY_S)
+        b = self.grab()
+        ta, tb = (_thumb(a) if a else None), (_thumb(b) if b else None)
+        return b if ta is not None and tb is not None and abs(ta - tb).mean() < 4 and tb.mean() > 25 else None
+
+    @staticmethod
+    def _keep(jpeg):
+        os.makedirs(DIR, exist_ok=True)
+        path = os.path.join(DIR, "%d" % (time.time() * 1000))
+        with open(path + ".tmp", "wb") as f:
+            f.write(jpeg)
+        os.replace(path + ".tmp", path + ".jpg")
+
     def _collect(self, gen):
         end = time.time() + FOR_S
         try:
-            os.makedirs(DIR, exist_ok=True)
             seen = [t for t in (_thumb(self._picture(i)) for i in self.new()) if t is not None]
             while self._gen == gen and time.time() < end and len(self.new()) < GOAL:
-                jpeg = self.grab()
+                jpeg = self._steady()
                 small = _thumb(jpeg) if jpeg else None
-                if jpeg and (small is None or all(abs(small - t).mean() > DIFFERENT for t in seen)):
-                    with open(os.path.join(DIR, "%d.tmp" % (time.time() * 1000)), "wb") as f:
-                        f.write(jpeg)
-                    os.replace(f.name, f.name[:-4] + ".jpg")
-                    if small is not None:
-                        seen.append(small)
+                if small is not None and all(abs(small - t).mean() > DIFFERENT for t in seen):
+                    self._keep(jpeg)
+                    seen.append(small)
                 time.sleep(EVERY_S)
         except OSError as e:
             print("[camera set] %s" % e)
@@ -144,7 +205,8 @@ class CameraSet(object):
                 "train": len([l for l in done if not l.get("test")]), "test": len([l for l in done if l.get("test")]),
                 "busy": self.busy(), "message": job.get("message") if self.busy() else job.get("error"),
                 "provider": agent_router.PROVIDERS[provider].get("label", provider), "ready": bool(agent_router.provider_ready(provider)),
-                "installed": bool(lora_trainer.trainer_binary() and lora_trainer.img_embed_binary() and lora_trainer.mmproj_path()), "result": result}
+                "installed": bool(lora_trainer.trainer_binary() and lora_trainer.img_embed_binary() and lora_trainer.mmproj_path()), "result": result,
+                "auto": bool(self._auto().get("on"))}
 
     # ---------------------------------------------------------- training
 
@@ -197,6 +259,13 @@ class CameraSet(object):
                 continue
             qa = [{"q": str(p["q"]).strip()[:200], "a": str(p["a"]).strip()[:300]} for p in got.get("questions") or []
                   if isinstance(p, dict) and p.get("q") and p.get("a")][:2]
+            self._say(job, "Checking the labels of picture %d of %d..." % (n + 1, len(new)))
+            claims = [scene] + ["Question: %s Answer: %s" % (p["q"], p["a"]) for p in qa]
+            ok = self._big_model(CHECK_SYSTEM, "\n".join("%d. %s" % (k + 1, c) for k, c in enumerate(claims)), self._picture(i)).get("pass")
+            if not isinstance(ok, list) or len(ok) != len(claims) or ok[0] is not True:
+                os.remove(os.path.join(DIR, i + ".jpg"))
+                continue
+            qa = [p for p, good in zip(qa, ok[1:]) if good is True]
             count = len([1 for _, l in self.items() if l])
             self._save(i, {"scene": scene[:400], "questions": qa, "test": count % 5 == 2})
 
