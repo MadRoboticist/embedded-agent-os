@@ -196,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, img, "image/jpeg")
             return
+        if path == "/api/camera":
+            self._json(VISION.cameras() if VISION else {"cameras": [], "camera": None})
+            return
         if path == "/api/speech/status":
             self._json(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None})
             return
@@ -276,6 +279,9 @@ class Handler(BaseHTTPRequestHandler):
             rec = drive_recorder.RECORDER
             self._json(rec.act(data.get("action"), data.get("ids")) if rec
                        else {"ok": False, "error": "The recorder is not running."})
+            return
+        if path == "/api/camera":
+            self._json(VISION.choose(data.get("camera")) if VISION else {"ok": False, "error": "The camera is not running."})
             return
         if path == "/api/speech":
             lis = speech.LISTENER

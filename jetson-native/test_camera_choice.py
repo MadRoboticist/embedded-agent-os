@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Choosing between the CSI camera and USB cameras. No camera needed; Python 3.6 compatible."""
+import json
+import os
+import sys
+import tempfile
+import time
+import types
+
+T = tempfile.mkdtemp(prefix="cam-")
+os.environ["AGENT_WEIGHTS_ROOT"] = T
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vision_detector as v
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(bool(ok))
+    print("PASS" if ok else "FAIL", name, "" if ok else detail)
+
+
+def wait(test, timeout=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def plug(number, port, vendor, product, name, index=0):
+    """The sysfs entries the kernel makes for a camera on a USB port, or for the CSI sensor."""
+    if port:
+        dev = "%s/devices/usb1/%s" % (T, port)
+        put(dev + "/idVendor", vendor + "\n")
+        put(dev + "/idProduct", product + "\n")
+        face = dev + "/%s:1.0" % port
+    else:
+        face = T + "/devices/54080000.vi"
+    node = "%s/video4linux/video%d" % (face, number)
+    put(node + "/name", name + "\n")
+    put(node + "/index", "%d\n" % index)
+    if not os.path.islink(node + "/device"):
+        os.symlink(face, node + "/device")
+    os.symlink(node, "%s/class/video%d" % (T, number))
+
+
+def unplug(number):
+    os.remove("%s/class/video%d" % (T, number))
+
+
+os.makedirs(T + "/class")
+v.SYS_VIDEO = T + "/class"
+OPEN, SET, MOST = [], [], [0]
+
+
+class Frame(object):
+    def __init__(self, camera):
+        self.camera = camera
+
+
+class Cap(object):
+    """/dev/videoN works while it is plugged in; CSI while its node is there."""
+    def __init__(self, what, api=None):
+        self.what = "csi" if isinstance(what, str) else what - 200
+        OPEN.append(self)
+        MOST[0] = max(MOST[0], len(OPEN))
+
+    def _there(self):
+        return os.path.exists("%s/class/video%d" % (T, 0 if self.what == "csi" else self.what))
+
+    def isOpened(self):
+        return self._there()
+
+    def set(self, k, val):
+        SET.append((k, val))
+
+    def read(self):
+        time.sleep(0.01)
+        return (True, Frame(self.what)) if self._there() and self in OPEN else (False, None)
+
+    def release(self):
+        if self in OPEN:
+            OPEN.remove(self)
+
+
+class Jpg(object):
+    def __init__(self, camera):
+        self.camera = camera
+
+    def tobytes(self):
+        return str(self.camera).encode()
+
+
+sys.modules["cv2"] = types.SimpleNamespace(
+    VideoCapture=Cap, CAP_GSTREAMER=1800, CAP_V4L2=200, CAP_PROP_FOURCC="fourcc", CAP_PROP_FRAME_WIDTH="w", CAP_PROP_FRAME_HEIGHT="h",
+    CAP_PROP_FPS="fps", IMWRITE_JPEG_QUALITY=1, VideoWriter_fourcc=lambda *a: "".join(a), imencode=lambda e, f, o=None: (True, Jpg(f.camera)))
+v.VisionSystem._draw = lambda self, frame, dets: frame
+
+plug(0, None, "", "", "vi-output, ov5693 6-0036")
+s = v.VisionSystem()
+s.start()
+seen = lambda want: wait(lambda: s.get_latest_jpeg() == want)
+ids = lambda: [c["id"] for c in s.cameras()["cameras"]]
+check("CSI alone works as before", seen(b"csi") and s.cameras() == {"cameras": [{"id": "csi", "name": "Built-in camera"}], "camera": "csi"}, s.cameras())
+plug(1, "1-2", "046d", "0825", "UVC Camera (046d:0825)")
+plug(2, "1-2", "046d", "0825", "UVC Camera (046d:0825)", index=1)
+cam = "usb:046d:0825"
+check("a USB camera is listed once", ids() == ["csi", cam], s.cameras())
+check("plugging it in changes nothing", s.camera_source == "csi")
+MOST[0] = 0
+check("switch to USB", s.choose(cam)["ok"] and seen(b"1") and s.camera_source == cam and s.cameras()["camera"] == cam)
+check("the first camera is let go before the second opens", MOST[0] == 1, MOST)
+check("compressed picture", SET[0] == ("fourcc", "MJPG") and ("w", 640) in SET, SET)
+unplug(1), unplug(2)
+check("unplugged: no old picture, and it says so", wait(lambda: s.get_latest_jpeg() is None and "not connected" in s.camera_error)
+      and s.get_latest_raw_jpeg() is None and not s.camera_ok and s.cameras()["cameras"][-1]["name"].endswith("(not connected)"), (s.camera_error, s.cameras()))
+time.sleep(0.3)
+check("it does not turn to the other camera by itself", s.get_latest_jpeg() is None)
+plug(3, "1-4", "046d", "0825", "UVC Camera")
+check("plugged into another port, with another number: comes back", seen(b"3") and s.camera_ok and s.camera_error == "")
+check("unknown cameras are refused", not s.choose("usb:1:2")["ok"] and not s.choose(None)["ok"] and s.choice == cam)
+s.stop()
+check("stop lets go", OPEN == [] and not any(t.is_alive() for t in s._threads))
+
+s = v.VisionSystem()
+s.start()
+check("the choice survives a restart", seen(b"3"))
+v_has, v.has_csi = v.has_csi, lambda: False
+check("the built-in camera stays in the list if its driver does not show it", ids() == ["csi", cam], s.cameras())
+v.has_csi = v_has
+unplug(3)
+wait(lambda: s.get_latest_jpeg() is None)
+t = time.time()
+check("back to the built-in camera at once, also while waiting", s.choose("csi")["ok"] and seen(b"csi") and time.time() - t < 1)
+s.stop()
+put(v.CHOICE_PATH, "[broken")
+unplug(0)
+plug(4, "1-1", "1111", "2222", "Cam A")
+plug(5, "1-3", "1111", "2222", "Cam A")
+s = v.VisionSystem()
+s.start()
+check("no choice and no CSI: the USB camera is used", seen(b"4"))
+check("two of the same kind", ids() == ["usb:1111:2222", "usb:1111:2222#2"] and s.choose("usb:1111:2222#2")["ok"] and seen(b"5"), s.cameras())
+s.stop()
+
+print("RESULT %d passed, %d failed" % (sum(results), len(results) - sum(results)))
+sys.exit(0 if all(results) else 1)

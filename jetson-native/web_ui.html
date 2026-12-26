@@ -175,6 +175,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls .phonetabs { position: sticky; top: 28vh; z-index: 7; margin: 0; }
   body.phone-tab-controls #voiceLine { display: none !important; }
   body.phone-tab-chat #speechRow, body.phone-tab-training #speechRow { display: none !important; }
+  body.phone-tab-chat #cameraRow, body.phone-tab-training #cameraRow { display: none !important; }
   body.phone-tab-controls .pills, body.phone-tab-controls #robotPanel { margin: 0; }
   body.phone-tab-controls #trainMonitor { display: none !important; }
   body.phone-tab-controls .right { flex: 0 0 auto; overflow: visible; }
@@ -273,6 +274,10 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
   </div>
   <div class="small" id="detStatus"></div>
+  <div id="cameraRow" class="small" style="display:none; margin:4px 0;">
+    <label for="cameraPick">Camera</label>
+    <select id="cameraPick" onchange="cameraChoose(this.value)"></select>
+  </div>
   <div id="speechRow" class="small" style="display:none; margin:4px 0;">
     <label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"> Listen for</label>
     <input id="speechWake" size="9" maxlength="30" title="The word he answers to" autocomplete="off" onchange="speechSet({wake: this.value})">
@@ -693,6 +698,35 @@ function runDetect() {
       if (st) st.innerText = 'Detect failed: ' + e;
     });
 }
+// The choice appears when there is more than one camera, or the chosen one is missing.
+var cameraSig = '';
+function cameraLoad() {
+  if (agentStopped || document.hidden) return;
+  fetch('/api/camera').then(function(r) { return r.json(); }).then(function(s) {
+    var sig = JSON.stringify(s), pick = document.getElementById('cameraPick');
+    if (sig === cameraSig || document.activeElement === pick) return;
+    cameraSig = sig;
+    pick.innerHTML = '';
+    var known = false;
+    s.cameras.forEach(function(c) {
+      var o = document.createElement('option');
+      o.value = c.id; o.innerText = c.name; o.selected = c.id === s.camera;
+      known = known || o.selected;
+      pick.appendChild(o);
+    });
+    if (!known) pick.selectedIndex = -1;
+    document.getElementById('cameraRow').style.display = s.cameras.length > 1 || (s.cameras.length && !known) ? '' : 'none';
+  }).catch(function() {});
+}
+function cameraChoose(id) {
+  document.getElementById('cameraPick').blur();
+  postJSON('/api/camera', {camera: id}).then(function(res) {
+    if (!res.ok) alert(res.error);
+    clearOverlay();
+  }).catch(function(e) { alert('Could not switch the camera: ' + e); }).then(function() { cameraSig = ''; cameraLoad(); });
+}
+setInterval(cameraLoad, 5000);
+setTimeout(cameraLoad, 500);
 function clearOverlay() {
   fetch('/api/overlay', {
     method: 'POST',

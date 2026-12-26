@@ -3,7 +3,7 @@
 Single-owner CSI camera reader + TensorRT GPU object detector for Jetson TX1.
 
 - Camera: one background thread owns nvarguscamerasrc through OpenCV GStreamer,
-  falling back to /dev/video0 (V4L2). A second thread runs detection on the
+  or a USB camera (V4L2); see VisionSystem.choose(). A second thread runs detection on the
   newest frame so the MJPEG stream stays smooth even if inference is slower.
 - TensorRT 8.2 Python API, CUDA memory via ctypes on libcudart (no pycuda).
 - If ~/ssd-weights/vision/detector.engine is missing or fails to load, the
@@ -11,7 +11,9 @@ Single-owner CSI camera reader + TensorRT GPU object detector for Jetson TX1.
 
 Python 3.6 compatible.
 """
+import json
 import os
+import re
 import time
 import threading
 
@@ -46,6 +48,53 @@ CSI_PIPELINE = (
 ENABLE_YOLO = os.environ.get("ENABLE_YOLO", "0") == "1"
 CONF_THRESH = float(os.environ.get("DETECTOR_CONF", "0.35"))
 NMS_THRESH = float(os.environ.get("DETECTOR_NMS", "0.45"))
+
+
+CHOICE_PATH = os.path.join(WEIGHTS_ROOT, "camera.json")
+SYS_VIDEO = "/sys/class/video4linux"
+
+
+def _sys_text(*parts):
+    try:
+        with open(os.path.join(*parts), encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except (OSError, IOError):
+        return ""
+
+
+def _video_nodes():
+    """[(number, folder, is USB)] in the order of their numbers"""
+    try:
+        names = os.listdir(SYS_VIDEO)
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        m = re.match(r"video(\d+)$", n)
+        if m:
+            path = os.path.join(SYS_VIDEO, n)
+            out.append((int(m.group(1)), path, "/usb" in os.path.realpath(path)))
+    return sorted(out)
+
+
+def has_csi():
+    return any(not usb for _, _, usb in _video_nodes())
+
+
+def usb_cameras():
+    """[{id, name, device}]. The id stays the same when the camera moves to another port or number."""
+    out, ids = [], {}
+    for number, path, usb in _video_nodes():
+        # one camera can have more nodes; the picture is on the first
+        if not usb or _sys_text(path, "index") not in ("", "0"):
+            continue
+        port = os.path.dirname(os.path.realpath(os.path.join(path, "device")))
+        model = _sys_text(port, "idVendor") + ":" + _sys_text(port, "idProduct")
+        ids[model] = ids.get(model, 0) + 1
+        name = _sys_text(path, "name").split(":")[0].strip() or "USB camera"
+        out.append({"id": "usb:" + model + ("" if ids[model] == 1 else "#%d" % ids[model]),
+                    "name": name + ("" if ids[model] == 1 else " %d" % ids[model]), "device": number})
+    return out
 
 
 # ------------------------------------------------------------------ CUDA ctypes
@@ -352,6 +401,14 @@ class VisionSystem(object):
         self._stop_evt = threading.Event()
         self._cap = None
         self._cap_lock = threading.Lock()
+        self._switch = False
+        self._wake = threading.Event()      # ends a wait early: stop, or another camera
+        try:
+            saved = json.loads(_sys_text(CHOICE_PATH) or "{}")
+            self.choice, self.choice_name = saved.get("id") or None, saved.get("name") or ""
+            self.csi_seen = bool(saved.get("csi"))      # it has worked; not every driver lists it
+        except (ValueError, AttributeError):
+            self.choice, self.choice_name, self.csi_seen = None, "", False
 
     def start(self):
         self.running = True
@@ -387,6 +444,7 @@ class VisionSystem(object):
         """Stop capture/detect threads and release the camera (frees nvargus/CSI)."""
         self.running = False
         self._stop_evt.set()
+        self._wake.set()
         for t in list(self._threads):
             if t is not threading.current_thread() and t.is_alive():
                 t.join(3.0)
@@ -401,32 +459,88 @@ class VisionSystem(object):
                     t.join(1.0)
         self.camera_ok = False
 
+    def cameras(self):
+        """The cameras to choose from, and the one in use: {cameras, camera}"""
+        found, csi = usb_cameras(), self.csi_seen or self.choice == "csi" or has_csi()
+        out = ([{"id": "csi", "name": "Built-in camera"}] if csi else []) + [{"id": c["id"], "name": c["name"]} for c in found]
+        now = self.choice or (self.camera_source if self.camera_ok else None)
+        if self.choice and self.choice not in [c["id"] for c in out]:
+            out.append({"id": self.choice, "name": (self.choice_name or "USB camera") + " (not connected)"})
+        return {"cameras": out, "camera": now}
+
+    def choose(self, camera):
+        """Switch to one of cameras(), now and after a restart."""
+        found = [c for c in self.cameras()["cameras"] if c["id"] == camera]
+        if not found:
+            return {"ok": False, "error": "That camera is not connected."}
+        if camera != self.choice:
+            self.choice, self.choice_name = camera, found[0]["name"]
+            self._switch = True
+            self._wake.set()
+        try:
+            with open(CHOICE_PATH + ".tmp", "w") as f:
+                json.dump({"id": self.choice, "name": self.choice_name, "csi": self.csi_seen}, f)
+            os.replace(CHOICE_PATH + ".tmp", CHOICE_PATH)
+        except (OSError, IOError) as e:
+            return {"ok": False, "error": "Switched, but not remembered for the next start: %s" % e}
+        return {"ok": True}
+
     def _open_camera(self):
+        """(capture, id, first frame). The chosen camera only, or without a choice the first that works."""
+        choice = self.choice
+        found = usb_cameras()
+        if choice and choice != "csi":
+            found = [c for c in found if c["id"] == choice]
+            if not found:
+                self.camera_error = "%s is not connected" % (self.choice_name or "The USB camera")
+                return None, None, None
+        elif choice == "csi":
+            found = []
+        elif not found and not has_csi():
+            found = [{"id": "v4l2", "device": 0}]
+        self.camera_error = ""
+        if choice in (None, "csi"):
+            got = self._try_camera("csi", "CSI")
+            if got[0] is not None:
+                return got
+        for c in found:
+            got = self._try_camera(c["id"], "USB camera", c["device"])
+            if got[0] is not None:
+                return got
+        return None, None, None
+
+    def _try_camera(self, camera, label, device=None):
         import cv2
         cap = None
         try:
-            cap = cv2.VideoCapture(CSI_PIPELINE, cv2.CAP_GSTREAMER)
-            if cap is not None and cap.isOpened():
-                ok, frame = cap.read()
-                if ok and frame is not None:
-                    return cap, "csi", frame
-            if cap is not None:
-                cap.release()
-        except Exception as e:
-            self.camera_error = "CSI: %s" % e
-        try:
-            cap = cv2.VideoCapture(0)
-            if cap is not None and cap.isOpened():
+            if device is None:
+                cap = cv2.VideoCapture(CSI_PIPELINE, cv2.CAP_GSTREAMER)
+            else:
+                cap = cv2.VideoCapture(cv2.CAP_V4L2 + device)
+                # Compressed: a raw picture takes most of the USB bandwidth, which the microphone shares.
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                cap.set(cv2.CAP_PROP_FPS, 15)
+            if cap.isOpened():
                 ok, frame = cap.read()
                 if ok and frame is not None:
-                    return cap, "v4l2", frame
-            if cap is not None:
-                cap.release()
+                    return cap, camera, frame
+            why = "gives no picture"
         except Exception as e:
-            self.camera_error = (self.camera_error + " " if self.camera_error else "") + "V4L2: %s" % e
+            why = str(e)
+        if cap is not None:
+            cap.release()
+        self.camera_error = (self.camera_error + ", " if self.camera_error else "") + "%s: %s" % (label, why)
         return None, None, None
+
+    def _no_picture(self):
+        """Never show or use an old frame as if it were live."""
+        self.camera_ok = False
+        self.capture_fps = 0.0
+        with self.lock:
+            self.latest_frame = self.latest_jpeg = None
+            self.detections = []
 
     def _capture_loop(self):
         try:
@@ -439,13 +553,21 @@ class VisionSystem(object):
         last_t = time.time()
         frames = 0
         while self.running:
+            if self._switch:
+                self._release_cap(cap)
+                cap = None
+                self._no_picture()
             if cap is None:
+                self._switch = False
+                self._wake.clear()
+                if not self.running:
+                    break
                 cap, source, frame = self._open_camera()
                 if cap is None:
-                    self.camera_ok = False
+                    self._no_picture()
                     if not self.camera_error:
                         self.camera_error = "camera not available"
-                    self._stop_evt.wait(2.0)
+                    self._wake.wait(2.0)
                     continue
                 if not self.running:
                     try:
@@ -457,6 +579,7 @@ class VisionSystem(object):
                 with self._cap_lock:
                     self._cap = cap
                 self.camera_source = source
+                self.csi_seen = self.csi_seen or source == "csi"
                 self.camera_ok = True
                 self.camera_error = ""
             else:
@@ -466,7 +589,7 @@ class VisionSystem(object):
                     self.camera_error = "camera read failed; reopening"
                     self._release_cap(cap)
                     cap = None
-                    self._stop_evt.wait(0.5)
+                    self._wake.wait(0.5)
                     continue
             frames += 1
             now = time.time()
