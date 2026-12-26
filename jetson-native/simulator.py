@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""A pretend Twisty in a pretend room, for the Sim tab.
+
+This never talks to the robot: it imports nothing that can reach the Mega. It understands the same
+commands as he does (robot_language.py) and moves a model of him, which the web page draws in 3D.
+Time only passes while someone looks: each request moves the simulation on to now.
+
+Lengths are in metres here and in inches or feet on the page. x is right, y is forward from the door
+and z is up. A heading of 0 looks along y, and a turn to the right makes it grow.
+"""
+import json
+import math
+import os
+import threading
+import time
+
+import robot_language
+
+ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights")
+PATH = os.path.join(ROOT, "simulator.json")
+MAX_DIAL = 14
+INCH, FOOT = 0.0254, 0.3048
+DT = 0.02
+MAX_GAP_S = 0.5        # a page that was away for longer finds the simulation paused
+HOLD_S = 0.5           # a held button must be repeated within this time
+REACH_S = 0.35         # seconds from standing still to full speed, a guess
+ARM_DEG_S = 60.0       # forearm speed at full power, a guess
+ARM_MAX = 90.0         # 0 is level to the front, 90 is straight up
+
+# key, label, unit, metres (or 1) per unit, default, least, most. The defaults are read off one photo.
+FIELDS = [
+    ("height", "Height, floor to top of the cap", "in", INCH, 53, 20, 90),
+    ("length", "Length, front of the basket to the back wheels", "in", INCH, 41, 15, 80),
+    ("width", "Width, over the big wheels", "in", INCH, 25, 10, 50),
+    ("axle", "Front of the basket to the middle of the big wheels", "in", INCH, 20, 3, 70),
+    ("wheel", "Big wheel, across", "in", INCH, 13, 4, 30),
+    ("camera", "Camera height", "in", INCH, 47, 4, 90),
+    ("tilt", "Camera points down by", "degrees", 1, 15, -45, 80),
+    ("fov", "Camera sees, side to side", "degrees", 1, 60, 20, 150),
+    ("speed", "Forward speed at setting 14", "feet a second", FOOT, 5.9, 0.2, 15),
+    ("turn", "Turning speed at setting 14", "degrees a second", 1, 90, 5, 360),
+    ("room_w", "Room, side to side", "ft", FOOT, 16, 10, 60),
+    ("room_l", "Room, front to back", "ft", FOOT, 14, 10, 60),
+]
+
+# name, width, depth, height, and the place in the room: 0 is the left or front wall, 1 the opposite one
+THINGS = [
+    ("the couch", 1.9, 0.85, 0.8, 0.0, 1.0),
+    ("the table", 1.1, 0.6, 0.75, 1.0, 0.75),
+    ("a chair", 0.45, 0.45, 0.9, 0.72, 0.62),
+    ("a box", 0.5, 0.4, 0.5, 1.0, 0.1),
+    ("the shelf", 0.35, 0.9, 1.8, 0.0, 0.35),
+]
+
+
+def _corners(x, y, heading, front, back, half):
+    s, c = math.sin(heading), math.cos(heading)
+    return [(x + r * c + f * s, y - r * s + f * c)
+            for f, r in ((front, half), (front, -half), (-back, -half), (-back, half))]
+
+
+def _overlap(a, b):
+    """Whether two convex shapes, given as corner lists, touch."""
+    for shape in (a, b):
+        for i in range(len(shape)):
+            (x1, y1), (x2, y2) = shape[i - 1], shape[i]
+            nx, ny = y2 - y1, x1 - x2
+            pa = [nx * x + ny * y for x, y in a]
+            pb = [nx * x + ny * y for x, y in b]
+            if max(pa) <= min(pb) or max(pb) <= min(pa):
+                return False
+    return True
+
+
+class Simulator(object):
+    def __init__(self, clock=time.time):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._set = {}                  # what the operator measured, in the units on the page
+        self.dial = 5
+        try:
+            with open(PATH, encoding="utf-8") as f:
+                saved = json.load(f)
+            for key, _, _, _, _, lo, hi in FIELDS:
+                v = saved.get("set", {}).get(key)
+                if isinstance(v, (int, float)) and lo <= v <= hi:
+                    self._set[key] = v
+        except (OSError, ValueError, AttributeError):
+            pass
+        self._last = clock()
+        self._reset()
+
+    def size(self, key):
+        f = [f for f in FIELDS if f[0] == key][0]
+        return self._set.get(key, f[4]) * f[3]
+
+    def things(self):
+        w, l = self.size("room_w"), self.size("room_l")
+        return [{"name": n, "x": sw / 2 + px * (w - sw), "y": sl / 2 + py * (l - sl), "w": sw, "l": sl, "h": h}
+                for n, sw, sl, h, px, py in THINGS]
+
+    def _reset(self):
+        self.x, self.y = self.size("room_w") * 0.45, self.size("room_l") * 0.35
+        self.heading = 0.0
+        self.v = self.w = 0.0
+        self.arms = {"left": 70.0, "right": 70.0}
+        self.roll = {"left": 0.0, "right": 0.0}
+        self.bumps, self.note = 0, ""
+        self._bump = None               # what he pushes against, and where he stood
+        self._halt()
+
+    def _halt(self):
+        self._plan, self._step_left, self._hold, self._hold_left = [], 0.0, None, 0.0
+        self._moved = [0.0, 0.0]
+
+    # ------------------------------------------------------------- moving
+
+    def _hits(self, x, y, heading):
+        """The name of what he would touch there, or None."""
+        me = _corners(x, y, heading, self.size("axle"), max(0.05, self.size("length") - self.size("axle")),
+                      self.size("width") / 2)
+        w, l = self.size("room_w"), self.size("room_l")
+        if min(p[0] for p in me) < 0 or max(p[0] for p in me) > w or min(p[1] for p in me) < 0 or max(p[1] for p in me) > l:
+            return "the wall"
+        for t in self.things():
+            a, b, c, d = t["x"] - t["w"] / 2, t["x"] + t["w"] / 2, t["y"] - t["l"] / 2, t["y"] + t["l"] / 2
+            if _overlap(me, [(a, c), (b, c), (b, d), (a, d)]):
+                return t["name"]
+        return None
+
+    def _advance(self):
+        now = self._clock()
+        gap = now - self._last
+        if gap > MAX_GAP_S or gap < 0:
+            self._last, gap = now, 0.0
+        while gap >= DT:
+            gap -= DT
+            self._last += DT
+            self._tick()
+
+    def _tick(self):
+        want = None
+        if self._hold is not None:
+            want = self._hold
+            self._hold_left -= DT
+            if self._hold_left <= 0:
+                self._hold = None
+        elif self._plan:
+            want = self._plan[0]
+            self._step_left -= DT
+        dial = self.dial / float(MAX_DIAL)
+        if want is not None and want.get("speed") is not None:
+            dial = round(want["speed"] * MAX_DIAL) / float(MAX_DIAL)
+        want = want or {}
+        self._drive((want.get("forward") or 0.0) * dial * self.size("speed"),
+                    (want.get("turn") or 0.0) * dial * math.radians(self.size("turn")))
+        for side, up in (("left", robot_language.LEFT_ARM_UP), ("right", 1.0)):
+            self.arms[side] = min(ARM_MAX, max(0.0, self.arms[side] + (want.get(side) or 0.0) * up * ARM_DEG_S * DT))
+        if self._plan and self._hold is None and self._step_left <= DT / 2:
+            self._plan.pop(0)
+            if self._plan:
+                self._step_left = self._plan[0]["seconds"]
+            else:
+                self._done()
+
+    def _drive(self, v, w):
+        for name, goal, top in (("v", v, self.size("speed")), ("w", w, math.radians(self.size("turn")))):
+            most, now = top * DT / REACH_S, getattr(self, name)
+            setattr(self, name, now + min(most, max(-most, goal - now)))
+        if abs(self.v) < 1e-9 and abs(self.w) < 1e-9:
+            return
+        heading = self.heading + self.w * DT
+        mid = self.heading + self.w * DT / 2
+        x, y = self.x + self.v * DT * math.sin(mid), self.y + self.v * DT * math.cos(mid)
+        hit = self._hits(x, y, heading)
+        if hit and not self._hits(self.x, self.y, self.heading):
+            self.v = self.w = 0.0
+            if not self._bump or self._bump[0] != hit:
+                self.bumps += 1
+            self._bump = (hit, self.x, self.y, self.heading)
+            self.note = "He bumped into %s." % hit
+            return
+        if self._bump and (math.hypot(x - self._bump[1], y - self._bump[2]) > 0.05 or abs(heading - self._bump[3]) > 0.05):
+            self._bump = None
+        r = self.size("wheel") / 2
+        for side, sign in (("left", 1), ("right", -1)):
+            self.roll[side] = (self.roll[side] + (self.v + sign * self.w * self.size("width") / 2) * DT / r) % (2 * math.pi)
+        self._moved[0] += self.v * DT
+        self._moved[1] += self.w * DT
+        self.x, self.y, self.heading = x, y, heading
+
+    def _done(self):
+        feet, deg = self._moved[0] / FOOT, math.degrees(self._moved[1])
+        out = []
+        if abs(feet) >= 0.05:
+            out.append("%.1f feet %s" % (abs(feet), "forward" if feet > 0 else "back"))
+        if abs(deg) >= 1:
+            out.append("%d degrees to the %s" % (round(abs(deg)), "right" if deg > 0 else "left"))
+        moved = "Done: he moved %s." % " and ".join(out) if out else "Done."
+        self.note = self.note + " " + moved if self.note.startswith("He bumped") else moved
+
+    # ------------------------------------------------------------- requests
+
+    def say(self, text):
+        cmd = robot_language.parse(text) or {"cmd": ""}
+        kind = cmd["cmd"]
+        if kind in ("halt", "estop"):
+            self._halt()
+            self.note = "Stopped."
+        elif kind == "plan":
+            self._halt()
+            self._plan = [dict(s) for s in cmd["steps"]]
+            self._step_left = self._plan[0]["seconds"]
+            self.note = robot_language.describe(self._plan) + "."
+            if not self.dial and any((s["forward"] or s["turn"]) and s["speed"] is None for s in self._plan):
+                self.note = "His speed is 0, so his wheels won't turn."
+        elif kind == "speed":
+            to = cmd["to"] * MAX_DIAL if "to" in cmd else cmd["dial"] if "dial" in cmd else self.dial + cmd["by"]
+            self.dial = int(min(MAX_DIAL, max(0, round(to))))
+            self.note = "Speed is now %d out of %d." % (self.dial, MAX_DIAL)
+        elif kind == "refuse":
+            self.note = cmd["why"]
+        elif kind in ("take", "release", "clear", "resume"):
+            self.note = "Not needed here. In the simulator he always obeys."
+        else:
+            self.note = "Here he only knows the driving, arm and speed commands from Help. " + robot_language.EXAMPLE
+
+    def _measure(self, values):
+        new = dict(self._set)
+        for key, label, unit, _, _, lo, hi in FIELDS:
+            if key not in values:
+                continue
+            v = values[key]
+            if v is None or v == "":
+                new.pop(key, None)
+                continue
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = float("nan")
+            if not lo <= v <= hi:
+                return "%s must be from %g to %g %s." % (label, lo, hi, unit)
+            new[key] = v
+        full = dict((f[0], new.get(f[0], f[4])) for f in FIELDS)
+        if full["axle"] >= full["length"]:
+            return "The big wheels must be between the front and the back: the distance to them is longer than he is."
+        with open(PATH + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"set": new}, f, indent=1, sort_keys=True)
+        os.replace(PATH + ".tmp", PATH)
+        self._set = new
+        if self._hits(self.x, self.y, self.heading):
+            self._reset()
+        return None
+
+    def request(self, data=None):
+        """Do what the page asks, if anything, and return the state."""
+        data = data if isinstance(data, dict) else {}
+        action, error = data.get("action"), None
+        with self._lock:
+            self._advance()
+            if action == "drive":
+                want = {}
+                for k in ("forward", "turn", "left", "right"):
+                    try:
+                        want[k] = min(1.0, max(-1.0, float(data.get(k) or 0)))
+                    except (TypeError, ValueError):
+                        want[k] = 0.0
+                    if want[k] != want[k]:
+                        want[k] = 0.0
+                if any(want.values()):
+                    if self._plan:
+                        self._halt()
+                    self._hold, self._hold_left = want, HOLD_S
+                    self.note = "His speed is 0, so his wheels won't turn." if not self.dial and (want["forward"] or want["turn"]) \
+                        else self.note if self._bump else ""
+                else:
+                    self._hold = None
+            elif action == "say":
+                self.say(str(data.get("text") or "")[:300])
+            elif action == "halt":
+                self._halt()
+                self.note = "Stopped."
+            elif action == "reset":
+                self._reset()
+            elif action == "dial":
+                try:
+                    self.dial = int(min(MAX_DIAL, max(0, int(data.get("dial")))))
+                except (TypeError, ValueError):
+                    error = "The speed must be a number."
+            elif action == "set":
+                error = self._measure(data.get("values") if isinstance(data.get("values"), dict) else {})
+            elif action:
+                error = "Unknown action."
+            out = self._state()
+        if error:
+            out.update(ok=False, error=error)
+        return out
+
+    def _state(self):
+        return {"ok": True, "x": self.x, "y": self.y, "heading": self.heading, "arms": dict(self.arms), "roll": dict(self.roll),
+                "dial": self.dial, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan),
+                "size": dict((f[0], self.size(f[0])) for f in FIELDS), "things": self.things(),
+                "fields": [{"key": k, "label": label, "unit": unit, "value": self._set.get(k, d), "guess": k not in self._set}
+                           for k, label, unit, _, d, _, _ in FIELDS]}
+
+
+_SIM = None
+_LOCK = threading.Lock()
+
+
+def request(data=None):
+    global _SIM
+    with _LOCK:
+        if _SIM is None:
+            _SIM = Simulator()
+    return _SIM.request(data)

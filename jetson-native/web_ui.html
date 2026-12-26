@@ -187,7 +187,11 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-settings .right > :not(#settings) { display: none !important; }
   body.phone-tab-settings #settings { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   body.phone-tab-settings .right .chatdrawer { max-height: none; }
-  .phonetab { padding-left: 2px; padding-right: 2px; }
+  /* Sim tab: its picture takes the place of the camera's, so nobody mistakes one for the other. */
+  body.phone-tab-sim .video, body.phone-tab-sim .pills, body.phone-tab-sim #detStatus, body.phone-tab-sim #voiceLine,
+  body.phone-tab-sim .right > :not(#sim) { display: none !important; }
+  body.phone-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .phonetab { padding-left: 1px; padding-right: 1px; font-size: 13px; }
 }
 /* Desktop tabs: Chat | Training | Settings at the top of the right column. The left column keeps the
    live video and status pills. The Training Monitor (with Cancel) lives in the Training tab. */
@@ -200,6 +204,8 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.desk-tab-chat #trainMonitor { display: none !important; }
   body.desk-tab-settings #settings { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-settings .right > :not(#settings):not(.desktabs) { display: none !important; }
+  body.desk-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  body.desk-tab-sim .right > :not(#sim):not(.desktabs) { display: none !important; }
   body.desk-tab-training #trainMonitor, body.desk-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 0 !important; }
   body.desk-tab-training #talkHead, body.desk-tab-training .right > .chatdrawer,
   body.desk-tab-training #idxRow, body.desk-tab-training #apiModelRow,
@@ -225,7 +231,16 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #robotArms .small { grid-column: 1 / 3; text-align: center; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
-#settings { display: none; }
+#settings, #sim { display: none; }
+#simView { position: relative; }
+#simCanvas { display: block; width: 100%; height: 46vh; border-radius: 10px; background: #0d1014; touch-action: none; cursor: grab; }
+#simViews { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; }
+#simEyes { position: absolute; right: 8px; top: 8px; padding: 1px 6px; background: rgba(13,16,20,.75); border-radius: 6px; }
+#simCtl { display: grid; grid-template-columns: 3fr 2fr; gap: 10px 14px; max-width: 460px; margin: 8px auto 0; align-items: center; }
+#simPad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+#simArms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
+#simArms .small { text-align: center; }
+#simPad button, #simArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #help { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; }
 body.help-open #help { display: block; }
 body.help-open .wrap { display: none; }
@@ -271,7 +286,7 @@ body.help-open .wrap { display: none; }
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
 #robotPad button, #robotArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 719px) {
-  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel, body.phone-tab-settings #robotPanel { display: none; }
+  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel, body.phone-tab-sim #robotPanel, body.phone-tab-settings #robotPanel { display: none; }
 }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
@@ -300,6 +315,7 @@ body.help-open .wrap { display: none; }
     <button type="button" class="phonetab" id="tabChat" role="tab" onclick="setPhoneTab('chat')">Chat</button>
     <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="setPhoneTab('training')">Training</button>
     <button type="button" class="phonetab" id="tabControls" role="tab" onclick="setPhoneTab('controls')">Controls</button>
+    <button type="button" class="phonetab" id="tabSim" role="tab" onclick="setPhoneTab('sim')">Sim</button>
     <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="setPhoneTab('settings')">Settings</button>
   </div>
   <div class="pills">
@@ -359,6 +375,7 @@ body.help-open .wrap { display: none; }
   <div class="desktabs" id="deskTabs" role="tablist">
     <button type="button" class="desktab" id="deskTabChat" role="tab" onclick="setDesktopTab('chat')">Chat</button>
     <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
+    <button type="button" class="desktab" id="deskTabSim" role="tab" onclick="setDesktopTab('sim')">Simulator</button>
     <button type="button" class="desktab" id="deskTabSettings" role="tab" onclick="setDesktopTab('settings')">Settings</button>
   </div>
   <div id="trainMonitor" style="margin-top:10px; background:#12161b; border:1px solid #2c3642; border-radius:10px; padding:10px 12px;">
@@ -415,6 +432,35 @@ body.help-open .wrap { display: none; }
           <div id="customClassesList"></div>
         </div>
       </div>
+    </div>
+  </div>
+  <div id="sim">
+    <div id="simView">
+      <canvas id="simCanvas"></canvas>
+      <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">From above</button><button class="mini" data-v="eyes">His camera</button></div>
+      <span class="small" id="simEyes">His camera</span>
+    </div>
+    <div class="small" style="margin-top:6px;">This is a simulator. Nothing here moves the real Twisty.</div>
+    <div id="simNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
+    <div class="row"><input id="simSay" maxlength="300" placeholder="drive forward, then turn left" autocomplete="off" onkeydown="if (event.key === 'Enter') simSay()"><button onclick="simSay()">Go</button></div>
+    <div id="simCtl">
+      <div id="simPad">
+        <span></span><button class="hold" data-forward="1">Fwd</button><span></span>
+        <button class="hold" data-turn="-1">Left</button><button onclick="simPost({action: 'halt'})">Stop</button><button class="hold" data-turn="1">Right</button>
+        <span></span><button class="hold" data-forward="-1">Back</button><span></span>
+      </div>
+      <div id="simArms">
+        <span class="small">Left arm</span><span class="small">Right arm</span>
+        <button class="hold" data-left="-1">&#9650;</button><button class="hold" data-right="1">&#9650;</button>
+        <button class="hold" data-left="1">&#9660;</button><button class="hold" data-right="-1">&#9660;</button>
+      </div>
+      <div class="robotSlide"><label class="small" for="simDial">Speed <span id="simDialVal">5</span> of 14</label><input id="simDial" type="range" min="0" max="14" step="1" value="5" oninput="document.getElementById('simDialVal').innerText = this.value" onchange="simPost({action: 'dial', dial: +this.value})"></div>
+    </div>
+    <div class="row" style="justify-content:flex-end;"><button class="mini" onclick="simTrail = []; simPost({action: 'reset'})">Back to the start</button></div>
+    <div class="setcard">
+      <strong>His measurements</strong>
+      <div class="small">Estimates come from your photo. Measure him and type the real numbers. Empty a field to go back to the estimate.</div>
+      <div id="simFields"></div>
     </div>
   </div>
   <div id="settings">
@@ -2640,17 +2686,17 @@ var phoneTabCurrent = 'chat';
 function storedPhoneTab() {
   try {
     var v = localStorage.getItem(PHONE_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'controls' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'controls' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setPhoneTab(tab, save) {
-  if (tab !== 'training' && tab !== 'controls' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'controls' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   phoneTabCurrent = tab;
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-controls ', ' ').replace(' phone-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-controls ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
   b.className = (cls + 'phone-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'tabChat', training: 'tabTraining', controls: 'tabControls', settings: 'tabSettings'};
+  var ids = {chat: 'tabChat', training: 'tabTraining', controls: 'tabControls', sim: 'tabSim', settings: 'tabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -2700,16 +2746,16 @@ var DESK_TAB_KEY = 'tx1DesktopTab';
 function storedDesktopTab() {
   try {
     var v = localStorage.getItem(DESK_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setDesktopTab(tab, save) {
-  if (tab !== 'training' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
   b.className = (cls + 'desk-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', settings: 'deskTabSettings'};
+  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', sim: 'deskTabSim', settings: 'deskTabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -2985,6 +3031,417 @@ setInterval(speechPoll, 1000);
 setInterval(robotPoll, 1000);
 
 setDesktopTab(storedDesktopTab(), false);
+// ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
+var simState = null, simShown = null, simTrail = [], simHolds = {}, simMode = 'follow', simBusy = false;
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '';
+function simVisible() {
+  var el = document.getElementById('sim');
+  return !!el && el.offsetParent !== null && !document.hidden && !agentStopped;
+}
+function simTake(st) {
+  if (!st || !st.size) return;
+  simState = st;
+  if (!simShown) simShown = JSON.parse(JSON.stringify(st));
+  document.getElementById('simNote').innerText = st.error || st.note || '';
+  var dial = document.getElementById('simDial');
+  if (document.activeElement !== dial) { dial.value = st.dial; document.getElementById('simDialVal').innerText = st.dial; }
+  simFields(st.fields);
+}
+function simPost(o) {
+  return postJSON('/api/sim', o).then(function(st) { simTake(st); return st; }).catch(simOffline);
+}
+function simOffline() { document.getElementById('simNote').innerText = 'Could not reach the robot\u2019s computer.'; }
+function simSay() {
+  var box = document.getElementById('simSay');
+  if (!box.value.trim()) return;
+  simPost({action: 'say', text: box.value});
+  box.select();
+}
+function simFields(fields) {
+  var box = document.getElementById('simFields'), sig = JSON.stringify(fields);
+  if (sig === simFieldSig || box.contains(document.activeElement)) return;
+  simFieldSig = sig;
+  box.innerHTML = '';
+  fields.forEach(function(f) {
+    var row = document.createElement('div'), label = document.createElement('label'), hint = document.createElement('span'), input = document.createElement('input');
+    row.className = 'setrow';
+    label.htmlFor = input.id = 'simField_' + f.key;
+    label.innerText = f.label;
+    hint.className = 'small';
+    hint.innerText = f.unit + (f.guess ? ' \u00b7 estimate' : '');
+    input.type = 'number'; input.step = 'any'; input.value = Math.round(f.value * 100) / 100;
+    input.style.flex = '0 0 100px';
+    input.onchange = function() {
+      var v = {};
+      v[f.key] = input.value;
+      input.blur();
+      postJSON('/api/sim', {action: 'set', values: v}).then(function(st) { simFieldSig = ''; if (!st.ok) alert(st.error); simTake(st); }).catch(simOffline);
+    };
+    label.appendChild(hint); row.appendChild(label); row.appendChild(input); box.appendChild(row);
+  });
+}
+function simPoll() {
+  clearTimeout(simTimer);
+  if (!simVisible()) { simTimer = setTimeout(simPoll, 400); return; }
+  var body = null;
+  Object.keys(simHolds).forEach(function(id) {
+    body = body || {action: 'drive'};
+    ['forward', 'turn', 'left', 'right'].forEach(function(k) { var v = simHolds[id].getAttribute('data-' + k); if (v) body[k] = +v; });
+  });
+  (body ? postJSON('/api/sim', body) : fetch('/api/sim').then(function(r) { return r.json(); })).then(simTake, simOffline)
+    .then(function() { simTimer = setTimeout(simPoll, 100); });
+  if (!simBusy) { simBusy = true; requestAnimationFrame(simFrame); }
+}
+function simRelease(id) {
+  var had = Object.keys(simHolds).length;
+  if (id == null) simHolds = {}; else delete simHolds[id];
+  if (had && !Object.keys(simHolds).length) simPost({action: 'drive'});
+}
+
+// Small 4x4 matrices, column by column as WebGL wants them.
+function simMul(a, b) {
+  var o = [], c, r;
+  for (c = 0; c < 4; c++) for (r = 0; r < 4; r++) o.push(a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]);
+  return o;
+}
+function simMove(x, y, z) { return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]; }
+function simTurnZ(a) { var c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; }   // clockwise from above
+function simTurnX(a) { var c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; }
+function simNorm(a) { var l = Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
+function simCross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+function simLook(eye, at, up) {
+  var f = simNorm([at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]]), s = simNorm(simCross(f, up)), u = simCross(s, f);
+  return simMul([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, 0, 0, 0, 1], simMove(-eye[0], -eye[1], -eye[2]));
+}
+function simLens(tanX, tanY) { var n = 0.03, f = 60; return [1 / tanX, 0, 0, 0, 0, 1 / tanY, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]; }
+
+// Shapes. Each is convex, so a side faces away from the middle of the shape.
+function SimMesh() { this.v = []; }
+SimMesh.prototype.solid = function(sides, color, uv) {
+  var m = [0, 0, 0], n = 0, self = this;
+  sides.forEach(function(p) { p.forEach(function(q) { m[0] += q[0]; m[1] += q[1]; m[2] += q[2]; n++; }); });
+  m = [m[0] / n, m[1] / n, m[2] / n];
+  sides.forEach(function(p, at) {
+    var a = p[0], b = p[1], c = p[2];
+    var nn = simNorm(simCross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]));
+    if (sides.length > 1 && nn[0] * (a[0] - m[0]) + nn[1] * (a[1] - m[1]) + nn[2] * (a[2] - m[2]) < 0) nn = [-nn[0], -nn[1], -nn[2]];
+    for (var i = 1; i < p.length - 1; i++) [0, i, i + 1].forEach(function(k) {
+      self.v.push(p[k][0], p[k][1], p[k][2], nn[0], nn[1], nn[2], color[0], color[1], color[2], uv ? uv[k][0] : -1, uv ? uv[k][1] : -1);
+    });
+  });
+};
+// A flat outline and the same outline moved by d, joined.
+SimMesh.prototype.slab = function(p, d, color) {
+  var q = p.map(function(a) { return [a[0] + d[0], a[1] + d[1], a[2] + d[2]]; }), sides = [p, q];
+  for (var i = 0; i < p.length; i++) { var j = (i + 1) % p.length; sides.push([p[i], p[j], q[j], q[i]]); }
+  this.solid(sides, color);
+};
+SimMesh.prototype.box = function(x, y, z, w, l, h, color) {   // middle of the bottom
+  this.slab([[x - w / 2, y - l / 2, z], [x + w / 2, y - l / 2, z], [x + w / 2, y + l / 2, z], [x - w / 2, y + l / 2, z]], [0, 0, h], color);
+};
+SimMesh.prototype.disc = function(x, y, z, r, wide, color) {   // a wheel, its axle along x
+  var p = [];
+  for (var i = 0; i < 20; i++) p.push([x - wide / 2, y + r * Math.cos(i * Math.PI / 10), z + r * Math.sin(i * Math.PI / 10)]);
+  this.slab(p, [wide, 0, 0], color);
+};
+SimMesh.prototype.tube = function(points, r, color) {
+  for (var k = 1; k < points.length; k++) {
+    var a = points[k - 1], b = points[k], d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], n = simNorm(d);
+    var s = simNorm(simCross(n, Math.abs(n[2]) > 0.9 ? [1, 0, 0] : [0, 0, 1])), u = simCross(s, n), p = [];
+    for (var i = 0; i < 8; i++) { var c = r * Math.cos(i * Math.PI / 4), t = r * Math.sin(i * Math.PI / 4); p.push([a[0] + s[0] * c + u[0] * t, a[1] + s[1] * c + u[1] * t, a[2] + s[2] * c + u[2] * t]); }
+    this.slab(p, d, color);
+  }
+};
+// A slotted metal plate that stands upright along his length: from a to b as [y, z], x is its middle.
+SimMesh.prototype.plate = function(x, a, b, wide, thick, color, slots) {
+  var dy = b[0] - a[0], dz = b[1] - a[1], len = Math.sqrt(dy * dy + dz * dz), h = wide / 2;
+  function at(u, v, x) { return [x, a[0] + dy / len * u - dz / len * v, a[1] + dz / len * u + dy / len * v]; }
+  function outline(u0, u1, h, x) { return [[u0, 0], [u0 + h * 0.8, h], [u1 - h * 0.8, h], [u1, 0], [u1 - h * 0.8, -h], [u0 + h * 0.8, -h]].map(function(p) { return at(p[0], p[1], x); }); }
+  this.slab(outline(-h * 0.7, len + h * 0.7, h, x - thick / 2), [thick, 0, 0], color);
+  for (var i = 0; i < (slots || 0); i++) {
+    var step = len / slots, u = (i + 0.5) * step;
+    this.slab(outline(u - step * 0.4, u + step * 0.4, wide * 0.13, x - thick / 2 - 0.001), [thick + 0.002, 0, 0], [0.07, 0.08, 0.09]);
+  }
+};
+SimMesh.prototype.sign = function(p, row) {   // four corners from the lower left; row of the picture with the texts
+  this.solid([p], [1, 1, 1], [[0, (row + 1) / 4], [1, (row + 1) / 4], [1, row / 4], [0, row / 4]]);
+};
+
+var SIM_STEEL = [0.50, 0.49, 0.47], SIM_GREEN = [0.20, 0.80, 0.16], SIM_CYAN = [0.05, 0.62, 0.78], SIM_BLUE = [0.10, 0.17, 0.42], SIM_BLACK = [0.09, 0.09, 0.10], SIM_BASKET = [0.05, 0.36, 0.24];
+// He is drawn as on the photo, 1.35 high, 1.05 long, 0.64 wide, with the big wheels' axle at 0, and stretched to his measurements.
+function simBuildRobot(size) {
+  var body = new SimMesh(), head = new SimMesh(), arm = {left: new SimMesh(), right: new SimMesh()}, wheel = new SimMesh(), R = size.wheel / 2;
+  // base: blue shell, seat post, three wheels on each side
+  body.box(0, -0.12, 0.17, 0.36, 0.66, 0.15, SIM_BLACK);
+  body.slab([[-0.2, 0.18, 0.3], [-0.2, -0.36, 0.3], [-0.2, -0.46, 0.34], [-0.2, -0.44, 0.40], [-0.2, -0.1, 0.46], [-0.2, 0.2, 0.44]], [0.4, 0, 0], SIM_BLUE);
+  [-1, 1].forEach(function(s) {
+    var x = s * 0.27;
+    body.slab([[x - 0.055, 0.17, 0.33], [x - 0.055, 0.08, 0.40], [x - 0.055, -0.1, 0.40], [x - 0.055, -0.19, 0.31], [x - 0.055, -0.1, 0.36], [x - 0.055, 0.08, 0.36]], [0.11, 0, 0], SIM_BLUE);
+    body.tube([[s * 0.2, 0.1, 0.27], [x, 0.36, 0.22]], 0.025, SIM_BLACK);
+    body.box(x, 0.36, 0.12, 0.06, 0.08, 0.13, SIM_BLUE);
+    body.disc(x, 0.37, 0.075, 0.075, 0.045, SIM_BLACK);
+    body.disc(x, 0.37, 0.075, 0.035, 0.05, SIM_STEEL);
+    body.tube([[s * 0.18, -0.38, 0.32], [x, -0.44, 0.30]], 0.022, SIM_BLACK);
+    body.box(x, -0.45, 0.17, 0.07, 0.06, 0.14, SIM_BLACK);
+    body.disc(x, -0.46, 0.09, 0.09, 0.05, SIM_BLACK);
+    body.disc(x, -0.46, 0.09, 0.055, 0.054, SIM_STEEL);
+  });
+  // basket with slits, wider at the top
+  [[0.5, -0.05], [0.12, 0.03]].forEach(function(e) { body.slab([[-0.24, e[0], 0.5], [0.24, e[0], 0.5], [0.2, e[0] + e[1], 0.29], [-0.2, e[0] + e[1], 0.29]], [0, 0.012 * (e[1] > 0 ? 1 : -1), 0], SIM_BASKET); });
+  [-1, 1].forEach(function(s) {
+    body.slab([[s * 0.24, 0.12, 0.5], [s * 0.24, 0.5, 0.5], [s * 0.2, 0.45, 0.29], [s * 0.2, 0.15, 0.29]], [-s * 0.012, 0, 0], SIM_BASKET);
+    for (var i = 0; i < 9; i++) body.slab([[s * 0.243, 0.16 + i * 0.036, 0.47], [s * 0.243, 0.175 + i * 0.036, 0.47], [s * 0.212, 0.182 + i * 0.032, 0.33], [s * 0.212, 0.17 + i * 0.032, 0.33]], [s * 0.004, 0, 0], [0.02, 0.10, 0.07]);
+  });
+  for (var i = 0; i < 9; i++) body.box(-0.18 + i * 0.045, 0.49, 0.36, 0.016, 0.012, 0.1, [0.02, 0.10, 0.07]);
+  body.box(0, 0.31, 0.27, 0.4, 0.3, 0.02, SIM_BASKET);
+  body.tube([[-0.25, 0.11, 0.5], [-0.25, 0.51, 0.5], [0.25, 0.51, 0.5], [0.25, 0.11, 0.5], [-0.25, 0.11, 0.5]], 0.012, SIM_BLACK);
+  // torso and neck
+  body.box(0, -0.08, 0.44, 0.1, 0.1, 0.5, SIM_BLACK);
+  body.tube([[0, -0.08, 0.9], [0, -0.05, 1.12]], 0.02, SIM_BLACK);
+  [-1, 1].forEach(function(s) {
+    body.slab([[s * 0.01, 0.01, 0.62], [s * 0.05, 0.01, 0.56], [s * 0.10, 0.01, 0.62], [s * 0.12, 0.01, 0.80], [s * 0.09, 0.01, 0.96], [s * 0.05, 0.01, 0.92]], [0, 0.012, 0], SIM_CYAN);
+    for (var k = 0; k < 4; k++) body.box(s * 0.066, 0.02, 0.655 + k * 0.05, 0.055, 0.008, 0.014, [0.03, 0.12, 0.17]);
+    body.plate(s * 0.15, [-0.09, 0.56], [-0.05, 0.78], 0.16, 0.012, SIM_STEEL, 2);
+    body.slab([[s * 0.165, 0.05, 0.80], [s * 0.165, 0.06, 0.94], [s * 0.165, -0.02, 1.0], [s * 0.165, -0.15, 0.98], [s * 0.165, -0.13, 0.78], [s * 0.165, -0.04, 0.74]], [s * 0.012, 0, 0], s > 0 ? [0.24, 0.24, 0.25] : SIM_STEEL);
+    body.box(s * 0.09, -0.06, 0.97, 0.16, 0.12, 0.012, SIM_STEEL);
+    // upper arm: a bar from the shoulder down to the elbow, with its motor
+    body.plate(s * 0.19, [0.03, 0.9], [0.26, 0.53], 0.045, 0.012, SIM_STEEL, 0);
+    body.disc(s * 0.15, 0.26, 0.51, 0.05, 0.05, SIM_BLACK);
+    body.tube([[s * 0.13, 0.26, 0.5], [s * 0.15, 0.08, 0.5]], 0.038, [0.2, 0.2, 0.21]);
+  });
+  body.sign([[-0.179, 0.05, 0.93], [-0.179, -0.11, 0.93], [-0.179, -0.11, 0.965], [-0.179, 0.05, 0.965]], 0);   // seen from his left, his front is on the left
+  body.sign([[0.075, 0.035, 0.52], [-0.075, 0.035, 0.52], [-0.075, 0.035, 0.60], [0.075, 0.035, 0.60]], 1);
+  body.sign([[-0.12, -0.36, 0.424], [0.12, -0.36, 0.424], [0.12, -0.27, 0.440], [-0.12, -0.27, 0.440]], 2);
+  body.box(-0.1, -0.02, 0.47, 0.08, 0.06, 0.04, [0.05, 0.25, 0.5]);
+  body.tube([[-0.1, -0.02, 0.5], [-0.14, 0.03, 0.56], [-0.1, 0.1, 0.52]], 0.006, [0.75, 0.1, 0.1]);
+  body.tube([[-0.08, -0.04, 0.5], [-0.15, -0.06, 0.55], [-0.13, 0.08, 0.5]], 0.006, [0.85, 0.65, 0.1]);
+  // neck plate, head, cap and the two goosenecks
+  body.slab([[-0.045, -0.02, 0.99], [0, -0.02, 0.95], [0.045, -0.02, 0.99], [0.05, -0.01, 1.14], [-0.05, -0.01, 1.14]], [0, 0.012, 0], SIM_GREEN);
+  [-1, 0, 1].forEach(function(s) { body.box(s * 0.024, -0.007, 1.03, 0.01, 0.02, 0.08, [0.04, 0.2, 0.04]); });
+  head.box(0, -0.02, 1.12, 0.09, 0.09, 0.07, SIM_BLACK);
+  var rings = [[0.095, 1.18], [0.1, 1.24], [0.085, 1.30], [0.05, 1.34], [0.004, 1.35]];
+  for (var k = 1; k < rings.length; k++) for (i = 0; i < 12; i++) {
+    var q = [[k - 1, i], [k - 1, i + 1], [k, i + 1], [k, i]].map(function(p) { var r = rings[p[0]], a = p[1] * Math.PI / 6; return [r[0] * 0.9 * Math.cos(a), -0.03 + r[0] * 1.15 * Math.sin(a), r[1]]; });
+    head.solid([q, [[0, -0.03, 1.2], q[0], q[1]], [[0, -0.03, 1.2], q[2], q[3]]], [0.11, 0.11, 0.12]);
+  }
+  head.slab([[-0.085, 0.05, 1.2], [-0.075, 0.15, 1.185], [0, 0.18, 1.18], [0.075, 0.15, 1.185], [0.085, 0.05, 1.2]], [0, 0, 0.008], SIM_BLACK);
+  head.slab([[0, 0.088, 1.29], [0.03, 0.094, 1.265], [0, 0.1, 1.235], [-0.03, 0.094, 1.265]], [0, 0.004, 0], [0.9, 0.25, 0.08]);
+  [-1, 1].forEach(function(s) {
+    head.tube([[s * 0.17, -0.1, 0.95], [s * 0.18, -0.12, 1.1], [s * 0.13, -0.04, 1.14], [s * 0.12, 0.06, 1.13], [s * 0.1, 0.17, 1.16], [s * 0.07, 0.17, 1.2]], 0.009, SIM_BLACK);
+    head.box(s * 0.065, 0.17, 1.19, 0.03, 0.025, 0.02, SIM_STEEL);
+    // forearm, drawn straight up from the elbow at 0, 0; simDraw turns it
+    var m = arm[s < 0 ? 'left' : 'right'];
+    m.plate(s * 0.205, [0, 0], [0, 0.13], 0.09, 0.012, SIM_GREEN, 1);
+    m.plate(s * 0.205, [0, 0.12], [0, 0.36], 0.05, 0.012, SIM_GREEN, 2);
+    m.plate(s * 0.22, [0, 0.36], [0.17, 0.33], 0.06, 0.012, s < 0 ? SIM_STEEL : [0.24, 0.24, 0.25], 2);
+    m.disc(s * 0.2, 0, 0, 0.018, 0.05, SIM_STEEL);
+    m.disc(s * 0.215, 0, 0.36, 0.013, 0.05, SIM_STEEL);
+  });
+  wheel.disc(0, 0, 0, R, 0.075, [0.13, 0.13, 0.14]);
+  wheel.disc(0, 0, 0, R * 0.68, 0.08, [0.62, 0.62, 0.63]);
+  for (i = 0; i < 5; i++) { var a = i * Math.PI * 0.4; wheel.disc(0, R * 0.4 * Math.cos(a), R * 0.4 * Math.sin(a), R * 0.13, 0.084, [0.25, 0.25, 0.26]); }
+  wheel.disc(0, 0, 0, R * 0.14, 0.088, [0.3, 0.3, 0.3]);
+  var sx = size.width / 0.64, sz = size.height / 1.35, front = size.axle / 0.52, back = (size.length - size.axle) / 0.55;
+  function fit(v, sy) { for (var i = 0; i < v.length; i += 11) { v[i] *= sx; v[i + 1] *= sy || (v[i + 1] > 0 ? front : back); v[i + 2] *= sz; } return v; }
+  // The forearm turns, so it is stretched the same way in both directions, or it would bend.
+  return {body: fit(body.v), head: fit(head.v), left: fit(arm.left.v, sz), right: fit(arm.right.v, sz), wheel: wheel.v,
+          elbow: [0.26 * front, 0.51 * sz], side: size.width / 2 - 0.045};
+}
+function simBuildRoom(st) {
+  var w = st.size.room_w, l = st.size.room_l, floor = new SimMesh(), walls = [], i, foot = 0.3048;
+  floor.solid([[[0, 0, 0], [w, 0, 0], [w, l, 0], [0, l, 0]]], [0.42, 0.36, 0.30]);
+  for (i = 2 * foot; i < w; i += 2 * foot) floor.solid([[[i - 0.006, 0, 0.002], [i + 0.006, 0, 0.002], [i + 0.006, l, 0.002], [i - 0.006, l, 0.002]]], [0.50, 0.44, 0.38]);
+  for (i = 2 * foot; i < l; i += 2 * foot) floor.solid([[[0, i - 0.006, 0.002], [w, i - 0.006, 0.002], [w, i + 0.006, 0.002], [0, i + 0.006, 0.002]]], [0.50, 0.44, 0.38]);
+  var paint = [0.80, 0.72, 0.58], T = 0.06, H = 2.3;
+  [[w / 2, l + T / 2, w, T], [w / 2, -T / 2, w, T], [-T / 2, l / 2, T, l], [w + T / 2, l / 2, T, l]].forEach(function(b, n) {
+    var m = new SimMesh();
+    m.box(b[0], b[1], 0, b[2], b[3], H, paint);
+    var dx = [0, 0, 1, -1][n] * (T / 2 + 0.008), dy = [-1, 1, 0, 0][n] * (T / 2 + 0.008);
+    m.box(b[0] + dx, b[1] + dy, 0, n < 2 ? w : 0.016, n < 2 ? 0.016 : l, 0.11, [0.93, 0.92, 0.88]);
+    if (n === 0) { m.box(w / 2, l - 0.012, 1.0, 1.1, 0.03, 0.95, [0.93, 0.92, 0.88]); m.box(w / 2, l - 0.03, 1.05, 1.0, 0.01, 0.85, [0.98, 0.95, 0.80]); }
+    if (n === 1) m.box(w * 0.7, 0.015, 0, 0.85, 0.03, 2.0, [0.30, 0.17, 0.16]);
+    walls.push(m.v);
+  });
+  st.things.forEach(function(t) {
+    var x = t.x, y = t.y, W = t.w, L = t.l, H = t.h, wood = [0.38, 0.39, 0.38];
+    if (t.name === 'the couch') {
+      floor.box(x, y, 0.08, W, L, 0.34, [0.28, 0.33, 0.42]);
+      floor.box(x, y + L / 2 - 0.12, 0.42, W, 0.24, H - 0.42, [0.25, 0.30, 0.39]);
+      [-1, 1].forEach(function(s) { floor.box(x + s * (W / 2 - 0.1), y, 0.42, 0.2, L, 0.18, [0.25, 0.30, 0.39]); floor.box(x + s * W * 0.2, y - 0.1, 0.42, W * 0.38, L - 0.28, 0.08, [0.34, 0.39, 0.49]); });
+    } else if (t.name === 'the table' || t.name === 'a chair') {
+      var top = t.name === 'a chair' ? 0.45 : H;
+      floor.box(x, y, top - 0.04, W, L, 0.04, wood);
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function(s) { floor.box(x + s[0] * (W / 2 - 0.03), y + s[1] * (L / 2 - 0.03), 0, 0.045, 0.045, top - 0.04, wood); });
+      if (top < H) floor.box(x, y + L / 2 - 0.02, top, W, 0.04, H - top, wood);
+    } else if (t.name === 'the shelf') {
+      for (i = 0; i < 5; i++) floor.box(x, y, i * (H - 0.03) / 4, W, L, 0.03, [0.50, 0.36, 0.22]);
+      [-1, 1].forEach(function(s) { floor.box(x, y + s * (L / 2 - 0.012), 0, W, 0.024, H, [0.46, 0.33, 0.20]); });
+      for (i = 0; i < 12; i++) floor.box(x, y - L * 0.38 + (i % 6) * L * 0.13, 0.48 + Math.floor(i / 6) * 0.44, W * 0.7, L * 0.09, 0.24 + (i * 7 % 4) * 0.03, [[0.6, 0.2, 0.2], [0.2, 0.4, 0.6], [0.7, 0.6, 0.3], [0.3, 0.5, 0.3]][i % 4]);
+    } else {
+      floor.box(x, y, 0, W, L, H, [0.66, 0.50, 0.34]);
+      floor.box(x, y, H - 0.002, 0.05, L, 0.004, [0.78, 0.68, 0.50]);
+    }
+  });
+  return {floor: floor.v, walls: walls};
+}
+function simStart() {
+  var canvas = document.getElementById('simCanvas');
+  var gl = canvas.getContext('webgl', {antialias: true}) || canvas.getContext('experimental-webgl');
+  if (!gl) return null;
+  function shader(type, text) { var s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); return s; }
+  var p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, 'attribute vec3 pos, nor, col; attribute vec2 uv; uniform mat4 cam, model; varying vec3 n, c; varying vec2 t;' +
+    'void main() { n = mat3(model) * nor; c = col; t = uv; gl_Position = cam * model * vec4(pos, 1.0); }'));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 n, c; varying vec2 t; uniform sampler2D pic; uniform float alpha;' +
+    'void main() { vec3 m = normalize(n); float l = 0.50 + 0.18 * m.z + 0.36 * max(0.0, dot(m, normalize(vec3(-0.45, -0.55, 0.8)))) + 0.10 * max(0.0, dot(m, normalize(vec3(0.7, 0.6, 0.2))));' +
+    'vec4 s = t.x < 0.0 ? vec4(1.0) : texture2D(pic, t); if (s.a < 0.5) discard; gl_FragColor = vec4(c * s.rgb * l, alpha); }'));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null;
+  gl.useProgram(p);
+  var o = {gl: gl, canvas: canvas, at: {}, un: {}, buf: {}};
+  ['pos', 'nor', 'col', 'uv'].forEach(function(k) { o.at[k] = gl.getAttribLocation(p, k); gl.enableVertexAttribArray(o.at[k]); });
+  ['cam', 'model', 'alpha'].forEach(function(k) { o.un[k] = gl.getUniformLocation(p, k); });
+  var c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = 256; c.height = 256; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = '#eee'; g.fillRect(0, 0, 256, 64); g.fillStyle = '#222'; g.font = '34px sans-serif'; g.fillText('TWISTY', 128, 34);
+  g.fillStyle = '#123a5c'; g.fillRect(0, 64, 256, 64); g.fillStyle = '#dbe9f5'; g.font = 'bold 48px sans-serif'; g.fillText('Twisty', 128, 98);
+  g.fillStyle = '#1a2b6b'; g.fillRect(0, 128, 256, 64); g.fillStyle = '#e8ecf5'; g.font = 'italic bold 54px serif'; g.fillText('Twisty', 128, 162);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  return o;
+}
+function simPut(name, v) {
+  var gl = simGl.gl, b = simGl.buf[name] || (simGl.buf[name] = {id: gl.createBuffer()});
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.id);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+  b.n = v.length / 11;
+}
+function simDrawMesh(name, model, alpha) {
+  var gl = simGl.gl, b = simGl.buf[name], at = simGl.at;
+  if (!b || !b.n) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.id);
+  gl.vertexAttribPointer(at.pos, 3, gl.FLOAT, false, 44, 0);
+  gl.vertexAttribPointer(at.nor, 3, gl.FLOAT, false, 44, 12);
+  gl.vertexAttribPointer(at.col, 3, gl.FLOAT, false, 44, 24);
+  gl.vertexAttribPointer(at.uv, 2, gl.FLOAT, false, 44, 36);
+  gl.uniformMatrix4fv(simGl.un.model, false, new Float32Array(model));
+  gl.uniform1f(simGl.un.alpha, alpha == null ? 1 : alpha);
+  gl.drawArrays(gl.TRIANGLES, 0, b.n);
+}
+// One picture into a part of the canvas: x, y, w, h in pixels from the lower left.
+function simPicture(mode, x, y, w, h) {
+  var gl = simGl.gl, s = simShown, size = simState.size, eye, view, lens, aspect = w / h, id = simMove(0, 0, 0);
+  gl.viewport(x, y, w, h); gl.scissor(x, y, w, h); gl.enable(gl.SCISSOR_TEST);
+  gl.clearColor(0.07, 0.08, 0.10, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (mode === 'eyes') {
+    var f = 0.17 * size.axle / 0.52, t = size.tilt * Math.PI / 180, half = Math.tan(size.fov * Math.PI / 360);
+    eye = [s.x + f * Math.sin(s.heading), s.y + f * Math.cos(s.heading), size.camera];
+    view = simLook(eye, [eye[0] + Math.sin(s.heading) * Math.cos(t), eye[1] + Math.cos(s.heading) * Math.cos(t), eye[2] - Math.sin(t)], [0, 0, 1]);
+    lens = simLens(half, half / aspect);
+  } else {
+    var at = [s.x, s.y, size.height * 0.45], d = simOrbit.dist, pitch = simOrbit.pitch, yaw = simOrbit.yaw;
+    if (mode === 'top') {
+      at = [size.room_w / 2, size.room_l / 2, 0]; pitch = 1.5; yaw = Math.PI;
+      d = Math.max(size.room_l, size.room_w / aspect) * 1.02 / (2 * 0.45) * simOrbit.dist / 3.4;
+    }
+    eye = [at[0] + d * Math.cos(pitch) * Math.sin(yaw), at[1] + d * Math.cos(pitch) * Math.cos(yaw), Math.max(0.1, at[2] + d * Math.sin(pitch))];
+    view = simLook(eye, at, [0, 0, 1]);
+    lens = simLens(0.45 * aspect, 0.45);
+  }
+  gl.uniformMatrix4fv(simGl.un.cam, false, new Float32Array(simMul(lens, view)));
+  simDrawMesh('floor', id);
+  // A wall is left out when it would stand between the viewer and the room.
+  [eye[1] < size.room_l, eye[1] > 0, eye[0] > 0, eye[0] < size.room_w].forEach(function(show, n) { if (show && mode !== 'top') simDrawMesh('wall' + n, id); });
+  gl.depthMask(false);
+  simDrawMesh('trail', id, 0.8);
+  var me = simMul(simMove(s.x, s.y, 0), simTurnZ(s.heading));
+  simDrawMesh('shadow', me, 0.35);
+  gl.depthMask(true);
+  simDrawMesh('body', me);
+  if (mode !== 'eyes') simDrawMesh('head', me);
+  ['left', 'right'].forEach(function(side) {
+    simDrawMesh(side, simMul(me, simMul(simMove(0, simGl.robot.elbow[0], simGl.robot.elbow[1]), simTurnX((s.arms[side] - 90) * Math.PI / 180))));
+    simDrawMesh('wheel', simMul(me, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
+  });
+}
+function simTurned(from, to, k) { var d = (to - from) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return from + d * k; }
+function simFrame() {
+  if (!simVisible()) { simBusy = false; return; }
+  requestAnimationFrame(simFrame);
+  if (!simState || simGl === false) return;
+  if (!simGl) {
+    simGl = simStart() || false;
+    if (!simGl) { document.getElementById('simEyes').innerText = 'This browser can\u2019t draw 3D (no WebGL).'; return; }
+  }
+  var st = simState, s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([st.size, st.things]);
+  if (sig !== simBuilt) {
+    simBuilt = sig;
+    var r = simGl.robot = simBuildRobot(st.size), room = simBuildRoom(st), dark = new SimMesh(), f = st.size.axle, b = f - st.size.length, w = st.size.width / 2;
+    ['body', 'head', 'left', 'right', 'wheel'].forEach(function(k) { simPut(k, r[k]); });
+    simPut('floor', room.floor);
+    room.walls.forEach(function(v, n) { simPut('wall' + n, v); });
+    dark.solid([[[-w * 0.8, f, 0.004], [w * 0.8, f, 0.004], [w, 0, 0.004], [w * 0.9, b, 0.004], [-w * 0.9, b, 0.004], [-w, 0, 0.004]]], [0, 0, 0]);
+    simPut('shadow', dark.v);
+    simTrail = [];
+  }
+  // The state comes about eight times a second. Glide towards it.
+  var jump = Math.abs(st.x - s.x) + Math.abs(st.y - s.y) > 1.5, k = jump ? 1 : 0.22;
+  if (jump) simTrail = [];
+  s.x += (st.x - s.x) * k; s.y += (st.y - s.y) * k; s.heading = simTurned(s.heading, st.heading, k);
+  ['left', 'right'].forEach(function(a) { s.arms[a] += (st.arms[a] - s.arms[a]) * k; s.roll[a] = simTurned(s.roll[a], st.roll[a], k); });
+  var end = simTrail[simTrail.length - 1];
+  if (!end || Math.abs(end[0] - s.x) + Math.abs(end[1] - s.y) > 0.05) {
+    simTrail.push([s.x, s.y]);
+    if (simTrail.length > 400) simTrail.shift();
+    var line = new SimMesh();
+    for (var i = 1; i < simTrail.length; i++) {
+      var p = simTrail[i - 1], q = simTrail[i], n = simNorm([q[1] - p[1], p[0] - q[0], 0]), h = 0.012;
+      line.solid([[[p[0] + n[0] * h, p[1] + n[1] * h, 0.006], [q[0] + n[0] * h, q[1] + n[1] * h, 0.006], [q[0] - n[0] * h, q[1] - n[1] * h, 0.006], [p[0] - n[0] * h, p[1] - n[1] * h, 0.006]]], [0.2, 0.9, 1]);
+    }
+    simPut('trail', line.v);
+  }
+  var ratio = Math.min(2, window.devicePixelRatio || 1), W = Math.round(c.clientWidth * ratio), H = Math.round(c.clientHeight * ratio);
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  simPicture(simMode, 0, 0, W, H);
+  if (simMode !== 'eyes') { var ew = Math.round(W * 0.3), eh = Math.round(ew * 0.75), m = Math.round(8 * ratio); simPicture('eyes', W - ew - m, H - eh - m, ew, eh); }
+}
+function simSetMode(mode) {
+  simMode = mode;
+  [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.className = b.getAttribute('data-v') === mode ? 'mini on' : 'mini'; });
+  document.getElementById('simEyes').style.display = mode === 'eyes' ? 'none' : '';
+}
+(function() {
+  [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.onclick = function() { simSetMode(b.getAttribute('data-v')); }; });
+  simSetMode('follow');
+  [].forEach.call(document.querySelectorAll('#sim button.hold'), function(b) {
+    b.addEventListener('pointerdown', function(e) { e.preventDefault(); simHolds[e.pointerId] = b; });
+    b.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+  });
+  ['pointerup', 'pointercancel'].forEach(function(ev) { window.addEventListener(ev, function(e) { if (simHolds[e.pointerId]) simRelease(e.pointerId); }); });
+  window.addEventListener('blur', function() { simRelease(); });
+  // Drag to look around, pinch or use the wheel to come closer.
+  var c = document.getElementById('simCanvas'), down = {};
+  function zoom(k) { simOrbit.dist = Math.min(12, Math.max(1.2, simOrbit.dist * k)); }
+  function spread() { var k = Object.keys(down); return k.length < 2 ? 0 : Math.sqrt(Math.pow(down[k[0]][0] - down[k[1]][0], 2) + Math.pow(down[k[0]][1] - down[k[1]][1], 2)); }
+  c.addEventListener('pointerdown', function(e) { down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
+  c.addEventListener('pointermove', function(e) {
+    var p = down[e.pointerId];
+    if (!p) return;
+    var was = spread(), dx = e.clientX - p[0], dy = e.clientY - p[1];
+    down[e.pointerId] = [e.clientX, e.clientY];
+    if (was) { if (spread()) zoom(was / spread()); return; }
+    simOrbit.yaw += dx * 0.008;
+    simOrbit.pitch = Math.min(1.5, Math.max(-0.1, simOrbit.pitch + dy * 0.008));
+  });
+  ['pointerup', 'pointercancel'].forEach(function(ev) { c.addEventListener(ev, function(e) { delete down[e.pointerId]; }); });
+  c.addEventListener('wheel', function(e) { e.preventDefault(); zoom(e.deltaY > 0 ? 1.1 : 0.9); }, {passive: false});
+  c.addEventListener('webglcontextlost', function(e) { e.preventDefault(); });
+  c.addEventListener('webglcontextrestored', function() { simGl = null; simBuilt = ''; });
+})();
+simPoll();
 loadConversation(null);
 refresh();
 refreshTimer = setInterval(refresh, 1500);

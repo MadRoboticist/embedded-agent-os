@@ -56,6 +56,7 @@ import drive_recorder
 import motion_priority
 import robot_language
 import robot_service
+import simulator
 import speech
 import update
 
@@ -184,6 +185,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self._json(status())
             return
+        if path == "/api/sim":
+            self._json(simulator.request())
+            return
         if path == "/api/update":
             self._json(update.status())
             return
@@ -282,6 +286,9 @@ class Handler(BaseHTTPRequestHandler):
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
         if path.startswith("/api/robot/"):
             self._robot(path[len("/api/robot/"):], data)
+            return
+        if path == "/api/sim":              # a drawing on the page; never moves the robot
+            self._json(simulator.request(data))
             return
         if path == "/api/update":
             self._update(data)
