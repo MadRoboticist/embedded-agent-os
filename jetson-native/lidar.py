@@ -34,12 +34,33 @@ class Problem(Exception):
     """Said to the user as it is."""
 
 
+def adapters(root="/sys/bus/usb/devices"):
+    """(how many adapters with its chip are on USB, their serial ports), whether or not there is a driver."""
+    seen, ports = 0, []
+    for d in sorted(glob.glob(root + "/*")):
+        try:
+            with open(d + "/idVendor") as v, open(d + "/idProduct") as p:
+                if (v.read().strip(), p.read().strip()) != ("10c4", "ea60"):
+                    continue
+        except (OSError, IOError):
+            continue
+        seen += 1
+        ports += ["/dev/" + os.path.basename(t) for t in glob.glob(d + "/*/ttyUSB*")]
+    return seen, ports
+
+
 def find_port():
     """The one adapter that can be it, or None. An ESP32 can have the same chip: then LIDAR_PORT decides."""
     own = os.environ.get("LIDAR_PORT", "").strip()
     hits = [own] if own and os.path.exists(own) else [] if own else glob.glob("/dev/serial/by-id/*CP210*")
     if len(hits) > 1:
         raise Problem("More than one USB adapter looks like the laser scanner. Set LIDAR_PORT to the right one: " + ", ".join(sorted(hits)))
+    if not hits and not own:
+        seen, ports = adapters()
+        if len(ports) == 1:
+            return ports[0]
+        if seen and not ports:
+            raise Problem("The TX1 sees the laser scanner's USB adapter, but has no driver for it (cp210x).")
     return hits[0] if hits else None
 
 
@@ -178,7 +199,7 @@ class Lidar(object):
                     raise Problem("pyserial is not installed (sudo apt-get install python3-serial)")
                 port = self._find()
                 if not port:
-                    raise Problem("The laser scanner is not connected.")
+                    raise Problem("The laser scanner is not connected: the TX1 does not see its USB adapter. Try another cable, some only carry power.")
                 self.note = "Starting the laser scanner..."
                 ser = self._make(port)
                 self._scan(ser)

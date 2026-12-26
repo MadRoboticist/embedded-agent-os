@@ -153,5 +153,24 @@ try:
 except lidar.Problem as e:
     check("two adapters: it does not guess", "LIDAR_PORT" in str(e))
 lidar.glob.glob = glob_was
+usb = tempfile.mkdtemp()
+def plug(name, vendor, product, *more):
+    os.makedirs("/".join((usb, name) + more))
+    for f, t in (("idVendor", vendor), ("idProduct", product)):
+        with open("%s/%s/%s" % (usb, name, f), "w") as out:
+            out.write(t + "\n")
+plug("1-1", "2341", "0042")
+check("other things on USB are not the scanner", lidar.adapters(usb) == (0, []))
+plug("1-2", "10c4", "ea60")
+check("seen, but without a driver", lidar.adapters(usb) == (1, []))
+os.makedirs(usb + "/1-2/1-2:1.0/ttyUSB0")
+check("seen, with its port", lidar.adapters(usb) == (1, ["/dev/ttyUSB0"]))
+was, lidar.adapters = lidar.adapters, lambda: (1, [])
+try:
+    lidar.find_port()
+    check("a missing driver is told", False)
+except lidar.Problem as e:
+    check("a missing driver is told", "driver" in str(e))
+lidar.adapters = was
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)
