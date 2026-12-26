@@ -26,7 +26,7 @@ def check(name, cond, detail=""):
 
 
 T = tempfile.mkdtemp(prefix="upd-")
-ENV = dict(os.environ, HOME=T, AGENT_UNIT=T + "/twisty.service", ROBOT_DIAL="7", AGENT_WEIGHTS_ROOT=T + "/weights", AGENT_PORT=str(PORT), LLAMA_SERVER=T + "/llama", PATH=T + "/bin:" + os.environ["PATH"],
+ENV = dict(os.environ, HOME=T, AGENT_UNIT=T + "/twisty.service", AGENT_UPDATE_LOOK_S="1", ROBOT_DIAL="7", AGENT_WEIGHTS_ROOT=T + "/weights", AGENT_PORT=str(PORT), LLAMA_SERVER=T + "/llama", PATH=T + "/bin:" + os.environ["PATH"],
            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 AGENT = '''import json, os, sys, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -40,12 +40,13 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
         if d.get("check"): self.out(update.status(fetch=True, firmware=d.get("fw"))); return
+        if d.get("dot"): self.out({"n": update.WAITING[0]}); return
         if d.get("page"): self.out(update.update_page()); return
         r = update.request(d.get("pull"), d.get("scripts")); self.out(r)
         if r["ok"]: threading.Thread(target=self.server.shutdown).start()
 if __name__ == "__main__":
     HTTPServer.allow_reuse_address = True
-    s = HTTPServer(("127.0.0.1", int(os.environ["AGENT_PORT"])), H); update.confirm_later(); s.serve_forever(); s.server_close()
+    s = HTTPServer(("127.0.0.1", int(os.environ["AGENT_PORT"])), H); update.confirm_later(); update.look_for_updates(); s.serve_forever(); s.server_close()
 '''
 
 
@@ -127,7 +128,10 @@ try:
     check("runs", wait(lambda: get().get("v") == "1"), open(T + "/out").read()[-800:])
     check("nothing new", get("/", {"check": 1})["changes"] == [] and get()["version"].endswith("version one"))
 
+    dot = lambda n: get("/", {"dot": 1}) == {"n": n}
+    check("nothing new: no dot", dot(0))
     publish(AGENT % 2, "version two", {"setup_speech.sh": "echo hello from the script; sleep 3; touch %s/ran\n" % T})
+    check("he looks by himself, and the dot appears", wait(lambda: dot(1)))
     s = get("/", {"check": 1})
     check("shows what is new and which script it needs", s["changes"] == ["version two"] and [x["id"] for x in s["scripts"] if x["suggested"]] == ["speech"], s)
     check("unknown scripts are not accepted", not get("/", {"pull": False, "scripts": ["; rm -rf /", "../x"]})["ok"])
@@ -135,6 +139,7 @@ try:
     check("accepted", get("/", {"pull": True, "scripts": ["speech"]})["ok"])
     check("progress is shown while the agent is down", wait(lambda: "hello from the script" in get("/api/update").get("log", "")))
     check("the new version runs, after its script", wait(lambda: get().get("v") == "2") and os.path.exists(T + "/ran"))
+    check("installed: no dot any more", wait(lambda: dot(0)))
     check("the result is shown", get()["last"]["ok"] and "version two" in get()["last"]["text"], get()["last"])
     check("own files are kept, same process", os.path.exists(R + "/jetson-native/notes.txt") and proc.poll() is None)
 

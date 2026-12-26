@@ -201,8 +201,9 @@ def newer(repo, fetch):
     """What a pull would bring: {version, branch, changes, error}"""
     out = {"changes": []}
     if fetch:
-        give_back(repo)
-        ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
+        with _FETCHING:
+            give_back(repo)
+            ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
         if not ok:
             out["error"] = explain(text, repo)
     ok, head = git("log", "-1", "--format=%h %cd %s", "--date=short", repo=repo)
@@ -216,6 +217,31 @@ def newer(repo, fetch):
     else:
         out.setdefault("error", "This branch does not follow one on GitHub.")
     return out
+
+
+WAITING = [0]                   # new changes on GitHub, as of the last look
+LOOK_FIRST_S, LOOK_EVERY_S = (float(os.environ.get("AGENT_UPDATE_LOOK_S") or n) for n in (60, 1800))
+_FETCHING = threading.Lock()
+
+
+def look_for_updates():
+    """Keep WAITING up to date, for the dot on the Settings tab. Only looks, installs nothing."""
+    def run():
+        time.sleep(LOOK_FIRST_S)
+        while True:
+            try:
+                count(newer(REPO, True), newer(BASE, True) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []})
+            except Exception as e:
+                print("[update] looking for updates: %s" % e)
+            time.sleep(LOOK_EVERY_S)
+    if os.environ.get("AGENT_CAN_UPDATE") == "1":
+        t = threading.Thread(target=run, name="look-for-updates")
+        t.daemon = True
+        t.start()
+
+
+def count(agent, base):
+    WAITING[0] = len(agent["changes"]) + len(base["changes"])
 
 
 def mega_blocked():
@@ -249,6 +275,8 @@ def status(fetch=False, firmware=None):
         return dict(out, ok=False)
     files = git("diff", "--name-only", "HEAD...@{upstream}")[1].splitlines() if out["changes"] else []
     base = newer(BASE, fetch) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
+    count(out, base)
+    out["waiting"] = WAITING[0]
     out["base"] = dict(base, firmware=firmware)
     out["page_only"] = page_only()
     sudo = can_sudo()

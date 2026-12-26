@@ -124,6 +124,9 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 #tabTraining::before, #deskTabTraining::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3ddc84; margin-right: 5px; vertical-align: middle; }
 #tabTraining[data-dot=training]::before, #deskTabTraining[data-dot=training]::before { background: #ffd23f; }
 #tabTraining[data-dot=stopped]::before, #deskTabTraining[data-dot=stopped]::before { background: #ff5252; }
+/* Only there while GitHub has something newer. */
+#tabSettings[data-dot=update]::before, #deskTabSettings[data-dot=update]::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #4da3ff; margin-right: 5px; vertical-align: middle; }
+#updCheck.new { background: #1d4f80; border-color: #4da3ff; }
 #tmToggleBtn { margin-left: auto; }
 #trainPaneBtn.on { outline: 2px solid #9be7b5; }
 /* Phone layout: the page itself never scrolls. The live video stays pinned at the top,
@@ -541,6 +544,7 @@ body.help-open .wrap { display: none; }
       <strong style="font-size:14px;">Software</strong>
       <button class="mini" id="updCheck" onclick="updateCheck()">Check for updates</button>
       <span class="small" id="updVersion"></span>
+      <span class="small" id="updNew" style="color:#8cc4ff;"></span>
     </div>
     <div class="small" id="updLast"></div>
     <div id="updBody"></div>
@@ -1135,6 +1139,7 @@ function refresh() {
     syncConversation(s);
     drawWaiting(s.chat_waiting || []);
     trainingPageLoad();
+    updateDot(s.updates);
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
     renderTrainingMonitor(s.training);
@@ -1622,11 +1627,21 @@ function updateShow(s) {
     last.appendChild(pre);
   }
 }
+function updateDot(n) {
+  ['tabSettings', 'deskTabSettings'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (n) { el.setAttribute('data-dot', 'update'); el.title = 'A software update is available'; }
+    else { el.removeAttribute('data-dot'); el.title = ''; }
+  });
+  document.getElementById('updNew').innerText = n ? 'Update available: ' + n + (n === 1 ? ' new change' : ' new changes') : '';
+  document.getElementById('updCheck').classList.toggle('new', !!n);
+}
 function updateCheck() {
   var btn = document.getElementById('updCheck'), body = document.getElementById('updBody');
   btn.disabled = true; btn.innerText = 'Checking...';
   postJSON('/api/update', {action: 'check'}).then(function(s) {
     updateShow(s);
+    updateDot(s.waiting);
     body.innerHTML = '';
     var line = function(text) { var d = document.createElement('div'); d.className = 'small'; d.innerText = text; body.appendChild(d); };
     var n = 0;

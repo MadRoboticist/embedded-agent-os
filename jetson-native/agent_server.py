@@ -1524,6 +1524,7 @@ def context_status():
     n_ctx = agent_router.llama_context_size()
     return {
         "context_messages": last.get("context_messages", 0),
+        "updates": update.WAITING[0],
         "history_messages_used": last.get("history_messages_used", 0),
         "history_total": total,
         "context_size": n_ctx,
@@ -2170,6 +2171,7 @@ def main():
             pass
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting)
     update.confirm_later()
+    update.look_for_updates()
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))
     try:
         server.serve_forever()
