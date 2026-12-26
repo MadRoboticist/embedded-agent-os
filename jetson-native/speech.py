@@ -69,11 +69,12 @@ W at full speed|W slowly lower your arms|W raise your left arm|W raise your righ
 W move your left arm up|W move your right arm down|W test your wheels|W move your wheels|W test your arms
 W wave your right arm|and then turn left|then turn right|and then back up|then wait two seconds|for four seconds
 for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
-W speed up|W resume|W take control|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
+W speed up|W resume|W take control|W clear the emergency stop|W clear emergency stop|W all clear|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
 """
 
 _STOP = re.compile(r"\b(?:stop|halt|freeze|whoa)\b")
 _ESTOP = re.compile(r"\b(?:emergency stop|e stop)\b")
+_CLEARING = re.compile(r"\b(?:clear|reset|lift)(?: the| that| your| my)? (?:emergency|e) stop\b")
 
 _ONES = dict((w, i) for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
@@ -269,7 +270,7 @@ def post_chat(port, text, heard):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "speed", "resume", "halt", "take", "release")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "speed", "resume", "halt", "take", "release", "clear")
 
 
 class Listener(object):
@@ -351,6 +352,8 @@ class Listener(object):
         """Words so far. Only stopping happens before the sentence is over."""
         if self._acted or not self._robot:
             return
+        if _CLEARING.search(text) and self._robot.estopped():
+            return                      # to be cleared, see final(). Without an E-stop it counts as a call for one
         if _ESTOP.search(text):
             self._acted = True
             self._did("emergency stop", text)
@@ -372,7 +375,8 @@ class Listener(object):
         if not text:
             return None
         self.partial(text)
-        self.partial(command)           # it may have caught the wake word where the other pass did not
+        if not (_CLEARING.search(text) and self._robot and self._robot.estopped()):
+            self.partial(command)       # it may have caught the wake word where the other pass did not
         acted, self._acted = self._acted, False
         if acted:
             self._attention = 0.0

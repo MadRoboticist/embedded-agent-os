@@ -32,6 +32,7 @@ _TAIL = re.compile(r"(?:[, ]+(?:please|now|twisty|robot|for me))+$")
 _ASK = re.compile(r"^(?:%s[, ]+)?(?:please )?(?:can|could|would|will) you\b" % _NAME)
 
 _ESTOP = re.compile(r"^(?:e[- ]?stop|emergency stop)$")
+_CLEAR = re.compile(r"^(?:(?:clear|reset|lift)(?: the| that| your| my)? (?:e[- ]?stop|emergency stop|stop)|all clear)$")
 _HALT = re.compile(r"^(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right|it|everything"
                    r"|(?:your |the )?(?:wheels|arms)))?$")
 
@@ -250,7 +251,7 @@ def describe(steps):
 
 def parse(text):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "halt", "resume", "take", "release", "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
+    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
     "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -265,6 +266,8 @@ def parse(text):
         return {"cmd": "estop"}
     if _HALT.match(core):
         return {"cmd": "halt"}
+    if _CLEAR.match(core):
+        return {"cmd": "clear"}
     if _RESUME.match(core):
         return {"cmd": "resume"}
     if _TAKE.match(core) or core == _core(TAKE[0]):

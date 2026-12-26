@@ -69,7 +69,10 @@ check("a sound card is preferred", speech.find_mic(proc) == ("plughw:3,0", "USB 
 # ---- who is being talked to
 class Robot(object):
     def __init__(self):
-        self.moving, self.calls = False, []
+        self.moving, self.calls, self.stopped = False, [], False
+
+    def estopped(self):
+        return self.stopped
 
     def agent_moving(self):
         return self.moving
@@ -175,6 +178,15 @@ say("they should stop that")
 check("stop in conversation does nothing at rest", bot.calls == [])
 say("emergency stop")
 check("emergency stop needs no name", bot.calls == ["estop"])
+bot.stopped = True
+check("clearing it is not another E-stop", say("twisty clear the emergency stop") == "clear the emergency stop" and bot.calls == ["estop"])
+check("clearing needs his name", say("clear the emergency stop") is None and bot.calls == ["estop"])
+check("all clear", say("twisty all clear") == "all clear")
+say("emergency stop")
+check("a new call still counts", bot.calls == ["estop"] * 2)
+bot.stopped = False
+say("clear emergency stop")
+check("without an E-stop those words set one", bot.calls == ["estop"] * 3)
 for t in ("drive forward at fifty percent for one and a half seconds", "turn left for two seconds", "back up slowly",
           "set your speed to eight", "raise your left arm", "test your wheels", "drive forward at half speed"):
     check("a command once spoken: %s" % t, (robot_language.parse(speech.tidy(t)) or {}).get("cmd") in ("plan", "speed"))

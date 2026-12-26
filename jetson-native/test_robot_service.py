@@ -62,7 +62,7 @@ class FakeMega(object):
         self.dial = dial
         if estop:
             self.st.update(estop=1, estop_by="usb", autonomy=0)
-        elif clear and not self.clear and self.st["estop_by"] == "usb":
+        elif clear and not self.clear and (self.st["estop_by"] == "usb" or self.st["fw"] >= 6 and not self.st["xbox"]):
             self.st.update(estop=0, estop_by="")
         elif release:
             self.st["autonomy"] = 0
@@ -474,9 +474,32 @@ time.sleep(0.15)
 check("not while the joystick is in use", "sticks are centered" in speak("drive forward") and not mega.st["autonomy"] and not svc.agent_moving())
 mega.in_use = False
 svc.estop()
+clear = "Twisty, clear the emergency stop"
+mega.st["xbox"] = 1
+time.sleep(0.15)
+check("no clearing by voice with an Xbox connected", "Xbox is connected" in speak(clear) and mega.st["estop"] == 1)
+mega.st["xbox"] = 0
+time.sleep(0.15)
+check("E-stop cleared by voice, and he stays put", "cleared" in speak(clear) and mega.st["estop"] == 0 and not mega.st["autonomy"] and not svc.agent_moving())
+check("the next command works", speak("drive forward").startswith("Drive") and mega.st["autonomy"])
+off()
+mega.st.update(estop=1, estop_by="xbox")
+time.sleep(0.15)
+check("a Guide E-stop needs new firmware", "firmware updated" in speak("all clear") and mega.st["estop"] == 1)
+mega.st["fw"] = 6
+time.sleep(0.15)
+check("then it clears too, with the Xbox off", "cleared" in speak("all clear") and mega.st["estop"] == 0)
+mega.st["fw"] = 4
+svc.estop()
 check("not after an E-stop", "E-stop" in speak("drive forward") and mega.st["estop"] == 1 and not mega.st["autonomy"])
-check("nor by asking for it", "E-stop" in speak("take control") and mega.st["estop"] == 1 and not mega.st["autonomy"])
+check("taking control clears it", speak("take control") == "I have control." and mega.st["estop"] == 0 and mega.st["autonomy"] and not svc.agent_moving())
+check("and he can go on", speak("drive forward").startswith("Drive"))
+svc.estop()
+mega.st["xbox"] = 1
+time.sleep(0.15)
+check("not with an Xbox connected", "Xbox is connected" in speak("take control") and mega.st["estop"] == 1 and not mega.st["autonomy"])
 svc.clear_estop()
+time.sleep(0.4)
 mega.st["xbox"] = 1
 time.sleep(0.15)
 check("armed by voice, with an idle Xbox connected", speak("take control") == "I have control." and mega.st["autonomy"] and not svc.agent_moving())

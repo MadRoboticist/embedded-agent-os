@@ -1678,7 +1678,7 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
     if why:
         return why, "direct command"
     if cmd["cmd"] != "ask":
-        return robot_service.run_command(svc, cmd), "direct command"
+        return robot_service.run_command(svc, cmd, spoken), "direct command"
     why = svc.why_blocked()
     if why:
         return why, "direct command"

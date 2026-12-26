@@ -422,7 +422,11 @@ class RobotService(object):
             if not self._flag("estop"):
                 return {"ok": True, "message": "E-stop is already clear."}
             if self._stat.get("estop_by") != "usb":
-                return {"ok": False, "error": "The Guide button set this E-stop. Center the sticks and press Guide."}
+                if self._flag("xbox"):
+                    return {"ok": False, "error": "The Guide button set this E-stop. Center the sticks and press Guide."}
+                if int(self._stat.get("fw") or 0) < 6:
+                    return {"ok": False, "error": "The Guide button set this E-stop, so press Guide to clear it. "
+                                                  "To clear it without an Xbox the Mega needs its firmware updated."}
             self._motion = None
             self._clear_until = now + 0.3
         if self._wait(lambda: not self._flag("estop"), 1.0):
@@ -456,6 +460,17 @@ class RobotService(object):
                 return {"ok": False, "error": "Refused: someone is using the Xbox controller. "
                                               "Leave it alone for 2 seconds, then try again."}
         return {"ok": False, "error": "The Mega did not grant control. Check that all sticks are centered."}
+
+    def clear_by_voice(self):
+        with self._lock:
+            if self._flag("estop") and self._flag("xbox"):
+                return {"ok": False, "error": "An Xbox is connected, so I can't clear the E-stop by voice. "
+                                              "Press Guide on it, or Clear E-stop in the Robot panel."}
+        return self.clear_estop()
+
+    def estopped(self):
+        with self._lock:
+            return self._flag("estop") and self._link_problem(time.monotonic()) is None
 
     def arm_by_voice(self):
         """Take control for a spoken command when no Xbox is connected. Returns why that failed, or None.
@@ -575,17 +590,23 @@ class RobotService(object):
         return {"ok": False, "error": p} if p else {"ok": True, "message": "Stopped."}
 
 
-def run_command(service, cmd):
+def run_command(service, cmd, spoken=False):
     """Carry out a command from robot_language.parse(). Returns the chat reply."""
     if cmd["cmd"] == "refuse":
         return cmd["why"]
     if cmd["cmd"] == "estop":
         res = service.estop()
+    elif cmd["cmd"] == "clear":
+        res = service.clear_by_voice() if spoken else service.clear_estop()
     elif cmd["cmd"] == "halt":
         res = service.halt()
     elif cmd["cmd"] == "resume":
         res = service.resume()
     elif cmd["cmd"] == "take":
+        if service.estopped():      # only these words clear it, not a motion command
+            res = service.clear_by_voice() if spoken else service.clear_estop()
+            if not res["ok"]:
+                return res["error"]
         res = service.resume() if service.paused() else service.arm("The agent was told to take control")
     elif cmd["cmd"] == "release":
         res = service.disarm()
