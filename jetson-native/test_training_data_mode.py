@@ -65,7 +65,7 @@ check("avg_step_s negative elapsed clamped", avg(-3, 2) == 0.0)
 
 # Job gets data info as soon as samples are built, and progress updates avg.
 src = open(os.path.join(HERE, "lora_trainer.py")).read()
-build_pos = src.find("samples = build_samples(index_id, pairs)")
+build_pos = src.find("samples = build_samples(index_id, pairs, ")
 info_pos = src.find("data_info = training_data_info(samples)")
 launch_pos = src.find("proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)")
 check("data info computed right after samples are built", build_pos < info_pos < launch_pos)

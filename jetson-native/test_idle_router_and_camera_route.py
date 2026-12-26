@@ -2,6 +2,7 @@
 """Tests for idle router ("indexer") training and routed idle_camera target selection."""
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -166,6 +167,32 @@ agent_router.record_routing_example("changed one", "general", False)
 agent_router.record_routing_example("changed two", "general", False)
 need, why = agent_router.router_needs_idle_training()
 check("cooldown lifts when new routes arrive", need, why)
+agent_server.LAST_ACTIVITY_TS[0] = time.time() - 10000
+check("so it runs again", agent_server.maybe_idle_router_training())
+end = time.time() + 6
+while lora_trainer.training_busy() and time.time() < end:
+    time.sleep(0.1)
+need, why = agent_router.router_needs_idle_training()
+check("examples left over from a failed run do not repeat it at once", not need and why == "cooldown"
+      and agent_router.router_pending_count() >= 2, why)
+
+# a long list of skills must not push the answer out of the samples (about 1 token per 4 letters)
+orig_tok = lora_trainer.tokenize
+lora_trainer.tokenize = lambda text, base_url=None, timeout=30: [text[i:i + 4] for i in range(0, len(text), 4)]
+for i in range(25):
+    weight_index.create_index("hobby%d" % i, description="questions about hobby number %d and everything around it" % i, auto_created=True)
+lines = agent_router.catalog_lines()
+many = [{"prompt": "tell me about %s" % iid, "reply": json.dumps({"index": iid, "use_vision": False}), "target_index": iid} for iid, _l in lines]
+got = lora_trainer.build_samples("router", many, max_tokens=lora_trainer.train_max_tokens("router"))
+texts = ["".join(sm["tokens"]) for sm in got]
+check("every router sample fits", len(got) == len(many) > 25 and max(len(sm["tokens"]) for sm in got) <= 256, len(got))
+check("each keeps its answer and lists the right skill", all(
+    m["reply"] in "".join(sm["tokens"][sm["loss_from"] - 1:]) and dict(lines)[m["target_index"]][:20] in t for sm, t, m in zip(got, texts, many)))
+check("other skills are listed too, not always the same", len(set(re.search("Skill indices:.*Reply with", t, re.S).group(0) for t in texts)) > 10
+      and min(t.count("\n- ") for t in texts) >= 2)
+check("a deleted index is not trained", lora_trainer.build_samples("router", [
+    {"prompt": "x", "reply": '{"index": "gone"}', "target_index": "gone"}]) == [])
+lora_trainer.tokenize = orig_tok
 lora_trainer.run_training = orig_run
 
 # idle loop order: router before idle camera

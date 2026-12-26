@@ -16,6 +16,7 @@ script that start_agent.sh records in <weights>/llama_launch.sh.
 Python 3.6 compatible. Stdlib only.
 """
 import os
+import random
 import re
 import math
 import sys
@@ -385,36 +386,77 @@ def tokenize(text, base_url=None, timeout=30):
     return [int(t) for t in toks]
 
 
+def train_max_tokens(index_id):
+    """Longest training sample. The router needs more, for its list of skills."""
+    n = _env_int("AGENT_TRAIN_MAX_TOKENS", 192)
+    return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 256)) if index_id == "router" else n
+
+
+def build_router_samples(pairs, base_url=None, max_tokens=256):
+    """Samples that end in the routing answer.
+
+    The list of skills grows with every new index and soon does not fit. Each sample then lists the
+    right skill and as many others as fit, a different choice each time, in the usual order."""
+    import agent_router
+    catalog = agent_router.catalog_lines()
+    size = lambda text: len(tokenize(text, base_url))
+    costs, samples = {}, []
+    for p in pairs:
+        target = p.get("target_index")
+        if not target:
+            try:
+                target = json.loads(p["reply"]).get("index")
+            except (ValueError, AttributeError):
+                target = None
+        lines = dict(catalog)
+        if target not in lines:
+            continue                    # that index is gone
+        prompt = " ".join(p["prompt"].split())[:240]
+        end = " " + p["reply"].strip() + "<end_of_utterance>"
+        if len(lines[target]) > 160:
+            lines[target] = lines[target][:160]
+        others = [iid for iid, _line in catalog if iid != target]
+        random.Random(prompt).shuffle(others)
+        room = max_tokens - size(agent_router.router_training_prefix(prompt, lines[target]) + end)
+        chosen = [target]
+        for iid in others:
+            if iid not in costs:
+                costs[iid] = size(lines[iid] + "\n")
+            if costs[iid] <= room:
+                chosen.append(iid)
+                room -= costs[iid]
+        while True:
+            listed = "\n".join(lines[iid] for iid, _line in catalog if iid in chosen)
+            pre = agent_router.router_training_prefix(prompt, listed)
+            pt, ft = tokenize(pre, base_url), tokenize(pre + end, base_url)
+            if len(ft) <= max_tokens or len(chosen) == 1:
+                break
+            chosen.pop()
+        if len(ft) > max_tokens:
+            continue
+        loss_from = 0
+        while loss_from < min(len(pt), len(ft)) and pt[loss_from] == ft[loss_from]:
+            loss_from += 1
+        loss_from = max(1, loss_from)
+        head = "<|im_start|>System: " + agent_router.router_system_prompt(listed).strip()
+        samples.append({"tokens": ft, "loss_from": loss_from, "sys_len": min(size(head), max(1, loss_from - 1))})
+    return samples
+
+
 def build_samples(index_id, pairs, base_url=None, max_tokens=256):
+    if index_id == "router":
+        return build_router_samples(pairs, base_url, max_tokens)
     entry = weight_index.get_index(index_id) or {}
     system = entry.get("system_prompt") or ""
-    if index_id == "router":
-        try:
-            import agent_router
-            system = agent_router.router_system_prompt()
-        except Exception:
-            pass
     hdr = "<|im_start|>" + (("System: " + system.strip() + "<end_of_utterance>\n") if system else "") + "User:"
     try:
         sys_len = len(tokenize(hdr, base_url))
     except Exception:
         sys_len = 1
     samples = []
-    is_router = (index_id == "router")
-    router_prefix = None
-    if is_router:
-        try:
-            import agent_router
-            router_prefix = agent_router.router_training_prefix
-        except Exception:
-            router_prefix = None
     for p in pairs:
-        if router_prefix is not None:
-            pre = router_prefix(p["prompt"])
-            full = pre + " " + p["reply"].strip() + "<end_of_utterance>"
-        else:
-            pre = format_chat(system, p["prompt"])
-            full = format_chat(system, p["prompt"], p["reply"])
+        pre = format_chat(system, p["prompt"])
+        full = format_chat(system, p["prompt"], p["reply"])
         pt = tokenize(pre, base_url)
         ft = tokenize(full, base_url)
         if ft[:len(pt)] == pt:
@@ -1344,7 +1386,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     if job:
         update_job(job, state="running", message="Tokenizing %d training pairs..." % len(pairs))
     try:
-        samples = build_samples(index_id, pairs)
+        samples = build_samples(index_id, pairs, max_tokens=train_max_tokens(index_id))
     except Exception as e:
         if stop_requested(job):
             return _canceled_result(index_id)
@@ -1352,7 +1394,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     if stop_requested(job):
         return _canceled_result(index_id)
     if not samples:
-        return {"ok": False, "error": "no usable tokenized samples"}
+        return {"ok": False, "error": "none of the %d training pairs fits in %d tokens" % (
+            len(pairs), train_max_tokens(index_id))}
     data_info = training_data_info(samples)
     if job:
         # Show what kind of data this job trains on right away (from step 0).
@@ -1385,7 +1428,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     cmd = [binary, "--model", model, "--samples", samples_path, "--out", out_tmp,
            "--rank", str(hp["rank"]), "--alpha", str(hp["alpha"]), "--lr", repr(hp["lr"]),
            "--steps", str(hp["steps"]), "--threads", str(threads), "--progress", progress,
-           "--max-tokens", str(_env_int("AGENT_TRAIN_MAX_TOKENS", 192)),
+           "--max-tokens", str(train_max_tokens(index_id)),
            "--accum", str(eff_accum),
            "--targets", os.environ.get("AGENT_LORA_TARGETS", "q,k,v,o")]
     if _trainer_supports_flag(binary, "--lora-layers"):

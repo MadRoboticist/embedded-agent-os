@@ -1241,13 +1241,14 @@ def keyword_route(text):
     return {"index": fallback, "use_vision": False, "method": "keywords"}
 
 
+def catalog_lines():
+    """[(index id, its line in the router prompt)]"""
+    return [(e.get("id"), "- %s: %s" % (e.get("id"), e.get("description") or e.get("name")))
+            for e in weight_index.list_indices() if e.get("id") not in weight_index.UNROUTED]
+
+
 def _catalog_text():
-    lines = []
-    for e in weight_index.list_indices():
-        if e.get("id") in weight_index.UNROUTED:
-            continue
-        lines.append("- %s: %s" % (e.get("id"), e.get("description") or e.get("name")))
-    return "\n".join(lines)
+    return "\n".join(line for _iid, line in catalog_lines())
 
 
 def _parse_route_json(reply):
@@ -3287,20 +3288,22 @@ ROUTER_FEWSHOT_REPLY = '{"index": "vision_scene", "use_vision": true}'
 _ROUTER_LOG_LOCK = threading.RLock()
 
 
-def router_system_prompt():
-    """The exact system prompt route() sends (catalog changes as indices are added)."""
+def router_system_prompt(catalog=None):
+    """The exact system prompt route() sends (catalog changes as indices are added).
+
+    catalog: lines to list instead of the whole catalog, for training."""
     return (
         "You are a router. Choose which skill index should answer the user.\n"
-        "Skill indices:\n" + _catalog_text() + "\n"
+        "Skill indices:\n" + (_catalog_text() if catalog is None else catalog) + "\n"
         'Reply with only JSON: {"index": "<id>", "use_vision": true or false}. '
         "Set use_vision true if the user asks about what the camera sees or asks to highlight/point out something."
     )
 
 
-def router_training_prefix(user_text):
+def router_training_prefix(user_text, catalog=None):
     """Chat-template text llama-server builds for route()'s messages, up to 'Assistant:'."""
     return (
-        "<|im_start|>System: " + router_system_prompt().strip() + "<end_of_utterance>\n"
+        "<|im_start|>System: " + router_system_prompt(catalog).strip() + "<end_of_utterance>\n"
         "User: " + ROUTER_FEWSHOT_USER + "<end_of_utterance>\n"
         "Assistant: " + ROUTER_FEWSHOT_REPLY + "<end_of_utterance>\n"
         "User: " + (user_text or "").strip() + "<end_of_utterance>\n"
@@ -3666,6 +3669,7 @@ def record_router_catalog_sig():
 
 _ROUTER_IDLE_LAST_ATTEMPT = [0.0]
 _ROUTER_IDLE_LAST_SIG = [None]
+_ROUTER_IDLE_LAST_PENDING = [0]
 
 
 def router_idle_cooldown_s():
@@ -3697,7 +3701,8 @@ def router_needs_idle_training(now=None, user_active=None):
     last = float(_ROUTER_IDLE_LAST_ATTEMPT[0] or 0.0)
     if last and now - last < router_idle_cooldown_s():
         # During cooldown only retry if something actually changed (new routes or catalog).
-        if router_pending_count() < min_new and sig == _ROUTER_IDLE_LAST_SIG[0]:
+        # Examples that were there at the last attempt are not new: a failed run would repeat at once.
+        if router_pending_count() - _ROUTER_IDLE_LAST_PENDING[0] < min_new and sig == _ROUTER_IDLE_LAST_SIG[0]:
             return False, "cooldown"
     pairs = None
     if not _router_has_lora():
@@ -3725,6 +3730,7 @@ def start_idle_router_training(now=None):
         return None
     _ROUTER_IDLE_LAST_ATTEMPT[0] = now
     _ROUTER_IDLE_LAST_SIG[0] = router_catalog_signature()
+    _ROUTER_IDLE_LAST_PENDING[0] = router_pending_count()
 
     def worker(job):
         try:
@@ -3732,6 +3738,7 @@ def start_idle_router_training(now=None):
             if res.get("ok"):
                 mark_router_examples_trained()
                 record_router_catalog_sig()
+                _ROUTER_IDLE_LAST_PENDING[0] = 0
                 lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res,
                                         message="Idle router LoRA training done: loss %s -> %s" % (
                                             lora_trainer._fmt(res.get("loss_start")),
