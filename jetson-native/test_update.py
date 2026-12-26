@@ -145,6 +145,16 @@ try:
     check("the result is shown", get()["last"]["ok"] and "version two" in get()["last"]["text"], get()["last"])
     check("own files are kept, same process", os.path.exists(R + "/jetson-native/notes.txt") and proc.poll() is None)
 
+    # the network comes up later than he does
+    sh("git remote set-url origin %s/nowhere" % T, R)
+    time.sleep(2.5)
+    check("GitHub can't be reached: no dot, and he goes on", dot(0))
+    publish(AGENT % 2, "while he was offline", {"extra.txt": "x"})
+    sh("git remote set-url origin %s/gh.git" % T, R)
+    check("reached at last: the dot appears without anybody asking", wait(lambda: dot(1)))
+    get("/", {"pull": True})
+    check("installed too", wait(lambda: dot(0) and get()["changes"] == []))
+
     # only the web page: no restart
     boot, code = get()["boot"], open(R + "/jetson-native/agent_server.py").read()
     publish(code, "new page", {"web_ui.html": "page 1", "README.md": "doc", "test_x.py": ""})
@@ -324,5 +334,27 @@ finally:
         os.killpg(proc.pid, signal.SIGKILL)
     sh("bash %s/robot/jetson-native/run.sh stop" % T)
     shutil.rmtree(T, ignore_errors=True)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import update as u
+looks, os.environ["AGENT_CAN_UPDATE"] = [], "1"
+u.newer, u.LOOK_FIRST_S, u.LOOK_EVERY_S, u.AWAY_S = lambda *a: looks.append(1) or {"changes": []}, 0, 99, 0.5
+u.look_for_updates()
+check("he looks right at the start", wait(lambda: looks))
+
+
+def looked(loaded=False):
+    time.sleep(0.1)
+    n = len(looks)
+    u.page_open(loaded)
+    time.sleep(0.2)
+    return len(looks) > n
+
+
+check("somebody connects: he looks", looked())
+check("not for every request of an open page", not looked() and not looked())
+check("the page is loaded again: he looks", looked(True))
+time.sleep(0.6)
+check("somebody comes back to a page that was away: he looks", looked())
+
 print("RESULT %d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

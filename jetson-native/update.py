@@ -220,7 +220,10 @@ def newer(repo, fetch):
 
 
 WAITING = [0]                   # new changes on GitHub, as of the last look
-LOOK_FIRST_S, LOOK_EVERY_S = (float(os.environ.get("AGENT_UPDATE_LOOK_S") or n) for n in (60, 1800))
+# seconds: after the start, between looks, and again after a failed one (then twice as long each time, up to 5 minutes)
+LOOK_FIRST_S, LOOK_EVERY_S, LOOK_AGAIN_S = (float(os.environ.get("AGENT_UPDATE_LOOK_S") or n) for n in (3, 1800, 20))
+AWAY_S = 90.0                   # a page that asked nothing for this long was away (a hidden one asks once a minute)
+_LOOK, _ASKED = threading.Event(), [None]
 _FETCHING = threading.Lock()
 
 
@@ -228,16 +231,34 @@ def look_for_updates():
     """Keep WAITING up to date, for the dot on the Settings tab. Only looks, installs nothing."""
     def run():
         time.sleep(LOOK_FIRST_S)
+        again = LOOK_AGAIN_S
         while True:
+            _LOOK.clear()
             try:
-                count(newer(REPO, True), newer(BASE, True) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []})
+                agent, base = newer(REPO, True), newer(BASE, True) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
+                count(agent, base)
+                failed = agent.get("error") or base.get("error")
             except Exception as e:
-                print("[update] looking for updates: %s" % e)
-            time.sleep(LOOK_EVERY_S)
+                failed = str(e)
+            if failed:                      # often the Wi-Fi, which is not up yet after power-on
+                print("[update] looking for updates: %s" % failed)
+                _LOOK.wait(again)
+                again = min(300.0, again * 2)
+            else:
+                again = LOOK_AGAIN_S
+                _LOOK.wait(LOOK_EVERY_S)
     if os.environ.get("AGENT_CAN_UPDATE") == "1":
         t = threading.Thread(target=run, name="look-for-updates")
         t.daemon = True
         t.start()
+
+
+def page_open(loaded=False):
+    """A page asks for something. When somebody connects, by loading it or by coming back to it, look for updates."""
+    now, last = time.monotonic(), _ASKED[0]
+    _ASKED[0] = now
+    if loaded or last is None or now - last > AWAY_S:
+        _LOOK.set()
 
 
 def count(agent, base):

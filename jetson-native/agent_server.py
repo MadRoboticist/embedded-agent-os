@@ -178,6 +178,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
+            update.page_open(True)
             self._send_html(load_web_ui())
             return
         if path == "/video_feed":
@@ -1587,6 +1588,7 @@ def index_summaries():
 
 
 def status():
+    update.page_open()
     dets = VISION.get_latest_detections() if VISION else {
         "detections": [], "status": "vision not started", "detector_ok": False,
         "yolo_enabled": False, "camera_ok": False, "camera_fps": 0, "detect_fps": 0,

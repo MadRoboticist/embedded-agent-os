@@ -97,7 +97,7 @@ A noisy robot can drown out your voice. Do not rely on speech as the only way to
 
 `run.sh autostart on` makes it start when the TX1 powers on, `autostart off` undoes that; both are also in the update panel under **Advanced**. An update brings the service up to date by itself. It also gives that user access to the Mega, microphone and camera, and hands back files that an earlier start with `sudo` left to root. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes **Take control**, a spoken command or Share.
 
-A blue dot on the Settings tab means there is a software update. He looks on GitHub a minute after he starts and then every half hour, and installs nothing by himself.
+A blue dot on the Settings tab means there is a software update. He looks on GitHub when he starts, whenever somebody opens the page or comes back to it, and every half hour, and installs nothing by himself.
 
 **Restart robot** restarts his software and the Mega, the TX1 stays on. **Restart TX1** and **Shut down TX1** are at the bottom of the Settings page. Restart stops the agent cleanly, restarts the TX1, and the page comes back by itself when he runs again. Shut down stops the agent and switches the TX1 off cleanly. Use it before cutting the power. When he starts by himself at power on, the service does this and no password is needed; otherwise it takes `sudo` without a password.
 
