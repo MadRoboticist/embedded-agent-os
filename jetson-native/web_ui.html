@@ -1320,6 +1320,29 @@ function relTime(ts) {
   var dt = new Date(ts * 1000);
   return dt.toLocaleDateString();
 }
+// The browser does not reopen a video stream that broke off (phone asleep, agent restarted). A live
+// picture is never exactly the same twice, so one that is has stopped.
+(function() {
+  var cam = document.getElementById('cam'), c = document.createElement('canvas'), last = '', same = 0;
+  c.width = 64; c.height = 48;
+  var again = function() { if (agentStopped) return; last = ''; same = 0; cam.src = '/video_feed?t=' + Date.now(); };
+  setInterval(function() {
+    if (document.hidden || agentStopped) return;
+    var now = '';
+    try {
+      if (cam.naturalWidth) {
+        var g = c.getContext('2d');
+        g.clearRect(0, 0, 64, 48);
+        g.drawImage(cam, 0, 0, 64, 48);
+        now = c.toDataURL();
+      }
+    } catch (e) { now = ''; }
+    same = now === last ? same + 1 : 0;
+    last = now;
+    if (same >= 4) again();
+  }, 2000);
+  document.addEventListener('visibilitychange', function() { if (!document.hidden) again(); });
+})();
 // Software updates, see update.py.
 function updateShow(s) {
   document.getElementById('updVersion').innerText = s.version ? s.branch + ' \u00b7 ' + s.version : '';
