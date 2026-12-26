@@ -84,7 +84,7 @@ One thing does need the page: control taken with **Arm** is given back when that
 
 ## Updates from the web UI
 
-**Check for updates** on the Controls page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten.
+**Check for updates** on the Controls page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten. When only the web page, the robot base files, tests or documentation changed, the button says **Update without a restart**: the agent keeps running and the page reloads.
 
 The same button also pulls `robot-base-controller`, expected next to this repo (or set `ROBOT_BASE_REPO`). Tick **Mega firmware** to compile it and flash the Mega; it is ticked already when the board has an older version, and otherwise under **Advanced** with the setup scripts. If compiling fails, the board keeps what it has. This needs `arduino-cli`, and the wheelbase may have to be unplugged and plugged back in afterwards.
 

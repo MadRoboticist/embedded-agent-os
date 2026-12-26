@@ -514,9 +514,12 @@ class Handler(BaseHTTPRequestHandler):
             svc = robot_service.SERVICE
             self._json(update.status(fetch=True, firmware=((svc.status() if svc else {}).get("stat") or {}).get("fw")))
             return
+        if data.get("action") == "page":
+            self._json(update.update_page())
+            return
         svc = robot_service.SERVICE
         if data.get("action") != "apply":
-            self._json({"ok": False, "error": "action must be check or apply"}, 400)
+            self._json({"ok": False, "error": "action must be check, page or apply"}, 400)
         elif svc is not None and (svc.agent_moving() or svc.human_control() is not None):
             self._json({"ok": False, "error": "The robot is being driven. Stop first."})
         else:

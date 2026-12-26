@@ -40,6 +40,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
         if d.get("check"): self.out(update.status(fetch=True, firmware=d.get("fw"))); return
+        if d.get("page"): self.out(update.update_page()); return
         r = update.request(d.get("pull"), d.get("scripts")); self.out(r)
         if r["ok"]: threading.Thread(target=self.server.shutdown).start()
 if __name__ == "__main__":
@@ -136,6 +137,26 @@ try:
     check("the new version runs, after its script", wait(lambda: get().get("v") == "2") and os.path.exists(T + "/ran"))
     check("the result is shown", get()["last"]["ok"] and "version two" in get()["last"]["text"], get()["last"])
     check("own files are kept, same process", os.path.exists(R + "/jetson-native/notes.txt") and proc.poll() is None)
+
+    # only the web page: no restart
+    boot, code = get()["boot"], open(R + "/jetson-native/agent_server.py").read()
+    publish(code, "new page", {"web_ui.html": "page 1", "README.md": "doc", "test_x.py": ""})
+    s = get("/", {"check": 1})
+    check("a web page change is recognized", s["changes"] == ["new page"] and s["page_only"], s)
+    r = get("/", {"page": 1})
+    check("it is installed while the agent keeps running", r["ok"] and open(R + "/jetson-native/web_ui.html").read() == "page 1"
+          and get()["boot"] == boot and "without a restart" in get()["last"]["text"] and get()["changes"] == [], (r, get().get("last")))
+    publish(code, "page again", {"web_ui.html": "page 2"})
+    check("page only once more", get("/", {"check": 1})["page_only"])
+    publish(code + "# more\n", "code too")
+    r = get("/", {"page": 1})
+    check("code that arrived after the check is not installed", not r["ok"] and "needs a restart" in r["error"] and open(R + "/jetson-native/web_ui.html").read() == "page 1", r)
+    check("and a restart is asked for", not get("/", {"check": 1})["page_only"])
+    sh("git merge -q --ff-only @{upstream}", R)
+    publish(code + "# more\n", "page after a pull by hand", {"web_ui.html": "page 3"})
+    check("code pulled by hand still needs the restart", not get("/", {"check": 1})["page_only"])
+    get("/", {"pull": True})
+    check("which works as before", wait(lambda: get().get("boot", boot) != boot) and get()["v"] == "2" and get()["page_only"])
 
     s = get("/", {"check": 1})
     check("no arduino-cli: says so and refuses", "arduino-cli" in mega(s)["why"] and not get("/", {"pull": False, "scripts": ["mega"]})["ok"], mega(s))

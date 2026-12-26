@@ -1411,14 +1411,24 @@ function updateCheck() {
     if (more.children.length > 1) body.appendChild(more);
     var go = document.createElement('button');
     go.className = 'mini good';
+    var live = false;
     var label = function() {
       var some = boxes.some(function(c) { return c.checked; });
-      go.innerText = n ? 'Update and restart' : 'Run and restart';
-      go.disabled = !s.can_apply || (!n && !some);
+      live = n > 0 && !some && s.page_only;
+      go.innerText = live ? 'Update without a restart' : n ? 'Update and restart' : 'Run and restart';
+      go.disabled = !live && (!s.can_apply || (!n && !some));
     };
     boxes.forEach(function(c) { c.onchange = label; });
     label();
     go.onclick = function() {
+      if (live) {
+        go.disabled = true; go.innerText = 'Updating...';
+        postJSON('/api/update', {action: 'page'}).then(function(res) {
+          if (res.ok) { location.reload(); return; }
+          alert(res.error); updateCheck();
+        }).catch(function(e) { alert('Could not update: ' + e); label(); });
+        return;
+      }
       updateApply(n > 0, boxes.filter(function(c) { return c.checked; }).map(function(c) { return c.value; }), s.boot);
     };
     body.appendChild(go);

@@ -92,6 +92,47 @@ def git(*args, **kw):
         return False, "git: %s" % ("no answer from GitHub" if isinstance(e, subprocess.TimeoutExpired) else e)
 
 
+START = git("rev-parse", "HEAD")        # the version this process runs, whatever is pulled later
+START = START[1] if START[0] else ""
+
+
+def page_only():
+    """True when nothing that the running agent has loaded differs from the version on GitHub.
+    The web page is read from disk for every visit."""
+    if not START:
+        return False
+    ok, names = git("diff", "--name-only", "--no-renames", START, "@{upstream}")
+    return ok and all(n == "jetson-native/web_ui.html" or n.endswith(".md") or re.match(r"jetson-native/test_\w+\.py$", n)
+                      for n in names.splitlines())
+
+
+def update_page():
+    """Pull while the agent keeps running. Refuses when the update needs a restart after all."""
+    if not _LOCK.acquire(False):
+        return {"ok": False, "error": "An update is already running."}
+    try:
+        problems, done = [], []
+        for repo, name in ((REPO, "Web page"), (BASE, "Robot base files")):
+            if repo == BASE and not os.path.isdir(os.path.join(BASE, ".git")):
+                continue
+            give_back(repo)
+            ok, text = git("fetch", timeout=60, repo=repo)
+            if ok and repo == REPO and not page_only():
+                return {"ok": False, "error": "This update needs a restart. Check for updates again."}
+            if ok:
+                old = git("rev-parse", "HEAD", repo=repo)[1]
+                ok, text = git("merge", "--ff-only", "@{upstream}", timeout=60, repo=repo)
+            if not ok:
+                problems.append("%s not updated. %s" % (name, explain(text, repo)))
+            elif git("rev-parse", "HEAD", repo=repo)[1] != old:
+                done.append(name + " updated, without a restart")
+        text = ". ".join(problems + done) or "Already up to date"
+        write_json(LAST, {"ok": not problems, "time": time.strftime("%Y-%m-%d %H:%M"), "text": text, "log": ""})
+        return {"ok": not problems, "error": text}
+    finally:
+        _LOCK.release()
+
+
 def read_json(path):
     try:
         with open(path) as f:
@@ -195,6 +236,7 @@ def status(fetch=False, firmware=None):
     files = git("diff", "--name-only", "HEAD...@{upstream}")[1].splitlines() if out["changes"] else []
     base = newer(BASE, fetch) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
     out["base"] = dict(base, firmware=firmware)
+    out["page_only"] = page_only()
     sudo = can_sudo()
     out["scripts"] = []
     for k in ORDER:
