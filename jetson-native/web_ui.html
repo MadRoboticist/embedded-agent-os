@@ -289,7 +289,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
     <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
       <strong style="font-size:14px;">Robot</strong>
       <span class="pill" id="robotPill">...</span>
-      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent. Keep this page open.">Arm</button>
+      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Arm</button>
       <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
       <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
@@ -2529,7 +2529,7 @@ function setDesktopTab(tab, save) {
 }
 
 // ---- Robot base ----
-var robotToken = null;      // set while this page holds the arm; its heartbeats keep the base live
+var robotToken = null;      // set while this page holds the arm; without its heartbeats a running plan ends
 var robotErrUntil = 0;
 var ROBOT_BTNS = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'View', 'Share', 'Menu', 'Guide', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right'];
 function robotMsg(text, isErr) {

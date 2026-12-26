@@ -140,10 +140,19 @@ mega.st["autonomy"] = 0
 check("Mega taking control back ends motion and arm",
       wait(lambda: not svc.status()["armed"] and mega.sent[-1] == (0, 0)))
 old, robot_service.OPERATOR_TIMEOUT_S = robot_service.OPERATOR_TIMEOUT_S, 0.4
-svc.arm()
-svc.move(1, 0, 3)
-check("no page heartbeat ends motion and arm",
-      wait(lambda: not svc.status()["armed"] and mega.sent[-1] == (0, 0)))
+forward = lambda s: [dict(forward=1.0, turn=0.0, left=None, right=None, dial=None, seconds=s, say="forward")]
+page = svc.arm()["token"]
+check("a plan starts", svc.run_plan(forward(5))["ok"] and wait(lambda: mega.sent[-1] != (0, 0)))
+check("the page goes away: the plan ends", wait(lambda: mega.sent[-1] == (0, 0), 1.5) and not svc.agent_moving())
+check("but control stays, and it says so", svc.status()["armed"] and mega.st["autonomy"] and "still has control" in svc.status()["note"], svc.status())
+check("commands work with no page", svc.run_plan(forward(1.2))["ok"] and wait(lambda: mega.sent[-1] != (0, 0)))
+time.sleep(0.7)
+check("and are not cut short", mega.sent[-1] != (0, 0))
+check("they end by themselves", wait(lambda: mega.sent[-1] == (0, 0), 2))
+check("the page comes back and counts again", svc.heartbeat(page)["ok"] and svc.run_plan(forward(5))["ok"] and wait(lambda: mega.sent[-1] != (0, 0))
+      and wait(lambda: mega.sent[-1] == (0, 0), 1.5))
+mega.st["autonomy"] = 0
+check("the Xbox still takes control back", wait(lambda: not svc.status()["armed"]) and not svc.run_plan(forward(1))["ok"])
 robot_service.OPERATOR_TIMEOUT_S = old
 
 mega.st["xbox"] = 1
