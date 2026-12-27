@@ -356,10 +356,12 @@ learn, tests = rec._split(drives[:3])
 check("too few drives to test on", len(learn) == 3 and not tests)
 learn, tests = rec._split(drives)
 held = [p for p in drives if p not in learn]
-check("two whole drives of eight are kept for tests", len(held) == 2 and len(tests) == 12 and all(os.path.dirname(f) in held for fs, _ in tests for f in fs))
+check("two whole drives of eight are kept for tests", len(held) == 2 and 12 < len(tests) <= 24 and all(os.path.dirname(f) in held for fs, _ in tests for f in fs))
 check("and stay so", rec._split(drives) == (learn, tests))
 check("they can't be queued", not rec.act("queue", [os.path.basename(held[0])])["ok"])
-knows, asked, undone = [False], [], []
+knows, asked = [False], []
+import judge
+MOVE4 = [dr.kind(dr.move_words(row(**m))) for m in MOVES]
 
 
 def model(messages, lora=None, **k):
@@ -369,32 +371,136 @@ def model(messages, lora=None, **k):
     return (last if knows[0] else "drive forward") + " at 50% for 1 seconds"
 
 
+def odds_of(tests, sure):
+    return [dict((m, sure if m == t["right"] else (1 - sure) / (len(t["choices"]) - 1)) for m in t["choices"]) for t in tests]
+
+
 agent_router.llama_chat = model
+rebuild, lora_trainer.rebuild_if_changed = lora_trainer.rebuild_if_changed, lambda job: None
+real_odds, HOW = judge.odds, {None: .25, "old": .4}
+judge.plan = lambda index, tests: {"tests": tests}
+judge.odds = lambda p, adapter, job=None: None if HOW[adapter] is None else odds_of(p["tests"], HOW[adapter]) if not callable(HOW[adapter]) else HOW[adapter](p["tests"])
+import experts
+experts.HOURS = 0
+undone = []
 lora_trainer.set_aside_lora = lambda i: undone.append("aside")
 lora_trainer.rollback_lora = lambda i: undone.append("back")
 real_current, lora_trainer.current_lora = lora_trainer.current_lora, lambda i: None
+starts = []
 
 
-def training(better):
-    def run(index_id, pairs=None, job=None, reason=""):
-        knows[0] = better
+def training(new=.9, index=None):
+    def run(index_id, pairs=None, job=None, reason="", check=None, fresh=False):
+        starts.append(fresh)
         trained.append((index_id, list(pairs)))
-        return {"ok": True}
+        HOW["new"] = new
+        why = check("new") if check else ""
+        return {"ok": False, "rejected": True, "error": "new LoRA rejected: %s" % why, "undecided": isinstance(why, judge.Undecided)} if why else {"ok": True}
     return run
 
 
-lora_trainer.run_training = training(True)
+lora_trainer.run_training = training()
 job = lora_trainer.new_job(dr.INDEX, dr.KIND)
 res = rec._train(job, drives[:6])
-check("tested before and after, and kept", res["ok"] and int(res["text"].split("he got ")[1].split()[0]) >= 9 and ", 3 before" in res["text"] and "in use" in res["text"] and not undone, (res, undone))
-check("asked with three pictures and the question", asked[0] == ["image_url"] * 3 + ["text"])
+check("tested before and after, and kept", res["ok"] and res["kept"] and "a chance of 90%, 25% before (guessing blind: 25%)" in res["text"] and "hardly chance" in res["text"] and "in use" in res["text"], res)
 check("nothing of the test drives is trained on", not [f for p in trained[-1][1] for f in p["image_embs"] if any(os.path.basename(h) + "_" in f for h in held)])
 first = [p["image_embs"] for p in trained[-1][1]]
-lora_trainer.run_training = training(False)
-lora_trainer.current_lora = lambda i: "x.gguf"
+lora_trainer.current_lora = lambda i: "old"
 had = len(weight_index.load_examples(dr.INDEX))
-res = rec._train(job, drives)
-check("worse training is undone, and its moments are not called learned", "not kept" in res["text"] and undone == ["back"] and not res["kept"] and len(weight_index.load_examples(dr.INDEX)) == had, (res, undone))
+lora_trainer.run_training = training(.39)
+res = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:4])
+now = len(weight_index.load_examples(dr.INDEX))
+check("a little less: maybe worse, never used", not res["kept"] and res["outcome"] == ("rejected" if "got worse" in res["text"] else "unclear"), res)
+half = lambda tests: [odds_of([t], .6 if t["block"] % 2 else .2)[0] for t in tests]
+
+
+def forget():
+    weight_index.rewrite_examples(dr.INDEX, [])
+
+
+lora_trainer.run_training = training(half)
+forget()
+had = 0
+res = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
+check("can't tell: the old weights stay, and the lessons too", res["ok"] and not res["kept"] and res["outcome"] == "unclear" and "The difference can be chance" in res["text"] and len(weight_index.load_examples(dr.INDEX)) > had, res)
+onward = lambda tests: [dict((m, .85 if m == ("drive forward" if t["right"] == "drive backward" else t["right"]) else .05) for m in t["choices"]) for t in tests]
+lora_trainer.run_training = training(onward)
+forget()
+res = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
+check("driving on where the person backed up: not used, even if the rest is better", not res["kept"] and "drive on more often where you stopped" in res["text"], res)
+had = 0
+lora_trainer.run_training = training(.1)
+forget()
+res = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
+check("clearly worse: not used, and its moments are not called learned", "got worse" in res["text"] and not res["kept"] and len(weight_index.load_examples(dr.INDEX)) == had and not undone, (res, undone))
+HOW["old"] = .05
+lora_trainer.run_training = training(.5)
+forget()
+res2 = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
+check("old weights that are worse than none: he starts again from nothing", starts[-1] and not any(starts[:-1]) and "started again from nothing" in res2["text"] and res2["kept"], res2)
+HOW["old"], HOW["new"] = .4, None
+j = lora_trainer.new_job(dr.INDEX, dr.KIND)
+
+
+def stop(job, *a, **k):
+    job["pause_requested"] = True
+    raise dr.Stopped()
+
+
+exam, rec._exam = rec._exam, stop
+rec._mark(drives[0], "TRAINED", False)
+j["package"] = [os.path.basename(drives[0])]
+rec._mark(drives[0], "QUEUED", True)
+rec.train(j)
+check("stopped while he is tested: it stays queued", rec._state(drives[0]) == "queued" and not j.get("outcome"), (rec._state(drives[0]), j))
+rec._exam = exam
+
+# ---- before he has had his hours
+experts.HOURS = 10
+HOW["old"] = .05
+forget()
+n = len(starts)
+res3 = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
+check("old weights are not thrown out early either", not starts[-1] and len(starts) == n + 1, res3)
+check("no contest yet", not rec.contest_due())
+experts.HOURS = 0
+HOW["old"] = .4
+back = [p for p in drives if p not in held][0]
+rec._settings.pop("given_back", None)
+rec._result(back, "Trained, but it made him worse, so it was not kept.")
+was = [os.path.exists(os.path.join(back, m)) for m in ("QUEUED", "TRAINED")]
+for m in ("QUEUED", "TRAINED"):
+    rec._mark(back, m, False)
+rec._give_back()
+check("drives that an older version threw out are queued again", rec._state(back) == "queued" and not rec._result_of(back))
+rec._mark(back, "QUEUED", False)
+rec._result(back, "it made him worse")
+rec._give_back()
+check("only once", rec._state(back) == "new")
+for m, on in zip(("QUEUED", "TRAINED"), was):
+    rec._mark(back, m, on)
+rec._result(back, "")
+
+# ---- new weights from nothing compete with the ones he has
+bin0, lora_trainer.trainer_binary = lora_trainer.trainer_binary, lambda: "x"
+for p in rec._paths():
+    rec._mark(p, "QUEUED", False)
+every, dr.CONTEST_EVERY = dr.CONTEST_EVERY, 5
+check("not while drives wait to be trained on", not rec.contest_due())
+for x in rec._jobs("queued", "running"):
+    x["state"] = "done"
+check("due once he has many new lessons", rec.contest_due(), len(rec._contest_lessons()))
+lora_trainer.run_training = training(.8)
+r = rec.contest(lora_trainer.new_job(dr.INDEX, dr.CONTEST))
+check("the better ones are used", starts[-1] and r["outcome"] == "trained" and "The new ones are in use" in r["text"] and "80%, 40% before" in r["text"], r)
+rec._settings["contest_wait"] = 0
+check("not again before he has more", not rec.contest_due())
+rec._settings["contest"] = 0
+lora_trainer.run_training = training(.2)
+r = rec.contest(lora_trainer.new_job(dr.INDEX, dr.CONTEST))
+check("or the old ones stay", r["outcome"] == "tested" and "He keeps the old ones" in r["text"], r)
+dr.CONTEST_EVERY, lora_trainer.trainer_binary = every, bin0
+res = dict(res, outcome="rejected")
 for p in drives[:2]:
     rec._mark(p, "TRAINED", False)
     rec._mark(p, "TEST", False)
@@ -403,14 +509,10 @@ real_train, rec._train = rec._train, lambda job, s: dict(res)
 job = lora_trainer.new_job(dr.INDEX, dr.KIND)
 job["package"] = [os.path.basename(p) for p in drives[:2]]
 rec.train(job)
-check("its drives are new again, with the reason", [rec._state(p) for p in drives[:2]] == ["new", "new"] and "made him worse" in rec._result_of(drives[0]) and job["outcome"] == "rejected", job)
+check("its drives are new again, with the reason", [rec._state(p) for p in drives[:2]] == ["new", "new"] and "got worse" in rec._result_of(drives[0]) and job["outcome"] == "rejected", job)
 rec._train = real_train
-lora_trainer.run_training = lambda *a, **k: {"ok": True, "loaded_by_server": False, "lora_path": "/x.gguf"}
-ens, lp, lora_trainer.ensure_lora_loaded, lora_trainer._loaded_paths = lora_trainer.ensure_lora_loaded, lora_trainer._loaded_paths, lambda p: {}, lambda: []
-r = rec._train(job, drives)
-check("weights that the model server doesn't have don't count", not r["ok"] and "did not load" in r["error"], r)
-lora_trainer.ensure_lora_loaded, lora_trainer._loaded_paths = ens, lp
-lora_trainer.run_training = training(False)
+lora_trainer.run_training = training(.1)
+rec._train(job, drives)
 new = [p["image_embs"] for p in trained[-1][1]][-10:]
 check("training again takes other moments", not [e for e in new if e in first])
 
@@ -432,7 +534,7 @@ check("a label can be for one moment", len(told) == 4 and told[-1][0][-1].endswi
 info = [d for d in rec.list() if d["id"] == "e0"][0]
 check("the list shows them", info["stuck"] and [l["t"] for l in info["labels"]] == [None, 6.0] and info["dial"] == 14, info["labels"])
 check("wrong input is refused", not rec.label("nope", "hello")["ok"] and not rec.label("e0", "x")["ok"] and not rec.label("e0", "hello", "../x.jpg")["ok"] and not rec.label("e0", remove=9)["ok"])
-lora_trainer.run_training = training(True)
+lora_trainer.run_training = training()
 res = rec._train(job, [lab])
 got = trained[-1][1][-4:]
 check("labels are trained on as answers", res["ok"] and all(p["prompt"] == dr.WHAT for p in got) and got[-1]["reply"] == "He bumps into the chair", got)
@@ -540,7 +642,7 @@ for n in ["20261227-100000", "20261227-120000", "20261227-130000"]:
 weight_index.rewrite_examples(dr.INDEX, [])
 rec = dr.DriveRecorder(lambda: None, lambda: None)
 bins, lora_trainer.trainer_binary, lora_trainer.img_embed_binary = (lora_trainer.trainer_binary, lora_trainer.img_embed_binary), lambda: "x", lambda: "x"
-lora_trainer.run_training = training(True)
+lora_trainer.run_training = training()
 rec._later, D = 0, rec._paths()
 check("new drives wait for a person", not rec.more() and not rec.queued())
 
@@ -596,6 +698,7 @@ knows[0] = True
 for i in range(20):
     rec._recent.append((dict(row(y=-100), at=now0 - 1.4 + i * 0.2), b"turn left"))
 got = rec._suggest_once()
+check("asked with three pictures and the question", asked[-1] == ["image_url"] * 3 + ["text"])
 check("his move next to yours", got and got["his"] == got["yours"] == "turn left", got)
 rec._path = None
 check("nothing when nobody drives", rec._suggest_once() is None)

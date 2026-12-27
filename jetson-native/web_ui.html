@@ -493,7 +493,7 @@ body.help-open .wrap { display: none; }
     </div>
     <div class="tmsection" id="expertPanel">
       <strong style="font-size:14px;">His skills</strong>
-      <span class="small">Each skill has weights of its own. One lesson in eight is set aside, never one that you taught him. While he trains he keeps only weights that are not worse on those, and stops when there is nothing more to gain.</span>
+      <span class="small">Each skill has weights of its own. Until a skill has had its hours to learn, no training is thrown out: everything is kept and built on. You set the hours, 0 judges from the start. After that, one lesson in eight counts, set aside and never one that you taught him: he keeps only weights that are not worse on those, and stops when there is nothing more to gain.</span>
       <div id="expertBox"></div>
     </div>
     <div class="tmsection" id="methodPanel">
@@ -1183,6 +1183,7 @@ function tmKind(j) {
   }
   if (k === 'auto_incremental') return j.source === 'practice' ? 'Practice of what you taught him' : 'Auto incremental training';
   if (k === 'drive_learn') return 'Your driving';
+  if (k === 'drive_contest') return 'Driving, learned again from nothing';
   if (k === 'camera_set') return 'Camera photos';
   if (k === 'router_train') return 'Choosing the right skill';
   if (k === 'exam') return 'Exam';
@@ -2387,7 +2388,7 @@ function resultsLoad() {
     if (!res.ok || sig === resultSig) return;
     resultSig = sig;
     box.innerHTML = res.jobs.length ? '' : '<div class="small">Nothing yet.</div>';
-    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
+    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], unclear: ["Can't tell yet", '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
     res.jobs.forEach(function(j) {
       var row = document.createElement('div'), head = document.createElement('div'), what = document.createElement('div'), say = looks[j.outcome] || looks.nothing, tag = document.createElement('strong');
       row.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
@@ -2591,7 +2592,7 @@ function expertLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/train/experts').then(function(r) { return r.json(); }).then(function(res) {
     var sig = JSON.stringify(res), box = document.getElementById('expertBox');
-    if (!res.ok || sig === expertSig) return;
+    if (!res.ok || sig === expertSig || box.contains(document.activeElement)) return;
     expertSig = sig; box.innerHTML = '';
     var words = {'new': 'not trained yet', learning: 'learning', expert: 'expert', careful: 'learning in smaller steps', full: 'needs other lessons'};
     res.rows.forEach(function(e) {
@@ -2605,6 +2606,14 @@ function expertLoad() {
       else if (e.why) say.push('Last time: ' + e.why + '. The next steps are smaller.');
       if (e.room > 8) say.push('His weights were given ' + e.room / 8 + ' times the usual room.');
       var d = examBox(e.name, words[e.state], say.join(' '));
+      var h = document.createElement('label'), n = document.createElement('input');
+      h.className = 'small'; h.style.cssText = 'display:flex; align-items:center; gap:6px; margin-top:4px;';
+      n.type = 'number'; n.min = 0; n.max = 500; n.step = 'any'; n.value = e.hours[1]; n.style.cssText = 'flex:none; width:70px;';
+      n.onchange = function() {
+        postJSON('/api/train/experts', {id: e.id, hours: n.value}).then(function(r) { if (!r.ok) alert(r.error); n.blur(); expertSig = ''; expertLoad(); }).catch(function() { alert('Not saved: he does not answer.'); });
+      };
+      h.appendChild(document.createTextNode((e.hours[0] < e.hours[1] ? 'Learning, nothing is thrown out: ' : 'Judged by tests: ') + e.hours[0] + ' of'));
+      h.appendChild(n); h.appendChild(document.createTextNode('hours')); d.appendChild(h);
       if (e.watched.length > 1) {
         var a = e.watched[0][1], z = e.watched[e.watched.length - 1][2], pc = Math.round(100 * (a - z) / a), p = document.createElement('div');
         p.className = 'small'; p.innerText = 'Error on the lessons set aside: ' + (pc ? Math.abs(pc) + '% ' + (pc > 0 ? 'lower' : 'higher') + ' than on ' : 'the same as on ') + new Date(e.watched[0][0] * 1000).toLocaleDateString() + '.';
@@ -3950,7 +3959,8 @@ function renderRobot(s) {
     document.getElementById('robotSug').checked = rec.suggest;
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
-      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s');
+      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : sg.how === 'shock' ? ', because he bumped into something here' : ''))
+      + (rec.suggest && rec.reflexes ? ' \u00b7 reflexes: ' + (rec.reflexes.in_use ? 'in use' : 'not good enough yet') + ', learned from ' + rec.reflexes.moments + ' moments' + (rec.reflexes.asked ? ', on test drives he reacted at once ' + rec.reflexes.fired + ' of ' + rec.reflexes.asked + ' times, ' + rec.reflexes.right + ' right' : '') : '');
     document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, press Wake wheelbase above.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }

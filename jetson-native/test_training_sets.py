@@ -210,6 +210,12 @@ check("lessons are kept with their pictures", len(lora_trainer.training_pairs("v
 with open(lora_trainer.lora_path_for("vision_scene"), "w") as f:
     f.write("old")
 GOOD["new"] = 4
+import experts
+res = round_()
+check("a worse one is kept while he still has hours to learn", cs.status()["result"]["kept"] == "new" and adapter() == "new" and "It is kept all the same" in cs.status()["result"]["text"], res.get("message"))
+experts.HOURS = 0
+with open(lora_trainer.lora_path_for("vision_scene"), "w") as f:
+    f.write("old")
 res = round_()
 check("a worse training is undone", res["state"] == "done" and cs.status()["result"]["kept"] == "before" and adapter() == "old", (res.get("message"), adapter()))
 GOOD.update(plain=6, before=5, new=6)

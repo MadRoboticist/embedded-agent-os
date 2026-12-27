@@ -514,6 +514,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
+        if path == "/api/train/experts":
+            self._json(experts.set_hours(data))
+            return
         if path == "/api/train/exam":
             job = exam.start(idle=False)
             self._json({"ok": bool(job), "error": None if job else "An exam is waiting or running already."})
@@ -2326,9 +2329,10 @@ def maybe_more_of_drives(now=None):
         return False
     if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
         return False
-    if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health() or not rec.more():
+    if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health():
         return False
-    return True
+    rec.reflexes_ready(idle=True)      # needs no training
+    return rec.more() or rec.start_contest() is not None
 
 
 def maybe_practice(now=None):

@@ -23,7 +23,8 @@ import zoom_crop
 INDEX, SOURCE = "vision_scene", "idle_camera"
 AGAIN_S = 7 * 24 * 3600.0       # before he studies the same thing again
 PICTURES, LEAST, HELD_OUT = 10, 4, 2
-OLD_TESTS = 4                   # held-out pictures of earlier subjects, so he doesn't forget them
+SURE_ALREADY = 0.8
+OLD_TESTS = 12                  # held-out pictures of earlier subjects, so he doesn't forget them
 SURE = 0.6                      # the detector's own confidence, from which it counts as recognized
 FILE = os.path.join(weight_index.INDEX_ROOT, "idle_learning.json")
 
@@ -175,13 +176,20 @@ def right(question, answer, subject):
     return bool(said) and said.group(1) == ("yes" if web_trainer._names_topic(question, subject) else "no")
 
 
-def _test(job, tests, trained):
-    good = 0
-    for n, t in enumerate(tests):
-        camera_set.SET._say(job, "Testing %s training, question %d of %d..." % ("with the new" if trained == "new" else "before the", n + 1, len(tests)))
-        with open(t["path"], "rb") as f:
-            good += right(t["q"], camera_set.SET._answer(f.read(), t["q"], bool(trained)), t["subject"])
-    return good
+def _judged(tests):
+    """The tests for judge.py: naming the thing, among everything the tests are about, and yes or no."""
+    a, names = web_trainer.with_article, sorted(set(t["subject"] for t in tests if t["q"] == NAME_IT))
+    out = []
+    for t in tests:
+        got = {"block": t["path"], "prompt": t["q"], "image_path": t["path"]}
+        if t["q"] == NAME_IT:
+            other = [web_trainer._pick_distractor(" ".join(names), n) for n in range(3)]
+            got.update(group="names", right=t["subject"], choices=dict((n, "This is %s." % a(n)) for n in set(names + other)))
+        else:
+            yes = web_trainer._names_topic(t["q"], t["subject"])
+            got.update(group="yes or no", right="yes" if yes else "no", choices={"yes": "Yes, there is", "no": "No, there is"})
+        out.append(got)
+    return [t for t in lora_trainer.embed_pictures(out) if t.get("image_emb")]
 
 
 def _round(job, subject):
@@ -201,10 +209,20 @@ def _round(job, subject):
     new = [{"path": p["path"], "q": q, "subject": subject} for n, p in enumerate(held) for q, _ in _lessons(subject, p, n)]
     tests = new + old[-OLD_TESTS:]
     had = lora_trainer.current_lora(INDEX)
-    before = _test(job, tests, "old" if had else None)
-    if before == len(tests):            # nothing to gain, and an hour of training to lose
+    import judge
+    lora_trainer.rebuild_if_changed(job)
+    say(job, "Testing what he knows before the training...")
+    judged = _judged(tests)
+    plan = judge.plan(INDEX, judged)
+    before = judge.odds(plan, had, job)
+    if before is None:
+        raise camera_set.Stopped()
+    now = judge.grade(judged, before)
+    if now is None:
+        raise RuntimeError("The test pictures of \"%s\" could not be used, so nothing was trained." % subject)
+    if now["right"] == now["of"] and now["sure"] >= SURE_ALREADY:            # nothing to gain, and an hour of training to lose
         _write(tests=(old + [t for t in new if t["q"] == NAME_IT])[-40:])
-        return "%s: he answered all %d test questions right already, so he goes on with something else." % (subject, len(tests))
+        return "%s: he answered all %d test questions right already, and was sure of it, so he goes on with something else." % (subject, now["of"])
 
     known = set((r.get("image_path"), r.get("prompt")) for r in weight_index.load_examples(INDEX))
     pairs = []
@@ -215,25 +233,27 @@ def _round(job, subject):
                 weight_index.record_example(INDEX, {"type": "web_learn_example", "source": "web_caption", "topic": subject, "prompt": q, "ideal_reply": a,
                                                     "image_path": p["path"], "caption": p.get("caption")})
     say(job, "Training on %d pictures labeled \"%s\"..." % (len(learn), subject))
-    _write(testing={"had": os.path.getmtime(had) if had else None})
-    res = lora_trainer.run_training(INDEX, pairs=pairs, job=job, reason="web_learn idle")
-    if not res.get("ok"):
-        _write(testing=None)
-        if lora_trainer.stop_requested(job) or res.get("canceled") or res.get("paused"):
-            raise camera_set.Stopped()
+    import experts
+    verdict = {}
+
+    def check(adapter):                 # before the new weights are used, so nothing has to be undone
+        say(job, "Testing what he learned...")
+        after = judge.odds(plan, adapter, job)
+        v = judge.compare(judged, before, after) if after is not None else None
+        if v is None:
+            return "stopped" if after is None else judge.Broken("the new weights give no usable answers")
+        verdict.update(v)
+        return judge.refuse(v)
+
+    res = lora_trainer.run_training(INDEX, pairs=pairs, job=job, reason="web_learn idle", check=check)
+    if lora_trainer.stop_requested(job) or res.get("canceled") or res.get("paused"):
+        raise camera_set.Stopped()
+    if not res.get("ok") and not res.get("rejected"):
         raise RuntimeError(res.get("error") or "training failed")
-    try:
-        after = _test(job, tests, "new")
-    except BaseException:
-        undo_untested()
-        raise
-    if after > before:
-        _write(testing=None)
-    else:
-        undo_untested()
     _write(tests=(old + [t for t in new if t["q"] == NAME_IT])[-40:])
-    return "%s: %d of %d test questions right before, %d after. %s" % (
-        subject, before, len(tests), after, "The new training is in use." if after > before else "That is no better, so it was not kept.")
+    job["outcome"] = "trained" if res.get("ok") else "unclear" if res.get("undecided") else "rejected"
+    return "%s: %s%s" % (subject, "The new training is in use." if res.get("ok") else "The new training was not kept, because %s." % str(res.get("error")).replace("new LoRA rejected: ", ""),
+                         (" " + judge.words(verdict) if verdict else "") + experts.said_learning(res))
 
 
 def undo_untested():

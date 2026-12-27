@@ -79,8 +79,11 @@ LORA = lora_trainer.lora_path_for(il.INDEX)
 os.makedirs(os.path.dirname(LORA), exist_ok=True)
 
 
-def train(index, pairs=None, job=None, reason=""):
+def train(index, pairs=None, job=None, reason="", check=None):
     batches.append(pairs)
+    why = check("new") if check else ""
+    if why:
+        return {"ok": False, "rejected": True, "error": "new LoRA rejected: %s" % why, "undecided": isinstance(why, judge.Undecided)}
     if os.path.exists(LORA):
         os.replace(LORA, LORA + ".bak")
     with open(LORA, "w") as f:
@@ -89,26 +92,18 @@ def train(index, pairs=None, job=None, reason=""):
     return {"ok": True}
 
 
-def answer(jpeg, question, adapter):
-    if question == il.NAME_IT:
-        return "This is a coffee mug." if knows[0] and adapter else "It is a hat."
-    return "Yes."
-
-
+import judge
+SURE = {"now": .4, "new": .4}
+judge.plan = lambda index, tests: {"tests": tests}
+judge.odds = lambda p, adapter, job=None: [dict((c, s if c == t["right"] else (1 - s) / (len(t["choices"]) - 1)) for c in t["choices"]) for t in p["tests"] for s in [SURE["new" if adapter == "new" else "now"]]]
+lora_trainer.embed_pictures = lambda pairs, job=None: [dict(p, image_emb=p["image_path"]) for p in pairs]
+lora_trainer.rebuild_if_changed = lambda job: None
 lora_trainer.run_training = train
 lora_trainer.ensure_lora_loaded = lambda *a, **k: {"ok": True}
-camera_set.SET._answer = answer
 
 
 def go(subject, better):
-    real = train
-
-    def run(*a, **k):
-        res = real(*a, **k)
-        knows[0] = better
-        return res
-    lora_trainer.run_training = run
-    knows[0] = False
+    SURE["new"] = .9 if better else .2
     job = il.start(subject)
     end = time.time() + 10
     while job.get("state") not in ("done", "failed", "canceled") and time.time() < end:
@@ -127,19 +122,18 @@ check("test pictures are not trained on", len(tests) == 2 and not set(t["path"] 
 check("the lessons are recorded for later training", len([r for r in rows if r.get("source") == "web_caption"]) == 21 and len(lora_trainer.training_pairs(il.INDEX)) >= 21)
 check("no tokens", not cloud)
 job = go("coffee mug", False)
-check("no better, so not kept", "not kept" in job["message"] and open(LORA).read() == "round 1", (job["message"], open(LORA).read()))
+check("worse, so not kept", "not kept" in job["message"] and open(LORA).read() == "round 1", (job["message"], open(LORA).read()))
 check("nothing is recorded twice", len(weight_index.load_examples(il.INDEX)) == len(rows))
 job = go("helmet", True)
 check("too few labeled pictures: no training", job["state"] == "failed" and len(batches) == 2 and "too few" in il.last()["text"], job)
 check("not looked for again soon", "helmet" in il._read()["studied"])
-knew = il._test
-il._test = lambda job, tests, trained: len(tests)
+SURE["now"] = .95
 job = il.start("coffee mug")
 end = time.time() + 10
 while job.get("state") not in ("done", "failed", "canceled") and time.time() < end:
     time.sleep(0.02)
 check("what he knows already is not trained on", job["state"] == "done" and "right already" in job["message"] and len(batches) == 2, job)
-il._test = knew
+SURE["now"] = .4
 
 # a folder that an earlier version made as root doesn't stop him
 makedirs = os.makedirs

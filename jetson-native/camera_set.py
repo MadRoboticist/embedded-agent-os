@@ -285,13 +285,14 @@ class CameraSet(object):
         if len(fresh) < LEAST // 2 or len(tests) < 2:
             raise RuntimeError("too few of the pictures were clear enough. Take some more.")
 
+        import experts
         answers, names = {}, ["plain"]
         self._try(job, tests, "plain", False, answers)
         if lora_trainer.current_lora(INDEX):
             names.append("before")
             self._try(job, tests, "before", True, answers)
             first = self._score(job, tests, names, answers)
-            if first["plain"] > first["before"]:
+            if first["plain"] > first["before"] and not experts.still_learning(INDEX):
                 lora_trainer.set_aside_lora(INDEX)          # what he had learned made him worse, so don't build on it
                 names.remove("before")
 
@@ -321,6 +322,9 @@ class CameraSet(object):
             raise
         best = max(scores.values())
         kept = next(n for n in ("before", "plain", "new") if scores.get(n) == best)
+        early = kept != "new" and experts.still_learning(INDEX)
+        if early:
+            kept = "new"
         if kept != "new":
             self._undo("before" in names)
             if kept == "plain":
@@ -330,7 +334,7 @@ class CameraSet(object):
             self._save(i, label)
         old = max(v for n, v in scores.items() if n != "new")
         text = "Test pictures: %.1f out of 10 before, %.1f after. %s" % (
-            old, scores["new"], "The new training is in use." if kept == "new" else "That is no better, so the new training was not kept.")
+            old, scores["new"], "It is kept all the same: he is still in the hours he gets to learn this before anything is thrown out." if early else "The new training is in use." if kept == "new" else "That is no better, so the new training was not kept.")
         result = {"scores": scores, "kept": kept, "text": text, "pictures": len(fresh), "tests": len(tests), "when": time.time()}
         with open(os.path.join(DIR, "result"), "w", encoding="utf-8") as f:
             json.dump(result, f)

@@ -154,17 +154,22 @@ def run(index_id, job):
     was_test, was = _mean(before[len(todo):]), _mean([v for v in before[:len(todo)] if v is not None and v > KNOWS][:BATCH])
     after = []
 
+    import experts
+    import judge
+
     def check(adapter):
         lora_trainer.update_job(job, message="Checking what he learned, and that he forgot nothing...")
         got = lora_trainer.measure(index_id, batch + tests, adapter, job)
         if got is None:
             return "stopped"
+        after[:] = got
+        if None in got[:len(batch)]:
+            return judge.Broken("the new weights give no usable answers")
         now, is_test = _mean(got[:len(batch)]), _mean(got[len(batch):])
         if was_test is not None and is_test is not None and is_test > was_test * WORSE + SLACK:
             return "he got worse at other lessons of %s (%.2f -> %.2f)" % (index_id, was_test, is_test)
         if now is None or now >= was:
             return "he did not get better at these lessons (%.2f -> %.2f)" % (was, now or 0)
-        after[:] = got
         return ""
 
     res = lora_trainer.run_training(index_id, pairs=batch + replay, job=job, reason="practice", check=check)
@@ -176,7 +181,7 @@ def run(index_id, job):
         _note(index_id, tests, 0, after[len(batch):])
         now = _mean(after[:len(batch)])
         res["text"] = "Practiced %d lessons of %s: loss %.2f -> %.2f, he knows %d of them now. %d still to learn." % (
-            len(batch), index_id, was, now, len([v for v in after[:len(batch)] if v is not None and v <= KNOWS]), len([p for p in lessons(index_id) if not finished(index_id, p)]))
+            len(batch), index_id, was, now, len([v for v in after[:len(batch)] if v is not None and v <= KNOWS]), len([p for p in lessons(index_id) if not finished(index_id, p)])) + experts.said_learning(res)
     return res
 
 

@@ -248,6 +248,12 @@ for name, f in zip(NAMES, real_all):
 class Rec(object):
     drives = ["a drive"]
 
+    def reflexes_ready(self, idle=False):
+        assert idle
+
+    def start_contest(self):
+        return None
+
     def queued(self):
         return self.drives
 

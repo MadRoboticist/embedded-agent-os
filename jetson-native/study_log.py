@@ -102,6 +102,7 @@ def _begin():
             lines.append({"id": uuid.uuid4().hex[:12], "at": h.get("at"), "index": h.get("index"), "seconds": h["seconds"], "parts": [[subject, topic, 1.0]], "about": True})
             if h.get("outcome") == "trained":
                 lines.append({"kept": lines[-1]["id"]})
+    os.makedirs(os.path.dirname(path()), exist_ok=True)
     with open(path(), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(l) + "\n" for l in lines))
 
