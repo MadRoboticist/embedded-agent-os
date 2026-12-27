@@ -270,7 +270,7 @@ def post_chat(port, text, heard):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "speed", "resume", "halt", "take", "release", "clear")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "speed", "resume", "halt", "take", "release", "clear")
 
 
 class Listener(object):

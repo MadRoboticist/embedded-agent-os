@@ -786,5 +786,36 @@ check("waking without having noticed the sleep is said", "did not notice" in sto
 check("no sleep, no story", svc.sleep_story([L % (1, "new answer", 1)]) == [])
 check("sleep and waking are in the log", "asleep, left alone" in log and "asked to wake it" in log)
 svc.stop()
+# ---- "turn right until you see ...": what is said, and what the detector is asked. The driving is in test_seek.py
+import seek
+class Asked(object):
+    def start(self, do, see, match, speed):
+        self.got = (do, see, [d["label"] for d in match([{"label": "motorcycle", "conf": .9}, {"label": "person", "conf": .9}])], speed)
+        return "going"
+class Free(object):
+    dial = 5
+    arm_by_voice = why_blocked = staticmethod(lambda: None)
+seek.SEEK, was = Asked(), agent_server.trt_detector.available
+agent_server.trt_detector.available = lambda: True
+say = lambda t: agent_server.robot_chat_reply(Free(), t, spoken=True)[0]
+check("until he sees it", say("turn right until you see a motorcycle") == "going" and seek.SEEK.got == ("right", "a motorcycle", ["motorcycle"], None), seek.SEEK.got)
+check("until he sees the person who asks", say("drive forward slowly until you see me") == "going" and seek.SEEK.got == ("forward", "you", ["person"], 0.35), seek.SEEK.got)
+seek.SEEK.got = None
+check("a thing that he can't recognize: he says so and stays", "doesn't know what a welder looks like" in say("turn left until you see a welder") and seek.SEEK.got is None)
+agent_server.trt_detector.available = lambda: False
+check("no detector: he says so and stays", "isn't installed" in say("turn left until you see a dog") and seek.SEEK.got is None)
+check("\"look for a job\" is no order to move", say("look for a job") is None)
+agent_server.trt_detector.available, seek.SEEK = was, None
+class Eye(object):
+    n = 1
+    def fresh_frame(self):
+        return self.n, None
+keep = agent_server.VISION, agent_server.vision_detector.small_jpeg, agent_server.trt_detector.detect_jpeg, agent_server.trt_detector.ram_ok_for_trt
+agent_server.VISION, agent_server.vision_detector.small_jpeg = Eye(), lambda *a: b"x"
+agent_server.trt_detector.detect_jpeg = lambda j, **k: {"ok": not agent_server.trt_detector.daemon_paused(), "detections": [{"label": "dog", "conf": .9, "box": [1, 1, 9, 9]}]}
+agent_server.trt_detector.ram_ok_for_trt = lambda *a: True
+agent_server.trt_detector.pause_daemon()
+check("the detector is woken for it, and each picture counts once", agent_server._seek_look()[0]["label"] == "dog" and agent_server._seek_look() is None)
+agent_server.VISION, agent_server.vision_detector.small_jpeg, agent_server.trt_detector.detect_jpeg, agent_server.trt_detector.ram_ok_for_trt = keep
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))
 sys.exit(1 if FAIL else 0)

@@ -97,8 +97,38 @@ _MOTION = re.compile(r"^(?:(?:drive|move|roll|reverse|rotate|spin|pivot|creep|sc
 
 CANT_MEASURE = ("I can't measure distance or angle, because the base doesn't report them. "
                 "Give me a time instead, like \"drive forward for 2 seconds\".")
-CANT_CONDITION = ("I can't check conditions while moving yet, so I didn't move. "
-                  "Give me a plain command, like \"drive forward for 2 seconds\".")
+CANT_CONDITION = ("The only condition I can watch for while I move is seeing something, so I didn't move. "
+                  "Say it like \"turn right until you see a chair\" or \"drive forward until you see a person\".")
+_THING = r"(?P<thing>(?:(?:a|an|the|my|your|some|any) )?[a-z][a-z' -]{0,38}?[a-z])"
+_SEE = r"(?:(?:can )?(?:see|spot|find|notice|detect)|(?:are|re) (?:looking at|facing)|face)"
+_UNTIL = re.compile(r"^(?P<move>.+?),? (?:until|till|til) (?:you |you'|he |it )?%s %s$" % (_SEE, _THING))
+_STOP_WHEN = re.compile(r"^(?P<move>.+?),? (?:and |then |and then )?stop (?:when|once|if|as soon as) (?:you |you'|he )?%s %s$" % (_SEE, _THING))
+_LOOK_FOR = re.compile(r"^(?:(?:turn|spin|rotate) (?:around )?(?:and|to) )?(?:look|search) (?:around )?for %s$" % _THING)
+_AROUND = re.compile(r"^(?:turn|spin|rotate|look)(?: around)?$")
+
+
+def _until(core):
+    """"turn right until you see a chair" -> the command, or None"""
+    core = re.sub(r",? (?:and |then |and then )?stop$", "", core)
+    m = _LOOK_FOR.match(core)
+    move = "turn right" if m else None
+    if m is None:
+        m = _UNTIL.match(core) or _STOP_WHEN.match(core)
+        if m is None:
+            return None
+        move = "turn right" if _AROUND.match(m.group("move")) else m.group("move")
+    thing = m.group("thing")
+    if re.search(r"\b(?:and|or|then|not|no|with|if|while|on|in|near|is|are|that)\b", thing):
+        return None                     # more than one thing, or more about it than a detector can tell
+    steps = _plan(move)
+    if not steps or len(steps) != 1 or steps[0]["left"] is not None or steps[0]["right"] is not None or not (steps[0]["forward"] or steps[0]["turn"]) or _DUR.search(move):
+        return None
+    s = steps[0]
+    if s["forward"] < 0:
+        return {"cmd": "refuse", "why": "I only look for things ahead of me, so I didn't back up. I can turn or drive forward until I see something."}
+    if s["forward"] and s["turn"]:
+        return None
+    return {"cmd": "until", "do": "forward" if s["forward"] else "left" if s["turn"] < 0 else "right", "see": thing, "speed": s["speed"], "asked": move != "turn right" or not _LOOK_FOR.match(core)}
 EXAMPLE = "Try something like \"drive forward slowly for 2 seconds, then turn left\"."
 
 
@@ -281,6 +311,9 @@ HELP = [
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
         ["drive forward at half speed, then turn right", ""], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"], ["test your wheels", "Each direction for a second"]]},
+    {"title": "Until he sees something", "note": "Things his object detector knows, such as a person, chair, car, motorcycle or dog, and what you taught it. He stops, looks again to be sure, and tells you. At most once around, or 20 seconds ahead.", "rows": [
+        ["turn right until you see a motorcycle", ""], ["drive forward until you see a person", "Also stops where something is in the way"],
+        ["drive forward and stop when you see a chair", ""], ["look for a dog", "Turns right until he sees one"]]},
     {"title": "Arms", "rows": [
         ["raise your left arm", ""], ["lower both arms", ""], ["move your right arm down for 2 seconds", ""],
         ["wave your right arm", "Up, then down"], ["test your arms", "Both, up and down"]]},
@@ -401,6 +434,9 @@ def parse(text, custom=True):
     if steps:
         why = _check(steps)
         return {"cmd": "refuse", "why": why} if why else {"cmd": "plan", "steps": steps}
+    until = _until(core)
+    if until:
+        return until
     if not _MOTION.match(core):
         return None
     if _CONDITION.search(core):

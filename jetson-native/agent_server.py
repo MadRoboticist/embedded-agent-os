@@ -67,6 +67,7 @@ import practice
 import study_log
 import robot_language
 import robot_service
+import seek
 import simulator
 import awareness
 import drive_to
@@ -1971,6 +1972,54 @@ def _robot_model(messages, grammar):
         agent_router.LLM_LOCK.release()
 
 
+def _until_he_sees(svc, cmd, spoken):
+    """Start turning or driving until he sees something. Returns what to say, or None: that was no order to move."""
+    thing = re.sub(r"^(?:a|an|the|my|your|some|any) ", "", cmd["see"])
+    who = thing in ("me", "us", "somebody", "anybody", "someone", "anyone")
+    query = "person" if who else thing
+    # Every word must belong to the thing: a detector that knows chairs can't tell a wheel chair or a red one.
+    known = trt_detector.known_thing(query)
+    if not known:
+        if not cmd["asked"]:
+            return None                     # "look for a job"
+        hint = " It is on my map, so you can say \"go to the %s\"." % thing if awareness.MAP is not None and awareness.MAP.find_thing(thing) else \
+            " I can look for a person, chair, car, motorcycle, dog and about 75 other things, and what you teach the detector."
+        return "My object detector doesn't know what %s looks like, so I didn't move.%s" % (cmd["see"], hint)
+    if not trt_detector.available():
+        return "I can't look for things while I move, because my object detector isn't installed. I didn't move."
+    if seek.SEEK is None:
+        return "I can't look for things now."
+    why = (svc.arm_by_voice() if spoken else None) or svc.why_blocked()
+    return why or seek.SEEK.start(cmd["do"], "you" if thing in ("me", "us") else cmd["see"], lambda seen: trt_detector.match_detections(seen, query), cmd["speed"])
+
+
+def _seek_look():
+    """What the detector sees in a picture taken now, or None. It is paused for motion, but here motion needs it."""
+    if VISION is None or not trt_detector.ram_ok_for_trt():
+        return None
+    got = VISION.fresh_frame()
+    if got is None or got[0] == SEEK_FRAME[0]:
+        return None                         # the same picture again says nothing about where he is now
+    jpeg = vision_detector.small_jpeg(got[1], 640, 85)
+    trt_detector.resume_daemon()
+    res = trt_detector.detect_jpeg(jpeg, timeout=5.0)
+    if not res.get("ok"):
+        return None
+    SEEK_FRAME[0] = got[0]
+    SCENE_GRAPH.update(res["detections"], frame_jpeg=jpeg)          # the boxes on the page
+    return res["detections"]
+
+
+def _seek_told(text):
+    """How it ended goes into the conversation, and the detector rests again while he may go on moving."""
+    if motion_priority.held():
+        trt_detector.pause_daemon()
+    conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
+
+
+SEEK_FRAME = [None]
+
+
 def robot_plan_waiting():
     p = ROBOT_PENDING[0]
     return p is not None and time.monotonic() < p[1]
@@ -1992,6 +2041,11 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
                 return res.get("error") or "On my way. Say \"Twisty stop\" to stop me.", "his map"
             return why or robot_service.run_command(svc, {"cmd": "plan", "steps": pending[0]}), "confirmed plan"
     cmd = robot_language.parse(text)
+    if cmd is not None and cmd["cmd"] == "until" and not for_api:
+        reply = _until_he_sees(svc, cmd, spoken)
+        if reply is not None:
+            return reply, "direct command"
+        cmd = None
     where = planner.destination(text) if not for_api and (cmd is None or cmd["cmd"] == "ask") else None
     if where and awareness.MAP is not None and drive_to.DRIVE is not None:
         hits = awareness.MAP.find_thing(where)
@@ -2590,6 +2644,7 @@ def main():
         if user is not None:
             user.steering = awareness.MAP.steering
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
+    seek.start(lambda: robot_service.SERVICE, _seek_look, _seek_told, lambda: drive_to.DRIVE._room(False), lambda: awareness.MAP)
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
     robolink.start(PORT, _robolink_frame)
     wifi.WIFI.changed.append(robolink.moved)

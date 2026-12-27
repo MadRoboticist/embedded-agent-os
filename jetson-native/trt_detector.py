@@ -80,6 +80,8 @@ SYNONYMS = {
     "flower pot": ["potted plant"],
     "bike": ["bicycle"],
     "motorbike": ["motorcycle"],
+    "motor bike": ["motorcycle"],
+    "motor cycle": ["motorcycle"],
     "plane": ["airplane"],
     "aeroplane": ["airplane"],
     "remote control": ["remote"],
@@ -603,6 +605,13 @@ def query_labels(query_text):
             found.append(lab)
     # "glasses" should not also match nothing else; fine.
     return found
+
+
+def known_thing(name):
+    """Whether the whole name is something the detector can tell: "motorcycles" yes, "red chair" no."""
+    words = _norm_words(name).split()
+    return bool(words) and any(len(p.split()) == len(words) and _phrase_in(p, words) for p in
+                               list(COCO_CLASSES) + list(SYNONYMS) + [_norm_words(l) for l in _custom_labels()])
 
 
 def match_detections(detections, query_text):
