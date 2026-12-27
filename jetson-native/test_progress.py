@@ -114,7 +114,7 @@ exam.run(job, soon=True)
 check("and goes on where he was, only with what changed", len(asked) == n + len(wrote["choosing"]) and all(w == "on" for w, _ in asked[n:]), len(asked) - n)
 c = dict((p["id"], p) for p in exam.results()["parts"])["choosing"]
 check("14 more right is better", c["right"] == 20 and c["plain"] == 6 and c["vs_plain"]["is"] == "better" and c["vs_first"]["is"] == "better" and len(c["runs"]) == 2, c["vs_plain"])
-check("wrong ones are shown with his answer", [q["said"] for q in c["questions"] if not q["right"]] == ["I do not know."] * 4)
+check("wrong ones are shown with his answer", [q["said"] for q in c["questions"] if not q["right"]] == ["I do not know."] * (len(wrote["choosing"]) - 20))
 stamps["about_twisty"], knows["on"] = "b 1", {"Which name do you go by?", "How many arms are on you?"}
 exam.run(job, soon=True)
 h = dict((p["id"], p) for p in exam.results()["parts"])["himself"]

@@ -3712,6 +3712,21 @@ def _router_job_pending():
     return False
 
 
+def router_job(job, reason):
+    """Grade the router and train it on what it gets wrong, see experts.py."""
+    import experts
+    try:
+        res = experts.train_router(job, reason)
+        if res.get("ok"):
+            _ROUTER_IDLE_LAST_PENDING[0] = 0
+            fields = {} if res.get("steps") else {"outcome": "rejected"} if res.get("rejected") else {}
+            lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res, message=res.get("text"), **fields)
+        else:
+            lora_trainer._finish_train_result(job, res, "", "Router training failed")
+    except Exception as e:
+        lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=str(e), message="Router training failed: %s" % e)
+
+
 def maybe_train_router(force=False):
     """Queue a low-priority text-only router LoRA job once enough new examples exist."""
     every = router_train_every()
@@ -3729,25 +3744,7 @@ def maybe_train_router(force=False):
         return None
 
     def worker(job):
-        try:
-            pairs = build_router_training_pairs()       # what is new and a balanced rest: an hour, not three
-            res = lora_trainer.run_training("router", pairs=pairs, job=job, reason="router auto training")
-            if res.get("ok"):
-                mark_router_examples_trained()
-                record_router_catalog_sig()
-                lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res,
-                                        message="Router LoRA training done: loss %s -> %s" % (
-                                            lora_trainer._fmt(res.get("loss_start")),
-                                            lora_trainer._fmt(res.get("loss_end"))))
-            elif lora_trainer.job_canceled(job) or lora_trainer.shutdown_requested():
-                lora_trainer.update_job(job, state="canceled", finished=lora_trainer._now(),
-                                        message="Router training canceled")
-            else:
-                lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=res.get("error"),
-                                        message="Router LoRA training failed: %s" % res.get("error"))
-        except Exception as e:
-            lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=str(e),
-                                    message="Router training failed: %s" % e)
+        router_job(job, "router auto training")
 
     job, _q, _p = lora_trainer.submit_job("router", "router_train", worker, source="router")
     return job
@@ -3926,6 +3923,9 @@ def router_needs_idle_training(now=None, user_active=None):
             return True, "no_router_lora"
     if router_pending_count() >= min_new:
         return True, "new_routes"
+    import experts
+    if experts.router_left():
+        return True, "still_wrong"
     stored = entry.get("router_catalog_sig")
     if _router_has_lora() and stored != sig:
         if pairs is None:
@@ -3948,25 +3948,7 @@ def start_idle_router_training(now=None):
     _ROUTER_IDLE_LAST_PENDING[0] = router_pending_count()
 
     def worker(job):
-        try:
-            res = lora_trainer.run_training("router", pairs=pairs, job=job, reason="router idle training")
-            if res.get("ok"):
-                mark_router_examples_trained()
-                record_router_catalog_sig()
-                _ROUTER_IDLE_LAST_PENDING[0] = 0
-                lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=res,
-                                        message="Idle router LoRA training done: loss %s -> %s" % (
-                                            lora_trainer._fmt(res.get("loss_start")),
-                                            lora_trainer._fmt(res.get("loss_end"))))
-            elif lora_trainer.job_canceled(job) or lora_trainer.shutdown_requested():
-                lora_trainer.update_job(job, state="canceled", finished=lora_trainer._now(),
-                                        message="Idle router training canceled")
-            else:
-                lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=res.get("error"),
-                                        message="Idle router LoRA training failed: %s" % res.get("error"))
-        except Exception as e:
-            lora_trainer.update_job(job, state="error", finished=lora_trainer._now(), error=str(e),
-                                    message="Idle router training failed: %s" % e)
+        router_job(job, "router idle training")
 
     job, _q, _p = lora_trainer.submit_job("router", "router_train", worker, source="router")
     job["idle_router"] = True

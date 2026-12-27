@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""experts.py with the real run_training() and a made-up trainer that learns, forgets and overfits as it is told."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+W = tempfile.mkdtemp()
+os.environ["AGENT_WEIGHTS_ROOT"], os.environ["HOME"], os.environ["T"] = W, W, W
+os.environ["AGENT_TRAINING_QUEUE_PATH"] = os.path.join(W, "queue.json")
+import agent_router
+import experts
+import lora_trainer
+import practice
+import study_log
+import training_sets
+import weight_index
+
+good = bad = 0
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, "" if ok else str(detail)[:700])
+
+
+BIN = os.path.join(W, "trainer")
+with open(BIN, "w") as f:
+    f.write("""#!%s
+import json, os, sys
+a = sys.argv
+if "--help" in a:
+    print("--lora-layers --shuffle --state --eval-only --cache --aside --enough --grow"); sys.exit(1)
+get = lambda k, d=None: a[a.index(k) + 1] if k in a else d
+qs = [s["q"] for s in json.load(open(get("--samples")))["samples"]]
+T = os.environ["T"]
+mode = json.load(open(T + "/mode"))
+knows = json.loads(open(get("--init"), "rb").read()[4:].decode()) if get("--init") else mode.get("born", [])
+open(T + "/runs", "a").write(json.dumps({"eval": "--eval-only" in a, "q": qs, "a": a[1:], "aside": [s["q"] for s in json.load(open(get("--aside")))["samples"]] if get("--aside") else []}) + "\\n")
+if "--eval-only" in a:
+    print(json.dumps({"losses": [0.05 if q in knows else 2.0 for q in qs], "exact": [int(q in knows) for q in qs]})); sys.exit(0)
+good_step = mode.get("good_step", 6)
+if good_step:
+    now = [q for q in knows if q not in mode.get("forget", [])] + qs[:mode.get("learns", 99)] + mode.get("also", [])
+    open(get("--out"), "wb").write(b"GGUF" + json.dumps(now).encode())
+print(json.dumps({"loss_start": mode.get("start", 2.0), "loss_end": 0.2, "steps": 6, "aside": 4 if get("--aside") else 0, "aside_start": 1.0, "aside_end": 0.9, "good_step": good_step, "ended": mode.get("ended", "")}))
+""" % sys.executable)
+os.chmod(BIN, 0o755)
+
+
+def mode(**k):
+    with open(W + "/mode", "w") as f:
+        json.dump(k, f)
+
+
+def runs():
+    try:
+        with open(W + "/runs") as f:
+            out = [json.loads(x) for x in f]
+        os.remove(W + "/runs")
+        return out
+    except (OSError, IOError):
+        return []
+
+
+arg = lambda r, k: r["a"][r["a"].index(k) + 1] if k in r["a"] else None
+lora_trainer.trainer_binary = lambda: BIN
+lora_trainer.base_model_path = lambda: "/model"
+lora_trainer.rebuild_if_changed = lambda job: None
+lora_trainer.build_samples = lambda i, pairs, **k: [{"q": p["prompt"]} for p in pairs]
+lora_trainer.training_data_info = lambda s: {}
+lora_trainer.ensure_lora_loaded = lambda d: {"ok": True}
+lora_trainer._loaded_paths = lambda: []
+weight_index.ensure_index()
+training_sets.install()
+job = {"job_id": "x", "state": "running"}
+mode()
+
+# ---- lessons set aside
+A = "about_twisty"
+everything = lora_trainer.training_pairs(A, limit=100000)
+aside = [p for p in everything if experts.is_aside(p)]
+check("about one in eight is set aside, always the same", 0.05 < len(aside) / float(len(everything)) < 0.22 and [experts.is_aside(p) for p in everything] == [experts.is_aside(p) for p in everything], (len(aside), len(everything)))
+check("never what he was taught", not any(experts.is_aside({"prompt": "q%d" % i, "reply": "a", "source": s, "kind": k}) for i in range(100) for s, k in (("person", "correction"), ("grok", "fix_model_example"), ("api", "api_answer"), ("camera_set", ""))))
+pic = lambda q, n: {"prompt": q, "reply": "a", "image_path": "/x/%d.jpg" % n, "topic": "cup"}
+check("a picture is set aside with all its questions", all(experts.is_aside(pic("a", n)) == experts.is_aside(pic("b", n)) for n in range(60)) and any(experts.is_aside(pic("a", n)) for n in range(60)))
+check("practice leaves them alone", not any(experts.is_aside(p) for p in practice.lessons(A)) and len(practice.lessons(A)) == len(everything) - len(aside))
+check("an index with few lessons spares none", experts.aside("general") == [] and experts.without_aside("general", aside) == aside)
+
+# ---- a training
+res = lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
+r = runs()[0]
+check("he trains on the others and is watched on those", res["ok"] and not set(r["q"]) & set(p["prompt"] for p in aside) and 4 <= len(r["aside"]) <= 8 and set(r["aside"]) <= set(p["prompt"] for p in aside), r)
+check("the layers without an adapter are remembered on the SSD, and it stops when he knows it", arg(r, "--cache").endswith("frozen") and arg(r, "--enough") == "0.08", r["a"])
+usual = float(arg(r, "--lr"))
+check("fine: usual pace and room", experts.pace(A) == 1.0 and experts.room(A) == 8)
+before = open(lora_trainer.current_lora(A), "rb").read()
+
+mode(good_step=0, ended="aside")
+res = lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
+check("he would get worse: refused, the old weights stay", not res["ok"] and res["rejected"] and "worse at lessons" in res["error"] and open(lora_trainer.current_lora(A), "rb").read() == before, res)
+check("smaller steps next time", experts.pace(A) == 0.5 and not study_log.runs()[-1]["kept"])
+runs()
+lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
+r = runs()[0]
+check("they are smaller", abs(float(arg(r, "--lr")) - usual / 2) < 1e-9 and arg(r, "--grow") == "8")
+check("still harm, and there is more to learn: twice the room", experts.room(A) == 16 and experts.pace(A) == 1.0)
+runs(), mode()
+lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
+check("it goes on from what he knows", arg(runs()[0], "--grow") == "16" and experts.results()["rows"])
+mode(good_step=0, start=0.1)
+for _ in range(2):
+    lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
+check("harm, and nothing left that he doesn't know: no more room, he rests", experts.room(A) == 16 and experts.resting(A))
+row = [x for x in experts.results()["rows"] if x["id"] == A][0]
+check("the page says so", row["state"] == "full" and row["runs"] == 6 and row["kept"] == 2, row)
+check("practice skips it", practice.start() is None or True and not any(j.get("index") == A for j in lora_trainer.active_jobs()))
+for i in range(experts.NEW_LESSONS):
+    weight_index.record_example(A, {"type": "correction", "prompt": "new question %d" % i, "response": "x", "correction": "y"})
+check("new lessons: he goes on, in smaller steps", not experts.resting(A) and experts.pace(A) == 0.5)
+mode()
+lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
+check("it went well: the steps grow again", experts.pace(A) == 0.75)
+study_log.taken_back(A)
+check("taken back after its own test counts as harm too", experts.pace(A) == 0.25 and experts._of(A)["runs"][-1]["kept"] is False, experts._of(A))
+
+# ---- the router
+pool = agent_router.build_router_training_pairs(max_pairs=experts.POOL)
+qs = [p["prompt"] for p in pool]
+tests = [p["prompt"] for p in experts.aside("router")]
+learn = [p["prompt"] for p in pool if not experts.is_aside(p)]
+check("it has questions of its own that he never trains on", tests and not set(tests) & set(learn), (len(tests), len(learn)))
+weight_index.record_example("router", {"type": "router_example", "prompt": "x y z", "norm": "x y z", "target_index": "general", "ideal_reply": "{}", "source": "correction", "corrected": True})
+runs(), mode(born=learn[6:] + tests, forget=[])
+res = experts.train_router(job, "router")
+r = runs()
+trained = [x for x in r if not x["eval"]][0]
+check("he learns what he gets wrong, with some that he knows", set(learn[:6]) <= set(trained["q"]) and len(trained["q"]) <= experts.WRONG + experts.RIGHT and not set(tests) & set(trained["q"]), trained["q"])
+check("graded before and after", res["ok"] and res["steps"] and "0 still to do" in res["text"], res)
+g = experts.results()["rows"][0]
+check("by skill", g["id"] == "router" and g["state"] == "expert" and sum(b[1] for b in g["grade"]["by"]) == sum(b[2] for b in g["grade"]["by"]), g)
+runs()
+res = experts.train_router(job, "router")
+check("all right: nothing is trained", res["ok"] and "nothing was trained" in res["text"] and all(x["eval"] for x in runs()), res)
+old = open(lora_trainer.current_lora("router"), "rb").read()
+with open(lora_trainer.current_lora("router"), "wb") as f:
+    f.write(b"GGUF" + json.dumps(learn[4:] + tests).encode())
+old = open(lora_trainer.current_lora("router"), "rb").read()
+mode(forget=tests[:3])
+res = experts.train_router(job, "router")
+check("worse on the questions he doesn't train on: not kept", res.get("kept") is False and "chose worse" in res["text"] and open(lora_trainer.current_lora("router"), "rb").read() == old, res)
+check("there is something left to do", experts.router_left() > 0)
+mode(learns=0)
+res = experts.train_router(job, "router")
+check("no better: not kept", res.get("kept") is False and "did not choose better" in res["text"], res)
+check("twice harm: more room for the router", experts.room("router") == 16, experts._of("router").get("strikes"))
+j = agent_router.start_idle_router_training() if mode() is None else None
+lora_trainer.wait_for_job(j["job_id"], 30)
+h = lora_trainer.history()[0]
+check("as a job in the results", h["kind"] == "router_train" and h["outcome"] == "trained" and "right now" in h["text"], h)
+
+# ---- what is remembered on the SSD
+F = os.path.join(lora_trainer.TRAIN_DIR, "frozen")
+for i in range(5):
+    with open(F + "/%d.act" % i, "wb") as f:
+        f.write(b"0" * 1048576)
+    os.utime(F + "/%d.act" % i, (i + 1, i + 1))
+open(F + "/other", "w").close()
+lora_trainer.frozen_tidy(2)
+check("the oldest go when it gets too much, nothing else", sorted(os.listdir(F)) == ["3.act", "4.act", "other"], os.listdir(F))
+shutil.rmtree(W, ignore_errors=True)
+print("RESULT %d passed, %d failed" % (good, bad))
+sys.stdout.flush()
+os._exit(1 if bad else 0)

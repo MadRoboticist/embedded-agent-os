@@ -27,6 +27,7 @@
 #include <vector>
 #include <fcntl.h>
 #include <pthread.h>
+#include <utime.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -745,6 +746,76 @@ struct Run {
     int T;
 };
 
+// What enters the lowest layer with an adapter is the same every time for a sample, because the layers below never change.
+// It is kept in RAM and on disk, so that only the first pass ever computes those layers.
+struct Frozen {
+    std::string dir;
+    uint64_t salt;              // the model and the layer
+    size_t ram_left;
+    std::map<uint64_t, std::vector<float> > ram;
+    bool on;
+    int hits, misses;
+    Frozen() : salt(0), ram_left(0), on(false), hits(0), misses(0) {}
+};
+static Frozen g_frozen;
+
+static uint64_t fnv(uint64_t h, const void * p, size_t n) {
+    const unsigned char * c = (const unsigned char *)p;
+    for (size_t i = 0; i < n; i++) h = (h ^ c[i]) * 1099511628211ULL;
+    return h;
+}
+static uint64_t words_hash(uint64_t h, const float * p, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w;
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 1099511628211ULL;
+        h ^= h >> 29;
+    }
+    return h;
+}
+static std::string frozen_file(uint64_t key) {
+    char b[32];
+    snprintf(b, sizeof(b), "/%016llx.act", (unsigned long long)key);
+    return g_frozen.dir + b;
+}
+static bool frozen_get(uint64_t key, std::vector<float> & x) {
+    std::map<uint64_t, std::vector<float> >::iterator it = g_frozen.ram.find(key);
+    if (it != g_frozen.ram.end()) {
+        if (it->second.size() != x.size()) return false;
+        x = it->second;
+        return true;
+    }
+    if (g_frozen.dir.empty()) return false;
+    std::string path = frozen_file(key);
+    FILE * f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::vector<float> got(x.size());
+    uint64_t sum = 0;
+    bool ok = fread(&got[0], sizeof(float), got.size(), f) == got.size() && fread(&sum, sizeof(sum), 1, f) == 1 && fgetc(f) == EOF;
+    fclose(f);
+    if (!ok || sum != words_hash(key, &got[0], got.size())) return false;       // cut off by a power failure
+    utime(path.c_str(), NULL);                                                  // used just now, see frozen_tidy() in lora_trainer.py
+    x.swap(got);
+    return true;
+}
+static void frozen_ram(uint64_t key, const std::vector<float> & x) {
+    size_t n = x.size() * sizeof(float);
+    if (n > g_frozen.ram_left || g_frozen.ram.count(key)) return;
+    g_frozen.ram_left -= n;
+    g_frozen.ram[key] = x;
+}
+static void frozen_put(uint64_t key, const std::vector<float> & x) {
+    frozen_ram(key, x);
+    if (g_frozen.dir.empty()) return;
+    std::string path = frozen_file(key), tmp = path + ".tmp";
+    FILE * f = fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    uint64_t sum = words_hash(key, &x[0], x.size());
+    bool ok = fwrite(&x[0], sizeof(float), x.size(), f) == x.size() && fwrite(&sum, sizeof(sum), 1, f) == 1;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) unlink(tmp.c_str());
+}
+
 static void forward(Model & m, const std::vector<int> & toks, Run & run,
                     const float * img_emb = NULL, int n_img = 0, int img_pos = 0) {
     int NT = (int)toks.size();
@@ -781,7 +852,16 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run,
     int QD = NH * HD, KVD = NKV * HD;
     int grp = NH / NKV;
     float ascale = 1.0f / sqrtf((float)HD);
-    for (int il = 0; il < m.n_layer; il++) {
+    bool frozen = g_frozen.on && m.min_lora_layer > 0;
+    uint64_t fkey = 0;
+    int first_layer = 0;
+    if (frozen) {
+        fkey = words_hash(g_frozen.salt ^ (uint64_t)T, &run.x[0], run.x.size());
+        if (frozen_get(fkey, run.x)) { first_layer = m.min_lora_layer; g_frozen.hits++; frozen_ram(fkey, run.x); }
+        else g_frozen.misses++;
+    }
+    for (int il = first_layer; il < m.n_layer; il++) {
+        if (frozen && il == m.min_lora_layer && first_layer == 0) frozen_put(fkey, run.x);
         Layer & L = m.layers[il];
         // Layers below the lowest LoRA layer are frozen and never reached by
         // backward(), so their activations are not needed. Compute into scratch
@@ -1449,7 +1529,14 @@ static void adamw(std::vector<float> & p, std::vector<float> & g, std::vector<fl
     }
 }
 
-static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<double> & each) {
+// -ffast-math takes isnan() away
+static bool is_number(double v) {
+    uint64_t b;
+    memcpy(&b, &v, 8);
+    return ((b >> 52) & 0x7ff) != 0x7ff;
+}
+// exact: whether he would answer exactly this, word for word, if he always takes the likeliest one
+static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<double> & each, std::vector<int> * exact = NULL) {
     double tot = 0;
     int n = 0;
     for (size_t i = 0; i < samples.size(); i++) {
@@ -1461,6 +1548,7 @@ static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<do
         std::vector<float> lg(m.n_vocab);
         double tot0 = tot;
         int n0 = n;
+        bool all = true;
         for (int t = 0; t + 1 < T; t++) {
             if (t + 1 < eff_lf) continue;
             logits_at(m, &run.xf[(size_t)t * m.n_embd], &lg[0]);
@@ -1468,10 +1556,12 @@ static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<do
             for (int v = 1; v < m.n_vocab; v++) if (lg[v] > mx) mx = lg[v];
             double sum = 0;
             for (int v = 0; v < m.n_vocab; v++) sum += exp((double)lg[v] - mx);
+            if (lg[sm.toks[(t + 1) - sm.n_img]] < mx) all = false;
             tot += -(((double)lg[sm.toks[(t + 1) - sm.n_img]] - mx) - log(sum));
             n++;
         }
         each.push_back(n > n0 ? (tot - tot0) / (n - n0) : 0);
+        if (exact) exact->push_back(all ? 1 : 0);
     }
     return n ? tot / n : 0;
 }
@@ -1507,6 +1597,13 @@ static void usage() {
         "  --progress FILE      write JSON progress after each step\n"
         "  --state FILE         on SIGTERM save the last finished step here and exit 75;\n"
         "                       continue from it if it exists\n"
+        "  --cache DIR          remember there what enters the lowest layer with an adapter (never changes)\n"
+        "  --cache-mb N         and up to N MB of it in RAM (default 128)\n"
+        "  --aside FILE         samples not to train on: keep the last weights that are not worse on them,\n"
+        "                       and stop when they got worse twice in a row\n"
+        "  --watch N            look at them every N steps\n"
+        "  --enough F           stop after a pass with an average loss of at most F\n"
+        "  --grow N             give the existing LoRA rank N without changing what it does\n"
         "  --eval-only          only report the loss with the given weights, in all and of each sample\n");
 }
 
@@ -1561,6 +1658,8 @@ struct TrainState {
     double loss_start, last_loss, pass_sum, prev_pass_avg, pass1_avg;
     int pass_count, pass_cur;
     long elapsed;
+    double aside_start, aside_low, aside_good;
+    int good_step, bad_looks, looked;
 };
 
 static const int EXIT_STOPPED = 75;
@@ -1590,7 +1689,7 @@ static bool save_state() {
     if (!f) return false;
     TrainState st = g_stop.st;
     st.elapsed = (long)(time(NULL) - g_stop.t0);
-    bool ok = fwrite("TX1STAT1", 1, 8, f) == 8 && fwrite(&g_stop.key, sizeof(g_stop.key), 1, f) == 1 &&
+    bool ok = fwrite("TX1STAT2", 1, 8, f) == 8 && fwrite(&g_stop.key, sizeof(g_stop.key), 1, f) == 1 &&
               fwrite(&st, sizeof(st), 1, f) == 1;
     std::vector<std::vector<float> *> v;
     state_vectors(*g_stop.m, v);
@@ -1606,7 +1705,7 @@ static bool load_state(Model & m, const std::string & path, uint64_t key, TrainS
     char magic[8];
     uint64_t k = 0;
     TrainState got;
-    bool ok = fread(magic, 1, 8, f) == 8 && memcmp(magic, "TX1STAT1", 8) == 0 &&
+    bool ok = fread(magic, 1, 8, f) == 8 && memcmp(magic, "TX1STAT2", 8) == 0 &&
               fread(&k, sizeof(k), 1, f) == 1 && k == key && fread(&got, sizeof(got), 1, f) == 1;
     std::vector<std::vector<float> *> v;
     state_vectors(m, v);
@@ -1635,10 +1734,22 @@ static void * stop_thread(void *) {
     _exit(EXIT_STOPPED);
 }
 
-static uint64_t fnv(uint64_t h, const void * p, size_t n) {
-    const unsigned char * c = (const unsigned char *)p;
-    for (size_t i = 0; i < n; i++) h = (h ^ c[i]) * 1099511628211ULL;
-    return h;
+// More room for what it can learn: the adapter does exactly the same as before, and the new part starts at nothing.
+static void grow_lora(Model & m, int rank, int more) {
+    for (size_t i = 0; i < m.loras.size(); i++) {
+        LoRA & lo = m.loras[i];
+        float bound = 1.0f / sqrtf((float)lo.in);
+        size_t had = lo.A.size();
+        lo.A.resize((size_t)more * lo.in);
+        for (size_t j = had; j < lo.A.size(); j++) lo.A[j] = (frand() * 2 - 1) * bound;
+        std::vector<float> B((size_t)lo.out * more, 0.f);
+        for (int64_t o = 0; o < lo.out; o++) memcpy(&B[(size_t)o * more], &lo.B[(size_t)o * rank], (size_t)rank * sizeof(float));
+        lo.B.swap(B);
+        lo.r = more;
+        lo.gA.assign(lo.A.size(), 0.f); lo.gB.assign(lo.B.size(), 0.f);
+        lo.mA.assign(lo.A.size(), 0.f); lo.vA.assign(lo.A.size(), 0.f);
+        lo.mB.assign(lo.B.size(), 0.f); lo.vB.assign(lo.B.size(), 0.f);
+    }
 }
 
 int main(int argc, char ** argv) {
@@ -1646,6 +1757,9 @@ int main(int argc, char ** argv) {
     int rank = 8, steps = 12, accum = 4, max_tokens = 256, threads = 0, lora_layers = 0;
     float alpha = -1, lr = 2e-4f;
     bool eval_only = false;
+    std::string aside_path;
+    int watch = 0, grow = 0, cache_mb = 128;
+    float enough = 0;
     bool top = false;
     bool shuffle_samples = true;
     for (int i = 1; i < argc; i++) {
@@ -1667,6 +1781,12 @@ int main(int argc, char ** argv) {
         else if (a == "--seed") { rng_state = (uint64_t)atoll(v.c_str()) | 1; i++; }
         else if (a == "--progress") { progress = v; i++; }
         else if (a == "--state") { state_path = v; i++; }
+        else if (a == "--aside") { aside_path = v; i++; }
+        else if (a == "--watch") { watch = atoi(v.c_str()); i++; }
+        else if (a == "--enough") { enough = (float)atof(v.c_str()); i++; }
+        else if (a == "--grow") { grow = atoi(v.c_str()); i++; }
+        else if (a == "--cache") { g_frozen.dir = v; g_frozen.on = true; i++; }
+        else if (a == "--cache-mb") { cache_mb = atoi(v.c_str()); i++; }
         else if (a == "--shuffle") { shuffle_samples = true; }
         else if (a == "--no-shuffle") { shuffle_samples = false; }
         else if (a == "--eval-only") { eval_only = true; }
@@ -1733,6 +1853,13 @@ int main(int argc, char ** argv) {
         rank = load_existing_lora(m, init, &init_alpha);
         resumed = true;
         if (init_alpha > 0) alpha = init_alpha;
+        if (alpha <= 0) alpha = (float)rank;
+        if (grow > rank && grow <= 64) {
+            grow_lora(m, rank, grow);
+            alpha = alpha * grow / rank;            // the scale, alpha / rank, stays
+            fprintf(stderr, "tx1-lora-train: rank %d -> %d\n", rank, grow);
+            rank = grow;
+        }
     }
     if (alpha <= 0) alpha = (float)rank;
     m.rank = rank;
@@ -1753,6 +1880,15 @@ int main(int argc, char ** argv) {
                 m.loras.size(), m.min_lora_layer, hi, m.n_layer);
     }
 
+    if (g_frozen.on) {
+        struct stat st;
+        memset(&st, 0, sizeof(st));
+        stat(model.c_str(), &st);
+        long long what[4] = {(long long)st.st_size, (long long)st.st_mtime, m.min_lora_layer, m.n_embd};
+        g_frozen.salt = fnv(14695981039346656037ULL, what, sizeof(what));
+        g_frozen.ram_left = (size_t)(cache_mb > 0 ? cache_mb : 0) * 1048576;
+        if (!g_frozen.dir.empty()) mkdir(g_frozen.dir.c_str(), 0755);
+    }
     std::vector<Sample> samples = load_samples(samples_path, max_tokens, m.n_embd);
     if (samples.empty()) die("no usable training samples");
     fprintf(stderr, "tx1-lora-train: %zu samples, rank=%d alpha=%.2f lr=%g steps=%d resumed=%s targets=%s\n",
@@ -1761,13 +1897,21 @@ int main(int argc, char ** argv) {
     if (top) { print_top(m, samples); return 0; }
     if (eval_only) {
         std::vector<double> each;
-        double ev = eval_loss(m, samples, each);
+        std::vector<int> exact;
+        double ev = eval_loss(m, samples, each, &exact);
         printf("{\"loss\": %.5f, \"samples\": %zu, \"resumed\": %s, \"losses\": [", ev, samples.size(), resumed ? "true" : "false");
         for (size_t i = 0; i < each.size(); i++) printf(i ? ", %.4f" : "%.4f", each[i]);
+        printf("], \"exact\": [");
+        for (size_t i = 0; i < exact.size(); i++) printf(i ? ", %d" : "%d", exact[i]);
         printf("]}\n");
         return 0;
     }
 
+    // Lessons that he does not train on are looked at now and then. The weights are kept only as long as those don't suffer.
+    std::vector<Sample> aside;
+    if (!aside_path.empty()) aside = load_samples(aside_path, max_tokens, m.n_embd);
+    if (watch < 1) watch = 1;
+    const char * ended = "";
     double loss_start = -1.0;
     double last_loss = 0.0;
     char pb[1024];
@@ -1777,6 +1921,8 @@ int main(int argc, char ** argv) {
     int pass_cur = 1;
     double prev_pass_avg = -1.0;
     double pass1_avg = -1.0;
+    double aside_start = -1.0, aside_low = -1.0, aside_good = -1.0;
+    int good_step = 0, bad_looks = 0, looked = 0;
     std::vector<size_t> order(samples.size());
     for (size_t i = 0; i < samples.size(); i++) order[i] = i;
     uint64_t shuf_seed = rng_state;
@@ -1800,19 +1946,22 @@ int main(int argc, char ** argv) {
     int first_step = 1;
     if (!state_path.empty()) {
         uint64_t key = 14695981039346656037ULL;
-        std::string all = read_file(samples_path) + model + "|" + init;
+        std::string all = read_file(samples_path) + model + "|" + init + (aside_path.empty() ? "" : read_file(aside_path));
         for (size_t i = 0; i < m.loras.size(); i++) all += "|" + m.loras[i].name;
         key = fnv(key, all.data(), all.size());
-        int ints[5] = {rank, steps, accum, max_tokens, shuffle_samples ? 1 : 0};
-        float floats[2] = {alpha, lr};
+        int ints[6] = {rank, steps, accum, max_tokens, shuffle_samples ? 1 : 0, watch};
+        float floats[3] = {alpha, lr, enough};
         key = fnv(fnv(key, ints, sizeof(ints)), floats, sizeof(floats));
         TrainState st = TrainState();
+        st.aside_start = st.aside_low = st.aside_good = -1.0;
         if (load_state(m, state_path, key, st)) {
             first_step = st.step + 1;
             cursor = (size_t)st.step * (size_t)accum;
             loss_start = st.loss_start; last_loss = st.last_loss;
             pass_sum = st.pass_sum; pass_count = st.pass_count; pass_cur = st.pass_cur;
             prev_pass_avg = st.prev_pass_avg; pass1_avg = st.pass1_avg;
+            aside_start = st.aside_start; aside_low = st.aside_low; aside_good = st.aside_good;
+            good_step = st.good_step; bad_looks = st.bad_looks; looked = st.looked;
             t0 -= st.elapsed;
             fprintf(stderr, "tx1-lora-train: continuing after step %d/%d\n", st.step, steps);
         }
@@ -1820,6 +1969,31 @@ int main(int argc, char ** argv) {
         g_stop.key = key; g_stop.t0 = t0; g_stop.st = st; g_stop.m = &m;
         pthread_mutex_unlock(&g_stop.lock);
     }
+    if (!aside.empty() && aside_start < 0) {
+        std::vector<double> each;
+        aside_start = aside_low = aside_good = eval_loss(m, aside, each);
+        fprintf(stderr, "tx1-lora-train: %zu lessons set aside, loss %.4f\n", aside.size(), aside_start);
+        pthread_mutex_lock(&g_stop.lock);
+        g_stop.st.aside_start = aside_start; g_stop.st.aside_low = aside_low; g_stop.st.aside_good = aside_good;
+        pthread_mutex_unlock(&g_stop.lock);
+    }
+    // Returns false when training should end, because it got worse twice in a row.
+    auto look = [&](int at) {
+        std::vector<double> each;
+        double now = eval_loss(m, aside, each);
+        bool good = is_number(now) && now <= aside_low * 1.03 + 0.01;
+        if (good) {
+            write_lora(m, out, alpha);                      // the last good one, also if it is stopped after this
+            good_step = at; aside_good = now; bad_looks = 0;
+            if (now < aside_low) aside_low = now;
+        } else bad_looks++;
+        looked = at;
+        fprintf(stderr, "tx1-lora-train: set aside: loss %.4f after step %d, %s\n", now, at, good ? "kept" : "worse");
+        pthread_mutex_lock(&g_stop.lock);
+        g_stop.st.aside_low = aside_low; g_stop.st.aside_good = aside_good; g_stop.st.good_step = good_step; g_stop.st.bad_looks = bad_looks; g_stop.st.looked = looked;
+        pthread_mutex_unlock(&g_stop.lock);
+        return bad_looks < 2;
+    };
     for (step = first_step; step <= steps; step++) {
         double step_loss = 0;
         for (int a = 0; a < accum; a++) {
@@ -1903,12 +2077,19 @@ int main(int argc, char ** argv) {
                  prev_pass_avg, pass1_avg, gn, lr,
                  rank, alpha, (long)(time(NULL) - t0));
         write_progress(progress, pb);
+        bool learned = enough > 0 && cursor / samples.size() > (cursor - accum) / samples.size() && prev_pass_avg >= 0 && prev_pass_avg <= enough;
+        if (!aside.empty() && (step % watch == 0 || step == steps || learned) && !look(step)) { ended = "aside"; break; }
+        if (learned) { ended = "enough"; break; }
     }
     double loss_end = last_loss;
-    write_lora(m, out, alpha);
+    if (step > steps) step = steps;
+    if (!aside.empty() && !*ended && looked < step) look(step);      // it was stopped during the last look
+    if (aside.empty()) { write_lora(m, out, alpha); good_step = step; }
+    fprintf(stderr, "tx1-lora-train: lower layers computed %d times, remembered %d times\n", g_frozen.misses, g_frozen.hits);
     printf("{\"ok\": true, \"out\": \"%s\", \"steps\": %d, \"rank\": %d, \"alpha\": %.3f, \"lr\": %g, "
-           "\"samples\": %zu, \"resumed\": %s, \"loss_start\": %.5f, \"loss_end\": %.5f, \"seconds\": %ld, \"lora_tensors\": %zu}\n",
-           json_escape(out).c_str(), steps, rank, alpha, lr, samples.size(), resumed ? "true" : "false",
-           loss_start, loss_end, (long)(time(NULL) - t0), m.loras.size() * 2);
+           "\"samples\": %zu, \"resumed\": %s, \"loss_start\": %.5f, \"loss_end\": %.5f, \"seconds\": %ld, \"lora_tensors\": %zu, "
+           "\"aside\": %zu, \"aside_start\": %.5f, \"aside_end\": %.5f, \"good_step\": %d, \"ended\": \"%s\"}\n",
+           json_escape(out).c_str(), step, rank, alpha, lr, samples.size(), resumed ? "true" : "false",
+           loss_start, loss_end, (long)(time(NULL) - t0), m.loras.size() * 2, aside.size(), aside_start, aside_good, good_step, ended);
     return 0;
 }
