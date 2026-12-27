@@ -301,6 +301,7 @@ class DriveRecorder(object):
         self._upgrade()
         self._check_trained()
         self._queue_again()
+        self._give_back()
         self._tidy()
         self._want = bool(self.queued())
         self._thread = threading.Thread(target=self._run, name="drive-recorder")
@@ -348,6 +349,16 @@ class DriveRecorder(object):
                 self._mark(p, "QUEUED", True)
                 self._result(p, "")
         self._save(encoder_fixed=True)
+
+    def _give_back(self):
+        """Once: older versions threw out training after a test that could not tell. Those drives get another chance."""
+        if self._settings.get("given_back"):
+            return
+        for p in self._paths():
+            if self._state(p) == "new" and "made him worse" in self._result_of(p):
+                self._mark(p, "QUEUED", True)
+                self._result(p, "")
+        self._save(given_back=True)
 
     def _check_trained(self):
         """Older versions also marked drives as trained when the training was not kept. Without any adapter none of them is."""
@@ -1019,6 +1030,7 @@ class DriveRecorder(object):
         for p in new if kept or unclear else []:         # they are true either way, and take part next time
             weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving",
                                              "ideal_reply": p["reply"], "image_embs": p["image_embs"]})
+        import experts
         res.update(ok=True, lessons=len(new), kept=kept, outcome="trained" if kept else "unclear" if unclear else "rejected")
         did = "%d driving moments of %d" % (len(new), len(found) + len(told)) + (" and %d from earlier drives" % len(old) if old else "")
         if res.get("steps"):
@@ -1027,7 +1039,10 @@ class DriveRecorder(object):
             did += ", error %.2f -> %.2f" % (res["loss_start"], res["loss_end"])
         res["text"] = "%s: %s." % ("Trained and in use" if kept else "Trained, but not in use, because %s. The old weights stay, and these moments stay among his lessons" % why if unclear else
                                    "Trained, but not kept, because %s. " % why + ("What he learned before stays in use" if any(map(self._learned, sessions)) else "The drives are back under New drives"), did)
+        res["text"] += experts.said_learning(res)
         if verdict:
+            if kept:
+                verdict["odds"] = verdict["got"]
             res["text"] += self._said(dict(verdict, used=kept)) + exam[3] + self._who_leads(exam, verdict["odds"], learn)
         elif kept:
             res["text"] += " Not tested yet: " + ("his test drives show only one kind of move." if tests else "that starts with %d drives." % TEST_EVERY)
@@ -1082,7 +1097,8 @@ class DriveRecorder(object):
         if judge.grade(tests, now) is None:
             return None
         v = judge.compare(tests, plain, now) if had else None
-        if v and v["is"] == "worse":
+        import experts
+        if v and v["is"] == "worse" and not experts.still_learning(INDEX):
             return plan, plain, True, " What he had learned before did clearly worse than no training at all, so he started again from nothing."
         return plan, now, False, ""
 
@@ -1097,11 +1113,11 @@ class DriveRecorder(object):
                 return "stopped"
             v = judge.compare(exam[0]["tests"], exam[1], got)
             if v is None:
-                return judge.Undecided("the tests could not be done")
+                return judge.Broken("the new weights give no usable answers")
             v["danger"] = judge.danger(exam[0]["tests"], exam[1]), judge.danger(exam[0]["tests"], got)
             verdict.update(v)
             why = judge.refuse(v)
-            verdict["odds"] = exam[1] if why else got
+            verdict["got"], verdict["odds"] = got, exam[1] if why else got
             return why
         return check
 
@@ -1139,8 +1155,9 @@ class DriveRecorder(object):
 
     def contest_due(self):
         """Are the weights he has the best he could have? Once he has many more lessons, new ones from nothing compete with them."""
+        import experts
         if self._path is not None or not lora_trainer.current_lora(INDEX) or not lora_trainer.trainer_binary() or lora_trainer.queue_held() or \
-                self._jobs("queued", "running") or any(j.get("kind") == CONTEST for j in lora_trainer.active_jobs()):
+                experts.still_learning(INDEX) or self._jobs("queued", "running") or any(j.get("kind") == CONTEST for j in lora_trainer.active_jobs()):
             return False
         n = len(self._contest_lessons())
         if n < CONTEST_EVERY or n - (self._settings.get("contest") or 0) < CONTEST_EVERY or time.time() < (self._settings.get("contest_wait") or 0):

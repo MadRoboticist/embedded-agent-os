@@ -233,6 +233,7 @@ def _round(job, subject):
                 weight_index.record_example(INDEX, {"type": "web_learn_example", "source": "web_caption", "topic": subject, "prompt": q, "ideal_reply": a,
                                                     "image_path": p["path"], "caption": p.get("caption")})
     say(job, "Training on %d pictures labeled \"%s\"..." % (len(learn), subject))
+    import experts
     verdict = {}
 
     def check(adapter):                 # before the new weights are used, so nothing has to be undone
@@ -240,7 +241,7 @@ def _round(job, subject):
         after = judge.odds(plan, adapter, job)
         v = judge.compare(judged, before, after) if after is not None else None
         if v is None:
-            return "stopped" if after is None else judge.Undecided("the tests could not be done")
+            return "stopped" if after is None else judge.Broken("the new weights give no usable answers")
         verdict.update(v)
         return judge.refuse(v)
 
@@ -252,7 +253,7 @@ def _round(job, subject):
     _write(tests=(old + [t for t in new if t["q"] == NAME_IT])[-40:])
     job["outcome"] = "trained" if res.get("ok") else "unclear" if res.get("undecided") else "rejected"
     return "%s: %s%s" % (subject, "The new training is in use." if res.get("ok") else "The new training was not kept, because %s." % str(res.get("error")).replace("new LoRA rejected: ", ""),
-                         " " + judge.words(verdict) if verdict else "")
+                         (" " + judge.words(verdict) if verdict else "") + experts.said_learning(res))
 
 
 def undo_untested():

@@ -8,6 +8,8 @@ when they got worse twice (overfitting) or when there is nothing left to learn. 
   room   the rank of the adapter, how much it can hold: doubled, up to 32, when it is full, so when even careful training
          does harm while there is something it doesn't know. What it knows stays exactly the same.
   rest   when more room is no use either: no more training by himself until it has other lessons.
+  hours  how long it may learn before any training can be thrown out. Until then everything is kept and built on, whatever
+         the tests say, unless the numbers themselves broke. Only training that is in the weights counts.
 The router is graded question by question before and after, and learns only from what it gets wrong.
 experts.json. Python 3.6. Test: test_experts.py"""
 import hashlib
@@ -27,6 +29,7 @@ SLOWEST, STRIKES, NEW_LESSONS = 0.25, 2, 8
 ENOUGH = 0.08                           # mean loss of a pass: he knows these by heart, more would be overfitting
 POOL, WRONG, RIGHT = 64, 16, 8          # the router: questions to grade, and to learn from
 KNOWS_ROUTE = 0.1                       # with a trainer that can't tell whether an answer is exactly right
+HOURS, ROUTER_HOURS, MOST_HOURS = 10.0, 1.0, 500.0      # the router trains for minutes, and every chat depends on it
 _LOCK = threading.RLock()
 
 
@@ -60,6 +63,36 @@ def _of(index_id):
 
 def pace(index_id):
     return _of(index_id).get("pace") or 1.0
+
+
+def hours(index_id):
+    """(hours of training in his weights, hours he may learn before any can be thrown out)"""
+    want = _of(index_id).get("hours")
+    want = want if want is not None else ROUTER_HOURS if index_id == "router" else HOURS
+    return sum(r["seconds"] for r in study_log.runs() if r["index"] == index_id and r["kept"] and not r.get("trial")) / 3600.0, want
+
+
+def still_learning(index_id):
+    done, want = hours(index_id)
+    return done < want
+
+
+def set_hours(data):
+    index_id = (weight_index.get_index(data.get("id")) or {}).get("id") if data.get("id") != "router" else "router"
+    try:
+        want = float(data.get("hours"))
+    except (TypeError, ValueError):
+        want = -1.0
+    if not index_id or not 0 <= want <= MOST_HOURS:
+        return {"ok": False, "error": "Enter hours from 0 to %d." % MOST_HOURS}
+    _change(index_id, hours=want)
+    return {"ok": True}
+
+
+def said_learning(res):
+    """For the result of a training that was kept although its test spoke against it."""
+    l = res.get("learning")
+    return " The test spoke against it (%s), but it is kept: he has had %.1f of the %g hours he gets to learn this before anything is thrown out." % (l["why"], l["hours"], l["of"]) if l else ""
 
 
 def room(index_id):
@@ -160,7 +193,7 @@ def taken_back(index_id):
 def resting(index_id):
     """Whether training it by himself is no use now."""
     s = _of(index_id)
-    if s.get("rest") is None:
+    if s.get("rest") is None or still_learning(index_id):
         return False
     if len(_lessons(index_id)) - s["rest"] < NEW_LESSONS:
         return True
@@ -218,11 +251,11 @@ def train_router(job, reason):
             return "stopped"
         r = [x or 0 for x in _right(*now)]
         a, b, c = sum(r[:len(batch)]), sum(r[len(batch):len(batch) + len(held)]), sum(r[len(batch) + len(held):])
+        after[:] = [r, a, b, c]
         if c < was_tests - 1:
             return "he chose worse on questions he does not train on (%d right before, %d after)" % (was_tests, c)
         if a <= len(held) - b:
             return "he did not choose better (%d put right, %d that were right went wrong)" % (a, len(held) - b)
-        after[:] = [r, a, b, c]
         return ""
 
     res = lora_trainer.run_training("router", pairs=batch + held, job=job, reason=reason, check=check)
@@ -236,7 +269,7 @@ def train_router(job, reason):
         final = [now.get(id(p), v) for p, v in zip(learn + tests, right)]
         left = sum(v == 0 for v in final[:len(learn)])
         _change("router", grade={"at": time.time(), "by": _by_target(learn + tests, final), "tests": [c, len(tests)], "left": left})
-        res["text"] = "Choosing the right skill: %d of the %d he got wrong are right now, %d still to do. On %d questions he never trains on: %d right before, %d after." % (a, len(batch), left, len(tests), was_tests, c)
+        res["text"] = "Choosing the right skill: %d of the %d he got wrong are right now, %d still to do. On %d questions he never trains on: %d right before, %d after." % (a, len(batch), left, len(tests), was_tests, c) + said_learning(res)
     return res
 
 
@@ -261,7 +294,7 @@ def results():
         share = sum(v[0] for v in g["by"].values()) / float(max(1, sum(v[1] for v in g["by"].values()))) if g else k["known"] / float(k["lessons"]) if k else None
         state = "full" if s.get("rest") is not None and n - s["rest"] < NEW_LESSONS else "new" if not runs and not g else "careful" if s.get("strikes") else "expert" if share is not None and share >= 0.9 else "learning"
         watched = [r for r in runs if r.get("aside")]
-        rows.append({"id": i, "name": "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:], "lessons": n, "aside": len(aside(i)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "",
+        rows.append({"id": i, "name": "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:], "lessons": n, "aside": len(aside(i)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)],
                      "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
                      "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
                      "grade": {"by": [[study_log._name(t)[:1].upper() + study_log._name(t)[1:]] + v for t, v in sorted(g["by"].items())], "tests": g["tests"], "left": g["left"]} if g else None})

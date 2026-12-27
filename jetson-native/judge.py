@@ -31,6 +31,10 @@ def _path_of(tokens, others):
     return n
 
 
+class Broken(str):
+    """The new weights give no usable answers. Never used, however little he has trained."""
+
+
 def plan(index_id, tests):
     """The fewest looks that show how likely every answer is. A test that does not fit in his memory gets None."""
     samples, out = [], []

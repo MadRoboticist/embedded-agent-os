@@ -380,6 +380,8 @@ rebuild, lora_trainer.rebuild_if_changed = lora_trainer.rebuild_if_changed, lamb
 real_odds, HOW = judge.odds, {None: .25, "old": .4}
 judge.plan = lambda index, tests: {"tests": tests}
 judge.odds = lambda p, adapter, job=None: None if HOW[adapter] is None else odds_of(p["tests"], HOW[adapter]) if not callable(HOW[adapter]) else HOW[adapter](p["tests"])
+import experts
+experts.HOURS = 0
 undone = []
 lora_trainer.set_aside_lora = lambda i: undone.append("aside")
 lora_trainer.rollback_lora = lambda i: undone.append("back")
@@ -452,6 +454,32 @@ rec._mark(drives[0], "QUEUED", True)
 rec.train(j)
 check("stopped while he is tested: it stays queued", rec._state(drives[0]) == "queued" and not j.get("outcome"), (rec._state(drives[0]), j))
 rec._exam = exam
+
+# ---- before he has had his hours
+experts.HOURS = 10
+HOW["old"] = .05
+forget()
+n = len(starts)
+res3 = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
+check("old weights are not thrown out early either", not starts[-1] and len(starts) == n + 1, res3)
+check("no contest yet", not rec.contest_due())
+experts.HOURS = 0
+HOW["old"] = .4
+back = [p for p in drives if p not in held][0]
+rec._settings.pop("given_back", None)
+rec._result(back, "Trained, but it made him worse, so it was not kept.")
+was = [os.path.exists(os.path.join(back, m)) for m in ("QUEUED", "TRAINED")]
+for m in ("QUEUED", "TRAINED"):
+    rec._mark(back, m, False)
+rec._give_back()
+check("drives that an older version threw out are queued again", rec._state(back) == "queued" and not rec._result_of(back))
+rec._mark(back, "QUEUED", False)
+rec._result(back, "it made him worse")
+rec._give_back()
+check("only once", rec._state(back) == "new")
+for m, on in zip(("QUEUED", "TRAINED"), was):
+    rec._mark(back, m, on)
+rec._result(back, "")
 
 # ---- new weights from nothing compete with the ones he has
 bin0, lora_trainer.trainer_binary = lora_trainer.trainer_binary, lambda: "x"

@@ -89,6 +89,37 @@ check("a picture is set aside with all its questions", all(experts.is_aside(pic(
 check("practice leaves them alone", not any(experts.is_aside(p) for p in practice.lessons(A)) and len(practice.lessons(A)) == len(everything) - len(aside))
 check("an index with few lessons spares none", experts.aside("general") == [] and experts.without_aside("general", aside) == aside)
 
+# ---- first learn, then judge
+G = "general"
+some = [{"prompt": "g%d" % i, "reply": "x", "source": "person"} for i in range(8)]
+check("10 hours for a skill, 1 for the router", experts.hours(G) == (0, 10.0) and experts.hours("router")[1] == 1.0 and experts.still_learning(G))
+no = lambda adapter: "he got worse at the tests"
+res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=no)
+check("early training is kept, whatever the test says", res["ok"] and res["learning"]["why"] == "he got worse at the tests" and lora_trainer.current_lora(G) and "but it is kept" in experts.said_learning(res), res)
+res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=no)
+check("and the next one builds on it", res["ok"] and "--init" in runs()[-1]["a"], res)
+check("no harm is noted", experts.pace(G) == 1.0 and not experts._of(G).get("strikes"))
+lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
+check("nothing in the trainer can refuse it either", "--aside" not in runs()[-1]["a"])
+import judge
+res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=lambda a: judge.Broken("no usable answers"))
+check("broken weights are never used", res.get("rejected"), res)
+res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=lambda a: "stopped")
+check("nor a test that was stopped", not res["ok"], res)
+study_log._append({"id": "long", "at": 1, "index": G, "seconds": 9.9 * 3600, "parts": [["a", "b", 1.0]]})
+check("hours that were thrown out don't count", experts.hours(G)[0] < 0.1)
+study_log._append({"kept": "long"})
+check("those in his weights do", 9.8 < experts.hours(G)[0] < 10 and experts.still_learning(G))
+check("the hours can be set", experts.set_hours({"id": G, "hours": "9.5"})["ok"] and not experts.still_learning(G))
+res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=no)
+check("from then on the test decides", res.get("rejected"), res)
+check("only sensible ones", not any(experts.set_hours(d)["ok"] for d in ({"id": G, "hours": -1}, {"id": G, "hours": "x"}, {"id": G, "hours": "nan"}, {"id": G, "hours": 9999}, {"id": "nope", "hours": 1}, {})))
+os.remove(lora_trainer.current_lora(A))
+os.remove(experts._path())
+os.remove(study_log.path())
+experts.HOURS = experts.ROUTER_HOURS = 0       # the rest is about what comes after
+runs()
+
 # ---- a training
 res = lora_trainer.run_training(A, pairs=everything[:40], job=job, reason="x")
 r = runs()[0]

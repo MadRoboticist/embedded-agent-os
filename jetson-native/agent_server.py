@@ -495,6 +495,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
+        if path == "/api/train/experts":
+            self._json(experts.set_hours(data))
+            return
         if path == "/api/train/exam":
             job = exam.start(idle=False)
             self._json({"ok": bool(job), "error": None if job else "An exam is waiting or running already."})

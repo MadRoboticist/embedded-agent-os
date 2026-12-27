@@ -1614,10 +1614,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     elif "web_learn" in (reason or "").lower():
         pairs = mix_replay_pairs(index_id, pairs)
     import experts
+    learning = not trial and experts.still_learning(index_id)
     aside = []
     if not trial:
         pairs = experts.without_aside(index_id, pairs)
-        if _trainer_supports_flag(binary, "--aside"):
+        if _trainer_supports_flag(binary, "--aside") and not learning:      # with these it may refuse to give any weights
             aside = embed_pictures(experts.aside(index_id), job)
     pairs = embed_pictures(pairs, job)
     if stop_requested(job):
@@ -1839,10 +1840,15 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     if stop_requested(job):
         return _canceled_result(index_id)
     bad = "he got worse at lessons of this skill that he does not train on" if harm else \
-        divergence_reason(summary.get("loss_start"), summary.get("loss_end")) or (check(out_tmp) if check else "")
+        divergence_reason(summary.get("loss_start"), summary.get("loss_end"))
+    import judge
+    against = ""
+    if not bad and check:
+        bad = check(out_tmp)
+        if bad and learning and bad != "stopped" and not isinstance(bad, judge.Broken):       # too early to throw anything out: he builds on it
+            against, bad = str(bad), ""
     if stop_requested(job):
         return _canceled_result(index_id)
-    import judge
     if not trial and not (fresh and bad):       # a fresh start that lost says nothing about the weights he has
         experts.learned(index_id, summary, bad, reason, harm=not isinstance(bad, judge.Undecided))
     if bad:
@@ -1897,6 +1903,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         "loaded_by_server": loaded,
         "reason": reason,
     }
+    if against:
+        done, want = experts.hours(index_id)
+        result["learning"] = {"why": against, "hours": done, "of": want}
     result.update(data_info)
     final_step = (job.get("step") if job else None) or summary.get("steps") or hp["steps"]
     # Use the trainer's own step clock only (not saving / reloading time).
