@@ -85,6 +85,7 @@ MAX_MB = _env_int("ROBOT_RECORD_MAX_MB", 4000, 50)
 KEPT_FOR_TESTS = "Not trained on: kept to test him, as one drive in four is."
 RETRY_S, RETRIES, MEMORY_WAIT_S = 600, 3, 20       # when there was no memory for the picture encoder
 MAX_LESSONS = _env_int("ROBOT_LESSONS", 24, 4)
+MORE_LEAST, MORE_REST_S = 4, 86400     # moves left in a drive to go back to it when idle; how long to leave it after that failed
 
 
 # ----------------------------------------------------------------- lessons
@@ -263,6 +264,7 @@ class DriveRecorder(object):
         self._began = self._active_at = 0.0
         self._count = self._moving = 0
         self._want = False          # drives are marked QUEUED but have no job yet
+        self._more_at = 0.0                     # nothing was left to learn: not before this
         self._later, self._tries = 0.0, {}      # not before this; failed for lack of memory, by drive
         self._checked = 0.0
         self._first = None          # the drives of a job that was interrupted: they go first
@@ -557,6 +559,47 @@ class DriveRecorder(object):
                     return f.read()
         return None
 
+    @staticmethod
+    def _learned(path):
+        return os.path.exists(os.path.join(path, "TRAINED"))
+
+    def _used(self):
+        """The moments he has learned from. Those a person took out again count too: they must not come back."""
+        return set(tuple(r.get("image_embs") or ()) for r in weight_index.load_examples(INDEX, excluded=True) if r.get("prompt") == PROMPT)
+
+    def _unused(self, path, used):
+        return [x for x in session_lessons(path) if tuple(self._emb(f) for f in x[0]) not in used]
+
+    def more(self):
+        """Nothing else to do: queue the trained session with the most moves he has not learned from yet. True if there is one."""
+        if time.monotonic() < self._more_at or self._path is not None or lora_trainer.queue_held() or \
+                not lora_trainer.trainer_binary() or not lora_trainer.img_embed_binary():
+            return False
+        with self._lock:
+            if self.queued() or self._busy:
+                return False
+            used, rest, best = self._used(), self._settings.get("more_rest") or {}, (0, [])
+            for group in self._sessions():
+                paths = [p for p in group if self._state(p) == "trained" and time.time() - rest.get(os.path.basename(p), 0) > MORE_REST_S]
+                left = sum(1 for p in paths for _, reply in self._unused(p, used) if not reply.startswith("wait"))
+                if left >= max(MORE_LEAST, best[0]):
+                    best = (left, paths)
+            if not best[1]:
+                self._more_at = time.monotonic() + 600
+                return False
+            for p in best[1]:
+                self._mark(p, "QUEUED", True)
+            self._want = True
+            self._recount()
+            return True
+
+    def _rest(self, paths):
+        """More of these drives did not help, or was not wanted: he leaves them alone for a while."""
+        now, names = time.time(), [os.path.basename(p) for p in paths if self._learned(p)]
+        if names:
+            rest = dict((k, t) for k, t in (self._settings.get("more_rest") or {}).items() if now - t < MORE_REST_S)
+            self._save(more_rest=dict(rest, **dict((n, now) for n in names)))
+
     def queued(self):
         return [p for p in self._paths() if self._state(p) == "queued"]
 
@@ -660,6 +703,8 @@ class DriveRecorder(object):
                 self.note = ""
                 self._want = True
             else:
+                if action == "unqueue":
+                    self._rest(paths)
                 self._drop_jobs()
             self._recount()
             return {"ok": True, "count": len(paths)}
@@ -800,6 +845,7 @@ class DriveRecorder(object):
 
     def _unqueue(self, paths):
         with self._lock:
+            self._rest([p for p in paths if os.path.isdir(p)])
             for p in paths:
                 if os.path.isdir(p):
                     self._mark(p, "QUEUED", False)
@@ -822,6 +868,7 @@ class DriveRecorder(object):
         with self._lock:
             self._busy = tuple(p for p in self.queued() if os.path.basename(p) in (job.get("package") or ()))
         sessions = self._busy
+        more = any(self._learned(p) for p in sessions)
         try:
             res = self._train(job, sessions)
         except Exception as e:
@@ -832,6 +879,8 @@ class DriveRecorder(object):
             kept = res.get("kept", True)
             job["outcome"] = "test" if not res.get("lessons") else "trained" if kept else "rejected"
             with self._lock:
+                if not kept:
+                    self._rest(sessions)
                 for path in sessions:
                     self._tries.pop(path, None)
                     if os.path.isdir(path):
@@ -854,9 +903,9 @@ class DriveRecorder(object):
             self._unqueue(sessions)
             self.note = "Training failed, so that drive is no longer queued: %s" % str(res.get("error"))[:120]
             for path in sessions:
-                self._result(path, "Not trained: %s" % str(res.get("error"))[:200])
+                self._result(path, ("Not trained on more of it: %s" if more else "Not trained: %s") % str(res.get("error"))[:200])
         lora_trainer._finish_train_result(job, res, res.get("text") or "Learned from %d driving moments" % res.get("lessons", 0),
-                                          "Not trained, stays in the queue" if job.get("outcome") == "later" else "Not trained, back under New drives")
+                                          "Not trained, stays in the queue" if job.get("outcome") == "later" else "Not trained on more of it" if more else "Not trained, back under New drives")
 
     @staticmethod
     def _result(path, text):
@@ -890,10 +939,10 @@ class DriveRecorder(object):
         learn, tests = self._split(sessions)
         if sessions and not learn:
             return {"ok": True, "lessons": 0, "text": KEPT_FOR_TESTS}
-        used = set(tuple(r.get("image_embs") or ()) for r in weight_index.load_examples(INDEX) if r.get("prompt") == PROMPT)
-        found = [x for path in learn for x in session_lessons(path) if tuple(self._emb(f) for f in x[0]) not in used]
+        used = self._used()
+        found = [x for path in learn for x in self._unused(path, used)]
         told = [x for path in learn for x in label_lessons(path)]
-        known = set((tuple(r.get("image_embs") or ()), r.get("ideal_reply")) for r in weight_index.load_examples(INDEX))
+        known = set((tuple(r.get("image_embs") or ()), r.get("ideal_reply")) for r in weight_index.load_examples(INDEX, excluded=True))
         told = [x for x in told if (tuple(self._emb(f) for f in x[0]), x[1]) not in known][-MAX_LESSONS:]
         picked = pick_lessons(found, MAX_LESSONS)
         if not told and not any(not reply.startswith("wait") for _, reply in picked):
@@ -939,7 +988,10 @@ class DriveRecorder(object):
             return {"ok": False, "canceled": True}
         if not new:
             return {"ok": False, "error": "could not encode any camera frame: %s" % error}
-        old = lora_trainer.training_pairs(INDEX)[-MAX_LESSONS:]      # so earlier drives are not forgotten
+        # So that earlier drives are not forgotten: some of all he has learned, other ones each time, of every move
+        old = [(p, p["reply"]) for p in lora_trainer.training_pairs(INDEX, limit=100000)]
+        random.shuffle(old)
+        old = [p for p, _ in pick_lessons(old, MAX_LESSONS)]
         had = lora_trainer.current_lora(INDEX)
         before = self._test(job, tests, bool(had))
         if lora_trainer.stop_requested(job):
@@ -977,9 +1029,12 @@ class DriveRecorder(object):
             moves = [kind(reply) for _, reply in tests]
             always = max(moves.count(m) for m in set(moves))
             res["text"] = "%s: %s. On drives he never trained on he got %d of %d moves right, %d before. Always giving the same answer would get %d." % (
-                "Trained and in use" if kept else "Trained, but it made him worse, so it was not kept. The drives are back under New drives", did, after, len(tests), before, always)
+                "Trained and in use" if kept else "Trained, but it made him worse, so it was not kept. " + ("What he learned before stays in use" if any(map(self._learned, sessions)) else "The drives are back under New drives"), did, after, len(tests), before, always)
         else:
             res["text"] = "Trained and in use: %s. Not tested yet: that starts with %d drives." % (did, TEST_EVERY)
+        left = len(found) - sum(1 for p in new if p["prompt"] == PROMPT)
+        if kept and left:
+            res["text"] += " %d moments of these drives are left for when he has nothing else to do." % left
         self._save(test=res["text"])
         return res
 

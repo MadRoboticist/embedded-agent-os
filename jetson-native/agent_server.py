@@ -2160,13 +2160,27 @@ def maybe_idle_router_training(now=None):
     return False
 
 
+def maybe_more_of_drives(now=None):
+    """Idle time: go on with drives he has only learned a part of. True if something was queued."""
+    now = time.time() if now is None else now
+    rec = drive_recorder.RECORDER
+    if rec is None or SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
+        return False
+    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+        return False
+    if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health() or not rec.more():
+        return False
+    IDLE_STATE["last_kind"] = "drives"
+    return True
+
+
 def use_idle_time(now=None):
-    """Start one thing to learn, if nothing is queued. New objects and the router take turns, so that neither
-    keeps the other from its share. If one has nothing to do, it is the other's turn."""
-    pictures = lambda: idle_learn_tick(now) == "started"
-    router = lambda: maybe_idle_router_training(now)
-    first, second = (router, pictures) if IDLE_STATE.get("last_kind") == "pictures" else (pictures, router)
-    return first() or second()
+    """Start one thing to learn, if nothing is queued. The rest of his drives, new objects and the router take
+    turns, so that none keeps the others from their share. If one has nothing to do, it is the next one's turn."""
+    kinds = [("drives", lambda: maybe_more_of_drives(now)), ("pictures", lambda: idle_learn_tick(now) == "started"),
+             ("router", lambda: maybe_idle_router_training(now))]
+    last = [k for k, _ in kinds].index(IDLE_STATE["last_kind"]) + 1 if IDLE_STATE.get("last_kind") else 0
+    return any(run() for _, run in kinds[last:] + kinds[:last])
 
 
 def _idle_loop():

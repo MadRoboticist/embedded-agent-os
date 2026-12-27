@@ -530,6 +530,66 @@ check("and that is no failure", res["ok"] and "kept to test" in res["text"], res
 lora_trainer.motion_priority.held = hold
 rec = dr.DriveRecorder(lambda: None, lambda: None)
 
+# ---- the rest of the trained drives, when there is nothing else to do
+for f in (dr.SESSIONS, dr.LESSONS):
+    shutil.rmtree(f)
+    os.makedirs(f)
+dr.TEST_EVERY, dr.MAX_LESSONS, kept_nr = 100, 4, (dr.TEST_EVERY, dr.MAX_LESSONS)
+for n in ["20261227-100000", "20261227-120000", "20261227-130000"]:
+    made(n)
+weight_index.rewrite_examples(dr.INDEX, [])
+rec = dr.DriveRecorder(lambda: None, lambda: None)
+bins, lora_trainer.trainer_binary, lora_trainer.img_embed_binary = (lora_trainer.trainer_binary, lora_trainer.img_embed_binary), lambda: "x", lambda: "x"
+lora_trainer.run_training = training(True)
+rec._later, D = 0, rec._paths()
+check("new drives wait for a person", not rec.more() and not rec.queued())
+
+
+def run(paths):
+    j = lora_trainer.new_job(dr.INDEX, dr.KIND)
+    j["package"] = [os.path.basename(p) for p in paths]
+    rec.train(j)
+    return j
+
+
+rec.act("queue", [os.path.basename(D[0])])
+total = len(dr.session_lessons(D[0]))
+run(D[:1])
+left = total - len(weight_index.load_examples(dr.INDEX))
+check("the result says how much is left", 0 < left < total and "%d moments of these drives are left" % left in rec._result_of(D[0]), (rec._result_of(D[0]), left, total))
+rec._more_at, rounds = 0, 0
+while rec.more() and rounds < 20:
+    rounds += 1
+    check("only that drive, round %d" % rounds, rec.queued() == D[:1])
+    run(D[:1])
+    rec._more_at = 0
+ex = [tuple(r["image_embs"]) for r in weight_index.load_examples(dr.INDEX)]
+check("he works through all of it, each moment once, and stops", rounds >= 2 and len(ex) == len(set(ex)) >= total - dr.MORE_LEAST - 6 and rec._state(D[0]) == "trained", (rounds, len(ex), total))
+check("earlier moments come along, of more than one move", len(set(p["reply"] for p in trained[-1][1][:4])) > 1)
+recs = weight_index.load_examples(dr.INDEX)
+weight_index.rewrite_examples(dr.INDEX, [dict(r, excluded=True) for r in recs])
+rec._more_at = 0
+check("what a person took out does not come back", not rec.more())
+weight_index.rewrite_examples(dr.INDEX, recs)
+rec.act("queue", [os.path.basename(D[1])])
+run(D[1:2])
+real_train, rec._train = rec._train, lambda job, s: {"ok": True, "lessons": 5, "kept": False, "text": "worse"}
+rec._more_at = 0
+ok = rec.more() and rec.queued() == D[1:2]
+run(D[1:2])
+rec._more_at = 0
+check("more of it made him worse: it stays trained, and he leaves it for a day", ok and rec._state(D[1]) == "trained" and not rec.more())
+rec._settings["more_rest"] = {}
+rec._more_at = 0
+ok = rec.more()
+rec.act("unqueue", [os.path.basename(D[1])])
+rec._more_at = 0
+check("taken out of the queue by a person: he does not put it back", ok and not rec.more() and rec._state(D[1]) == "trained")
+rec._train = real_train
+dr.TEST_EVERY, dr.MAX_LESSONS = kept_nr
+lora_trainer.trainer_binary, lora_trainer.img_embed_binary = bins
+rec = dr.DriveRecorder(lambda: None, lambda: None)
+
 # ---- what he would do
 rec._path, now0 = "x", time.monotonic()
 knows[0] = True

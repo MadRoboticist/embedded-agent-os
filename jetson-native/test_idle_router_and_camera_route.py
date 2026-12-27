@@ -223,6 +223,14 @@ calls[:] = []
 agent_server.use_idle_time()
 agent_server.use_idle_time()
 check("nothing new to see: the router", calls == ["router", "pictures", "router"], calls)
+real_more, agent_server.maybe_more_of_drives = agent_server.maybe_more_of_drives, fake("drives", True, False)
+does.update(router=True, pictures=True, drives=True)
+agent_server.IDLE_STATE["last_kind"], calls[:] = None, []
+for _ in range(6):
+    agent_server.use_idle_time()
+check("the rest of his drives takes its turn too", calls == ["drives", "pictures", "router"] * 2, calls)
+agent_server.maybe_more_of_drives = real_more
+agent_server.IDLE_STATE["last_kind"] = None
 agent_server.idle_learn_tick, agent_server.maybe_idle_router_training = real_two
 
 
@@ -231,6 +239,9 @@ class Rec(object):
 
     def queued(self):
         return self.drives
+
+    def more(self):
+        return True
 
     def any_picture(self):
         return None
@@ -245,9 +256,18 @@ end = time.time() + 5
 while lora_trainer.training_busy() and time.time() < end:
     time.sleep(0.05)
 check("nothing of his own while drives are queued", not agent_server.maybe_idle_router_training() and agent_server.idle_learn_tick() == "training")
+check("nor more of older ones", not agent_server.maybe_more_of_drives())
+health, agent_server.weight_index.llama_health = agent_server.weight_index.llama_health, lambda *a, **k: True
+Rec.drives = []
+active, agent_server.trt_detector.is_user_active = agent_server.trt_detector.is_user_active, lambda now=None: False
+check("an empty queue: more of them", agent_server.maybe_more_of_drives())
+agent_server.LAST_ACTIVITY_TS[0] = time.time()
+check("but not while somebody uses him", not agent_server.maybe_more_of_drives())
+agent_server.LAST_ACTIVITY_TS[0] = time.time() - 10000
+agent_server.weight_index.llama_health, agent_server.trt_detector.is_user_active = health, active
 agent_server.drive_recorder.RECORDER = was_rec
 real_pref, agent_router.get_idle_auto_learn = agent_router.get_idle_auto_learn, lambda: False
-check("Idle learning Off means the router too", not agent_server.maybe_idle_router_training())
+check("Idle learning Off means the router and the drives too", not agent_server.maybe_idle_router_training() and not agent_server.maybe_more_of_drives())
 agent_router.get_idle_auto_learn, agent_router.router_needs_idle_training = real_pref, real_need
 
 

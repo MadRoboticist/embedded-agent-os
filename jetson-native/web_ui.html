@@ -251,7 +251,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #mapTags button.told { border-color: #3fb950; }
 #mapTags button.sel { background: #1f6feb; color: #fff; }
 #mapTags button.him { border-color: #39c5f0; }
-#mapLook select { flex: 1 1 0; min-width: 0; }
+#mapLook button { flex: 1 1 0; }
 #mapList button { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; margin-top: 4px; padding: 8px 10px; }
 #mapList button span:last-child { color: #9aa7b4; text-align: right; }
 #simViews { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; }
@@ -518,7 +518,7 @@ body.help-open .wrap { display: none; }
     <div id="mapPanel">
       <div class="small" style="margin-top:6px;">What he believes is around him. Faint means he isn't sure, a green edge means you told him. Drag a name to move it, tap it to correct it.</div>
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
-      <div class="row" id="mapLook"><select id="mapWho" aria-label="Which API looks at the picture"></select><button id="mapGo" onclick="mapPost({action: 'look', provider: document.getElementById('mapWho').value})">Look around</button></div>
+      <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Look around</button></div>
       <div class="setrow"><label for="mapAuto">Look again after he has moved<span class="small">Sends one picture each time he stops somewhere new</span></label><input type="checkbox" id="mapAuto" onchange="mapPost({action: 'auto', on: this.checked})"></div>
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
       <div class="small" id="mapClose"></div>
@@ -4099,13 +4099,7 @@ function mapTake(st) {
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;
   document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'camera' ? 'Last move: seen by the camera' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
-  var who = document.getElementById('mapWho'), able = (apiProviders || []).filter(function(p) { return p.ready; }), sig = able.map(function(p) { return p.id; }).join();
-  if (who.getAttribute('data-sig') !== sig || !who.options.length) {
-    who.setAttribute('data-sig', sig);
-    who.innerHTML = '';
-    [{id: '', label: able.length ? 'The API chosen in chat' : 'No API key yet, see Settings'}].concat(able).forEach(function(p) { var o = document.createElement('option'); o.value = p.id; o.innerText = p.label; who.appendChild(o); });
-  }
-  sig = JSON.stringify([mapSel, st.things.map(function(t) { return [t.id, t.name, t.words, t.told, t.sure > 0.6]; })]);
+  var sig = JSON.stringify([mapSel, st.things.map(function(t) { return [t.id, t.name, t.words, t.told, t.sure > 0.6]; })]);
   if (sig !== mapSig) { mapSig = sig; mapRows(st); mapCard(); }
 }
 function laserTake(l) {
