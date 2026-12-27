@@ -110,14 +110,15 @@ try:
     ino = 'PSTR("STAT {\\"fw\\":%d,\\"connected\\":%%d")\n'
     sh("git init -q --bare base.git && git clone -q base.git basedev 2>&1", T)
     write(T + "/basedev/Twisty/Twisty.ino", ino % 4)
-    for f in ("flash_mega.sh", "flash_common.sh"):
+    write(T + "/basedev/Xbox/Xbox.ino", "one\n")
+    for f in ("flash_mega.sh", "flash_common.sh", "flash_esp32.sh"):
         src = os.path.join(os.path.dirname(os.path.dirname(HERE)), "robot-base-controller", "scripts", f)
         if os.path.exists(src):
             write(T + "/basedev/scripts/" + f, open(src).read())
         else:
             write(T + "/basedev/scripts/" + f, "arduino-cli compile && git -C \"$(dirname \"$0\")/..\" rev-parse HEAD:Twisty > \"$(dirname \"$0\")/../.flashed_mega\"\n")
-    write(T + "/basedev/.gitignore", ".flashed_mega\n")
-    write(T + "/basedev/scripts/base_ports.py", "print('%s/port')\n" % T)
+    write(T + "/basedev/.gitignore", ".flashed_mega\n.flashed_esp32\n")
+    write(T + "/basedev/scripts/base_ports.py", "import os, sys\nif sys.argv[1] == 'esp32' and not os.path.exists('%s/esp'): sys.exit(1)\nprint('%s/port')\n" % (T, T))
     write(T + "/port", "")
     write(T + "/bin/fuser", "#!/bin/bash\nexit 1\n", 0o755)
     os.makedirs(T + "/lib")
@@ -198,6 +199,16 @@ try:
     get("/", {"pull": False, "scripts": ["mega"]})
     check("the Mega is flashed from the web UI", wait(lambda: "Mega flashed" in last()) and os.path.exists(T + "/flashes"), last())
     check("then it is up to date", not mega(get("/", {"check": 1, "fw": 5}))["suggested"])
+    esp = lambda s: [x for x in s["scripts"] if x["id"] == "esp32"][0]
+    s = esp(get("/", {"check": 1, "fw": 5}))
+    check("ESP32 not plugged in: says what to do, not suggested", s["blocked"] and "in place of the camera" in s["why"] and not s["suggested"]
+          and not get("/", {"pull": False, "scripts": ["esp32"]})["ok"], s)
+    open(T + "/esp", "w").close()
+    s = esp(get("/", {"check": 1, "fw": 5}))
+    check("plugged in: suggested", not s["blocked"] and s["suggested"], s)
+    get("/", {"pull": False, "scripts": ["esp32"]})
+    check("the ESP32 is flashed from the web UI", wait(lambda: "ESP32 flashed" in last()), last())
+    check("then it is not suggested again", not esp(get("/", {"check": 1, "fw": 5}))["suggested"])
     write(T + "/basedev/Twisty/Twisty.ino", ino % 5 + "// fix\n")
     sh("git commit -qam 'same number' && git push -q", T + "/basedev")
     check("a firmware change without a new number is noticed", mega(get("/", {"check": 1, "fw": 5}))["suggested"])
@@ -216,8 +227,9 @@ try:
         sh("chown -R root %s %s/base.git" % (base, T))
         sh("git remote set-url origin %s/base.git" % T, base)
     write(T + "/robot-base-controller/Twisty/Twisty.ino", "mine\n")
+    flashed = len(open(T + "/flashes").readlines())
     get("/", {"pull": True, "scripts": ["mega"]})
-    check("local edits there: nothing is overwritten or flashed", wait(lambda: "was not flashed" in last()) and len(open(T + "/flashes").readlines()) == 1
+    check("local edits there: nothing is overwritten or flashed", wait(lambda: "was not flashed" in last()) and len(open(T + "/flashes").readlines()) == flashed
           and open(T + "/robot-base-controller/Twisty/Twisty.ino").read() == "mine\n", last())
 
     publish("import nothing_like_this\n", "broken")
@@ -233,7 +245,7 @@ try:
           and open(R + "/jetson-native/mine.txt").read() == "my edit\n", get().get("last"))
     write(R + "/jetson-native/mine.txt", "original\n")
     open(T + "/nosudo", "w").close()
-    check("without passwordless sudo scripts are refused", not get("/", {"pull": False, "scripts": ["speech"]})["ok"] and all(x["blocked"] for x in get()["scripts"] if x["id"] != "mega"))
+    check("without passwordless sudo scripts are refused", not get("/", {"pull": False, "scripts": ["speech"]})["ok"] and all(x["blocked"] for x in get()["scripts"] if x["id"] not in ("mega", "esp32")))
     check("but updates work", get("/", {"pull": True})["ok"] and wait(lambda: get().get("v") == "4"))
     os.rename(T + "/gh.git", T + "/away")
     check("GitHub not reachable is reported", "error" in get("/", {"check": 1}))

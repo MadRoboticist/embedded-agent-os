@@ -19,7 +19,7 @@ TX1 local agent web UI + API on port 8888.
   GET  /api/conversation[?id=]   full saved conversation (default: active)
   POST /api/conversations/new|select|rename|delete   manage saved conversations
   GET  /api/robot/status    robot base link, telemetry, and why it cannot move
-  POST /api/robot/estop|clear_estop|arm|disarm|move|arms|halt|resume|record|arm_power|dial   (see robot_service.py)
+  POST /api/robot/estop|clear_estop|arm|disarm|move|arms|halt|resume|record|arm_power|dial|controller   (see robot_service.py)
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
@@ -40,6 +40,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import weight_index
+import xbox_link
 import lora_trainer
 import agent_router
 import local_agent
@@ -232,7 +233,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/robot/status":
             svc = robot_service.SERVICE
-            self._json(svc.status() if svc else {"ok": False, "link": "disabled"})
+            out = svc.status() if svc else {"ok": False, "link": "disabled"}
+            if svc:
+                out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
+            self._json(out)
             return
         if path == "/api/scene_graph":
             snap = SCENE_GRAPH.snapshot()
@@ -478,6 +482,8 @@ class Handler(BaseHTTPRequestHandler):
             res = rec.set_suggest(data.get("on") is True) if rec else {"ok": False, "error": "The recorder is not running."}
         elif action == "arm_power":
             res = svc.set_arm_power(data.get("percent"))
+        elif action == "controller":
+            res = xbox_link.LINK.change(data)
         elif action == "dial":
             res = svc.set_dial(data.get("dial"))
         elif action == "halt":

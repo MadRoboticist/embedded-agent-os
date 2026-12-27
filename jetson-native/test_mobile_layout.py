@@ -65,6 +65,7 @@ check("collapsed class hides the whole Training Monitor card", "#trainMonitor.tm
 # JS stays ES5-ish for old browsers: no arrows / let / const in the toggle code
 toggle_js = srv.split("var TRAIN_PANE_KEY", 1)[1].split("loadConversation(null);", 1)[0] if "var TRAIN_PANE_KEY" in srv else ""
 check("toggle JS present", bool(toggle_js))
+check("recorded drives have no scrolling of their own", "#drives { margin-top: 6px; }" in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_ui.html"), encoding="utf-8").read())
 check("toggle JS avoids let/const/arrow", not re.search(r"\b(let|const)\b|=>", toggle_js))
 
 # auto-scroll targets the chat element, not the window

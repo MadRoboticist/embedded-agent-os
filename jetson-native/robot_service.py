@@ -469,6 +469,7 @@ class RobotService(object):
                 "arm_power": int(round(robot_language.ARM_POWER[0] * 100)),
                 "record": drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None,
                 "stat": dict(self._stat) if fresh else None,
+                "pad": getattr(self._base, "pad", None) if fresh else None,
             }
 
     # ------------------------------------------------------------- commands

@@ -22,6 +22,9 @@ Mega -> TX1 status, about 5 Hz and on changes:
         "source":"xbox","dial":4,"x":0,"y":0,"btns":0,"lt":0,"rt":0,
         "lh":128,"lv":128,"rh":128,"rv":128,"usb_bad":0}
 
+From firmware 10 on also, about the Xbox controllers that the ESP32 is mated with:
+  PAD {"heard":1,"on":"4416225EB2D4","battery":80,"saved":["4416225EB2D4"]}
+
 This only frames packets. jetson-native/robot_service.py keeps them flowing: the
 Mega stops the base when no packet arrives for 400 ms.
 
@@ -132,6 +135,19 @@ def parse_wake_line(line):
         return None
 
 
+def parse_pad_line(line):
+    """Which Xbox controllers the ESP32 is mated with and which one is on, or None."""
+    if isinstance(line, bytes):
+        line = line.decode("utf-8", "replace")
+    if not line.startswith("PAD "):
+        return None
+    try:
+        d = json.loads(line[4:])
+        return {"heard": bool(d["heard"]), "on": str(d["on"]), "battery": int(d["battery"]), "saved": [str(a) for a in d["saved"]]}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def keep_running(ser):
     """Closing the port must not drop DTR: the next open would then reset the Mega, and that ends
     its session with the wheelbase. Only the first open after the TX1 starts still resets it."""
@@ -173,6 +189,7 @@ class RobotBase:
         self._status = None  # type: Optional[Dict]
         self.status_time = 0.0  # time.monotonic() of the newest STAT
         self.wake = None        # the newest WAKE line, until someone takes it
+        self.pad = None         # the newest PAD line
         self._dial = 0
         self._l_arm = ARM_STOP
         self._r_arm = ARM_STOP
@@ -270,6 +287,7 @@ class RobotBase:
         while b"\n" in self._rx:
             line, self._rx = self._rx.split(b"\n", 1)
             self.wake = parse_wake_line(line) or self.wake
+            self.pad = parse_pad_line(line) or self.pad
             parsed = parse_stat_line(line)
             if parsed is not None:
                 self._status = parsed

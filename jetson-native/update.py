@@ -11,7 +11,7 @@ If the new version can't be loaded, or stops with an error in its first minute, 
 version is put back. Only the scripts in SCRIPTS can be run, never a command from the browser.
 
 The robot-base-controller repo next to this one is pulled too, and its firmware can be flashed to
-the Mega. Nothing is written to the board unless it compiled.
+the Mega, and to the ESP32 while that is plugged in. Nothing is written to a board unless it compiled.
 
   python3 jetson-native/update.py status     what the web UI shows
 
@@ -50,11 +50,13 @@ SCRIPTS = {
     "detector": ("Object detector (rebuild)", ["bash", "setup_detector.sh"], True, ("setup_detector.sh", "detector/tx1_detect.cpp")),
     "mega": ("Mega firmware: flash the robot base", ["bash", os.path.join(BASE, "scripts", "flash_mega.sh")]
              + [p for p in [os.environ.get("ROBOT_PORT", "").strip()] if p], False, ()),
+    "esp32": ("Xbox receiver firmware: flash the ESP32",
+              ["bash", os.path.join(BASE, "scripts", "flash_esp32.sh")], False, ()),
     "autostart": ("Start by itself when the TX1 powers on", ["bash", "run.sh", "autostart", "on"], True, ()),
     "autostart_off": ("Stop starting by itself when the TX1 powers on", ["bash", "run.sh", "autostart", "off"], True, ()),
     "vlm": ("Local model and llama.cpp (an hour or more)", ["bash", "setup_vlm.sh"], True, ()),
 }
-ORDER = ["mega", "trainer", "detector", "vlm", "speech", "autostart", "autostart_off"]
+ORDER = ["mega", "esp32", "trainer", "detector", "vlm", "speech", "autostart", "autostart_off"]
 UNIT = os.environ.get("AGENT_UNIT") or "/etc/systemd/system/twisty-agent.service"      # see run.sh
 
 ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes", LC_ALL="C.UTF-8")
@@ -274,6 +276,29 @@ def mega_blocked():
     return ""
 
 
+def esp32_blocked():
+    """Why the ESP32 can't be flashed from here, or ""."""
+    if not os.path.isfile(os.path.join(BASE, "scripts", "flash_esp32.sh")):
+        return "robot-base-controller was not found at " + BASE
+    if not shutil.which("arduino-cli", path=TOOLS):
+        return "arduino-cli is not installed. scripts/flash_esp32.sh in a terminal says how"
+    try:
+        port = subprocess.run([sys.executable, os.path.join(BASE, "scripts", "base_ports.py"), "esp32"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=15).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        port = b""
+    return "" if port else "plug it into the TX1 first, in place of the camera, and check again"
+
+
+def esp32_outdated(changes):
+    """Would flashing put something else on it, as far as is known here?"""
+    try:
+        with open(os.path.join(BASE, ".flashed_esp32")) as f:
+            return f.read().strip() != git("rev-parse", ("@{upstream}" if changes else "HEAD") + ":Xbox", repo=BASE)[1]
+    except (OSError, IOError):
+        return True
+
+
 def mega_outdated(changes, running):
     """Would flashing put something else on the board? running: the version it reports, or None."""
     rev = "@{upstream}" if changes else "HEAD"
@@ -306,11 +331,12 @@ def status(fetch=False, firmware=None):
         if k == ("autostart" if os.path.exists(UNIT) else "autostart_off"):
             continue
         label, cmd, needs_sudo, sources = SCRIPTS[k]
-        why = mega_blocked() if k == "mega" else ""
+        why = mega_blocked() if k == "mega" else esp32_blocked() if k == "esp32" else ""
         if needs_sudo and not sudo:
             why = "needs your password, so in a terminal, in jetson-native: " + " ".join(cmd)
         out["scripts"].append({"id": k, "label": label, "blocked": bool(why), "why": why, "suggested":
                                mega_outdated(base["changes"], firmware) if k == "mega" else
+                               not why and esp32_outdated(base["changes"]) if k == "esp32" else
                                any(f == "jetson-native/" + n for f in files for n in sources)})
     return out
 
@@ -340,6 +366,8 @@ def request(pull, scripts):
         return {"ok": False, "error": "These scripts need your password. Run them in a terminal."}
     if "mega" in names and mega_blocked():
         return {"ok": False, "error": "The Mega can't be flashed from here: %s." % mega_blocked()}
+    if "esp32" in names and esp32_blocked():
+        return {"ok": False, "error": "The ESP32 can't be flashed from here: %s." % esp32_blocked()}
     try:
         write_json(REQUEST, {"pull": bool(pull), "scripts": names})
     except (OSError, IOError) as e:
@@ -508,13 +536,14 @@ def apply():
     for name in req.get("scripts") or []:
         if name not in SCRIPTS:
             continue
-        if name == "mega" and base_failed:
-            problems.append("The Mega was not flashed")
+        if name in ("mega", "esp32") and base_failed:
+            problems.append("The %s was not flashed" % ("Mega" if name == "mega" else "ESP32"))
             continue
         label, cmd = SCRIPTS[name][:2]
         progress.say("Running: " + label)
         if progress.run(cmd):
-            done.append("Mega flashed. If the wheelbase does not connect, unplug it and plug it back in" if name == "mega" else label + ": done")
+            done.append("Mega flashed. If the wheelbase does not connect, unplug it and plug it back in" if name == "mega" else
+                        "ESP32 flashed. Put its cable and the camera back" if name == "esp32" else label + ": done")
         else:
             problems.append(label + ": failed. See the log.")
     write_json(LAST, {"ok": not problems, "time": time.strftime("%Y-%m-%d %H:%M"), "text": ". ".join(problems + done), "log": tail(3000)})
