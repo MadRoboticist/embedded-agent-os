@@ -651,11 +651,11 @@ class Stitch(object):
             return at, math.sqrt(max(c[0, 0], c[1, 1])) + 0.02, math.sqrt(c[2, 2]) + 0.005
         return None
 
-    def find(self, v):
-        """Where on the whole map v was taken, without any idea: (pose, how many landmarks agree) or None."""
+    def find(self, v, but=()):
+        """Where on the whole map v was taken, without any idea, not going by the views in but: (pose, how many landmarks agree) or None."""
         best = None
         with self.lock:
-            views = list(self.views)
+            views = [a for a in self.views if a.n not in but]
         for a in views:
             got = self.by_landmarks(a, v)
             if got and got[2] >= SURE and (best is None or got[2] > best[1]):
@@ -780,6 +780,22 @@ class Stitch(object):
                 os.remove(os.path.join(self.folder, "%d%s" % (gone.n, end)))
             except OSError:
                 pass
+
+    def take_out(self, numbers):
+        """These views don't belong here."""
+        with self.lock:
+            self.views = [v for v in self.views if v.n not in numbers]
+            self.links = [l for l in self.links if l[0] not in numbers and l[1] not in numbers]
+            self.last = dict((k, v) for k, v in self.last.items() if v.n not in numbers)
+            self._canvas = None
+            self.version += 1
+            self.points_version += 1
+        for n in numbers:
+            for end in (".jpg", ".npz"):
+                try:
+                    os.remove(os.path.join(self.folder, "%d%s" % (n, end)))
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------- the least energy
 

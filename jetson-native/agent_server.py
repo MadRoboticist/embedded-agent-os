@@ -2199,6 +2199,16 @@ def _wheels_told():
     return svc.wheels()
 
 
+def _wheels_since(since):
+    """All that the wheels were told since then, see RobotService.told_since."""
+    svc = robot_service.SERVICE
+    if svc is None or since is None:
+        return time.monotonic(), []
+    now, parts = svc.told_since(since)
+    rec = drive_recorder.RECORDER
+    return now, [(dt, None) for dt, _ in parts] if rec is not None and rec.still else parts
+
+
 def _camera_frame():
     """(number, picture) as it came from the camera, or None. Not to be written to."""
     return VISION.fresh_frame() if VISION is not None else None
@@ -2655,6 +2665,7 @@ def main():
     second.start()
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
+    awareness.MAP.told = _wheels_since
     for user in (robot_service.SERVICE, drive_recorder.RECORDER):
         if user is not None:
             user.steering = awareness.MAP.steering

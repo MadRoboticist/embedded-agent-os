@@ -47,14 +47,14 @@ class Near(object):
     def _cell(x, y):
         return int(math.floor(x / CELL)), int(math.floor(y / CELL))
 
-    def gap(self, r, f):
+    def gap(self, r, f, box=None):
         """From his outline to a place, 0 inside of it."""
-        half, front, back = self._box()
+        half, front, back = box or self._box()
         return math.hypot(max(0.0, abs(r) - half), max(0.0, f - front, -back - f))
 
-    def side(self, r, f):
+    def side(self, r, f, box=None):
         """Which of the SIDES a place is on. Straight ahead and behind is the lane that he would drive in."""
-        half, front, back = self._box()
+        half, front, back = box or self._box()
         if abs(r) <= half + 0.1:
             return 0 if f > (front - back) / 2 else 4
         if -back < f < front:
@@ -87,9 +87,9 @@ class Near(object):
         with self._lock:
             now, top = self._clock(), (tall or simulator.size("height")) + HIGH_M
             here = self._at(0.0, eye[0])
-            floor = []
+            floor, box = [], self._box()
             for r, f, up, err in places:
-                if self.gap(r, f) <= 0.05 or self.gap(r, f) > REACH_M or up > top:
+                if not 0.05 < self.gap(r, f, box) <= REACH_M or up > top:
                     continue
                 at = self._at(r, f)
                 c = self._cell(*at)
@@ -124,48 +124,55 @@ class Near(object):
         """[(right, forward, top or None)] of what stands there. One or two points alone are not believed: edges in front of each other can look like one."""
         with self._lock:
             self._forget()
-            out = []
+            out, box = [], self._box()
             for (i, k), v in self.stands.items():
                 if v[0] + sum(self.stands[n][0] for n in ((i + a, k + b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b) if n in self.stands) >= 3:
                     r, f = self._from((i + 0.5) * CELL, (k + 0.5) * CELL)
-                    if self.gap(r, f) > 0:          # else it is himself, or what is attached to him
+                    if self.gap(r, f, box) > 0:          # else it is himself, or what is attached to him
                         out.append((r, f, v[1]))
-            return out + [(r, f, None) for r, f in laser if 0.05 < self.gap(r, f) <= REACH_M]
+            return out + [(r, f, None) for r, f in laser if 0.05 < self.gap(r, f, box) <= REACH_M]
 
     def around(self, laser=()):
         """For each of the eight SIDES: {"side", "state": "thing" | "free" | "unknown", "gap", "right", "forward"}.
         gap is from his outline: to the thing, or how far the floor is known to be free."""
         with self._lock:
-            things = self.things(laser)
-            out = []
-            for n, side in enumerate(SIDES):
-                hits = sorted((max(0.0, self.gap(r, f) - (CELL / 2 if top is not None else 0)), r, f) for r, f, top in things if self.side(r, f) == n)
-                rings, cells = {}, int((REACH_M + 1.2) / CELL)
-                ci, ck = self._cell(self.x, self.y)
-                for i in range(ci - cells, ci + cells + 1):
-                    for k in range(ck - cells, ck + cells + 1):
-                        r, f = self._from((i + 0.5) * CELL, (k + 0.5) * CELL)
-                        g = self.gap(r, f)
-                        if 0 < g < REACH_M and self.side(r, f) == n:
-                            ring = rings.setdefault(int(g / 0.4), [0, 0])
-                            ring[0] += 1
-                            ring[1] += (i, k) in self.free
-                far = 0
-                while far in rings and rings[far][1] >= 0.35 * rings[far][0]:
-                    far += 1
-                if hits:
-                    out.append({"side": side, "state": "thing", "gap": round(hits[0][0], 2), "right": round(hits[0][1], 2), "forward": round(hits[0][2], 2)})
-                else:
-                    out.append({"side": side, "state": "free" if far else "unknown", "gap": round(far * 0.4, 2) if far else None})
-            return out
+            things, free, x, y, h = self.things(laser), set(self.free), self.x, self.y, self.h
+        # Without the lock, and each part of the floor only once: the page asks twice a second, and he has to notice his moves meanwhile
+        box = half, front, back = self._box()
+        hits, rings = [[] for _ in SIDES], [{} for _ in SIDES]
+        for r, f, top in things:
+            hits[self.side(r, f, box)].append((max(0.0, self.gap(r, f, box) - (CELL / 2 if top is not None else 0)), r, f))
+        cells, (ci, ck), c, s = int((REACH_M + 1.2) / CELL), self._cell(x, y), math.cos(h), math.sin(h)
+        for i in range(ci - cells, ci + cells + 1):
+            dx = (i + 0.5) * CELL - x
+            for k in range(ck - cells, ck + cells + 1):
+                dy = (k + 0.5) * CELL - y
+                r, f = dx * c - dy * s, dx * s + dy * c
+                a, b = abs(r) - half, f - front if f > front else -back - f
+                g = math.hypot(a if a > 0 else 0.0, b if b > 0 else 0.0)
+                if 0 < g < REACH_M:
+                    ring = rings[self.side(r, f, box)].setdefault(int(g / 0.4), [0, 0])
+                    ring[0] += 1
+                    ring[1] += (i, k) in free
+        out = []
+        for side, hit, ring in zip(SIDES, hits, rings):
+            far = 0
+            while far in ring and ring[far][1] >= 0.35 * ring[far][0]:
+                far += 1
+            if hit:
+                g, r, f = min(hit)
+                out.append({"side": side, "state": "thing", "gap": round(g, 2), "right": round(r, 2), "forward": round(f, 2)})
+            else:
+                out.append({"side": side, "state": "free" if far else "unknown", "gap": round(far * 0.4, 2) if far else None})
+        return out
 
     def picture(self):
         """For the page: free floor [[right, forward]] and standing things [[right, forward, top]]."""
         with self._lock:
             stands = [[round(r, 2), round(f, 2), round(top, 2)] for r, f, top in self.things()]
-            free = []
+            free, box = [], self._box()
             for c in self.free:
                 r, f = self._from((c[0] + 0.5) * CELL, (c[1] + 0.5) * CELL)
-                if c not in self.stands and self.gap(r, f) <= REACH_M:
+                if c not in self.stands and self.gap(r, f, box) <= REACH_M:
                     free.append([round(r, 2), round(f, 2)])
             return {"stands": stands, "free": free, "turn": round(self.h % (2 * math.pi), 3), "cell": CELL}

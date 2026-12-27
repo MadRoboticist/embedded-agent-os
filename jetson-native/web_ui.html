@@ -4451,7 +4451,7 @@ function simPoll() {
     ['forward', 'turn', 'left', 'right'].forEach(function(k) { var v = simHolds[id].getAttribute('data-' + k); if (v) body[k] = +v; });
   });
   if (simMap) {
-    fetch('/api/awareness').then(function(r) { return r.json(); }).then(mapTake, mapOffline).then(function() { simTimer = setTimeout(simPoll, mapState && mapState.go && mapState.go.state === 'going' ? 200 : 500); });
+    fetch('/api/awareness').then(function(r) { return r.json(); }).then(mapTake, mapOffline).then(function() { simTimer = setTimeout(simPoll, mapState && (mapState.go && mapState.go.state === 'going' || Object.keys(robotHolds).length || mapState.moving) ? 200 : 500); });
     if (!simState) simPost({});
   } else (body ? postJSON('/api/sim', body) : fetch('/api/sim').then(function(r) { return r.json(); })).then(simTake, simOffline)
     .then(function() { simTimer = setTimeout(simPoll, 100); });
@@ -4826,7 +4826,7 @@ function mapMapsTake(s) {
   mapOptions(pick, s.maps, 0);
   if (document.activeElement !== pick) pick.value = s.id;
   document.getElementById('mapMapping').checked = s.mapping;
-  about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : !s.views ? 'Nothing on it yet. Drive him around' :
+  about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
     s.views + (s.views === 1 ? ' view' : ' views') + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
   var b = document.getElementById('mapBetter');
   b.style.display = s.better ? '' : 'none';

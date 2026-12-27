@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""His place on the map while the TX1 is busy, and when he is somewhere else than he believes. Run: python3 test_growing.py"""
+import math
+import os
+import sys
+import time
+
+import test_drive_to as td          # sets a folder of its own for the data
+
+import cv2
+import numpy as np
+
+import awareness
+import maps
+import near
+import relief
+import robot_service as rs
+
+good = bad = 0
+
+
+def check(what, ok, info=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print(("ok    " if ok else "FAIL  ") + what + ("" if ok else "   %s" % (info,)))
+
+
+def crash(*a):
+    os._exit(3)
+
+
+if __name__ == "__main__":
+    # --- the other process
+    img = np.full((192, 256, 3), 90, np.uint8)
+    a = relief.Apart()
+    check("a job that goes wrong gives nothing", a.call(("build", None)) is None and a.running())
+    pid = a.proc.pid
+    check("and the next one is done by the same process", a.call(("build", relief.Pack(type("S", (), {"lock": relief.Pack.lock, "views": [], "links": []})()), relief._never)) is None and a.proc.pid == pid)
+    check("a job can be stopped", a.call(("build", None), lambda: True) is None and not a.running())
+    check("after that it starts anew", a.call(("build", None)) is None and a.running())
+    a.close()
+    a.proc.wait(5)
+    check("and also when it died", a.call(("build", None)) is None and a.running())
+    a._kill()
+    yellow = [np.full((8, 8, 3), (50, 150, 145), np.uint8)] * 5
+    t = np.exp(np.zeros((5, 3)) - relief._cast(yellow, np.zeros((5, 3))))[0]
+    shown = t * (50, 150, 145)
+    check("a wrong white balance is taken off", shown.max() / shown.min() < 1.3, shown)
+    check("the usual color of a room stays", np.allclose(relief._cast([np.full((8, 8, 3), (100, 110, 112), np.uint8)] * 3, np.zeros((3, 3))), 0))
+
+    # --- what the page asks for must not hold him up
+    n = near.Near()
+    for i in range(400):
+        n.free[(i % 20 - 10, i // 20 - 10)] = time.time()
+    t = time.time()
+    for _ in range(5):
+        n.around()
+    check("what is close to him is worked out fast", (time.time() - t) / 5 < 0.06, (time.time() - t) / 5)
+
+    # --- he comes late, and no camera tells
+    relief.NET.near = lambda i: None
+    W = td.WORLD
+    svc = rs.SERVICE = rs.RobotService(td.Mega, lambda: "x").start()
+    td.wait(lambda: svc.status()["fresh"], 3)
+    svc.arm()
+    svc.set_dial(3)
+    time.sleep(1.0)
+    told = lambda s: (time.monotonic(), []) if s is None else svc.told_since(s)
+    m = awareness.Awareness(None, lambda: svc.wheels())
+    m.told = told
+    x, y, h = W.x, W.y, W.h
+    m.tick()
+    for k in range(3):
+        svc.move(*((.8, 0, .6) if k % 2 == 0 else (0, .6, .6)))
+        time.sleep(1.4)
+        m.tick()
+    p = m.m["pose"]
+    check("moves count, however late he looks at them", W.y - y > 0.15 and math.hypot(p["x"] - W.x + x, p["y"] - W.y + y) < 0.12 and abs(p["h"] - W.h + h) < 0.12, (p, W.x - x, W.y - y, W.h - h))
+    now, parts = svc.told_since(time.monotonic() - 2.0)
+    check("all the time is accounted for", abs(sum(d for d, _ in parts) - 2.0) < 0.1, parts)
+    svc.told.clear()
+    check("what nobody told is unknown, not standing still", svc.told_since(time.monotonic() - 2.0)[1] == [(2.0, None)] or all(w is None for _, w in svc.told_since(time.monotonic() - 2.0)[1]))
+
+    # --- somebody carries him
+    W.x, W.y, W.h = 0.0, -0.6, 0.0
+    time.sleep(0.3)
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame)
+    m.told = told
+    svc.steering = m.steering
+
+    def go(f, t, s, until=lambda: False):
+        end = time.time() + s
+        while time.time() < end and not until():
+            svc.move(f, t, .4)
+            time.sleep(.1)
+
+    svc.set_dial(3)
+    go(.8, 0, 2)
+    first, there = m.m["map"], (W.x, W.y, W.h)
+    kept = len(m.stitch.views)
+    check("he has a map", kept >= 1 and not m.unsure, kept)
+    W.x, W.y, W.h = 0.5, 0.6, 2.4
+    other = lambda: m.m["map"] != first
+    time.sleep(1.5)
+    for f, t, s in ((.5, 0, 2), (0, .7, 6), (.5, 0, 2), (0, .7, 8)):
+        go(f, t, s, other)
+    check("carried to a place that isn't on his map, he begins a new one", other(), (m._missed, m._odd, m.unsure, m.note))
+    check("meanwhile he doesn't drive by the map", not m.placed() or other())
+    old = [i for i in maps.every() if i["id"] == first]
+    check("the old one is kept, without photos of this place", old and old[0]["views"] <= kept + 1, (old, kept))
+    print("RESULT %d passed, %d failed" % (good, bad))
+    sys.stdout.flush()
+    os._exit(1 if bad else 0)

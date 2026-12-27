@@ -16,7 +16,11 @@ Python 3.6, OpenCV 4.1.1. Test: test_relief.py
 import hashlib
 import math
 import os
+import pickle
+import select
 import struct
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -39,6 +43,7 @@ FAR_M, HIGH_M = 6.0, 2.3        # farther or higher than this is not shown: a ce
 USUAL = (0.9, 0.28)             # 1 / distance = this * answer / 1000 + that, for 78 photos of a room with measured distances; it varies by half
 STEP = 0.08                     # neighbouring corners whose distance differs by more than this share don't belong together
 FREE_MB = 350                   # memory that must be free to begin; it takes about 140
+CAST = 0.12                     # so much bluer, greener or redder than gray, as a logarithm, all photos together may be
 FRESH = 12                      # photos that are shown before they are fitted in with all the others
 TILE_W, TILE_H, SHEET = 256, 192, 2048
 MOST = (SHEET // TILE_W) * (SHEET // TILE_H)
@@ -124,9 +129,133 @@ def _free_mb():
         return 1e6
 
 
+class Apart(object):
+    """The heavy work, in a process of its own that comes last when others need the processor. In this one it would hold up
+    everything else, above all the noticing of how he moves."""
+
+    def __init__(self):
+        self.proc, self.used, self.lock = None, 0.0, threading.Lock()
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def call(self, job, stop=lambda: False, most_s=240.0):
+        """The answer, or None if it was stopped or went wrong."""
+        with self.lock:
+            try:
+                if not self.running():
+                    here = os.path.dirname(os.path.abspath(__file__))
+                    self.proc = subprocess.Popen(["nice", "-n", "15", sys.executable, "-c", "import relief; relief.work()"], cwd=here, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                 env=dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2"))
+                data = pickle.dumps(job, 4)
+                self.proc.stdin.write(struct.pack("<Q", len(data)) + data)
+                self.proc.stdin.flush()
+                end, got, want = time.monotonic() + most_s, b"", None
+                parts, n, fd = [], 0, self.proc.stdout.fileno()
+                while want is None or n < want:
+                    if stop() or time.monotonic() > end:
+                        self._kill()
+                        return None
+                    if not select.select([fd], [], [], 0.1)[0]:
+                        continue
+                    b = os.read(fd, 1 << 20)
+                    if not b:
+                        raise OSError("it ended")
+                    parts.append(b)
+                    n += len(b)
+                    if want is None and n >= 8:
+                        got = b"".join(parts)
+                        want, parts, n = struct.unpack("<Q", got[:8])[0], [got[8:]], n - 8
+                self.used = time.monotonic()
+                ok, out = pickle.loads(b"".join(parts))
+                if not ok:
+                    print("[relief] %s" % out)
+                return out if ok else None
+            except (OSError, ValueError, pickle.PickleError, EOFError) as e:
+                print("[relief] the process for it: %s" % e)
+                self._kill()
+                return None
+
+    def _kill(self):
+        p, self.proc = self.proc, None
+        if p is not None:
+            try:
+                p.kill()
+                p.wait(5)
+                p.stdin.close()
+                p.stdout.close()
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+
+    def close(self):
+        """Give its memory back. A job that is under way is given up."""
+        p = self.proc
+        if p is not None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+    def rest(self):
+        if self.running() and time.monotonic() - self.used > 30 and self.lock.acquire(False):
+            try:
+                self._kill()
+            finally:
+                self.lock.release()
+
+
+APART = Apart()
+
+
+def work():
+    """What the other process does: jobs from the standard input, one after the other."""
+    out = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)                       # nothing that is printed may get in between
+    cv2.setNumThreads(2)
+    read, net = sys.stdin.buffer.read, Net()
+    while True:
+        head = read(8)
+        if len(head) < 8:
+            return
+        job = pickle.loads(read(struct.unpack("<Q", head)[0]))
+        try:
+            got = True, net.measure(job[1]) if job[0] == "near" else build(*job[1:])
+        except Exception as e:
+            got = False, repr(e)
+        data = pickle.dumps(got, 4)
+        out.write(struct.pack("<Q", len(data)) + data)
+        out.flush()
+
+
+class Pack(object):
+    """What build() needs of a map, to be sent to the other process."""
+
+    def __init__(self, st, only=None, beside=()):
+        with st.lock:
+            views = [v for v in st.views if v.deep is not None and v.jpeg and (only is None or v.n in only or v.n in beside)]
+            self.links = [(l[0], l[1], None, None, l[4]) for l in st.links]
+        self.views = [Packed(v, st._lens(v), st.shape_of(v)) for v in views]
+
+    lock = threading.Lock()             # of the class: it isn't sent, and nobody else touches these
+
+    def shape_of(self, v):
+        return v.shape
+
+    def _lens(self, v):
+        return v.lens
+
+    def _picture(self, v):
+        return cv2.imdecode(np.frombuffer(v.jpeg, np.uint8), cv2.IMREAD_COLOR)
+
+
+class Packed(object):
+    def __init__(self, v, lens, shape):
+        self.n, self.pose, self.jpeg, self.deep, self.lens, self.shape = v.n, v.pose, v.jpeg, True, lens, shape
+
+
 class Net(object):
     def __init__(self):
-        self.net, self.used, self.tried, self.note, self.ms = None, 0.0, None, "", 0
+        self.net, self.tried, self.note, self.ms = None, None, "", 0
 
     def ready(self):
         """Whether the model is here. If not it is fetched in the background, and tried again every ten minutes."""
@@ -158,32 +287,34 @@ class Net(object):
 
     def near(self, img):
         """How near everything in a BGR picture is, KEPT x KEPT, larger is nearer, without any scale. None if he can't tell now."""
-        if self.net is None:
-            if not self.ready():
-                return None
-            if _free_mb() < FREE_MB:
-                self.note = "Too little memory is free to work out what stands where. It goes on when there is more."
-                return None
-            self.note = ""
-            self.net = cv2.dnn.readNetFromONNX(MODEL)
+        if not self.ready():
+            return None
+        if not APART.running() and _free_mb() < FREE_MB:
+            self.note = "Too little memory is free to work out what stands where. It goes on when there is more."
+            return None
+        self.note = ""
         t = time.monotonic()
+        out = APART.call(("near", img))
+        self.ms = int(1000 * (time.monotonic() - t))
+        return out
+
+    def measure(self, img):
+        """near(), in the other process."""
+        if self.net is None:
+            self.net = cv2.dnn.readNetFromONNX(MODEL)
         b = cv2.dnn.blobFromImage(img, 1 / 255.0, (SIZE, SIZE), (0, 0, 0), True, False)
         b = (b - np.array([0.485, 0.456, 0.406]).reshape(1, 3, 1, 1)) / np.array([0.229, 0.224, 0.225]).reshape(1, 3, 1, 1)
         self.net.setInput(b.astype(np.float32))
         out = self.net.forward().reshape(SIZE, SIZE)
-        self.used = time.monotonic()
-        self.ms = int(1000 * (self.used - t))
         return cv2.resize(out, (KEPT, KEPT), interpolation=cv2.INTER_AREA).astype(np.float16)
 
     def rest(self):
         """Give the memory back when nothing was asked for a while."""
-        if self.net is not None and time.monotonic() - self.used > 30:
-            self.net = None
+        APART.rest()
 
     def let_go(self):
         """Something more urgent needs the memory."""
-        self.used = -1e9
-        self.rest()
+        APART.close()
 
 
 NET = Net()
@@ -442,6 +573,14 @@ def _tones(n, pairs):
     return np.clip(np.linalg.solve(h, g), -0.7, 0.7)
 
 
+def _cast(photos, tones):
+    """The color that lies over all photos together, as logarithms to take off, if it is more than a room has by itself: a camera whose
+    white balance is wrong makes everything yellow, and comparing photos with each other doesn't show that."""
+    c = np.median([np.log(np.maximum(1.0, p.reshape(-1, 3).mean(0))) + t for p, t in zip(photos, tones)], 0)
+    c = c - c.mean()
+    return c - np.clip(c, -CAST, CAST)
+
+
 def build(st, stop=lambda: False, only=None, beside=()):
     """All surfaces of a map, or only those of some views, with others beside them to compare with: {"tones": {view: (b, g, r)}, "wrong": {view: what in its picture another one denies}, "mesh": bytes, "sheet": JPEG, "corners": how many} or None if there is none or it was stopped.
     mesh: number of corners, number of triangles (uint32); corners x, y, z in cm and place in the sheet in 1/16384 (int16 x 5, then one of padding if odd); triangles (uint32 x 3)."""
@@ -482,7 +621,8 @@ def build(st, stop=lambda: False, only=None, beside=()):
                     gone[b] |= no.ravel()
             if tone is not None:
                 pairs.append((a, b) + tone)
-    tones = np.exp(_tones(len(pieces), pairs))
+    tones = _tones(len(pieces), pairs)
+    tones = np.exp(tones - _cast(photos, tones))
     tri, all_ = _corners(), [_corners()[:0] for _ in pieces]
     for k, p in enumerate(pieces):
         if only is not None and p.n not in only:
@@ -536,6 +676,16 @@ def _whole(t):
     return t[big[mark.ravel()[t]].all(1)]
 
 
+def apart(st, stop, only=None, beside=()):
+    """build(), in the other process."""
+    pack = Pack(st, only, beside)
+    return APART.call(("build", pack, _never, only, beside), stop) if pack.views else None
+
+
+def _never():
+    return False
+
+
 class Relief(object):
     """The surfaces of the map that he uses, made in the background while somebody looks at the page: "whole" is all of it, "fresh" the
     newest photos, which are not in there yet. So the page can show the place growing while he drives."""
@@ -579,7 +729,7 @@ class Relief(object):
             around = [v for v in views if v.n in self.inside]
             last = [v.pose for v in views if v.n in fresh][-1]
             around = sorted(around, key=lambda v: math.hypot(v.pose[0] - last[0], v.pose[1] - last[1]))[:6]
-            got = build(st, stop, fresh, set(v.n for v in around))
+            got = apart(st, stop, fresh, set(v.n for v in around))
             if got is None and stop():
                 return True
             self._put("fresh", got)
@@ -600,7 +750,7 @@ class Relief(object):
         now = (st.version, len(fresh) + len(self.inside))
         if self.made == now or not looked or not (still or len(fresh) > FRESH) or time.monotonic() - self.at < (4 if not todo else 15):
             return False
-        got = build(st, stop)
+        got = apart(st, stop)
         self.at = time.monotonic()
         if got is None and stop():
             return True

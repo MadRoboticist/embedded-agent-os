@@ -114,7 +114,7 @@ def place():
     if w is None or w.stitch is None:
         return {"map_id": "", "map_name": "", "pose": None}
     i, f = w.m["map"], frames()
-    sure = f and f[0] == i and not w.m["lost"] and w.m["pose"]["err"] < 1.0
+    sure = f and f[0] == i and w.placed() and w.m["pose"]["err"] < 1.0
     p = stitch.add(f[1], w._pose()) if sure else None
     return {"map_id": "" if w.m["lost"] and w.stitch.views else i, "map_name": maps.info(i).get("name") or "",
             "pose": dict(zip("xyh", [round(float(v), 3) for v in p])) if p else None}
@@ -878,7 +878,7 @@ class Mission(object):
 
     def _ready(self):
         w, d, svc = awareness.MAP, drive_to.DRIVE, robot_service.SERVICE
-        return bool(w and d and svc and d.state != "going" and not w.m["lost"] and frames())
+        return bool(w and d and svc and d.state != "going" and w.placed() and frames())
 
     def round(self):
         """Tell the app how it goes, and do what it says. Returns how long to wait, None: until there is a mission. Raises Problem."""

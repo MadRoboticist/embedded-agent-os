@@ -80,7 +80,7 @@ class DriveTo(object):
         w, svc = self.world(), self.service()
         if w is None or svc is None:
             return "The robot base is turned off."
-        if w.m["lost"]:
+        if not w.placed():
             return "I don't know where I am on this map yet."
         if w.m["pose"]["err"] > 1.0:
             return "I'm not sure enough where I am on the map. Drag my name to where I stand, or drive me past something I know."
@@ -186,7 +186,7 @@ class DriveTo(object):
                     return "Stopped."
                 way = self.way
             with w._lock:
-                pose, by, lost, err = w._pose(), w.by, w.m["lost"], w.m["pose"]["err"]
+                pose, by, lost, err = w._pose(), w.by, not w.placed(), w.m["pose"]["err"]
             if lost or err > 1.5:
                 return "He stopped, because he isn't sure enough any more where he is."
             step = math.hypot(pose[0] - last[0], pose[1] - last[1])

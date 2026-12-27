@@ -20,6 +20,7 @@ ROBOT_MAX_SPEED (percent, default 100) and ROBOT_DIAL (starting speed dial, defa
 
 Python 3.6 compatible.
 """
+import collections
 import errno
 import os
 import re
@@ -107,6 +108,7 @@ class RobotService(object):
         self._link = "not connected"
         self._stat = None
         self._stat_at = 0.0
+        self.told = collections.deque(maxlen=3000)      # (when, (x, y, dial) at the wheels or None): what they were told, without gaps
         self._motion = None        # (x, y, end time)
         self._arms = {}            # "left" / "right": (packet byte, end time)
         self._plan = []            # steps still to run, see robot_language
@@ -214,6 +216,8 @@ class RobotService(object):
         stat = base.poll_status()
         with self._lock:
             now = time.monotonic()
+            if stat is not self._stat:
+                self.told.append((now, (stat.get("x") or 0, stat.get("y") or 0, stat.get("dial") or 0) if stat and stat.get("connected") else None))
             self._stat, self._stat_at = stat, base.status_time
             self._watch_wheels(stat)
             self._watch_button(base)
@@ -517,6 +521,33 @@ class RobotService(object):
             if self._link_problem(time.monotonic()) or not st or not st.get("connected"):
                 return None
             return st.get("x") or 0, st.get("y") or 0, st.get("dial") or 0
+
+    def told_since(self, since):
+        """(now, [(seconds, (x, y, dial) or None)]): what the wheels were told from then until now, however long nobody asked.
+        None where that is unknown."""
+        now = time.monotonic()
+        with self._lock:
+            got = list(self.told)
+        out, at, was, heard = [], since, None, None
+
+        def add(until):
+            """From at until then it was the last known command, but one that is older than STAT_STALE_S is not known to go on."""
+            fine = max(at, min(until, heard + STAT_STALE_S)) if heard is not None else at
+            for dt, w in ((fine - at, was), (until - fine, None)):
+                if dt <= 0:
+                    continue
+                if out and out[-1][1] == w and out[-1][0] + dt < 0.25:
+                    out[-1] = out[-1][0] + dt, w
+                else:
+                    out.append((dt, w))
+        for t, w in got:
+            if t > at:
+                add(t)
+                at = t
+            was, heard = w, t
+        if now > at:
+            add(now)
+        return now, out
 
     def reconnect(self):
         """Look for the Mega now, if need be by making the TX1 look at its USB again. Says what is wrong."""

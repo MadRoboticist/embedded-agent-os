@@ -40,6 +40,7 @@ FOOT = simulator.FOOT
 MAX_THINGS = 80
 MAX_WALLS = 24
 REACH_M = 9.0                   # nothing is believed to be farther away
+PLENTY = 120                    # landmarks in a picture: enough that he would know the place again
 MOVERS = ("person", "man", "woman", "child", "dog", "cat")
 MOVER_S = 45.0                  # they are forgotten after this
 SIGHT_S = 3.0                   # between looks for what he knows, while he stands
@@ -135,6 +136,8 @@ class Awareness(object):
         self.detect = detect            # detect(jpeg) -> boxes, like tracks(), or None if the detector is not there or busy
         self.grab = grab                # newest JPEG, or None
         self.wheels = wheels            # (x, y, dial) that the wheels are being told, or None if unknown
+        self.told = None                # told(since) -> (now, [(seconds, what wheels() was)]), so that no command is lost when he comes late
+        self._told_to = None
         self.tracks = tracks            # boxes of the detector
         self.waits = None               # () -> whether the next picture of the cameras will tell what happens now
         self.seen = seen                # take() of eyes.Eyes: how he moved, by the camera
@@ -171,6 +174,8 @@ class Awareness(object):
         self.recheck = False
         self.stitch = stitch.Stitch(folder=maps.folder(self.m["map"])) if stitch.on() else None
         self._measured, self._looked_at, self._stitched, self._fits, self._elsewhere = [], 0.0, 0.0, 0, 0
+        # After a start somebody may have carried him, so his place counts only once he has seen something there that he knows.
+        self.unsure, self._misses, self._missed, self._odd, self._since = bool(self.stitch and self.stitch.views), 0, [], set(), None
         self.seen_as, self.better = "", None        # how he last found his place; {"tilt", "fov", ...} that would fit his pictures better
         self._refit = False
 
@@ -196,18 +201,30 @@ class Awareness(object):
             gap = 0.0 if self._ticked is None else min(0.5, max(0.0, now - self._ticked))
             self._ticked = now
             w = self.wheels() if self.wheels else None
+            parts = [(gap, w)]
+            if self.told:
+                self._told_to, parts = self.told(self._told_to)
+                parts = parts or [(0.0, w)]
+                gap = sum(p[0] for p in parts)
             waiting = bool(self.m["watch"] and self.waits and self.waits())
             got = self.seen() if self.seen and not waiting else None
-            told = bool(w and w[2] and max(abs(w[0]), abs(w[1])) > 6)
+            told = any(c and c[2] and max(abs(c[0]), abs(c[1])) > 6 for _, c in parts)
             if told:
                 if now - self._told_at > 3.0:
                     self.trip = [0.0, 0.0, 0.0, 0.0, 0, 0]
                 self._told_at = now
             self.steering.tick(now, w, (0.0, 0.0, 0.0, True) if waiting else got)
             use = got if self.m["watch"] else None
-            side, way, turn, off, hoff, saw = self.motion.step(w, use, gap, waiting)
+            went = (0.0, 0.0, 0.0)
+            wheeled = [0.0, 0.0]
+            for n, (dt, c) in enumerate(parts):         # the cameras tell about all of it at its end
+                last = n == len(parts) - 1
+                side, way, turn, off, hoff, saw = self.motion.step(c, use if last else None, dt, waiting or not last)
+                went = motion.add(went, (side, way, turn))
+                wheeled = [wheeled[0] + abs(self.motion.v) * dt, wheeled[1] + abs(self.motion.w) * dt]
+            side, way, turn = went
             if now - self._told_at < 1.0:
-                add = (abs(self.motion.v) * gap, abs(self.motion.w) * gap, abs(got[1]) if got else 0.0, abs(got[2]) if got else 0.0, 1, got is not None or waiting)
+                add = (wheeled[0], wheeled[1], abs(got[1]) if got else 0.0, abs(got[2]) if got else 0.0, 1, got is not None or waiting)
                 self.trip = [a + b for a, b in zip(self.trip, add)]
             if told or self.motion.v or self.motion.w or abs(way) + abs(side) + abs(turn) > 0.002:
                 self.by = self.by if waiting and self.by else "camera" if saw else "wheels"
@@ -229,7 +246,7 @@ class Awareness(object):
                     self.m["things"].remove(th)
                     self._changed = True
             still = now - self._still_since > 1.0
-            if self.tracks and still and not self.m["lost"] and now - self._detected >= 2.0:
+            if self.tracks and still and self.placed() and now - self._detected >= 2.0:
                 self._detected = now
                 self._see([{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]],
                             "on_floor": True, "sure": b.get("conf", 0.5) * 0.5} for b in self.tracks() if b.get("box")], [], 0.75, "detector")
@@ -252,6 +269,10 @@ class Awareness(object):
                 self._stop.wait(30)
 
     # ------------------------------------------------------------- stitching
+
+    def placed(self):
+        """Whether he knows where he is on his map. If not, nothing is added to it, and he doesn't drive by it."""
+        return not self.m["lost"] and not self.unsure
 
     def _pose(self):
         p = self.m["pose"]
@@ -313,7 +334,7 @@ class Awareness(object):
             return
         now = self._clock()
         still = now - self._still_since > 1.0
-        if now - self._looked_at < (4.0 if still and st.views and not self.m["lost"] else 0.7 if not still else 0.0):
+        if now - self._looked_at < (0.7 if not still or self.unsure else 4.0 if st.views and not self.m["lost"] else 0.0):
             wanted = False
         else:
             wanted, self._looked_at = True, now
@@ -336,8 +357,13 @@ class Awareness(object):
                 continue
             things = [(-r, -f) if back else (r, f) for r, f, _ in self.near.things(self.laser())]
             v = st.look(img, back, stitch.shadows(things), stuck)
+            if self.unsure:
+                if self._doubt(v, cam, pose, back, err, herr):
+                    return
+                continue
             if known:
                 got = st.place(v, cam, err, herr)
+                self._fitting(v, known[0], cam, got is not None)
                 if got is None:
                     continue
                 if self.recheck and not self._name():       # maps of other places have come
@@ -353,7 +379,9 @@ class Awareness(object):
                 err, herr, self.seen_as = err * math.sqrt(1 - k), herr * math.sqrt(1 - kh), "views"
             else:
                 before = st.poses()
+                beside = [a for a in st.near_views(cam, 0.8, 0.55) if len(a.at) >= PLENTY]
                 at = st.keep(v, cam, img, err, herr, self._odo(moment, cam))
+                self._linked(v, beside, cam)
                 self._follow_views(before)
                 self._stitched = now
                 laser = [(r, f, 0.3) for r, f in self.laser()]
@@ -369,6 +397,58 @@ class Awareness(object):
 
     def _name(self):
         return maps.info(self.m["map"]).get("name") or ""
+
+    def _fitting(self, v, a, cam, fits):
+        """v was taken where he already has the view a. If place after place looks different from what is on the map, he isn't there."""
+        if fits:
+            if a.n not in self._odd:            # those say nothing: they may come from the other place too
+                self._missed, self._odd = [], set()
+        elif min(len(v.at), len(a.at)) >= PLENTY and all(math.hypot(cam[0] - p[0], cam[1] - p[1]) > 0.25 or abs(stitch.turned(cam[2] - p[2])) > 0.3 for p in self._missed):
+            # From one place it may be a person who stands before him. From several he has driven past that.
+            self._missed.append(cam)
+            if len(self._missed) >= 3:
+                self.unsure, self._misses, self._missed, self._since = True, 0, [], None
+
+    def _linked(self, v, beside, cam):
+        """The same for a view that was just kept: does anything that he saw from close by show the same?"""
+        to = set(n for l in list(self.stitch.links) if l[4] != "moves" and v.n in l[:2] for n in l[:2]) - {v.n}
+        if to - self._odd:
+            self._missed, self._odd = [], set()
+        elif self._odd or len(v.at) >= PLENTY and beside:
+            self._odd.add(v.n)                  # from the first odd one on, until something fits again
+            self._fitting(v, v, cam, False)
+
+    def _doubt(self, v, cam, pose, back, err, herr):
+        """Is he where he believes? True once that is settled: he is, he is elsewhere on this map, or this is not on it and he has begun a new one."""
+        if self._odd:                           # what he kept since then may belong elsewhere
+            got = None
+        else:
+            got = self.stitch.place(v, cam, max(err, 0.3), max(herr, 0.2))
+        at, off = (got[0], got[1:]) if got else (None, (0.12, 0.05))
+        if at is None:
+            got = self.stitch.find(v, self._odd)
+            at = got[0] if got else None
+        if at is not None:
+            far = math.hypot(at[0] - cam[0], at[1] - cam[1]) > 0.4 + 3 * err or abs(stitch.turned(at[2] - cam[2])) > 0.3 + 3 * herr
+            if self._odd and far:
+                self.stitch.take_out(self._odd)
+            self._odd = set()
+            self._corrected(pose, stitch.add(at, (0, 0, math.pi)) if back else at, *off)
+            self._known_at, self.unsure, self.seen_as, self.note = None, False, "views", ""
+            return True
+        if len(v.at) >= PLENTY:
+            self._misses += 1
+        self._since = self._since or (self._clock(), pose)
+        moved = math.hypot(pose[0] - self._since[1][0], pose[1] - self._since[1][1]) > 0.25 or abs(stitch.turned(pose[2] - self._since[1][2])) > 0.3
+        # While he stands it may be somebody right before him, who goes away again
+        if self._misses < 6 or not self.m["mapping"] or not moved and self._clock() - self._since[0] < 20:
+            self.note = "He checks whether he is still where his map says."
+            return False
+        if self._odd:
+            self.stitch.take_out(self._odd)
+        self._use(maps.new())
+        self.note = "What he sees isn't on the map he had, so he began a new one here. The old one is kept. If he comes to a place that he knows, he puts them together."
+        return True
 
     def _find_myself(self, img, cam, pose, stuck, back):
         """He is somewhere on this map and doesn't know where."""
@@ -442,6 +522,7 @@ class Awareness(object):
             if self.stitch is not None:
                 self.stitch.open(maps.folder(i))
             self.m["lost"] = bool(self.stitch is not None and self.stitch.views)
+            self.unsure, self._misses, self._missed, self._odd, self._since = False, 0, [], set(), None
             maps.change(i, used=time.time(), **{"from": ""})         # now it is one of his
             self._changed = True
             self._save(True)
@@ -547,7 +628,7 @@ class Awareness(object):
     def name_views(self):
         """While he stands, let the detector name what is in the views that he kept on the way. Free: it runs on the TX1."""
         st = self.stitch
-        if st is None or self.detect is None or not self.m["mapping"] or self.m["lost"] or self._clock() - self._still_since < 1.5:
+        if st is None or self.detect is None or not self.m["mapping"] or not self.placed() or self._clock() - self._still_since < 1.5:
             return False
         v = next((v for v in list(st.views) if not v.named and v.jpeg), None)
         if v is None:
@@ -841,7 +922,7 @@ class Awareness(object):
     def recognize(self):
         """Look for what he knows in the picture of now, by himself. Slow work, so not in tick()."""
         now = self._clock()
-        if self.busy or self.m["lost"] or now - self._still_since < 1.0 or now < self._sighted or not self.sight.views:
+        if self.busy or not self.placed() or now - self._still_since < 1.0 or now < self._sighted or not self.sight.views:
             return
         began = time.time()
         with self._lock:
@@ -1076,7 +1157,8 @@ class Awareness(object):
                 p = self.m["pose"]
                 if x is not None and y is not None:
                     p.update(x=x, y=y, err=0.1)
-                    self.m["lost"] = False
+                    self.m["lost"] = self.unsure = False
+                    self._missed, self._odd = [], set()
                 if h is not None:
                     p.update(h=_turned(h), herr=0.06)
             elif action == "watch":
@@ -1109,10 +1191,9 @@ class Awareness(object):
 
     def close(self):
         """near.around(), with the names that the map has for things, and the things that only the map knows."""
+        out = self.near.around(self.laser())
         with self._lock:
-            laser, p = self.laser(), self.m["pose"]
-            out = self.near.around(laser)
-            known = []
+            p, known = self.m["pose"], []
             for t in self.m["things"]:
                 if t["sure"] >= 0.5 and t["z"] < 1.2 and t["err"] < 1.0:
                     dx, dy, c, s = t["x"] - p["x"], t["y"] - p["y"], math.cos(p["h"]), math.sin(p["h"])
@@ -1130,9 +1211,9 @@ class Awareness(object):
                     a.update(state="thing", gap=round(gap, 2), right=round(r, 2), forward=round(f, 2), name=t["name"])
             return out
 
-    def close_words(self, sides=None):
+    def close_words(self, sides=None, close=None):
         """What close() says, as sentences. Empty when nothing at all is known."""
-        got = [a for n, a in enumerate(self.close()) if sides is None or n in sides]
+        got = [a for n, a in enumerate(close or self.close()) if sides is None or n in sides]
         feet = lambda m: "less than a foot" if m < 0.25 else "a foot" if m < 0.45 else "%d feet" % int(m / FOOT + 0.3)
         an = lambda n: "something" if not n else n if n.endswith("s") else ("an " if n[0] in "aeiou" else "a ") + n
         things = ["%s %s %s" % (an(a["name"]), feet(a["gap"]) + (" away" if a["side"][:2] == "on" else ""), a["side"]) for a in sorted((a for a in got if a["state"] == "thing"), key=lambda a: a["gap"])]
@@ -1252,13 +1333,17 @@ class Awareness(object):
                                "turn": r3(t["turn"]), "sure": r3(t["sure"]), "err": r3(t["err"]), "told": t["told"], "by": t["by"], "missed": t["missed"], "sight": self.sight.knows(t["id"]), "now": t["id"] in self.knew,
                                "distance": r3(max(0.0, d - t["l"] / 2)), "bearing": r3(b), "words": self.words(t)})
             things.sort(key=lambda t: t["distance"])
-            return {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
+            out = {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "watch": self.m["watch"], "by": self.by, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "learned": len(self.m["ratios"]), "size": simulator.sizes(), "near": self.near.picture(), "close": self.close(), "close_words": self.close_words(), "stitch": self._stitch_state()}
+                    "watch": self.m["watch"], "by": self.by, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
+        # What takes longer comes without the lock, or his moves would wait for the page
+        close = self.close()
+        out.update(near=self.near.picture(), close=close, close_words=self.close_words(close=close), stitch=self._stitch_state())
+        return out
 
     def _stitch_state(self):
         st = self.stitch
-        out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+        out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,
