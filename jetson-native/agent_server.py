@@ -59,6 +59,7 @@ import custom_classes
 import scene_graph
 import drive_recorder
 import motion_priority
+import practice
 import robot_language
 import robot_service
 import simulator
@@ -291,6 +292,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/keys":
             self._json(agent_router.keys_status())
+            return
+        if path == "/api/lessons":
+            self._json(practice.status())
             return
         if path == "/api/api_use":
             self._json({"ok": True, "sent": api_use.recent()})
@@ -998,6 +1002,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _feedback(self, data):
         kind = data.get("type") or "good"
+        if kind == "forget":            # a bad answer that is not worth a right one
+            n = agent_router.exclude_from_training(str(data.get("prompt") or ""), str(data.get("response") or ""), 0)
+            self._json({"saved": True, "forgotten": n})
+            return
         if kind not in ("good", "bad", "correction"):
             self._json({"saved": False, "error": "type must be good or bad"}, 400)
             return
@@ -1009,6 +1017,8 @@ class Handler(BaseHTTPRequestHandler):
             "prompt": str(data.get("prompt") or ""),
             "response": str(data.get("response") or ""),
         }
+        if data.get("message_id"):
+            rec["message_id"] = str(data["message_id"])
         if kind in ("good", "bad"):
             rec["rating"] = kind
         if kind == "bad":
@@ -1019,10 +1029,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"saved": False, "error": "empty correction"}, 400)
                 return
         skip = self._no_training(data) is not None
-        if kind != "bad" and not skip and entry and agent_router._index_is_visual(entry, rec["prompt"]):
+        visual = bool(entry and agent_router._index_is_visual(entry, rec["prompt"]))
+        if visual and not skip:         # a Bad one keeps its picture too, for the right answer that may come later
             seen = frame_of(data.get("message_id"))
             if seen:
                 rec["image_path"] = agent_router.save_snapshot(index_id, seen, tag="rated")      # encoded when it is trained on
+            else:
+                before = [r["image_path"] for r in weight_index.load_examples(index_id) if r.get("type") == "bad" and r.get("prompt") == rec["prompt"]
+                          and r.get("response") == rec["response"] and os.path.isfile(r.get("image_path") or "")]
+                if before:
+                    rec["image_path"] = before[-1]
         path = None if skip else weight_index.record_example(index_id, rec)
         if not skip and kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
             try:
@@ -1033,6 +1049,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         out = {"saved": True, "index": index_id, "path": path}
+        if skip:
+            out["note"] = "This message is not used for training."
+        elif kind != "bad":
+            out["note"] = "The picture of this answer is gone, so he can't learn from it." if visual and not rec.get("image_path") else "He practices it when he is idle."
         if kind == "good" and not skip:
             try:
                 job = lora_trainer.maybe_auto_train(index_id)
@@ -1085,6 +1105,13 @@ class Handler(BaseHTTPRequestHandler):
         img = frame_of(data.get("message_id"))
         if img:
             dets = None      # it is what he was looking at, not what is in front of him now
+        elif data.get("message_id"):
+            dets = None      # never the picture of now for an answer about another one: he would learn something false
+            entry = weight_index.get_index(index_id) if index_id else None
+            if entry and "camera" in (entry.get("tools") or []) and entry["id"] != "vision_overlay":
+                self._json({"ok": False, "mode": mode, "provider": provider,
+                            "error": "The picture this answer was about is no longer kept, so nothing was sent. Ask him the question again and fix that answer."})
+                return
         elif VISION is not None:
             try:
                 img = VISION.get_latest_raw_jpeg(max_width=512, quality=80)
@@ -1500,6 +1527,7 @@ def _record_fix(data, mode, provider, result):
         conv, msg = conversation_store.append_assistant(conv_id, result["reply"], meta)
         if msg is not None:
             result["assistant_message_id"] = msg["id"]
+            keep_frame(msg["id"], frame_of(target["id"]) if target else None)       # rating the fixed answer needs it as well
     elif mode == "model":
         meta = conversation_store.assistant_meta(result)
         meta.update({"kind": "fix", "fix_mode": "model", "fix_provider": provider})
@@ -1531,8 +1559,10 @@ def _watch_job_for_conversation(job_id, conv_id, kind, provider, prompt, target_
                         conversation_store.update_message(conv_id, target_id, {"fix_note": note})
                     conversation_store.append_assistant(conv_id, res.get("summary") or "Model weights updated.", meta)
                     if res.get("reply"):
-                        conversation_store.append_assistant(conv_id, res.get("reply"),
-                                                            conversation_store.assistant_meta(res))
+                        msg = conversation_store.append_assistant(conv_id, res.get("reply"),
+                                                                  conversation_store.assistant_meta(res))[1]
+                        if msg and target_id:
+                            keep_frame(msg["id"], frame_of(target_id))
                 elif target_id:
                     msg = (st or {}).get("message") or ("Training canceled" if state == "canceled" else "Fix model failed")
                     conversation_store.update_message(conv_id, target_id, {"fix_note": msg})
@@ -2190,10 +2220,23 @@ def maybe_more_of_drives(now=None):
     return True
 
 
+def maybe_practice(now=None):
+    """Idle time: practise what he was taught (practice.py). True if a round was queued."""
+    now = time.time() if now is None else now
+    if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
+        return False
+    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+        return False
+    if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health() or not practice.start(now):
+        return False
+    IDLE_STATE["last_kind"] = "lessons"
+    return True
+
+
 def use_idle_time(now=None):
-    """Start one thing to learn, if nothing is queued. The rest of his drives, new objects and the router take
-    turns, so that none keeps the others from their share. If one has nothing to do, it is the next one's turn."""
-    kinds = [("drives", lambda: maybe_more_of_drives(now)), ("pictures", lambda: idle_learn_tick(now) == "started"),
+    """Start one thing to learn, if nothing is queued. What he was taught, the rest of his drives, new objects and the
+    router take turns, so that none keeps the others from their share. If one has nothing to do, it is the next one's turn."""
+    kinds = [("lessons", lambda: maybe_practice(now)), ("drives", lambda: maybe_more_of_drives(now)), ("pictures", lambda: idle_learn_tick(now) == "started"),
              ("router", lambda: maybe_idle_router_training(now))]
     last = [k for k, _ in kinds].index(IDLE_STATE["last_kind"]) + 1 if IDLE_STATE.get("last_kind") else 0
     return any(run() for _, run in kinds[last:] + kinds[:last])

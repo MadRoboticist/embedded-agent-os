@@ -369,13 +369,26 @@ def training_pairs(index_id, limit=64):
     records = weight_index.load_examples(index_id)
     judged = set(((r.get("prompt") or "").strip(), (r.get("response") or r.get("bad_reply") or "").strip()) for r in records
                  if r.get("type") in ("good", "bad", "correction", "teacher_correction"))
-    for r in records:
+    # The last word on an answer counts: rated Good by mistake and then Bad is Bad. Two answers with the same words
+    # about different pictures are told apart by their message.
+    words = lambda r, k: ((r.get("prompt") or "").strip(), (r.get(k) or "").strip())
+    last = {}
+    for n, r in enumerate(records):
+        if r.get("type") in ("good", "bad"):
+            last[r.get("message_id") or words(r, "response")] = (n, r["type"])
+            if r["type"] == "bad":
+                last["bad", words(r, "response")] = (n, "bad")
+    for n, r in enumerate(records):
         prompt = (r.get("prompt") or "").strip()
         if not prompt:
             continue
         kind = r.get("type")
         if kind == "api_answer" and (prompt, (r.get("response") or "").strip()) in judged:
             continue      # what the operator said about it counts instead
+        if kind == "good" and last.get(r.get("message_id") or words(r, "response"), (n,))[0] != n:
+            continue
+        if kind in ("correction", "teacher_correction") and last.get(("bad", words(r, "correction" if r.get("correction") else "corrected_reply")), (-1,))[0] > n:
+            continue      # the correction was rated Bad as well
         if own_guess(r) or _loose_web_label(r):
             continue
         target = ""
@@ -404,7 +417,7 @@ def training_pairs(index_id, limit=64):
         if key in seen:
             continue
         seen.add(key)
-        item = {"prompt": prompt, "reply": target, "source": r.get("source") or kind}
+        item = {"prompt": prompt, "reply": target, "source": r.get("source") or kind, "kind": kind}
         if img_emb and os.path.isfile(img_emb):
             item["image_emb"] = img_emb
         elif img and camera:
@@ -1455,8 +1468,57 @@ def wait_for_motion(job):
         motion_priority.wait_until_clear(lambda: stop_requested(job))
 
 
-def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
+def measure(index_id, pairs, adapter, job=None):
+    """How well he knows lessons: the loss of each with this adapter (None: the plain model). A lesson that does not
+    fit gets None. Returns None if the job was stopped. The pictures must have been encoded."""
+    samples, at = [], []
+    for p in pairs:
+        got = build_samples(index_id, [p], max_tokens=train_max_tokens(index_id))
+        if stop_requested(job):
+            return None
+        at.append(len(samples) if got else None)
+        samples += got
+    if not samples:
+        return [None] * len(pairs)
+    os.makedirs(TRAIN_DIR, exist_ok=True)
+    path = os.path.join(TRAIN_DIR, "%s_measure.json" % index_id)
+    with open(path, "w") as f:
+        json.dump({"samples": samples}, f)
+    threads, nice_level, _mode = train_resource_settings()
+    cmd = ["nice", "-n", str(nice_level or 5), trainer_binary(), "--model", base_model_path(), "--samples", path, "--eval-only",
+           "--threads", str(threads), "--max-tokens", str(train_max_tokens(index_id))] + (["--init", adapter] if adapter else [])
+    while True:
+        wait_for_motion(job)
+        if stop_requested(job):
+            return None
+        with open(os.path.join(TRAIN_DIR, "%s_measure.log" % index_id), "w+") as err:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err)
+            track_process(proc, "trainer")
+            while proc.poll() is None:
+                if stop_requested(job):
+                    _terminate_pids([proc.pid], 1.5, [proc])
+                    break
+                time.sleep(0.2)
+            out = proc.stdout.read().decode("utf-8", "replace")
+            untrack_process(proc, "trainer")
+            if stop_requested(job):
+                return None
+            if stopped_for_motion(proc):
+                continue
+            err.seek(0)
+            said = err.read()[-200:].strip()
+        try:
+            losses = json.loads(out.strip().splitlines()[-1])["losses"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise RuntimeError("the trainer could not measure (exit %s): %s" % (proc.returncode, said))
+        if len(losses) != len(samples):
+            raise RuntimeError("the trainer measured %d of %d lessons" % (len(losses), len(samples)))
+        return [None if i is None else _finite(losses[i]) for i in at]
+
+
+def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=None):
     """Run the real trainer for one index, install the adapter, reload llama-server.
+    check(adapter) may say why the new weights must not be used, or "".
 
     Returns a result dict. Never reports success unless the trainer wrote a file.
     """
@@ -1681,7 +1743,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
 
     if stop_requested(job):
         return _canceled_result(index_id)
-    bad = divergence_reason(summary.get("loss_start"), summary.get("loss_end"))
+    bad = divergence_reason(summary.get("loss_start"), summary.get("loss_end")) or (check(out_tmp) if check else "")
+    if stop_requested(job):
+        return _canceled_result(index_id)
     if bad:
         try:
             if os.path.isfile(out_tmp):
@@ -1700,6 +1764,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
         update_job(job, message="Saving new LoRA weights (previous adapter backed up to .bak)...")
     dest, backup = install_lora(index_id, out_tmp)
     record_training_result(index_id, summary.get("loss_end"))
+    import practice
+    practice.trained(index_id, pairs)
     if stop_requested(job):
         return _canceled_result(index_id)
     if job:
@@ -2341,6 +2407,9 @@ def _finish_train_result(job, res, ok_msg, fail_msg):
 
 def _rebuild_auto(spec):
     index_id = spec.get("index") or "general"
+    if spec.get("source") == "practice":
+        import practice
+        return practice.worker(index_id)
 
     def worker(job):
         try:
@@ -2368,9 +2437,14 @@ def _rebuild_fix(spec):
 
     def worker(job):
         try:
-            if not local_only:          # an API is only asked when somebody presses the button
-                why = "He was restarted before the API had been asked, so this fix was not made. Press Fix model again if you still want it."
-                update_job(job, state="error", error=why, message=why, finished=_now())
+            if not local_only:
+                import agent_router
+                saved = agent_router.saved_fix(prompt, bad_reply, index_id)
+                if saved is None:       # an API is only asked when somebody presses the button
+                    why = "He was restarted before %s had answered, so there was nothing to save. Press Fix model again if you still want it." % agent_router._provider_label(provider)
+                    update_job(job, state="error", error=why, message=why, finished=_now())
+                    return
+                agent_router.train_fix(saved, prompt, bad_reply, job=job)
                 return
             if hint:
                 set_fix_batch_hint(focus_pairs=hint.get("focus_pairs"), new_count=hint.get("new_count"))

@@ -12,6 +12,7 @@ import threading
 import time
 
 import agent_router
+import api_use
 import lora_trainer
 import motion_priority
 import weight_index
@@ -195,7 +196,10 @@ class CameraSet(object):
     def _work(self, job):
         self._job = job
         try:
-            result = self._round(job)
+            # He pressed Label and train and confirmed how many requests that is. After a restart it goes on with the
+            # pictures that have no labels yet: what was answered is on the disk and is not asked again.
+            with api_use.asked("Camera training set: Label and train"):
+                result = self._round(job)
             lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=result, message=result["text"])
         except Stopped:
             lora_trainer.update_job(job, state="canceled", finished=lora_trainer._now(), message="Stopped. Labelled pictures are kept.")

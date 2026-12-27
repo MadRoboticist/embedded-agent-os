@@ -224,11 +224,13 @@ agent_server.use_idle_time()
 agent_server.use_idle_time()
 check("nothing new to see: the router", calls == ["router", "pictures", "router"], calls)
 real_more, agent_server.maybe_more_of_drives = agent_server.maybe_more_of_drives, fake("drives", True, False)
-does.update(router=True, pictures=True, drives=True)
+real_practice, agent_server.maybe_practice = agent_server.maybe_practice, fake("lessons", True, False)
+does.update(router=True, pictures=True, drives=True, lessons=True)
 agent_server.IDLE_STATE["last_kind"], calls[:] = None, []
-for _ in range(6):
+for _ in range(8):
     agent_server.use_idle_time()
-check("the rest of his drives takes its turn too", calls == ["drives", "pictures", "router"] * 2, calls)
+check("what he was taught and the rest of his drives take their turns too", calls == ["lessons", "drives", "pictures", "router"] * 2, calls)
+agent_server.maybe_practice = real_practice
 agent_server.maybe_more_of_drives = real_more
 agent_server.IDLE_STATE["last_kind"] = None
 agent_server.idle_learn_tick, agent_server.maybe_idle_router_training = real_two

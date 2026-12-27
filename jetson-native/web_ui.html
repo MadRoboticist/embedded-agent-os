@@ -467,13 +467,20 @@ body.help-open .wrap { display: none; }
       <span class="small">What came of everything that left the queue, newest first.</span>
       <div id="tmResults"><div class="small">Nothing yet.</div></div>
     </div>
+    <div class="tmsection" id="lessonsPanel">
+      <strong style="font-size:14px;">What you taught him</strong>
+      <span class="small">Every answer rated Good, corrected or fixed, every label and every API answer is kept on his SSD. When he is idle he practices each one until he knows it, and throws a round away if it made him worse at others.</span>
+      <div id="lessonsSum" style="margin-top:4px; font-size:13px;"></div>
+      <details><summary class="small">For each skill</summary><div id="lessonsList"></div></details>
+      <details id="lessonsBadBox" style="display:none;"><summary class="small">Rated Bad, waiting for the right answer <span id="lessonsBadN"></span></summary><div id="lessonsBad" style="max-height:440px; overflow-y:auto;"></div></details>
+    </div>
     <div class="tmsection" id="cameraSet">
       <strong style="font-size:14px;">Camera training set</strong>
       <div class="small" id="csNote"></div>
       <div class="small" id="csResult" style="margin-top:4px;"></div>
       <div class="row" style="margin:6px 0 0; flex-wrap:wrap;">
         <button class="mini" id="csCollect" onclick="csCollect()">Take pictures</button>
-        <button class="mini good" id="csTrain" onclick="csTrain()">Label and train</button>
+        <button class="mini good" id="csTrain" onclick="csTrain()">Label (API) and train</button>
         <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
       </div>
     </div>
@@ -627,7 +634,7 @@ body.help-open .wrap { display: none; }
     <span class="small" id="modelSelStatus"></span>
   </div>
   <details id="apiUse" ontoggle="if (this.open) apiUseLoad()"><summary class="small">When an API is asked, and what was sent</summary>
-    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Fix output, Fix model, Auto-fill in the review list, or Ask to look around on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
+    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Fix output, Fix model, Auto-fill in the review list, Label and train for the camera training set (it says how many requests first), or Ask to look around on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
     <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
     <div id="apiUseList"></div>
   </details>
@@ -1090,7 +1097,7 @@ function tmKind(j) {
   if (k === 'web_learn') {
     return 'Web training';
   }
-  if (k === 'auto_incremental') return 'Auto incremental training';
+  if (k === 'auto_incremental') return j.source === 'practice' ? 'Practice of what you taught him' : 'Auto incremental training';
   if (k === 'drive_learn') return 'Your driving';
   if (k === 'camera_set') return 'Camera photos';
   if (k === 'router_train') return 'Choosing the right skill';
@@ -1488,19 +1495,74 @@ function rate(kind, item, g, b, status, div) {
       noteConv(res);
       g.className = 'mini good' + (kind === 'good' ? ' on' : '');
       b.className = 'mini bad' + (kind === 'bad' ? ' on' : '');
-      status.innerText = kind === 'good' ? 'Saved as good' : 'Saved as bad';
+      status.innerText = (kind === 'good' ? 'Saved as good' : 'Saved as bad') + (res.note ? '. ' + res.note : '');
       if (kind === 'bad') showFixStrip(div, item);
       else if (div && div._strip) { div._strip.parentNode.removeChild(div._strip); div._strip = null; }
     })
     .catch(function(e){ status.innerText = 'Feedback failed: ' + e; });
 }
+// Your own right answer for a bad one: the best lesson there is, and nothing is sent anywhere.
+function rightAnswer(item, done) {
+  var row = document.createElement('div'), box = document.createElement('input'), save = document.createElement('button'), say = document.createElement('span');
+  row.className = 'row'; row.style.cssText = 'margin:0 0 6px; flex-wrap:wrap; flex:1 1 100%;';
+  box.placeholder = 'Type the right answer'; box.maxLength = 600; box.autocomplete = 'off'; box.setAttribute('aria-label', 'The right answer');
+  box.style.cssText = 'flex:1 1 160px; min-width:0; width:auto; padding:8px;';
+  box.oninput = function() { editingMine = !!box.value.trim(); };
+  save.type = 'button'; save.className = 'mini good'; save.innerText = 'Teach him'; say.className = 'small';
+  save.onclick = function() {
+    if (!box.value.trim()) return;
+    save.disabled = true;
+    postJSON('/api/feedback', {type: 'correction', correction: box.value.trim(), prompt: item.prompt, response: item.response, index: item.index,
+      message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null}).then(function(r) {
+      save.disabled = false;
+      say.innerText = r.saved ? 'Saved. ' + (r.note || '') : r.error || 'Not saved';
+      if (r.saved) { box.value = ''; editingMine = false; if (done) done(); }
+    }).catch(function(e) { save.disabled = false; say.innerText = 'Not saved: ' + e; });
+  };
+  box.onkeydown = function(e) { if (e.key === 'Enter') save.onclick(); };
+  row.appendChild(box); row.appendChild(save); row.appendChild(say);
+  return row;
+}
+var lessonsSig = '';
+function lessonsLoad() {
+  if (agentStopped || !trainingShown()) return;
+  var box = document.getElementById('lessonsList'), bad = document.getElementById('lessonsBad');
+  fetch('/api/lessons').then(function(r) { return r.json(); }).then(function(p) {
+    var sig = JSON.stringify(p), all = {lessons: 0, known: 0, left: 0, stopped: 0};
+    if (!p.ok || sig === lessonsSig || bad.contains(document.activeElement)) return;
+    lessonsSig = sig;
+    p.indexes.forEach(function(x) { for (var k in all) all[k] += x[k]; });
+    document.getElementById('lessonsSum').innerText = all.lessons ? all.lessons + ' lessons: he knows ' + all.known + ', ' + all.left + ' to practice' + (all.stopped ? ', ' + all.stopped + ' practiced often enough' : '') + '.' : 'No lessons yet. Rate his answers, or teach him the right ones.';
+    box.innerHTML = bad.innerHTML = '';
+    p.indexes.forEach(function(x) {
+      var d = document.createElement('div');
+      d.className = 'small'; d.style.padding = '3px 0';
+      d.innerText = x.index + ': ' + x.known + ' of ' + x.lessons + ' known' + (x.left ? ', ' + x.left + ' to practice' : '') + (x.stopped ? ', ' + x.stopped + ' practiced often enough' : '');
+      box.appendChild(d);
+    });
+    document.getElementById('lessonsBadBox').style.display = p.bad.length ? '' : 'none';
+    document.getElementById('lessonsBadN').innerText = '(' + p.bad.length + ')';
+    p.bad.forEach(function(b) {
+      var d = document.createElement('div'), t = document.createElement('div'), no = document.createElement('button');
+      d.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
+      t.className = 'small'; t.innerText = 'You: ' + b.prompt + '\nTwisty: ' + b.response; t.style.cssText = 'white-space:pre-line; margin-bottom:6px;';
+      var row = rightAnswer(b, function() { lessonsSig = ''; if (document.activeElement) document.activeElement.blur(); lessonsLoad(); });
+      no.type = 'button'; no.className = 'mini'; no.innerText = 'Skip';
+      no.onclick = function() { postJSON('/api/feedback', {type: 'forget', prompt: b.prompt, response: b.response}).then(function() { lessonsSig = ''; no.blur(); lessonsLoad(); }); };
+      row.insertBefore(no, row.lastChild);
+      d.appendChild(t); d.appendChild(row); bad.appendChild(d);
+    });
+  }).catch(function() {});
+}
+setInterval(lessonsLoad, 7000);
 function showFixStrip(div, item) {
   if (div._strip) return;
   var strip = document.createElement('div');
   strip.className = 'fixstrip';
+  strip.appendChild(rightAnswer(item, null));
   var note = document.createElement('span');
   note.className = 'small';
-  note.innerText = 'Have an API fix it. This sends your message, his answer and a camera picture:';
+  note.innerText = 'Or have an API fix it. This sends your message, his answer and a camera picture:';
   strip.appendChild(note);
   var buttons = [];
   [['output', 'Fix output'], ['model', 'Fix model']].forEach(function(spec) {
@@ -1560,7 +1622,7 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
       }
       note.className = 'small';
       if (st.state === 'queued') {
-        note.innerText = st.message && st.message.indexOf('Paused') === 0 ? st.message : ('Queued — will run after current training finishes' + (st.message && st.message.indexOf('Queued (#') === 0 ? '' : ''));
+        note.innerText = st.message && st.message !== 'Queued' && st.message.indexOf('Queued (#') !== 0 ? st.message : ('Queued — will run after current training finishes' + (st.message && st.message.indexOf('Queued (#') === 0 ? '' : ''));
       } else {
         note.innerText = st.message || 'Training...';
       }
@@ -1598,7 +1660,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
         return;
       }
       chatDone();
-      note.innerText = mode === 'output' ? ('Fixed output from ' + label + ' saved for ' + res.index) : ('Model fix from ' + label + ' applied to ' + res.index);
+      note.innerText = mode === 'output' ? ('Fixed output from ' + label + ' saved for ' + res.index + (res.reused ? ' before. Nothing was sent' : '')) : ('Model fix from ' + label + ' applied to ' + res.index);
       if (mode === 'output' && res.training) note.innerText += '. ' + res.training;
       var m;
       if (mode === 'output') {

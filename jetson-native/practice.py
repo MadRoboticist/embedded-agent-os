@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Practising what he was taught: every saved lesson is trained on again in idle time until he knows it.
+
+A lesson is a question with an answer that a person or an API gave: rated Good, corrected, fixed, labelled in the
+review list, answered or found on the web (lora_trainer.training_pairs). All of them stay on the disk, so
+nothing has to be asked for twice.
+
+A round, for one index:
+  1. measure how well he knows some lessons that are due, and some others of the same index (the loss)
+  2. those he knows are done. Train on up to BATCH of the rest, with a few others mixed in
+  3. measure again. If he got worse at the others, which this round did not train on, the new weights are
+     thrown away: that is what learning by heart, or forgetting, looks like
+
+A lesson ends when he knows it, or after ROUNDS rounds if the last one did not help it any more (twice as many
+at most), and rests for a few hours between two. If another round
+makes him forget it, step 1 of a later round notices and it is due again, within the same limits.
+How far each lesson is: practice.json. Test: test_practice.py"""
+import json
+import os
+import random
+import threading
+import time
+
+import lora_trainer
+import weight_index
+
+PATH = os.path.join(weight_index.INDEX_ROOT, "practice.json")
+ROUNDS, WEB_ROUNDS = 6, 2       # what people and APIs taught him, and what he read on the web
+KNOWS = 0.35                    # mean loss of a word piece in the answer: 0 is by heart
+REST_S = 4 * 3600.0
+LOOK, BATCH, REPLAY, OTHERS = 12, 8, 4, 8
+WORSE, SLACK = 1.10, 0.05       # the others may get this much worse
+SKIP = ("router", "driving")    # these have a training of their own
+_LOCK, _STATE, _CACHE = threading.RLock(), [None], {}
+
+
+def _state():
+    if _STATE[0] is None:
+        try:
+            with open(PATH) as f:
+                _STATE[0] = json.load(f)
+        except (OSError, IOError, ValueError):
+            _STATE[0] = {}
+        if not isinstance(_STATE[0], dict):
+            _STATE[0] = {}
+    return _STATE[0]
+
+
+def _save():
+    with open(PATH + ".tmp", "w") as f:
+        json.dump(_STATE[0], f)
+    os.replace(PATH + ".tmp", PATH)
+
+
+def key(p):
+    pic = p.get("image_path") or p.get("image_emb") or ""
+    return "%s\n%s\n%s" % ((p.get("prompt") or "").strip(), (p.get("reply") or "").strip(), os.path.basename(pic).split(".")[0])
+
+
+def _web(p):
+    return p.get("kind") == "web_learn_example" or p.get("source") == "starter_set"
+
+
+def lessons(index_id):
+    path = weight_index._examples_path(weight_index._slug(index_id))
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime, st.st_size)
+    except OSError:
+        return []
+    if _CACHE.get(index_id, (None,))[0] != sig:
+        _CACHE[index_id] = (sig, lora_trainer.training_pairs(index_id, limit=100000))
+    return _CACHE[index_id][1]
+
+
+def _of(index_id, p):
+    return _state().get(index_id, {}).get(key(p), {})
+
+
+def finished(index_id, p):
+    """"known", "stopped" (enough rounds) or ""."""
+    s = _of(index_id, p)
+    if s.get("loss") is not None and s["loss"] <= KNOWS:
+        return "known"
+    most = WEB_ROUNDS if _web(p) else ROUNDS
+    return "stopped" if s.get("n", 0) >= (most if s.get("stuck", True) else 2 * most) else ""
+
+
+def due(index_id, now=None):
+    """Lessons to practise, the best first: what a person or an API taught him, the least practised, the newest."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        got = [(_web(p), _of(index_id, p).get("n", 0), -i, p) for i, p in enumerate(lessons(index_id))
+               if not finished(index_id, p) and not 0 <= now - _of(index_id, p).get("at", 0) < REST_S]
+    return [g[3] for g in sorted(got, key=lambda g: g[:3])]
+
+
+def _note(index_id, pairs, rounds=0, losses=None, now=None, learned=False):
+    with _LOCK:
+        mine = _state().setdefault(index_id, {})
+        for i, p in enumerate(pairs):
+            s = mine.setdefault(key(p), {"n": 0})
+            if rounds:
+                s["n"], s["at"] = s.get("n", 0) + rounds, time.time() if now is None else now
+            if losses and losses[i] is not None:
+                if learned:
+                    s["stuck"] = losses[i] > 0.9 * s.get("loss", 0)
+                s["loss"] = round(losses[i], 3)
+        _save()
+
+
+def trained(index_id, pairs):
+    """run_training() put new weights in use that learned from these."""
+    if index_id not in SKIP:
+        _note(index_id, pairs, 1)
+
+
+def _mean(v):
+    v = [x for x in v if x is not None]
+    return sum(v) / len(v) if v else None
+
+
+def run(index_id, job):
+    """One round. Returns what run_training() returns, with a text."""
+    todo = due(index_id)[:LOOK]
+    if not todo:
+        return {"ok": True, "index": index_id, "text": "Nothing is due for practice in %s." % index_id}
+    mine = set(key(p) for p in todo)
+    rest = [p for p in lessons(index_id) if key(p) not in mine]
+    random.shuffle(rest)
+    tests, replay = rest[:OTHERS], rest[OTHERS:OTHERS + REPLAY]
+    lora_trainer.wait_for_motion(job)
+    lora_trainer.rebuild_if_changed(job)
+    ask = lora_trainer.embed_pictures(todo + tests, job)
+    if lora_trainer.stop_requested(job):
+        return lora_trainer._canceled_result(index_id)
+    missing = set(key(p) for p in todo) - set(key(p) for p in ask)
+    todo, tests = [p for p in ask if key(p) in mine], [p for p in ask if key(p) not in mine]
+    if missing:                                     # their pictures can't be encoded now
+        _note(index_id, [p for p in lessons(index_id) if key(p) in missing], 1)
+    lora_trainer.update_job(job, message="Checking what he knows already...")
+    before = lora_trainer.measure(index_id, todo + tests, lora_trainer.current_lora(index_id), job)
+    if before is None:
+        return lora_trainer._canceled_result(index_id)
+    _note(index_id, todo + tests, 0, before)
+    unfit = [p for p, v in zip(todo, before) if v is None]
+    if unfit:                                       # too long for his memory: no use in trying again
+        _note(index_id, unfit, 2 * ROUNDS)
+    batch = [p for p, v in zip(todo, before) if v is not None and v > KNOWS][:BATCH]
+    knew = len([v for v in before[:len(todo)] if v is not None and v <= KNOWS])
+    if not batch:
+        return {"ok": True, "index": index_id, "text": "Practice for %s: he knows the %d lessons that were due." % (index_id, knew)}
+    was_test, was = _mean(before[len(todo):]), _mean([v for v in before[:len(todo)] if v is not None and v > KNOWS][:BATCH])
+    after = []
+
+    def check(adapter):
+        lora_trainer.update_job(job, message="Checking what he learned, and that he forgot nothing...")
+        got = lora_trainer.measure(index_id, batch + tests, adapter, job)
+        if got is None:
+            return "stopped"
+        now, is_test = _mean(got[:len(batch)]), _mean(got[len(batch):])
+        if was_test is not None and is_test is not None and is_test > was_test * WORSE + SLACK:
+            return "he got worse at other lessons of %s (%.2f -> %.2f)" % (index_id, was_test, is_test)
+        if now is None or now >= was:
+            return "he did not get better at these lessons (%.2f -> %.2f)" % (was, now or 0)
+        after[:] = got
+        return ""
+
+    res = lora_trainer.run_training(index_id, pairs=batch + replay, job=job, reason="practice", check=check)
+    if res.get("rejected"):
+        _note(index_id, batch, 2)                   # more of the same would not help much
+        res.update(ok=True, kept=False, text="Practice for %s: not kept, because %s. His old weights stay." % (index_id, str(res.get("error")).replace("new LoRA rejected: ", "")))
+    elif res.get("ok"):
+        _note(index_id, batch, 0, after[:len(batch)], learned=True)
+        _note(index_id, tests, 0, after[len(batch):])
+        now = _mean(after[:len(batch)])
+        res["text"] = "Practiced %d lessons of %s: loss %.2f -> %.2f, he knows %d of them now. %d still to learn." % (
+            len(batch), index_id, was, now, len([v for v in after[:len(batch)] if v is not None and v <= KNOWS]), len([p for p in lessons(index_id) if not finished(index_id, p)]))
+    return res
+
+
+def worker(index_id):
+    def go(job):
+        try:
+            res = run(index_id, job)
+        except RuntimeError as e:
+            res = {"ok": False, "error": str(e)}
+        if lora_trainer.stop_requested(job):
+            return                                  # paused, canceled or shutting down: what he did not finish stays due
+        if not res.get("ok"):
+            _WAIT[index_id] = time.time() + REST_S  # not the same trouble over and over
+        lora_trainer._finish_train_result(job, res, res.get("text") or "Practice done", "Practice failed")
+    return go
+
+
+_WAIT, _LAST = {}, {}
+
+
+def start(now=None):
+    """Queue a round for the index that needs it most. The job, or None if nothing is due."""
+    now = time.time() if now is None else now
+    if not lora_trainer.trainer_binary():
+        return None
+    best = None
+    for e in weight_index.list_indices():
+        i = e.get("id")
+        if not i or i in SKIP or _WAIT.get(i, 0) > now:
+            continue
+        todo = due(i, now)
+        if todo:
+            order = (_web(todo[0]), _LAST.get(i, 0), _of(i, todo[0]).get("n", 0))
+            if best is None or order < best[0]:
+                best = (order, i)
+    if best is None:
+        return None
+    _LAST[best[1]] = now
+    return lora_trainer.submit_job(best[1], "auto_incremental", worker(best[1]), source="practice")[0]
+
+
+def bad_answers(limit=50):
+    """Rated Bad, and nobody has told him the right answer yet: [{index, prompt, response, time}], newest first."""
+    out = {}
+    for e in weight_index.list_indices():
+        for r in weight_index.load_examples(e.get("id")):
+            q, a = (r.get("prompt") or "").strip(), (r.get("response") or r.get("bad_reply") or "").strip()
+            if r.get("type") == "bad" and q and a:
+                out[(q, a)] = {"index": e["id"], "prompt": q, "response": a, "time": str(r.get("time") or "")}
+            elif r.get("type") in ("good", "correction", "teacher_correction"):
+                out.pop((q, a), None)
+            elif r.get("type") == "fix_model_example":
+                out.pop(((r.get("failed_prompt") or "").strip(), (r.get("bad_reply") or "").strip()), None)
+    return sorted(out.values(), key=lambda b: b["time"], reverse=True)[:limit]
+
+
+def status():
+    rows = []
+    for e in weight_index.list_indices():
+        i = e.get("id")
+        if not i or i in SKIP:
+            continue
+        with _LOCK:
+            ends = [finished(i, p) for p in lessons(i)]
+        if ends:
+            rows.append({"index": i, "lessons": len(ends), "known": ends.count("known"), "stopped": ends.count("stopped"), "left": ends.count("")})
+    return {"ok": True, "indexes": sorted(rows, key=lambda r: -r["left"]), "bad": bad_answers()}

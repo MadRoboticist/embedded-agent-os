@@ -250,7 +250,8 @@ try:
 
     # ---- UI
     html = get("/")
-    check("UI Correct removed", "Correct" not in html and "correction'" not in html and "What should it have said" not in html)
+    check("UI Correct removed", "'Correct'" not in html and ">Correct<" not in html and "What should it have said" not in html)
+    check("UI a bad answer can be put right by typing", "Teach him" in html and "type: 'correction'" in html)
     check("UI Good/Bad present", "g.innerText = 'Good'" in html and "b.innerText = 'Bad'" in html)
     check("UI fix buttons present", "['output', 'Fix output'], ['model', 'Fix model']" in html
           and "Fix output (Grok)" not in html and "Fix model (Claude)" not in html)

@@ -3040,6 +3040,18 @@ def _save_and_embed_snapshot(index_id, image_jpeg, tag="fix"):
     return img_path, emb_path
 
 
+def _saved_output(provider, prompt, bad_reply, index_id):
+    """The correction this API gave for this very reply before, or None. One that was rated Bad does not count."""
+    found = None
+    for r in weight_index.load_examples(index_id):
+        same = (r.get("prompt") or "").strip() == (prompt or "").strip()
+        if same and r.get("type") == "teacher_correction" and r.get("provider") == provider and (r.get("bad_reply") or "").strip() == (bad_reply or "").strip():
+            found = r
+        elif same and found and r.get("type") == "bad" and (r.get("response") or "").strip() == (found.get("corrected_reply") or "").strip():
+            found = None
+    return found
+
+
 def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
     """Ask Grok/Claude for the corrected answer to a reply rated Bad.
 
@@ -3050,6 +3062,11 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
     provider = (provider or "").strip().lower()
     entry, index_id = _resolve_index(index_id)
     visual = _index_is_visual(entry, prompt)
+    saved = _saved_output(provider, prompt, bad_reply, index_id)
+    if saved:
+        return {"ok": True, "mode": "output", "provider": saved.get("provider") or provider, "source": saved.get("source"), "model": saved.get("model"), "index": index_id,
+                "reply": saved["corrected_reply"], "overlays": saved.get("overlays") or [], "saved": True, "reused": True,
+                "usable_examples": lora_trainer.usable_example_count(index_id), "auto_train_every": lora_trainer.auto_train_every()}
     system = (
         "You are a teacher correcting a small local model running on a Jetson TX1 robot. "
         "The local model's answer was rated bad by the user. Write the corrected answer "
@@ -3151,25 +3168,59 @@ def _parse_training_batch(patch):
     return pairs
 
 
+def saved_fix(prompt, bad_reply, index_id):
+    """What an API answered to Fix model about this reply before, from the disk, or None. Never asks again for what is there."""
+    ask = ((prompt or "").strip(), (bad_reply or "").strip())
+    said = lambda r, k: ((r.get(k) or "").strip(), (r.get("bad_reply") or "").strip())
+    rows = weight_index.load_examples(index_id)
+    rows = [r for r in rows if r.get("type") == "fix_model_example" and str(r.get("source")).endswith("_fix_model_batch") and said(r, "failed_prompt") == ask
+            or r.get("type") == "model_fix" and said(r, "prompt") == ask]
+    pairs, about = [], {}
+    for r in rows:
+        if r["type"] == "model_fix":
+            about = r
+            continue
+        p = {"prompt": r["prompt"], "reply": r["ideal_reply"], "kind": r["type"], "source": r.get("source")}
+        for k in ("image_path", "image_emb"):
+            if r.get(k) and os.path.isfile(r[k]):
+                p[k] = r[k]
+        pairs.append(p)
+    if not pairs:
+        return None
+    return {"ok": True, "index": index_id, "pairs": pairs, "provider": rows[-1].get("provider"), "model": rows[-1].get("model"),
+            "source": pairs[-1]["source"], "diagnosis": about.get("diagnosis") or "", "lora": about.get("lora"), "again": True}
+
+
+def _reusable_fix(provider, prompt, bad_reply, index_id):
+    """The answer this API gave before, unless he has practised it all and still gives the bad reply: then a new one is worth asking for."""
+    import practice
+    saved = saved_fix(prompt, bad_reply, index_id)
+    return saved if saved and saved["provider"] == provider and not all(practice.finished(index_id, p) for p in saved["pairs"]) else None
+
+
 def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None,
              job=None, rerun=True):
-    """Ask Grok/Claude for a corrective training batch, then really train the index LoRA.
+    """Get a corrective training batch, from the disk or from the API, then really train the index LoRA.
 
     The trainer starts from the index's current LoRA weights when they exist.
     After training, the new adapter is loaded and the failed prompt is re-run
     on the updated local weights.
     """
+    if job:
+        lora_trainer.update_job(job, state="running")
+    index_id = _resolve_index(index_id)[1]
+    got = _reusable_fix(provider, prompt, bad_reply, index_id) or ask_fix(provider, prompt, bad_reply, index_id, image_jpeg, detections, model)
+    return train_fix(got, prompt, bad_reply, image_jpeg, detections, job, rerun)
+
+
+def ask_fix(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
+    """Ask the API for training examples and save them at once. Trains nothing."""
     provider = (provider or "").strip().lower()
     entry, index_id = _resolve_index(index_id)
     label = _provider_label(provider)
-    if job:
-        lora_trainer.update_job(job, state="running", message="Generating training batch with %s..." % label)
     if not lora_trainer.trainer_binary():
-        err = ("LoRA trainer is not installed, so weights cannot be updated. "
-               "Run: bash jetson-native/setup_lora_trainer.sh")
-        if job:
-            lora_trainer.update_job(job, state="error", error=err, message=err)
-        return {"ok": False, "mode": "model", "provider": provider, "index": index_id, "error": err}
+        return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
+                "error": "LoRA trainer is not installed, so weights cannot be updated. Run: bash jetson-native/setup_lora_trainer.sh"}
     config = {
         "id": index_id,
         "description": entry.get("description") or "",
@@ -3199,21 +3250,15 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
     if detections is not None and _index_is_visual(entry, prompt):
         lines.append(_detections_text(detections))
     lines.append("Bad local reply: %s" % (bad_reply or "(empty)"))
-    snap_path, snap_emb = ("", "")
+    snap_path = save_snapshot(index_id, image_jpeg, tag="fix_model") if image_jpeg else ""      # encoded when it is trained on
     if image_jpeg:
-        snap_path, snap_emb = _save_and_embed_snapshot(index_id, image_jpeg, tag="fix_model")
-        lines.append("The attached image is the live camera snapshot at the time of the request.")
-        if snap_emb:
-            lines.append("The camera image embedding will be trained directly alongside each visual example.")
-        else:
-            lines.append("Describe the relevant visible scene concisely inside the example prompts when it matters.")
+        lines.append("The attached image is what the camera showed at the time of the request. Every example is trained together with it, "
+                     "so each ideal reply must be true for this very picture.")
     try:
         used_model = model or resolve_call_model(provider, with_image=bool(image_jpeg))
         raw = _call_fix_provider(provider, system, "\n".join(lines), image_jpeg, 4096, used_model, json_mode=True)
     except Exception as e:
         err = "%s fix failed: %s" % (label, e)
-        if job:
-            lora_trainer.update_job(job, state="error", error=err, message=err)
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id, "error": err}
     patch = _extract_json_object(raw)
     if patch is None:
@@ -3221,23 +3266,19 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
         err = "%s did not return a JSON training batch. Nothing was changed." % label
         if finish_reason:
             err += " finish_reason=%s." % finish_reason
-        if job:
-            lora_trainer.update_job(job, state="error", error=err, message=err)
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
                 "error": err, "raw": (raw or "")[:300]}
     pairs = _parse_training_batch(patch)
     diagnosis = str(patch.get("diagnosis") or "").strip()
     if not pairs:
         err = "%s returned no usable training examples. Weights were not changed." % label
-        if job:
-            lora_trainer.update_job(job, state="error", error=err, message=err)
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
                 "error": err, "raw": (raw or "")[:300]}
 
     source = "%s_fix_model_batch" % provider
+    hp = patch.get("lora") if isinstance(patch.get("lora"), dict) else patch.get("hyperparameters")
     for p in pairs:
-        if snap_emb:
-            p["image_emb"] = snap_emb
+        p.update({"kind": "fix_model_example", "source": source}, **({"image_path": snap_path} if snap_path else {}))
         rec = {
             "type": "fix_model_example",
             "source": source,
@@ -3250,8 +3291,6 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
         }
         if snap_path:
             rec["image_path"] = snap_path
-        if snap_emb:
-            rec["image_emb"] = snap_emb
         weight_index.record_example(index_id, rec)
     weight_index.record_example(index_id, {
         "type": "model_fix",
@@ -3263,17 +3302,34 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
         "diagnosis": diagnosis,
         "batch_size": len(pairs),
         "had_image": bool(image_jpeg),
+        "lora": hp if isinstance(hp, dict) else None,
     })
+    return {"ok": True, "index": index_id, "pairs": pairs, "provider": provider, "model": used_model, "source": source, "diagnosis": diagnosis, "lora": hp}
+
+
+def train_fix(got, prompt, bad_reply, image_jpeg=None, detections=None, job=None, rerun=True):
+    """Train on what ask_fix() or saved_fix() returned, and try the question again."""
+    if not got.get("ok"):
+        if job:
+            lora_trainer.update_job(job, state="error", error=got.get("error"), message=got.get("error"))
+        return got
+    index_id, pairs, provider, source, used_model, diagnosis = [got.get(k) for k in ("index", "pairs", "provider", "source", "model", "diagnosis")]
+    entry, label = weight_index.get_index(index_id) or {}, _provider_label(provider)
+    if image_jpeg is None and pairs[0].get("image_path"):
+        try:
+            with open(pairs[0]["image_path"], "rb") as f:
+                image_jpeg = f.read()
+        except (OSError, IOError):
+            pass
 
     train_pairs = lora_trainer.training_pairs(index_id)
     have = set((p["prompt"], p["reply"]) for p in train_pairs)
     for p in pairs:
         if (p["prompt"], p["reply"]) not in have:
             train_pairs.append(p)
-    hp = patch.get("lora") if isinstance(patch.get("lora"), dict) else patch.get("hyperparameters")
     # Newest fix examples first + small replay, trained for 2 full passes.
     lora_trainer.set_fix_batch_hint(focus_pairs=pairs, new_count=len(pairs))
-    train = lora_trainer.run_training(index_id, pairs=train_pairs, hparams=hp, job=job,
+    train = lora_trainer.run_training(index_id, pairs=train_pairs, hparams=got.get("lora"), job=job,
                                       reason="%s fix model" % label)
     if not train.get("ok"):
         err = train.get("error") or "training failed"
@@ -3297,6 +3353,8 @@ def fix_model(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detec
             rerun_error = str(e)
 
     summary = ["Model fix by %s for index '%s': LoRA weights trained on the TX1." % (label, index_id)]
+    if got.get("again"):
+        summary.append("Used the answer %s gave before, from the SSD. Nothing was sent." % label)
     if diagnosis:
         summary.append("Diagnosis: " + diagnosis)
     summary.append("Training batch: %d examples from %s, %s samples trained." % (
@@ -3348,11 +3406,30 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
                 "error": "agent is shutting down"}
 
-    def worker(job):
+    got, ready = {}, threading.Event()
+    got.update(_reusable_fix(provider, prompt, bad_reply, index_id) or {})
+
+    def ask(job):
+        # At once, not when the training's turn comes: the answer is on the disk before anything can interrupt it.
         try:
             with api_use.asked("Fix model"):
-                res = fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model, job=job)
-            if not res.get("ok"):
+                got.update(ask_fix(provider, prompt, bad_reply, index_id, image_jpeg, detections, model))
+        except Exception as e:
+            got.update(ok=False, error="Fix model failed: %s" % e)
+        if job.get("state") == "queued":
+            lora_trainer.update_job(job, message="%s answered: %d lessons saved. They train after the current training." % (_provider_label(provider), len(got["pairs"]))
+                                    if got.get("ok") else str(got.get("error")))
+        ready.set()
+
+    def worker(job):
+        try:
+            if not ready.is_set():
+                lora_trainer.update_job(job, message="Waiting for the answer of %s..." % _provider_label(provider))
+            while not ready.wait(0.2):
+                if lora_trainer.stop_requested(job):
+                    return
+            res = train_fix(got, prompt, bad_reply, image_jpeg, detections, job)
+            if not res.get("ok") and not lora_trainer.stop_requested(job):
                 lora_trainer.update_job(job, state="error", error=res.get("error"),
                                        message=res.get("error") or "Fix model failed", result=res,
                                        finished=lora_trainer._now())
@@ -3363,6 +3440,12 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
     before, _ = lora_trainer.scheduler_snapshot()
     job, queued, pos = lora_trainer.submit_job(index_id, "fix_model", worker)
     job["provider"] = provider
+    if got.get("ok"):
+        ready.set()
+    else:
+        t = threading.Thread(target=ask, args=(job,), name="fix-model-ask")
+        t.daemon = True
+        t.start()
     # Keep the fix request so a job interrupted before its examples were
     # generated can be rebuilt after a restart.
     try:
@@ -3379,7 +3462,8 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
     out = {"ok": True, "async": True, "job_id": job["job_id"], "job": job["job_id"],
            "mode": "model", "provider": provider, "index": index_id,
            "queued": bool(queued), "queue_position": pos,
-           "message": "Generating training batch with %s..." % _provider_label(provider)}
+           "reused": bool(got.get("again")),
+           "message": "Training on the answer from before. Nothing is sent." if got.get("again") else "Asking %s for lessons..." % _provider_label(provider)}
     if queued:
         out["message"] = "Queued (#%d) — will run after current training finishes" % max(1, pos)
     if before and before.get("kind") == "web_learn":

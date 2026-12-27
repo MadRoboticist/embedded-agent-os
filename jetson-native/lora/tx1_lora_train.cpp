@@ -1449,7 +1449,7 @@ static void adamw(std::vector<float> & p, std::vector<float> & g, std::vector<fl
     }
 }
 
-static double eval_loss(Model & m, std::vector<Sample> & samples) {
+static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<double> & each) {
     double tot = 0;
     int n = 0;
     for (size_t i = 0; i < samples.size(); i++) {
@@ -1459,6 +1459,8 @@ static double eval_loss(Model & m, std::vector<Sample> & samples) {
         int T = run.T;
         int eff_lf = sm.loss_from + sm.n_img;
         std::vector<float> lg(m.n_vocab);
+        double tot0 = tot;
+        int n0 = n;
         for (int t = 0; t + 1 < T; t++) {
             if (t + 1 < eff_lf) continue;
             logits_at(m, &run.xf[(size_t)t * m.n_embd], &lg[0]);
@@ -1469,6 +1471,7 @@ static double eval_loss(Model & m, std::vector<Sample> & samples) {
             tot += -(((double)lg[sm.toks[(t + 1) - sm.n_img]] - mx) - log(sum));
             n++;
         }
+        each.push_back(n > n0 ? (tot - tot0) / (n - n0) : 0);
     }
     return n ? tot / n : 0;
 }
@@ -1504,7 +1507,7 @@ static void usage() {
         "  --progress FILE      write JSON progress after each step\n"
         "  --state FILE         on SIGTERM save the last finished step here and exit 75;\n"
         "                       continue from it if it exists\n"
-        "  --eval-only          only report loss with the given weights\n");
+        "  --eval-only          only report the loss with the given weights, in all and of each sample\n");
 }
 
 // Layer index encoded in a LoRA base name ("blk.12.attn_q.weight"), or -1.
@@ -1757,8 +1760,11 @@ int main(int argc, char ** argv) {
 
     if (top) { print_top(m, samples); return 0; }
     if (eval_only) {
-        double ev = eval_loss(m, samples);
-        printf("{\"loss\": %.5f, \"samples\": %zu, \"resumed\": %s}\n", ev, samples.size(), resumed ? "true" : "false");
+        std::vector<double> each;
+        double ev = eval_loss(m, samples, each);
+        printf("{\"loss\": %.5f, \"samples\": %zu, \"resumed\": %s, \"losses\": [", ev, samples.size(), resumed ? "true" : "false");
+        for (size_t i = 0; i < each.size(); i++) printf(i ? ", %.4f" : "%.4f", each[i]);
+        printf("]}\n");
         return 0;
     }
 

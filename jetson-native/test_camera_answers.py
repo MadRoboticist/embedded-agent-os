@@ -87,8 +87,8 @@ seen = []
 agent_router.supervised_fix = lambda *a, **kw: seen.append(kw["image_jpeg"]) or {"ok": True, "reply": "x"}
 post("/api/fix", dict(about, mode="output", provider="grok"))
 check("Fix looks at that picture too", seen == [b"\xff\xd8\xffHELMET"], seen)
-post("/api/fix", dict(about, mode="output", provider="grok", message_id="../../etc/passwd"))
-check("an answer without a kept picture gets the live one", seen[-1] == vision.img)
+r = post("/api/fix", dict(about, mode="output", provider="grok", message_id="../../etc/passwd"))
+check("without its picture nothing is sent, least of all the picture of now", len(seen) == 1, seen)
 
 check("without the encoder nothing changes", lora_trainer.embed_pictures(p) == p)
 lora_trainer.img_embed_binary = lora_trainer.mmproj_path = lambda: "x"
