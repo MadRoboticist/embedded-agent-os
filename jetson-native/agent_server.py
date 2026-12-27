@@ -589,15 +589,12 @@ class Handler(BaseHTTPRequestHandler):
         if data.get("action") == "page":
             self._json(update.update_page())
             return
-        svc = robot_service.SERVICE
         if data.get("action") != "apply":
             self._json({"ok": False, "error": "action must be check, page or apply"}, 400)
-        elif svc is not None and (svc.agent_moving() or svc.human_control() is not None):
-            self._json({"ok": False, "error": "The robot is being driven. Stop first."})
         else:
             res = update.request(data.get("pull") is True, data.get("scripts"))
             if res["ok"]:
-                self._shutdown()
+                self._shutdown(stand_still=True)
             else:
                 self._json(res)
 
@@ -619,15 +616,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _poweroff(self, what):
         # Another web site open in the same browser can send a form here, but not this type.
-        svc = robot_service.SERVICE
         if "application/json" not in (self.headers.get("Content-Type") or ""):
             self._json({"ok": False, "error": "JSON only"}, 415)
-        elif svc is not None and (svc.agent_moving() or svc.human_control() is not None):
-            self._json({"ok": False, "error": "The robot is being driven. Stop first."})
         elif what == "restart":
             res = update.request_restart()
             if res["ok"]:
-                self._shutdown(reset_base=True)
+                self._shutdown(reset_base=True, stand_still=True)
             else:
                 self._json(res)
         elif not (update.service_can_power() or update.can_sudo()):
@@ -635,10 +629,15 @@ class Handler(BaseHTTPRequestHandler):
                         "After that this button works." if os.path.exists(update.UNIT) else "This needs your password. In a terminal run: sudo " + what})
         else:
             POWEROFF[0] = what
-            self._shutdown()
+            self._shutdown(stand_still=True)
 
-    def _shutdown(self, reset_base=False):
-        """Exit button: stop training, llama-server and the camera, then exit the agent."""
+    def _shutdown(self, reset_base=False, stand_still=False):
+        """Exit button: stop training, llama-server and the camera, then exit the agent.
+        stand_still: first stop whatever moves him, also a joystick or Xbox that is pushed right now (E-stop)."""
+        svc, estop = robot_service.SERVICE, False
+        if stand_still and svc is not None:
+            estop = svc.others_moving() is not None
+            svc.stop_all(by_controls=True)
         speech.stop()
         robot_service.stop(reset_base)
         awareness.stop()
@@ -657,6 +656,7 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "stopped": stopped,
             "autostart": os.path.exists(update.UNIT),
+            "estop": estop,
             "message": "Agent, llama-server, and background training stopped.",
         })
         try:

@@ -578,6 +578,27 @@ for who, st, word in (("joy", dict(x=60, y=0), "joystick"), ("xbox", dict(x=0, y
     check("letting go of a web button does not E-stop the %s" % who, svc.halt(by_controls=True)["ok"] and not mega.st["estop"])
     reply = robot_service.run_command(svc, {"cmd": "halt"})
     check("stop ends what the %s does" % who, mega.st["estop"] == 1 and word in reply and "all clear" in reply, reply)
+# ---- restarting or updating is never refused because of who has control: he stops first
+ended = []
+agent_server.schedule_exit = lambda srv: ended.append(srv)
+agent_server.robot_service.stop = lambda reset_base=False: None
+agent_server.lora_trainer.cancel_all_processes = lambda **k: {}
+agent_server.update.service_can_power = lambda: True
+agent_server.update.request_restart = agent_server.update.request = lambda *a: {"ok": True}
+server = agent_server.ThreadingHTTPServer(("127.0.0.1", 0), agent_server.Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+def post(path, data):
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (server.server_address[1], path), data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read().decode())
+agent_server.robot_service.SERVICE = svc
+for path, data in (("/api/reboot", {}), ("/api/poweroff", {}), ("/api/restart", {}), ("/api/update", {"action": "apply", "pull": True})):
+    for push in (0, 60):
+        mega.st.update(estop=0, estop_by="", autonomy=0, source="joy", x=push, y=0)
+        time.sleep(0.2)
+        n, res = len(ended), post(path, data)
+        check("%s, joystick %s" % (path, "pushed" if push else "at rest"), res["ok"] and wait(lambda: len(ended) == n + 1, 2) and mega.st["estop"] == (1 if push else 0) and res["estop"] == bool(push), res)
+server.shutdown()
 mega.st.clear()
 mega.st.update(before)
 time.sleep(0.2)
