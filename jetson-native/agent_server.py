@@ -1949,6 +1949,7 @@ def idle_status_fields():
         "idle_auto_learn": bool(enabled),
         "idle_last": idle_learning.last().get("text") or "",
         "page": page_version(),
+        "faces_waiting": faces.PEOPLE.waiting() if faces.PEOPLE else 0,
         "idle_last_at": idle_learning.last().get("when") or 0,
         "idle_note": IDLE_STATE.get("last_note") or "",
     }
@@ -1996,17 +1997,28 @@ def _camera_frame():
 
 
 def _faces_wait():
-    """Looking for faces takes processor time that driving and training need more."""
-    return motion_priority.held() or lora_trainer.training_busy() and not trt_detector.is_user_active()
+    """Looking for faces takes processor time that driving needs more."""
+    return motion_priority.held()
 
 
-def _ask_in_chat(text):
-    """A question of his own, in the conversation that is open. False: not now."""
+def _faces_slow():
+    """While he trains he looks less often. Never not at all: he trains most of the time, and people come by."""
+    return lora_trainer.training_busy() and not trt_detector.is_user_active()
+
+
+def _ask_in_chat(text, face):
+    """A question of his own about a face, in the conversation that is open. Returns where it is, or None: not now."""
     svc = robot_service.SERVICE
     wheels = svc.wheels() if svc is not None else None
     if chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and any(wheels[:2]):
-        return False
-    return conversation_store.append_assistant(None, text, {"source": "who is there"})[1] is not None
+        return None
+    conv, msg = conversation_store.append_assistant(None, text, {"source": "who is there", "face": face, "face_img": "face=" + face})
+    return [conv["id"], msg["id"]] if msg else None
+
+
+def _face_told(ref, name, picture):
+    """That question is answered: the message shows the name instead of asking."""
+    conversation_store.update_message(ref[0], ref[1], {"face": None, "face_img": picture or None, "face_name": name or None})
 
 
 def _boxes_seen():
@@ -2301,7 +2313,7 @@ def main():
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None)
     simulator.practice_in(awareness.MAP.for_simulator)
-    faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces)
+    faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
         idle_learning.undo_untested()

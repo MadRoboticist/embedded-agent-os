@@ -118,6 +118,11 @@ res = web_trainer.encode_image_embedding(os.path.join(TMP, "bad.jpg"))
 check("a real encoder failure says why", not res["ok"] and "no such model" in res["error"], res)
 res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"), timeout=0.1)
 check("an encoder that hangs is stopped", not res["ok"] and "timed out" in res["error"], res)
+check("and may be tried again", res.get("later"))
+with open(slow, "w") as f:
+    f.write("#!%s\nimport os\nos.write(2, b\"print_info: EOG token = 2 '<|im_end|>'\\n\")\nos.kill(os.getpid(), 9)\n" % sys.executable)
+res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"))
+check("an encoder that was killed: said in words, and may be tried again", res.get("later") and "memory" in res["error"] and "EOG" not in res["error"], res)
 _, lora_trainer.base_model_path, lora_trainer.mmproj_path = real
 web_trainer.encode_image_embedding = fake_encode
 lora_trainer.run_training = fake_train
@@ -225,6 +230,20 @@ now["c"] = None
 queue_new()
 check("a failed job gives the drive back, with the reason", wait(lambda: "out of memory" in rec.status()["note"], 8) and state()[-1] == "new")
 check("a drive can't be deleted while it trains", busy and not busy[0]["ok"], busy)
+kept, dr.MEMORY_WAIT_S, tries = web_trainer.encode_image_embedding, 0, []
+web_trainer.encode_image_embedding = lambda *a, **k: tries.append(1) or {"ok": False, "later": True, "error": "memory ran out"}
+drive(1.0, x=-100)
+now["c"] = None
+queue_new()
+check("no memory: the drive stays queued, and he waits before he tries again", wait(lambda: "stay in the queue" in rec.status()["note"], 8) and state()[-1] == "queued"
+      and rec._want and rec._later > time.monotonic() + 300 and len(tries) == 2, (rec.status()["note"], state(), len(tries)))
+for n in range(2):
+    rec._later = 0
+    wait(lambda: len(tries) == 4 + 2 * n, 8)
+check("but not for ever", wait(lambda: "no longer queued" in rec.status()["note"], 8) and state()[-1] == "new" and len(tries) == 6, (rec.status()["note"], state(), len(tries)))
+web_trainer.encode_image_embedding = kept
+rec._later = 0
+rec.act("delete", [rec.list()[0]["id"]])
 outcome["res"] = {"ok": True}
 hold, lora_trainer.queue_held = lora_trainer.queue_held, lambda: True
 queue_new()

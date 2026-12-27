@@ -287,7 +287,7 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
                 if time.time() > deadline:
                     proc.kill()
                     proc.wait()
-                    return {"ok": False, "out": out_path, "error": "tx1-img-embed timed out after %ss" % timeout}
+                    return {"ok": False, "out": out_path, "later": True, "error": "tx1-img-embed timed out after %ss" % timeout}
         out_f.seek(0)
         err_f.seek(0)
         proc.stdout_text = out_f.read().decode("utf-8", "replace")
@@ -302,7 +302,16 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
     if lora_trainer.stopped_for_motion(proc) and not lora_trainer.stop_requested(job):
         return encode_image_embedding(image_path=image_path, out_path=out_path, timeout=timeout, job=job)
     if proc.returncode != 0 or not os.path.isfile(out_path):
-        return {"ok": False, "out": out_path, "error": (proc.stderr_text or "").strip()[-300:] or ("exit %s" % proc.returncode)}
+        # Its log is mostly about the model it loads. Only its own error lines say what went wrong.
+        said = [s.strip() for s in (proc.stderr_text or "").splitlines() if re.search(r"error|fail|unable|alloc|terminate|what\(\)", s, re.I)]
+        rest = [s.strip() for s in (proc.stderr_text or "").splitlines() if s.strip() and not re.match(r"\s*(?:print_info|llama_|load|clip_|ggml_)", s)]
+        killed = proc.returncode < 0 or any("alloc" in s for s in said)
+        if killed:
+            why = "the picture encoder was stopped (signal %d), most likely because memory ran out" % -proc.returncode if proc.returncode < 0 else "not enough free memory to encode a picture"
+        else:
+            why = (said or rest)[-1][-200:] if said or rest else "exit %s" % proc.returncode
+        print("[embed] %s: %s | %s" % (image_path, why, (proc.stderr_text or "").strip()[-600:]))
+        return {"ok": False, "out": out_path, "error": why, "later": killed}
     info = {"ok": True, "out": out_path, "error": None}
     for line in (proc.stdout_text or "").splitlines():
         line = line.strip()

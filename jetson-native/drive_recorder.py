@@ -46,6 +46,7 @@ import zlib
 import camera_set
 import lora_trainer
 import robot_language
+import trt_detector
 import weight_index
 
 ROOT = os.path.join(weight_index.INDEX_ROOT, "driving")
@@ -81,6 +82,7 @@ def _env_int(name, default, lo):
 
 
 MAX_MB = _env_int("ROBOT_RECORD_MAX_MB", 4000, 50)
+RETRY_S, RETRIES, MEMORY_WAIT_S = 600, 3, 20       # when there was no memory for the picture encoder
 MAX_LESSONS = _env_int("ROBOT_LESSONS", 24, 4)
 
 
@@ -260,6 +262,7 @@ class DriveRecorder(object):
         self._began = self._active_at = 0.0
         self._count = self._moving = 0
         self._want = False          # drives are marked QUEUED but have no job yet
+        self._later, self._tries = 0.0, {}      # not before this; failed for lack of memory, by drive
         self._checked = 0.0
         self._first = None          # the drives of a job that was interrupted: they go first
         self._busy = ()             # drives being trained on now
@@ -338,7 +341,7 @@ class DriveRecorder(object):
                     self._checked = t0
                     for job in self._jobs("canceled"):
                         self._canceled(job)             # canceled before it ran
-                    if self._want:
+                    if self._want and t0 >= self._later:
                         self._want = not self._submit()
             except Exception as e:
                 self.note = "Recording problem: %s" % str(e)[:120]
@@ -802,6 +805,7 @@ class DriveRecorder(object):
         if res.get("ok"):
             with self._lock:
                 for path in sessions:
+                    self._tries.pop(path, None)
                     if os.path.isdir(path):
                         self._mark(path, "QUEUED", False)
                         if self._state(path) != "test":
@@ -812,11 +816,25 @@ class DriveRecorder(object):
             return
         elif lora_trainer.stop_requested(job):
             return                                        # paused or shutting down: stays queued
+        elif res.get("later") and self._again(sessions):
+            job["handled"] = True
+            self.note = "Those drives stay in the queue and are tried again in %d minutes: %s" % (RETRY_S // 60, res.get("error"))
         else:
             self._unqueue(sessions)
             self.note = "Training failed, so that drive is no longer queued: %s" % str(res.get("error"))[:120]
         lora_trainer._finish_train_result(job, res, res.get("text") or "Learned from %d driving moments" % res.get("lessons", 0),
                                           "Training on your driving failed")
+
+    def _again(self, sessions):
+        """What was wrong may pass. False after a few times, so that nothing blocks the queue for good."""
+        for p in sessions:
+            self._tries[p] = self._tries.get(p, 0) + 1
+        if max([self._tries[p] for p in sessions] or [RETRIES]) >= RETRIES:
+            for p in sessions:
+                self._tries.pop(p)
+            return False
+        self._later, self._want = time.monotonic() + RETRY_S, True
+        return True
 
     def _train(self, job, sessions):
         import web_trainer
@@ -845,6 +863,19 @@ class DriveRecorder(object):
                 jpg = emb[:-len(".emb.bin")] + ".jpg"
                 shutil.copyfile(frame, jpg)
                 er = web_trainer.encode_image_embedding(jpg, out_path=emb, job=job)
+                if er.get("later") and not lora_trainer.stop_requested(job):
+                    # The detector gives back its memory while nobody is using him.
+                    lora_trainer.update_job(job, message="Waiting for free memory...")
+                    trt_detector.pause_daemon()
+                    for _ in range(MEMORY_WAIT_S):
+                        if lora_trainer.stop_requested(job):
+                            return {"ok": False, "canceled": True}
+                        time.sleep(1)
+                    er = web_trainer.encode_image_embedding(jpg, out_path=emb, job=job)
+                    if er.get("later") and not lora_trainer.stop_requested(job):
+                        if os.path.exists(emb):
+                            os.remove(emb)
+                        return {"ok": False, "later": True, "error": er.get("error")}
                 if not er.get("ok"):
                     error = er.get("error") or "encoding failed"
                     bad.add(emb)

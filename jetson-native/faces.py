@@ -1,11 +1,13 @@
 """Who is there: the people he knows, and asking the ones he doesn't for their name.
 
 He learns a face only from what a person says or does: somebody gives a name, or adds or confirms a picture in the
-web UI. His own guesses are never added, so a mistake can't grow. Faces of people without a name are only in memory,
-for the web UI to name, and are gone when he restarts. Everything is worked out on the robot and nothing is sent away.
+web UI. His own guesses are never added, so a mistake can't grow. Faces he doesn't know wait in a list until somebody
+names or skips them, at most MOST_WAITING of them and KEEP_DAYS long. Everything is worked out on the robot and nothing
+is sent away.
 
   <weights>/faces/people.json    names, notes, and the numbers of each picture
   <weights>/faces/<person>/      the pictures themselves
+  <weights>/faces/unnamed.json   the faces that wait for a name
 Python 3.6 compatible.
 """
 import base64
@@ -30,12 +32,14 @@ MODEL_URLS = ["https://media.githubusercontent.com/media/opencv/opencv_zoo/main/
 SURE, STRANGER, MARGIN = 0.42, 0.32, 0.06
 SAME = 0.5                      # the face of a moment ago
 EVERY_S, HERE_S = 1.0, 3.5
+SLOW_S, SLOW_WAIT_S = 6.0, 4.0  # while he trains: to notice a face, and at most between looks at one he has to make out
 LEAST_PX, GOOD_PX = 36, 60      # width of a face: to be looked at, to be learned from
 ASIDE, GOOD_ASIDE = 0.6, 0.35
 SHARP = 25.0
 ASK_LOOKS, UNSURE_LOOKS, ASK_AFTER_S, ASK_AGAIN_S = 5, 15, 4.0, 60.0
 OPEN_S = 180.0                  # how long an answer to his question is taken as one
-MOST_PICTURES, MOST_SAMPLES, MOST_SEEN = 40, 5, 16
+MOST_PICTURES, MOST_SAMPLES, MOST_SEEN = 40, 5, 24
+MOST_WAITING, KEEP_DAYS = 16, 30
 _NOT_NAMES = set("""a an the and or not no yes yeah yep nope ok okay hi hello hey thanks thank you your my me i it he she we they nobody none
  nothing here there fine good great tired busy sorry back home stop go wait what who where when why how so very just going trying done ready right wrong
  sure twisty robot test testing cool nice bad left really only still now later cancel never mind skip on off in out up down from with for to of at is are
@@ -55,14 +59,33 @@ def _alike(name):
 
 
 class Seen(object):
-    """One face over the time he sees it. Never saved."""
+    """One face over the time he sees it."""
     count = 0
 
     def __init__(self, now):
         Seen.count += 1
-        self.id, self.first, self.last, self.looks = "s%d" % Seen.count, now, now, 0
+        self.id, self.first, self.last, self.looks = "s%d-%d" % (time.time(), Seen.count), now, now, 0
+        self.skip, self.message = False, None   # not to be asked about; the chat message with the question
         self.recent, self.samples = [], []      # numbers of the last looks; (goodness, numbers, jpeg) worth learning from
         self.box, self.who, self.sim, self.state, self.asked, self.thumb = None, None, 0.0, "", False, None
+
+    def waits(self):
+        """He needs a person to say who this is."""
+        return self.state in ("stranger", "unsure") and bool(self.samples) and not self.skip
+
+    def pack(self):
+        r = lambda v: [round(float(x), 5) for x in v]
+        return {"id": self.id, "first": self.first, "last": self.last, "state": self.state, "asked": self.asked, "message": self.message,
+                "box": r(self.box), "recent": [r(self.mean())], "samples": [[float(g), r(v), base64.b64encode(j).decode()] for g, v, j in self.samples]}
+
+    @classmethod
+    def unpack(cls, d):
+        s = cls(d["last"])
+        s.id, s.first, s.looks, s.state, s.asked, s.message, s.box = d["id"], d["first"], 3, d["state"], bool(d["asked"]), d.get("message"), d["box"]
+        s.recent = [np.array(v) for v in d["recent"]]
+        s.samples = [(g, np.array(v), base64.b64decode(j)) for g, v, j in d["samples"]]
+        s.thumb = s.samples[0][2]
+        return s
 
     def mean(self):
         m = np.mean(self.recent, 0)
@@ -93,9 +116,11 @@ def _sharp(img, face):
 
 
 class People(object):
-    def __init__(self, frame=None, busy=None, ask=None, show=None, clock=time.time, nets=None):
+    def __init__(self, frame=None, busy=None, ask=None, show=None, clock=time.time, nets=None, slow=None, told=None):
         self.frame, self.busy = frame or (lambda: None), busy or (lambda: False)
         self.ask, self.show, self.clock = ask, show or (lambda marks: None), clock
+        self.slow, self.told = slow or (lambda: False), told    # he trains; a question in the chat was answered
+        self.window, self._kept, self._kept_at = HERE_S, None, 0.0
         self.nets, self.fixed = nets, nets is not None
         self.lock, self.net_lock = threading.RLock(), threading.Lock()
         self.seen = []                  # newest last
@@ -114,6 +139,15 @@ class People(object):
             # Never write over a list that can't be read
             os.rename(os.path.join(DIR, "people.json"), os.path.join(DIR, "people.damaged-%d.json" % time.time()))
             print("[faces] people.json could not be read and was set aside: %s" % e)
+        try:
+            with open(os.path.join(DIR, "unnamed.json"), encoding="utf-8") as f:
+                self.seen = [s for s in map(Seen.unpack, json.load(f)) if self.clock() - s.last < KEEP_DAYS * 86400]
+            for s in self.seen:
+                self._decide(s, s.last)
+        except (OSError, IOError):
+            pass
+        except (ValueError, KeyError, TypeError, IndexError) as e:
+            print("[faces] the list of faces without a name could not be read: %s" % e)
 
     # ------------------------------------------------------------- memory
 
@@ -124,6 +158,50 @@ class People(object):
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             json.dump({"set": self.set, "people": self.people}, f)
         os.replace(path + ".tmp", path)
+
+    def _keep(self, soon=False):
+        """Save the faces that wait for a name, not more than once a minute unless it matters."""
+        waiting = [s for s in self.seen if s.waits()]
+        sig = [(s.id, s.state, s.asked, len(s.samples)) for s in waiting]
+        if sig == self._kept or not soon and self._kept is not None and self.clock() - self._kept_at < 60 and [k[0] for k in sig] == [k[0] for k in self._kept]:
+            return
+        path = os.path.join(DIR, "unnamed.json")
+        if not sig and not os.path.exists(path):
+            return
+        os.makedirs(DIR, exist_ok=True)
+        os.chmod(DIR, 0o700)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump([s.pack() for s in waiting], f)
+        os.replace(path + ".tmp", path)
+        self._kept, self._kept_at = sig, self.clock()
+
+    def _forget_some(self, now):
+        """Room for new faces: those that need nobody go first."""
+        waiting = [s for s in self.seen if s.waits() and now - s.last < KEEP_DAYS * 86400][-MOST_WAITING:]
+        others = [s for s in self.seen if not s.waits()][-(MOST_SEEN - MOST_WAITING):]
+        self.seen = [s for s in self.seen if s in waiting or s in others]
+
+    def _look_again(self):
+        """The people he knows have changed."""
+        for s in self.seen:
+            before = s.state
+            self._decide(s, s.last)
+            if s.state == "known" and before != "known":
+                self._answered(s)
+        self._keep(True)
+
+    def _answered(self, s):
+        """The question in the chat now shows who it is, or that nobody needs to answer."""
+        if self.asking and self.asking["seen"] is s:
+            self.asking = None
+        ref, s.message = s.message, None
+        if ref and self.told:
+            p = self._person(s.who) if s.state == "known" else None
+            pic = p["pictures"][-1]["id"] if p and p["pictures"] else ""
+            try:
+                self.told(ref, p["name"] if p else "", "id=%s&p=%s" % (p["id"], pic) if pic else "")
+            except Exception as e:
+                print("[faces] chat: %s" % e)
 
     def _person(self, pid):
         for p in self.people:
@@ -239,7 +317,7 @@ class People(object):
                 s = near[0][1] if near and near[0][0] >= SAME else None
                 if s is None:           # turned away for a moment, but still in the same spot
                     for sim, o in near:
-                        if sim >= STRANGER and now - o.last <= HERE_S and _overlap(o.box, f.box) >= 0.4:
+                        if sim >= STRANGER and now - o.last <= self.window and _overlap(o.box, f.box) >= 0.4:
                             s = o
                             break
                 if s is None:
@@ -254,10 +332,11 @@ class People(object):
                 s.recent = (s.recent + [v])[-5:]
                 self._sample(s, img, f, v)
                 self._decide(s, now)
-            del self.seen[:-MOST_SEEN]
+            self._forget_some(now)
             here = self.here(now)
             self.show([(s.box, self._label(s)) for s in here])
             self._maybe_ask(here, now)
+            self._keep()
             return here
 
     def _sample(self, s, img, f, v):
@@ -282,6 +361,9 @@ class People(object):
         p, sim, second = self.compare(s.mean())
         s.who, s.sim = p["id"] if p else None, sim
         if p and sim >= SURE and sim - second >= MARGIN and s.looks >= 2:
+            if s.state != "known" and s.message:
+                s.state = "known"
+                self._answered(s)
             s.state = "known"
             if not p["seen"] or now - p["seen"] > 600:
                 p["seen"] = now
@@ -291,7 +373,7 @@ class People(object):
 
     def here(self, now=None):
         now = self.clock() if now is None else now
-        return [s for s in self.seen if now - s.last <= HERE_S]
+        return [s for s in self.seen if now - s.last <= self.window]
 
     def _name(self, s):
         p = self._person(s.who) if s.who else None
@@ -304,7 +386,7 @@ class People(object):
         if not (self.set["ask"] and self.ask) or now - self.last_ask < ASK_AGAIN_S or self.asking and now < self.asking["until"]:
             return
         for s in sorted(here, key=lambda s: -s.box[2]):
-            if s.asked or not s.samples or now - s.first < ASK_AFTER_S or s.looks < (ASK_LOOKS if s.state == "stranger" else UNSURE_LOOKS) \
+            if s.asked or s.skip or not s.samples or now - s.first < ASK_AFTER_S or s.looks < (ASK_LOOKS if s.state == "stranger" else UNSURE_LOOKS) \
                     or s.state not in ("stranger", "unsure"):
                 continue
             where = ""
@@ -313,7 +395,9 @@ class People(object):
                 where = "To the person on the left of my picture: " if x == 0 else "To the person on the right of my picture: " if x == len(here) - 1 else \
                     "To the person in the middle of my picture: "
             text = "Hello, I don't think we have met. What is your name?" if s.state == "stranger" else "I'm not sure who you are. Are you %s, or what is your name?" % self._name(s)
-            if self.ask(where + text + " Say \"Twisty, my name is ...\" or type it here."):
+            sent = self.ask(where + text + " Say \"Twisty, my name is ...\", or put the name under the picture.", s.id)
+            if sent:
+                s.message = sent if isinstance(sent, (list, tuple)) else None
                 s.asked, self.last_ask = True, now
                 self.asking = {"seen": s, "until": now + OPEN_S, "name": self._name(s) if s.state == "unsure" else ""}
             return
@@ -332,20 +416,20 @@ class People(object):
             if p and p["pictures"] and not force:
                 alike = max(float(np.dot(q["numbers"], v)) for q in p["pictures"] for _, v, _j in s.samples)
                 if alike < STRANGER:
-                    return False, "I already know a %s who looks different. If this is somebody else, use another name, like \"%s B\". If it is the same person, name the face under Settings, People." % (p["name"], p["name"])
+                    return False, "I already know a %s who looks different. If this is somebody else, use another name, like \"%s B\". If it is the same person, name the face in the People tab." % (p["name"], p["name"])
             new = p is None
             p = p or self._new(name)
             for _, v, jpeg in s.samples:
                 self._add(p, v, jpeg, how)
             p["seen"] = self.clock()
             s.who, s.state, s.sim, s.asked = p["id"], "known", 1.0, True
-            if self.asking and self.asking["seen"] is s:
-                self.asking = None
+            self._answered(s)
             self._save()
+            self._look_again()
             return True, "Nice to meet you, %s. I'll remember you." % p["name"] if new else "Thanks, %s. I'll know you better next time." % p["name"]
 
-    def picture(self, pid, data, force=False):
-        """A photo with one face on it, for somebody he knows. data: JPEG or PNG bytes."""
+    def picture(self, pid, data, force=False, which=None, choose=False):
+        """A photo for somebody he knows. data: JPEG or PNG bytes. which: the face to take if there are several."""
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if cv2 is not None and data else None
         if img is None:
             return {"ok": False, "error": "That picture can't be read. Use a JPEG or PNG."}
@@ -353,10 +437,15 @@ class People(object):
             return {"ok": False, "error": self.note or "Face recognition is off."}
         with self.net_lock:
             found = self.nets.find(img)
-            found = [f for f in found if f.box[2] >= max(LEAST_PX, found[0].box[2] * 0.4)]
+            found = [f for f in found if f.box[2] >= max(LEAST_PX, found[0].box[2] * 0.3)][:12]
+            if isinstance(which, int) and 0 <= which < len(found):
+                found = [found[which]]
             v = self.nets.numbers(img, found[0]) if len(found) == 1 else None
+        if v is None and found and choose:
+            return {"ok": False, "pick": ["data:image/jpeg;base64," + base64.b64encode(_jpeg(img, f.box)).decode() for f in found],
+                    "error": "There are %d faces on that picture. Which one is it?" % len(found)}
         if v is None:
-            return {"ok": False, "error": "There are %d faces on that picture. Cut it so that only one is left." % len(found) if found else "I can't find a face on that picture."}
+            return {"ok": False, "error": "I see %d faces. Only one person should be in view." % len(found) if found else "I can't find a face on that picture."}
         if found[0].box[2] < GOOD_PX or found[0].aside() > ASIDE:
             return {"ok": False, "error": "The face is too small or turned too far away."}
         with self.lock:
@@ -373,6 +462,7 @@ class People(object):
             if not self._add(p, v, _jpeg(img, found[0].box), "photo"):
                 return {"ok": False, "error": "He has that picture already."}
             self._save()
+            self._look_again()
         return {"ok": True}
 
     # ------------------------------------------------------------- talking
@@ -459,12 +549,12 @@ class People(object):
             if not here:
                 return "I can't see your face right now, %s. Look at my camera and tell me again." % name if self.nets is not None else None
             if len(here) > 1:
-                return "I see more than one person, so I don't know who said that. You can name each face under Settings, People."
+                return "I see more than one person, so I don't know who said that. You can name each face in the People tab."
             s = here[0]
             if s.state == "known":
                 known = self._name(s)
                 return "I know, %s." % known if _alike(known) == _alike(name) else \
-                    "I took you for %s. If that is wrong, put it right under Settings, People: name this face there." % known
+                    "I took you for %s. If that is wrong, put it right in the People tab: name this face there." % known
         return self.learn(s, name, "said")[1]
 
     # ------------------------------------------------------------- the page
@@ -477,8 +567,13 @@ class People(object):
                     "people": [{"id": p["id"], "name": p["name"], "note": p["note"], "seen": p["seen"], "here": p["id"] in here,
                                 "pictures": [{"id": q["id"], "at": q["at"], "how": q["how"]} for q in p["pictures"]]}
                                for p in sorted(self.people, key=lambda p: p["name"].lower())],
-                    "faces": [{"id": s.id, "at": s.last, "here": now - s.last <= HERE_S, "state": s.state, "name": self._name(s) if s.state in ("known", "unsure") else "",
-                               "sure": round(max(0.0, s.sim), 2), "good": bool(s.samples)} for s in reversed(self.seen) if s.thumb]}
+                    "faces": [{"id": s.id, "at": s.last, "here": now - s.last <= self.window, "waits": s.waits(), "state": s.state, "name": self._name(s) if s.state in ("known", "unsure") else "",
+                               "sure": round(max(0.0, s.sim), 2), "good": bool(s.samples)} for s in reversed(self.seen) if s.thumb and not s.skip]}
+
+    def waiting(self):
+        """How many faces wait for a name."""
+        with self.lock:
+            return sum(1 for s in self.seen if s.waits()) if self.set["on"] else 0
 
     def image(self, person=None, pic=None, face=None):
         with self.lock:
@@ -501,7 +596,7 @@ class People(object):
                 raw = base64.b64decode(str(data.get("jpeg") or "").split(",")[-1])
             except ValueError:
                 raw = b""
-            return self.picture(data.get("id"), raw, data.get("force") is True)
+            return self.picture(data.get("id"), raw, data.get("force") is True, data.get("which"), True)
         if what == "now":
             got = self.frame()
             if not got:
@@ -518,15 +613,17 @@ class People(object):
                 name = clean_name(data.get("name"))
                 if not name or self.named(name):
                     return {"ok": False, "error": "He knows a %s already." % name if name else "That doesn't look like a name."}
-                self._new(name)
+                p = self._new(name)
+                self._save()
+                return {"ok": True, "id": p["id"]}
             elif what == "face":
                 s = next((s for s in self.seen if s.id == data.get("face")), None)
                 if not s:
-                    return {"ok": False, "error": "He has forgotten that face. It is gone from memory after a while."}
+                    return {"ok": False, "error": "He has forgotten that face. Wait until he sees them again."}
                 if data.get("drop"):
-                    self.seen.remove(s)
-                    if self.asking and self.asking["seen"] is s:
-                        self.asking = None
+                    s.skip = s.asked = True         # stays in memory, so that he does not ask again at once
+                    self._answered(s)
+                    self._keep(True)
                     return {"ok": True}
                 ok, text = self.learn(s, data.get("name"), "named", True)
                 return {"ok": ok, "error": "" if ok else text}
@@ -547,8 +644,7 @@ class People(object):
                 shutil.rmtree(os.path.join(DIR, p["id"]), ignore_errors=True)
             else:
                 return {"ok": False, "error": "unknown action"}
-            for s in self.here():
-                self._decide(s, self.clock())
+            self._look_again()
             self._save()
             return {"ok": True}
 
@@ -563,6 +659,15 @@ class People(object):
         self._quit.set()
         if self._thread:
             self._thread.join(2)
+
+    def _pause(self, here, took):
+        """How long until the next look. Training goes on meanwhile, so then he only hurries for a face he has to make out."""
+        pause = max(EVERY_S, 3 * took)          # never more than a third of the time
+        if not self.slow():
+            return pause
+        now = self.clock()
+        new = any(s.state != "known" and not s.asked and not s.skip and now - s.first < 90 for s in here)
+        return min(pause, SLOW_WAIT_S) if new else max(pause, SLOW_S)
 
     def _run(self):
         last, wait = None, 20.0
@@ -584,8 +689,10 @@ class People(object):
                     if got and got[0] != last:
                         last = got[0]
                         t0 = time.monotonic()
-                        self.look(got[1])
-                        pause = max(EVERY_S, 3 * (time.monotonic() - t0))       # never more than a third of the time
+                        here = self.look(got[1])
+                        took = time.monotonic() - t0
+                        pause = self._pause(here, took)
+                        self.window = max(HERE_S, 1.3 * (pause + took) + 1)
             except Exception as e:
                 print("[faces] %s" % e)
                 pause = 10.0
@@ -595,9 +702,9 @@ class People(object):
 PEOPLE = None
 
 
-def start(frame, busy, ask, show):
+def start(frame, busy, ask, show, slow=None, told=None):
     global PEOPLE
-    PEOPLE = People(frame, busy, ask, show)
+    PEOPLE = People(frame, busy, ask, show, slow=slow, told=told)
     PEOPLE.start()
     return PEOPLE
 
