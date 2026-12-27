@@ -1842,7 +1842,7 @@ function memLoad() {
     m.items.forEach(function(i) {
       var row = document.createElement('label'), tick = document.createElement('input'), text = document.createElement('div'), head = document.createElement('div'), small = document.createElement('div');
       row.style.cssText = 'display:flex; gap:10px; align-items:flex-start; padding:8px 0; border-top:1px solid #1f2731;';
-      tick.type = 'checkbox'; tick.value = i.id; tick.style.marginTop = '3px';
+      tick.type = 'checkbox'; tick.value = i.id; tick.style.cssText = 'flex:none; width:18px; height:18px; margin:2px 0 0;';
       tick.checked = i.want || i.off; tick.disabled = !!i.blocked && !i.off && !i.want;
       tick.onchange = memChanged;
       head.innerText = i.name + ': ' + (i.off && !i.kb ? 'off' + (i.was ? ', used ' + memSize(i.was) : '') : memSize(i.kb)) + (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
