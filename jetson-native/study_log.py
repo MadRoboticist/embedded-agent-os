@@ -149,7 +149,7 @@ def runs():
                             by[r["kept"]]["kept"] = True
                             last[by[r["kept"]]["index"]] = by[r["kept"]]
                         elif "back" in r and r["back"] in last:
-                            last.pop(r["back"])["kept"] = False
+                            last.pop(r["back"]).update(kept=False, back=True)
                     except (ValueError, KeyError, TypeError):
                         continue                    # half a line, from a power cut
             _CACHE[:] = [(st.st_mtime, st.st_size, path()), out]
@@ -157,9 +157,10 @@ def runs():
 
 
 def summary(days=0, now=None):
-    """{"rows": [[category, subject, topic, seconds, seconds of training that is in use]], ...}, the longest first."""
+    """{"rows": [[category, subject, topic, seconds, seconds of training that is in use]], ...}, the longest first.
+    "fates": {category: [trainings kept, thrown out, of those the ones that were in use and failed a later test]}"""
     since = (time.time() if now is None else now) - days * 86400.0 if days else 0
-    rows, n, about = {}, 0, False
+    rows, fates, n, about = {}, {}, 0, False
     for r in runs():
         if (r.get("at") or 0) < since:
             continue
@@ -169,6 +170,9 @@ def summary(days=0, now=None):
             row[0], row[1] = row[0] + r["seconds"], row[1] + r["seconds"]
             continue
         cat = category(r["index"])
+        f = fates.setdefault(cat, [0, 0, 0])
+        f[0 if r["kept"] else 1] += 1
+        f[2] += bool(r.get("back"))
         for s, t, share in r["parts"]:
             row = rows.setdefault((cat, s, t), [0.0, 0.0])
             row[0] += share * r["seconds"]
@@ -179,4 +183,4 @@ def summary(days=0, now=None):
         o = rest.setdefault((c, s), [0.0, 0.0])
         o[0], o[1] = o[0] + a, o[1] + b
     return {"ok": True, "rows": got[:MOST_ROWS] + [[c, s, "Everything else", round(v[0], 1), round(v[1], 1)] for (c, s), v in rest.items()],
-            "runs": n, "about": about, "categories": [list(c) for c in CATEGORIES] + [["trials", "Comparing methods"]]}
+            "runs": n, "fates": fates, "about": about, "categories": [list(c) for c in CATEGORIES] + [["trials", "Comparing methods"]]}

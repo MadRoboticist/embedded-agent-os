@@ -41,6 +41,7 @@ import simulator
 import stitch
 
 try:
+    import cv2
     import numpy as np
 except ImportError:
     np = None
@@ -162,8 +163,42 @@ def _cam(c):
     return {"height": round(c["camera"], 4), "tilt": round(c["tilt"], 3), "fov": round(c["fov"], 3), "ahead": round(c["ahead"], 4)}
 
 
-def pack(st, things, walls, head):
-    """The file with the map of a Stitch. head: {"id", "name", "made", "changed", "by"}"""
+def _moved_floor(move, picture):
+    """The picture of the floor as (JPEG, what it covers) in the frame that move leads to."""
+    box, img = picture[2], cv2.imdecode(np.frombuffer(picture[1], np.uint8), cv2.IMREAD_COLOR)
+    h, w = img.shape[:2]
+    cell, c, s = box["w"] / w, math.cos(move[2]), math.sin(move[2])
+    at = lambda x, y: (move[0] + x * c + y * s, move[1] - x * s + y * c)
+    ends = [at(box["x"] + a, box["y"] + b) for a in (0, box["w"]) for b in (0, box["l"])]
+    x0, y0 = min(e[0] for e in ends), min(e[1] for e in ends)
+    wide, long_ = [int(math.ceil((max(e[k] for e in ends) - o) / cell)) for k, o in ((0, x0), (1, y0))]
+    ox, oy = at(box["x"], box["y"])
+    turned = cv2.warpAffine(img, np.float32([[c, s, (ox - x0) / cell], [-s, c, (oy - y0) / cell]]), (wide, long_), flags=cv2.INTER_AREA)
+    return cv2.imencode(".jpg", turned, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes(), dict((k, round(float(v), 3)) for k, v in (("x", x0), ("y", y0), ("w", wide * cell), ("l", long_ * cell)))
+
+
+def frame_of(blob):
+    """({view: pose}, what the floor picture covers, that picture or None) of a map file: the frame that all robots share."""
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        d = json.loads(z.read("map.json").decode("utf-8"))
+        return dict((v["id"], v["pose"]) for v in d["views"]), d.get("floor"), z.read("floor.jpg") if d.get("floor") else None
+
+
+def app_frame(i, blob=None):
+    """The poses of the views as they are in the app's catalog, or None. With blob: remember them from that file."""
+    path = os.path.join(folder(i), "app_frame.json")
+    if blob is not None:
+        _write(path, {"views": [[n] + list(p) for n, p in frame_of(blob)[0].items()]})
+        return None
+    got = _read(path).get("views")
+    return dict((v[0], tuple(v[1:])) for v in got) if got else None
+
+
+def pack(st, things, walls, head, move=None):
+    """The file with the map of a Stitch. head: {"id", "name", "made", "changed", "by"}. move: where his origin is in the frame that
+    the file is to have. Things and walls are moved in place."""
+    if move is not None:
+        shift(move, [], things, walls)
     with st.lock:
         views, links = list(st.views), list(st.links)
     data = dict(head, format=FORMAT, version=VERSION, views=[], links=[], things=[], walls=[])
@@ -171,7 +206,7 @@ def pack(st, things, walls, head):
     r = lambda v: round(float(v), 4)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for v in views:
-            data["views"].append({"id": v.n, "pose": [r(p) for p in v.pose], "camera": _cam(v.cam or st.mount(v.back)), "size": [int(s) for s in v.size]})
+            data["views"].append({"id": v.n, "pose": [r(p) for p in (stitch.add(move, v.pose) if move else v.pose)], "camera": _cam(v.cam or st.mount(v.back)), "size": [int(s) for s in v.size]})
             pick = np.sort(np.argsort(-v.sure.astype(int), kind="stable")[:BEST])
             spot = np.nan_to_num(v.spot[pick]) * 1000
             cloud = v.cloud[-stitch.POINTS:]
@@ -187,8 +222,8 @@ def pack(st, things, walls, head):
         data["walls"] = [dict((k, r(w[k])) for k in ("x1", "y1", "x2", "y2")) for w in walls]
         pic = st.picture()
         if pic:
-            data["floor"] = pic[2]
-            z.writestr("floor.jpg", pic[1])
+            jpeg, data["floor"] = _moved_floor(move, pic) if move else pic[1:]
+            z.writestr("floor.jpg", jpeg)
         z.writestr("map.json", json.dumps(data))
     return out.getvalue()
 

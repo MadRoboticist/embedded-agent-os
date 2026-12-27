@@ -16,6 +16,8 @@ import uuid
 HOME = tempfile.mkdtemp()
 os.environ["HOME"] = HOME                   # the settings go there
 import test_eyes as room
+import cv2
+import numpy as np
 import agent_router
 import api_use
 import awareness
@@ -173,6 +175,37 @@ for _ in range(3):
     rover.sync()
     twisty.sync()
 check("then it is quiet", listing()[den]["rev"] == rev)
+
+# ---- one frame for all robots, whatever his own is like
+twisty.wake()
+turn, st = (3.0, -2.0, 0.7), twisty.m.stitch
+there = dict((n, stitch.add(turn, p)) for n, p in st.poses().items())
+kept = maps.app_frame(den)
+check("he remembers how the app has it", kept and set(kept) <= set(there))
+maps._write(os.path.join(maps.folder(den), "app_frame.json"), {"views": [[n] + list(p) for n, p in there.items()]})
+couch, pic = next(q for q in twisty.m.m["things"] if q["name"] == "couch"), st.picture()
+blob = twisty.m.file(den)[0]
+poses, box, jpeg = maps.frame_of(blob)
+check("what he sends is turned into the app's frame", all(math.hypot(poses[n][0] - p[0], poses[n][1] - p[1]) < 0.002 for n, p in there.items()))
+sent = next(q for q in maps.unpack(blob)[3] if q["name"] == "couch")
+want = stitch.add(turn, (couch["x"], couch["y"], 0.0))
+check("things, too, and his own stay", math.hypot(sent["x"] - want[0], sent["y"] - want[1]) < 0.002 and couch["x"] == next(q for q in twisty.m.m["things"] if q["name"] == "couch")["x"], (sent, want))
+
+
+def color(picture, b, x, y):
+    img = picture if isinstance(picture, np.ndarray) else cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)
+    k, i = int((y - b["y"]) / b["l"] * img.shape[0]), int((x - b["x"]) / b["w"] * img.shape[1])
+    return float(cv2.blur(img, (9, 9))[k, i].mean()) if 0 <= k < img.shape[0] and 0 <= i < img.shape[1] else None
+
+
+apart, n = [], 0
+for x in np.arange(-1.5, 1.6, 0.25):
+    for y in np.arange(0.5, 3.0, 0.25):
+        a, (u, v, _) = color(pic[1], pic[2], x, y), stitch.add(turn, (x, y, 0.0))
+        b = color(jpeg, box, u, v)
+        if a is not None and b is not None and a > 20:
+            apart.append(abs(a - b))
+check("the floor lies where the robots are", len(apart) > 20 and np.mean(apart) < 12, (len(apart), np.mean(apart) if apart else None))
 
 # where am I
 twisty.wake()

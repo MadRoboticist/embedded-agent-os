@@ -428,8 +428,10 @@ class Awareness(object):
             things = [dict(t) for t in src.get("things") or [] if maps.passed_on(t) and t["name"] not in MOVERS]
             walls = [dict(w) for w in src.get("walls") or []]
         d, pic = maps.info(i), st.picture()
-        blob = maps.pack(st, things, walls, {"id": i, "name": d.get("name") or "", "made": d.get("made") or 0, "changed": d.get("changed") or 0, "by": by})
-        return blob, pic[1] if pic else None, len(st.views), sorted(set(t["name"] for t in things))
+        there, mine = maps.app_frame(i), st.poses()
+        move = maps.between(there, mine) if there and mine else None        # all robots keep to the frame of the first one
+        blob = maps.pack(st, things, walls, {"id": i, "name": d.get("name") or "", "made": d.get("made") or 0, "changed": d.get("changed") or 0, "by": by}, move)
+        return blob, maps.frame_of(blob)[2] if pic else None, len(st.views), sorted(set(t["name"] for t in things))
 
     def merge(self, blob, i=None):
         """Put another copy of a map that he has to his. Returns how many views were new. Raises ValueError."""

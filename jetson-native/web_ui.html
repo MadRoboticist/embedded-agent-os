@@ -88,8 +88,16 @@ button.apiask { min-width: 96px; }
 .pick { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 6px 10px 0 0; }
 .pick button { background: #0d1014; color: #c9d3dd; border: 1px solid #2c3642; border-radius: 6px; padding: 6px 10px; font-size: 13px; }
 .pick button[aria-pressed=true] { background: #2b4a6b; color: #fff; }
-#studyPie { display: block; width: 210px; max-width: 60vw; margin: 10px auto; }
-#studyPie path, #studyPie circle { stroke: #12161b; stroke-width: 2; cursor: pointer; }
+#studyPies { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 28px; margin: 10px 0; }
+#studyPies figure { margin: 0; width: 150px; font-size: 13px; }
+#studyPies figcaption { text-align: center; margin: 6px 0; font-weight: 600; }
+#studyPies svg { display: block; width: 150px; height: 150px; }
+#studyPies svg path, #studyPies svg circle { stroke: #12161b; stroke-width: 2; }
+#studyPie path, #studyPie circle { cursor: pointer; }
+#studyFate div { display: flex; gap: 6px; align-items: baseline; }
+#studyFate i { flex: none; width: 10px; height: 10px; border-radius: 2px; background: #c9d3dd; }
+#studyFate i.thrown, #studyKept .thrown { opacity: .35; }
+#studyKept path, #studyKept circle { fill: #c9d3dd; }
 #studyPie .dim, #studyBars .dim { opacity: .35; }
 .studyRow { display: block; width: 100%; background: none; border: 0; padding: 5px 0; text-align: left; color: #e6edf3; font: inherit; font-size: 13px; }
 .studyRow .top { display: flex; gap: 8px; }
@@ -509,7 +517,13 @@ body.help-open .wrap { display: none; }
       <span class="small" id="studyNote"></span>
       <div><span class="pick" id="studyLevel" role="group" aria-label="How fine"><button data-v="1">Category</button><button data-v="2">Subject</button><button data-v="3">Topic</button></span><span class="pick" id="studyDays" role="group" aria-label="Which time"><button data-v="7">7 days</button><button data-v="30">30 days</button><button data-v="0">All</button></span></div>
       <div id="studyWhere" class="small" style="margin-top:6px;"></div>
-      <svg id="studyPie" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of the time spent learning. The list below has the same numbers."></svg>
+      <div id="studyPies">
+        <figure><svg id="studyPie" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of the time spent learning. The list below has the same numbers."></svg><figcaption>What he trained</figcaption></figure>
+        <figure id="studyFate"><svg id="studyKept" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of training kept and thrown out. The text below it has the same numbers."></svg>
+          <figcaption>Kept or thrown out</figcaption>
+          <div><i class="kept"></i><span id="studyKeptText"></span></div><div><i class="thrown"></i><span id="studyThrownText"></span></div></figure>
+      </div>
+      <div class="small" id="studyFateNote"></div>
       <div id="studyBars"></div>
     </div>
     <div class="tmsection" id="resultPanel">
@@ -601,13 +615,7 @@ body.help-open .wrap { display: none; }
       </div>
       <div class="setcard" id="mapShare" style="display:none;">
         <div class="setrow"><label for="mapShareOn">Share maps with your other robots<span class="small" id="mapShareNote"></span></label><input type="checkbox" id="mapShareOn" onchange="mapShareSet({on: this.checked})"></div>
-        <details id="mapShareMore"><summary class="small">Connection to the tele-op app</summary>
-          <div class="setrow"><label for="mapShareApp">Address of the app</label><input id="mapShareApp" type="url" placeholder="https://..." autocomplete="off"></div>
-          <div class="setrow"><label for="mapShareId">His name in the app</label><input id="mapShareId" type="text" autocomplete="off"></div>
-          <div class="setrow"><label for="mapSharePw">His password in the app</label><input id="mapSharePw" type="password" autocomplete="new-password"></div>
-          <button class="mini" onclick="mapShareSet({app: document.getElementById('mapShareApp').value, robot_id: document.getElementById('mapShareId').value, password: document.getElementById('mapSharePw').value})">Save</button>
-          <div class="small">Maps go to your app: landmarks, points, names of things and the floor from above. Photos stay on him, and no AI is asked.</div>
-        </details>
+        <div class="small">Maps go to Robolink: landmarks, points, names of things and the floor from above. Photos stay on him, and no AI is asked. His name and password there are in the settings, under Robolink.</div>
         <div id="mapWhere" style="display:none; margin-top:8px;"><button class="mini" id="mapWhereGo" onclick="mapPost({action: 'share', do: 'where'})">Ask the app&rsquo;s AI where he is</button>
           <div class="small">Each press sends one photo and the names on your maps to the AI of your Base44 app, and uses its credits. He keeps the answer and doesn&rsquo;t ask about the same view again.</div>
           <div id="mapGuess"></div></div>
@@ -671,6 +679,16 @@ body.help-open .wrap { display: none; }
         <div class="setrow"><label for="speechCheck">Check before sending<span class="small">What he hears waits in the text box until you press Send</span></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
         <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
       </div>
+    </div>
+    <div class="setcard" id="linkCard">
+      <strong>Robolink</strong>
+      <div class="small" id="linkNow" role="status"></div>
+      <div class="setrow"><label for="linkOn">Reachable from Robolink<span class="small">He connects by himself every time he starts</span></label><input type="checkbox" id="linkOn" onchange="linkSet({on: this.checked})"></div>
+      <div class="setrow"><label for="linkApp">Address of the app</label><input id="linkApp" type="url" placeholder="https://..." autocomplete="off"></div>
+      <div class="setrow"><label for="linkId">His name<span class="small">Robolink lists him under it</span></label><input id="linkId" type="text" maxlength="40" autocomplete="off"></div>
+      <div class="setrow"><label for="linkPw">His password<span class="small">At least 8 characters. Whoever is signed in to Robolink and knows it can drive him</span></label><input id="linkPw" type="password" autocomplete="new-password"></div>
+      <button class="mini good" onclick="linkSave()">Save</button>
+      <div class="small" style="margin-top:8px;">Video, driving and this page reach Robolink through an encrypted tunnel of Cloudflare, which needs no account. Its program (38 MB) is fetched once. Nobody gets in without a pass from Robolink.</div>
     </div>
     <div class="setcard" id="padCard" style="display:none;">
       <strong>Xbox controller</strong>
@@ -1133,7 +1151,7 @@ function secondSet(v) {
 function camLabel() { document.getElementById('camSwap').innerText = camSecond ? 'Main camera' : simBehind ? 'Look behind' : 'Second camera'; }
 function camSwap() {
   camSecond = !camSecond;
-  document.getElementById('cam').src = '/video_feed' + (camSecond ? '?second=' : '?main=') + Date.now();
+  camSource('/video_feed' + (camSecond ? '?second=' : '?main=') + Date.now());
   document.getElementById('overlay').style.display = camSecond ? 'none' : '';     // the marks belong to the main picture
   camLabel();
 }
@@ -1980,7 +1998,7 @@ function relTime(ts) {
 (function() {
   var cam = document.getElementById('cam'), c = document.createElement('canvas'), last = '', same = 0;
   c.width = 64; c.height = 48;
-  var again = function() { if (agentStopped) return; last = ''; same = 0; cam.src = '/video_feed?t=' + Date.now(); };
+  var again = function() { if (agentStopped) return; last = ''; same = 0; if (!camFar) cam.src = '/video_feed?t=' + Date.now(); };
   setInterval(function() {
     if (document.hidden || agentStopped) return;
     var now = '';
@@ -2438,6 +2456,29 @@ function studySlices() {
   });
   return list;
 }
+function studySlice(at, part) {
+  var p = function(v) { return (96 * Math.sin(2 * Math.PI * v)).toFixed(2) + ' ' + (-96 * Math.cos(2 * Math.PI * v)).toFixed(2); };
+  return part > 0.9995 ? svgEl('circle', {r: 96}) : svgEl('path', {d: 'M0 0L' + p(at) + 'A96 96 0 ' + (part > 0.5 ? 1 : 0) + ' 1 ' + p(at + part) + 'Z'});
+}
+// How much of what is shown is in use. Trainings that only compare methods are never meant to be kept, so they don't count.
+function studyFate(list) {
+  var kept = 0, all = 0, pie = document.getElementById('studyKept'), n = [0, 0, 0], say = function(s) { return studyTime(s) + ', ' + Math.round(100 * s / all) + '%'; };
+  list.forEach(function(o) { if (o.path[0] !== 'trials') { all += o.s; kept += o.used; } });
+  document.getElementById('studyFate').style.display = all ? '' : 'none';
+  Object.keys(study.fates || {}).forEach(function(c) { if (!studyIn.length || c === studyIn[0]) study.fates[c].forEach(function(v, i) { n[i] += v; }); });
+  document.getElementById('studyFateNote').innerText = !(n[0] + n[1]) ? '' : (studyIn.length > 1 ? studyName(studyIn[0]) + ' as a whole: ' : '') + n[0] + ' of ' + (n[0] + n[1]) + ' trainings were kept.' +
+    (n[2] ? ' ' + n[2] + ' of the thrown out ones had been in use until a later test showed that they did harm.' : '');
+  if (!all) return;
+  document.getElementById('studyKeptText').innerText = 'Kept: ' + say(kept);
+  document.getElementById('studyThrownText').innerText = 'Thrown out: ' + say(all - kept);
+  while (pie.firstChild) pie.removeChild(pie.firstChild);
+  [[0, kept / all, 'kept'], [kept / all, 1 - kept / all, 'thrown']].forEach(function(s) {
+    if (s[1] < 0.0005) return;
+    var el = studySlice(s[0], s[1]), t = svgEl('title', {});
+    t.textContent = document.getElementById(s[2] === 'kept' ? 'studyKeptText' : 'studyThrownText').innerText;
+    el.setAttribute('class', s[2]); el.appendChild(t); pie.appendChild(el);
+  });
+}
 function studyDraw() {
   [['studyLevel', studyLevel], ['studyDays', studyDays]].forEach(function(p) {
     [].forEach.call(document.querySelectorAll('#' + p[0] + ' button'), function(b) {
@@ -2456,18 +2497,18 @@ function studyDraw() {
     where.appendChild(back);
     where.appendChild(document.createTextNode(studyIn.map(function(w, i) { return i ? w : studyName(w); }).join(', ') + ': '));
   }
-  where.appendChild(document.createTextNode(total ? studyTime(total) + ' in all, ' + studyTime(total - used) + ' of it was thrown away because it did not help.' : 'He has not trained in this time.'));
+  where.appendChild(document.createTextNode(total ? studyTime(total) + ' in all.' : 'He has not trained in this time.'));
+  studyFate(list);
   while (pie.firstChild) pie.removeChild(pie.firstChild);
   bars.innerHTML = '';
-  pie.style.display = total ? '' : 'none';
+  document.getElementById('studyPies').style.display = total ? '' : 'none';
   if (!total) return;
   // The pie shows the biggest seven and everything else as one, starting at the top.
   var big = list.filter(function(o) { return studyLevel === 1 || o.color !== STUDY_REST; }), rest = list.filter(function(o) { return big.indexOf(o) < 0; }), at = 0;
   if (rest.length) big = big.concat([{key: 'rest', name: rest.length + ' others', color: STUDY_REST, s: rest.reduce(function(a, o) { return a + o.s; }, 0)}]);
   big.forEach(function(o) {
     if (!o.s) return;
-    var part = o.s / total, el, end = at + part, p = function(v) { return (96 * Math.sin(2 * Math.PI * v)).toFixed(2) + ' ' + (-96 * Math.cos(2 * Math.PI * v)).toFixed(2); };
-    el = part > 0.9995 ? svgEl('circle', {r: 96}) : svgEl('path', {d: 'M0 0L' + p(at) + 'A96 96 0 ' + (part > 0.5 ? 1 : 0) + ' 1 ' + p(end) + 'Z'});
+    var part = o.s / total, el = studySlice(at, part), end = at + part;
     el.setAttribute('fill', o.color); el.setAttribute('data-k', o.key);
     var t = svgEl('title', {}); t.textContent = o.name + ': ' + studyTime(o.s) + ', ' + Math.round(100 * part) + '%'; el.appendChild(t);
     el.onclick = function() { studyOn = studyOn === o.key ? null : o.key; studyMark(); };
@@ -2485,7 +2526,7 @@ function studyDraw() {
       i.style.width = 100 * b[0] / list[0].s + '%'; i.style.background = o.color; i.style.opacity = b[1];
       bar.appendChild(i);
     });
-    row.title = studyTime(o.used) + ' in use, ' + studyTime(o.s - o.used) + ' thrown away';
+    row.title = studyTime(o.used) + ' kept, ' + studyTime(o.s - o.used) + ' thrown out';
     row.onclick = function() {
       if (studyLevel > 2) return;
       studyIn = o.path.slice(); studyLevel = studyIn.length + 1; studyOn = null; studyDraw();
@@ -2494,7 +2535,7 @@ function studyDraw() {
   });
   var foot = document.createElement('div');
   foot.className = 'small'; foot.style.marginTop = '4px';
-  foot.innerText = 'Full color: in use. Pale: thrown away.' + (studyLevel < 3 ? ' Tap a line to see what is in it.' : '') + (list.length > 40 ? ' ' + (list.length - 40) + ' more are not listed.' : '');
+  foot.innerText = 'Full color: kept. Pale: thrown out.' + (studyLevel < 3 ? ' Tap a line to see what is in it.' : '') + (list.length > 40 ? ' ' + (list.length - 40) + ' more are not listed.' : '');
   bars.appendChild(foot);
   studyMark();
 }
@@ -4205,7 +4246,7 @@ setInterval(robotPoll, 1000);
 setDesktopTab(storedDesktopTab(), false);
 // ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
 var simState = null, simShown = null, simTrail = [], simHolds = {}, simMode = 'follow', simBusy = false;
-var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '', mapLayers = {}, mapWent = '', mapShareFilled = false;
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '', mapLayers = {}, mapWent = '';
 function simVisible() {
   var el = document.getElementById('sim');
   return !!el && el.offsetParent !== null && !document.hidden && !agentStopped;
@@ -4640,8 +4681,56 @@ function mapMapsTake(s) {
 function mapShareSet(what) {
   what.action = 'share'; what.do = 'set';
   mapPost(what);
-  document.getElementById('mapSharePw').value = '';
 }
+// ---- Robolink, the tele-op app.
+var linkFilled = false;
+function linkTake(s) {
+  document.getElementById('linkOn').checked = s.on;
+  if (!linkFilled) { linkFilled = true; document.getElementById('linkApp').value = s.app; document.getElementById('linkId').value = s.robot_id; }
+  document.getElementById('linkPw').placeholder = s.has_password ? 'Saved' : '';
+  var bad = s.note.charAt(0) === '!', t;
+  if (!s.app || !s.robot_id || !s.has_password) t = 'Fill in the address of your app, and choose a name and a password for him.';
+  else if (!s.on) t = 'Off.';
+  else if (bad) t = s.note.slice(2);
+  else if (!s.known) t = 'Connecting...';
+  else t = s.door ? 'Connected. Video, driving and this page work from anywhere.' : 'Connected, but without video so far. ' + s.door_note;
+  if (s.on && !bad && s.known && s.note) t += ' ' + s.note;
+  if (s.mission) t += ' Mission: ' + s.mission.name + (s.mission.task ? ', on his way to ' + s.mission.task : s.mission.why ? ', ' + s.mission.why : '') + '.';
+  document.getElementById('linkNow').innerText = t;
+}
+function linkLoad() {
+  if (document.hidden || agentStopped || !document.getElementById('linkCard').offsetParent) return;
+  fetch('/api/robolink').then(function(r) { return r.json(); }).then(linkTake).catch(function() {});
+}
+setInterval(linkLoad, 3000);
+function linkSet(what) {
+  return postJSON('/api/robolink', what).then(function(s) { if (s.error) alert(s.error); else linkTake(s); return s; }).catch(function(e) { alert('Could not save that: ' + e); });
+}
+function linkSave() {
+  var pw = document.getElementById('linkPw');
+  linkSet({app: document.getElementById('linkApp').value, robot_id: document.getElementById('linkId').value, password: pw.value}).then(function(s) { if (s && !s.error) pw.value = ''; });
+}
+// ---- Through Robolink a video stream may be held back on the way, so pictures are fetched one by one.
+var camFar = location.protocol === 'https:', camFarAt = 0;
+function camSource(url) {
+  var cam = document.getElementById('cam');
+  if (!camFar) { cam.src = url; return; }
+  var me = ++camFarAt;
+  (function next() {
+    if (me !== camFarAt || agentStopped) return;
+    if (document.hidden) { setTimeout(next, 500); return; }
+    var began = Date.now();
+    fetch('/_robolink/frame?w=640&cam=' + (camSecond ? 'back' : 'front')).then(function(r) { if (!r.ok) throw 0; return r.blob(); }).then(function(b) {
+      if (me !== camFarAt) return;
+      var old = cam.src;
+      cam.src = URL.createObjectURL(b);
+      if (old.indexOf('blob:') === 0) setTimeout(function() { URL.revokeObjectURL(old); }, 500);
+      setTimeout(next, Math.max(0, 80 - (Date.now() - began)));
+    }).catch(function() { setTimeout(next, 1500); });
+  })();
+}
+if (camFar) camSource('');
+
 function mapShareTake(s) {
   document.getElementById('mapShare').style.display = s ? '' : 'none';
   if (!s) return;
@@ -4649,12 +4738,6 @@ function mapShareTake(s) {
   var bad = s.note.charAt(0) === '!';
   document.getElementById('mapShareNote').innerText = !s.on ? 'Off. Your robots learn the places that another one has mapped' : bad ? s.note.slice(2) :
     (s.at ? s.others + (s.others === 1 ? ' map' : ' maps') + ' in the app, checked ' + new Date(s.at * 1000).toLocaleTimeString() + '. ' : 'Connecting... ') + s.note;
-  if (!mapShareFilled) {
-    mapShareFilled = true;
-    document.getElementById('mapShareApp').value = s.app; document.getElementById('mapShareId').value = s.robot_id;
-    document.getElementById('mapShareMore').open = !s.app;
-  }
-  document.getElementById('mapSharePw').placeholder = s.has_password ? 'Saved' : '';
   document.getElementById('mapWhere').style.display = s.on ? '' : 'none';
   document.getElementById('mapWhereGo').disabled = s.busy;
   var g = s.guess, box = document.getElementById('mapGuess'), sig = JSON.stringify(g);

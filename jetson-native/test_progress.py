@@ -46,6 +46,7 @@ check("shared out over the lessons", got[("seeing", "Things, from web pictures",
 check("drives: moves and what is happening, and not kept", got[("driving", "Which way to move", "turn left")] == [50.0, 0.0] and got[("driving", "What is happening", "Stuck on the rug")] == [50.0, 0.0], got)
 study_log.taken_back("vision_scene")
 check("taken back after its test", dict(((r[0], r[1], r[2]), r[4]) for r in study_log.summary()["rows"])[("seeing", "Things, from web pictures", "cup")] == 0)
+check("how many trainings were kept", study_log.summary()["fates"].get("seeing") and sum(f[0] + f[1] for f in study_log.summary()["fates"].values()) == study_log.summary()["runs"] and study_log.summary()["fates"]["seeing"][2] == 1, study_log.summary()["fates"])
 check("the time adds up", abs(sum(r[3] for r in study_log.summary()["rows"]) - 4100) < 1)
 check("only the days asked for", abs(sum(r[3] for r in study_log.summary(1)["rows"]) - 500) < 1)
 with open(study_log.path(), "a") as f:

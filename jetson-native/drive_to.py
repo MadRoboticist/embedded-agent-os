@@ -32,6 +32,7 @@ BLIND_M = 0.8
 STUCK_S = 5.0
 LEAST = 0.18                # of full stick: less may not turn the wheels
 WAYS = 4
+OTHERS = [lambda: []]       # the other robots on this map: [(name, x, y)], see robolink.py
 
 
 class DriveTo(object):
@@ -40,6 +41,7 @@ class DriveTo(object):
         self._lock = threading.RLock()
         self.goal, self.way, self.name, self.note, self.state = None, None, "", "", ""         # state: "" | "ready" | "going"
         self._thread, self._token = None, None
+        self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
 
     # ------------------------------------------------------------- the way
 
@@ -53,6 +55,7 @@ class DriveTo(object):
             people = [t for t in w.m["things"] if t["name"] in awareness.MOVERS and t["sure"] >= 0.3]
             close = w.near.things(w.laser())
         out += [{"name": "a " + t["name"], "x": t["x"], "y": t["y"], "w": 0.7, "l": 0.7, "h": 1.7, "turn": 0.0} for t in people]
+        out += [{"name": n, "x": x, "y": y, "w": 1.0, "l": 1.0, "h": 1.2, "turn": 0.0} for n, x, y in OTHERS[0]()]
         # One tile for many points of the laser
         tiles = set((int(round(r / near.CELL)), int(round(f / near.CELL))) for r, f, _ in close)
         for i, k in tiles:
@@ -115,6 +118,7 @@ class DriveTo(object):
             if why:
                 self.note = why
                 return {"ok": False, "error": why}
+            self.outcome = ""
             self._token, self.state, self.note = res["token"], "going", "On his way to %s." % self.name
             self._thread = threading.Thread(target=self._run, args=(self._token,), name="drive-to")
             self._thread.daemon = True
@@ -124,6 +128,8 @@ class DriveTo(object):
     def stop(self, note="Stopped."):
         with self._lock:
             token, self._token = self._token, None
+            if token:
+                self.outcome = "done" if note.startswith("Done") else "failed" if note.startswith(("He stopped", "Something went")) else "stopped"
             if self.state:
                 self.state, self.way, self.goal, self.note = "", None, None, note
         svc = self.service()

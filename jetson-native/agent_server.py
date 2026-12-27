@@ -71,6 +71,7 @@ import simulator
 import awareness
 import drive_to
 import map_share
+import robolink
 import faces
 import lidar
 import planner
@@ -228,6 +229,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "There is no picture."}, 404)
             else:
                 self._send(200, img, "image/jpeg")
+            return
+        if path == "/api/robolink":
+            self._json(robolink.state())
             return
         if path == "/api/robot/log":
             svc = robot_service.SERVICE
@@ -390,6 +394,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/awareness":        # his map; "look" is the only thing here that asks an API
             self._json(his_map(data))
+            return
+        if path == "/api/robolink":
+            why = robolink.act(data) if "application/json" in (self.headers.get("Content-Type") or "") else "Content-Type must be application/json"
+            self._json(dict(robolink.state(), **({"ok": False, "error": why} if why else {})))
             return
         if path == "/api/people":           # another web site open in the same browser can't send this type
             self._json(faces.PEOPLE.act(data) if faces.PEOPLE and "application/json" in (self.headers.get("Content-Type") or "") else {"ok": False, "error": "It is not running."})
@@ -759,6 +767,7 @@ class Handler(BaseHTTPRequestHandler):
         robot_service.stop(reset_base)
         drive_to.stop()
         map_share.stop()
+        robolink.stop()
         awareness.stop()
         faces.stop()
         try:
@@ -1893,6 +1902,7 @@ def _signal_shutdown(signum, frame):
         robot_service.stop()
         drive_to.stop()
         map_share.stop()
+        robolink.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)
@@ -2187,6 +2197,15 @@ def his_map(data=None):
     second = VISION.second if VISION else None
     out["eyes"] = {"front": bool(VISION and VISION.fresh_frame() is not None), "back": bool(second and second.set["points"] == "back" and second.behind() is not None)}
     return out
+
+
+def _robolink_frame(camera, width):
+    """A picture for the tele-op app, see robolink.py."""
+    if VISION is None or camera == "back" and not VISION.second:
+        return None
+    if not width:
+        return (VISION.second.frame() if camera == "back" else VISION.fresh_frame()) and b""
+    return VISION.second.jpeg(width, 60) if camera == "back" else VISION.get_latest_raw_jpeg(width, 60)
 
 
 def _map_detect(jpeg):
@@ -2561,6 +2580,7 @@ def main():
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
+    robolink.start(PORT, _robolink_frame)
     simulator.practice_in(awareness.MAP.for_simulator, awareness.MAP.resting)
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
@@ -2590,6 +2610,7 @@ def main():
         robot_service.stop()
         drive_to.stop()
         map_share.stop()
+        robolink.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)

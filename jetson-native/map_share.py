@@ -28,8 +28,10 @@ try:
 except ImportError:
     cv2 = np = None
 
-EVERY_S = 20.0
-SEND_S = 60.0                       # he goes on mapping, so not after every view
+EVERY_S = 20.0                      # he looks whether there is something to do. That asks nobody
+LOOK_S = 600.0                      # he asks the app for news. Base44 counts every call and every file
+LOST_S = 60.0                       # the same, while he doesn't know where he is
+SEND_S = 600.0                      # he goes on mapping, so not after every view
 LEAST = 5                           # views, before a map is worth sending
 ASKED = os.path.join(maps.ROOT, "asked")
 
@@ -55,7 +57,12 @@ def _path():
 
 def settings():
     got = maps._read(_path())
-    return {"on": got.get("on") is True, "app": str(got.get("app") or ""), "robot_id": str(got.get("robot_id") or ""), "password": str(got.get("password") or "")}
+    return {"on": got.get("on") is True, "app": str(got.get("app") or ""), "robot_id": str(got.get("robot_id") or ""), "password": str(got.get("password") or ""),
+            "link": got.get("link") is not False, "was": got.get("was") if isinstance(got.get("was"), dict) else None}
+
+
+def save(s):
+    agent_router._atomic_write_secret(_path(), json.dumps(s))
 
 
 def clean_app(text):
@@ -72,13 +79,13 @@ class Share(object):
         self.note, self.guess, self.busy, self.at = "", None, False, 0.0
         self.others = 0
         self._stop, self._wake, self._lock, self._looked_for = threading.Event(), threading.Event(), threading.Lock(), (None, set())
-        self._sent_at = 0.0
+        self._sent_at = self._looked_at = -1e6
 
     # ---------------------------------------------------------------- the app
     def _call(self, action, timeout=60, **data):
         s = settings()
         if not (s["app"] and s["robot_id"] and s["password"]):
-            raise Problem("Fill in the address of the app, his name there and his password.")
+            raise Problem("Fill in the address of the app, his name and his password under Settings, Robolink.")
         body = json.dumps(dict(data, action=action, robot_id=s["robot_id"], password=s["password"])).encode("utf-8")
         row = api_use.sending(s["app"] + "/functions/robotMaps", json.dumps({"model": "the app's own", "photo": "data:image/"}), "Tele-op app") if action == "where" else None
         ok = False
@@ -159,6 +166,7 @@ class Share(object):
         dirty = maps.signature(i, w) != d.get("sent")
         try:
             n = w.merge(blob, i)
+            maps.app_frame(i, blob)
         except ValueError as e:
             raise Problem("%s: %s" % (d.get("name") or "A map", e))
         maps.change(i, rev=rev, **({} if dirty else {"sent": maps.signature(i, w)}))
@@ -178,7 +186,7 @@ class Share(object):
         blob, floor, views, things = w.file(i, settings()["robot_id"])
         try:
             got = self._call("put", timeout=180, id=i, base=d.get("rev") or "", name=d.get("name") or "", views=views, things=things,
-                             file=base64.b64encode(blob).decode("ascii"), floor=base64.b64encode(floor).decode("ascii") if floor else "")
+                             floor_rect=maps.frame_of(blob)[1] if floor else None, file=base64.b64encode(blob).decode("ascii"), floor=base64.b64encode(floor).decode("ascii") if floor else "")
         except Problem as e:
             if e.status == 409:                 # somebody was faster: next round he puts his to theirs
                 return
@@ -187,6 +195,7 @@ class Share(object):
                 return
             raise
         self._sent_at = time.monotonic()
+        maps.app_frame(i, blob)
         maps.change(i, rev=got.get("rev"), sent=sig, app_name=d.get("name") or "")
         self.note = "Sent %s: %d views, %d kB." % (d.get("name") or "a map without a name", views, len(blob) // 1024)
 
@@ -213,6 +222,7 @@ class Share(object):
             return
         maps.tidy(now, maps.KEEP - 1)
         maps.store(*got, came_from=got[0]["by"] or "the app", rev=rev)
+        maps.app_frame(i, blob)
         self._names(i, maps.info(i), want[0])
         maps.change(i, sent=maps.signature(i, w))
         w.recheck = True                        # is that where he is?
@@ -243,6 +253,7 @@ class Share(object):
             except ValueError as e:
                 raise Problem(str(e))
             maps.store(*got_map, came_from="the app", rev=rev)
+            maps.app_frame(i, blob)
             maps.change(i, name=maps.clean_name(m.get("name")), app_name=maps.clean_name(m.get("name")), sent=maps.signature(i, w))
         w.recheck = True                        # the landmarks decide. If they fit, he goes on with that map by himself
         self.guess = {"id": i, "name": maps.info(i).get("name") or "a map without a name", "sure": round(float(got.get("sure") or 0), 2), "things": things}
@@ -298,7 +309,7 @@ class Share(object):
             if s["on"] and not (s["app"] and s["robot_id"] and s["password"]):
                 s["on"] = False
                 agent_router._atomic_write_secret(_path(), json.dumps(s))
-                return "Fill in the address of the app, his name there and his password first."
+                return "Fill in the address of the app, his name and his password first: Settings, Robolink."
             agent_router._atomic_write_secret(_path(), json.dumps(s))
             self.note = ""
             self._wake.set()
@@ -321,14 +332,29 @@ class Share(object):
             return "Unknown action."
         return None
 
+    def look(self):
+        """Ask the app now."""
+        self._wake.set()
+
+    def _due(self):
+        """Whether it is time to ask the app."""
+        w, ago = self.world(), time.monotonic() - self._looked_at
+        if w is None or w.stitch is None:
+            return False
+        if ago > (LOST_S if w.m["lost"] else LOOK_S):
+            return True
+        d = maps.info(w.m["map"])
+        return ago > LOST_S and time.monotonic() - self._sent_at > SEND_S and not d.get("alone") and (d.get("views") or 0) >= LEAST and maps.signature(w.m["map"], w) != d.get("sent")
+
     def _run(self):
         wait = 5.0
         while not self._stop.is_set():
-            self._wake.wait(wait)
+            asked = self._wake.wait(wait)
             self._wake.clear()
             wait = EVERY_S
-            if self._stop.is_set() or not settings()["on"] or self.moving():
+            if self._stop.is_set() or not settings()["on"] or self.moving() or not (asked or self._due()):
                 continue
+            self._looked_at = time.monotonic()
             with self._lock:
                 try:
                     self.step()
@@ -337,6 +363,7 @@ class Share(object):
                         self.note = ""
                 except Problem as e:
                     self.note, wait = "! " + str(e), 60.0
+                    self._looked_at = -1e6 if e.status != 403 else self._looked_at
                 except Exception as e:
                     print("[maps] sharing: %r" % e)
                     self.note, wait = "! Sharing failed: %s" % str(e)[:100], 120.0
