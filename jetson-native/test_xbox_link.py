@@ -40,7 +40,7 @@ A, B = "4416225EB2D4", "441622A55A01"
 
 class Esp(object):
     """Answers like Xbox.ino, with frames for the Mega in between."""
-    saved, on, mating, old, deaf, closed, pulled = [A], A, 0, False, 0, 0, False
+    saved, on, mating, old, deaf, closed, pulled, one = [A], A, 0, False, 0, 0, False, ',"one":1'
 
     def write(self, data):
         if self.pulled:
@@ -61,9 +61,7 @@ class Esp(object):
                 Esp.mating = 1
             elif text == "XB STOP":
                 Esp.mating = 0
-            elif text.startswith("XB KEEP"):
-                Esp.saved = [a for a in Esp.saved if a in text]
-            self.out += b"\xa5\x5a\x80\x80{\n" + ('XBOX {"saved":[%s],"on":"%s","mating":%d}\n' % (",".join('"%s"' % a for a in Esp.saved), Esp.on, Esp.mating)).encode() + b"\xa5\x5b\x04"
+            self.out += b"\xa5\x5a\x80\x80{\n" + ('XBOX {"saved":[%s],"on":"%s","mating":%d%s}\n' % (",".join('"%s"' % a for a in Esp.saved), Esp.on, Esp.mating, Esp.one)).encode() + b"\xa5\x5b\x04"
 
     def __init__(self):
         self.out = b""
@@ -80,6 +78,7 @@ class Esp(object):
 
 port = ["/dev/ttyUSB0"]
 link = xl.XboxLink(lambda: port[0], lambda p: Esp())
+link._old = False
 check("command with its check", xl.command("XB LIST") == b"\nXB LIST*%02X\n" % (ord("X") ^ ord("B") ^ 32 ^ ord("L") ^ ord("I") ^ ord("S") ^ ord("T")))
 check("answers", xl.parse(b"XBOX {bad}") is None and xl.parse(b"") is None)
 pad = robot_base.parse_pad_line(b'PAD {"heard":1,"on":"4416225EB2D4","battery":80,"saved":["4416225EB2D4"]}\r')
@@ -96,20 +95,19 @@ s = link.status(None, None)
 check("shown without the Mega", s["known"] and s["looked"] and s["on"] == A, s)
 check("named", link.change({"do": "name", "id": A, "name": "  Black   one"})["ok"] and link.status(None, None)["saved"][0]["name"] == "Black one")
 check("mating starts", link.change({"do": "mate"})["ok"] and link.mating and Esp.mating == 1)
-check("one at a time", not link.change({"do": "remove", "id": A})["ok"])
-Esp.saved, Esp.mating = [A, B], 0
-check("the new one is noticed", wait(lambda: not link.mating) and link.note == "Mated." and len(link.status(None, None)["saved"]) == 2)
+check("one at a time", not link.change({"do": "look"})["ok"])
+Esp.saved, Esp.mating = [B], 0
+check("the new one is noticed", wait(lambda: not link.mating) and link.note == "Paired." and link.status(None, None)["saved"] == [{"id": B, "name": ""}] and xl.names() == {})
 link.change({"do": "mate"})
 link.change({"do": "stop"})
 check("canceled", wait(lambda: not link.mating) and Esp.mating == 0 and link.note == "")
 link.change({"do": "mate"})
 Esp.mating = 0
 check("nobody came", wait(lambda: not link.mating) and "No new" in link.note)
-r = link.change({"do": "remove", "id": A})
-check("removed, with its name", r["ok"] and Esp.saved == [B] and xl.names() == {}, r)
 check("nonsense", not any(link.change(d)["ok"] for d in ({}, {"do": "x"}, {"do": "remove", "id": "zz"}, {"do": "name", "id": "../x", "name": "a"})))
-Esp.saved = [A, B, "010203040501", "010203040502"]
-check("full", "Remove one" in link.change({"do": "mate"}).get("error", "") and not link.mating)
+Esp.one = ""
+check("firmware that keeps a list", "new firmware" in link.change({"do": "mate"}).get("error", "") and not link.mating and Esp.mating == 0 and link.change({"do": "look"})["ok"] and link.status(None, None)["old"])
+Esp.one = ',"one":1'
 Esp.pulled = True
 check("cable pulled", "failed" in link.change({"do": "look"})["error"])
 Esp.pulled, Esp.old = False, True

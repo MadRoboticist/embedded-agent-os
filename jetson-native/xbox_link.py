@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Which Xbox controllers the ESP32 is mated with, and changing that while it is plugged into the TX1.
+"""Which Xbox controller the ESP32 is paired with, and pairing another while it is plugged into the TX1.
 
-The ESP32 keeps the list itself and connects to no other controller. Its commands are in Xbox.ino of
-robot-base-controller. Without the USB cable it still reports the list by way of the Mega, see robot_service.py.
+The ESP32 remembers it itself and connects to no other. Its commands are in Xbox.ino of
+robot-base-controller. Without the USB cable it still reports it by way of the Mega, see robot_service.py.
 
 Python 3.6 compatible.
 """
@@ -13,6 +13,7 @@ import threading
 import time
 
 import lidar
+import update
 import usb_ports
 import weight_index
 
@@ -26,6 +27,8 @@ MAYBE = "1a86"                  # also, but on copies of the Mega too
 MATE_S = 125.0                  # the ESP32 gives up after 120
 ANSWER = re.compile(br'XBOX (\{[^{}\n]*\})')
 ID = re.compile(r"^[0-9A-F]{12}$")
+SILENT = "The ESP32 does not answer. It needs its new firmware: Settings, Software, Check for updates."
+OLD = "The ESP32 needs its new firmware for that: Settings, Software, Check for updates."
 
 
 def names_path():
@@ -81,7 +84,7 @@ def parse(data):
     for text in reversed(found):
         try:
             d = json.loads(text.decode("ascii"))
-            return {"saved": [str(a) for a in d["saved"] if ID.match(str(a))], "on": str(d["on"]), "mating": bool(d["mating"])}
+            return {"saved": [str(a) for a in d["saved"] if ID.match(str(a))], "on": str(d["on"]), "mating": bool(d["mating"]), "one": bool(d.get("one"))}
         except (ValueError, KeyError, TypeError):
             continue
     return None
@@ -103,6 +106,7 @@ class XboxLink(object):
         self.mating = False
         self.note = ""
         self.read = None                    # (port, answer) of the last talk
+        self._old = None
 
     def _talk(self, ser, text, seconds=6.0):
         """Send it until it is answered: opening the port may have restarted the ESP32."""
@@ -142,7 +146,7 @@ class XboxLink(object):
             got = self._talk(ser, text)
             if not got:
                 self.read = (port, None)
-                return {"ok": False, "error": "The ESP32 does not answer. It needs its new firmware: Settings, Software, Check for updates."}
+                return {"ok": False, "error": SILENT}
             self.read = (port, got)
             return dict(got, ok=True)
         return self._with_port(work)
@@ -150,27 +154,16 @@ class XboxLink(object):
     def look(self):
         return self._say("XB LIST")
 
-    def remove(self, address):
-        now = self.look()
-        if not now["ok"]:
-            return now
-        res = self._say("XB KEEP " + ",".join(a for a in now["saved"] if a != address))
-        if res["ok"]:
-            if address in res["saved"]:
-                return {"ok": False, "error": "The ESP32 kept it. Try again."}
-            rename(address, "")
-        return res
-
     def mate(self):
-        """Let the ESP32 accept one new controller. It goes on in the background, see status()."""
+        """Let a new controller take the place of the present one. It goes on in the background, see status()."""
         if self.mating:
             return {"ok": True}
         started, first = threading.Event(), [None]
 
         def work(ser, port):
             got = self._talk(ser, "XB LIST")
-            if got and len(got["saved"]) >= 4:
-                return {"ok": False, "error": "He can have 4 controllers. Remove one first."}
+            if got and not got["one"]:
+                return {"ok": False, "error": OLD}
             old = got["saved"] if got else []
             if got:
                 ser.write(command("XB MATE"))
@@ -178,7 +171,7 @@ class XboxLink(object):
                 got = self._talk(ser, "XB LIST")
             self.read = (port, got)
             if not got:
-                return {"ok": False, "error": "The ESP32 does not answer. It needs its new firmware: Settings, Software, Check for updates."}
+                return {"ok": False, "error": SILENT}
             self.mating, self.note = True, ""
             self._stop.clear()
             started.set()
@@ -186,15 +179,17 @@ class XboxLink(object):
             while time.monotonic() < end and not self._stop.is_set():
                 got = self._talk(ser, "XB LIST", 3.0) or got    # it is silent for some seconds while it connects
                 self.read = (port, got)
-                if len(got["saved"]) > len(old):
-                    self.note = "Mated."
+                if got["saved"] and got["saved"] != old:
+                    for a in old:
+                        rename(a, "")
+                    self.note = "Paired."
                     return {"ok": True}
                 if not got["mating"]:
                     break
                 self._stop.wait(1.0)
             ser.write(command("XB STOP"))
             self._talk(ser, "XB LIST", 2.0)
-            self.note = "" if self._stop.is_set() else "No new controller connected."
+            self.note = "" if self._stop.is_set() else "No new controller connected, so the present one stays."
             return {"ok": True}
 
         def run():
@@ -219,11 +214,15 @@ class XboxLink(object):
         do, address = data.get("do"), str(data.get("id") or "")
         if do == "name":
             return rename(address, data.get("name"))
-        if do == "remove":
-            return self.remove(address) if ID.match(address) else {"ok": False, "error": "That is not the ID of a controller."}
         if do in ("look", "mate", "stop"):
             return getattr(self, do)()
         return {"ok": False, "error": "Unknown action."}
+
+    def old(self):
+        """Whether the ESP32 was last flashed with something else than what is here. That can't change while the agent runs."""
+        if self._old is None:
+            self._old = update.esp32_outdated([])
+        return self._old
 
     def status(self, stat, pad):
         """What the page shows. stat, pad: what the Mega says, or None."""
@@ -235,6 +234,7 @@ class XboxLink(object):
         told = here or (pad if heard else None) or {"saved": [], "on": ""}
         known = names()
         return {"plugged": bool(port), "looked": bool(self.read), "known": bool(here or heard),
+                "old": not here["one"] if here else self.old(),
                 "old_mega": bool(stat) and int(stat.get("fw") or 0) < 10, "xbox": bool(stat and stat.get("xbox")),
                 "mating": self.mating, "note": self.note, "battery": pad["battery"] if heard else 0,
                 "on": pad["on"] if heard else told["on"],

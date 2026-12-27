@@ -2988,7 +2988,7 @@ function renderRobot(s) {
     'Wheelbase ' + (st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
     (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
 }
-// The Xbox controllers that the ESP32 is mated with. It keeps the list and connects to no other.
+// The Xbox controller that the ESP32 is paired with. It connects to no other.
 var padSig = '', padWork = false;
 function padShow(p) {
   document.getElementById('padCard').style.display = p ? '' : 'none';
@@ -2996,9 +2996,9 @@ function padShow(p) {
   if (!p || sig === padSig || (document.activeElement && document.activeElement.className === 'padName')) return;
   padSig = sig;
   var short = function(id) { return id.match(/../g).join(':'); };
-  var list = document.getElementById('padList'), mate = document.getElementById('padMate'), one = p.saved.length === 1;
+  var list = document.getElementById('padList'), mate = document.getElementById('padMate');
   list.innerHTML = '';
-  p.saved.forEach(function(c) {
+  p.saved.slice(0, 1).forEach(function(c) {
     var d = document.createElement('div'), t = document.createElement('span'), s = document.createElement('span'), n = document.createElement('input');
     var on = c.id === p.on;
     d.className = 'setrow padrow';
@@ -3006,24 +3006,17 @@ function padShow(p) {
     n.onchange = function() { padPost({do: 'name', id: c.id, name: n.value}); };
     s.className = 'small'; s.innerText = short(c.id) + (on ? ' \u00b7 on' + (p.battery ? ', battery ' + p.battery + '%' : '') : '');
     t.appendChild(n); t.appendChild(s); d.appendChild(t);
-    if (p.plugged) {
-      var b = document.createElement('button');
-      b.className = 'mini'; b.innerText = 'Remove'; b.disabled = padWork || p.mating;
-      b.onclick = function() {
-        if (confirm('Remove ' + (c.name || short(c.id)) + '?' + (one ? ' It is the only one, so he will mate with the next controller that connects. Switch this one off first, or it is that one again.' : ''))) padPost({do: 'remove', id: c.id});
-      };
-      d.appendChild(b);
-    }
     list.appendChild(d);
   });
-  mate.style.display = p.plugged && p.known && p.saved.length && p.saved.length < 4 ? '' : 'none';
-  mate.disabled = padWork; mate.innerText = p.mating ? 'Cancel' : 'Mate another controller';
+  mate.style.display = p.plugged && p.known && p.saved.length && !p.old ? '' : 'none';
+  mate.disabled = padWork; mate.innerText = p.mating ? 'Cancel' : 'Pair a different controller';
   mate.onclick = function() { padPost({do: p.mating ? 'stop' : 'mate'}); };
   var flash = 'flash ' + (p.old_mega ? 'the Mega and the ESP32' : 'the ESP32') + ' under Software below. For the ESP32, unplug the camera and plug it in there.';
-  document.getElementById('padNow').innerText = p.mating ? 'Hold the pair button on the new controller until its light blinks fast. The others are off meanwhile.'
-    : !p.known ? (p.plugged && !p.looked ? 'Asking the ESP32...' : p.old_mega || p.xbox || p.plugged ? 'Any controller can connect. So that he mates only with yours, ' + flash : 'Nothing heard from the ESP32. Is it on? If it has its old firmware, ' + flash)
-    : !p.saved.length ? 'Not mated yet. Switch your controller on: he mates with the first one that connects, and then with no other.'
-    : (p.note ? p.note + ' ' : '') + 'No other controller can connect.' + (p.plugged ? '' : ' To add or remove one, plug the ESP32 into the TX1.');
+  document.getElementById('padNow').innerText = p.mating ? 'Hold the pair button on the new controller until its light blinks fast. The present one is off meanwhile, and stays his if no other connects.'
+    : !p.known ? (p.plugged && !p.looked ? 'Asking the ESP32...' : p.old_mega || p.xbox || p.plugged ? 'Any controller can connect. So that only yours can, ' + flash : 'Nothing heard from the ESP32. Is it on? If it has its old firmware, ' + flash)
+    : !p.saved.length ? 'Not paired yet. Switch your controller on: the first one that connects is his, and then no other can.'
+    : (p.note ? p.note + ' ' : '') + 'No other controller can connect.' + (p.old ? ' To be able to pair a different one, the ESP32 needs its newest firmware: plug it in instead of the camera, then press Check for updates below.'
+      : p.plugged ? '' : ' To pair a different one, hold View and Menu on this one for 5 seconds, then hold the pair button on the new one. If this one is lost, plug the ESP32 into the TX1.');
   if (p.plugged && !p.looked && !padWork && !p.mating) padPost({do: 'look'}, true);
 }
 function padPost(o, quiet) {
