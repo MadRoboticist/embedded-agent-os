@@ -18,6 +18,7 @@ TX1 local agent web UI + API on port 8888.
   GET  /api/conversations        list saved conversations (newest first)
   GET  /api/conversation[?id=]   full saved conversation (default: active)
   POST /api/conversations/new|select|rename|delete   manage saved conversations
+  GET  /api/people          who he knows, and the faces he saw lately; POST adds, names and removes (faces.py)
   GET  /api/robot/status    robot base link, telemetry, and why it cannot move
   POST /api/robot/estop|clear_estop|arm|disarm|move|arms|halt|resume|record|arm_power|dial|controller   (see robot_service.py)
 
@@ -61,6 +62,7 @@ import robot_language
 import robot_service
 import simulator
 import awareness
+import faces
 import lidar
 import planner
 import speech
@@ -201,6 +203,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/awareness":
             self._json(awareness.request())
             return
+        if path == "/api/people":
+            self._json(faces.PEOPLE.state() if faces.PEOPLE else {"ok": False, "error": "It is not running."})
+            return
+        if path == "/api/people/picture":
+            q = parse_qs(urlparse(self.path).query)
+            img = faces.PEOPLE.image(q.get("id", [""])[0], q.get("p", [""])[0], q.get("face", [""])[0]) if faces.PEOPLE else None
+            if img is None:
+                self._json({"ok": False, "error": "picture not found"}, 404)
+            else:
+                self._send(200, img, "image/jpeg")
+            return
         if path == "/api/update":
             self._json(update.status())
             return
@@ -313,6 +326,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/awareness":        # his map; "look" is the only thing here that asks an API
             self._json(awareness.request(data))
+            return
+        if path == "/api/people":           # another web site open in the same browser can't send this type
+            self._json(faces.PEOPLE.act(data) if faces.PEOPLE and "application/json" in (self.headers.get("Content-Type") or "") else {"ok": False, "error": "It is not running."})
             return
         if path == "/api/update":
             self._update(data)
@@ -536,7 +552,10 @@ class Handler(BaseHTTPRequestHandler):
         svc = robot_service.SERVICE
         text = str(data.get("message") or data.get("text") or "")
         reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
-        if reply is None and awareness.MAP is not None and not (data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")):
+        api = data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")
+        if reply is None and faces.PEOPLE is not None and not api:
+            reply, how = faces.PEOPLE.chat(text), "who is there"
+        if reply is None and awareness.MAP is not None and not api:
             reply, how = awareness.MAP.chat(text), "his map"
         if reply is None and SENSORS.match(text.strip()):
             reply, how = _sensors(), "his sensors"
@@ -544,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         note_activity()
         result = {"reply": reply, "index": "robot_control",
-                  "route_method": how, "source": "his map" if how == "his map" else "robot base", "overlays": []}
+                  "route_method": how, "source": how if how in ("his map", "who is there") else "robot base", "overlays": []}
         try:
             conv = conversation_store.resolve(data.get("conversation_id") or None)
             if conv is not None:
@@ -656,6 +675,7 @@ class Handler(BaseHTTPRequestHandler):
         speech.stop()
         robot_service.stop(reset_base)
         awareness.stop()
+        faces.stop()
         try:
             stopped = lora_trainer.cancel_all_processes(stop_llama=True)
         except Exception as e:
@@ -776,6 +796,10 @@ class Handler(BaseHTTPRequestHandler):
                 provider=req_provider,
             )
         else:
+            who = faces.PEOPLE.context() if faces.PEOPLE and not behind else ""
+            if who:                     # names stay on the robot, so the APIs above don't get this
+                dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
+                dets["scene_graph"] = (dets["scene_graph"] + "\n" if dets.get("scene_graph") else "") + who
             result = local_agent.handle_local_chat(
                 text,
                 index_override=override,
@@ -1756,6 +1780,7 @@ def _signal_shutdown(signum, frame):
         speech.stop()
         robot_service.stop()
         awareness.stop()
+        faces.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
@@ -1955,6 +1980,20 @@ def _camera_frame():
         return None
     with v.lock:
         return None if v.latest_frame is None else (v.frame_seq, v.latest_frame)
+
+
+def _faces_wait():
+    """Looking for faces takes processor time that driving and training need more."""
+    return motion_priority.held() or lora_trainer.training_busy() and not trt_detector.is_user_active()
+
+
+def _ask_in_chat(text):
+    """A question of his own, in the conversation that is open. False: not now."""
+    svc = robot_service.SERVICE
+    wheels = svc.wheels() if svc is not None else None
+    if chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and any(wheels[:2]):
+        return False
+    return conversation_store.append_assistant(None, text, {"source": "who is there"})[1] is not None
 
 
 def _boxes_seen():
@@ -2234,6 +2273,7 @@ def main():
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None)
     simulator.practice_in(awareness.MAP.for_simulator)
+    faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
         idle_learning.undo_untested()
@@ -2260,6 +2300,7 @@ def main():
         speech.stop()
         robot_service.stop()
         awareness.stop()
+        faces.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:

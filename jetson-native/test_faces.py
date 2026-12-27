@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""faces.py with made-up faces: who he knows, whom he asks, and that he only learns what a person told him."""
+import json
+import os
+import sys
+import tempfile
+
+import numpy as np
+
+os.environ["AGENT_WEIGHTS_ROOT"] = tempfile.mkdtemp()
+import face_net
+import faces
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(bool(ok))
+    print("%s %s %s" % ("PASS" if ok else "FAIL", name, "" if ok else detail))
+
+
+rnd = np.random.RandomState(3)
+unit = lambda v: v / np.linalg.norm(v)
+BASIS = np.linalg.qr(rnd.normal(size=(128, 128)))[0]
+now = [1000.0]
+
+
+def one(who, x=100, w=120, like=None, turned=0.0):
+    """A face in a picture. who: number of a person. like: how alike it is to person 0 instead."""
+    v = BASIS[who] if like is None else like * BASIS[0] + (1 - like ** 2) ** 0.5 * BASIS[who]
+    f = face_net.Face([x, 50, w, w], np.array([[x + 30, 80], [x + 80, 80], [x + 55 + 50 * turned, 100], [x + 35, 130], [x + 75, 130]], float), 0.95)
+    f.v = v
+    return f
+
+
+class Nets(object):
+    def __init__(self):
+        self.now = []
+
+    def find(self, img):
+        return sorted(self.now, key=lambda f: -f.box[2])
+
+    def numbers(self, img, f):
+        return unit(f.v + rnd.normal(0, 0.025, 128))
+
+
+picture = rnd.randint(0, 255, (480, 640, 3)).astype(np.uint8)
+asked, shown = [], []
+nets = Nets()
+make = lambda: faces.People(lambda: (1, picture), None, lambda t: asked.append(t) or True, lambda m: shown.append(m), lambda: now[0], nets)
+P = make()
+
+
+def look(*who, **kw):
+    nets.now = list(who)
+    for _ in range(kw.get("n", 8)):
+        now[0] += 1
+        P.look(picture)
+
+
+names = lambda: sorted(p["name"] for p in P.people)
+pics = lambda n: len(P.named(n)["pictures"])
+
+look(one(0))
+check("somebody new is asked once, not at the first look", len(asked) == 1 and "What is your name" in asked[0], asked)
+look(one(0), n=100)
+check("and not again", len(asked) == 1, asked)
+check("nothing is saved of a face without a name", not os.path.exists(faces.DIR), os.path.exists(faces.DIR) and os.listdir(faces.DIR))
+check("other messages are left to others", P.chat("what is two plus two in words my friend") is None and P.chat("drive forward for 2 seconds") is None)
+P.asking = {"seen": P.seen[-1], "until": now[0] + 100, "name": ""}
+for t in ("hello", "I'm tired", "stop", "status report please for all of it", "I am not sure"):
+    check("no name: " + t, P.chat(t) is None and not P.people)
+check("a bare name is checked first", P.chat("dana") == "Is your name Dana? Say yes or no." and not P.people)
+check("no: he asks for it", "what is your name" in P.chat("no") and not P.people)
+check("the name is learned", "Nice to meet you, Dana" in P.chat("Twisty, my name is dana.") and names() == ["Dana"] and pics("Dana") >= 1)
+look(one(0), n=2)
+check("he knows them now", P.words() == "Dana" and shown[-1][0][1] == "Dana" and P.chat("Who am I?") == "You are Dana." and P.chat("twisty, who is this") == "That is Dana.")
+n = pics("Dana")
+look(one(0), n=50)
+check("his own recognition adds no pictures", pics("Dana") == n)
+P.people[0]["note"] = "likes robots"
+check("the model is told, with the note", "Dana" in P.context() and "likes robots" in P.context())
+now[0] += 100
+check("nobody there", P.words() == "" and P.context() == "" and "don't see a face" in P.chat("who do you see"))
+
+look(one(0, 400), one(1, 50), n=8)
+check("two people: he says whom he means", len(asked) == 2 and "on the left" in asked[1], asked)
+check("both in words", P.words() in ("Dana and someone I don't know", "someone I don't know and Dana"), P.words())
+check("the answer goes to the one he asked", "Nice to meet you, Sam Lee" in P.chat("my name is Sam Lee") and P.named("Sam Lee")["id"] == [s for s in P.here() if s.box[0] == 50][0].who)
+now[0] += 100
+look(one(2, 50), one(3, 400), n=8)
+P.asking = None
+check("several strangers and no question: he does not guess who spoke", "more than one person" in P.chat("my name is Alex") and names() == ["Dana", "Sam Lee"])
+now[0] += 100
+asked[:] = []
+look(one(1), n=6)
+check("wrong name for somebody he knows: nothing is changed", "I took you for Sam Lee" in P.chat("my name is Dana") and pics("Dana") == n)
+now[0] += 700
+look(one(5), n=8)
+check("another person of the same name is not mixed in", "looks different" in P.chat("my name is Dana") and pics("Dana") == n, asked)
+now[0] += 200
+
+look(one(6, like=0.37), n=10)
+check("not sure: no name is given", P.here()[0].state == "unsure" and "may be Dana" in P.words() and "may be Dana" in P.chat("who is this"), (P.here()[0].state, P.here()[0].sim))
+check("nor asked at once", not any("not sure" in a for a in asked))
+look(one(6, like=0.37), n=8)
+check("later he asks if it is them", "Are you Dana" in asked[-1], asked)
+check("no: for the name, never mind: he lets it be", "what is your name" in P.chat("no") and "won't ask" in P.chat("never mind") and P.asking is None)
+now[0] += 700
+look(one(7, w=45), n=30)
+check("too far away to learn from: not asked", "Are you Dana" in asked[-1] and not P.here()[0].samples)
+now[0] += 700
+look(one(8, turned=0.5), n=30)
+check("nor turned away", not P.here()[0].samples and "good look" in P.chat("my name is Kim"))
+P.set["ask"] = False
+now[0] += 700
+k = len(asked)
+look(one(9), n=30)
+check("asking can be turned off", len(asked) == k and P.words() == "someone I don't know")
+
+# the page
+st = P.state()
+check("the page gets no numbers", "numbers" not in json.dumps(st) and st["faces"][0]["state"] == "stranger" and st["faces"][0]["here"])
+face = st["faces"][0]["id"]
+check("the face to name can be seen", P.image(face=face)[:2] == b"\xff\xd8")
+check("named on the page", P.act({"action": "face", "face": face, "name": "kim"})["ok"] and "Kim" in names())
+kim = P.named("Kim")["id"]
+pic = P.state()["people"][1]["pictures"][0]["id"]
+check("pictures can be looked at", P.image(kim, pic)[:2] == b"\xff\xd8" and P.image(kim, "../people") is None and P.image("..", "x") is None)
+nets.now = [one(9)]
+nets.now[0].v = unit(one(9).v + 0.5 * BASIS[40])
+check("a picture with his camera", P.act({"action": "now", "id": kim})["ok"] and pics("Kim") >= 2)
+jpg = __import__("base64").b64encode(faces.cv2.imencode(".jpg", picture)[1].tobytes()).decode()
+nets.now = [one(0)]
+nets.now[0].v = unit(one(0).v + 0.4 * BASIS[41])
+r = P.act({"action": "photo", "id": kim, "jpeg": "data:image/jpeg;base64," + jpg})
+check("a photo of somebody else is questioned", not r["ok"] and r["ask"] and "looks like Dana" in r["error"], r)
+nets.now = [one(9), one(3, 400)]
+check("a photo with two faces is refused", "2 faces" in P.act({"action": "photo", "id": kim, "jpeg": jpg})["error"])
+nets.now = []
+check("without a face, or not a photo", "can't find" in P.act({"action": "photo", "id": kim, "jpeg": jpg})["error"] and "can't be read" in P.act({"action": "photo", "id": kim, "jpeg": "eHg="})["error"])
+check("two people can't get one name", not P.act({"action": "edit", "id": kim, "name": "DANA"})["ok"] and not P.act({"action": "add", "name": "sam lee"})["ok"])
+check("name and note", P.act({"action": "edit", "id": kim, "name": "Kim Z", "note": "neighbor"})["ok"] and P._person(kim)["note"] == "neighbor")
+p = P._person(kim)
+for i in range(faces.MOST_PICTURES + 5):
+    P._add(p, unit(BASIS[9] + 0.6 * BASIS[50 + i]), b"x", "photo")
+check("not more pictures than he can use, files and list agree", len(p["pictures"]) == faces.MOST_PICTURES and sorted(os.listdir(os.path.join(faces.DIR, kim))) == sorted(q["id"] + ".jpg" for q in p["pictures"]))
+check("a picture can be deleted", P.act({"action": "remove_picture", "id": kim, "picture": p["pictures"][0]["id"]})["ok"] and len(p["pictures"]) == faces.MOST_PICTURES - 1)
+Q = make()
+check("he remembers after a restart, but no strangers", sorted(x["name"] for x in Q.people) == names() and Q.set["ask"] is False and not Q.seen)
+check("only the owner can read it", os.stat(faces.DIR).st_mode & 0o77 == 0)
+check("forgotten, with all pictures", P.act({"action": "remove", "id": kim})["ok"] and not os.path.exists(os.path.join(faces.DIR, kim)) and "Kim Z" not in names())
+open(os.path.join(faces.DIR, "people.json"), "w").write("{broken")
+Q = make()
+check("a damaged list is set aside, not written over", not Q.people and any(f.startswith("people.damaged") for f in os.listdir(faces.DIR)))
+for text, want in (("dana", "Dana"), ("  JR ", "JR"), ("mary-ann o'neil", "Mary-ann O'neil"), (u"jos\u00e9", u"Jos\u00e9"), ("<b>", ""), ("a1", ""), ("", ""), ("x" * 50, "")):
+    check("name %r" % text, faces.clean_name(text) == want, faces.clean_name(text))
+
+# the network that finds faces is in the repo and loads
+net = face_net.Nets(None)
+check("no faces in noise, for any size", all(net.find(rnd.randint(0, 255, (h, w, 3)).astype(np.uint8)) == [] for h, w in ((480, 640), (333, 500), (1200, 900), (480, 640))))
+print("RESULT %d passed, %d failed" % (sum(results), len(results) - sum(results)))
+sys.exit(0 if all(results) else 1)
