@@ -75,7 +75,7 @@ class Simulator(object):
         self.dial = 5
         self.known = None              # returns (things, pose) of his map
         self.world = "room"            # or "known", with the id of a map in self.which, or None for the one he uses
-        self.which = None
+        self.which, self.maps = None, lambda: []
         self._map = []
         self.tow = True                 # the tow post with the tray for the TX1 is on him
         try:
@@ -378,7 +378,7 @@ class Simulator(object):
 
     def _state(self):
         return {"ok": True, "x": self.x, "y": self.y, "heading": self.heading, "arms": dict(self.arms), "roll": dict(self.roll),
-                "dial": self.dial, "world": self.world, "which": self.which, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan or self._way),
+                "dial": self.dial, "world": self.world, "which": self.which, "maps": self.maps(), "bumps": self.bumps, "note": self.note, "busy": bool(self._plan or self._way),
                 "way": [[self.x, self.y]] + [[p[0], p[1]] for p in self._way["points"]] if self._way else [],
                 "size": self.sizes(), "things": self.things(),
                 "fields": [{"key": k, "label": label, "unit": unit, "value": self._set.get(k, d), "guess": k not in self._set}
@@ -397,9 +397,9 @@ def _get():
         return _SIM
 
 
-def practice_in(known):
-    """known() returns (things, (x, y, heading)): the world as he believes it."""
-    _get().known = known
+def practice_in(known, maps=lambda: []):
+    """known(id of a map or None) returns (things, (x, y, heading)): the world as he believes it. maps() lists the maps that rest: [{"id", "name"}]."""
+    _get().known, _get().maps = known, maps
 
 
 def size(key):

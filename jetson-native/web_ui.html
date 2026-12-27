@@ -242,6 +242,12 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #settings, #sim, #peoplePane { display: none; }
 #simView { position: relative; }
 #simCanvas { display: block; width: 100%; height: 46vh; border-radius: 10px; background: #0d1014; touch-action: none; cursor: grab; }
+#mapWay { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
+#mapWay span { flex: 1; font-size: 13px; }
+#mapWay button { min-width: 72px; padding: 10px 12px; }
+#mapShow { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 13px; }
+#mapShow label { display: flex; align-items: center; gap: 5px; }
+#mapShow input[type=range] { width: 90px; }
 #simWhich { display: flex; gap: 6px; margin-bottom: 8px; }
 #simWhich button { flex: 1; }
 #simWhich button.on, #simViews button.on { background: #2b4a6b; }
@@ -521,9 +527,16 @@ body.help-open .wrap { display: none; }
       <div id="mapTags"></div>
       <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">From above</button><button class="mini" data-v="eyes">His camera</button></div>
       <span class="small" id="simEyes">His camera</span>
+      <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
     <div id="mapPanel">
-      <div class="small" style="margin-top:6px;">What he believes is around him. Faint means he isn't sure, a green edge means you told him. Drag a name to move it, tap it to correct it.</div>
+      <div id="mapShow">
+        <label><input type="checkbox" data-l="cone"> Camera view</label><input type="range" id="mapSolid" min="10" max="100" value="90" title="How solid the camera view is" aria-label="How solid the camera view is">
+        <label><input type="checkbox" data-l="floor"> Stitched floor</label>
+        <label><input type="checkbox" data-l="dots"> Points</label>
+        <label><input type="checkbox" data-l="near"> Close to him</label>
+      </div>
+      <div class="small" style="margin-top:6px;">Tap a free spot on the floor and he shows the way there. He drives it when you press Go. What he believes is around him. Faint means he isn't sure, a green edge means you told him. Drag a name to move it, tap it to correct it.</div>
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
       <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
       <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
@@ -536,6 +549,25 @@ body.help-open .wrap { display: none; }
         <div class="setrow"><label for="laserFlip">Mounted upside down</label><input type="checkbox" id="laserFlip" onchange="mapPost({action: 'laser', flip: this.checked})"></div>
       </div>
       <div class="setcard" id="mapCard" style="display:none;"></div>
+      <div class="setcard" id="mapMaps">
+        <div class="setrow"><label for="mapPickMap">Map he uses<span class="small" id="mapAbout"></span></label><select id="mapPickMap" onchange="mapOpen(this.value)"></select></div>
+        <div class="setrow"><label for="mapMapping">Mapping<span class="small">He adds what he sees while he moves, and names things when he stands. Off: he only looks where he is</span></label><input type="checkbox" id="mapMapping" onchange="mapPost({action: 'map', do: 'mapping', on: this.checked})"></div>
+        <div class="small" id="mapBetter" style="display:none;"></div>
+        <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="mapRemove()">Delete a map</button></div>
+      </div>
+      <div class="setcard" id="mapShare" style="display:none;">
+        <div class="setrow"><label for="mapShareOn">Share maps with your other robots<span class="small" id="mapShareNote"></span></label><input type="checkbox" id="mapShareOn" onchange="mapShareSet({on: this.checked})"></div>
+        <details id="mapShareMore"><summary class="small">Connection to the tele-op app</summary>
+          <div class="setrow"><label for="mapShareApp">Address of the app</label><input id="mapShareApp" type="url" placeholder="https://..." autocomplete="off"></div>
+          <div class="setrow"><label for="mapShareId">His name in the app</label><input id="mapShareId" type="text" autocomplete="off"></div>
+          <div class="setrow"><label for="mapSharePw">His password in the app</label><input id="mapSharePw" type="password" autocomplete="new-password"></div>
+          <button class="mini" onclick="mapShareSet({app: document.getElementById('mapShareApp').value, robot_id: document.getElementById('mapShareId').value, password: document.getElementById('mapSharePw').value})">Save</button>
+          <div class="small">Maps go to your app: landmarks, points, names of things and the floor from above. Photos stay on him, and no AI is asked.</div>
+        </details>
+        <div id="mapWhere" style="display:none; margin-top:8px;"><button class="mini" id="mapWhereGo" onclick="mapPost({action: 'share', do: 'where'})">Ask the app&rsquo;s AI where he is</button>
+          <div class="small">Each press sends one photo and the names on your maps to the AI of your Base44 app, and uses its credits. He keeps the answer and doesn&rsquo;t ask about the same view again.</div>
+          <div id="mapGuess"></div></div>
+      </div>
       <div id="mapList"></div>
       <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapAdd()">Add a thing</button><button class="mini" onclick="simPost({action: 'world', to: 'known'}).then(function() { simChoose('sim'); })">Practice in this map</button><button class="mini" onclick="if (confirm('Forget everything on his map and start over from where he stands?')) mapPost({action: 'clear'})">Start over</button></div>
     </div>
@@ -556,7 +588,7 @@ body.help-open .wrap { display: none; }
       </div>
       <div class="robotSlide"><label class="small" for="simDial">Speed <span id="simDialVal">5</span> of 14</label><input id="simDial" type="range" min="0" max="14" step="1" value="5" oninput="document.getElementById('simDialVal').innerText = this.value" onchange="simPost({action: 'dial', dial: +this.value})"></div>
     </div>
-    <div class="setrow"><label for="simWorld">He practices in</label><select id="simWorld" onchange="simTrail = []; simPost({action: 'world', to: this.value})"><option value="room">a made-up room</option><option value="known">the world on his map</option></select></div>
+    <div class="setrow"><label for="simWorld">He practices in</label><select id="simWorld" onchange="simTrail = []; simPost(this.value.length > 20 ? {action: 'world', to: 'map', id: this.value} : {action: 'world', to: this.value})"><option value="room">a made-up room</option><option value="known">the world on his map</option></select></div>
     <div id="simRoom"></div>
     <div class="row" style="justify-content:flex-end;"><button class="mini" onclick="simTrail = []; simPost({action: 'reset'})">Back to the start</button></div>
     </div>
@@ -3804,7 +3836,7 @@ setInterval(robotPoll, 1000);
 setDesktopTab(storedDesktopTab(), false);
 // ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
 var simState = null, simShown = null, simTrail = [], simHolds = {}, simMode = 'follow', simBusy = false;
-var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '';
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '', mapLayers = {}, mapWent = '', mapShareFilled = false;
 function simVisible() {
   var el = document.getElementById('sim');
   return !!el && el.offsetParent !== null && !document.hidden && !agentStopped;
@@ -3814,7 +3846,8 @@ function simTake(st) {
   simState = st;
   if (!simShown && !simMap) simShown = JSON.parse(JSON.stringify(st));
   var world = document.getElementById('simWorld');
-  if (document.activeElement !== world) world.value = st.world;
+  mapOptions(world, st.maps || [], 2);
+  if (document.activeElement !== world) world.value = st.which || st.world;
   document.getElementById('simNote').innerText = st.error || st.note || '';
   var dial = document.getElementById('simDial');
   if (document.activeElement !== dial) { dial.value = st.dial; document.getElementById('simDialVal').innerText = st.dial; }
@@ -3866,7 +3899,7 @@ function simPoll() {
     ['forward', 'turn', 'left', 'right'].forEach(function(k) { var v = simHolds[id].getAttribute('data-' + k); if (v) body[k] = +v; });
   });
   if (simMap) {
-    fetch('/api/awareness').then(function(r) { return r.json(); }).then(mapTake, mapOffline).then(function() { simTimer = setTimeout(simPoll, 500); });
+    fetch('/api/awareness').then(function(r) { return r.json(); }).then(mapTake, mapOffline).then(function() { simTimer = setTimeout(simPoll, mapState && mapState.go && mapState.go.state === 'going' ? 200 : 500); });
     if (!simState) simPost({});
   } else (body ? postJSON('/api/sim', body) : fetch('/api/sim').then(function(r) { return r.json(); })).then(simTake, simOffline)
     .then(function() { simTimer = setTimeout(simPoll, 100); });
@@ -4174,10 +4207,12 @@ function mapTake(st) {
   var note = document.getElementById('mapNote');
   if (!st.size) { note.innerText = st.error || ''; return; }
   st.world = 'known'; st.arms = {left: 14, right: 14}; st.roll = {left: 0, right: 0};
+  st.way = st.go ? st.go.way : [];
   mapState = st;
   if (!simMap) return;
+  mapTravel(st.go); mapMapsTake(st.stitch); mapShareTake(st.share);
   if (!simShown) simShown = JSON.parse(JSON.stringify(st));
-  note.innerText = st.error || st.note || (st.things.length ? '' : 'His map is empty. Let him look around, or add a thing.');
+  note.innerText = st.error || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
   document.getElementById('mapGo').disabled = st.busy;
   laserTake(st.laser);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
@@ -4194,6 +4229,202 @@ function laserTake(l) {
   document.getElementById('laserNote').innerText = !l.on ? 'Red posts show what it measures. It does not stop him or steer him yet' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach'));
   put('laserTurn', 'value', Math.round(l.turn)); document.getElementById('laserTurnVal').innerText = document.getElementById('laserTurn').value;
   put('laserAhead', 'value', Math.round(l.ahead / 0.0254 * 10) / 10); put('laserFlip', 'checked', l.flip);
+}
+// ---- Going there, the maps he keeps, and what his sensors see.
+function mapTravel(go) {
+  var on = go && go.state;
+  document.getElementById('mapWay').style.display = on ? '' : 'none';
+  if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note;
+  if (!on) return;
+  mapWent = '';
+  document.getElementById('mapWayNote').innerText = go.note;
+  document.getElementById('mapWayGo').style.display = go.state === 'ready' ? '' : 'none';
+  document.getElementById('mapWayStop').innerText = go.state === 'ready' ? 'Cancel' : 'Stop';
+}
+function mapTitle(m) { return m.name || 'No name yet'; }
+function mapOptions(box, maps, keep) {
+  var sig = JSON.stringify(maps.map(function(m) { return [m.id, m.name]; }));
+  if (box.getAttribute('data-sig') === sig || document.activeElement === box) return;
+  box.setAttribute('data-sig', sig);
+  while (box.options.length > keep) box.remove(keep);
+  maps.forEach(function(m) { var o = document.createElement('option'); o.value = m.id; o.innerText = mapTitle(m); box.appendChild(o); });
+}
+function mapMapsTake(s) {
+  document.getElementById('mapMaps').style.display = s && s.on ? '' : 'none';
+  if (!s) return;
+  var pick = document.getElementById('mapPickMap'), about = document.getElementById('mapAbout');
+  mapOptions(pick, s.maps, 0);
+  if (document.activeElement !== pick) pick.value = s.id;
+  document.getElementById('mapMapping').checked = s.mapping;
+  about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : !s.views ? 'Nothing on it yet. Drive him around' :
+    s.views + (s.views === 1 ? ' view' : ' views') + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
+  var b = document.getElementById('mapBetter');
+  b.style.display = s.better ? '' : 'none';
+  if (s.better && b.getAttribute('data-is') !== JSON.stringify(s.better)) {
+    b.setAttribute('data-is', JSON.stringify(s.better));
+    b.innerText = 'His pictures fit together better if the ' + (s.better.back ? 'back ' : '') + 'camera points down by ' + s.better.tilt + '\u00b0 and sees ' + s.better.fov + '\u00b0 from side to side. ';
+    var use = document.createElement('button');
+    use.className = 'mini'; use.innerText = 'Use these numbers'; use.onclick = function() { mapPost({action: 'map', do: 'camera'}); };
+    b.appendChild(use);
+  }
+}
+function mapShareSet(what) {
+  what.action = 'share'; what.do = 'set';
+  mapPost(what);
+  document.getElementById('mapSharePw').value = '';
+}
+function mapShareTake(s) {
+  document.getElementById('mapShare').style.display = s ? '' : 'none';
+  if (!s) return;
+  document.getElementById('mapShareOn').checked = s.on;
+  var bad = s.note.charAt(0) === '!';
+  document.getElementById('mapShareNote').innerText = !s.on ? 'Off. Your robots learn the places that another one has mapped' : bad ? s.note.slice(2) :
+    (s.at ? s.others + (s.others === 1 ? ' map' : ' maps') + ' in the app, checked ' + new Date(s.at * 1000).toLocaleTimeString() + '. ' : 'Connecting... ') + s.note;
+  if (!mapShareFilled) {
+    mapShareFilled = true;
+    document.getElementById('mapShareApp').value = s.app; document.getElementById('mapShareId').value = s.robot_id;
+    document.getElementById('mapShareMore').open = !s.app;
+  }
+  document.getElementById('mapSharePw').placeholder = s.has_password ? 'Saved' : '';
+  document.getElementById('mapWhere').style.display = s.on ? '' : 'none';
+  document.getElementById('mapWhereGo').disabled = s.busy;
+  var g = s.guess, box = document.getElementById('mapGuess'), sig = JSON.stringify(g);
+  if (box.getAttribute('data-is') === sig) return;
+  box.setAttribute('data-is', sig); box.innerText = '';
+  if (!g) return;
+  box.innerText = (g.id ? 'The AI takes this for ' + g.name + ' (' + Math.round(g.sure * 100) + '% sure). His landmarks have not confirmed it yet. ' : 'The AI does not know this place. ') +
+    (g.things.length ? 'It sees: ' + g.things.join(', ') + '. ' : '');
+  if (!g.id) return;
+  var yes = document.createElement('button');
+  yes.className = 'mini'; yes.innerText = 'That is right, use that map'; yes.onclick = function() { mapOpen(g.id); };
+  box.appendChild(yes);
+}
+function mapOpen(id) {
+  document.getElementById('mapPickMap').blur();
+  mapSel = null; simShown = null; simTrail = [];
+  mapPost({action: 'map', do: 'open', id: id});
+}
+function mapNew() {
+  var name = prompt('Name of the new map. You can leave it empty: if he knows the place from another map, he goes on with that one.');
+  if (name === null) return;
+  mapSel = null; simShown = null; simTrail = [];
+  mapPost({action: 'map', do: 'new', name: name});
+}
+function mapNow() { return mapState.stitch.maps.filter(function(m) { return m.id === mapState.stitch.id; })[0] || {}; }
+function mapName() {
+  var name = prompt('Name of this map, for example Living room', mapNow().name || '');
+  if (name) mapPost({action: 'map', do: 'name', name: name});
+}
+function mapRemove() {
+  var rest = mapState.stitch.maps.filter(function(m) { return m.id !== mapState.stitch.id; });
+  if (!rest.length) { alert('There is only the map that he uses. "Start over" empties it.'); return; }
+  var n = rest.length === 1 ? '1' : prompt('Which one? Type its number.\n' + rest.map(function(m, i) { return (i + 1) + ': ' + mapTitle(m) + ', ' + m.views + ' views, ' + m.things + ' things'; }).join('\n'));
+  var m = rest[+n - 1];
+  if (m && confirm('Delete the map "' + mapTitle(m) + '" with its ' + m.views + ' views and ' + m.things + ' things? This can\u2019t be undone.')) mapPost({action: 'map', do: 'remove', id: m.id});
+}
+function mapLayer(k) { return mapLayers[k] !== false; }
+(function() {
+  try { mapLayers = JSON.parse(localStorage.getItem('mapLayers')) || {}; } catch (e) {}
+  function keep() { simDrawn = ''; try { localStorage.setItem('mapLayers', JSON.stringify(mapLayers)); } catch (e) {} }
+  [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) {
+    i.checked = mapLayer(i.getAttribute('data-l'));
+    i.onchange = function() { mapLayers[i.getAttribute('data-l')] = i.checked; keep(); };
+  });
+  var solid = document.getElementById('mapSolid');
+  solid.value = mapLayers.solid || 90;
+  solid.oninput = function() { mapLayers.solid = +solid.value; keep(); };
+})();
+// Pictures and points have a program of their own on the graphics chip.
+function senseStart() {
+  var gl = simGl.gl, p = gl.createProgram();
+  function shader(type, text) { var s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); gl.attachShader(p, s); }
+  shader(gl.VERTEX_SHADER, 'attribute vec3 pos, what; uniform mat4 cam, model; uniform float size; varying vec3 w; void main() { w = what; gl_Position = cam * model * vec4(pos, 1.0); gl_PointSize = clamp(size / gl_Position.w, 2.0, 14.0); }');
+  shader(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 w; uniform sampler2D pic; uniform float alpha, kind;' +
+    'void main() { if (kind < 0.5) { gl_FragColor = vec4(w, alpha); return; } vec3 c = texture2D(pic, w.xy).rgb; if (kind > 1.5 && max(c.r, max(c.g, c.b)) < 0.06) discard; gl_FragColor = vec4(c, alpha); }');
+  gl.linkProgram(p);
+  var o = {p: p, pos: gl.getAttribLocation(p, 'pos'), what: gl.getAttribLocation(p, 'what'), un: {}, buf: {}, tex: {}, asked: {}, v: {}};
+  ['cam', 'model', 'size', 'alpha', 'kind'].forEach(function(k) { o.un[k] = gl.getUniformLocation(p, k); });
+  return o;
+}
+function senseBuffer(name, list) {
+  var gl = simGl.gl, o = simGl.sense, b = o.buf[name] || (o.buf[name] = {id: gl.createBuffer()});
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.id); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.DYNAMIC_DRAW); b.n = list.length / 6;
+}
+// kind: 0 a color for each corner, 1 a picture, 2 a picture whose black parts are left out
+function senseDraw(name, how, cam, model, kind, alpha, size, texture) {
+  var gl = simGl.gl, o = simGl.sense, b = o && o.buf[name];
+  if (!b || !b.n || kind && !o.tex[texture || name]) return;
+  gl.useProgram(o.p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.id);
+  gl.enableVertexAttribArray(o.pos); gl.enableVertexAttribArray(o.what);
+  gl.vertexAttribPointer(o.pos, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(o.what, 3, gl.FLOAT, false, 24, 12);
+  gl.uniformMatrix4fv(o.un.cam, false, new Float32Array(cam)); gl.uniformMatrix4fv(o.un.model, false, new Float32Array(model));
+  gl.uniform1f(o.un.kind, kind); gl.uniform1f(o.un.alpha, alpha); gl.uniform1f(o.un.size, size || 1);
+  if (kind) gl.bindTexture(gl.TEXTURE_2D, o.tex[texture || name]);
+  gl.drawArrays(gl[how], 0, b.n);
+  gl.bindTexture(gl.TEXTURE_2D, simGl.words);
+  gl.useProgram(simGl.main);
+  ['pos', 'nor', 'col', 'uv'].forEach(function(k) { gl.enableVertexAttribArray(simGl.at[k]); });
+}
+function senseImage(name, url, done) {
+  var o = simGl.sense, img = new Image(), here = simGl;
+  if (o.asked[name]) return;
+  o.asked[name] = true;
+  img.onerror = function() { o.asked[name] = false; if (name !== 'floor') { delete o.tex[name]; } };
+  img.onload = function() {
+    o.asked[name] = false;
+    if (simGl !== here) return;
+    var gl = here.gl;
+    if (!o.tex[name]) o.tex[name] = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, o.tex[name]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+    [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(function(q) { gl.texParameteri(gl.TEXTURE_2D, q[0], q[1]); });
+    gl.bindTexture(gl.TEXTURE_2D, here.words);
+    done(img); simDrawn = '';
+  };
+  img.src = url;
+}
+// The pyramid from a camera to where its picture hangs, for the size of that picture.
+function senseCone(size, back, img) {
+  var pre = back ? 'back_' : '', t = size[pre + 'tilt'] * Math.PI / 180, half = Math.tan(size[pre + 'fov'] * Math.PI / 360), tall = half * img.height / img.width, far = 1.25, side = back ? -1 : 1;
+  var eye = [0, side * (back ? size.back_off : 0.05 * size.axle / 0.52), size[pre + 'camera']];
+  function at(a, b) { return [side * a * far, eye[1] + side * (Math.cos(t) - b * Math.sin(t)) * far, eye[2] + (-Math.sin(t) - b * Math.cos(t)) * far]; }
+  var c = [at(-half, -tall), at(half, -tall), at(half, tall), at(-half, tall)], name = back ? 'back' : 'front', uv = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], pic = [], sides = [], lines = [], blue = [0.25, 0.75, 1];
+  [0, 1, 2, 0, 2, 3].forEach(function(i) { pic = pic.concat(c[i], uv[i]); });
+  for (var i = 0; i < 4; i++) {
+    var j = (i + 1) % 4;
+    sides = sides.concat(eye, blue, c[i], blue, c[j], blue);
+    lines = lines.concat(eye, blue, c[i], blue, c[i], blue, c[j], blue);
+  }
+  senseBuffer(name, pic); senseBuffer(name + 'sides', sides); senseBuffer(name + 'lines', lines);
+}
+function senseUpdate(st) {
+  if (!simGl.sense) simGl.sense = senseStart();
+  var o = simGl.sense, now = Date.now(), s = st.stitch;
+  if (!s) return;
+  if (mapLayer('floor') && s.floor && o.v.floor !== s.floor.v && now - (o.v.floorAt || 0) > 1500) {
+    var f = s.floor;
+    o.v.floorAt = now;
+    senseImage('floor', '/api/map/floor?v=' + f.v, function() {
+      var x = f.x, y = f.y, X = f.x + f.w, Y = f.y + f.l, z = 0.003;
+      o.v.floor = f.v;
+      senseBuffer('floor', [x, y, z, 0, 0, 0, X, y, z, 1, 0, 0, X, Y, z, 1, 1, 0, x, y, z, 0, 0, 0, X, Y, z, 1, 1, 0, x, Y, z, 0, 1, 0]);
+    });
+  }
+  if (!s.floor && o.buf.floor) { o.buf.floor.n = 0; o.v.floor = null; }
+  if (mapLayer('dots') && o.v.dots !== s.points && now - (o.v.dotsAt || 0) > 2000) {
+    o.v.dotsAt = now;
+    fetch('/api/map/points').then(function(r) { return r.json(); }).then(function(d) {
+      var list = [];
+      for (var i = 0; i < d.dots.length; i += 4) list.push(d.dots[i] / 100, d.dots[i + 1] / 100, d.dots[i + 2] / 100, (d.dots[i + 3] >> 16) / 255, (d.dots[i + 3] >> 8 & 255) / 255, (d.dots[i + 3] & 255) / 255);
+      o.v.dots = d.v; senseBuffer('dots', list); simDrawn = '';
+    }).catch(function() {});
+  }
+  if (mapLayer('cone') && now - (o.v.eyeAt || 0) > 400) {
+    o.v.eyeAt = now;
+    if (st.eyes && st.eyes.front) senseImage('front', '/api/map/eye?front&t=' + now, function(img) { senseCone(st.size, false, img); }); else delete o.tex.front;
+    if (st.eyes && st.eyes.back) senseImage('back', '/api/map/eye?back&t=' + now, function(img) { senseCone(st.size, true, img); }); else delete o.tex.back;
+  }
 }
 function mapRows(st) {
   var box = document.getElementById('mapList');
@@ -4261,7 +4492,7 @@ function mapCard() {
   line('Feet wide', feet(t.w), 'number', function(v) { set({w: v * foot}); });
   line('Feet deep', feet(t.l), 'number', function(v) { set({l: v * foot}); });
   line('Feet high', feet(t.h), 'number', function(v) { set({h: v * foot}); });
-  buttons([['Practice going there', function() {
+  buttons([['Go there', function() { mapPost({action: 'go', do: 'plan', id: t.id}); }], ['Practice going there', function() {
     var there = 'go to the ' + t.name;
     simPost({action: 'world', to: 'known'}).then(function() { simChoose('sim'); return simPost({action: 'say', text: there}); });
   }], ['That\u2019s right', function() { mapPost({action: 'right', id: t.id}); }], ['Not there', function() { mapPost({action: 'gone', id: t.id}); }],
@@ -4347,7 +4578,8 @@ function simStart() {
   g.fillStyle = '#eee'; g.fillRect(0, 0, 256, 64); g.fillStyle = '#222'; g.font = '34px sans-serif'; g.fillText('TWISTY', 128, 34);
   g.fillStyle = '#123a5c'; g.fillRect(0, 64, 256, 64); g.fillStyle = '#dbe9f5'; g.font = 'bold 48px sans-serif'; g.fillText('Twisty', 128, 98);
   g.fillStyle = '#1a2b6b'; g.fillRect(0, 128, 256, 64); g.fillStyle = '#e8ecf5'; g.font = 'italic bold 54px serif'; g.fillText('Twisty', 128, 162);
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  o.words = gl.createTexture(); o.main = p;
+  gl.bindTexture(gl.TEXTURE_2D, o.words);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -4397,12 +4629,14 @@ function simPicture(mode, x, y, w, h) {
   gl.uniformMatrix4fv(simGl.un.cam, false, new Float32Array(cam));
   if (mode === simMode) simGl.eye = {cam: cam, at: eye, view: view, tan: [1 / lens[0], 1 / lens[5]]};
   simDrawMesh('floor', id);
+  if (simMap && mapLayer('floor')) senseDraw('floor', 'TRIANGLES', cam, id, 2, 1);
+  if (simMap && mapLayer('dots')) senseDraw('dots', 'POINTS', cam, id, 0, 1, h * 0.035);
   // A wall is left out when it would stand between the viewer and the room.
   [eye[1] < size.room_l, eye[1] > 0, eye[0] > 0, eye[0] < size.room_w].forEach(function(show, n) { if (show && mode !== 'top' && !simGl.open) simDrawMesh('wall' + n, id); });
   simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
   gl.depthMask(false);
   simDrawMesh('trail', id, 0.8);
-  if (mode !== 'eyes') simDrawMesh('way', id, 0.9);
+  if (mode !== 'eyes') { if (simMap) gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 0.9); gl.enable(gl.DEPTH_TEST); }       // on his map, also through what is before it
   var me = simMul(simMove(s.x, s.y, 0), simTurnZ(s.heading));
   simDrawMesh('shadow', me, 0.35);
   gl.depthMask(true);
@@ -4416,7 +4650,13 @@ function simPicture(mode, x, y, w, h) {
     simDrawMesh('wheel', simMul(me, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
   });
   gl.depthMask(false);        // see-through last
-  if (simMap && mode !== 'eyes') { simDrawMesh('laser', me, 0.85); simDrawMesh('near', me, 0.6); simDrawMesh('sight', me, 0.13); }
+  if (simMap && mode !== 'eyes') { simDrawMesh('laser', me, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
+  if (simMap && mode !== 'eyes' && mapLayer('cone')) ['front', 'back'].forEach(function(k) {
+    var solid = (mapLayers.solid || 90) / 100;
+    if (!simGl.sense || !simGl.sense.tex[k]) return;
+    senseDraw(k + 'sides', 'TRIANGLES', cam, me, 0, 0.16 * solid); senseDraw(k + 'lines', 'LINES', cam, me, 0, 0.9);
+    gl.depthMask(true); senseDraw(k, 'TRIANGLES', cam, me, 1, solid); gl.depthMask(false);
+  });
   simGl.things.forEach(function(t) { if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
   gl.depthMask(true);
 }
@@ -4430,6 +4670,7 @@ function simFrame() {
     simGl = simStart() || false;
     if (!simGl) { document.getElementById('simEyes').innerText = 'This browser can\u2019t draw 3D (no WebGL).'; return; }
   }
+  if (simMap) senseUpdate(st);
   var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([simMap, st.world, st.size, simThings(st), st.world === 'known' ? [Math.round(st.x / 2), Math.round(st.y / 2)] : 0]);
   if (sig !== simBuilt) {
     simBuilt = sig; simWay = '';
@@ -4539,9 +4780,11 @@ function simSetMode(mode) {
   });
   ['pointerup', 'pointercancel'].forEach(function(ev) { c.addEventListener(ev, function(e) {
     delete down[e.pointerId];
-    if (ev !== 'pointerup' || simMap || !tap || !simGl || !simGl.eye || simMode === 'eyes' || Math.abs(e.clientX - tap[0]) + Math.abs(e.clientY - tap[1]) > 8) return;
+    if (ev !== 'pointerup' || !tap || !simGl || !simGl.eye || simMode === 'eyes' || Math.abs(e.clientX - tap[0]) + Math.abs(e.clientY - tap[1]) > 8) return;
     var p = mapFloor(e);
-    if (p) simPost({action: 'go', x: p[0], y: p[1]});
+    if (!p) return;
+    if (simMap) { if (!(mapState.go && mapState.go.state === 'going')) mapPost({action: 'go', do: 'plan', x: p[0], y: p[1]}); }      // on his way a slip of the finger must not send him elsewhere
+    else simPost({action: 'go', x: p[0], y: p[1]});
   }); });
   c.addEventListener('wheel', function(e) { e.preventDefault(); zoom(e.deltaY > 0 ? 1.1 : 0.9); }, {passive: false});
   c.addEventListener('webglcontextlost', function(e) { e.preventDefault(); });

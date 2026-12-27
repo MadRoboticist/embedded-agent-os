@@ -149,12 +149,15 @@ class Awareness(object):
         self._empty()
         try:
             with open(PATH, encoding="utf-8") as f:
-                self.m.update(json.load(f))
+                got = json.load(f)
+            got["pose"] = dict(self.m["pose"], **got.get("pose") or {})     # older versions didn't keep how sure he is of his direction
+            self.m.update(got)
             self.m.pop("auto", None)        # older versions could look again by themselves, with an API
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
         if not maps.good_id(self.m.get("map")):
             self.m["map"], self._changed = maps.new(), True
+        self.recheck = False
         self.stitch = stitch.Stitch(folder=maps.folder(self.m["map"])) if stitch.on() else None
         self._measured, self._looked_at, self._stitched, self._fits, self._elsewhere = [], 0.0, 0.0, 0, 0
         self.seen_as, self.better = "", None        # how he last found his place; {"tilt", "fov", ...} that would fit his pictures better
@@ -313,6 +316,10 @@ class Awareness(object):
                 got = st.place(v, cam, err, herr)
                 if got is None:
                     continue
+                if self.recheck and not self._name():       # maps of other places have come
+                    self.recheck = False
+                    if self._known_place(v, got[0], back):
+                        return
                 at, e, eh = got
                 e, eh = max(e, 0.03), max(eh, 0.01)
                 k, kh = err ** 2 / (err ** 2 + e ** 2), herr ** 2 / (herr ** 2 + eh ** 2)
@@ -375,6 +382,8 @@ class Awareness(object):
                     f.write(w.jpeg)
         self.stitch.save(True)
         self._keep_beliefs()
+        if maps.info(old).get("rev"):
+            maps.forget(old, "joined")
         maps.remove(old)
         self.note = "He knows this place: it is %s. What he saw now is added to it." % name
         return True
@@ -397,6 +406,7 @@ class Awareness(object):
             got = maps.beliefs(i)
             stay = dict((k, self.m[k]) for k in ("ratios", "watch", "mapping"))
             self._empty()
+            got["pose"] = dict(self.m["pose"], **got.get("pose") or {})
             self.m.update(dict((k, got[k]) for k in ("pose", "things", "walls", "wrong", "next") if k in got), **stay)
             self.m["map"] = i
             self.sight.load_from(os.path.join(maps.folder(i), "sight.json"))
@@ -406,42 +416,57 @@ class Awareness(object):
             if self.stitch is not None:
                 self.stitch.open(maps.folder(i))
             self.m["lost"] = bool(self.stitch is not None and self.stitch.views)
-            maps.change(i, used=time.time())
+            maps.change(i, used=time.time(), **{"from": ""})         # now it is one of his
             self._changed = True
             self._save(True)
 
-    def file(self, by=""):
-        """The map that he uses, as the file that robots exchange. See maps.py."""
+    def file(self, i, by=""):
+        """(the file of a map as robots exchange it, its floor as JPEG or None, how many views, names of things). See maps.py."""
         with self._lock:
-            i, things, walls = self.m["map"], [dict(t) for t in self.m["things"] if t["sure"] >= 0.3 and t["name"] not in MOVERS], [dict(w) for w in self.m["walls"]]
-        d = maps.info(i)
-        return maps.pack(self.stitch, things, walls, {"id": i, "name": d.get("name") or "", "made": d.get("made") or 0, "changed": d.get("changed") or 0, "by": by})
+            mine = i == self.m["map"]
+            st, src = (self.stitch, self.m) if mine else (maps.load(i), maps.beliefs(i))
+            things = [dict(t) for t in src.get("things") or [] if maps.passed_on(t) and t["name"] not in MOVERS]
+            walls = [dict(w) for w in src.get("walls") or []]
+        d, pic = maps.info(i), st.picture()
+        blob = maps.pack(st, things, walls, {"id": i, "name": d.get("name") or "", "made": d.get("made") or 0, "changed": d.get("changed") or 0, "by": by})
+        return blob, pic[1] if pic else None, len(st.views), sorted(set(t["name"] for t in things))
 
-    def merge(self, blob):
-        """Put another copy of the map that he uses to his. Returns how many views were new. Raises ValueError."""
+    def merge(self, blob, i=None):
+        """Put another copy of a map that he has to his. Returns how many views were new. Raises ValueError."""
         head, views, links, things, walls = maps.unpack(blob)
-        if head["id"] != self.m["map"] or self.stitch is None:
+        i = i or self.m["map"]
+        if head["id"] != i or self.stitch is None:
             raise ValueError("That is another map.")
-        mine = self.stitch.poses()
+        used = i == self.m["map"]
+        st, m = (self.stitch, self.m) if used else (maps.load(i), maps.beliefs(i))
+        mine = st.poses()
         if mine:
             shift = maps.between(mine, dict((v.n, v.pose) for v in views))
             if shift is None:
                 raise ValueError("The two copies have nothing in common.")
             for v, p in zip(views, maps.shift(shift, [v.pose for v in views], things, walls)):
                 v.pose = p
-        n = self.stitch.join(views, links)
-        self._follow_views(mine) if mine else None
+        n = st.join(views, links)
         with self._lock:
-            self.m["next"] = maps.add_things(self.m["things"], things, _same, self.m["next"], self._clock())
-            if not self.m["walls"]:
+            if used and self.m["map"] != i:
+                raise ValueError("Another map was opened meanwhile.")
+            if used and mine:
+                self._follow_views(mine)
+            m.setdefault("things", []), m.setdefault("walls", [])
+            no = lambda t: any(_same(w["name"], t["name"]) and math.hypot(w["x"] - t["x"], w["y"] - t["y"]) < 0.9 for w in m.get("wrong") or [])
+            m["next"] = maps.add_things(m["things"], [t for t in things if t["told"] or not no(t)], _same, m.get("next") or 1, self._clock())
+            if not m["walls"]:
                 for w in walls:
-                    self.m["walls"].append(dict(w, id=self.m["next"], count=1))
-                    self.m["next"] += 1
+                    m["walls"].append(dict(w, id=m["next"], count=1))
+                    m["next"] += 1
             self._changed = True
         if n:
-            self.stitch.save(True)
-        if head["name"] and not self._name():
-            maps.change(head["id"], name=head["name"])
+            st.save(True)
+        if not used:
+            maps.beliefs(i, m)
+            maps.change(i, views=len(st.views), things=len(m["things"]))
+        if head["name"] and not maps.info(i).get("name"):
+            maps.change(i, name=head["name"])
         return n
 
     def map_action(self, data):
@@ -468,6 +493,8 @@ class Awareness(object):
         elif do == "remove":
             if i == self.m["map"]:
                 return "He is using that map. Open another one first, or a new one."
+            if maps.info(i).get("rev"):
+                maps.forget(i, "removed")
             maps.remove(i)
         elif do == "find":
             if self.stitch is None or not self.stitch.views:
@@ -1123,6 +1150,10 @@ class Awareness(object):
                 t = self._find(m.group(2))
                 return why or "Got it: the %s is %s." % (t[0]["name"], self.words(t[0]))
         return None
+
+    def resting(self):
+        """The maps besides the one that he uses, if there is something on them."""
+        return [{"id": m["id"], "name": m["name"]} for m in maps.every() if m["id"] != self.m["map"] and (m["things"] or m["views"])]
 
     def for_simulator(self, i=None):
         """(things, pose) to practice in: what stands in his way, walls as thin things. i: of a map that rests."""

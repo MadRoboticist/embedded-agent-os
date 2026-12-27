@@ -140,7 +140,7 @@ class Svc(object):
 
 for t in ("go to the couch", "drive over to the table"):
     reply, how = agent_server.robot_chat_reply(Svc(), t)
-    check("chat doesn't send the real robot: %s" % t, "simulator" in reply, reply)
+    check("chat doesn't send him blindly to what isn't on his map: %s" % t, "don't know where" in reply and "map" in reply, reply)
 print("slowest plan here %.2f s" % slowest[0])
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

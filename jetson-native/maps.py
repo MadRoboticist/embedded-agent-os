@@ -26,6 +26,7 @@ view is that of the floor under the turning axle, facing the way that the camera
 put together by adding what is missing. There are no photos in it: they stay on the robot that took them.
 Python 3.6. Test: test_maps.py
 """
+import hashlib
 import io
 import json
 import math
@@ -119,9 +120,39 @@ def remove(i):
     shutil.rmtree(folder(i))
 
 
-def tidy(using):
+def clean_name(name):
+    return re.sub(r"\s+", " ", str(name or "")).strip()[:60]
+
+
+def forgotten(why):
+    """Ids of maps that are not here any more. "removed": by a person, so they aren't fetched again. "joined": to another one, and the app has to know."""
+    return [i for i in _read(os.path.join(ROOT, why + ".json")).get("ids") or [] if good_id(i)]
+
+
+def forget(i, why, yes=True):
+    ids = [j for j in forgotten(why) if j != i]
+    _write(os.path.join(ROOT, why + ".json"), {"ids": (ids + [i] if yes else ids)[-500:]})
+
+
+def signature(i, world):
+    """Changes when there is something on the map that other robots don't have yet. How sure he is of a thing doesn't count."""
+    if world.m["map"] == i:
+        things, walls, views = world.m["things"], world.m["walls"], [v.n for v in world.stitch.views]
+    else:
+        b, views = beliefs(i), [v.get("n") for v in _read(os.path.join(folder(i), "views.json")).get("views") or []]
+        things, walls = b.get("things") or [], b.get("walls") or []
+    r = lambda v: int(round(v / 0.25))
+    data = [sorted(views), sorted([t["name"], r(t["x"]), r(t["y"]), sorted(t["told"])] for t in things if passed_on(t)), len(walls)]
+    return hashlib.md5(json.dumps(data).encode("utf-8")).hexdigest()
+
+
+def passed_on(t):
+    return t["sure"] >= 0.3 or bool(t["told"])
+
+
+def tidy(using, most=KEEP):
     """Maps that only came from others can be fetched again, so only the last used ones are kept."""
-    for m in [m for m in every() if m["from"] and m["id"] != using][KEEP:]:
+    for m in [m for m in every() if m["from"] and m["id"] != using][most:]:
         remove(m["id"])
 
 
@@ -286,7 +317,7 @@ def store(head, views, links, things, walls, came_from="", rev=None):
     n = add_things(mine, things, lambda a, b: False, 1, now)
     beliefs(head["id"], {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 5.0, "herr": 3.0}, "things": mine, "next": n + len(walls),
                          "walls": [dict(w, id=n + k, count=1) for k, w in enumerate(walls)], "wrong": []})
-    change(head["id"], name=head["name"], made=head["made"], changed=head["changed"], views=len(views), things=len(things), rev=rev, **{"from": came_from})
+    change(head["id"], name=head["name"], used=now, made=head["made"], changed=head["changed"], views=len(views), things=len(things), rev=rev, **{"from": came_from})
 
 
 _RESTING = {}

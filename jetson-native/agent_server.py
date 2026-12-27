@@ -65,6 +65,7 @@ import robot_service
 import simulator
 import awareness
 import drive_to
+import map_share
 import faces
 import lidar
 import planner
@@ -710,6 +711,7 @@ class Handler(BaseHTTPRequestHandler):
         speech.stop()
         robot_service.stop(reset_base)
         drive_to.stop()
+        map_share.stop()
         awareness.stop()
         faces.stop()
         try:
@@ -1843,6 +1845,7 @@ def _signal_shutdown(signum, frame):
         speech.stop()
         robot_service.stop()
         drive_to.stop()
+        map_share.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)
@@ -2121,12 +2124,19 @@ def his_map(data=None):
         out = awareness.request()
         if why:
             out.update(ok=False, error=why)
+    elif data.get("action") == "share":     # "where" is the button that sends a photo to the app, see map_share.py
+        why = map_share.SHARE.act(data, lambda: VISION.get_latest_raw_jpeg(800, 82) if VISION else None) if map_share.SHARE else "It is not running."
+        out = awareness.request()
+        if why:
+            out.update(ok=False, error=why)
     else:
         if data.get("action") in ("map", "clear", "pose") and data.get("do") != "mapping":
             drive_to.stop()                 # the way was found on the map as it was
         out = awareness.request(data)
     if drive_to.DRIVE is not None and out.get("size"):
         out["go"] = drive_to.DRIVE.show()
+    if map_share.SHARE is not None:
+        out["share"] = map_share.SHARE.state()
     second = VISION.second if VISION else None
     out["eyes"] = {"front": bool(VISION and VISION.fresh_frame() is not None), "back": bool(second and second.set["points"] == "back" and second.behind() is not None)}
     return out
@@ -2480,7 +2490,8 @@ def main():
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
-    simulator.practice_in(awareness.MAP.for_simulator)
+    map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
+    simulator.practice_in(awareness.MAP.for_simulator, awareness.MAP.resting)
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
@@ -2508,6 +2519,7 @@ def main():
         speech.stop()
         robot_service.stop()
         drive_to.stop()
+        map_share.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)

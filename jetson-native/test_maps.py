@@ -149,9 +149,9 @@ m.map_action({"do": "new"})
 q = (0.02, 0.05, 0.0)                       # he was carried into the living room, and doesn't know it
 off = (3.0, -1.0, 1.1)                      # his count begins anywhere
 for i in range(4):
-    here = stitch.add(q, (0, 0, -0.5 * i))
     if m.m["map"] == first:
         break
+    here = stitch.add(q, (0, 0, -0.5 * i))
     b = stitch.add(off, (0, 0, -0.5 * i))
     m.m["pose"].update(x=b[0], y=b[1], h=b[2], err=0.1, herr=0.05)
     look_from(m, here)
@@ -168,8 +168,9 @@ p = m.m["pose"]
 check("found", not m.m["lost"] and math.hypot(p["x"] - 0.02, p["y"] - 0.05) < 0.1, p)
 
 # the simulator can practice in any of them
-simulator.practice_in(m.for_simulator)
+simulator.practice_in(m.for_simulator, m.resting)
 st = simulator.request({"action": "world", "to": "map", "id": first})
+check("it lists the maps that rest", [o["id"] for o in st["maps"]] == [second], st["maps"])
 check("the simulator opens the living room", st["world"] == "known" and st["which"] == first and any("couch" in o["name"] for o in st["things"]))
 m.map_action({"do": "open", "id": second})
 st = simulator.request({"action": "world", "to": "map", "id": first})
@@ -178,5 +179,9 @@ check("deleted", m.map_action({"do": "remove", "id": first}) is None and not map
 m.stop()
 again = awareness.Awareness(clock=lambda: now[0])
 check("after a restart he goes on where he was", again.m["map"] == second and len(again.stitch.views) == len(m.stitch.views))
+with open(awareness.PATH, "w") as f:           # as the version before the maps left it
+    json.dump({"pose": {"x": 1.0, "y": 2.0, "h": 0.5, "err": 0.2}, "things": m.m["things"][:0], "walls": [], "wrong": [], "ratios": [], "watch": True, "next": 7}, f)
+old = awareness.Awareness(clock=lambda: now[0])
+check("a map from the version before goes on", old.state()["x"] == 1.0 and old.state()["stitch"]["herr"] > 0 and maps.good_id(old.m["map"]) and old.m["next"] == 7)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)
