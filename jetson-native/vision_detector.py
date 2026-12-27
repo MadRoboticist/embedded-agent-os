@@ -425,6 +425,18 @@ def open_camera(label, device=None):
     return None, None, "%s: %s" % (label, why)
 
 
+def draw_faces(img, faces):
+    """Write the names on the picture. faces: (when, [(box, name)])"""
+    import cv2
+    at, marks = faces
+    for box, name in marks if time.monotonic() - at < 3.5 else []:
+        x, y, w, h = [int(v) for v in box]
+        cv2.rectangle(img, (x, y), (x + w, y + h), (255, 180, 80), 2)
+        name = name.encode("ascii", "replace").decode()     # the letters OpenCV has
+        for color, thick in (((0, 0, 0), 4), ((255, 200, 120), 2)):
+            cv2.putText(img, name, (x, max(14, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, thick, cv2.LINE_AA)
+
+
 def small_jpeg(frame, max_width=512, quality=80):
     try:
         import cv2
@@ -675,13 +687,7 @@ class VisionSystem(object):
     def _draw(self, frame, dets):
         import cv2
         img = frame.copy()
-        at, marks = self.faces
-        for box, name in marks if time.monotonic() - at < 3.5 else []:
-            x, y, w, h = [int(v) for v in box]
-            cv2.rectangle(img, (x, y), (x + w, y + h), (255, 180, 80), 2)
-            name = name.encode("ascii", "replace").decode()     # the letters OpenCV has
-            for color, thick in (((0, 0, 0), 4), ((255, 200, 120), 2)):
-                cv2.putText(img, name, (x, max(14, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, thick, cv2.LINE_AA)
+        draw_faces(img, self.faces)
         for d in dets:
             x1, y1, x2, y2 = d["box"]
             cv2.rectangle(img, (x1, y1), (x2, y2), (80, 220, 80), 2)
@@ -789,6 +795,7 @@ class SecondCamera(object):
         self.lock = threading.Lock()
         self.latest_frame, self.frame_seq = None, 0
         self.camera, self.error, self.at = None, "", 0.0
+        self.faces = (0.0, [])
         self._quit, self._wake, self._let_go = threading.Event(), threading.Event(), threading.Event()
         self._busy, self._refused = threading.Lock(), {}
         self._thread = None
@@ -929,9 +936,24 @@ class SecondCamera(object):
         """The same, but only if it is known to look backward."""
         return self.frame() if self.set["points"] == "back" else None
 
-    def jpeg(self, max_width=512, quality=80):
+    def face_frame(self):
+        """The same, with where it looks, for faces.py."""
         got = self.frame()
-        return small_jpeg(got[1], max_width, quality) if got else None
+        return got + (self.set["points"] or "second",) if got else None
+
+    def show_faces(self, marks):
+        self.faces = (time.monotonic(), marks)
+
+    def jpeg(self, max_width=512, quality=80, names=False):
+        """names: write who it is on the picture. For people only, never for a model."""
+        got = self.frame()
+        if not got:
+            return None
+        img = got[1]
+        if names and self.faces[1]:
+            img = img.copy()
+            draw_faces(img, self.faces)
+        return small_jpeg(img, max_width, quality)
 
 
 _VISION = _SECOND = None
