@@ -68,6 +68,7 @@ class Seen(object):
         self.skip, self.message = False, None   # not to be asked about; the chat message with the question
         self.recent, self.samples = [], []      # numbers of the last looks; (goodness, numbers, jpeg) worth learning from
         self.box, self.who, self.sim, self.state, self.asked, self.thumb = None, None, 0.0, "", False, None
+        self.cam = ""                           # what saw it last: "" the main camera, "back", or "second" when nobody said where that looks
 
     def waits(self):
         """He needs a person to say who this is."""
@@ -116,7 +117,8 @@ def _sharp(img, face):
 
 
 class People(object):
-    def __init__(self, frame=None, busy=None, ask=None, show=None, clock=time.time, nets=None, slow=None, told=None):
+    def __init__(self, frame=None, busy=None, ask=None, show=None, clock=time.time, nets=None, slow=None, told=None, second=None, show_second=None):
+        self.second, self.show_second = second or (lambda: None), show_second or (lambda marks: None)      # second: (number, picture, "back" or "second")
         self.frame, self.busy = frame or (lambda: None), busy or (lambda: False)
         self.ask, self.show, self.clock = ask, show or (lambda marks: None), clock
         self.slow, self.told = slow or (lambda: False), told    # he trains; a question in the chat was answered
@@ -302,8 +304,8 @@ class People(object):
         self.note = "The face model could not be fetched, trying again soon: %s" % why[-150:]
         return False
 
-    def look(self, img, now=None):
-        """One picture. Returns the faces that are here now."""
+    def look(self, img, now=None, cam=""):
+        """One picture of one camera. Returns the faces that are here now, on any."""
         now = self.clock() if now is None else now
         t0 = time.monotonic()
         with self.net_lock:
@@ -317,7 +319,7 @@ class People(object):
                 s = near[0][1] if near and near[0][0] >= SAME else None
                 if s is None:           # turned away for a moment, but still in the same spot
                     for sim, o in near:
-                        if sim >= STRANGER and now - o.last <= self.window and _overlap(o.box, f.box) >= 0.4:
+                        if o.cam == cam and sim >= STRANGER and now - o.last <= self.window and _overlap(o.box, f.box) >= 0.4:
                             s = o
                             break
                 if s is None:
@@ -328,14 +330,15 @@ class People(object):
                         s.first, s.looks, s.recent = now, 0, []
                 self.seen.append(s)
                 taken.add(s.id)
-                s.box, s.last, s.looks = f.box, now, s.looks + 1
+                s.box, s.last, s.looks, s.cam = f.box, now, s.looks + 1, cam
                 s.recent = (s.recent + [v])[-5:]
                 self._sample(s, img, f, v)
                 self._decide(s, now)
             self._forget_some(now)
             here = self.here(now)
-            self.show([(s.box, self._label(s)) for s in here])
-            self._maybe_ask(here, now)
+            mine = [s for s in here if s.cam == cam]
+            (self.show_second if cam else self.show)([(s.box, self._label(s)) for s in mine])
+            self._maybe_ask(mine, now)
             self._keep()
             return here
 
@@ -390,10 +393,13 @@ class People(object):
                     or s.state not in ("stranger", "unsure"):
                 continue
             where = ""
+            view = {"": "my picture", "back": "my back camera's picture"}.get(s.cam, "my second camera's picture")
             if len(here) > 1:
                 x = sorted(here, key=lambda o: o.box[0] + o.box[2] / 2.0).index(s)
-                where = "To the person on the left of my picture: " if x == 0 else "To the person on the right of my picture: " if x == len(here) - 1 else \
-                    "To the person in the middle of my picture: "
+                where = "To the person on the left of %s: " % view if x == 0 else "To the person on the right of %s: " % view if x == len(here) - 1 else \
+                    "To the person in the middle of %s: " % view
+            elif s.cam:
+                where = "To the person behind me: " if s.cam == "back" else "To the person my second camera sees: "
             text = "Hello, I don't think we have met. What is your name?" if s.state == "stranger" else "I'm not sure who you are. Are you %s, or what is your name?" % self._name(s)
             sent = self.ask(where + text + " Say \"Twisty, my name is ...\", or put the name under the picture.", s.id)
             if sent:
@@ -467,10 +473,13 @@ class People(object):
 
     # ------------------------------------------------------------- talking
 
-    def words(self):
-        """Who is there now, in words, or ""."""
+    def words(self, cam=None):
+        """Who is there now, in words, or "". cam: only what this camera sees, without saying where."""
+        if cam is None:
+            parts = [(self.words(c), w) for c, w in (("", ""), ("back", " behind me"), ("second", " on my second camera"))]
+            return ", and ".join(p + w for p, w in parts if p)
         with self.lock:
-            here = self.here()
+            here = [s for s in self.here() if s.cam == cam]
             names = [self._name(s) for s in here if s.state == "known"]
             maybe = ["someone who may be " + self._name(s) for s in here if s.state == "unsure"]
             n = sum(1 for s in here if s.state == "stranger")
@@ -479,12 +488,13 @@ class People(object):
 
     def context(self):
         """For the local model only."""
-        got = self.words()
+        got = ". ".join(w + " now: " + p for w, p in (("In front of the robot", self.words("")), ("Behind the robot", self.words("back")),
+                                                       ("On the second camera", self.words("second"))) if p)
         if not got:
             return ""
         with self.lock:
             notes = ["%s: %s" % (self._name(s), self._person(s.who)["note"]) for s in self.here() if s.state == "known" and self._person(s.who)["note"]]
-        return "In front of the robot now: %s.%s" % (got, " " + ". ".join(notes) + "." if notes else "")
+        return "%s.%s" % (got, " " + ". ".join(notes) + "." if notes else "")
 
     def chat(self, text):
         """Answer a message about who somebody is, or None if it is about something else."""
@@ -508,7 +518,7 @@ class People(object):
                 if len(here) == 1:
                     one = here[0]
                     if one.state == "known":
-                        return "You are %s." % self._name(one) if re.search(r"\b(?:i|me|my)\b", s) else "That is %s." % self._name(one)
+                        return "You are %s." % self._name(one) if re.search(r"\b(?:i|me|my)\b", s) else "That is %s%s." % (self._name(one), " behind me" if one.cam == "back" else "")
                     if one.state == "unsure":
                         return "I'm not sure. It may be %s." % self._name(one)
                     if one.state == "stranger":
@@ -517,6 +527,9 @@ class People(object):
                         return "I don't know this person yet. Tell me: \"my name is ...\""
                     return "I need a moment longer to look."
                 return "I see %s." % self.words()
+            if re.match(r"^(?:who(?:'s| is)|is (?:there )?(?:someone|somebody|anyone|anybody)) behind you(?: now| right now)?$", s) and self.nets is not None:
+                got = self.words("back")
+                return "I see %s behind me." % got if got else "I don't see a face behind me."
             m = re.match(r"^(?:my name is|my name's|call me) (.+)$", raw, re.I)
             if m:
                 return self._told(m.group(1), open_)
@@ -670,7 +683,7 @@ class People(object):
         return min(pause, SLOW_WAIT_S) if new else max(pause, SLOW_S)
 
     def _run(self):
-        last, wait = None, 20.0
+        last, wait = {}, 20.0
         self._quit.wait(5)
         while not self._quit.is_set():
             pause = EVERY_S
@@ -680,16 +693,19 @@ class People(object):
                         with self.net_lock:
                             self.nets = None
                         self.show([])
+                        self.show_second([])
                     self.note = ""
                 elif not self._ready():
                     pause, wait = wait, min(600.0, wait * 2)
                 elif not self.busy():
                     wait = 20.0
-                    got = self.frame()
-                    if got and got[0] != last:
-                        last = got[0]
-                        t0 = time.monotonic()
-                        here = self.look(got[1])
+                    t0, here = time.monotonic(), None
+                    for which, get in enumerate((self.frame, self.second)):
+                        got = get()
+                        if got and got[0] != last.get(which) and not self._quit.is_set() and (which == 0 or not self.busy()):
+                            last[which] = got[0]
+                            here = self.look(got[1], cam=got[2] if which else "")
+                    if here is not None:
                         took = time.monotonic() - t0
                         pause = self._pause(here, took)
                         self.window = max(HERE_S, 1.3 * (pause + took) + 1)
@@ -702,9 +718,9 @@ class People(object):
 PEOPLE = None
 
 
-def start(frame, busy, ask, show, slow=None, told=None):
+def start(frame, busy, ask, show, slow=None, told=None, second=None, show_second=None):
     global PEOPLE
-    PEOPLE = People(frame, busy, ask, show, slow=slow, told=told)
+    PEOPLE = People(frame, busy, ask, show, slow=slow, told=told, second=second, show_second=show_second)
     PEOPLE.start()
     return PEOPLE
 

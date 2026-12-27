@@ -718,7 +718,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             while not SHUTTING_DOWN.is_set():
                 if second:
-                    jpg = VISION.second.jpeg(640, 70) if VISION and VISION.second else None
+                    jpg = VISION.second.jpeg(640, 70, names=True) if VISION and VISION.second else None
                     if jpg is None:         # the page goes back to the main one
                         return
                 else:
@@ -805,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
                 provider=req_provider,
             )
         else:
-            who = faces.PEOPLE.context() if faces.PEOPLE and not behind else ""
+            who = faces.PEOPLE.context() if faces.PEOPLE else ""
             if who:                     # names stay on the robot, so the APIs above don't get this
                 dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
                 dets["scene_graph"] = (dets["scene_graph"] + "\n" if dets.get("scene_graph") else "") + who
@@ -2316,7 +2316,7 @@ def main():
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None)
     simulator.practice_in(awareness.MAP.for_simulator)
-    faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told)
+    faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
         idle_learning.undo_untested()

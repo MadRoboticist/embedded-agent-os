@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 import tempfile
 
 import numpy as np
@@ -173,6 +174,49 @@ check("the list does not grow without end", 10 <= P.waiting() <= faces.MOST_WAIT
 now[0] += 31 * 86400
 look(one(0), n=3)
 check("faces nobody named are gone after a month", P.waiting() == 0 and json.load(open(os.path.join(faces.DIR, "unnamed.json"))) == [], P.waiting())
+P.set["ask"] = True
+
+# the second camera
+back, P.show_second = [], lambda m: back.append(m)
+now[0] += 700
+k, shown[:] = len(asked), []
+for _ in range(8):
+    now[0] += 1
+    nets.now = [one(0)]
+    P.look(picture)
+    nets.now = [one(33, 100)]
+    P.look(picture, cam="back")
+check("each camera's names go on its own picture", shown[-1][0][1] == "Dana" and back[-1][0][1] == "?" and len(shown[-1]) == len(back[-1]) == 1, (shown[-1], back[-1]))
+check("the same spot on the other camera is another person", len(P.here()) == 2)
+check("he asks the one behind him", len(asked) == k + 1 and asked[-1].startswith("To the person behind me: Hello"), asked[-1])
+check("said and told where", P.words() == "Dana, and someone I don't know behind me" and "In front of the robot now: Dana. Behind the robot now: someone" in P.context(), P.context())
+check("who is behind you", P.chat("Twisty, who is behind you?") == "I see someone I don't know behind me.")
+now[0] += 700
+nets.now = [one(0)]
+for _ in range(4):
+    now[0] += 1
+    P.look(picture, cam="back")
+check("he knows somebody from the front camera on the back one", P.words() == "Dana behind me" and P.chat("who is this") == "That is Dana behind me." and P.chat("who am i") == "You are Dana." and P.context().startswith("Behind"), P.words())
+P.seen = [x for x in P.seen if x.cam != "back" or x.state == "known"]
+P._keep(True)
+hits, ev, tick = [], faces.EVERY_S, [0]
+def count():
+    tick[0] += 1
+    return tick[0]
+T = faces.People(lambda: (count(), picture), None, None, None, nets=nets, second=lambda: (count(), picture, "back"))
+T.look = lambda img, now=None, cam="": hits.append(cam) or []
+faces.EVERY_S = 0.02
+T._quit.wait = lambda t=None, w=T._quit.wait: w(min(t or 0, 0.05))
+T.start()
+time.sleep(0.6)
+T.frame = lambda: None
+time.sleep(0.2)
+hits2 = len(hits)
+time.sleep(0.4)
+T.stop()
+faces.EVERY_S = ev
+check("he looks through both in turn, and through the second alone", hits[:4] == ["", "back", "", "back"] and set(hits[hits2:]) == {"back"}, hits)
+now[0] += 700
 P.set["ask"] = False
 nets.now = []
 check("without a face, or not a photo", "can't find" in P.act({"action": "photo", "id": kim, "jpeg": jpg})["error"] and "can't be read" in P.act({"action": "photo", "id": kim, "jpeg": "eHg="})["error"])
