@@ -174,7 +174,56 @@ check("the list does not grow without end", 10 <= P.waiting() <= faces.MOST_WAIT
 now[0] += 31 * 86400
 look(one(0), n=3)
 check("faces nobody named are gone after a month", P.waiting() == 0 and json.load(open(os.path.join(faces.DIR, "unnamed.json"))) == [], P.waiting())
-P.set["ask"] = True
+
+# the list on the page: one row for each person, and what was dealt with leaves it
+rows = lambda: [(f["name"], f["state"], f["id"]) for f in P.state()["faces"]]
+P.seen, P.quiet = [], {}
+side = lambda who, k, w=120: setattr(one, "f", one(who, w=w)) or setattr(one.f, "v", unit(BASIS[who] + 1.1 * BASIS[k])) or one.f
+dana = P.named("Dana")
+for k in (0, 1, 2):
+    P._add(dana, unit(BASIS[0] + 1.1 * BASIS[100 + k]), b"x", "photo")
+    P._add(dana, unit(BASIS[0] + 1.1 * BASIS[100 + k] + 0.12 * BASIS[110]), b"x", "photo")
+for k in (0, 1, 2):
+    now[0] += 100
+    look(side(0, 100 + k), n=4)
+check("one person seen from three sides is one row", len(P.seen) == 3 and [r[0] for r in rows()] == ["Dana"], (len(P.seen), rows()))
+P.act({"action": "face", "face": rows()[0][2], "name": "Dana"})
+check("confirmed: the row and its doubles are gone", rows() == [], rows())
+now[0] += 100
+look(side(0, 101), n=4)
+check("and he does not list them again soon, but knows them", rows() == [] and P.words() == "Dana", rows())
+P.chat("my name is Kim")
+check("unless he took somebody for them", [r[0] for r in rows()] == ["Dana"], rows())
+P.act({"action": "face", "face": rows()[0][2], "drop": True})
+check("cleared with Forget too, the person stays", rows() == [] and P.named("Dana"))
+now[0] += 100
+look(side(30, 120), n=8)
+now[0] += 100
+P.set["ask"], k = True, len(asked)
+P.seen[-1].asked = True
+look(side(30, 121), n=8)
+check("a stranger from two sides: one row, one to name, not asked twice", len(P.seen) >= 5 and len(rows()) == 1 and P.waiting() == 1 and len(asked) == k, (rows(), P.waiting(), len(asked) - k))
+P.act({"action": "face", "face": rows()[0][2], "name": "Pat"})
+check("named once: both are gone", rows() == [] and P.waiting() == 0 and P.named("Pat"), rows())
+now[0] += 100
+look(side(31, 122), n=8)
+P.act({"action": "face", "face": rows()[0][2], "drop": True})
+now[0] += 100
+look(side(31, 123), n=8)
+check("skipped: also from another side", rows() == [], rows())
+now[0] += 100
+look(one(32, 50), one(34, 400), n=8)
+check("two people in one picture are two rows", len(rows()) == 2, rows())
+now[0] += 100
+look(one(0), n=1)
+now[0] += 100
+check("a glimpse of somebody he knows leaves no row", len(rows()) == 2, rows())
+n = pics("Dana")
+P._add(dana, unit(np.array(dana["pictures"][0]["numbers"]) + 0.02 * BASIS[111]), b"x", "named")
+check("a picture almost like one he has is not kept", pics("Dana") == n)
+P.act({"action": "remove", "id": P.named("Pat")["id"]})
+P.seen, P.quiet = [], {}
+P._keep(True)
 
 # the second camera
 back, P.show_second = [], lambda m: back.append(m)

@@ -1924,7 +1924,7 @@ function peopleDraw() {
   p.faces.forEach(function(f) {
     var row = make('div', '', 'face'), img = make('img'), d = make('div'), r = make('div', '', 'row'), box = make('input');
     img.src = '/api/people/picture?face=' + f.id + '&n=' + Math.round(f.at / 20); img.alt = f.name || 'Unknown face';
-    d.appendChild(make('div', (f.state === 'known' ? f.name : f.state === 'unsure' ? 'Maybe ' + f.name : f.state === 'stranger' ? 'Not known' : 'Still looking') + (f.here ? ' \u00b7 here now' : ' \u00b7 ' + ago(f.at)), 'small'));
+    d.appendChild(make('div', (f.state === 'known' ? f.name : f.state === 'unsure' ? 'Maybe ' + f.name : f.state === 'stranger' ? 'Not known' : f.here ? 'Still looking' : 'Seen briefly') + (f.here ? ' \u00b7 here now' : ' \u00b7 ' + ago(f.at)), 'small'));
     if (f.good) {
       box.maxLength = 40; box.placeholder = 'Name'; box.setAttribute('list', 'peopleNames'); box.setAttribute('aria-label', 'Name of this face'); box.value = f.state === 'known' ? f.name : ''; box.autocomplete = 'off';
       var save = function() { if (box.value.trim()) { box.blur(); peopleDo({action: 'face', face: f.id, name: box.value}); } };
@@ -1933,7 +1933,7 @@ function peopleDraw() {
       r.appendChild(button(f.state === 'known' ? 'That\'s right' : 'Save', save, 'good'));
       if (f.state === 'known') box.oninput = function() { r.children[1].innerText = box.value.trim().toLowerCase() === f.name.toLowerCase() ? 'That\'s right' : 'Save'; };
     } else r.appendChild(make('span', 'Not a good enough look to learn from', 'small'));
-    r.appendChild(button(f.waits ? 'Skip' : 'Forget', function() { peopleDo({action: 'face', face: f.id, drop: true}); }));
+    r.appendChild(button(f.waits ? 'Skip' : 'Forget', function() { box.blur(); peopleDo({action: 'face', face: f.id, drop: true}); }));
     d.appendChild(r); row.appendChild(img); row.appendChild(d); (f.waits ? wait : seen).appendChild(row);
   });
   p.people.forEach(function(x) {

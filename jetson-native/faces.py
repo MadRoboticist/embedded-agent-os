@@ -40,6 +40,8 @@ ASK_LOOKS, UNSURE_LOOKS, ASK_AFTER_S, ASK_AGAIN_S = 5, 15, 4.0, 60.0
 OPEN_S = 180.0                  # how long an answer to his question is taken as one
 MOST_PICTURES, MOST_SAMPLES, MOST_SEEN = 40, 5, 24
 MOST_WAITING, KEEP_DAYS = 16, 30
+QUIET_S = 12 * 3600             # somebody he knows, confirmed or cleared on the page, is not listed there again for so long
+NEAR = 0.93                     # pictures so alike teach nothing new
 _NOT_NAMES = set("""a an the and or not no yes yeah yep nope ok okay hi hello hey thanks thank you your my me i it he she we they nobody none
  nothing here there fine good great tired busy sorry back home stop go wait what who where when why how so very just going trying done ready right wrong
  sure twisty robot test testing cool nice bad left really only still now later cancel never mind skip on off in out up down from with for to of at is are
@@ -65,6 +67,7 @@ class Seen(object):
     def __init__(self, now):
         Seen.count += 1
         self.id, self.first, self.last, self.looks = "s%d-%d" % (time.time(), Seen.count), now, now, 0
+        self.done = None                        # the person this was dealt with as, on the page
         self.skip, self.message = False, None   # not to be asked about; the chat message with the question
         self.recent, self.samples = [], []      # numbers of the last looks; (goodness, numbers, jpeg) worth learning from
         self.box, self.who, self.sim, self.state, self.asked, self.thumb = None, None, 0.0, "", False, None
@@ -72,7 +75,17 @@ class Seen(object):
 
     def waits(self):
         """He needs a person to say who this is."""
-        return self.state in ("stranger", "unsure") and bool(self.samples) and not self.skip
+        return self.state in ("stranger", "unsure") and bool(self.samples) and not self.skip and not self.cleared()
+
+    def cleared(self):
+        return self.done is not None and self.done == self.who
+
+    def twin(self, o):
+        """Most likely the same person. Two faces in one picture never are."""
+        if self is o or self.last == o.last and self.cam == o.cam:
+            return False
+        a, b = [np.array([s.mean()] + [v for _, v, _j in s.samples]) for s in (self, o)]
+        return float(a.dot(b.T).max()) >= SURE
 
     def pack(self):
         r = lambda v: [round(float(x), 5) for x in v]
@@ -122,6 +135,7 @@ class People(object):
         self.frame, self.busy = frame or (lambda: None), busy or (lambda: False)
         self.ask, self.show, self.clock = ask, show or (lambda marks: None), clock
         self.slow, self.told = slow or (lambda: False), told    # he trains; a question in the chat was answered
+        self.quiet = {}                 # person: until when not to list them among the faces he saw
         self.window, self._kept, self._kept_at = HERE_S, None, 0.0
         self.nets, self.fixed = nets, nets is not None
         self.lock, self.net_lock = threading.RLock(), threading.Lock()
@@ -227,7 +241,7 @@ class People(object):
     def _add(self, p, numbers, jpeg, how):
         """Keep a picture. Full: the one most like another makes room."""
         pics = p["pictures"]
-        if any(np.dot(q["numbers"], numbers) > 0.995 for q in pics):
+        if any(np.dot(q["numbers"], numbers) > (0.995 if how == "photo" else NEAR) for q in pics):     # chosen photos are all kept
             return False
         pid = "%d" % (time.time() * 1000)
         while any(q["id"] == pid for q in pics):
@@ -334,6 +348,10 @@ class People(object):
                 s.recent = (s.recent + [v])[-5:]
                 self._sample(s, img, f, v)
                 self._decide(s, now)
+                if s.state != "known" and not s.skip and s.looks <= ASK_LOOKS:      # the same person from another side
+                    twins = [o for o in self.seen if o.state != "known" and (o.skip or o.asked) and s.twin(o)]
+                    s.skip = any(o.skip for o in twins)
+                    s.asked = s.asked or bool(twins)
             self._forget_some(now)
             here = self.here(now)
             mine = [s for s in here if s.cam == cam]
@@ -351,7 +369,7 @@ class People(object):
             return
         good = f.score - f.aside()
         for i, (g, o, _) in enumerate(s.samples):
-            if o.dot(v) > 0.93:
+            if o.dot(v) > NEAR:
                 if good > g:
                     s.samples[i] = (good, v, _jpeg(img, f.box))
                     s.thumb = s.samples[i][2]
@@ -566,11 +584,36 @@ class People(object):
             s = here[0]
             if s.state == "known":
                 known = self._name(s)
+                s.done = None               # so that the page lists it
+                self.quiet.pop(s.who, None)
                 return "I know, %s." % known if _alike(known) == _alike(name) else \
                     "I took you for %s. If that is wrong, put it right in the People tab: name this face there." % known
         return self.learn(s, name, "said")[1]
 
     # ------------------------------------------------------------- the page
+
+    def _listed(self, now):
+        """The faces for the page, newest first, one for each person: [(the one to show, all that are the same)]"""
+        groups = []
+        for s in reversed(self.seen):
+            if not s.thumb or s.skip or s.cleared() or s.state == "known" and now < self.quiet.get(s.who, 0):
+                continue
+            if not s.state and now - s.last > self.window and (not s.samples or s.sim >= STRANGER):
+                continue                    # a glimpse, nothing to say about it any more
+            for g in groups:
+                if g[0].who == s.who if s.state == g[0].state == "known" else "known" not in (s.state, g[0].state) and s.twin(g[0]):
+                    g.append(s)
+                    break
+            else:
+                groups.append([s])
+        return [(next((s for s in g if s.waits()), None) or next((s for s in g if s.samples), g[0]), g) for g in groups]
+
+    def _done(self, group, pid):
+        """These were dealt with: they and everything else he takes for this person leave the list."""
+        self.quiet[pid] = self.clock() + QUIET_S
+        for s in self.seen:
+            if s in group or s.state == "known" and s.who == pid:
+                s.done = pid
 
     def state(self):
         now = self.clock()
@@ -580,13 +623,13 @@ class People(object):
                     "people": [{"id": p["id"], "name": p["name"], "note": p["note"], "seen": p["seen"], "here": p["id"] in here,
                                 "pictures": [{"id": q["id"], "at": q["at"], "how": q["how"]} for q in p["pictures"]]}
                                for p in sorted(self.people, key=lambda p: p["name"].lower())],
-                    "faces": [{"id": s.id, "at": s.last, "here": now - s.last <= self.window, "waits": s.waits(), "state": s.state, "name": self._name(s) if s.state in ("known", "unsure") else "",
-                               "sure": round(max(0.0, s.sim), 2), "good": bool(s.samples)} for s in reversed(self.seen) if s.thumb and not s.skip]}
+                    "faces": [{"id": s.id, "at": g[0].last, "here": now - g[0].last <= self.window, "waits": s.waits(), "state": s.state, "name": self._name(s) if s.state in ("known", "unsure") else "",
+                               "sure": round(max(0.0, s.sim), 2), "good": bool(s.samples)} for s, g in self._listed(now)]}
 
     def waiting(self):
         """How many faces wait for a name."""
         with self.lock:
-            return sum(1 for s in self.seen if s.waits()) if self.set["on"] else 0
+            return sum(1 for s, _ in self._listed(self.clock()) if s.waits()) if self.set["on"] else 0
 
     def image(self, person=None, pic=None, face=None):
         with self.lock:
@@ -633,12 +676,23 @@ class People(object):
                 s = next((s for s in self.seen if s.id == data.get("face")), None)
                 if not s:
                     return {"ok": False, "error": "He has forgotten that face. Wait until he sees them again."}
+                group = next((g for _, g in self._listed(self.clock()) if s in g), [s])
                 if data.get("drop"):
-                    s.skip = s.asked = True         # stays in memory, so that he does not ask again at once
-                    self._answered(s)
+                    if s.state == "known":
+                        self._done(group, s.who)
+                    else:
+                        for o in group:
+                            o.skip = o.asked = True         # stays in memory, so that he does not ask again at once
+                            self._answered(o)
                     self._keep(True)
                     return {"ok": True}
                 ok, text = self.learn(s, data.get("name"), "named", True)
+                if ok:
+                    self._done(group, s.who)
+                    for o in group:
+                        if o.cleared() and o.message:
+                            self._answered(o)
+                    self._keep(True)
                 return {"ok": ok, "error": "" if ok else text}
             elif not p:
                 return {"ok": False, "error": "That person is no longer on the list."}
