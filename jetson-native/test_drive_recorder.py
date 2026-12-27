@@ -122,7 +122,7 @@ check("and may be tried again", res.get("later"))
 with open(slow, "w") as f:
     f.write("#!%s\nimport os\nos.write(2, b\"print_info: EOG token = 2 '<|im_end|>'\\n\")\nos.kill(os.getpid(), 9)\n" % sys.executable)
 res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"))
-check("an encoder that was killed: said in words, and may be tried again", res.get("later") and "memory" in res["error"] and "EOG" not in res["error"], res)
+check("an encoder that was killed: said in words, and may be tried again", res.get("later") and "signal 9" in res["error"] and "free RAM" in res["error"] and "EOG" not in res["error"], res)
 _, lora_trainer.base_model_path, lora_trainer.mmproj_path = real
 web_trainer.encode_image_embedding = fake_encode
 lora_trainer.run_training = fake_train
@@ -229,6 +229,8 @@ drive(1.0, y=100)
 now["c"] = None
 queue_new()
 check("a failed job gives the drive back, with the reason", wait(lambda: "out of memory" in rec.status()["note"], 8) and state()[-1] == "new")
+h = lora_trainer.history()
+check("every job leaves its result", h[0]["outcome"] == "failed" and "out of memory" in h[0]["text"] and h[0]["package"] and "trained" in [x["outcome"] for x in h], h[:2])
 check("a drive can't be deleted while it trains", busy and not busy[0]["ok"], busy)
 kept, dr.MEMORY_WAIT_S, tries = web_trainer.encode_image_embedding, 0, []
 web_trainer.encode_image_embedding = lambda *a, **k: tries.append(1) or {"ok": False, "later": True, "error": "memory ran out"}
@@ -344,14 +346,31 @@ def training(better):
 lora_trainer.run_training = training(True)
 job = lora_trainer.new_job(dr.INDEX, dr.KIND)
 res = rec._train(job, drives[:6])
-check("tested before and after, and kept", res["ok"] and int(res["text"].split()[2]) >= 9 and ", 3 before" in res["text"] and "in use" in res["text"] and not undone, (res, undone))
+check("tested before and after, and kept", res["ok"] and int(res["text"].split("he got ")[1].split()[0]) >= 9 and ", 3 before" in res["text"] and "in use" in res["text"] and not undone, (res, undone))
 check("asked with three pictures and the question", asked[0] == ["image_url"] * 3 + ["text"])
 check("nothing of the test drives is trained on", not [f for p in trained[-1][1] for f in p["image_embs"] if any(os.path.basename(h) + "_" in f for h in held)])
 first = [p["image_embs"] for p in trained[-1][1]]
 lora_trainer.run_training = training(False)
 lora_trainer.current_lora = lambda i: "x.gguf"
+had = len(weight_index.load_examples(dr.INDEX))
 res = rec._train(job, drives)
-check("worse training is undone", "not kept" in res["text"] and undone == ["back"], (res, undone))
+check("worse training is undone, and its moments are not called learned", "not kept" in res["text"] and undone == ["back"] and not res["kept"] and len(weight_index.load_examples(dr.INDEX)) == had, (res, undone))
+for p in drives[:2]:
+    rec._mark(p, "TRAINED", False)
+    rec._mark(p, "TEST", False)
+    rec._mark(p, "QUEUED", True)
+real_train, rec._train = rec._train, lambda job, s: dict(res)
+job = lora_trainer.new_job(dr.INDEX, dr.KIND)
+job["package"] = [os.path.basename(p) for p in drives[:2]]
+rec.train(job)
+check("its drives are new again, with the reason", [rec._state(p) for p in drives[:2]] == ["new", "new"] and "made him worse" in rec._result_of(drives[0]) and job["outcome"] == "rejected", job)
+rec._train = real_train
+lora_trainer.run_training = lambda *a, **k: {"ok": True, "loaded_by_server": False, "lora_path": "/x.gguf"}
+ens, lp, lora_trainer.ensure_lora_loaded, lora_trainer._loaded_paths = lora_trainer.ensure_lora_loaded, lora_trainer._loaded_paths, lambda p: {}, lambda: []
+r = rec._train(job, drives)
+check("weights that the model server doesn't have don't count", not r["ok"] and "did not load" in r["error"], r)
+lora_trainer.ensure_lora_loaded, lora_trainer._loaded_paths = ens, lp
+lora_trainer.run_training = training(False)
 new = [p["image_embs"] for p in trained[-1][1]][-10:]
 check("training again takes other moments", not [e for e in new if e in first])
 
@@ -467,7 +486,7 @@ learn, tests = rec._split([os.path.join(dr.SESSIONS, S[4])])
 check("a single drive can be the one that is kept", len(learn) == 1 and not tests)
 rec._mark(os.path.join(dr.SESSIONS, S[3]), "TRAINED", True)
 res = rec._train(lone, [os.path.join(dr.SESSIONS, S[4])])
-check("and that is no failure", res["ok"] and "Kept to test" in res["text"], res)
+check("and that is no failure", res["ok"] and "kept to test" in res["text"], res)
 lora_trainer.motion_priority.held = hold
 rec = dr.DriveRecorder(lambda: None, lambda: None)
 

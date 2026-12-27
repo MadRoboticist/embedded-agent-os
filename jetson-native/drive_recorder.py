@@ -82,6 +82,7 @@ def _env_int(name, default, lo):
 
 
 MAX_MB = _env_int("ROBOT_RECORD_MAX_MB", 4000, 50)
+KEPT_FOR_TESTS = "Not trained on: kept to test him, as one drive in four is."
 RETRY_S, RETRIES, MEMORY_WAIT_S = 600, 3, 20       # when there was no memory for the picture encoder
 MAX_LESSONS = _env_int("ROBOT_LESSONS", 24, 4)
 
@@ -290,6 +291,7 @@ class DriveRecorder(object):
             if not os.path.isdir(d):
                 os.makedirs(d)
         self._upgrade()
+        self._check_trained()
         self._tidy()
         self._want = bool(self.queued())
         self._thread = threading.Thread(target=self._run, name="drive-recorder")
@@ -327,6 +329,18 @@ class DriveRecorder(object):
             self._mark(p, "TRAINED", False)
         lora_trainer.set_aside_lora(INDEX)
         self._save(format=FORMAT)
+
+    def _check_trained(self):
+        """Older versions also marked drives as trained when the training was not kept. Without any adapter none of them is."""
+        wrong = [p for p in self._paths() if os.path.exists(os.path.join(p, "TRAINED"))]
+        if not wrong or lora_trainer.current_lora(INDEX):
+            return
+        for p in wrong:
+            self._mark(p, "TRAINED", False)
+            self._result(p, "Was listed as trained, but nothing he learned from it is in use.")
+        path = weight_index._examples_path(INDEX)
+        if os.path.exists(path):            # or those moments would be left out as already learned
+            os.replace(path, "%s.%s.off" % (path, time.strftime("%Y%m%d-%H%M%S")))
 
     def status(self):
         return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note, still=self.still, blind=self.blind,
@@ -588,13 +602,13 @@ class DriveRecorder(object):
                 show = done < limit
                 done += sum(v == "done" for v in lists.values())
                 waits = any(lists[p] == "queue" and p not in self._busy and self._state(p) == "queued" for p in g)
-                out += [dict(self._info(p), session=os.path.basename(g[0]) + ("" if waits and p not in self._busy else "+" if self._busy and lists[p] == "queue" else ""), list=lists[p]) for p in reversed(g) if show or lists[p] != "done"]
+                out += [dict(self._info(p), result=self._result_of(p), session=os.path.basename(g[0]) + ("" if waits and p not in self._busy else "+" if self._busy and lists[p] == "queue" else ""), list=lists[p]) for p in reversed(g) if show or lists[p] != "done"]
             return out
 
     @staticmethod
     def version(drives):
         """Changes when the web UI has something new to draw."""
-        return "%08x" % zlib.crc32(json.dumps([[d[k] for k in ("id", "session", "list", "state", "stuck", "labels")] for d in drives], sort_keys=True).encode())
+        return "%08x" % zlib.crc32(json.dumps([[d[k] for k in ("id", "session", "list", "state", "stuck", "labels", "result")] for d in drives], sort_keys=True).encode())
 
     def frame(self, drive, name):
         """A JPEG, or None. Both arguments come from the browser."""
@@ -803,13 +817,18 @@ class DriveRecorder(object):
             res = {"ok": False, "error": str(e)}
         self._busy = ()
         if res.get("ok"):
+            # Only what is in use counts as trained. After training that made him worse, the drives are new again.
+            kept = res.get("kept", True)
+            job["outcome"] = "test" if not res.get("lessons") else "trained" if kept else "rejected"
             with self._lock:
                 for path in sessions:
                     self._tries.pop(path, None)
                     if os.path.isdir(path):
                         self._mark(path, "QUEUED", False)
-                        if self._state(path) != "test":
+                        test = os.path.exists(os.path.join(path, "TEST"))
+                        if not test and kept:
                             self._mark(path, "TRAINED", True)
+                        self._result(path, KEPT_FOR_TESTS if test else res.get("text"))
                 self._recount()
         elif lora_trainer.job_canceled(job):
             self._canceled(job)
@@ -818,12 +837,30 @@ class DriveRecorder(object):
             return                                        # paused or shutting down: stays queued
         elif res.get("later") and self._again(sessions):
             job["handled"] = True
+            job["outcome"] = "later"
             self.note = "Those drives stay in the queue and are tried again in %d minutes: %s" % (RETRY_S // 60, res.get("error"))
         else:
             self._unqueue(sessions)
             self.note = "Training failed, so that drive is no longer queued: %s" % str(res.get("error"))[:120]
+            for path in sessions:
+                self._result(path, "Not trained: %s" % str(res.get("error"))[:200])
         lora_trainer._finish_train_result(job, res, res.get("text") or "Learned from %d driving moments" % res.get("lessons", 0),
-                                          "Training on your driving failed")
+                                          "Not trained, stays in the queue" if job.get("outcome") == "later" else "Not trained, back under New drives")
+
+    @staticmethod
+    def _result(path, text):
+        """What came of the last training with this drive, for the web UI."""
+        if os.path.isdir(path):
+            with open(os.path.join(path, "RESULT"), "w", encoding="utf-8") as f:
+                f.write(text or "")
+
+    @staticmethod
+    def _result_of(path):
+        try:
+            with open(os.path.join(path, "RESULT"), encoding="utf-8") as f:
+                return f.read()
+        except (OSError, IOError):
+            return ""
 
     def _again(self, sessions):
         """What was wrong may pass. False after a few times, so that nothing blocks the queue for good."""
@@ -841,7 +878,7 @@ class DriveRecorder(object):
         self._ensure_index()
         learn, tests = self._split(sessions)
         if sessions and not learn:
-            return {"ok": True, "lessons": 0, "text": "Kept to test him, not to learn from. One in four is."}
+            return {"ok": True, "lessons": 0, "text": KEPT_FOR_TESTS}
         used = set(tuple(r.get("image_embs") or ()) for r in weight_index.load_examples(INDEX) if r.get("prompt") == PROMPT)
         found = [x for path in learn for x in session_lessons(path) if tuple(self._emb(f) for f in x[0]) not in used]
         told = [x for path in learn for x in label_lessons(path)]
@@ -856,7 +893,7 @@ class DriveRecorder(object):
             for frame in frames:
                 if lora_trainer.stop_requested(job):
                     return {"ok": False, "canceled": True}
-                lora_trainer.update_job(job, message="Preparing driving moment %d of %d..." % (n + 1, len(picked)))
+                lora_trainer.update_job(job, message="Getting ready, no training yet: pictures of driving moment %d of %d..." % (n + 1, len(picked)))
                 emb = self._emb(frame)
                 if os.path.isfile(emb) or emb in bad:       # shared with another moment, or an earlier job was interrupted
                     continue
@@ -893,10 +930,18 @@ class DriveRecorder(object):
         before = self._test(job, tests, bool(had))
         if lora_trainer.stop_requested(job):
             return {"ok": False, "canceled": True}
+        began = time.time()
         res = lora_trainer.run_training(INDEX, pairs=old + new, job=job, reason="driving lessons")
         if not res.get("ok"):
             return res
+        took = time.time() - began
         after, kept = None, False
+        if res.get("loaded_by_server") is False:
+            # Without the new weights the test would only measure the old ones.
+            lora_trainer.ensure_lora_loaded(res.get("lora_path"))
+            if not any(weight_index._same_path(p, res.get("lora_path")) for p in lora_trainer._loaded_paths()):
+                (lora_trainer.rollback_lora if had else lora_trainer.set_aside_lora)(INDEX)
+                return {"ok": False, "error": "the model server did not load what he learned, so it was taken back"}
         try:
             after = self._test(job, tests, True)
             kept = not lora_trainer.stop_requested(job) and (not tests or after >= before)
@@ -905,17 +950,22 @@ class DriveRecorder(object):
                 (lora_trainer.rollback_lora if had else lora_trainer.set_aside_lora)(INDEX)
         if lora_trainer.stop_requested(job):
             return {"ok": False, "canceled": True}
-        for p in new:
+        for p in new if kept else []:
             weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving",
                                              "ideal_reply": p["reply"], "image_embs": p["image_embs"]})
-        res["lessons"] = len(new)
+        res["lessons"], res["kept"] = len(new), kept
+        did = "%d driving moments of %d" % (len(new), len(found) + len(told)) + (" and %d from earlier drives" % len(old) if old else "")
+        if res.get("steps"):
+            did += ", %d steps in %d min" % (res["steps"], round(took / 60.0))
+        if res.get("loss_start") is not None and res.get("loss_end") is not None:
+            did += ", error %.2f -> %.2f" % (res["loss_start"], res["loss_end"])
         if tests:
             moves = [kind(reply) for _, reply in tests]
             always = max(moves.count(m) for m in set(moves))
-            res["text"] = "Test drives: %d of %d moves right, %d before. Always giving the same answer would get %d. %s" % (
-                after, len(tests), before, always, "The new training is in use." if kept else "That is worse, so it was not kept.")
+            res["text"] = "%s: %s. On drives he never trained on he got %d of %d moves right, %d before. Always giving the same answer would get %d." % (
+                "Trained and in use" if kept else "Trained, but it made him worse, so it was not kept. The drives are back under New drives", did, after, len(tests), before, always)
         else:
-            res["text"] = "Learned from %d driving moments. Not tested yet: that starts with %d drives." % (len(new), TEST_EVERY)
+            res["text"] = "Trained and in use: %s. Not tested yet: that starts with %d drives." % (did, TEST_EVERY)
         self._save(test=res["text"])
         return res
 

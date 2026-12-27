@@ -1974,6 +1974,40 @@ def _next_job_locked():
     return None
 
 
+def _history_path():
+    return os.path.join(TRAIN_DIR, "history.json")
+
+
+def history():
+    """What came of the last jobs, newest first."""
+    try:
+        with open(_history_path(), encoding="utf-8") as f:
+            return [h for h in json.load(f) if isinstance(h, dict)]
+    except (OSError, IOError, ValueError):
+        return []
+
+
+def _remember_job(job):
+    """Every job that leaves the queue leaves a line behind that says whether anything was trained."""
+    if _SHUTDOWN_EVENT.is_set():
+        return                      # it goes on after the restart
+    res = job.get("result") if isinstance(job.get("result"), dict) else {}
+    state, trained = job.get("state"), job.get("outcome")
+    if not trained:
+        trained = "trained" if state == "done" and res.get("steps") else {"done": "nothing", "canceled": "canceled"}.get(state, "failed")
+    entry = {"kind": job.get("kind"), "index": job.get("index"), "topic": job.get("topic") or job.get("query"), "prompt": str(job.get("prompt") or "")[:90],
+             "package": job.get("package"), "outcome": trained, "text": str(job.get("message") or job.get("error") or "")[:600], "at": time.time(),
+             "seconds": int(max(0, time.time() - float(job.get("started_ts") or time.time()))), "steps": res.get("steps"),
+             "loss_start": res.get("loss_start"), "loss_end": res.get("loss_end")}
+    try:
+        os.makedirs(TRAIN_DIR, exist_ok=True)
+        with open(_history_path() + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(([entry] + history())[:60], f)
+        os.replace(_history_path() + ".tmp", _history_path())
+    except (OSError, IOError, TypeError, ValueError) as e:
+        print("[train] the result could not be saved: %s" % e)
+
+
 def _scheduler_loop():
     while True:
         with _SCHED_CV:
@@ -2030,6 +2064,7 @@ def _scheduler_loop():
                 job["finished_ts"] = time.time()
             if not paused:
                 _RUNNERS.pop(job["job_id"], None)
+                _remember_job(job)
             _RUNNING_JOB[0] = None
             _SCHED_CV.notify_all()
         save_queue()

@@ -28,6 +28,7 @@ import urllib.parse
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trt_detector
 import weight_index
 import lora_trainer
 import agent_router
@@ -275,7 +276,9 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
         proc = subprocess.Popen(cmd, stdout=out_f, stderr=err_f)
         lora_trainer.track_process(proc, "embed")
         deadline = time.time() + timeout
+        ram = [trt_detector.available_ram_mb()]
         while True:
+            ram.append(trt_detector.available_ram_mb())
             try:
                 proc.wait(timeout=0.25)
                 break
@@ -307,7 +310,9 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
         rest = [s.strip() for s in (proc.stderr_text or "").splitlines() if s.strip() and not re.match(r"\s*(?:print_info|llama_|load|clip_|ggml_)", s)]
         killed = proc.returncode < 0 or any("alloc" in s for s in said)
         if killed:
-            why = "the picture encoder was stopped (signal %d), most likely because memory ran out" % -proc.returncode if proc.returncode < 0 else "not enough free memory to encode a picture"
+            free = [m for m in ram if m is not None]
+            why = ("the picture encoder was stopped by signal %d" % -proc.returncode if proc.returncode < 0 else "the picture encoder got no more RAM") + \
+                (" (free RAM %d MB before, %d MB at the lowest)" % (free[0], min(free)) if free else "")
         else:
             why = (said or rest)[-1][-200:] if said or rest else "exit %s" % proc.returncode
         print("[embed] %s: %s | %s" % (image_path, why, (proc.stderr_text or "").strip()[-600:]))

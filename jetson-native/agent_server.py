@@ -229,6 +229,9 @@ class Handler(BaseHTTPRequestHandler):
                 out["drives"] = drives
             self._json(out)
             return
+        if path == "/api/train/history":
+            self._json({"ok": True, "jobs": lora_trainer.history()})
+            return
         if path == "/api/camera_set":
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
             return

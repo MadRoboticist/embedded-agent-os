@@ -198,7 +198,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .phonetab { padding-left: 1px; padding-right: 1px; font-size: 13px; }
 }
-@media (max-width: 390px) { .phonetab { font-size: 12px; } #phoneTabs .phonetab::before { width: 6px; height: 6px; margin-right: 3px; } }
+@media (max-width: 420px) { .phonetab { font-size: 12px; } #phoneTabs .phonetab::before { width: 6px; height: 6px; margin-right: 3px; } }
 /* Desktop tabs: Chat | Training | Settings at the top of the right column. The left column keeps the
    live video and status pills. The Training Monitor (with Cancel) lives in the Training tab. */
 .desktabs { display: none; }
@@ -303,7 +303,7 @@ body.help-open .wrap { display: none; }
 .fb.mine input:not([type=checkbox]) { flex: 1 1 100%; }
 .fb.mine button.mini { padding: 2px 9px; font-size: 12px; opacity: .8; }
 .fb.mine input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
-#tmQueue, #drives, #drivesDone { max-height: 440px; overflow-y: auto; margin-top: 6px; }
+#tmQueue, #drives, #drivesDone, #tmResults { max-height: 440px; overflow-y: auto; margin-top: 6px; }
 .driveParts { display: none; margin-top: 6px; }
 .driveParts .drive { flex-wrap: wrap; }
 .drive { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid #263043; }
@@ -461,6 +461,11 @@ body.help-open .wrap { display: none; }
       <span class="small" id="tmQueueNote">Everything he will train on, in this order.</span>
       <div id="tmQueue"></div>
     </div>
+    <div class="tmsection" id="resultPanel">
+      <strong style="font-size:14px;">Results</strong>
+      <span class="small">What came of everything that left the queue, newest first.</span>
+      <div id="tmResults"><div class="small">Nothing yet.</div></div>
+    </div>
     <div class="tmsection" id="cameraSet">
       <strong style="font-size:14px;">Camera training set</strong>
       <div class="small" id="csNote"></div>
@@ -478,7 +483,7 @@ body.help-open .wrap { display: none; }
       <div id="drives"></div>
     </div>
     <details class="tmsection" id="drivesDonePanel">
-      <summary style="cursor:pointer; font-size:14px;"><strong>Already trained on <span id="drivesDoneN"></span></strong></summary>
+      <summary style="cursor:pointer; font-size:14px;"><strong>Trained on, or kept for tests <span id="drivesDoneN"></span></strong></summary>
       <div id="drivesDone"></div>
     </details>
     <div class="tmsection" id="reviewPanel">
@@ -2165,6 +2170,28 @@ function robotSuggest(box) {
   robotPost('suggest', {on: box.checked}).then(function(res) { if (res && res.ok === false) { box.checked = false; alert(res.error); } robotPoll(); }).catch(robotOffline);
 }
 // Recorded drives: the operator queues each session for training or deletes it. d.parts are its drives, oldest first.
+var resultSig = '';
+function resultsLoad() {
+  if (agentStopped || !trainingShown()) return;
+  fetch('/api/train/history').then(function(r) { return r.json(); }).then(function(res) {
+    var sig = JSON.stringify(res.jobs), box = document.getElementById('tmResults');
+    if (!res.ok || sig === resultSig) return;
+    resultSig = sig;
+    box.innerHTML = res.jobs.length ? '' : '<div class="small">Nothing yet.</div>';
+    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
+    res.jobs.forEach(function(j) {
+      var row = document.createElement('div'), head = document.createElement('div'), what = document.createElement('div'), say = looks[j.outcome] || looks.nothing, tag = document.createElement('strong');
+      row.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
+      tag.innerText = say[0]; tag.style.color = say[1];
+      head.appendChild(tag);
+      head.appendChild(document.createTextNode(' \u00b7 ' + tmKind(j) + (j['package'] && j['package'].length ? ': ' + driveWhen({whole: true, parts: j['package'].map(function(id) { return {id: id}; })}) : j.topic ? ': ' + j.topic : j.prompt ? ': \u201c' + j.prompt + '\u201d' : '')));
+      what.className = 'small';
+      what.innerText = new Date(j.at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) + ', after ' + driveTime(j.seconds) + '. ' + j.text;
+      row.appendChild(head); row.appendChild(what); box.appendChild(row);
+    });
+  }).catch(function() {});
+}
+setInterval(resultsLoad, 5000);
 var drivesSig = '', drivePlay = null, drivesOpen = {}, drivesQueued = [], queueLast = null, queueSig = '';
 function driveStop() { clearInterval(drivePlay); drivePlay = null; }
 function drivesLoad() {
@@ -2342,6 +2369,8 @@ function driveRow(d) {
   if (d.whole && d.list === 'done' && count.trained && frames.length) button('Train on more of it', 'good', function() { driveAct('queue', d); });
   if (!count.training) button(d.list === 'queue' ? 'Delete recording' : 'Delete', 'bad', function() { driveAct('delete', d); });
   info.appendChild(bar);
+  var came = d.parts.map(function(p) { return p.result || ''; }).filter(function(r, i, all) { return r && all.indexOf(r) === i; });
+  if (d.list !== 'queue' && came.length) { var last = document.createElement('div'); last.style.marginTop = '4px'; last.innerText = came.join('\n'); info.appendChild(last); }
   if (still) {
     var hint = document.createElement('div');
     hint.style.color = '#ffd23f';
