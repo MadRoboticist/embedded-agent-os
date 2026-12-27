@@ -452,7 +452,6 @@ body.help-open .wrap { display: none; }
     <div class="small" id="tmLog" style="margin-top:4px; color:#c9d3dd;"></div>
     <div class="row" id="tmLearnRow" style="margin:8px 0 0 0; flex-wrap:wrap; gap:6px; align-items:center;">
       <button class="mini" id="idleLearnBtn" onclick="toggleIdleLearn()" title="While no one uses him he guesses what he sees, finds web pictures labeled with that name and trains on those. The picture he guessed from is not used. No tokens.">Idle learning: On</button>
-      <span class="small" id="idleLearnInfo"></span>
       <input id="learnTopicInput" type="text" placeholder="Learn topic..." maxlength="120" style="flex:1; min-width:120px; background:#0d1014; color:#e6edf3; border:1px solid #2c3642; border-radius:6px; padding:5px 7px;" onkeydown="if(event.key==='Enter'){learnTopic();}">
       <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
     </div>
@@ -1241,12 +1240,6 @@ function renderIdleLearn(s) {
   IDLE_LEARN_ON = !!s.idle_auto_learn;
   btn.innerText = 'Idle learning: ' + (IDLE_LEARN_ON ? 'On' : 'Off');
   btn.className = IDLE_LEARN_ON ? 'mini ok' : 'mini';
-  var info = document.getElementById('idleLearnInfo');
-  if (info) {
-    var bits = [];
-    if (s.idle_last) bits.push('Last' + (s.idle_last_at ? ', ' + relTime(s.idle_last_at) : '') + ': ' + s.idle_last);
-    info.innerText = bits.join(' \u00b7 ');
-  }
 }
 function toggleIdleLearn() {
   fetch('/api/learn/idle', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: !IDLE_LEARN_ON})})
