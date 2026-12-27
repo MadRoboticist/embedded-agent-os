@@ -500,6 +500,7 @@ body.help-open .wrap { display: none; }
     <div class="setcard">
       <strong>His measurements</strong>
       <div class="small">Estimates come from your photo. Measure him and type the real numbers. Empty a field to go back to the estimate.</div>
+      <div class="setrow"><label for="simTow">Tow post with the TX1 tray is on him<span class="small">He keeps room for it behind him and when he turns</span></label><input type="checkbox" id="simTow" onchange="simPost({action: 'attach', on: this.checked})"></div>
       <div id="simFields"></div>
     </div>
   </div>
@@ -520,7 +521,7 @@ body.help-open .wrap { display: none; }
       <div class="setrow" id="cameraRow"><label for="cameraPick">Use</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
       <div id="secondRows" style="display:none;">
         <div class="setrow"><label for="secondPick">Second camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
-        <div class="setrow"><label for="secondBack">It is mounted looking backward<span class="small">Tick this once it is. He then uses it to measure his moves and what is behind him</span></label><input type="checkbox" id="secondBack" onchange="secondSet({points: this.checked ? 'back' : ''})"></div>
+        <div class="setrow"><label for="secondBack">It looks backward<span class="small">Then he uses it to measure his moves and what is behind him. Untick it while it points anywhere else</span></label><input type="checkbox" id="secondBack" onchange="secondSet({points: this.checked ? 'back' : ''})"></div>
         <div class="setrow"><label for="secondFlip">Turn its picture upside down</label><input type="checkbox" id="secondFlip" onchange="secondSet({flip: this.checked})"></div>
       </div>
     </div>
@@ -3153,7 +3154,8 @@ function simTake(st) {
   document.getElementById('simNote').innerText = st.error || st.note || '';
   var dial = document.getElementById('simDial');
   if (document.activeElement !== dial) { dial.value = st.dial; document.getElementById('simDialVal').innerText = st.dial; }
-  simFields(st.fields);
+  document.getElementById('simTow').checked = st.size.tow;
+  simFields(st.fields, st.size.tow);
   document.getElementById('simRoom').style.display = st.world === 'known' ? 'none' : '';
 }
 function simPost(o) {
@@ -3166,13 +3168,13 @@ function simSay() {
   simPost({action: 'say', text: box.value});
   box.select();
 }
-function simFields(fields) {
-  var box = document.getElementById('simFields'), made = document.getElementById('simRoom'), sig = JSON.stringify(fields) + simBehind;
+function simFields(fields, tow) {
+  var box = document.getElementById('simFields'), made = document.getElementById('simRoom'), sig = JSON.stringify(fields) + simBehind + tow;
   if (sig === simFieldSig || box.contains(document.activeElement) || made.contains(document.activeElement)) return;
   simFieldSig = sig;
   box.innerHTML = made.innerHTML = '';
   fields.forEach(function(f) {
-    if (f.key.indexOf('back_') === 0 && !simBehind) return;
+    if (f.key.indexOf('back_') === 0 && !simBehind || f.key.indexOf('tow_') === 0 && !tow) return;
     var row = document.createElement('div'), label = document.createElement('label'), hint = document.createElement('span'), input = document.createElement('input');
     row.className = 'setrow';
     label.htmlFor = input.id = 'simField_' + f.key;
@@ -3381,8 +3383,26 @@ function simBuildRobot(size) {
   function fit(v, sy) { for (var i = 0; i < v.length; i += 11) { v[i] *= sx; v[i + 1] *= sy || (v[i + 1] > 0 ? front : back); v[i + 2] *= sz; } return v; }
   // The arms turn, so they are stretched the same way in both directions, or they would bend.
   function part(m) { return fit(m.v, sz); }
-  return {body: fit(body.v), head: fit(head.v), left: part(arm.left), right: part(arm.right), leftbar: part(bar.left), rightbar: part(bar.right), leftlink: part(link.left), rightlink: part(link.right), wheel: wheel.v,
+  return {body: size.tow ? fit(body.v).concat(simTowPost(size)) : fit(body.v), head: fit(head.v), left: part(arm.left), right: part(arm.right), leftbar: part(bar.left), rightbar: part(bar.right), leftlink: part(link.left), rightlink: part(link.right), wheel: wheel.v,
           top: [SIM_ARM.top[0] * front, SIM_ARM.top[1] * sz], bar: SIM_ARM.bar * sz, gap: SIM_ARM.gap * sz, side: size.width / 2 - 0.045};
+}
+// The tow post pinned to his back, with the tray for the TX1. In real measures, not stretched with him.
+function simTowPost(size) {
+  var m = new SimMesh(), b = size.axle - size.length, up = size.tow_up, out = b - size.tow_out, tray = Math.max(out, b - 0.18), front = tray + 0.24, y;
+  m.box(0, b + 0.13, 0.1, 0.03, 0.2, 0.03, SIM_STEEL);                            // from the hitch
+  m.slab([[-0.016, b + 0.03, 0.1], [0.016, b + 0.03, 0.1], [0.016, b + 0.062, 0.1], [-0.016, b + 0.062, 0.1]], [0, tray + 0.1 - b, up - 0.13], [0.30, 0.28, 0.27]);
+  m.box(0.04, b + 0.01, up * 0.4, 0.05, 0.05, 0.035, SIM_STEEL);                   // the clevis on it
+  m.box(0, (tray + front) / 2, up - 0.03, 0.26, front - tray, 0.02, SIM_BLACK);
+  m.box(0.13, (out + front) / 2, up - 0.05, 0.035, front - out, 0.035, SIM_BLACK);   // the tube that reaches out farthest
+  y = tray + 0.09;
+  m.box(-0.01, y, up, 0.17, 0.17, 0.006, [0.10, 0.13, 0.12]);                       // the TX1, its drive, antennas and camera
+  m.box(0.01, y + 0.03, up + 0.006, 0.08, 0.06, 0.03, [0.72, 0.73, 0.74]);
+  m.box(0.01, y + 0.03, up + 0.036, 0.04, 0.04, 0.01, SIM_BLACK);
+  m.box(-0.04, y + 0.1, up, 0.07, 0.008, 0.1, [0.75, 0.76, 0.78]);
+  [-0.05, -0.02].forEach(function(d) { m.tube([[0.09, y + d, up + 0.01], [0.10, y + d * 1.6, up + 0.18]], 0.006, SIM_BLACK); });
+  m.box(-0.01, tray + 0.012, up + 0.006, 0.012, 0.006, 0.02, [0.02, 0.02, 0.02]);
+  m.box(-0.03, y - 0.03, up + 0.007, 0.006, 0.006, 0.004, [1, 0.15, 0.15]);
+  return m.v;
 }
 // What stands around, the same way for the made-up room and for his map.
 function simThings(st) {
@@ -3756,7 +3776,7 @@ function simFrame() {
   var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([simMap, st.world, st.size, simThings(st), st.world === 'known' ? [Math.round(st.x / 2), Math.round(st.y / 2)] : 0]);
   if (sig !== simBuilt) {
     simBuilt = sig; simWay = '';
-    var r = simGl.robot = simBuildRobot(st.size), room = simBuildRoom(st), dark = new SimMesh(), f = st.size.axle, b = f - st.size.length, w = st.size.width / 2;
+    var r = simGl.robot = simBuildRobot(st.size), room = simBuildRoom(st), dark = new SimMesh(), f = st.size.axle, b = -st.size.back, w = st.size.width / 2;
     ['body', 'head', 'left', 'right', 'leftbar', 'rightbar', 'leftlink', 'rightlink', 'wheel'].forEach(function(k) { simPut(k, r[k]); });
     simPut('floor', room.floor);
     room.walls.forEach(function(v, n) { simPut('wall' + n, v); });

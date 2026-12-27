@@ -781,7 +781,7 @@ class SecondCamera(object):
         self._quit, self._wake, self._let_go = threading.Event(), threading.Event(), threading.Event()
         self._busy, self._refused = threading.Lock(), {}
         self._thread = None
-        self.set = {"camera": "auto", "points": "", "flip": False}     # points: "" until somebody says it is mounted, "back"
+        self.set = {"camera": "auto", "points": "back", "flip": False}     # points: "back", as on the tray of his tow post, or "" for elsewhere
         try:
             got = json.loads(_sys_text(SECOND_PATH) or "{}")
             self.set.update((k, got[k]) for k in self.set if k in got and type(got[k]) is type(self.set[k]))

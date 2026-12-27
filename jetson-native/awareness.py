@@ -49,7 +49,7 @@ SYSTEM = (
     "on_floor is true only if its lowest edge in the picture is where it stands on the floor. distance_ft is your best guess of the distance from the camera. "
     "A wall is the straight line where it meets the floor, from its left to its right visible end; leave out walls whose lower edge is hidden. "
     "List only what you really see: furniture, doors, boxes, people, appliances and other things a robot must know of or could bump into, at most 20. "
-    "Leave out parts of the robot itself, such as green metal arms or a green basket at the lower edge. Use short common names.")
+    "Leave out parts of the robot itself, such as green metal arms, a green basket, a gray steel post, or a tray with a circuit board and antennas, at the edges. Use short common names.")
 
 
 def _turned(a):
@@ -648,6 +648,9 @@ class Awareness(object):
         """Answer a question about the map or take a correction, or None if the message is something else."""
         s = re.sub(r"\s+", " ", str(text or "").lower().replace(u"\u2019", "'")).strip().rstrip(".!? ")
         s = re.sub(r"^(?:(?:hey |ok |okay )?twisty|no|actually|please|well|hey)[, ]+", "", re.sub(r"^(?:(?:hey |ok |okay )?twisty)[, ]+", "", s))
+        got = simulator.attachment_chat(s)
+        if got:
+            return got
         with self._lock:
             if re.match(r"^(?:what(?:'s| is| things are| do you know (?:is|that is|that's)?) ?(?:all )?(?:around|near) you|what do you know about (?:the|this) room|describe (?:your surroundings|the room from memory|your map))$", s):
                 got, by = self.summary(), self.close_words()

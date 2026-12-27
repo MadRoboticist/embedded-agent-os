@@ -165,7 +165,7 @@ two = s.second = v.SecondCamera(s)
 s.start()
 two.start()
 check("the built-in camera runs beside the USB camera", seen(b"6") and wait(lambda: got() == "csi") and two.state()["live"], two.state())
-check("until it is said to look backward, it is only a picture", two.behind() is None and two.change({"points": "back"}) is None and two.behind() is not None)
+check("it looks backward unless told otherwise, then it is only a picture", two.behind() is not None and two.change({"points": ""}) is None and two.behind() is None and two.frame() and two.change({"points": "back"}) is None)
 MOST[0] = 0
 check("the main view can take it", s.choose("csi")["ok"] and seen(b"csi") and MOST[0] <= 2, MOST)
 check("then the other one is the second", wait(lambda: got() == 6, 8), two.state())

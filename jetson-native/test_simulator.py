@@ -98,5 +98,39 @@ for w, l in ((10, 10), (60, 10), (16, 14), (60, 60)):
     s.request({"action": "reset"})
     check("free start in %dx%d" % (w, l), s._hits(s.x, s.y, 0) is None)
 check("nonsense is harmless", not s.request({"action": "fly"})["ok"] and s.request([1])["ok"] and s.request({"action": "drive", "forward": "x", "turn": float("nan")})["ok"])
+# the tow post on his back
+import awareness as aw
+import lidar
+import near
+import planner
+simulator = sm
+INCH = sm.INCH
+sm2 = sm._get()
+whole = sm2.shape()[1]
+check("it is on him at first, and makes him longer", sm2.tow and abs(whole - (sm2.size("length") - sm2.size("axle") + 13 * INCH)) < 1e-6)
+m = aw.Awareness()
+said = m.chat("Twisty, what is attached to you?")
+check("he knows about it", "tow post" in said and "13 inches" in said, said)
+check("other questions are not for this", all(simulator.attachment_chat(t) is None for t in ("what is that", "what do you see", "what is on the table", "is the door on", "what is behind you", "what are you", "what is on")))
+n = near.Near()
+spot = (0.0, -(whole - 0.05), 0.3, 0.01)
+n.add([spot] * 4, (0.05, 1.1))
+check("he doesn't take it for an obstacle", not n.things())
+las = lidar.Lidar()
+las._turn, las._at = [(180.0, whole - 0.05), (180.0, whole + 0.2)], __import__("time").monotonic()
+check("nor does the laser", len(las.dots()) == 1, las.dots())
+wall = [{"name": "a wall", "x": 0.0, "y": -(whole - 0.1) - 0.3, "w": 3.0, "l": 0.6, "h": 1.0}]
+check("he would hit a wall with it", not planner.Space(sm2.shape(), wall, (9, 9, 0)).fits(0, 0, 0))
+sm2.request({"action": "attach", "on": True})
+narrow = [{"name": "a", "x": s * 1.0, "y": 0.0, "w": 0.6, "l": 8.0, "h": 1.0} for s in (-1, 1)]
+turns = lambda: planner.Space(sm2.shape(), narrow, (9, 9, 0)).turns(0, 0, 0, math.pi)
+check("too narrow to turn around with it", not turns())
+check("taken off", "41 inches" in m.chat("I took off your tow post") and not sm2.tow and "Nothing" in m.chat("what is attached to you?"), m.chat("what is attached to you?"))
+check("now he can turn there, and the wall is free", turns() and planner.Space(sm2.shape(), wall, (9, 9, 0)).fits(0, 0, 0))
+check("remembered after a restart", not simulator.Simulator().tow)
+sm2.request({"action": "set", "values": {"width": 24}})
+check("a new measurement keeps that", not simulator.Simulator().tow)
+check("put on again", "is on" in m.chat("the tow bar is back on") and simulator.Simulator().tow and sm2.request()["size"]["back"] > 1.0 * whole - 0.01)
+
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

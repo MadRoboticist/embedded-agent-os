@@ -12,6 +12,7 @@ and z is up. A heading of 0 looks along y, and a turn to the right makes it grow
 import json
 import math
 import os
+import re
 import threading
 import time
 
@@ -44,10 +45,12 @@ FIELDS = [
     ("camera", "Camera height", "in", INCH, 45, 4, 90),
     ("tilt", "Camera points down by", "degrees", 1, 15, -45, 80),
     ("fov", "Camera sees, side to side", "degrees", 1, 60, 20, 150),
-    ("back_camera", "Back camera height", "in", INCH, 30, 4, 90),
+    ("tow_out", "Tow post: how far it and its tray reach past the back wheels", "in", INCH, 13, 0, 60),
+    ("tow_up", "Tow post: height of the tray", "in", INCH, 27, 6, 60),
+    ("back_camera", "Back camera height", "in", INCH, 29, 4, 90),
     ("back_tilt", "Back camera points down by", "degrees", 1, 0, -45, 80),
     ("back_fov", "Back camera sees, side to side", "degrees", 1, 60, 20, 150),
-    ("back_off", "Back camera, behind the middle of the big wheels", "in", INCH, 6, -40, 60),
+    ("back_off", "Back camera, behind the middle of the big wheels", "in", INCH, 28, -40, 60),
     ("speed", "Forward speed at setting 14", "feet a second", FOOT, 5.9, 0.2, 15),
     ("turn", "Turning speed at setting 14", "degrees a second", 1, 90, 5, 360),
     ("room_w", "Made-up room, side to side", "ft", FOOT, 16, 10, 60),
@@ -67,15 +70,17 @@ THINGS = [
 class Simulator(object):
     def __init__(self, clock=time.time):
         self._clock = clock
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._set = {}                  # what the operator measured, in the units on the page
         self.dial = 5
         self.known = None              # returns (things, pose) of his map
         self.world = "room"            # or "known"
         self._map = []
+        self.tow = True                 # the tow post with the tray for the TX1 is on him
         try:
             with open(PATH, encoding="utf-8") as f:
                 saved = json.load(f)
+            self.tow = saved.get("tow") is not False
             for key, _, _, _, _, lo, hi in FIELDS:
                 v = saved.get("set", {}).get(key)
                 if isinstance(v, (int, float)) and lo <= v <= hi:
@@ -88,6 +93,30 @@ class Simulator(object):
     def size(self, key):
         f = [f for f in FIELDS if f[0] == key][0]
         return self._set.get(key, f[4]) * f[3]
+
+    def shape(self):
+        """His outline: how far he reaches to the front, to the back and to a side of the middle of his big wheels.
+        What is attached to him counts. It is taken to be as wide as he is, which it isn't, to be safe."""
+        return self.size("axle"), max(0.05, self.size("length") - self.size("axle")) + (self.size("tow_out") if self.tow else 0.0), self.size("width") / 2
+
+    def sizes(self):
+        out = dict((f[0], self.size(f[0])) for f in FIELDS)
+        out.update(back=self.shape()[1], tow=self.tow)
+        return out
+
+    def attach(self, on):
+        """The tow post was put on or taken off."""
+        with self._lock:
+            self.tow = bool(on)
+            self._halt()                # a way found before may not fit any more
+            self._save()
+            if self._hits(self.x, self.y, self.heading):
+                self._reset()
+
+    def _save(self):
+        with open(PATH + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"set": self._set, "tow": self.tow}, f, indent=1, sort_keys=True)
+        os.replace(PATH + ".tmp", PATH)
 
     def things(self):
         if self.world == "known":
@@ -116,8 +145,7 @@ class Simulator(object):
 
     def _hits(self, x, y, heading):
         """The name of what he would touch there, or None."""
-        me = corners(x, y, heading, self.size("axle"), max(0.05, self.size("length") - self.size("axle")),
-                      self.size("width") / 2)
+        me = corners(x, y, heading, *self.shape())
         w, l = self.size("room_w"), self.size("room_l")
         if self.world != "known" and (min(p[0] for p in me) < 0 or max(p[0] for p in me) > w or min(p[1] for p in me) < 0 or max(p[1] for p in me) > l):
             return "the wall"
@@ -230,8 +258,7 @@ class Simulator(object):
         if not self.dial:
             self.note = "His speed is 0, so his wheels won't turn."
             return
-        shape = (self.size("axle"), max(0.05, self.size("length") - self.size("axle")), self.size("width") / 2)
-        way = planner.route(shape, things, (self.x, self.y, self.heading), target, place)
+        way = planner.route(self.shape(), things, (self.x, self.y, self.heading), target, place)
         if "why" in way:
             self.note = way["why"]
             return
@@ -285,10 +312,8 @@ class Simulator(object):
         full = dict((f[0], new.get(f[0], f[4])) for f in FIELDS)
         if full["axle"] >= full["length"]:
             return "The big wheels must be between the front and the back: the distance to them is longer than he is."
-        with open(PATH + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"set": new}, f, indent=1, sort_keys=True)
-        os.replace(PATH + ".tmp", PATH)
         self._set = new
+        self._save()
         if self._hits(self.x, self.y, self.heading):
             self._reset()
         return None
@@ -338,6 +363,8 @@ class Simulator(object):
                     self.dial = int(min(MAX_DIAL, max(0, int(data.get("dial")))))
                 except (TypeError, ValueError):
                     error = "The speed must be a number."
+            elif action == "attach":
+                self.attach(data.get("on") is True)
             elif action == "set":
                 error = self._measure(data.get("values") if isinstance(data.get("values"), dict) else {})
             elif action:
@@ -351,7 +378,7 @@ class Simulator(object):
         return {"ok": True, "x": self.x, "y": self.y, "heading": self.heading, "arms": dict(self.arms), "roll": dict(self.roll),
                 "dial": self.dial, "world": self.world, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan or self._way),
                 "way": [[self.x, self.y]] + [[p[0], p[1]] for p in self._way["points"]] if self._way else [],
-                "size": dict((f[0], self.size(f[0])) for f in FIELDS), "things": self.things(),
+                "size": self.sizes(), "things": self.things(),
                 "fields": [{"key": k, "label": label, "unit": unit, "value": self._set.get(k, d), "guess": k not in self._set}
                            for k, label, unit, _, d, _, _ in FIELDS]}
 
@@ -379,7 +406,32 @@ def size(key):
 
 
 def sizes():
-    return dict((f[0], size(f[0])) for f in FIELDS)
+    return _get().sizes()
+
+
+def shape():
+    """His outline with what is attached to him, see Simulator.shape."""
+    return _get().shape()
+
+
+TOW = r"(?:tow(?:ing)?[ -]?(?:post|bar|hitch|attachment|mount|arm)|attachment|(?:tx1|jetson) (?:tray|post|mount)|tray)"
+
+
+def attachment_chat(s):
+    """Answer a cleaned message about what is attached to him, or None."""
+    if re.match(r"^what(?:'s| is| do you have| attachments? do you have)? ?(?:attached|hitched|connected|on)?(?: to| on| behind)? ?(?:you|your back|your hitch)?$", s) and \
+            re.search(r"attach|hitch", s) or re.match(r"^(?:do you have|is|are) (?:your |the |a )?%s(?: on| attached| connected)*$" % TOW, s):
+        if not _get().tow:
+            return "Nothing is attached to me."
+        return "My tow post, with the tray that carries the TX1. It reaches about %d inches past my back wheels, so I need more room behind me and when I turn." % round(size("tow_out") / INCH)
+    m = re.match(r"^(?:(?:i|we) (?:have |just )*(?P<off>took|removed|detached|unhooked)(?: off)? (?:your |the )?%s(?: off)?|(?:your|the) %s is (?:now )?(?P<gone>off|gone|removed|detached))(?: now)?$" % (TOW, TOW), s)
+    if m:
+        _get().attach(False)
+        return "OK, my tow post is off. I count on being %d inches long again." % round(size("length") / INCH)
+    if re.match(r"^(?:(?:i|we) (?:have |just )*(?:attached|put on|put|added|mounted|connected|installed) (?:your |the |a )?%s(?: on| back on)?|(?:your|the) %s is (?:now )?(?:back )?(?:on|attached|mounted|connected))(?: now)?$" % (TOW, TOW), s):
+        _get().attach(True)
+        return "OK, my tow post is on. I count on it reaching %d inches past my back wheels." % round(size("tow_out") / INCH)
+    return None
 
 
 def camera_ahead():

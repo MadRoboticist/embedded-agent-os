@@ -165,16 +165,15 @@ class Lidar(object):
         return None
 
     def dots(self):
-        """[(right, forward)] in meters from the middle of his wheel axle, without himself."""
+        """[(right, forward)] in meters from the middle of his wheel axle, without himself and what is attached to him."""
         s = self.set
         with self._lock:
             turn = self._turn if time.monotonic() - self._at < STALE_S else []
-        size, out = simulator.sizes(), []
-        side, front = size["width"] / 2, size["axle"]
+        (front, back, side), out = simulator.shape(), []
         for angle, dist in turn:
             a = math.radians((-angle if s["flip"] else angle) + s["turn"])
             x, y = dist * math.sin(a), dist * math.cos(a) + s["ahead"]
-            if not (abs(x) <= side and front - size["length"] <= y <= front):
+            if not (abs(x) <= side and -back <= y <= front):
                 out.append((x, y))
         return out
 

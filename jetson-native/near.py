@@ -32,8 +32,8 @@ class Near(object):
 
     def _box(self):
         """His outline: (half the width, to the front, to the back)"""
-        s = simulator.sizes()
-        return s["width"] / 2, s["axle"], s["length"] - s["axle"]
+        front, back, half = simulator.shape()
+        return half, front, back
 
     def _at(self, r, f):
         c, s = math.cos(self.h), math.sin(self.h)
@@ -128,7 +128,8 @@ class Near(object):
             for (i, k), v in self.stands.items():
                 if v[0] + sum(self.stands[n][0] for n in ((i + a, k + b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b) if n in self.stands) >= 3:
                     r, f = self._from((i + 0.5) * CELL, (k + 0.5) * CELL)
-                    out.append((r, f, v[1]))
+                    if self.gap(r, f) > 0:          # else it is himself, or what is attached to him
+                        out.append((r, f, v[1]))
             return out + [(r, f, None) for r, f in laser if 0.05 < self.gap(r, f) <= REACH_M]
 
     def around(self, laser=()):
