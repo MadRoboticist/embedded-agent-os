@@ -594,15 +594,15 @@ class Handler(BaseHTTPRequestHandler):
         if "application/json" not in (self.headers.get("Content-Type") or ""):
             self._json({"ok": False, "error": "JSON only"}, 415)
             return
-        if data.get("action") == "check":
+        if data.get("action") in ("check", "look"):        # look: only what is known already, without asking GitHub
             svc = robot_service.SERVICE
-            self._json(update.status(fetch=True, firmware=((svc.status() if svc else {}).get("stat") or {}).get("fw")))
+            self._json(update.status(fetch=data["action"] == "check", firmware=((svc.status() if svc else {}).get("stat") or {}).get("fw")))
             return
         if data.get("action") == "page":
             self._json(update.update_page())
             return
         if data.get("action") != "apply":
-            self._json({"ok": False, "error": "action must be check, page or apply"}, 400)
+            self._json({"ok": False, "error": "action must be check, look, page or apply"}, 400)
         else:
             res = update.request(data.get("pull") is True, data.get("scripts"))
             if res["ok"]:

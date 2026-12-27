@@ -1198,6 +1198,7 @@ function refresh() {
     drawWaiting(s.chat_waiting || []);
     trainingPageLoad();
     updateDot(s.updates);
+    updateAuto(s.updates);
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
     renderTrainingMonitor(s.training);
@@ -1688,6 +1689,13 @@ function updateShow(s) {
     last.appendChild(pre);
   }
 }
+// Known updates are shown with their button by themselves, and again when Settings is opened: what is plugged in may have changed.
+var updSeen = 0, updOpen = false, updBusy = false;
+function updateAuto(n) {
+  var was = updOpen;
+  updOpen = document.getElementById('updatePanel').offsetParent !== null;
+  if (n && !updBusy && (n !== updSeen || (updOpen && !was))) { updSeen = n; updateCheck(true); }
+}
 function updateDot(n) {
   ['tabSettings', 'deskTabSettings'].forEach(function(id) {
     var el = document.getElementById(id);
@@ -1697,12 +1705,15 @@ function updateDot(n) {
   document.getElementById('updNew').innerText = n ? 'Update available: ' + n + (n === 1 ? ' new change' : ' new changes') : '';
   document.getElementById('updCheck').classList.toggle('new', !!n);
 }
-function updateCheck() {
+function updateCheck(known) {
   var btn = document.getElementById('updCheck'), body = document.getElementById('updBody');
+  if (updBusy) return;
+  updBusy = true;
   btn.disabled = true; btn.innerText = 'Checking...';
-  postJSON('/api/update', {action: 'check'}).then(function(s) {
+  postJSON('/api/update', {action: known ? 'look' : 'check'}).then(function(s) {
     updateShow(s);
     updateDot(s.waiting);
+    updSeen = s.waiting;
     body.innerHTML = '';
     var line = function(text) { var d = document.createElement('div'); d.className = 'small'; d.innerText = text; body.appendChild(d); };
     var n = 0;
@@ -1751,7 +1762,7 @@ function updateCheck() {
         go.disabled = true; go.innerText = 'Updating...';
         postJSON('/api/update', {action: 'page'}).then(function(res) {
           if (res.ok) { location.reload(); return; }
-          alert(res.error); updateCheck();
+          alert(res.error); updBusy = false; updateCheck();
         }).catch(function(e) { alert('Could not update: ' + e); label(); });
         return;
       }
@@ -1760,7 +1771,7 @@ function updateCheck() {
     body.appendChild(go);
     if (!s.can_apply) line('Start the agent with "bash jetson-native/run.sh" to update from here.');
   }).catch(function(e) { body.innerText = 'Could not check: ' + e; }).then(function() {
-    btn.disabled = false; btn.innerText = 'Check for updates';
+    updBusy = false; btn.disabled = false; btn.innerText = 'Check for updates';
   });
 }
 function updateApply(pull, scripts, boot) {
