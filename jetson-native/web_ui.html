@@ -577,9 +577,14 @@ body.help-open .wrap { display: none; }
     <div class="small" id="updLast"></div>
     <div id="updBody"></div>
     <div class="row" id="updBranchRow" style="margin:10px 0 0; flex-wrap:wrap; display:none;">
-      <label class="small" for="updBranch">Version he runs</label>
+      <label class="small" for="updBranch">Version of his software</label>
       <select id="updBranch" onchange="updateBranch()" style="flex:0 1 auto; min-width:0; max-width:100%;"></select>
       <span class="small" id="updBranchNote"></span>
+    </div>
+    <div class="row" id="baseBranchRow" style="margin:10px 0 0; flex-wrap:wrap; display:none;">
+      <label class="small" for="baseBranch">Version of the robot base</label>
+      <select id="baseBranch" onchange="updateBase()" style="flex:0 1 auto; min-width:0; max-width:100%;"></select>
+      <span class="small" id="baseBranchNote"></span>
     </div>
     <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
       <button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button>
@@ -1686,15 +1691,20 @@ function relTime(ts) {
 // Software updates, see update.py.
 function updateShow(s) {
   document.getElementById('updVersion').innerText = s.version ? s.branch + ' \u00b7 ' + s.version : '';
-  var pick = document.getElementById('updBranch'), names = (s.branches || []).slice();
-  if (s.branch && names.length && names.indexOf(s.branch) < 0) names.push(s.branch);
-  pick.innerHTML = '';
-  names.forEach(function(n) { var o = document.createElement('option'); o.value = n; o.innerText = n === 'main' ? 'main (normal)' : n + ' (test)'; pick.appendChild(o); });
-  pick.value = pick.was = s.branch; pick.boot = s.boot;
-  pick.disabled = !s.can_apply;
-  if (!names.length && s.can_apply) setTimeout(function() { fetch('/api/update').then(function(r) { return r.json(); }).then(updateShow).catch(function() {}); }, 5000);     // he has just started and hasn't asked GitHub yet
-  document.getElementById('updBranchRow').style.display = names.length ? '' : 'none';
-  document.getElementById('updBranchNote').innerText = s.branch === 'main' ? '' : 'This is a test version. Choose main to go back to the normal one.';
+  var fill = function(id, p) {
+    var pick = document.getElementById(id), names = (p.branches || []).slice();
+    if (p.branch && names.length && names.indexOf(p.branch) < 0) names.push(p.branch);
+    pick.innerHTML = '';
+    names.forEach(function(n) { var o = document.createElement('option'); o.value = n; o.innerText = n === 'main' ? 'main (normal)' : n + ' (test)'; pick.appendChild(o); });
+    pick.value = pick.was = p.branch; pick.boot = s.boot;
+    pick.disabled = !s.can_apply;
+    document.getElementById(id + 'Row').style.display = names.length ? '' : 'none';
+    document.getElementById(id + 'Note').innerText = p.branch === 'main' ? '' : 'This is a test version. Choose main to go back to the normal one.';
+    return names.length;
+  };
+  var base = s.base || {}, both = fill('updBranch', s);
+  both = (fill('baseBranch', base) || !base.version) && both;
+  if (!both && s.can_apply) setTimeout(function() { fetch('/api/update').then(function(r) { return r.json(); }).then(updateShow).catch(function() {}); }, 5000);     // he has just started and hasn't asked GitHub yet
   var last = document.getElementById('updLast');
   last.innerText = s.last && s.last.text ? 'Last time (' + s.last.time + '): ' + s.last.text : '';
   if (s.last && s.last.text && !s.last.ok && s.last.log) {
@@ -1800,6 +1810,18 @@ function updateBranch() {
     else if (res.restart) updateApply(true, [], pick.boot, to);
     else { alert(res.error); updSeen = 0; updateCheck(true); }
   }).catch(function(e) { alert('Could not switch: ' + e); pick.disabled = false; pick.value = pick.was; });
+}
+// The robot base apart: he keeps running, and its firmware is offered for flashing afterwards.
+function updateBase() {
+  var pick = document.getElementById('baseBranch'), to = pick.value;
+  if (to === pick.was) return;
+  if (!confirm('Switch the robot base to ' + (to === 'main' ? 'the normal version (main)' : 'the test version \u201c' + to + '\u201d') + '? He keeps running. The Mega and the ESP32 keep the firmware they have until you flash them.')) { pick.value = pick.was; return; }
+  pick.disabled = true;
+  document.getElementById('baseBranchNote').innerText = 'Switching...';
+  postJSON('/api/update', {action: 'base', branch: to}).then(function(res) {
+    if (!res.ok) alert(res.error);
+    updateCheck(true);
+  }).catch(function(e) { alert('Could not switch: ' + e); pick.disabled = false; pick.value = pick.was; document.getElementById('baseBranchNote').innerText = ''; });
 }
 function updateApply(pull, scripts, boot, branch) {
   if (!branch && !confirm('Stop the agent, ' + (pull ? 'install the update' : 'run the scripts') + ' and start it again? The robot stops and is released.'

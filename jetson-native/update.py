@@ -109,7 +109,7 @@ def page_only(there="@{upstream}"):
 
 
 def update_page(branch=None):
-    """Pull, or go to another branch, while the agent keeps running. Refuses when that needs a restart after all."""
+    """Pull both repos, or take the agent to another branch, while it keeps running. Refuses when that needs a restart after all."""
     if branch is not None and not known(branch):
         return {"ok": False, "error": "GitHub has no such branch. Press Check for updates and try again."}
     if not _LOCK.acquire(False):
@@ -121,16 +121,16 @@ def update_page(branch=None):
                 continue
             give_back(repo)
             if branch is not None:
-                target = "refs/remotes/origin/" + (branch if branch in BRANCHES.get(repo, []) else MAIN)
-                ok = git("fetch", "origin", "+%s:%s" % (target.replace("remotes/origin", "heads"), target), timeout=60, repo=repo)[0]
-                if repo == REPO and not (ok and page_only(target)):
+                target = "refs/remotes/origin/" + branch
+                ok = git("fetch", "origin", "+refs/heads/%s:%s" % (branch, target), timeout=60)[0]
+                if not (ok and page_only(target)):
                     return {"ok": False, "restart": True, "error": "This needs a restart."}
-                old, why = switch(repo, branch)[1:]
+                why = switch(REPO, branch)[2]
                 if why:
-                    problems.append("%s not switched. %s" % (name, why))
-                    break
-                done.append("%s: on the branch %s now, without a restart" % (name, git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]))
-                continue
+                    problems.append("He was not switched. " + why)
+                else:
+                    done.append("He is on the branch %s now, without a restart" % branch)
+                break
             ok, text = git("fetch", timeout=60, repo=repo)
             if ok and repo == REPO and not page_only():
                 return {"ok": False, "error": "This update needs a restart. Check for updates again."}
@@ -144,6 +144,27 @@ def update_page(branch=None):
         text = ". ".join(problems + done) or "Already up to date"
         write_json(LAST, {"ok": not problems, "time": time.strftime("%Y-%m-%d %H:%M"), "text": text, "log": ""})
         return {"ok": not problems, "error": text}
+    finally:
+        _LOCK.release()
+
+
+def switch_base(branch):
+    """Take the robot base files to another branch. The agent has none of them loaded, so it keeps running, and the boards
+    keep their firmware until they are flashed."""
+    if not os.path.isdir(os.path.join(BASE, ".git")):
+        return {"ok": False, "error": "robot-base-controller was not found at " + BASE}
+    if not known(branch, BASE):
+        return {"ok": False, "error": "GitHub has no such branch of the robot base. Press Check for updates and try again."}
+    if not _LOCK.acquire(False):
+        return {"ok": False, "error": "An update is already running."}
+    try:
+        why = switch(BASE, branch)[2]
+        text = "The robot base was not switched. " + why if why else "The robot base files are on the branch %s now" % branch
+        flash = [] if why else [n for n, old in (("Mega", mega_outdated([], None)), ("ESP32", esp32_outdated([]))) if old]
+        if flash:
+            text += ". Its firmware for the %s differs from what was flashed: flash it below to use it" % " and the ".join(flash)
+        write_json(LAST, {"ok": not why, "time": time.strftime("%Y-%m-%d %H:%M"), "text": text, "log": ""})
+        return {"ok": not why, "error": text if why else ""}
     finally:
         _LOCK.release()
 
@@ -250,29 +271,25 @@ def list_branches(repo):
     return ok
 
 
-def branches():
-    """The versions he can run: main, and any other branch of the agent or the robot base, to try something out.
-    A repo that has no branch of that name uses main."""
-    names = set(BRANCHES.get(REPO, []) + BRANCHES.get(BASE, []))
+def branches(repo):
+    """The versions to choose from: main, and any other branch, to try something out. The agent and the robot base are chosen apart."""
+    names = set(BRANCHES.get(repo, []))
     return ([MAIN] if MAIN in names else []) + sorted(names - set([MAIN]))
 
 
-def known(branch):
+def known(branch, repo=REPO):
     """Is there such a branch? Right after the start, or when it is new, that takes a look at GitHub."""
-    if branch not in branches():
-        list_branches(REPO)
-        list_branches(BASE)
-    return branch in branches()
+    if branch not in branches(repo):
+        list_branches(repo)
+    return branch in branches(repo)
 
 
 def switch(repo, name):
-    """Go to a branch of GitHub, or main if this repo has none of that name. Returns (branch before, commit before, what went wrong or "")."""
+    """Go to a branch of GitHub. Returns (branch before, commit before, what went wrong or "")."""
     give_back(repo)
     was, old = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1], git("rev-parse", "HEAD", repo=repo)[1]
     if not list_branches(repo):
         return was, old, explain(git("ls-remote", "--heads", "origin", timeout=60, repo=repo)[1] or "GitHub can't be reached.", repo)
-    if name not in BRANCHES[repo]:
-        name = MAIN
     if name not in BRANCHES[repo]:
         return was, old, "There is no branch %s on GitHub." % name
     there = "refs/remotes/origin/" + name
@@ -404,8 +421,8 @@ def status(fetch=False, firmware=None):
     base = newer(BASE, fetch) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
     count(out, base)
     out["waiting"] = WAITING[0]
-    out["base"] = dict(base, firmware=firmware)
-    out["branches"] = branches()
+    out["base"] = dict(base, firmware=firmware, branches=branches(BASE))
+    out["branches"] = branches(REPO)
     out["page_only"] = page_only()
     sudo = can_sudo()
     out["scripts"] = []
@@ -594,7 +611,7 @@ def apply():
     progress = Progress()
     progress.serve(int(os.environ.get("AGENT_PORT", "8888")))
     problems, done = [], []
-    branch, failed = req.get("branch"), False
+    branch = req.get("branch")
     if req.get("pull"):
         progress.say("Getting the %s from GitHub" % ("branch " + branch if branch else "new version"))
         was = git("rev-parse", "--abbrev-ref", "HEAD")[1]
@@ -604,7 +621,6 @@ def apply():
         else:
             old, new, why = pull(REPO, progress)
         now = git("rev-parse", "--abbrev-ref", "HEAD")[1]
-        failed = bool(why)
         if why:
             problems.append(("He is still on the branch %s. " % now if branch else "The update was not installed. ") + why)
         elif new != old:
@@ -613,32 +629,20 @@ def apply():
                 write_json(TRIAL, {"old": old, "new": new, "branch": was})
                 done.append(("He is on the branch %s now: " % now if branch else "Updated to ") + git("log", "-1", "--format=%h %s")[1])
             else:
-                failed = True
                 back, why = go_back(REPO, was, old)
                 problems.append("The new version does not load, so the previous one %s. See the log." %
                                 ("was put back" if back else "should be put back, but that failed: " + why[-200:]))
         else:
             done.append("He is on the branch %s now, with the same version" % now if branch else "Already up to date")
     base_failed = False
-    if req.get("pull") and os.path.isdir(os.path.join(BASE, ".git")) and not (branch and failed):
+    if req.get("pull") and not branch and os.path.isdir(os.path.join(BASE, ".git")):
         progress.say("Getting the robot base files from GitHub")
-        if branch:
-            was, old, why = switch(BASE, branch)
-            new = git("rev-parse", "HEAD", repo=BASE)[1]
-            trial = read_json(TRIAL)
-            if trial and not why:
-                write_json(TRIAL, dict(trial, base=[was, old]))
-        else:
-            old, new, why = pull(BASE, progress)
+        old, new, why = pull(BASE, progress)
         base_failed = bool(why)
         if why:
             problems.append("The robot base files were not updated. " + why)
         elif new != old:
             done.append("Robot base files updated")
-    if branch and not failed and not base_failed:
-        flash = [n for n, old_one in (("Mega", mega_outdated([], None)), ("ESP32", esp32_outdated([]))) if old_one]
-        if flash:
-            done.append("This branch has other firmware for the %s: flash it under Check for updates" % " and the ".join(flash))
     for name in req.get("scripts") or []:
         if name not in SCRIPTS:
             continue
@@ -665,8 +669,6 @@ def rollback():
     if not trial.get("old") or git("rev-parse", "HEAD")[1] != trial.get("new"):
         return False
     ok, text = go_back(REPO, trial.get("branch") or git("rev-parse", "--abbrev-ref", "HEAD")[1], trial["old"])
-    if ok and trial.get("base"):
-        go_back(BASE, *trial["base"])
     print("[update] The new version stopped with an error. %s" %
           ("The previous version was put back." if ok else "Could not go back: " + text))
     write_json(LAST, {"ok": False, "time": time.strftime("%Y-%m-%d %H:%M"), "log": tail(3000),
