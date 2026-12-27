@@ -52,9 +52,12 @@ SOON_S = 5.0                # changes that come together are told together
 HOLD_S = 0.6                # he goes on for so long after the last sign that a button is held
 OLD_MS = 1000               # a movement that was under way for longer doesn't count
 BESIDE_M = 0.4              # near enough to a spot of a mission, when he can't get closer
+JOB_S = 20.0                # an answer that takes longer is fetched in parts: Cloudflare gives up on a request after 100 s
+SURE_S = 30.0               # so long after news the app is asked once more whether it has them
 QUIET_S = 15.0              # without the app for so long he stops a drive of a mission
 PASS_MS = 2 * 3600000
 VISIT_S = 12 * 3600
+TICKET_S = 180              # long enough to carry the link to another browser by hand
 DOOR_WAIT_S = 45.0          # no door after this: commands come through the app
 MIN_PASSWORD = 8
 VERSION = "2026.12.2"
@@ -240,7 +243,7 @@ def doing():
 
 NO_ENTRY = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Robot</title></head>
 <body style="background:#0d0f12;color:#e8e8e8;font-family:sans-serif;padding:24px"><h2>Open this robot from Robolink</h2>
-<p>You are not signed in here, or it was too long ago. Choose the robot in the Robolink app and press "His own page".</p></body></html>"""
+<p>You are not signed in here, or it was too long ago. Choose the robot in the Robolink app and press "Its own page".</p></body></html>"""
 DROP = ("connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection", "te", "trailer", "server", "date")
 
 
@@ -251,7 +254,7 @@ class Gate(object):
         self.secret, self.name = secrets.token_hex(32), secrets.token_hex(8)
         self.skew = 0                                       # the app's clock minus this one, in ms: he may start with a wrong date
         self._lock, self._tickets, self._visits = threading.Lock(), {}, {}
-        self.server = None
+        self.server, self.jobs = None, Jobs()
 
     def start(self):
         gate = self
@@ -292,7 +295,7 @@ class Gate(object):
             now = time.monotonic()
             self._tickets = dict((k, v) for k, v in self._tickets.items() if v > now)
             t = secrets.token_urlsafe(32)
-            self._tickets[t] = now + 60
+            self._tickets[t] = now + TICKET_S
             return t
 
     def enter(self, ticket):
@@ -310,6 +313,51 @@ class Gate(object):
         m = re.search(r"(?:^|;\s*)twisty_visit=([\w-]{20,100})", cookies or "")
         with self._lock:
             return bool(m) and self._visits.get(m.group(1), 0) > time.monotonic()
+
+
+class Jobs(object):
+    """Requests to his page that may take minutes, like a chat answer. Whoever asked comes back for the answer."""
+    MOST, KEEP_S = 20, 900
+
+    def __init__(self):
+        self._all, self._lock = {}, threading.Lock()
+
+    def begin(self, port, path, body):
+        """Returns the id, or None if too many are under way."""
+        job = {"at": time.monotonic(), "done": threading.Event(), "status": 0, "body": b""}
+        with self._lock:
+            self._all = dict((k, j) for k, j in self._all.items() if time.monotonic() - j["at"] < self.KEEP_S)
+            if len(self._all) >= self.MOST:
+                for k in sorted((k for k, j in self._all.items() if j["done"].is_set()), key=lambda k: self._all[k]["at"])[:5]:
+                    del self._all[k]
+            if len(self._all) >= self.MOST:
+                return None
+            i = secrets.token_urlsafe(16)
+            self._all[i] = job
+
+        def run():
+            con = http.client.HTTPConnection("127.0.0.1", port, timeout=self.KEEP_S)
+            try:
+                con.request("POST", path, body, {"Content-Type": "application/json"})
+                res = con.getresponse()
+                job["body"], job["status"] = res.read(), res.status
+            except (OSError, http.client.HTTPException) as e:
+                job["body"], job["status"] = json.dumps({"ok": False, "error": "His page doesn't answer: %s" % str(e)[:80]}).encode("utf-8"), 502
+            finally:
+                con.close()
+                job["done"].set()
+        t = threading.Thread(target=run, name="robolink-job")
+        t.daemon = True
+        t.start()
+        return i
+
+    def answer(self, i, wait):
+        """(status, body), None: not yet, False: unknown."""
+        with self._lock:
+            job = self._all.get(i)
+        if job is None:
+            return False
+        return (job["status"], job["body"]) if job["done"].wait(wait) else None
 
 
 class Visitor(http.server.BaseHTTPRequestHandler):
@@ -363,16 +411,41 @@ class Visitor(http.server.BaseHTTPRequestHandler):
                                         ("Set-Cookie", "twisty_visit=%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Lax" % (visit, VISIT_S))))
         inside = g.visiting(self.headers.get("Cookie"))
         if path.startswith("/_robolink/"):
-            if not g.good_pass(self.headers.get("X-Robolink")) and not (inside and path == "/_robolink/frame"):
-                return self._out(401, {"error": "This pass is not valid any more."})
+            if not g.good_pass(self.headers.get("X-Robolink")):
+                if not (inside and path in ("/_robolink/frame", "/_robolink/job")):
+                    return self._out(401, {"error": "This pass is not valid any more."})
+                if self._foreign():
+                    return self._out(403, {"error": "That came from another page."})
             return self._app(path, q, body)
         if not inside:
             return self._out(401, NO_ENTRY.encode("utf-8"), "text/html; charset=utf-8")
         # Another site can't use the visit of somebody who is signed in here
-        origin = self.headers.get("Origin")
-        if self.command not in ("GET", "HEAD") and (not origin or origin.split("://")[-1] != self.headers.get("Host")):
+        if self._foreign():
             return self._out(403, {"error": "That came from another page."})
         self._pass_on(body)
+
+    def _foreign(self):
+        origin = self.headers.get("Origin")
+        return self.command not in ("GET", "HEAD") and (not origin or origin.split("://")[-1] != self.headers.get("Host"))
+
+    def _job(self, q, body):
+        """POST ?path=/api/...: ask his page. GET ?id=...: is the answer there? {"job": id} means: come back."""
+        g = self.gate
+        if self.command == "POST":
+            path = (q.get("path") or [""])[0]
+            if not re.match(r"^/api/[\w/-]{1,80}$", path) or path.startswith("/api/robot/"):
+                return self._out(400, {"error": "Not a path of his page."})
+            i = g.jobs.begin(g.page_port, path, body)
+            if i is None:
+                return self._out(429, {"ok": False, "error": "He is still busy with other questions."})
+        else:
+            i = (q.get("id") or [""])[0]
+        got = g.jobs.answer(i, JOB_S)
+        if got is False:
+            return self._out(404, {"ok": False, "error": "He doesn't know that question any more. He was probably restarted."})
+        if got is None:
+            return self._out(202, {"job": i})
+        self._out(got[0], got[1])
 
     do_GET = do_POST = do_DELETE = do_HEAD = _handle
 
@@ -388,6 +461,8 @@ class Visitor(http.server.BaseHTTPRequestHandler):
                 width = 640
             jpeg = self.gate.frame((q.get("cam") or ["front"])[0], width)
             return self._out(200, jpeg, "image/jpeg") if jpeg else self._out(404, {"error": "This camera shows nothing."})
+        if path == "/_robolink/job":
+            return self._job(q, body)
         if self.command != "POST":
             return self._out(405, {"error": "Use POST"})
         if path == "/_robolink/ticket":
@@ -447,7 +522,7 @@ class Tunnel(object):
     """Keeps cloudflared running. url is None until the way through it has been tried out from here."""
     def __init__(self, port, name, wanted, changed):
         self.port, self.name, self.wanted, self.changed = port, name, wanted, changed
-        self.url, self.note = None, ""
+        self.url, self.note, self.why = None, "", ""        # why: how it failed last
         self._stop, self._again, self._proc = threading.Event(), threading.Event(), None
         self._thread = threading.Thread(target=self._run, name="robolink-tunnel")
         self._thread.daemon = True
@@ -549,7 +624,7 @@ class Tunnel(object):
             now = time.monotonic()
             if found and now >= look:
                 if self._through(found[0]):
-                    bad, worked, look, self.note = 0, True, now + 60, ""
+                    bad, worked, look, self.note, self.why = 0, True, now + 60, "", ""
                     if not self.url:
                         self.url = found[0]
                         self.changed()
@@ -581,6 +656,7 @@ class Tunnel(object):
             if self._stop.is_set() or not self.wanted():
                 continue
             print("[robolink] %s" % self.note)
+            self.why = self.note
             tries = 0 if time.monotonic() - began > 600 else tries + 1
             self._again.wait(min(900, 10 * 2 ** tries))             # they give out only so many addresses
 
@@ -592,7 +668,8 @@ class Link(object):
         self.note, self.known, self.claimed, self.at, self.relay = "", False, False, 0.0, False
         self._stop, self._wake, self._told, self._told_at = threading.Event(), threading.Event(), None, -1e6
         self._stream, self._opened_at = None, -1e6
-        self._began = time.monotonic()
+        self.lost, self._sure = False, True                 # lost: the app says that it has no address of him, though he gave one
+        self._began, self._saying = time.monotonic(), threading.Lock()
 
     def ready(self):
         s = map_share.settings()
@@ -620,21 +697,25 @@ class Link(object):
         self._hang_up()
         if self.known and self.ready():
             def bye():
+                mine = self._saying.acquire(timeout=1.5)
                 try:
                     call("robotConnect", 3, action="offline", door=None)
                 except Problem:
                     pass
+                finally:
+                    if mine:
+                        self._saying.release()
             t = threading.Thread(target=bye)
             t.daemon = True
             t.start()
-            t.join(2.5)
+            t.join(3.0)
 
     def _news(self):
         svc, at = robot_service.SERVICE, place()
         st = (svc.status().get("stat") if svc else None) or {}
         url = TUNNEL.url if TUNNEL else None
         # Without a door the app is the only one who can tell people that he is stopped
-        return {"door": {"url": url, "secret": GATE.secret} if url else None, "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
+        return {"door": {"url": url, "secret": GATE.secret} if url else None, "door_note": TUNNEL.why[:200] if TUNNEL and self.relay and not url else "", "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
 
     def tell(self):
         """Raises Problem."""
@@ -646,11 +727,13 @@ class Link(object):
         got = call("robotConnect", action="register", robot_name=s["robot_id"], beat_s=BEAT_S, camera_active=bool(news["door"]), pose=pose, doing=doing(), **news)
         if isinstance(got.get("now"), (int, float)):
             GATE.skew = got["now"] - time.time() * 1000
+        self._sure = news == self._told
         self._told, self._told_at, self.known, self.at = news, time.monotonic(), True, time.time()
+        self.lost = bool(news["door"]) and got.get("door") is False
         was, self.claimed = self.claimed, got.get("claimed") is not False
         if self.claimed and not was and map_share.SHARE is not None:
             map_share.SHARE.look()              # before, the app had no maps for him
-        self.note = "" if self.claimed else "He is in the app. Open him there with his name and password, and he is yours."
+        self.note = "! The app did not keep the address for his video. He tries again every minute, and commands go through the app until then." if self.lost else "" if self.claimed else "He is in the app. Open him there with his name and password, and he is yours."
         if got.get("mission"):
             MISSION.wake()
 
@@ -687,13 +770,13 @@ class Link(object):
                 self.note, self._told = "", None
                 continue
             now = time.monotonic()
-            self.relay = not TUNNEL.url and now - self._began > DOOR_WAIT_S
+            self.relay = (not TUNNEL.url or self.lost) and now - self._began > DOOR_WAIT_S
             try:
                 news = self._news()[0]
             except Exception as e:
                 print("[robolink] %r" % e)
                 continue
-            due = asked or news != self._told or now - self._told_at > BEAT_S
+            due = asked or news != self._told or now - self._told_at > (60.0 if self.lost else BEAT_S if self._sure else SURE_S)
             if not due or (not asked and now - self._told_at < SOON_S * (1 if tries == 0 else min(60, 3 * 2 ** tries))):
                 continue
             if self._told is None and not asked and not TUNNEL.url and now - self._began < DOOR_WAIT_S and self.known:
@@ -744,7 +827,9 @@ class Link(object):
                 for c in rows:
                     res = HANDS.do([c])
                     if c.get("command_type") == "emergency_stop" and res["ok"]:
-                        call("robotConnect", 5, action="heartbeat", estopped=True, beat_s=BEAT_S, ack=[c.get("id")])
+                        with self._saying:              # after signing off this would make him look present again
+                            if not self._stop.is_set():
+                                call("robotConnect", 5, action="heartbeat", estopped=True, beat_s=BEAT_S, ack=[c.get("id")])
 
 
 # ----------------------------------------------------------------- missions with other robots
@@ -902,7 +987,7 @@ def stop():
 def state():
     s = map_share.settings()
     return {"ok": True, "on": s["link"], "app": s["app"], "robot_id": s["robot_id"], "has_password": bool(s["password"]), "known": bool(LINK and LINK.known), "claimed": bool(LINK and LINK.claimed),
-            "note": LINK.note if LINK else "", "at": LINK.at if LINK else 0, "door": bool(TUNNEL and TUNNEL.url), "door_note": TUNNEL.note if TUNNEL else "", "mission": MISSION.words() if MISSION else None}
+            "note": LINK.note if LINK else "", "at": LINK.at if LINK else 0, "door": bool(TUNNEL and TUNNEL.url), "door_note": TUNNEL.note if TUNNEL else "", "told_door": bool(LINK and (LINK._told or {}).get("door")), "mission": MISSION.words() if MISSION else None}
 
 
 def act(data):

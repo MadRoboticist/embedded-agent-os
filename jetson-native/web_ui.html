@@ -4693,7 +4693,7 @@ function linkTake(s) {
   else if (!s.on) t = 'Off.';
   else if (bad) t = s.note.slice(2);
   else if (!s.known) t = 'Connecting...';
-  else t = s.door ? 'Connected. Video, driving and this page work from anywhere.' : 'Connected, but without video so far. ' + s.door_note;
+  else t = s.door && s.told_door === false ? 'Connected. He is telling the app where his video is...' : s.door ? 'Connected. Video, driving and this page work from anywhere.' : 'Connected, but without video so far. ' + s.door_note;
   if (s.on && !bad && s.known && s.note) t += ' ' + s.note;
   if (s.mission) t += ' Mission: ' + s.mission.name + (s.mission.task ? ', on his way to ' + s.mission.task : s.mission.why ? ', ' + s.mission.why : '') + '.';
   document.getElementById('linkNow').innerText = t;
@@ -4712,6 +4712,24 @@ function linkSave() {
 }
 // ---- Through Robolink a video stream may be held back on the way, so pictures are fetched one by one.
 var camFar = location.protocol === 'https:', camFarAt = 0;
+// The way through Robolink ends a request after 100 seconds, and he may think for longer. So answers are fetched in parts.
+if (camFar) (function() {
+  var plain = window.fetch.bind(window);
+  window.fetch = function(url, how) {
+    if (typeof url !== 'string' || !how || how.method !== 'POST' || typeof how.body !== 'string' || !/^\/api\/(?!robot\/)[\w\/-]+$/.test(url)) return plain(url, how);
+    function next(r) {
+      if (r.status !== 202) return r;
+      return r.json().then(function(j) { return again(j.job, 0); });
+    }
+    function again(id, bad) {
+      return plain('/_robolink/job?id=' + encodeURIComponent(id)).then(function(r) { if (r.status >= 520) throw 0; return next(r); }).catch(function(e) {
+        if (bad >= 5) throw e;
+        return new Promise(function(ok) { setTimeout(ok, 2000); }).then(function() { return again(id, bad + 1); });
+      });
+    }
+    return plain('/_robolink/job?path=' + encodeURIComponent(url), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: how.body}).then(next);
+  };
+})();
 function camSource(url) {
   var cam = document.getElementById('cam');
   if (!camFar) { cam.src = url; return; }

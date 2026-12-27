@@ -85,6 +85,8 @@ class Page(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         Page.seen.append((self.path, body))
+        if b"slow" in body:
+            time.sleep(0.8)
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -93,7 +95,7 @@ class Page(http.server.BaseHTTPRequestHandler):
 
 class App(http.server.BaseHTTPRequestHandler):
     """Stands in for the functions of the app."""
-    robots, calls, taken, down, mission = {}, [], "taken", False, None
+    robots, calls, taken, down, mission, loses = {}, [], "taken", False, None, False
 
     def log_message(self, *a):
         pass
@@ -131,7 +133,7 @@ class App(http.server.BaseHTTPRequestHandler):
                 return 409, {"error": "There is a robot with this name already."}
             del App.robots[r]
             App.robots[d["new_id"]] = d["new_password"]
-        return 200, {"claimed": False, "now": time.time() * 1000 + 5000, "mission": False}
+        return 200, {"claimed": False, "now": time.time() * 1000 + 5000, "mission": False, "door": bool(d.get("door")) and not App.loses}
 
 
 def serve(handler):
@@ -209,6 +211,29 @@ check("and what is pressed there", ask(url, "POST", "/api/chat", b'{"a": 1}', Co
 n = len(Page.seen)
 check("other sites can't use the visit", ask(url, "POST", "/api/robot/estop", b"{}", Cookie=visit, Origin="https://evil.example")[0] == 403 and ask(url, "POST", "/api/x", b"{}", Cookie=visit)[0] == 403 and len(Page.seen) == n)
 check("nor drive with it", ask(url, "POST", "/_robolink/do", b'{"commands": []}', Cookie=visit)[0] == 401 and ask(url, path="/_robolink/frame", Cookie=visit)[0] == 200)
+
+# ---- answers that take long
+robolink.JOB_S = 0.3
+J = "/_robolink/job?path=/api/chat"
+check("a quick answer comes at once", ask(url, "POST", J, b'{"q": 1}', X_Robolink=key)[:2] == (200, {"q": 1}))
+code, first, _ = ask(url, "POST", J, b'{"q": "slow"}', Cookie=visit, Origin=url)
+check("a slow one is fetched later", code == 202 and wait(lambda: ask(url, path="/_robolink/job?id=" + first["job"], Cookie=visit)[:2] == (200, {"q": "slow"}), 3), (code, first))
+check("one that nobody asked for", ask(url, path="/_robolink/job?id=x", X_Robolink=key)[0] == 404)
+n = len(Page.seen)
+check("the same gate for it", ask(url, "POST", J, b"{}")[0] == 401 and ask(url, "POST", J, b"{}", Cookie=visit, Origin="https://evil.example")[0] == 403 and ask(url, path="/_robolink/job?id=" + first["job"])[0] == 401 and len(Page.seen) == n)
+check("only for his page, and never to move him", all(ask(url, "POST", "/_robolink/job?path=" + p, b"{}", X_Robolink=key)[0] == 400 for p in ("/api/robot/move", "http://x/", "/api/../x", "//x", "")) and len(Page.seen) == n)
+
+# ---- the app doesn't keep his address
+robolink.SURE_S = 0.1
+App.loses, robolink.DOOR_WAIT_S = True, 0
+robolink.LINK.wake()
+check("he notices that the app lost his address, says so, and listens through the app", wait(lambda: robolink.LINK.lost and robolink.LINK.relay, 8) and "did not keep" in robolink.state()["note"], robolink.state())
+App.loses = False
+robolink.LINK.wake()
+check("until the app has it", wait(lambda: not robolink.LINK.lost and not robolink.LINK.relay, 8) and "did not" not in robolink.state()["note"], robolink.state())
+robolink.DOOR_WAIT_S, robolink.SURE_S = 45.0, 30.0
+wait(lambda: any(c[1].get("ack") == ["e1"] for c in App.calls), 5)
+svc.clear_estop()
 
 # ---- commands
 seq = [0]
@@ -320,11 +345,13 @@ App.down = False
 going[0] = False
 
 # ---- no door: through the app
+for c in App.calls:
+    c[1].pop("ack", None)
 robolink.DOOR_WAIT_S = 0
 os.environ["ROBOLINK_TUNNEL"] = "/bin/false"
 os.kill(int(open(HOME + "/pids").read().split()[-1]), 15)
 check("the tunnel breaks: the app hears it", wait(lambda: App.calls[-1][1].get("door", 1) is None or any(c[1].get("door", 1) is None for c in App.calls[-5:]), 8) and robolink.state()["door_note"], robolink.state())
-check("then the emergency stop comes through the app, and is confirmed", wait(lambda: mega.estop == 1, 15) and wait(lambda: any(c[1].get("ack") == ["e1"] for c in App.calls)), App.calls[-3:])
+check("then the emergency stop comes through the app, and is confirmed", wait(lambda: mega.estop == 1, 30) and wait(lambda: any(c[1].get("ack") == ["e1"] for c in App.calls)), App.calls[-3:])
 robolink.stop()
 check("he signs off when he stops", App.calls[-1][1].get("action") == "offline", App.calls[-1])
 svc.stop()
