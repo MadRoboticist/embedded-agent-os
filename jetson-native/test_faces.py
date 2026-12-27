@@ -45,9 +45,10 @@ class Nets(object):
 
 
 picture = rnd.randint(0, 255, (480, 640, 3)).astype(np.uint8)
-asked, shown = [], []
+asked, shown, told, training = [], [], [], [False]
 nets = Nets()
-make = lambda: faces.People(lambda: (1, picture), None, lambda t: asked.append(t) or True, lambda m: shown.append(m), lambda: now[0], nets)
+make = lambda: faces.People(lambda: (1, picture), None, lambda t, face: asked.append(t) or ["c1", "m%d" % len(asked)], lambda m: shown.append(m), lambda: now[0], nets,
+                             slow=lambda: training[0], told=lambda *a: told.append(a))
 P = make()
 
 
@@ -65,7 +66,14 @@ look(one(0))
 check("somebody new is asked once, not at the first look", len(asked) == 1 and "What is your name" in asked[0], asked)
 look(one(0), n=100)
 check("and not again", len(asked) == 1, asked)
-check("nothing is saved of a face without a name", not os.path.exists(faces.DIR), os.path.exists(faces.DIR) and os.listdir(faces.DIR))
+check("the face waits in a list, also after a restart, and nobody is added", P.waiting() == 1 and os.listdir(faces.DIR) == ["unnamed.json"] and not P.people)
+Q = make()
+check("after a restart: same face, same picture, not asked again", Q.waiting() == 1 and Q.seen[0].id == P.seen[0].id and Q.image(face=P.seen[0].id)[:2] == b"\xff\xd8" and Q.seen[0].asked)
+training[0] = True
+check("while he trains he looks less often, but he looks", 1 < P._pause([], 0.5) <= 10 and P._pause([P.seen[0]], 0.5) >= faces.SLOW_S)
+fresh = faces.Seen(now[0])
+check("and sooner at somebody new", P._pause([fresh], 3.0) <= faces.SLOW_WAIT_S)
+training[0] = False
 check("other messages are left to others", P.chat("what is two plus two in words my friend") is None and P.chat("drive forward for 2 seconds") is None)
 P.asking = {"seen": P.seen[-1], "until": now[0] + 100, "name": ""}
 for t in ("hello", "I'm tired", "stop", "status report please for all of it", "I am not sure"):
@@ -73,6 +81,7 @@ for t in ("hello", "I'm tired", "stop", "status report please for all of it", "I
 check("a bare name is checked first", P.chat("dana") == "Is your name Dana? Say yes or no." and not P.people)
 check("no: he asks for it", "what is your name" in P.chat("no") and not P.people)
 check("the name is learned", "Nice to meet you, Dana" in P.chat("Twisty, my name is dana.") and names() == ["Dana"] and pics("Dana") >= 1)
+check("the question in the chat shows the answer", told[-1][0] == ["c1", "m1"] and told[-1][1] == "Dana" and told[-1][2].startswith("id=") and P.waiting() == 0, told)
 look(one(0), n=2)
 check("he knows them now", P.words() == "Dana" and shown[-1][0][1] == "Dana" and P.chat("Who am I?") == "You are Dana." and P.chat("twisty, who is this") == "That is Dana.")
 n = pics("Dana")
@@ -137,6 +146,34 @@ r = P.act({"action": "photo", "id": kim, "jpeg": "data:image/jpeg;base64," + jpg
 check("a photo of somebody else is questioned", not r["ok"] and r["ask"] and "looks like Dana" in r["error"], r)
 nets.now = [one(9), one(3, 400)]
 check("a photo with two faces is refused", "2 faces" in P.act({"action": "photo", "id": kim, "jpeg": jpg})["error"])
+r = P.act({"action": "photo", "id": kim, "jpeg": jpg})
+k = pics("Kim")
+i = [f.box[0] for f in nets.find(None)].index(400)
+check("he asks which one, and takes that one", len(r["pick"]) == 2 and r["pick"][0].startswith("data:image/jpeg") and P.act({"action": "photo", "id": kim, "jpeg": jpg, "which": i, "force": True})["ok"] and pics("Kim") == k + 1)
+P._drop(P._person(kim), P._person(kim)["pictures"][-1]["id"])
+now[0] += 700
+P.set["ask"] = True
+look(one(20), n=30)
+s, k = P.here()[0], len(asked)
+check("skipped: out of the list, and not asked again", s.waits() and P.act({"action": "face", "face": s.id, "drop": True})["ok"] and not s.waits() and told[-1][1:] == ("", ""), told[-1:])
+now[0] += 100
+look(one(20), n=30)
+check("not even later", len(asked) == k and not P.here()[0].waits() and P.here()[0].id not in [f["id"] for f in P.state()["faces"]])
+now[0] += 700
+look(one(21), n=8)
+s = P.seen[-1]
+r = P.act({"action": "add", "name": "Lou"})
+nets.now = [one(21)]
+nets.now[0].v = unit(one(21).v + 0.3 * BASIS[60])
+check("added with a photo: the waiting face is known too", s.waits() and P.act({"action": "photo", "id": r["id"], "jpeg": jpg})["ok"] and not s.waits() and P._name(s) == "Lou" and told[-1][1] == "Lou")
+for i in range(30):
+    now[0] += 100
+    look(one(70 + i), n=4)
+check("the list does not grow without end", 10 <= P.waiting() <= faces.MOST_WAITING and len(P.seen) <= faces.MOST_SEEN, (P.waiting(), len(P.seen)))
+now[0] += 31 * 86400
+look(one(0), n=3)
+check("faces nobody named are gone after a month", P.waiting() == 0 and json.load(open(os.path.join(faces.DIR, "unnamed.json"))) == [], P.waiting())
+P.set["ask"] = False
 nets.now = []
 check("without a face, or not a photo", "can't find" in P.act({"action": "photo", "id": kim, "jpeg": jpg})["error"] and "can't be read" in P.act({"action": "photo", "id": kim, "jpeg": "eHg="})["error"])
 check("two people can't get one name", not P.act({"action": "edit", "id": kim, "name": "DANA"})["ok"] and not P.act({"action": "add", "name": "sam lee"})["ok"])
