@@ -107,7 +107,15 @@ if __name__ == "__main__":
     pts = np.array(s.cloud()[1]).reshape(-1, 4)[:, :3] / 100.0
     d = [to_surface(p) for p in pts]
     check("measured points lie on something", len(d) > 30 and np.median(d) < 0.09, "%d points, off by %.3f, 90%% by less than %.3f" % (len(d), np.median(d), np.percentile(d, 90)))
+    import relief
+    for v in s.views:           # as if it were known that all of it is floor
+        v.deep = np.zeros((relief.KEPT, relief.KEPT), np.float16)
+        v.shape = type("Flat", (), {"floor": np.ones((relief.KEPT, relief.KEPT), bool)})
+    keep, s.shape_of = s.shape_of, lambda v: v.shape
     pic = s.picture()
+    s.shape_of = keep
+    for v in s.views:
+        v.deep = v.shape = v.flat = None
     img = cv2.imdecode(np.frombuffer(pic[1], np.uint8), cv2.IMREAD_GRAYSCALE).astype(float)
     hits = []
     for x in np.arange(-0.6, 0.8, 0.1):             # free floor, against what is really painted on it

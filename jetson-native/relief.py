@@ -1,0 +1,621 @@
+"""The shape of what is in his photos, so that the map shows walls and furniture and not only a floor.
+
+A small network (MiDaS v2.1 small, github.com/isl-org/MiDaS, MIT license, 66 MB, fetched once) tells for every part of a photo
+whether it is nearer or farther than the rest. It runs on his own processor, about once for each photo that he keeps. It does not
+know any distances. Those come from what he has measured: landmarks seen from two places, and the floor, which is as far below
+the camera as it is mounted. fit() finds the scale that agrees with both, and a photo without enough of either gets no shape.
+
+From that:
+  - only what really is floor is laid flat. What stands on it used to be smeared over the floor behind it.
+  - everything else becomes a surface with the photo on it. Where several photos show a place, the one from closest by is taken,
+    and what it can look through is not there.
+  - photos of the same spot get the same brightness and color.
+This is for looking at, and for a cleaner floor. What he steers by (near.py) is still only what was measured directly.
+Python 3.6, OpenCV 4.1.1. Test: test_relief.py
+"""
+import hashlib
+import math
+import os
+import struct
+import threading
+import time
+import urllib.request
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = np = None
+
+import simulator
+
+DIR = os.path.join(simulator.ROOT, "relief")
+MODEL = os.path.join(DIR, "midas_tx1.onnx")
+URL = "https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx"
+SHA = "2d8c6cb8f415229daf1eb041024208e2608c9f98e17c81cc7c6ecb449c56fd58"
+SIZE, KEPT = 256, 128           # what the network takes; what is kept of its answer
+WIDE, TALL = 64, 48             # corners of the surface of a photo
+FAR_M, HIGH_M = 6.0, 2.3        # farther or higher than this is not shown: a ceiling would cover the room
+USUAL = (0.9, 0.28)             # 1 / distance = this * answer / 1000 + that, for 78 photos of a room with measured distances; it varies by half
+STEP = 0.08                     # neighbouring corners whose distance differs by more than this share don't belong together
+FREE_MB = 350                   # memory that must be free to begin; it takes about 140
+FRESH = 12                      # photos that are shown before they are fitted in with all the others
+TILE_W, TILE_H, SHEET = 256, 192, 2048
+MOST = (SHEET // TILE_W) * (SHEET // TILE_H)
+
+
+# ------------------------------------------------------------- the network
+
+def _number(b, i):
+    n = s = 0
+    while True:
+        c = b[i]
+        i += 1
+        n |= (c & 127) << s
+        s += 7
+        if c < 128:
+            return n, i
+
+
+def _bytes(n):
+    out = bytearray()
+    while n > 127:
+        out.append(n & 127 | 128)
+        n >>= 7
+    out.append(n)
+    return bytes(out)
+
+
+def _fields(b):
+    i = 0
+    while i < len(b):
+        a = i
+        k, i = _number(b, i)
+        v = None
+        if k & 7 == 2:
+            n, i = _number(b, i)
+            v = b[i:i + n]
+            i += n
+        elif k & 7 == 0:
+            v, i = _number(b, i)
+        else:
+            i += 8 if k & 7 == 1 else 4
+        yield k >> 3, v, b[a:i]
+
+
+def _field(n, v):
+    return _bytes(n << 3 | 2) + _bytes(len(v)) + v
+
+
+def readable(data):
+    """The model file as OpenCV 4.1.1 can read it: enlarging is called Upsample, and what it does to the colors first is done in near()."""
+    out = []
+    for f, v, raw in _fields(memoryview(data)):
+        if f != 7:                                          # not the graph
+            out.append(bytes(raw))
+            continue
+        g = []
+        for f2, v2, raw2 in _fields(v):
+            raw2 = bytes(raw2)
+            if f2 == 1:
+                n = [(a, bytes(b) if not isinstance(b, int) else b, bytes(c)) for a, b, c in _fields(v2)]
+                op = [b for a, b, _ in n if a == 4][0]
+                if op in (b"Constant", b"Sub", b"Div", b"Squeeze"):
+                    continue
+                if op == b"Pad" and (1, b"486") in [(a, b) for a, b, _ in n]:
+                    raw2 = _field(1, b"".join(_field(1, b"0") if a == 1 else c for a, _, c in n))
+                if op == b"Resize":
+                    new = _field(1, [b for a, b, _ in n if a == 1][0]) + b"".join(c for a, _, c in n if a in (2, 3)) + _field(4, b"Upsample")
+                    new += _field(5, _field(1, b"mode") + _bytes(20 << 3) + _bytes(3) + _field(4, b"bilinear"))
+                    new += _field(5, _field(1, b"scales") + _bytes(20 << 3) + _bytes(6) + b"".join(_bytes(7 << 3 | 5) + struct.pack("<f", x) for x in (1, 1, 2, 2)))
+                    raw2 = _field(1, new)
+            elif f2 == 12:
+                raw2 = _field(12, _field(1, b"796"))
+            g.append(raw2)
+        out.append(_field(7, b"".join(g)))
+    return b"".join(out)
+
+
+def _free_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            return [int(l.split()[1]) for l in f if l.startswith("MemAvailable")][0] / 1024.0
+    except (OSError, IOError, IndexError):
+        return 1e6
+
+
+class Net(object):
+    def __init__(self):
+        self.net, self.used, self.tried, self.note, self.ms = None, 0.0, None, "", 0
+
+    def ready(self):
+        """Whether the model is here. If not it is fetched in the background, and tried again every ten minutes."""
+        if os.path.isfile(MODEL):
+            return True
+        now = time.monotonic()
+        if self.tried is None or now - self.tried > 600:
+            self.tried, self.note = now, "Getting the model for depth (66 MB)..."
+            t = threading.Thread(target=self._fetch, name="depth model")
+            t.daemon = True
+            t.start()
+        return False
+
+    def _fetch(self):
+        try:
+            with urllib.request.urlopen(URL, timeout=30) as r:
+                data = r.read()
+            if hashlib.sha256(data).hexdigest() != SHA:
+                raise ValueError("the file is not the expected one")
+            if not os.path.isdir(DIR):
+                os.makedirs(DIR)
+            with open(MODEL + ".tmp", "wb") as f:
+                f.write(readable(data))
+            os.replace(MODEL + ".tmp", MODEL)
+            self.note = ""
+        except Exception as e:
+            self.note = "The model for depth (66 MB) could not be fetched, trying again soon: %s" % str(e)[:100]
+            print("[relief] %s" % self.note)
+
+    def near(self, img):
+        """How near everything in a BGR picture is, KEPT x KEPT, larger is nearer, without any scale. None if he can't tell now."""
+        if self.net is None:
+            if not self.ready():
+                return None
+            if _free_mb() < FREE_MB:
+                self.note = "Too little memory is free to work out what stands where. It goes on when there is more."
+                return None
+            self.note = ""
+            self.net = cv2.dnn.readNetFromONNX(MODEL)
+        t = time.monotonic()
+        b = cv2.dnn.blobFromImage(img, 1 / 255.0, (SIZE, SIZE), (0, 0, 0), True, False)
+        b = (b - np.array([0.485, 0.456, 0.406]).reshape(1, 3, 1, 1)) / np.array([0.229, 0.224, 0.225]).reshape(1, 3, 1, 1)
+        self.net.setInput(b.astype(np.float32))
+        out = self.net.forward().reshape(SIZE, SIZE)
+        self.used = time.monotonic()
+        self.ms = int(1000 * (self.used - t))
+        return cv2.resize(out, (KEPT, KEPT), interpolation=cv2.INTER_AREA).astype(np.float16)
+
+    def rest(self):
+        """Give the memory back when nothing was asked for a while."""
+        if self.net is not None and time.monotonic() - self.used > 30:
+            self.net = None
+
+    def let_go(self):
+        """Something more urgent needs the memory."""
+        self.used = -1e9
+        self.rest()
+
+
+NET = Net()
+
+
+# ------------------------------------------------------------- distances
+
+def _centers(lens):
+    v, u = np.mgrid[0:KEPT, 0:KEPT].astype(np.float32)
+    return np.stack([(u.ravel() + 0.5) * lens.w / KEPT, (v.ravel() + 0.5) * lens.h / KEPT], 1)
+
+
+def _pick(grid, p, lens):
+    """Values of a KEPT x KEPT grid at places in the picture."""
+    x = np.clip((p[:, 0] * KEPT / lens.w).astype(int), 0, KEPT - 1)
+    return grid[np.clip((p[:, 1] * KEPT / lens.h).astype(int), 0, KEPT - 1), x]
+
+
+class Shape(object):
+    """z: distance along the camera's axis, nan where nothing is known. floor: which part is floor."""
+    __slots__ = ("z", "floor", "firm")
+
+
+def fit(deep, lens, marks, stuck=None):
+    """Distances for the network's answer. marks: [(x, y, distance along the axis)] that were measured. A Shape, or None if too little agrees."""
+    d = np.asarray(deep, np.float32)
+    if not np.isfinite(d).all() or d.std() < 1.0:
+        return None
+    d = d / 1000.0
+    rays = lens.rays(_centers(lens)).reshape(KEPT, KEPT, 3)
+    q = -rays[..., 2] / lens.high                       # 1 / distance, if it were floor
+    seen = np.ones((KEPT, KEPT), bool)
+    if stuck is not None:
+        seen = cv2.resize(stuck.astype(np.uint8), (KEPT, KEPT), interpolation=cv2.INTER_NEAREST) == 0
+    low = seen & (q > 1 / FAR_M)
+    part = np.zeros_like(low)
+    part[2::4, 2::4] = True
+    fd, fq = d[low & part], q[low & part]
+    marks = np.asarray(marks, np.float32).reshape(-1, 3)
+    marks = marks[(marks[:, 2] > 0.25) & (marks[:, 2] < 12)]
+    md, mq = _pick(d, marks, lens), 1 / np.maximum(marks[:, 2], 0.1)
+    if len(marks) > 400:
+        some = np.linspace(0, len(marks) - 1, 400).astype(int)
+        md, mq = md[some], mq[some]
+    share = low.mean()
+    trust = min(1.5, len(md) / 25.0)
+
+    def off(a, b):
+        f, m = np.outer(a, fd) + b[:, None] - fq, np.outer(a, md) + b[:, None] - mq
+        return f, m, np.abs(f) < 0.06 * fq + 0.01, f < -0.12 * fq - 0.02, np.abs(m) < 0.12 * mq + 0.01
+
+    def score(a, b):
+        """Much of what may be floor should be floor, nothing can be below it, and what was measured should be where it is."""
+        _, _, on, under, good = off(a, b)
+        usual = 0.4 * np.maximum(0, np.abs(np.log(a / USUAL[0])) - 0.5) + 0.8 * np.maximum(0, np.abs(b - USUAL[1]) - 0.2)
+        return (on.mean(1) - 2.0 * under.mean(1) if len(fd) else 0) * min(1.0, share * 3) + (trust * good.mean(1) if len(md) else 0) - usual
+    rnd = np.random.RandomState(1)
+    x, y = [], []
+    for v, w, n in ((fd, fq, 400), (md, mq, 250)):
+        if len(v) >= 6:
+            i, k = rnd.randint(0, len(v), n), rnd.randint(0, len(v), n)
+            x.append(np.stack([v[i], v[k]], 1))
+            y.append(np.stack([w[i], w[k]], 1))
+    if len(fd) >= 6 and len(md) >= 6:
+        i, k = rnd.randint(0, len(fd), 250), rnd.randint(0, len(md), 250)
+        x.append(np.stack([fd[i], md[k]], 1))
+        y.append(np.stack([fq[i], mq[k]], 1))
+    if not x:
+        return None
+    x, y = np.concatenate(x), np.concatenate(y)
+    ok = np.abs(x[:, 0] - x[:, 1]) > 0.08
+    a = (y[ok, 0] - y[ok, 1]) / (x[ok, 0] - x[ok, 1])
+    b = y[ok, 0] - a * x[ok, 0]
+    ok = (a > 0.2) & (a < 4) & (b > -0.5) & (b < 1.2)
+    a, b = a[ok], b[ok]
+    if not len(a):
+        return None
+    i = int(np.argmax(score(a, b)))
+    a, b = a[i:i + 1], b[i:i + 1]
+    for _ in range(4):                                  # all that agree have a say
+        _, _, on, _, good = off(a, b)
+        v, w = np.concatenate([fd[on[0]], md[good[0]]]), np.concatenate([fq[on[0]], mq[good[0]]])
+        k = np.concatenate([1 / fq[on[0]], max(1.0, 3 * trust) * np.sqrt(max(1.0, on.sum() / max(1.0, float(len(md))))) / mq[good[0]]])
+        if len(v) < 12:
+            break
+        m = np.stack([v, np.ones(len(v))], 1) * k[:, None]
+        new = np.linalg.solve(m.T.dot(m) + np.eye(2) * 1e-6, m.T.dot(w * k))
+        if new[0] <= 0.2 or score(new[:1], new[1:])[0] < score(a, b)[0] - 0.03:
+            break
+        a, b = new[:1], new[1:]
+    _, _, on, under, good = off(a, b)
+    ground = on.mean() * share if len(fd) else 0.0
+    if under.mean() > 0.3 if len(fd) else False:
+        return None
+    if ground < 0.12 and not (good.sum() >= 12 and good.mean() > 0.5):
+        return None
+    inv = a[0] * d + b[0]
+    if good.sum() >= 8:                                 # bend it a little to what was measured near by
+        r = np.log(mq[good[0]] / np.maximum(a[0] * md[good[0]] + b[0], 1e-3))
+        at = marks if len(marks) <= 400 else marks[some]
+        px, py = (at[good[0], 0] * KEPT / lens.w), (at[good[0], 1] * KEPT / lens.h)
+        up, down = np.zeros((KEPT, KEPT), np.float32), np.zeros((KEPT, KEPT), np.float32)
+        cell = np.clip(py.astype(int), 0, KEPT - 1), np.clip(px.astype(int), 0, KEPT - 1)
+        np.add.at(up, cell, np.clip(r, -0.2, 0.2))
+        np.add.at(down, cell, 1.0)
+        up, down = [cv2.GaussianBlur(g, (0, 0), 9.0) * 2 * math.pi * 81 for g in (up, down)]
+        inv = inv * np.exp(up / (down + 2.0))
+    s = Shape()
+    z = 1 / np.maximum(inv, 1e-3)
+    high = lens.high + rays[..., 2] * z
+    s.floor = (q > 0.02) & (high < 0.05 + 0.03 * np.minimum(z, 1 / np.maximum(q, 1e-3)))
+    z = np.where(s.floor, 1 / np.maximum(q, 1e-3), z)   # nothing is below the floor
+    z[(z > FAR_M * 1.6) | ~seen] = np.nan
+    s.z = z.astype(np.float32)
+    s.firm = bool(good.sum() >= 12)
+    return s
+
+
+# ------------------------------------------------------------- one surface
+
+class Piece(object):
+    """The corners of a view's surface on the map, and which are worth drawing."""
+    __slots__ = ("n", "pose", "lens", "shape", "at", "place", "z", "cost", "use", "stands", "color", "whole", "rays", "deep")
+
+    def lay(self):
+        """Put the corners where their distances say."""
+        import stitch
+        d = self.rays * np.nan_to_num(self.z)[:, None]
+        self.place = np.concatenate([stitch.where(self.pose, d[:, :2] + (0, self.lens.ahead)), d[:, 2:] + self.lens.high], 1)
+        g = np.where(self.use, self.z, 1e3).reshape(TALL, WIDE).astype(np.float32)
+        self.whole = (cv2.dilate(g, np.ones((3, 3), np.uint8)) / cv2.erode(g, np.ones((3, 3), np.uint8)) < 1 + 2.5 * STEP).ravel() & self.use
+        self.deep = cv2.resize(np.where(self.use, self.z, np.nan).reshape(TALL, WIDE).astype(np.float32), (KEPT, KEPT), interpolation=cv2.INTER_NEAREST)
+
+
+def _piece(v, lens, shape, color, sure):
+    """color: the photo, TILE_H x TILE_W."""
+    p = Piece()
+    p.n, p.pose, p.lens, p.shape = v.n, v.pose, lens, shape
+    j, i = np.mgrid[0:TALL, 0:WIDE].astype(np.float32)
+    p.at = np.stack([(i.ravel() + 0.5) * lens.w / WIDE, (j.ravel() + 0.5) * lens.h / TALL], 1)
+    p.z = _pick(shape.z, p.at, lens)
+    p.rays = lens.rays(p.at)
+    p.stands = ~_pick(shape.floor, p.at, lens)
+    edge = np.minimum(np.minimum(p.at[:, 0], lens.w - p.at[:, 0]) / lens.w, np.minimum(p.at[:, 1], lens.h - p.at[:, 1]) / lens.h)
+    p.use = np.isfinite(p.z) & (p.z < FAR_M) & (p.rays[:, 2] * np.nan_to_num(p.z) + lens.high < HIGH_M) & (edge > 0.025)      # the network is wrong along the edges
+    p.lay()
+    p.cost = np.nan_to_num(p.z) * sure
+    y, x = np.clip((p.at[:, 1] * TILE_H / lens.h).astype(int), 0, TILE_H - 1), np.clip((p.at[:, 0] * TILE_W / lens.w).astype(int), 0, TILE_W - 1)
+    p.color = cv2.blur(color, (5, 5))[y, x].astype(np.float32)
+    return p
+
+
+def _compare(a, b, sure):
+    """What a says about the corners of b: (which it covers better or looks through, [brightness of b / a] or None)."""
+    c, s, dx, dy = math.cos(a.pose[2]), math.sin(a.pose[2]), b.place[:, 0] - a.pose[0], b.place[:, 1] - a.pose[1]
+    q = np.stack([dx * c - dy * s, dx * s + dy * c, b.place[:, 2]], 1)
+    p, front = a.lens.pixels(q)
+    m = 0.015 * a.lens.w
+    ok = b.use & front & (p[:, 0] > m) & (p[:, 1] > m) & (p[:, 0] < a.lens.w - m) & (p[:, 1] < a.lens.h - m)
+    if ok.sum() < 20:
+        return None, None
+    i = np.nonzero(ok)[0]
+    z = (q[i, 1] - a.lens.ahead) * a.lens.ct - (q[i, 2] - a.lens.high) * a.lens.st
+    there, fine = _pick(a.deep, p[i], a.lens), a.whole[(p[i, 1] * TALL / a.lens.h).astype(int) * WIDE + (p[i, 0] * WIDE / a.lens.w).astype(int)]
+    with np.errstate(invalid="ignore"):
+        before = z < there * 1.12 + 0.1
+        better = fine & before & (z * sure < b.cost[i])
+        same = fine & (np.abs(z - there) < 0.06 * there + 0.04)
+    out = np.zeros(len(b.use), bool)
+    out[i[better]] = True
+    tone = None
+    if same.sum() >= 40:
+        k = i[same]
+        x, y = (p[k, 0] * WIDE / a.lens.w).astype(int), (p[k, 1] * TALL / a.lens.h).astype(int)
+        ca, cb = a.color[np.clip(y, 0, TALL - 1) * WIDE + np.clip(x, 0, WIDE - 1)], b.color[k]
+        ok = (ca.min(1) > 12) & (cb.min(1) > 12) & (ca.max(1) < 245) & (cb.max(1) < 245)
+        if ok.sum() >= 30:
+            tone = np.median(np.log(cb[ok] / ca[ok]), 0), min(1.0, ok.sum() / 300.0)
+    return out, tone
+
+
+def _agree(pieces, near, stop, rounds=4):
+    """Bend the distances of all views a little, until they agree about what several of them see. Floor stays where it is."""
+    size = (TALL, WIDE)
+    for _ in range(rounds):
+        up, down = [np.zeros(size, np.float32) for _ in pieces], [np.zeros(size, np.float32) for _ in pieces]
+        for b, p in enumerate(pieces):
+            if stop():
+                return
+            c, s = math.cos(p.pose[2]), math.sin(p.pose[2])
+            for a in near[b]:
+                o = pieces[a]
+                k = o.use & o.whole
+                q = o.place[k]
+                dx, dy = q[:, 0] - p.pose[0], q[:, 1] - p.pose[1]
+                q = np.stack([dx * c - dy * s, dx * s + dy * c, q[:, 2]], 1)
+                at, front = p.lens.pixels(q)
+                x, y = (at[:, 0] * WIDE / p.lens.w).astype(int), (at[:, 1] * TALL / p.lens.h).astype(int)
+                ok = front & (at[:, 0] >= 0) & (at[:, 1] >= 0) & (x < WIDE) & (y < TALL)
+                if ok.sum() < 20:
+                    continue
+                x, y = x[ok], y[ok]
+                i = y * WIDE + x
+                z = (q[ok, 1] - p.lens.ahead) * p.lens.ct - (q[ok, 2] - p.lens.high) * p.lens.st
+                r = np.log(np.maximum(z, 0.05) / np.where(p.use[i], p.z[i], 1.0))
+                good = p.use[i] & p.whole[i] & (np.abs(r) < 0.3)
+                w = np.where(o.stands[k][ok], 1.0, 0.5) / np.maximum(o.cost[k][ok], 0.3) * (1 - np.abs(r) / 0.3)
+                np.add.at(up[b], (y[good], x[good]), (w * r)[good])
+                np.add.at(down[b], (y[good], x[good]), w[good])
+        for p, u, d in zip(pieces, up, down):
+            own = (1 / np.maximum(p.cost, 0.3)).reshape(size) * np.where(p.stands, 0.7, 6.0).reshape(size)
+            u, d = cv2.GaussianBlur(u, (0, 0), 2.5), cv2.GaussianBlur(d + own.astype(np.float32), (0, 0), 2.5)
+            f = np.exp(np.where(p.stands, (u / np.maximum(d, 1e-6)).ravel(), 0.0))
+            p.z = (p.z * f).astype(np.float32)
+            p.lay()
+
+
+def _denied(a, b):
+    """Parts of b's picture, TALL x WIDE, where it looks through something that a saw from closer by."""
+    pick = a.whole & a.stands
+    q = a.place[pick]
+    c, s, dx, dy = math.cos(b.pose[2]), math.sin(b.pose[2]), q[:, 0] - b.pose[0], q[:, 1] - b.pose[1]
+    q = np.stack([dx * c - dy * s, dx * s + dy * c, q[:, 2]], 1)
+    p, front = b.lens.pixels(q)
+    ok = front & (p[:, 0] > 0) & (p[:, 1] > 0) & (p[:, 0] < b.lens.w) & (p[:, 1] < b.lens.h)
+    if ok.sum() < 20:
+        return None
+    z = (q[ok, 1] - b.lens.ahead) * b.lens.ct - (q[ok, 2] - b.lens.high) * b.lens.st
+    p = p[ok]
+    with np.errstate(invalid="ignore"):
+        hit = (z < 0.8 * _pick(b.deep, p, b.lens) - 0.1) & (a.cost[pick][ok] < 0.9 * _pick(b.cost.reshape(TALL, WIDE).repeat(KEPT // WIDE, 1)[(np.arange(KEPT) * TALL) // KEPT], p, b.lens))
+    if hit.sum() < 6:
+        return None
+    n = np.zeros((TALL, WIDE), np.float32)
+    np.add.at(n, ((p[hit, 1] * TALL / b.lens.h).astype(int), (p[hit, 0] * WIDE / b.lens.w).astype(int)), 1.0)
+    return cv2.blur(n, (3, 3)) * 9 >= 3
+
+
+def _corners():
+    n = np.arange(WIDE * TALL).reshape(TALL, WIDE)
+    a, b, c, d = n[:-1, :-1].ravel(), n[:-1, 1:].ravel(), n[1:, 1:].ravel(), n[1:, :-1].ravel()
+    return np.concatenate([np.stack([a, d, c], 1), np.stack([a, c, b], 1)])     # turned so that they face the camera
+
+
+def _tones(n, pairs):
+    """Brightness for n views (b, g, r as logarithms), so that pairs [(a, b, log b / a, weight)] look alike and all together stay as they are."""
+    h, g = np.eye(n) * 0.15, np.zeros((n, 3))
+    for a, b, r, w in pairs:
+        r = np.clip(r, -0.9, 0.9)
+        h[a, a] += w
+        h[b, b] += w
+        h[a, b] -= w
+        h[b, a] -= w
+        g[a] += w * r
+        g[b] -= w * r
+    return np.clip(np.linalg.solve(h, g), -0.7, 0.7)
+
+
+def build(st, stop=lambda: False, only=None, beside=()):
+    """All surfaces of a map, or only those of some views, with others beside them to compare with: {"tones": {view: (b, g, r)}, "wrong": {view: what in its picture another one denies}, "mesh": bytes, "sheet": JPEG, "corners": how many} or None if there is none or it was stopped.
+    mesh: number of corners, number of triangles (uint32); corners x, y, z in cm and place in the sheet in 1/16384 (int16 x 5, then one of padding if odd); triangles (uint32 x 3)."""
+    with st.lock:
+        views = [v for v in st.views if v.deep is not None and v.jpeg and (only is None or v.n in only or v.n in beside)]
+        firm = set(n for l in st.links if l[4] != "moves" for n in l[:2])
+    pieces, photos, sure = [], [], []
+    for v in views:
+        if stop():
+            return None
+        shape = st.shape_of(v)
+        if shape is None:
+            continue
+        img = cv2.resize(st._picture(v), (TILE_W, TILE_H), interpolation=cv2.INTER_AREA)
+        sure.append((1.0 if v.n in firm else 1.6) * (1.0 if shape.firm else 1.15))
+        pieces.append(_piece(v, st._lens(v), shape, img, sure[-1]))
+        photos.append(img)
+    if not pieces:
+        return None
+    pos = np.array([p.pose for p in pieces])
+    near = []
+    for b in range(len(pieces)):
+        d = np.hypot(pos[:, 0] - pos[b, 0], pos[:, 1] - pos[b, 1])
+        near.append([a for a in np.argsort(d)[:40] if a != b and d[a] < FAR_M])
+    _agree(pieces, [n[:14] for n in near], stop)
+    wrong = {}
+    gone, pairs = [np.zeros(WIDE * TALL, bool) for _ in pieces], []
+    for b, p in enumerate(pieces):
+        if stop():
+            return None
+        for a in near[b]:
+            out, tone = _compare(pieces[a], p, sure[a])
+            if out is not None:
+                gone[b] |= out
+                no = _denied(pieces[a], p)
+                if no is not None:
+                    wrong[p.n] = wrong.get(p.n, False) | no
+                    gone[b] |= no.ravel()
+            if tone is not None:
+                pairs.append((a, b) + tone)
+    tones = np.exp(_tones(len(pieces), pairs))
+    tri, all_ = _corners(), [_corners()[:0] for _ in pieces]
+    for k, p in enumerate(pieces):
+        if only is not None and p.n not in only:
+            continue
+        z = np.where(p.use, p.z, 1e3)[tri]
+        with np.errstate(invalid="ignore"):
+            ok = p.use[tri].all(1) & (z.max(1) / z.min(1) < 1 + STEP * (128.0 / WIDE) ** 0.5) & p.stands[tri].any(1) & (p.place[:, 2][tri].max(1) > 0.12)
+            # Whole parts are left out, not single corners, and they may lie over each other a little: else there are cracks
+            left = cv2.erode(cv2.medianBlur(gone[k].reshape(TALL, WIDE).astype(np.uint8), 5), np.ones((3, 3), np.uint8)).ravel() > 0
+            ok &= ~left[tri].any(1)
+            if p.n in wrong and (wrong[p.n].ravel() & p.use).sum() > 0.4 * max(1, p.use.sum()):
+                continue                                # the others say that most of it is not so
+        all_[k] = _whole(tri[ok])
+    order = np.argsort([-len(t) for t in all_], kind="mergesort")[:MOST]
+    size = SHEET if only is None else SHEET // 2
+    sheet, corners, faces, n = np.zeros((SHEET, size, 3), np.uint8), [], [], 0
+    across = size // TILE_W
+    for slot, k in enumerate(order):
+        t, p = all_[k], pieces[k]
+        if not len(t):
+            break
+        x0, y0 = slot % across * TILE_W, slot // across * TILE_H
+        sheet[y0:y0 + TILE_H, x0:x0 + TILE_W] = np.clip(photos[k] * tones[k], 0, 255)
+        used, new = np.unique(t, return_inverse=True)
+        uv = (p.at[used] / (p.lens.w, p.lens.h) * (TILE_W, TILE_H) + (x0, y0)) / (size, SHEET) * 16384
+        corners.append(np.concatenate([np.clip(p.place[used] * 100, -32000, 32000), uv], 1).round().astype("<i2"))
+        faces.append(new.reshape(-1, 3) + n)
+        n += len(used)
+    out = {"tones": dict((p.n, tuple(float(x) for x in t)) for p, t in zip(pieces, tones)), "wrong": wrong, "mesh": None, "sheet": None, "corners": n}
+    if n:
+        c, f = np.concatenate(corners), np.concatenate(faces).astype("<u4")
+        rows = (int(sum(len(t) > 0 for t in all_)) - 1) // across + 1
+        high = 2 ** int(math.ceil(math.log(max(1, min(SHEET, rows * TILE_H)), 2)))
+        c[:, 4] = np.round(c[:, 4] * (SHEET / float(high)))
+        body = c.tobytes()
+        out["mesh"] = struct.pack("<II", n, len(f)) + body + b"\0" * (-len(body) % 4) + f.tobytes()
+        out["sheet"] = cv2.imencode(".jpg", sheet[:high], [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+    return out
+
+
+def _whole(t):
+    """Without crumbs: triangles that hang together with only a few others."""
+    if not len(t):
+        return t
+    pic = np.zeros((TALL, WIDE), np.uint8)
+    pic.ravel()[np.unique(t)] = 1
+    pic = cv2.morphologyEx(pic, cv2.MORPH_OPEN, np.ones((4, 4), np.uint8))          # nor strips
+    n, mark, stats, _ = cv2.connectedComponentsWithStats(pic, connectivity=4)
+    big = stats[:, cv2.CC_STAT_AREA] >= 40
+    big[0] = False
+    return t[big[mark.ravel()[t]].all(1)]
+
+
+class Relief(object):
+    """The surfaces of the map that he uses, made in the background while somebody looks at the page: "whole" is all of it, "fresh" the
+    newest photos, which are not in there yet. So the page can show the place growing while he drives."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.forget()
+
+    def forget(self):
+        self.key, self.files, self.versions = None, {}, {}      # which map; "whole" / "fresh" -> (mesh, sheet); -> number
+        self.inside, self.shown, self.made = set(), set(), None  # views in the whole, and in the fresh part; what the whole was made of
+        self.asked, self.at = 0.0, 0.0
+
+    def state(self, st):
+        """For the page. Asking keeps it up to date."""
+        self.asked = time.monotonic()
+        todo = sum(1 for v in list(st.views) if v.deep is None and v.jpeg)
+        mine = self.key is st.key
+        return {"v": self.versions.get("whole") if mine else None, "fresh": self.versions.get("fresh") if mine else None, "todo": todo, "note": NET.note}
+
+    def _put(self, name, got):
+        with self.lock:
+            if got and got["mesh"]:
+                self.files[name] = got["mesh"], got["sheet"]
+                self.versions[name] = max(int(time.time() * 100), (self.versions.get(name) or 0) + 1)
+            else:
+                self.files.pop(name, None)
+                self.versions.pop(name, None)
+
+    def step(self, st, stop, still=True):
+        """One bit of work: a photo, the newest ones, or the surfaces of all. True if there was any. still: nobody moves him."""
+        if self.key is not st.key:
+            with self.lock:
+                self.forget_but_asked()
+                self.key = st.key
+        looked = time.monotonic() - self.asked < 20
+        views = list(st.views)
+        todo = [v for v in views if v.deep is None and v.jpeg]
+        fresh = set(v.n for v in views if v.deep is not None and v.jpeg) - self.inside
+        if looked and fresh - self.shown and len(fresh) <= FRESH:       # first show what is known, then learn more
+            around = [v for v in views if v.n in self.inside]
+            last = [v.pose for v in views if v.n in fresh][-1]
+            around = sorted(around, key=lambda v: math.hypot(v.pose[0] - last[0], v.pose[1] - last[1]))[:6]
+            got = build(st, stop, fresh, set(v.n for v in around))
+            if got is None and stop():
+                return True
+            self._put("fresh", got)
+            self.shown = fresh
+            return True
+        if todo:
+            got = NET.near(st._picture(todo[-1]))
+            if got is not None:
+                st.set_depth(todo[-1], got)
+                if looked and (still or len(fresh) < FRESH):
+                    return True
+            elif not fresh:
+                return False
+        else:
+            NET.rest()
+            if still:
+                st.redraw()                                 # the floor, without what stands on it
+        now = (st.version, len(fresh) + len(self.inside))
+        if self.made == now or not looked or not (still or len(fresh) > FRESH) or time.monotonic() - self.at < (4 if not todo else 15):
+            return False
+        got = build(st, stop)
+        self.at = time.monotonic()
+        if got is None and stop():
+            return True
+        if got:
+            st.set_seen(got["tones"], got["wrong"])
+        self._put("whole", got)
+        self._put("fresh", None)
+        self.inside, self.shown = set(v.n for v in views if v.deep is not None), set()
+        self.made = st.version, len(self.inside)
+        return True
+
+    def forget_but_asked(self):
+        asked = self.asked
+        self.forget()
+        self.asked = asked
+
+
+RELIEF = Relief()

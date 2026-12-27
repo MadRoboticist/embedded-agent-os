@@ -499,5 +499,67 @@ try:
 finally:
     server.shutdown()
 
+
+# ---- looking while he moves ("turn right until you see ..."): a slow start, and everybody who wants to pause it
+import stat
+import motion_priority as _mp
+FAKE = tempfile.mkdtemp()
+with open(os.path.join(FAKE, "tx1-detect"), "w") as f:
+    f.write("""#!%s
+import json, os, sys, time
+if "--help" in sys.argv: print("--daemon"); sys.exit()
+open(%r, "a").write("x")
+time.sleep(float(os.environ["FAKE_START"]))
+if "--daemon" not in sys.argv: sys.exit(3)
+print(json.dumps({"ready": True})); sys.stdout.flush()
+for line in iter(sys.stdin.readline, ""):
+    if line.startswith("QUIT"): break
+    print(json.dumps({"ok": True, "detections": [{"label": "motorcycle", "conf": 0.9, "box": [40, 40, 20, 20]}]})); sys.stdout.flush()
+""" % (sys.executable, os.path.join(FAKE, "starts")))
+os.chmod(os.path.join(FAKE, "tx1-detect"), 0o755)
+open(os.path.join(FAKE, "e.engine"), "w").close()
+T = trt_detector
+T.stop_daemon()
+T.reset_daemon_support()
+keep = T.find_binary, T.find_engine, T.mem_available_mb
+T.find_binary, T.find_engine, T.mem_available_mb = lambda: os.path.join(FAKE, "tx1-detect"), lambda: os.path.join(FAKE, "e.engine"), lambda *a: 900.0
+os.environ["FAKE_START"] = "7"
+T.pause_daemon()
+_mp._HELD.set()
+end = threading.Event()
+
+
+def _others():
+    while not end.is_set():             # motion priority and perception, again and again
+        T.pause_daemon()
+        T.apply_trt_policy(True)
+        time.sleep(0.05)
+
+
+o = threading.Thread(target=_others)
+o.daemon = True
+got = []
+w = threading.Thread(target=lambda: got.append(T.look_moving(b"jpeg")))
+w.start()
+time.sleep(0.5)
+o.start()
+w.join(30)
+check("a start of 7 seconds is waited for", got and got[0][0] and got[0][0][0]["label"] == "motorcycle", got)
+T.mem_available_mb = lambda *a: 100.0
+check("nobody pauses it meanwhile, and its own memory doesn't count against it", T.look_moving(b"jpeg")[0] and len(open(os.path.join(FAKE, "starts")).read()) == 1)
+T.need(0)
+time.sleep(0.3)
+check("afterwards it can be paused again", T.daemon_paused() and not T.running())
+end.set()
+o.join()
+check("too little memory: he says so", T.look_moving(b"jpeg") == (None, "it needs 450 MB of free memory to start, and only 100 are free"), T.look_moving(b"jpeg"))
+T.mem_available_mb = lambda *a: 900.0
+T.START_S = 0.5
+check("a start that takes too long: he says so", "didn't start" in T.look_moving(b"jpeg")[1])
+T.need(0)
+_mp._HELD.clear()
+T.stop_daemon()
+T.find_binary, T.find_engine, T.mem_available_mb = keep
+
 print("\n%d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

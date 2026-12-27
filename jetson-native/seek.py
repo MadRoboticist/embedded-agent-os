@@ -26,13 +26,15 @@ SLOW = 0.3                  # metres a second where the floor isn't known
 STOP_S, ROOM_M, BLIND_M, STUCK_S = 0.8, 0.25, 0.8, 5.0
 CLOSE = 12.0                # percent of the picture beside its middle that count as straight ahead
 STALE_S = 1.0
+WAIT_S = 45.0               # training ends, and the detector starts, which can take half a minute on a busy TX1
 
 
 class Seek(object):
-    def __init__(self, service, look, tell=None, room=None, world=None, clock=time.monotonic):
+    def __init__(self, service, look, tell=None, room=None, world=None, clock=time.monotonic, why=None):
         """look() -> [{"label", "conf", "box": [x, y, w, h] in percent}] from a new picture, or None if he can't look now.
         tell(text): what became of it. room() -> (how far to what stands ahead, how far the floor is known to be free) in metres.
         world() -> awareness.Awareness, for how he really moves."""
+        self.why = why or (lambda: "")     # () -> why he can't look
         self.service, self.look, self.tell, self.room, self.world, self._clock = service, look, tell or (lambda t: None), room, world or (lambda: None), clock
         self._lock = threading.Lock()
         self._token, self.note, self.found = None, "", None
@@ -109,8 +111,8 @@ class Seek(object):
         while not ok:                                   # training makes room and the detector starts
             if not svc.steer(token, 0.0, 0.0):
                 return self._ended(svc)
-            if self._clock() - began > 25:
-                return "I can't look for things now, because my object detector gives no answer. I didn't move."
+            if self._clock() - began > WAIT_S:
+                return "I can't look for things now, because %s. I didn't move." % (self.why() or "my object detector gives no answer")
             time.sleep(0.3)
             ok, hit = self._best(match, MAYBE)
         moved, turned, tried = False, 0.0, 0
@@ -219,7 +221,7 @@ class Seek(object):
 SEEK = None
 
 
-def start(service, look, tell=None, room=None, world=None):
+def start(service, look, tell=None, room=None, world=None, why=None):
     global SEEK
-    SEEK = Seek(service, look, tell, room, world)
+    SEEK = Seek(service, look, tell, room, world, why=why)
     return SEEK

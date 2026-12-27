@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""The shape of photos: a made-up room (test_eyes.py) of which every distance is known, and a network that knows as much as the real one does."""
+import math
+import os
+import struct
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+import io
+
+import test_eyes as room
+import test_stitch as ts
+import cv2
+import numpy as np
+import maps
+import relief
+import simulator
+import stitch
+
+good = bad = 0
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, detail)
+
+
+def depth(x, y, h, w=128, t=128):
+    """Distance along the camera's axis to what is really there."""
+    m = simulator.mount()
+    lens = stitch.Lens(m, 480, 360)
+    v, u = np.mgrid[0:t, 0:w]
+    r = lens.rays(np.stack([(u.ravel() + 0.5) * 480.0 / w, (v.ravel() + 0.5) * 360.0 / t], 1))
+    d = np.stack([r[:, 0] * math.cos(h) + r[:, 1] * math.sin(h), -r[:, 0] * math.sin(h) + r[:, 1] * math.cos(h), r[:, 2]], 1)
+    eye = np.array([x + m["ahead"] * math.sin(h), y + m["ahead"] * math.cos(h), m["camera"]])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        far = np.where(d[:, 2] < 0, -eye[2] / d[:, 2], 1e9)
+        for k, edge in ((0, room.ROOM[0]), (0, room.ROOM[1]), (1, room.ROOM[2]), (1, room.ROOM[3])):
+            q = (edge - eye[k]) / d[:, k]
+            far = np.where(q > 0, np.minimum(far, q), far)
+        for a, b, c, e, top in room.BOXES:
+            lo, hi = (np.array([a, c, 0.0]) - eye) / d, (np.array([b, e, top]) - eye) / d
+            near, end = np.minimum(lo, hi).max(1), np.maximum(lo, hi).min(1)
+            far = np.where((near < end) & (near > 0), np.minimum(far, near), far)
+    return far.reshape(t, w)
+
+
+rnd = np.random.RandomState(4)
+
+
+def answer(z, wrong=0.05):
+    """What the network would say: no scale, a little blurred, and wrong in places."""
+    bend = cv2.resize(rnd.normal(0, wrong, (5, 5)).astype(np.float32), z.shape[::-1], interpolation=cv2.INTER_CUBIC)
+    a, b = rnd.uniform(0.6, 1.3), rnd.uniform(0.1, 0.45)
+    return (cv2.GaussianBlur((1000 * (1 / z - b) / a).astype(np.float32), (0, 0), 0.8) * np.exp(bend)).astype(np.float16)
+
+
+if __name__ == "__main__":
+    ts.furnish()
+    lens = stitch.Lens(simulator.mount(), 480, 360)
+    err, right, found = [], [], []
+    for pose in ((0, 0, 0), (0.3, 1.0, 0.6), (0, 0.5, -1.2), (0.5, 0.5, 2.5)):
+        z = depth(*pose)
+        s = relief.fit(answer(z), lens, np.zeros((0, 3)))
+        if s is None:
+            err.append(1.0)
+            continue
+        up = lens.high + lens.rays(relief._centers(lens)).reshape(128, 128, 3)[..., 2] * z
+        ok = np.isfinite(s.z) & (z < 5)
+        err.append(float(np.median(np.abs(s.z - z)[ok] / z[ok])))
+        right.append((s.floor & (up < 0.1)).sum() / float(max(1, s.floor.sum())))
+        found.append((s.floor & (up < 0.02) & ok).sum() / float(max(1, ((up < 0.02) & ok).sum())))
+    check("the floor alone gives the distances", max(err) < 0.12, np.round(err, 3))
+    check("what stands is not called floor, and floor is", min(right) > 0.85 and min(found) > 0.75, (np.round(right, 2), np.round(found, 2)))
+    wall = np.full((128, 128), 1.2, np.float32) + np.linspace(0, 0.3, 128)
+    check("a wall right before him has no floor: he says that he doesn't know", relief.fit(answer(wall), lens, np.zeros((0, 3))) is None)
+    u, v = rnd.randint(5, 123, 40), rnd.randint(5, 123, 40)
+    marks = np.stack([(u + 0.5) * 480 / 128, (v + 0.5) * 360 / 128, wall[v, u]], 1)
+    s = relief.fit(answer(wall), lens, marks)
+    check("unless some of it was measured", s is not None and np.median(np.abs(s.z - wall) / wall) < 0.06 and s.floor.mean() < 0.1, s and (np.nanmedian(s.z), s.floor.mean()))
+    check("an answer that means nothing gives nothing", relief.fit(np.zeros((128, 128), np.float16), lens, marks) is None and relief.fit(np.full((128, 128), np.nan, np.float16), lens, marks) is None)
+
+    folder = tempfile.mkdtemp()
+    st = stitch.Stitch(folder=folder)
+    true, at, b, raw = ts.drive(st, ts.LAP)
+
+    def outside():
+        """How much of the floor on the picture lies where a wall or a thing is in the way, in square metres, and how much is right."""
+        _, jpg, r = st.picture()
+        g = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_GRAYSCALE) > 18
+        y, x = np.nonzero(g)
+        x, y = r["x"] + (x + 0.5) * r["w"] / g.shape[1], r["y"] + (y + 0.5) * r["l"] / g.shape[0]
+        no = (x < room.ROOM[0] - 0.15) | (x > room.ROOM[1] + 0.15) | (y < room.ROOM[2] - 0.15) | (y > room.ROOM[3] + 0.15)
+        for a, b, c, d, _ in room.BOXES:
+            no |= (x > a + 0.1) & (x < b - 0.1) & (y > c + 0.1) & (y < d - 0.1)
+        cell = r["w"] * r["l"] / g.size
+        return no.sum() * cell, (~no).sum() * cell
+    for w in st.views:
+        w.deep = np.asarray(answer(depth(*true[w.n])))
+    st._canvas, st._jpeg = None, (None, None, None)
+    st.version += 1
+    # one photo is darker than the others
+    dark = st.views[3]
+    img = st._picture(dark)
+    dark.jpeg = cv2.imencode(".jpg", (img * 0.6).astype(np.uint8))[1].tobytes()
+    t = time.time()
+    got = relief.build(st)
+    took = time.time() - t
+    n, m = struct.unpack("<II", got["mesh"][:8])
+    c = np.frombuffer(got["mesh"], "<i2", n * 5, 8).reshape(-1, 5)
+    f = np.frombuffer(got["mesh"], "<u4", m * 3, 8 + (n * 10 + 3) // 4 * 4).reshape(-1, 3)
+    check("the file of the surfaces is whole", n == got["corners"] and f.max() < n and len(got["mesh"]) == 8 + (n * 10 + 3) // 4 * 4 + m * 12 and c[:, 3:].min() >= 0 and c[:, 3:].max() <= 16384, (n, m))
+    off = np.array([ts.to_surface(p) for p in c[:, :3] / 100.0])
+    check("they are where walls and things are", np.median(off) < 0.08 and np.percentile(off, 90) < 0.3, "%.3f, 90%% %.3f, %d corners of %d photos in %.1f s" % (np.median(off), np.percentile(off, 90), n, len(st.views), took))
+    p = c[:, :3][f] / 100.0
+    area = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1).sum() / 2
+    check("each place is shown about once", area < 45, "%.0f square metres; the walls and things have about 40" % area)
+    tones = got["tones"]
+    rest = np.median([t[1] for k, t in tones.items() if k != dark.n])
+    check("a darker photo is brought up to the others", 1.25 < tones[dark.n][1] / rest < 1.9, tones[dark.n][1] / rest)
+    st.set_seen(tones, got["wrong"])
+    no, yes = outside()
+    check("the floor ends at the walls and things", no < 0.2 * yes and yes > 20, "%.2f square metres wrong at their foot, %.1f right. As if all were floor it was 36" % (no, yes))
+    img = cv2.imdecode(np.frombuffer(got["sheet"], np.uint8), cv2.IMREAD_COLOR)
+    check("the photos are on one sheet", img.shape[1] == relief.SHEET and img.shape[0] in (256, 512, 1024, 2048) and img.max() > 100, img.shape)
+    check("it can be stopped", relief.build(st, lambda: True) is None)
+
+    st.save(True)
+    again = stitch.Stitch(folder=folder)
+    check("he keeps what the network said", all(v.deep is not None for v in again.views))
+    blob = maps.pack(st, [], [], {"id": "abcdefgh", "name": "x", "made": 0, "changed": 0, "by": ""}, None)
+    names = [a for name in zipfile.ZipFile(io.BytesIO(blob)).namelist() if name.endswith(".npz") for a in zipfile.ZipFile(io.BytesIO(zipfile.ZipFile(io.BytesIO(blob)).read(name))).namelist()]
+    check("shapes and photos stay on him", names and not any("deep" in a or "jp" in a for a in names), sorted(set(names)))
+
+    # in the background
+    class Fake(object):
+        note, asked = "", 0
+
+        def near(self, img):
+            self.asked += 1
+            return next(v.deep0 for v in views if v.img is img)
+
+        def rest(self):
+            pass
+    keep = dict((v.n, v.deep) for v in again.views)
+    for v in again.views:
+        v.deep = v.shape = v.flat = None
+    order = []
+    pic = again._picture
+    again._picture = lambda v: order.append(v.n) or pic(v)
+    net = relief.NET
+    relief.NET = Fake()
+    relief.NET.near = lambda img: keep[order[-1]]
+    r = relief.Relief()
+    check("first nothing is there", r.state(again)["v"] is None and r.state(again)["todo"] == len(again.views))
+    steps = 0
+    while r.step(again, lambda: False) and steps < 200:
+        steps += 1
+        r.at = 0.0
+    s = r.state(again)
+    check("then photo by photo, and the whole", s["todo"] == 0 and s["v"] and r.files["whole"][0] and r.files["whole"][1] and steps < 90, (s, steps))
+    check("and no work for nothing", not r.step(again, lambda: False))
+    r.asked = -1e9
+    again.version += 1
+    check("nor while nobody looks", not r.step(again, lambda: False))
+    again.clear(False)
+    check("another map doesn't show the old one", r.state(again)["v"] is None)
+    # while a person drives him: what is new shows at once, the whole follows
+    live = stitch.Stitch(folder=tempfile.mkdtemp())
+    r, seen_, at, b = relief.Relief(), [], (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    where_ = {}
+    relief.NET.near = lambda img: answer(depth(*where_[order[-1]]))
+    pic2 = live._picture
+    live._picture = lambda v: order.append(v.n) or pic2(v)
+    slow = 0.0
+    for way, turn in ts.LAP[:40]:
+        at = stitch.add(at, (way * math.sin(turn / 2), way * math.cos(turn / 2), turn))
+        b = at
+        if not live.near_views(b):
+            img = ts.seen(*at)
+            v = live.look(img, False)
+            live.keep(v, b, img)
+            where_[v.n] = at
+        s = r.state(live)
+        t = time.time()
+        r.step(live, lambda: False, False)
+        r.step(live, lambda: False, False)
+        slow = max(slow, time.time() - t)
+        seen_.append((len(live.views), bool(s["v"]), bool(s["fresh"])))
+    first = [i for i, q in enumerate(seen_) if q[2]]
+    check("while he is driven, the place grows on the page", first and first[0] < 3 and all(q[1] or q[2] for q in seen_[first[0]:]) and seen_[-1][0] > 8, (first[:1], seen_[-1], "%.2f s" % slow))
+    r.at = 0.0
+    for _ in range(12):
+        r.state(live)
+        r.step(live, lambda: False, True)
+        r.at = 0.0
+    s = r.state(live)
+    check("and when he stands it becomes one", s["v"] and not s["fresh"] and not s["todo"], s)
+    relief.NET = net
+    print("RESULT %d passed, %d failed" % (good, bad))
+    sys.stdout.flush()
+    sys.exit(1 if bad else 0)

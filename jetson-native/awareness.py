@@ -27,6 +27,8 @@ import lidar
 import maps
 import near
 import sight
+import motion_priority
+import relief
 import simulator
 import steering
 import stitch
@@ -546,6 +548,29 @@ class Awareness(object):
         self._stitched = self._stitched or self._clock()
         return True
 
+    def check_level(self, cameras):
+        """Take over how far down the cameras point as driving has shown it, see level.py. All that he measures begins with that."""
+        for e in cameras:
+            got = e.level.result() if e is not None and e.measure_level else None
+            if got is None:
+                continue
+            key = "back_tilt" if e.back else "tilt"
+            tilt, was = round(got[0] * 2) / 2.0, simulator.size(key)
+            e.level.clear()
+            if abs(got[0] - was) < 2.5:
+                e.measure_level = False         # it is right. Asked again after the next start
+                continue
+            res = simulator.request({"action": "set", "values": {key: tilt}})
+            if res.get("error"):
+                e.measure_level = False
+                continue
+            print("[awareness] %s: %.1f degrees, not %.1f" % (key, tilt, was))
+            self.better, self._refit = None, bool(self.stitch is not None and self.stitch.views)
+            self.near.clear()
+            self.note = "Driving showed him that his %scamera points down by %g\u00b0, not %g\u00b0. He uses that now, and puts his map together again." % ("back " if e.back else "", tilt, was)
+            return True
+        return False
+
     def _check_camera(self):
         """Now and then, while he stands: would another tilt or angle of view fit better to what he saw?"""
         st = self.stitch
@@ -570,14 +595,34 @@ class Awareness(object):
         while not self._stop.wait(0.15):
             try:
                 self.stitch_now()
+                if self._clock() - self._still_since > 1.0:
+                    self.check_level((EYES, BACK_EYES))
+                    if self._refit:
+                        self._check_camera()
                 if not self.name_views():
                     self._check_camera()
             except Exception as e:
                 print("[awareness] stitching: %r" % e)
                 self._stop.wait(5)
 
+    def _painting(self):
+        """What the photos show, in 3D: also while a person drives him, so that the page shows the place growing. When he drives himself
+        the TX1 is left to that."""
+        while not self._stop.wait(0.15):
+            try:
+                still = self._clock() - self._still_since > 1.5
+                stop = lambda: self._stop.is_set() or motion_priority.held()
+                if self.stitch is None or self.m["lost"] or stop() or not relief.RELIEF.step(self.stitch, stop, still):
+                    self._stop.wait(0.4)
+            except Exception as e:
+                print("[awareness] painting: %r" % e)
+                self._stop.wait(5)
+
     def start(self):
         if self.stitch is not None and self.shots:
+            k = threading.Thread(target=self._painting, name="relief")
+            k.daemon = True
+            k.start()
             k = threading.Thread(target=self._stitching, name="stitching")
             k.daemon = True
             k.start()
@@ -1195,7 +1240,7 @@ class Awareness(object):
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,
-                       misfit=round(st.misfit, 3) if st.misfit is not None else None)
+                       misfit=round(st.misfit, 3) if st.misfit is not None else None, relief=relief.RELIEF.state(st))
         return out
 
 

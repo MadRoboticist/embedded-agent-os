@@ -344,10 +344,43 @@ def stop_daemon():
 
 
 def pause_daemon():
-    """Pause and stop the daemon (e.g. while LoRA training needs the 4 GB RAM)."""
+    """Pause and stop the daemon (e.g. while LoRA training needs the 4 GB RAM). Not while he looks for something as he moves."""
     with _LOCK:
+        if needed():                    # asked again here: starting it may have held the lock for long
+            return
         _DAEMON_PAUSED[0] = True
         _stop_daemon_locked()
+
+
+_NEEDED_UNTIL = [0.0]
+START_S = 25.0                  # the first start after a while: CUDA and the engine come from the disk
+
+
+def need(seconds):
+    """He looks for something while he moves: for so long nobody may pause the detector. 0 ends it."""
+    _NEEDED_UNTIL[0] = time.monotonic() + seconds if seconds else 0.0
+
+
+def needed():
+    return time.monotonic() < _NEEDED_UNTIL[0]
+
+
+def running():
+    proc = _DAEMON_PROC[0]
+    return proc is not None and proc.poll() is None
+
+
+def look_moving(jpeg):
+    """(detections, "") or (None, why not), for a robot that waits for the answer before he moves on."""
+    if not running():                   # when it runs it already has its memory
+        free = mem_available_mb()
+        if not ram_ok_for_trt(free):
+            return None, "it needs %d MB of free memory to start, and only %d are free" % (trt_min_free_mb(), free)
+    need(START_S + 10)
+    resume_daemon()
+    res = detect_jpeg(jpeg, timeout=5.0, start_timeout=START_S)
+    need(10)
+    return (res["detections"], "") if res.get("ok") else (None, str(res.get("error") or "it gave no answer"))
 
 
 def daemon_paused():
@@ -421,7 +454,7 @@ def _detect_via_daemon_locked(proc, tmp_path, conf, iou, max_det, timeout):
     return data
 
 
-def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply_custom=True):
+def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply_custom=True, start_timeout=None):
     """Run tx1-detect on a JPEG (persistent daemon when available, else one-shot)."""
     if not jpeg_bytes:
         return _fail("no camera frame")
@@ -443,11 +476,13 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
             used_daemon = False
             if daemon_enabled() and not _DAEMON_PAUSED[0] and _DAEMON_SUPPORTED[0]:
                 dproc = _ensure_daemon_locked(binary, engine, conf=conf, iou=iou, max_det=max_det,
-                                              start_timeout=min(15.0, float(timeout)))
+                                              start_timeout=start_timeout or min(15.0, float(timeout)))
                 if dproc is not None:
                     data = _detect_via_daemon_locked(dproc, tmp_path, conf, iou, max_det, timeout)
                     if data is not None:
                         used_daemon = True
+                elif start_timeout and _DAEMON_SUPPORTED[0] and _binary_supports_daemon(binary):
+                    return _fail("it didn't start within %d seconds, or ended while starting" % start_timeout)
             if data is None:
                 cmd = [binary, "--engine", engine, "--image", tmp_path,
                        "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
@@ -892,6 +927,8 @@ def trt_should_pause(training, now=None, mem_mb=None):
     - training + idle user: pause so the trainer gets the RAM and CPU.
     - training + active user: keep TRT awake unless free RAM < AGENT_TRT_MIN_FREE_MB.
     """
+    if needed():
+        return False, ""
     if motion_priority.held():
         return True, "motion"
     if not training:

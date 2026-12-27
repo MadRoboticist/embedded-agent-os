@@ -17,6 +17,7 @@ try:
 except ImportError:
     cv2 = np = None
 
+import level
 import simulator
 
 WIDTH = 480                     # pictures are made this wide first
@@ -262,6 +263,8 @@ class Eyes(object):
         self._taken, self._at, self._way = (0.0, 0.0, 0.0), 0.0, True
         self._shot = None       # the newest picture, and where it was taken
         self.busy_ms = 0.0
+        self.level = level.Level()      # measures how far down this camera points, as long as somebody wants to know
+        self.measure_level = True
 
     def start(self):
         if self.m is not None:
@@ -317,10 +320,13 @@ class Eyes(object):
         with self._lock:
             if afresh:
                 self.m.lost()
+                self.level.key = None
             color = img
             if img.ndim == 3:
                 img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
             self._shot = None
+            if self.measure_level:
+                self.level.feed(img, simulator.mount(self.back)["fov"], self.m.stuck)
             if self.m.feed(img):
                 self._at, self._way = time.monotonic(), self.m.good_way
                 if self._way:

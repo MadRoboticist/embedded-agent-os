@@ -207,10 +207,10 @@ def pack(st, things, walls, head, move=None):
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for v in views:
             data["views"].append({"id": v.n, "pose": [r(p) for p in (stitch.add(move, v.pose) if move else v.pose)], "camera": _cam(v.cam or st.mount(v.back)), "size": [int(s) for s in v.size]})
-            pick = np.sort(np.argsort(-v.sure.astype(int), kind="stable")[:BEST])
+            pick = np.sort(np.argsort(-v.sure.astype(int), kind="mergesort")[:BEST])
             spot = np.nan_to_num(v.spot[pick]) * 1000
             cloud = v.cloud[-stitch.POINTS:]
-            ground = v.ground if v.jpeg is None else stitch.pack_floor(*stitch.flat(st._picture(v), st._lens(v), v.hidden, v.stuck))
+            ground = v.ground if v.jpeg is None else stitch.pack_floor(*stitch.flat(st._picture(v), st._lens(v), v.hidden, v.stuck, st._stands(v)))
             f = io.BytesIO()
             np.savez(f, at=(v.at[pick] * 16).round().astype(np.uint16), what=v.what[pick], spot=spot.clip(-32000, 32000).round().astype(np.int16), sure=v.sure[pick],
                      xyz=(cloud[:, :3] * 1000).clip(-32000, 32000).round().astype(np.int16), bgr=cloud[:, 3:].clip(0, 255).round().astype(np.uint8),

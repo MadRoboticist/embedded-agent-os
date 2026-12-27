@@ -277,6 +277,22 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #simView { position: relative; }
 #simCanvas { display: block; width: 100%; height: 46vh; border-radius: 10px; background: #0d1014; touch-action: none; cursor: grab; }
 #mapWay { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
+#simView.drive #mapWay { bottom: 176px; }
+#mapDriveBtn { position: absolute; left: 8px; top: 46px; padding: 8px 12px; }
+#mapDriveBtn.on { background: #2b4a6b; }
+#mapDrive { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 10px 8px; pointer-events: none; background: linear-gradient(rgba(13,16,20,0), rgba(13,16,20,.8) 30%); border-radius: 0 0 10px 10px; }
+#mapDrive > * { pointer-events: auto; }
+#mapDrive .stick { width: 132px; height: 132px; margin: 0; flex: 0 0 auto; opacity: .92; }
+#mapDrive .stick.off { opacity: .45; }
+#mapDriveSpeed { text-align: center; }
+#mapDriveSpeed .step { width: 42px; height: 42px; margin: 4px 2px; font-size: 18px; }
+#mapDriveStop { width: 92px; height: 38px; }
+#mapDriveArms { display: grid; grid-template-columns: 48px 48px; gap: 4px; text-align: center; }
+#mapDriveArms .small { grid-column: 1 / 3; }
+#mapDrive .small { color: #e6edf3; text-shadow: 0 0 4px #000, 0 0 2px #000; }
+#mapDrive .small.err { color: #ff9b9b; }
+#mapDriveArms button { height: 44px; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#mapDriveMsg { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
 #mapWay span { flex: 1; font-size: 13px; }
 #mapWay button { min-width: 72px; padding: 10px 12px; }
 #mapShow { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 13px; }
@@ -593,16 +609,30 @@ body.help-open .wrap { display: none; }
       <div id="mapTags"></div>
       <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">From above</button><button class="mini" data-v="eyes">His camera</button></div>
       <span class="small" id="simEyes">His camera</span>
+      <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
+      <div id="mapDrive" style="display:none;">
+        <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
+        <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
+          <button class="mini bad" id="mapDriveStop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button></div>
+        <div id="mapDriveArms">
+          <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="-1" aria-label="Left arm, right stick left">&#9664;</button><button class="hold" data-arm="left" data-v="1" aria-label="Left arm, right stick right">&#9654;</button>
+          <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="1" aria-label="Right arm, right stick up">&#9650;</button><button class="hold" data-arm="right" data-v="-1" aria-label="Right arm, right stick down">&#9660;</button>
+        </div>
+        <div class="small" id="mapDriveMsg"></div>
+      </div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
     <div id="mapPanel">
       <div id="mapShow">
         <label><input type="checkbox" data-l="cone"> Camera view</label><input type="range" id="mapSolid" min="10" max="100" value="90" title="How solid the camera view is" aria-label="How solid the camera view is">
-        <label><input type="checkbox" data-l="floor"> Stitched floor</label>
+        <label><input type="checkbox" data-l="shape"> Photos in 3D</label>
+        <label><input type="checkbox" data-l="floor"> Floor</label>
+        <label><input type="checkbox" data-l="boxes"> Boxes</label>
         <label><input type="checkbox" data-l="dots"> Points</label>
         <label><input type="checkbox" data-l="near"> Close to him</label>
       </div>
       <div class="small" style="margin-top:6px;">Tap a free spot on the floor and he shows the way there. He drives it when you press Go. What he believes is around him. Faint means he isn't sure, a green edge means you told him. Drag a name to move it, tap it to correct it.</div>
+      <div class="small" id="mapGrow"></div>
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
       <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
       <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
@@ -3831,6 +3861,7 @@ function storedPhoneTab() {
 }
 function setPhoneTab(tab, save) {
   if (tab !== 'training' && tab !== 'controls' && tab !== 'people' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (typeof robotHolds === 'object') robotStopHold();        // a stick that is not on the screen can't be held
   phoneTabCurrent = tab;
   var b = document.body;
   var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-controls ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
@@ -3923,6 +3954,20 @@ function robotMsg(text, isErr) {
   var el = document.getElementById('robotMsg');
   el.innerText = text || '';
   el.className = 'small' + (isErr ? ' err' : '');
+  el = document.getElementById('mapDriveMsg');
+  el.innerText = text || '';
+  el.className = 'small' + (isErr ? ' err' : '');
+}
+var ROBOT_HOLDS = '#robotPanel button.hold, #mapDrive button.hold';
+// The same controls as on the Controls tab, over his map.
+function mapDriveShow(on) {
+  var box = document.getElementById('mapDrive'), btn = document.getElementById('mapDriveBtn');
+  if (on === undefined) on = box.style.display === 'none';
+  robotStopHold();
+  box.style.display = on ? '' : 'none';
+  btn.className = on ? 'mini on' : 'mini'; btn.innerText = on ? 'Hide controls' : 'Drive'; btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+  document.getElementById('simView').className = on ? 'drive' : '';
+  try { localStorage.setItem('mapDrive', on ? '1' : ''); } catch (e) {}
 }
 function robotPost(action, body) {
   return postJSON('/api/robot/' + action, body || {}).then(function(res) {
@@ -3931,9 +3976,11 @@ function robotPost(action, body) {
   });
 }
 function robotStickOff(off) {
-  var el = document.getElementById('robotStick');
-  if (off && el.letGo) el.letGo();
-  el.className = 'stick' + (off ? ' off' : / on/.test(el.className) ? ' on' : '');
+  ['robotStick', 'mapStick'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (off && el.letGo) el.letGo();
+    el.className = 'stick' + (off ? ' off' : / on/.test(el.className) ? ' on' : '');
+  });
 }
 function robotEstop() {
   robotStopHold();
@@ -3960,7 +4007,7 @@ function robotArmPowerSet(v) {
   robotPost('arm_power', {percent: +v}).then(done, function() { robotOffline(); done(); });
 }
 var robotDialBusy = false;   // the slider is being moved or saved, so polls must not reset it
-function robotDialShow(v) { document.getElementById('robotDialNum').innerText = v + ' / 14'; }
+function robotDialShow(v) { document.getElementById('mapDialNum').innerText = 'Speed ' + v; document.getElementById('robotDialNum').innerText = v + ' / 14'; }
 function robotDialDrag() { robotDialBusy = true; robotDialShow(document.getElementById('robotDial').value); }
 function robotDialStep(by) {
   var d = document.getElementById('robotDial');
@@ -3994,7 +4041,7 @@ function robotStale() {
   robotStopHold();
   document.getElementById('robotPads').innerText = '';
   robotStickOff(true);
-  [].forEach.call(document.querySelectorAll('#robotPanel button.hold, #robotArmBtn, #robotReleaseBtn, #wheelWake'), function(b) { b.disabled = true; });
+  [].forEach.call(document.querySelectorAll(ROBOT_HOLDS + ', #robotArmBtn, #robotReleaseBtn, #wheelWake'), function(b) { b.disabled = true; });
   robotErrUntil = 0;
   robotMsg('Nothing heard from him for ' + s + ' s, so this is not how he is now. This page keeps trying. If it stays like this, check the Wi-Fi and close other tabs of this page.', true);
 }
@@ -4043,10 +4090,10 @@ function renderRobot(s) {
     document.getElementById('robotDial').value = s.dial;
     robotDialShow(s.dial);
   }
-  var pad = document.querySelectorAll('#robotPanel button.hold');
+  var pad = document.querySelectorAll(ROBOT_HOLDS);
   for (var i = 0; i < pad.length; i++) pad[i].disabled = !!s.blocked;
   robotStickOff(!!s.drive_blocked);
-  stickHint(document.getElementById('robotStick'), rec && rec.suggest && (rec.suggestion || {}).aim);
+  ['robotStick', 'mapStick'].forEach(function(id) { stickHint(document.getElementById(id), rec && rec.suggest && (rec.suggestion || {}).aim); });
   var pull = s.steering && s.steering.forward.pull, line = document.getElementById('robotPull');
   line.style.display = pull === null || pull === undefined ? 'none' : '';
   if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
@@ -4212,11 +4259,12 @@ function stickHint(el, aim) {
   if (aim) { h.style.left = 50 + aim[1] * 31 + '%'; h.style.top = 50 - aim[0] * 31 + '%'; }
 }
 (function() {
-  stickMake(document.getElementById('robotStick'), function(id, el) {
+  ['robotStick', 'mapStick'].forEach(function(name) { stickMake(document.getElementById(name), function(id, el) {
     if (document.getElementById('robotDial').value === '0') robotMsg('His speed is 0, so his wheels hardly turn. Raise it below the stick.', true);
     robotStartHold(el, id);
-  }, robotStopHold);
-  var pad = document.querySelectorAll('#robotPanel button.hold');
+  }, robotStopHold); });
+  try { if (localStorage.getItem('mapDrive')) mapDriveShow(true); } catch (e) {}
+  var pad = document.querySelectorAll(ROBOT_HOLDS);
   for (var i = 0; i < pad.length; i++) {
     pad[i].addEventListener('pointerdown', function(e) { e.preventDefault(); robotStartHold(this, e.pointerId); });
     pad[i].addEventListener('contextmenu', function(e) { e.preventDefault(); });
@@ -4696,6 +4744,9 @@ function simChoose(which) {
   simMap = which === 'map';
   simShown = null; simTrail = []; simBuilt = simDrawn = ''; mapDrag = null; simRelease(); simOrbit.dist = simMap ? 4.6 : 3.4;
   [].forEach.call(document.querySelectorAll('#simWhich button'), function(b) { b.className = b.getAttribute('data-w') === which ? 'on' : ''; });
+  robotStopHold();
+  document.getElementById('mapDriveBtn').style.display = simMap ? '' : 'none';
+  if (!simMap) mapDriveShow(false);
   document.getElementById('mapPanel').style.display = simMap ? '' : 'none';
   document.getElementById('simPanel').style.display = simMap ? 'none' : '';
   document.getElementById('mapTags').style.display = simMap ? '' : 'none';
@@ -4937,12 +4988,19 @@ function mapRemove() {
   var m = rest[+n - 1];
   if (m && confirm('Delete the map "' + mapTitle(m) + '" with its ' + m.views + ' views and ' + m.things + ' things? This can\u2019t be undone.')) mapPost({action: 'map', do: 'remove', id: m.id});
 }
-function mapLayer(k) { return mapLayers[k] !== false; }
+// Points and boxes stand for what the photos show by themselves once they have a shape.
+function mapLayer(k) { return mapLayers[k] === undefined ? k !== 'dots' && k !== 'boxes' || !mapShaped() : mapLayers[k]; }
+function mapShaped() {
+  var o = simGl && simGl.sense;
+  return !!o && mapLayers.shape !== false && ['shape', 'fresh'].some(function(k) { return o.buf[k] && o.buf[k].n && o.tex[k]; });
+}
+function mapBoxes() { return mapLayer('boxes') || !mapShaped(); }
+function mapShow() { [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) { i.checked = mapLayer(i.getAttribute('data-l')); }); }
 (function() {
   try { mapLayers = JSON.parse(localStorage.getItem('mapLayers')) || {}; } catch (e) {}
   function keep() { simDrawn = ''; try { localStorage.setItem('mapLayers', JSON.stringify(mapLayers)); } catch (e) {} }
+  mapShow();
   [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) {
-    i.checked = mapLayer(i.getAttribute('data-l'));
     i.onchange = function() { mapLayers[i.getAttribute('data-l')] = i.checked; keep(); };
   });
   var solid = document.getElementById('mapSolid');
@@ -4963,7 +5021,7 @@ function senseStart() {
 }
 function senseBuffer(name, list) {
   var gl = simGl.gl, o = simGl.sense, b = o.buf[name] || (o.buf[name] = {id: gl.createBuffer()});
-  gl.bindBuffer(gl.ARRAY_BUFFER, b.id); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.DYNAMIC_DRAW); b.n = list.length / 6;
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.id); gl.bufferData(gl.ARRAY_BUFFER, list instanceof Float32Array ? list : new Float32Array(list), gl.DYNAMIC_DRAW); b.n = list.length / 6;
 }
 // kind: 0 a color for each corner, 1 a picture, 2 a picture whose black parts are left out
 function senseDraw(name, how, cam, model, kind, alpha, size, texture) {
@@ -5013,11 +5071,31 @@ function senseCone(size, back, img) {
   }
   senseBuffer(name, pic); senseBuffer(name + 'sides', sides); senseBuffer(name + 'lines', lines);
 }
+// Photos with a shape: "shape" is all that is fitted together, "fresh" what he has seen since.
+function shapeGet(name, v, how) {
+  var o = simGl.sense, now = Date.now(), here = simGl;
+  if (!v) {
+    if (o.buf[name] && o.buf[name].n && (name === 'shape' || !o.v.shapeBusy)) { o.buf[name].n = 0; o.v[name] = null; simDrawn = ''; mapShow(); }
+    return;
+  }
+  if (o.v[name] === v || o.v[name + 'Busy'] && now - o.v[name + 'Busy'] < 15000) return;
+  o.v[name + 'Busy'] = now;
+  fetch('/api/map/shape?v=' + v + how).then(function(r) { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(function(d) {
+    var head = new Uint32Array(d, 0, 2), at = new Int16Array(d, 8, head[0] * 5), faces = new Uint32Array(d, 8 + Math.ceil(head[0] * 10 / 4) * 4, head[1] * 3), list = new Float32Array(faces.length * 6);
+    for (var i = 0; i < faces.length; i++) {
+      var k = faces[i] * 5, n = i * 6;
+      list[n] = at[k] / 100; list[n + 1] = at[k + 1] / 100; list[n + 2] = at[k + 2] / 100; list[n + 3] = at[k + 3] / 16384; list[n + 4] = at[k + 4] / 16384;
+    }
+    senseImage(name, '/api/map/photos?v=' + v + how, function() { if (simGl !== here) return; senseBuffer(name, list); o.v[name] = v; o.v[name + 'Busy'] = 0; mapShow(); });
+  }).catch(function() { setTimeout(function() { o.v[name + 'Busy'] = 0; }, 1500); });
+}
 function senseUpdate(st) {
   if (!simGl.sense) simGl.sense = senseStart();
   var o = simGl.sense, now = Date.now(), s = st.stitch;
   if (!s) return;
-  if (mapLayer('floor') && s.floor && o.v.floor !== s.floor.v && now - (o.v.floorAt || 0) > 1500) {
+  var r = s.relief, grow = !r ? '' : r.note || (r.todo ? 'Working out what stands where in ' + r.todo + (r.todo === 1 ? ' new photo.' : ' new photos.') : '');
+  if (document.getElementById('mapGrow').innerText !== grow) document.getElementById('mapGrow').innerText = grow;
+  if (mapLayer('floor') && s.floor && o.v.floor !== s.floor.v && now - (o.v.floorAt || 0) > 700) {
     var f = s.floor;
     o.v.floorAt = now;
     senseImage('floor', '/api/map/floor?v=' + f.v, function() {
@@ -5026,6 +5104,7 @@ function senseUpdate(st) {
       senseBuffer('floor', [x, y, z, 0, 0, 0, X, y, z, 1, 0, 0, X, Y, z, 1, 1, 0, x, y, z, 0, 0, 0, X, Y, z, 1, 1, 0, x, Y, z, 0, 1, 0]);
     });
   }
+  if (s.relief && mapLayers.shape !== false) { shapeGet('shape', s.relief.v, ''); shapeGet('fresh', s.relief.fresh, '&fresh'); }
   if (!s.floor && o.buf.floor) { o.buf.floor.n = 0; o.v.floor = null; }
   if (mapLayer('dots') && o.v.dots !== s.points && now - (o.v.dotsAt || 0) > 2000) {
     o.v.dotsAt = now;
@@ -5245,10 +5324,14 @@ function simPicture(mode, x, y, w, h) {
   if (mode === simMode) simGl.eye = {cam: cam, at: eye, view: view, tan: [1 / lens[0], 1 / lens[5]]};
   simDrawMesh('floor', id);
   if (simMap && mapLayer('floor')) senseDraw('floor', 'TRIANGLES', cam, id, 2, 1);
+  if (simMap && mapShaped()) {       // seen from behind a wall is left out, so that one can look into the room
+    gl.enable(gl.CULL_FACE); senseDraw('shape', 'TRIANGLES', cam, id, 1, 1); senseDraw('fresh', 'TRIANGLES', cam, id, 1, 1); gl.disable(gl.CULL_FACE);
+  }
   if (simMap && mapLayer('dots')) senseDraw('dots', 'POINTS', cam, id, 0, 1, h * 0.035);
   // A wall is left out when it would stand between the viewer and the room.
   [eye[1] < size.room_l, eye[1] > 0, eye[0] > 0, eye[0] < size.room_w].forEach(function(show, n) { if (show && mode !== 'top' && !simGl.open) simDrawMesh('wall' + n, id); });
-  simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
+  var boxes = !simMap || mapBoxes();
+  if (boxes) simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
   gl.depthMask(false);
   simDrawMesh('trail', id, 0.8);
   if (mode !== 'eyes') { if (simMap) gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 0.9); gl.enable(gl.DEPTH_TEST); }       // on his map, also through what is before it
@@ -5272,7 +5355,7 @@ function simPicture(mode, x, y, w, h) {
     senseDraw(k + 'sides', 'TRIANGLES', cam, me, 0, 0.16 * solid); senseDraw(k + 'lines', 'LINES', cam, me, 0, 0.9);
     gl.depthMask(true); senseDraw(k, 'TRIANGLES', cam, me, 1, solid); gl.depthMask(false);
   });
-  simGl.things.forEach(function(t) { if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
+  simGl.things.forEach(function(t, n) { if (!boxes) { if (mapSel !== null && n < mapState.things.length && mapState.things[n].id === mapSel) simDrawMesh(t.key, id, 0.45); return; } if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
   gl.depthMask(true);
 }
 function simTurned(from, to, k) { var d = (to - from) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return from + d * k; }

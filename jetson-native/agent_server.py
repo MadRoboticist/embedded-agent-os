@@ -70,6 +70,7 @@ import robot_service
 import seek
 import simulator
 import awareness
+import relief
 import drive_to
 import map_share
 import robolink
@@ -214,6 +215,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/awareness":
             self._json(his_map())
+            return
+        if path in ("/api/map/shape", "/api/map/photos"):
+            with relief.RELIEF.lock:
+                data = (relief.RELIEF.files.get("fresh" if "fresh" in self.path else "whole") or (None, None))[path != "/api/map/shape"]
+            if data is None:
+                self._json({"ok": False, "error": "There is nothing yet."}, 404)
+            else:
+                self._send(200, data, "application/octet-stream" if path == "/api/map/shape" else "image/jpeg")
             return
         if path in ("/api/map/floor", "/api/map/points", "/api/map/eye"):
             st = awareness.MAP.stitch if awareness.MAP else None
@@ -1995,29 +2004,35 @@ def _until_he_sees(svc, cmd, spoken):
 
 def _seek_look():
     """What the detector sees in a picture taken now, or None. It is paused for motion, but here motion needs it."""
-    if VISION is None or not trt_detector.ram_ok_for_trt():
+    got = VISION.fresh_frame() if VISION is not None else None
+    if got is None:
+        SEEK_WHY[0] = "my camera gives no picture"
         return None
-    got = VISION.fresh_frame()
-    if got is None or got[0] == SEEK_FRAME[0]:
+    if got[0] == SEEK_FRAME[0]:
         return None                         # the same picture again says nothing about where he is now
+    if not trt_detector.running():
+        relief.NET.let_go()                 # its memory is needed here
     jpeg = vision_detector.small_jpeg(got[1], 640, 85)
-    trt_detector.resume_daemon()
-    res = trt_detector.detect_jpeg(jpeg, timeout=5.0)
-    if not res.get("ok"):
+    seen, why = trt_detector.look_moving(jpeg)
+    if seen is None:
+        if SEEK_WHY[0] != "my object detector doesn't work: " + why:
+            print("[seek] no look: %s" % why)
+        SEEK_WHY[0] = "my object detector doesn't work: " + why
         return None
     SEEK_FRAME[0] = got[0]
-    SCENE_GRAPH.update(res["detections"], frame_jpeg=jpeg)          # the boxes on the page
-    return res["detections"]
+    SCENE_GRAPH.update(seen, frame_jpeg=jpeg)          # the boxes on the page
+    return seen
 
 
 def _seek_told(text):
     """How it ended goes into the conversation, and the detector rests again while he may go on moving."""
+    trt_detector.need(0)
     if motion_priority.held():
         trt_detector.pause_daemon()
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
 
 
-SEEK_FRAME = [None]
+SEEK_FRAME, SEEK_WHY = [None], [""]
 
 
 def robot_plan_waiting():
@@ -2644,7 +2659,7 @@ def main():
         if user is not None:
             user.steering = awareness.MAP.steering
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
-    seek.start(lambda: robot_service.SERVICE, _seek_look, _seek_told, lambda: drive_to.DRIVE._room(False), lambda: awareness.MAP)
+    seek.start(lambda: robot_service.SERVICE, _seek_look, _seek_told, lambda: drive_to.DRIVE._room(False), lambda: awareness.MAP, lambda: SEEK_WHY[0])
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
     robolink.start(PORT, _robolink_frame)
     wifi.WIFI.changed.append(robolink.moved)

@@ -28,6 +28,7 @@ except ImportError:
     cv2 = np = None
 
 import eyes
+import relief
 import simulator
 
 FOLDER = os.path.join(simulator.ROOT, "stitch")
@@ -41,6 +42,7 @@ AGREE = 16                      # landmarks that must fit when he knows about wh
 SURE = 24                       # and when he has no idea
 POINTS = 400                    # of a view
 SHOW = 7000                     # points sent to the page
+EARLY_M = 1.8                   # floor of a view is shown this far until its depth is known
 BINS = 72                       # directions, for what hides the floor behind it
 
 
@@ -103,13 +105,18 @@ class Lens(object):
 ROWS, COLS = int(FAR / CELL), int(2 * SIDE / CELL)
 
 
-def flat(img, lens, hidden, stuck=None):
+def flat(img, lens, hidden, stuck=None, stands=None):
     """The floor in a picture as seen from above: (picture ROWS x COLS, how good each point is, 0 = not seen).
-    Row 0 is at the axle, the last one FAR ahead. hidden: distance of the first thing for each of BINS directions."""
+    Row 0 is at the axle, the last one FAR ahead. hidden: distance of the first thing for each of BINS directions.
+    stands: what is no floor, as a small picture. It is known for each point then, so hidden is not needed."""
     at = _flat_at(lens)
     x, y, good = at["x"], at["y"], at["good"].copy()
     out = cv2.remap(img, x, y, cv2.INTER_LINEAR)
-    good[at["far"] > np.asarray(hidden, np.float32)[at["bin"]]] = 0
+    if stands is None:
+        good[at["far"] > np.asarray(hidden, np.float32)[at["bin"]]] = 0
+    else:
+        big = cv2.resize(cv2.dilate(stands.astype(np.float32), np.ones((3, 3), np.uint8)), (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
+        good[cv2.remap(big, x, y, cv2.INTER_LINEAR) > 0.4] = 0
     if stuck is not None:                       # his own arms
         big = cv2.resize(stuck.astype(np.uint8), (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
         good[cv2.remap(big, x, y, cv2.INTER_NEAREST) > 0] = 0
@@ -144,6 +151,12 @@ def shadows(things):
         for k in range(int(math.floor((a - half + math.pi) / (2 * math.pi) * BINS)), int(math.floor((a + half + math.pi) / (2 * math.pi) * BINS)) + 1):
             out[k % BINS] = min(out[k % BINS], d - 0.15)
     return out
+
+
+def _inside(good):
+    """0 at the edge of what was seen, 1 a hand's width into it: no picture ends with a hard line on another."""
+    ok = np.pad((good > 0).astype(np.uint8), 1, "constant")
+    return np.clip(cv2.distanceTransform(ok, cv2.DIST_L2, 3)[1:-1, 1:-1] * CELL / 0.15, 0.02, 1).astype(np.float32)
 
 
 def _smooth(img, good, size):
@@ -209,10 +222,11 @@ def fit_floors(a, b, guess):
 class View(object):
     """cam: how the camera sits, for a view that another robot gave. None: it is his own, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
-    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground")
+    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape")
 
     def __init__(self):
         self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
+        self.deep, self.shape = None, None      # what relief.py says about it: the bare answer, and (what it was made with, the distances)
 
     def as_dict(self):
         return {"n": self.n, "pose": list(self.pose), "back": self.back, "size": list(self.size), "named": self.named, "cam": self.cam}
@@ -279,6 +293,7 @@ class Stitch(object):
             self.pairs = 0                  # of views that calibrate() has not seen yet
             self.version, self.points_version = getattr(self, "version", 0) + 1, getattr(self, "points_version", 0) + 1
             self._canvas, self._jpeg, self._dots, self._drawn = None, (None, None, None), (None, None), {}
+            self.key, self.tones, self.wrong, self._early = object(), {}, {}, 0     # another one for each map; brightness of the views; how many were drawn before their depth was known
             self.misfit = None              # how far the links are off on the whole, metres
             self.last = {}                  # camera -> its newest view
             if files and os.path.isdir(self.folder):
@@ -318,6 +333,7 @@ class Stitch(object):
                 with np.load(path + ".npz", allow_pickle=False) as z:
                     v.at, v.what, v.spot, v.sure, v.hidden, v.cloud = [z[k] for k in ("at", "what", "spot", "sure", "hidden", "cloud")]
                     v.stuck = z["stuck"] if "stuck" in z.files else None
+                    v.deep = z["deep"] if "deep" in z.files else None
                     if "floor" in z.files:
                         v.ground = z["floor"].tobytes(), z["seen"].tobytes()
                 if v.jpeg or v.ground:
@@ -349,6 +365,8 @@ class Stitch(object):
         out = dict((k, getattr(v, k)) for k in ("at", "what", "spot", "sure", "hidden", "cloud"))
         if v.stuck is not None:
             out["stuck"] = v.stuck
+        if v.deep is not None:
+            out["deep"] = v.deep
         if v.ground is not None:
             out["floor"], out["seen"] = [np.frombuffer(g, np.uint8) for g in v.ground]
         return out
@@ -357,9 +375,10 @@ class Stitch(object):
         if not os.path.isdir(self.folder):
             os.makedirs(self.folder)
         path = os.path.join(self.folder, "%d.npz" % n)
-        with open(path + ".tmp", "wb") as f:
+        tmp = "%s.%d.tmp" % (path, threading.get_ident())       # two threads write here
+        with open(tmp, "wb") as f:
             np.savez(f, **arrays)
-        os.replace(path + ".tmp", path)
+        os.replace(tmp, path)
 
     # ------------------------------------------------------------- views
 
@@ -380,6 +399,49 @@ class Stitch(object):
         v.flat = (self._lens(v).key, flat(gray, self._lens(v), v.hidden, v.stuck))
         return v
 
+    def shape_of(self, v):
+        """relief.Shape of a view, or None while it isn't known."""
+        if v.deep is None:
+            return None
+        lens, known = self._lens(v), v.sure > 0
+        made = (lens.key, int(known.sum()) // 12, len(v.cloud) // 60)
+        if v.shape is None or v.shape[0] != made:
+            q = np.concatenate([v.spot[known], v.cloud[:, :3]]).astype(float)
+            p, front = lens.pixels(q)
+            ok = front & (p[:, 0] > 0) & (p[:, 1] > 0) & (p[:, 0] < lens.w) & (p[:, 1] < lens.h)
+            z = (q[:, 1] - lens.ahead) * lens.ct - (q[:, 2] - lens.high) * lens.st
+            v.shape = made, relief.fit(v.deep, lens, np.concatenate([p, z[:, None]], 1)[ok], v.stuck)
+        return v.shape[1]
+
+    def _stands(self, v):
+        got = self.shape_of(v)
+        return None if got is None else ~got.floor
+
+    def set_depth(self, v, deep):
+        v.deep, v.shape, v.flat = deep, None, None
+        if os.path.exists(os.path.join(self.folder, "%d.npz" % v.n)):
+            self._write(v.n, self._arrays(v))
+        self._paint(v)                          # better than what was drawn before this was known
+
+    def set_seen(self, tones, wrong):
+        """What comparing all views has shown: their brightness, and parts of them where another one saw something in between."""
+        with self.lock:
+            new = sum(int((m & ~self.wrong[n] if n in self.wrong else m).sum()) for n, m in wrong.items())
+            if new > 40 or set(self.wrong) - set(wrong):
+                self.wrong, self._canvas = wrong, None
+                self.version += 1
+            off = max([abs(math.log(a / b)) for n, t in tones.items() for a, b in zip(t, self.tones.get(n, (1.0, 1.0, 1.0)))] or [0])
+            if off > 0.05:
+                self.tones, self._canvas = tones, None
+                self.version += 1
+
+    def redraw(self):
+        """The floor anew, if some of it was drawn before it was known what of it is floor."""
+        with self.lock:
+            if self._early and self._canvas is not None:
+                self._canvas = None
+                self.version += 1
+
     def _picture(self, v):
         return cv2.imdecode(np.frombuffer(v.jpeg, np.uint8), cv2.IMREAD_COLOR)
 
@@ -391,7 +453,7 @@ class Stitch(object):
                 img, good = unpack_floor(v.ground)
                 v.flat = (lens.key, (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), good))
             else:
-                v.flat = (lens.key, flat(cv2.cvtColor(self._picture(v), cv2.COLOR_BGR2GRAY), lens, v.hidden, v.stuck))
+                v.flat = (lens.key, flat(cv2.cvtColor(self._picture(v), cv2.COLOR_BGR2GRAY), lens, v.hidden, v.stuck, self._stands(v)))
             old = [o for o in self.views if o.flat is not None and o is not v]
             for o in old[:-60]:
                 o.flat = None               # they can be made again: memory is short
@@ -849,7 +911,12 @@ class Stitch(object):
                 v.sure[:] = 0
                 v.cloud = v.cloud[:0]
         out = []
+        real = set(l[:2] for l in links if l[4] != "moves")
         for a, b, p, info, how in links:
+            if how == "moves" and (a, b) not in real:       # perhaps the pictures tell more now
+                got = self.fit(by[a], by[b], p, True)
+                if got is not None and math.hypot(got[0][0] - p[0], got[0][1] - p[1]) < 0.4 and abs(turned(got[0][2] - p[2])) < 0.3:
+                    out.append((a, b) + got)
             if how != "moves":
                 got = self.fit(by[a], by[b], p, True)
                 if got is None:
@@ -908,7 +975,25 @@ class Stitch(object):
         if canvas is None:
             return
         lens = self._lens(v)
-        img, good = flat(self._picture(v), lens, v.hidden, v.stuck) if v.jpeg else unpack_floor(v.ground)
+        stands = self._stands(v)
+        if stands is None and v.deep is not None:
+            stands = np.ones((relief.KEPT, relief.KEPT), bool)          # he could not make out what is floor in it
+        elif stands is not None and v.n in self.wrong:
+            stands = stands | (cv2.resize(self.wrong[v.n].astype(np.uint8), (relief.KEPT, relief.KEPT), interpolation=cv2.INTER_NEAREST) > 0)
+        img, good = flat(self._picture(v), lens, v.hidden, v.stuck, stands) if v.jpeg else unpack_floor(v.ground)
+        if v.jpeg:
+            tone = self.tones.get(v.n)
+            if tone:
+                img = np.clip(img * np.array(tone, np.float32), 0, 255).astype(np.uint8)
+            if stands is None:                  # nobody knows yet what of it is floor: only what is right before him, and anything else is better
+                good = np.where(_flat_at(lens)["far"] < EARLY_M, good * 0.1, 0).astype(np.float32)
+        good = good * _inside(good)
+        with self.lock:
+            if v.jpeg and v.deep is None:
+                self._early += 1
+            firm = any(l[4] != "moves" and v.n in l[:2] for l in self.links)
+        if not firm:
+            good = good * 0.3                   # only his wheels say where this was
         x0, y0, cell, pic, best = canvas
         far = where(v.pose, np.array([[-SIDE, 0], [SIDE, 0], [-SIDE, FAR], [SIDE, FAR]], float))
         lo, hi = ((far.min(0) - (x0, y0)) / cell).astype(int) - 1, ((far.max(0) - (x0, y0)) / cell).astype(int) + 2
@@ -926,9 +1011,13 @@ class Stitch(object):
         good = cv2.warpAffine(good, m, size, flags=cv2.INTER_NEAREST)
         with self.lock:
             part, old = pic[lo[1]:hi[1], lo[0]:hi[0]], best[lo[1]:hi[1], lo[0]:hi[0]]
-            use = good > old
-            part[use] = np.maximum(img[use], 24)        # darker means: not seen
-            old[use] = good[use]
+            # The better one is shown, and where they are about equal one goes over into the other
+            k = np.clip(0.5 + 2.5 * (good - old) / np.maximum(good + old, 1e-9), 0, 1)
+            k[good <= 0] = 0
+            k = k[..., None]
+            use = good > 0
+            part[use] = np.maximum(part * (1 - k) + img * k, 24)[use]       # darker means: not seen
+            np.maximum(old, good, out=old)
             self._drawn[v.n] = v.pose
             self.version += 1
 
@@ -947,6 +1036,7 @@ class Stitch(object):
             w, l = [int(math.ceil(a / cell)) for a in hi - lo]
             with self.lock:
                 self._canvas, self._drawn = (float(lo[0]), float(lo[1]), cell, np.zeros((l, w, 3), np.uint8), np.zeros((l, w), np.float32)), {}
+                self._early = 0
             for v in views:
                 self._paint(v)
         with self.lock:
@@ -957,7 +1047,10 @@ class Stitch(object):
             if not len(rows):
                 return None
             a, b, c, d = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
-            part, version = pic[a:b, c:d].copy(), self.version
+            part, some, version = pic[a:b, c:d].copy(), best[a:b, c:d] > 0, self.version
+        # Narrow rays of floor were seen through gaps between things, or are the foot of a wall
+        n = max(3, int(0.28 / cell))
+        part[cv2.morphologyEx(np.pad(some.astype(np.uint8), n, "constant"), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n)))[n:-n, n:-n] == 0] = 0
         data = cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
         self._jpeg = (version, data, dict((k, round(float(n), 3)) for k, n in (("x", x0 + c * cell), ("y", y0 + a * cell), ("w", (d - c) * cell), ("l", (b - a) * cell))))
         return self._jpeg
