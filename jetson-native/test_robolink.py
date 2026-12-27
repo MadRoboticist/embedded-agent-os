@@ -344,6 +344,12 @@ check("without the app he stops", wait(lambda: d.state == "") and "lost the app"
 App.down = False
 going[0] = False
 
+# ---- in another network
+n, was = len(App.calls), robolink.TUNNEL.url
+robolink.TUNNEL._tries = 6
+robolink.moved()
+check("in another network: he looks at his tunnel, keeps it if it still works, and tells the app at once", wait(lambda: len(App.calls) > n and not robolink.TUNNEL._soon.is_set(), 4) and robolink.TUNNEL.url == was and robolink.TUNNEL._tries == 0, App.calls[n:])
+
 # ---- no door: through the app
 for c in App.calls:
     c[1].pop("ack", None)

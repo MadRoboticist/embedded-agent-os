@@ -680,6 +680,18 @@ body.help-open .wrap { display: none; }
         <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
       </div>
     </div>
+    <div class="setcard" id="wifiCard">
+      <strong>Wi-Fi</strong>
+      <div class="small" id="wifiNow" role="status"></div>
+      <div id="wifiList"></div>
+      <div style="margin-top:10px; font-size:13px; font-weight:600;">Add a network</div>
+      <div class="setrow"><label for="wifiName">Name<span class="small">Choose one in reach, or type one that he is to know for later</span></label><input id="wifiName" type="text" maxlength="32" list="wifiNear" autocomplete="off" autocapitalize="none" spellcheck="false"><datalist id="wifiNear"></datalist></div>
+      <div class="setrow"><label for="wifiKey">Key<span class="small">Leave it empty for an open network</span></label><input id="wifiKey" type="password" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <div class="setrow"><label for="wifiShow">Show the key while I type</label><input type="checkbox" id="wifiShow" onchange="document.getElementById('wifiKey').type = this.checked ? 'text' : 'password'"></div>
+      <div class="setrow"><label for="wifiHidden">It hides its name</label><input type="checkbox" id="wifiHidden"></div>
+      <button class="mini good" id="wifiSave" onclick="wifiSave()">Save</button> <button class="mini" id="wifiLook" onclick="wifiAct({do: 'look'}, this)">Look for networks</button>
+      <div class="small" style="margin-top:8px;">Saving doesn't disconnect him. He joins a known network by himself when he has none. Saved keys are never shown again.</div>
+    </div>
     <div class="setcard" id="linkCard">
       <strong>Robolink</strong>
       <div class="small" id="linkNow" role="status"></div>
@@ -4681,6 +4693,57 @@ function mapMapsTake(s) {
 function mapShareSet(what) {
   what.action = 'share'; what.do = 'set';
   mapPost(what);
+}
+// ---- The Wi-Fi networks he knows.
+var wifiSig = '', wifiBusy = false;
+function wifiTake(s) {
+  var on = (s.networks || []).filter(function(n) { return n.active; })[0], t, box = document.getElementById('wifiList'), near = document.getElementById('wifiNear');
+  if (s.busy) t = s.busy + ' If this page stops, open him in Robolink, or join the same Wi-Fi and use his new address.';
+  else t = (on ? 'On ' + on.ssid + (s.address ? ', ' + s.address : '') + '.' : s.cable ? 'On a cable, ' + s.address + '.' : s.error ? '' : 'On no Wi-Fi.') + (s.error && !(s.networks || []).length ? ' ' + s.error : '') + (s.note ? ' ' + s.note.replace(/^! /, '') : '');
+  if (!s.can && (s.networks || []).length) t += ' He may not change this yet. Restart the TX1 once, after that it works.';
+  document.getElementById('wifiNow').innerText = t;
+  document.getElementById('wifiSave').disabled = document.getElementById('wifiLook').disabled = !s.can || !!s.busy || wifiBusy;
+  var sig = JSON.stringify([s.networks, s.near, s.can, s.busy, wifiBusy]);
+  if (sig === wifiSig) return;
+  wifiSig = sig; box.innerText = ''; near.innerText = '';
+  (s.near || []).forEach(function(n) {
+    if (n.lock === 'other') return;
+    var o = document.createElement('option');
+    o.value = n.ssid; o.label = n.ssid + ', ' + wifiSignal(n.signal) + (n.lock ? '' : ', open'); near.appendChild(o);
+  });
+  (s.networks || []).forEach(function(n) {
+    var row = document.createElement('div'), name = document.createElement('label'), sub = document.createElement('span'), acts = document.createElement('span');
+    row.className = 'setrow'; name.innerText = n.ssid; sub.className = 'small'; acts.style.whiteSpace = 'nowrap';
+    sub.innerText = (n.active ? 'In use' : n.signal === null || n.signal === undefined ? 'Not in reach' : 'In reach') + (n.signal ? ', ' + wifiSignal(n.signal) : '') + (n.key ? '' : ', open') +
+      (n.personal ? '. Works only while somebody is logged in on his screen. Set its key here once more and it always works' : '');
+    name.appendChild(sub);
+    var add = function(text, f) { var b = document.createElement('button'); b.className = 'mini'; b.innerText = text; b.style.marginLeft = '4px'; b.disabled = !s.can || !!s.busy || wifiBusy; b.setAttribute('aria-label', text + ': ' + n.ssid); b.onclick = function() { f(b); }; acts.appendChild(b); };
+    if (!n.active && n.signal !== null && n.signal !== undefined || (!n.active && n.hidden)) add('Connect', function(b) {
+      if (confirm('Change to ' + n.ssid + ' now? He is gone for up to a minute, and at home this page then has another address. If it does not work he comes back to this network.')) wifiAct({do: 'connect', id: n.id}, b);
+    });
+    if (!n.key || n.key === 'wpa-psk') add('Set key', function() { document.getElementById('wifiName').value = n.ssid; document.getElementById('wifiHidden').checked = n.hidden; var k = document.getElementById('wifiKey'); k.value = ''; k.focus(); });
+    if (!n.active) add('Forget', function(b) { if (confirm('Forget ' + n.ssid + ' and its key?')) wifiAct({do: 'forget', id: n.id}, b); });
+    row.appendChild(name); row.appendChild(acts); box.appendChild(row);
+  });
+}
+function wifiSignal(v) { return v >= 65 ? 'strong' : v >= 40 ? 'medium' : 'weak'; }
+function wifiLoad() {
+  if (document.hidden || agentStopped || wifiBusy || !document.getElementById('wifiCard').offsetParent) return;
+  fetch('/api/wifi').then(function(r) { return r.json(); }).then(function(s) { if (!wifiBusy) wifiTake(s); }).catch(function() {});
+}
+setInterval(wifiLoad, 4000);
+function wifiAct(what, b) {
+  var was = b ? b.innerText : '';
+  wifiBusy = true;
+  if (b) { b.disabled = true; b.innerText = '...'; }
+  var done = function() { wifiBusy = false; if (b) { b.disabled = false; b.innerText = was; } };
+  return postJSON('/api/wifi', what).then(function(s) { done(); if (s.error) alert(s.error); wifiSig = ''; wifiTake(s); return s; }).catch(function(e) { done(); alert('He did not answer: ' + e); });
+}
+function wifiSave() {
+  var name = document.getElementById('wifiName'), key = document.getElementById('wifiKey'), hide = document.getElementById('wifiHidden');
+  if (!name.value) { name.focus(); return; }
+  if (!key.value && !confirm('Is ' + name.value + ' an open network, without a key?')) { key.focus(); return; }
+  wifiAct({do: 'save', ssid: name.value, key: key.value, hidden: hide.checked}, document.getElementById('wifiSave')).then(function(s) { if (s && !s.error) { name.value = key.value = ''; hide.checked = false; } });
 }
 // ---- Robolink, the tele-op app.
 var linkFilled = false;

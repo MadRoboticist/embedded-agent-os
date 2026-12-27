@@ -46,6 +46,7 @@ import robot_base
 import robot_service
 import stitch
 import weight_index
+import wifi
 
 BEAT_S = 600.0
 SOON_S = 5.0                # changes that come together are told together
@@ -225,7 +226,7 @@ def live():
                by={"joy": "the joystick", "xbox": "the Xbox controller"}.get(stat.get("source")) if stat.get("source") in ("joy", "xbox") else None,
                moving=bool(st.get("moving")), speed=int(round(100.0 * st.get("dial", 0) / robot_base.MAX_DIAL)), note=st.get("note") or "",
                arms="up_down", cameras=[c for c, on in (("front", GATE.frame("front", 0) is not None), ("back", GATE.frame("back", 0) is not None)) if on],
-               doing=doing(), way=[], mission=MISSION.words())
+               doing=doing(), wifi=wifi.WIFI.where()[0], ip_address=wifi.WIFI.where()[1], way=[], mission=MISSION.words())
     if d is not None and f and d.state == "going":
         out["way"] = [[round(v, 2) for v in stitch.add(f[1], (p[0], p[1], 0.0))[:2]] for p in d.show()["way"]]
     return out
@@ -524,6 +525,7 @@ class Tunnel(object):
         self.port, self.name, self.wanted, self.changed = port, name, wanted, changed
         self.url, self.note, self.why = None, "", ""        # why: how it failed last
         self._stop, self._again, self._proc = threading.Event(), threading.Event(), None
+        self._soon, self._tries = threading.Event(), 0
         self._thread = threading.Thread(target=self._run, name="robolink-tunnel")
         self._thread.daemon = True
 
@@ -537,6 +539,12 @@ class Tunnel(object):
         self._end()
 
     def poke(self):
+        self._again.set()
+
+    def moved(self):
+        """He is in another network: look at once whether the way still leads here, and don't sit out the wait after old failures."""
+        self._tries = 0
+        self._soon.set()
         self._again.set()
 
     def _end(self):
@@ -622,7 +630,8 @@ class Tunnel(object):
             if p.poll() is not None:
                 raise Problem("The tunnel ended: %s" % (last[-1][-120:] if last else "no reason given"))
             now = time.monotonic()
-            if found and now >= look:
+            if found and (now >= look or self._soon.is_set()):
+                self._soon.clear()
                 if self._through(found[0]):
                     bad, worked, look, self.note, self.why = 0, True, now + 60, "", ""
                     if not self.url:
@@ -638,7 +647,6 @@ class Tunnel(object):
         return worked
 
     def _run(self):
-        tries = 0
         while not self._stop.is_set():
             self._again.clear()
             if not self.wanted():
@@ -657,8 +665,8 @@ class Tunnel(object):
                 continue
             print("[robolink] %s" % self.note)
             self.why = self.note
-            tries = 0 if time.monotonic() - began > 600 else tries + 1
-            self._again.wait(min(900, 10 * 2 ** tries))             # they give out only so many addresses
+            self._tries = 0 if time.monotonic() - began > 600 else self._tries + 1
+            self._again.wait(min(900, 10 * 2 ** self._tries))             # they give out only so many addresses
 
 
 # ----------------------------------------------------------------- being known to the app
@@ -715,7 +723,7 @@ class Link(object):
         st = (svc.status().get("stat") if svc else None) or {}
         url = TUNNEL.url if TUNNEL else None
         # Without a door the app is the only one who can tell people that he is stopped
-        return {"door": {"url": url, "secret": GATE.secret} if url else None, "door_note": TUNNEL.why[:200] if TUNNEL and self.relay and not url else "", "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
+        return {"door": {"url": url, "secret": GATE.secret} if url else None, "door_note": TUNNEL.why[:200] if TUNNEL and self.relay and not url else "", "ip_address": wifi.WIFI.where()[1], "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
 
     def tell(self):
         """Raises Problem."""
@@ -982,6 +990,13 @@ def stop():
     for what in (MISSION, LINK, TUNNEL, GATE):
         if what is not None:
             what.stop()
+
+
+def moved():
+    """He is in another network."""
+    if TUNNEL is not None:
+        TUNNEL.moved()
+        LINK.wake()
 
 
 def state():

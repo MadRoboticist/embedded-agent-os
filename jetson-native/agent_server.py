@@ -72,6 +72,7 @@ import awareness
 import drive_to
 import map_share
 import robolink
+import wifi
 import faces
 import lidar
 import planner
@@ -232,6 +233,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/robolink":
             self._json(robolink.state())
+            return
+        if path == "/api/wifi":
+            self._json(wifi.WIFI.state())
             return
         if path == "/api/robot/log":
             svc = robot_service.SERVICE
@@ -398,6 +402,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/robolink":
             why = robolink.act(data) if "application/json" in (self.headers.get("Content-Type") or "") else "Content-Type must be application/json"
             self._json(dict(robolink.state(), **({"ok": False, "error": why} if why else {})))
+            return
+        if path == "/api/wifi":
+            why = wifi.WIFI.act(data) if "application/json" in (self.headers.get("Content-Type") or "") else "Content-Type must be application/json"
+            self._json(dict(wifi.WIFI.state(), **({"ok": False, "error": why} if why else {})))
             return
         if path == "/api/people":           # another web site open in the same browser can't send this type
             self._json(faces.PEOPLE.act(data) if faces.PEOPLE and "application/json" in (self.headers.get("Content-Type") or "") else {"ok": False, "error": "It is not running."})
@@ -2581,6 +2589,8 @@ def main():
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
     robolink.start(PORT, _robolink_frame)
+    wifi.WIFI.changed.append(robolink.moved)
+    wifi.WIFI.start()
     simulator.practice_in(awareness.MAP.for_simulator, awareness.MAP.resting)
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
