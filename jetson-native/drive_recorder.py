@@ -292,6 +292,7 @@ class DriveRecorder(object):
                 os.makedirs(d)
         self._upgrade()
         self._check_trained()
+        self._queue_again()
         self._tidy()
         self._want = bool(self.queued())
         self._thread = threading.Thread(target=self._run, name="drive-recorder")
@@ -329,6 +330,16 @@ class DriveRecorder(object):
             self._mark(p, "TRAINED", False)
         lora_trainer.set_aside_lora(INDEX)
         self._save(format=FORMAT)
+
+    def _queue_again(self):
+        """Once: the encoder of older versions failed on every picture, and drives that were queued were dropped for it."""
+        if self._settings.get("encoder_fixed"):
+            return
+        for p in self._paths():
+            if self._state(p) == "new" and "invalid n_embd" in self._result_of(p):
+                self._mark(p, "QUEUED", True)
+                self._result(p, "")
+        self._save(encoder_fixed=True)
 
     def _check_trained(self):
         """Older versions also marked drives as trained when the training was not kept. Without any adapter none of them is."""
@@ -916,6 +927,9 @@ class DriveRecorder(object):
                 if not er.get("ok"):
                     error = er.get("error") or "encoding failed"
                     bad.add(emb)
+                    if len(bad) >= 3 and not any(os.path.isfile(self._emb(f)) for x in picked for f in x[0]):
+                        # Not a bad picture: the encoder does not work. The drives are not to blame, so they stay queued.
+                        return {"ok": False, "later": True, "error": "the picture encoder does not work: %s" % error}
                     if os.path.exists(emb):
                         os.remove(emb)
             embs = [self._emb(f) for f in frames]

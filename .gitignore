@@ -1,4 +1,6 @@
 jetson-native/lora/tx1-lora-train
+jetson-native/lora/tx1-img-embed
+jetson-native/lora/.built
 jetson-native/__pycache__/
 jetson-native/detector/tx1-detect
 __pycache__/

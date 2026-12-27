@@ -123,6 +123,29 @@ with open(slow, "w") as f:
     f.write("#!%s\nimport os\nos.write(2, b\"print_info: EOG token = 2 '<|im_end|>'\\n\")\nos.kill(os.getpid(), 9)\n" % sys.executable)
 res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"))
 check("an encoder that was killed: said in words, and may be tried again", res.get("later") and "signal 9" in res["error"] and "free RAM" in res["error"] and "EOG" not in res["error"], res)
+with open(slow, "w") as f:
+    f.write("#!%s\nimport os\nos.write(2, b'tx1-img-embed error: invalid n_embd from base model')\nos._exit(1)\n" % sys.executable)
+res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"))
+check("the old encoder: he says what to do", not res["ok"] and "rebuild" in res["error"], res)
+here, calls = lora_trainer.HERE, []
+lora_trainer.HERE = os.path.join(TMP, "code")
+os.makedirs(os.path.join(lora_trainer.HERE, "lora"))
+for name in ("tx1_lora_train.cpp", "tx1_img_embed.cpp"):
+    open(os.path.join(lora_trainer.HERE, "lora", name), "w").close()
+with open(os.path.join(lora_trainer.HERE, "setup_lora_trainer.sh"), "w") as f:
+    f.write("echo x >> %s/builds; cat $(dirname $0)/lora/*_train.cpp $(dirname $0)/lora/*_embed.cpp | sha256sum | cut -d' ' -f1 > $(dirname $0)/lora/.built\n" % TMP)
+builds = lambda: len(open(TMP + "/builds").readlines()) if os.path.isfile(TMP + "/builds") else 0
+kept_bin, lora_trainer.img_embed_binary = lora_trainer.img_embed_binary, lambda: os.path.join(lora_trainer.HERE, "lora", "tx1-img-embed")
+seen = []
+for step in range(4):
+    if step == 3:
+        with open(os.path.join(lora_trainer.HERE, "lora", "tx1_img_embed.cpp"), "w") as f:
+            f.write("new")
+    lora_trainer._REBUILT[0] = step == 1        # step 1: still the same start
+    lora_trainer.rebuild_if_changed({"id": "x"})
+    seen.append(builds())
+check("a changed trainer is built by itself, and only then", seen == [1, 1, 1, 2], seen)
+lora_trainer.HERE, lora_trainer.img_embed_binary, lora_trainer._REBUILT[0] = here, kept_bin, True
 _, lora_trainer.base_model_path, lora_trainer.mmproj_path = real
 web_trainer.encode_image_embedding = fake_encode
 lora_trainer.run_training = fake_train
@@ -243,6 +266,19 @@ for n in range(2):
     rec._later = 0
     wait(lambda: len(tries) == 4 + 2 * n, 8)
 check("but not for ever", wait(lambda: "no longer queued" in rec.status()["note"], 8) and state()[-1] == "new" and len(tries) == 6, (rec.status()["note"], state(), len(tries)))
+tries[:] = []
+web_trainer.encode_image_embedding = lambda *a, **k: tries.append(1) or {"ok": False, "error": "broken"}
+rec._later = 0
+rec.act("queue", [rec.list()[0]["id"]])
+check("an encoder that fails on every picture: found out soon, and the drive stays queued", wait(lambda: "encoder does not work: broken" in rec.status()["note"], 8) and len(tries) == 3 and state()[-1] == "queued", (rec.status()["note"], len(tries)))
+rec.act("unqueue", [rec.list()[0]["id"]])
+rec._result(rec._paths()[-1], "Not trained: could not encode any camera frame: tx1-img-embed error: invalid n_embd from base model")
+rec._settings.pop("encoder_fixed", None)
+rec._queue_again()
+check("drives dropped by that fault are queued again, once", state()[-1] == "queued")
+rec.act("unqueue", [rec.list()[0]["id"]])
+rec._queue_again()
+check("and only once", state()[-1] == "new")
 web_trainer.encode_image_embedding = kept
 rec._later = 0
 rec.act("delete", [rec.list()[0]["id"]])

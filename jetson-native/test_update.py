@@ -246,7 +246,7 @@ try:
           and open(R + "/jetson-native/mine.txt").read() == "my edit\n", get().get("last"))
     write(R + "/jetson-native/mine.txt", "original\n")
     open(T + "/nosudo", "w").close()
-    check("without passwordless sudo scripts are refused", not get("/", {"pull": False, "scripts": ["speech"]})["ok"] and all(x["blocked"] for x in get()["scripts"] if x["id"] not in ("mega", "esp32")))
+    check("without passwordless sudo scripts are refused", not get("/", {"pull": False, "scripts": ["speech"]})["ok"] and all(x["blocked"] for x in get()["scripts"] if x["id"] not in ("mega", "esp32", "trainer")))
     check("but updates work", get("/", {"pull": True})["ok"] and wait(lambda: get().get("v") == "4"))
     # another branch, to try something out
     sh("git checkout -q -- . && git config --replace-all remote.origin.fetch +refs/heads/main:refs/remotes/origin/main", T + "/robot-base-controller")

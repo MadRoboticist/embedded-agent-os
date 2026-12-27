@@ -45,7 +45,7 @@ BOOT = "%d-%d" % (time.time(), os.getpid())
 # id: (label, command, needs sudo, suggested when one of these files changed)
 SCRIPTS = {
     "speech": ("Speech to text (first install)", ["bash", "setup_speech.sh"], True, ("setup_speech.sh", "vosk_compat.cpp")),
-    "trainer": ("Trainer (rebuild)", ["bash", "setup_lora_trainer.sh"], True,
+    "trainer": ("Trainer (rebuild)", ["bash", "setup_lora_trainer.sh"], False,
                 ("setup_lora_trainer.sh", "lora/tx1_lora_train.cpp", "lora/tx1_img_embed.cpp")),
     "detector": ("Object detector (rebuild)", ["bash", "setup_detector.sh"], True, ("setup_detector.sh", "detector/tx1_detect.cpp")),
     "mega": ("Mega firmware: flash the robot base", ["bash", os.path.join(BASE, "scripts", "flash_mega.sh")]

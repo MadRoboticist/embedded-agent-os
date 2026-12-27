@@ -20,6 +20,7 @@ import random
 import re
 import math
 import sys
+import hashlib
 import json
 import time
 import shutil
@@ -221,6 +222,38 @@ def auto_train_every():
     return _env_int("AGENT_AUTO_TRAIN_EVERY", 0)
 
 
+_REBUILT = [False]
+
+
+def rebuild_if_changed(job=None):
+    """Build the trainer and the picture encoder again when an update changed them. Once per start, whether it works or not, and only in a job: it takes minutes."""
+    here, binary = os.path.join(HERE, "lora"), img_embed_binary()
+    if not job or _REBUILT[0] or binary not in (os.path.join(here, "tx1-img-embed"), "/usr/local/bin/tx1-img-embed"):
+        return
+    _REBUILT[0] = True
+    try:
+        have = hashlib.sha256()
+        for name in ("tx1_lora_train.cpp", "tx1_img_embed.cpp"):
+            with open(os.path.join(here, name), "rb") as f:
+                have.update(f.read())
+        try:
+            with open(os.path.join(here, ".built")) as f:
+                if f.read().strip() == have.hexdigest():
+                    return
+        except (OSError, IOError):
+            pass
+        if job:
+            update_job(job, message="Getting ready, no training yet: building the new trainer, a few minutes...")
+        print("[train] the trainer has changed, building it")
+        log = os.path.join(TRAIN_DIR, "build.log")
+        os.makedirs(TRAIN_DIR, exist_ok=True)
+        with open(log, "wb") as f:
+            code = subprocess.call(["bash", os.path.join(HERE, "setup_lora_trainer.sh")], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=1800)
+        print("[train] building ended with %s, see %s" % (code, log))
+    except (OSError, IOError, subprocess.SubprocessError) as e:
+        print("[train] the trainer could not be built: %s" % e)
+
+
 def trainer_binary():
     cand = os.environ.get("TX1_LORA_TRAIN")
     if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
@@ -231,9 +264,9 @@ def trainer_binary():
         if os.path.isfile(f) and os.access(f, os.X_OK):
             found = f
             break
-    if found:
-        return found
     local = os.path.join(HERE, "lora", "tx1-lora-train")
+    if found and not (os.path.isfile(local) and os.access(local, os.X_OK) and os.path.getmtime(local) > os.path.getmtime(found) + 60):
+        return found
     if os.path.isfile(local) and os.access(local, os.X_OK):
         return local
     return None
@@ -1425,6 +1458,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason=""):
     wait_for_motion(job)
     if stop_requested(job):
         return _canceled_result(index_id)
+    rebuild_if_changed(job)
     binary = trainer_binary()
     if not binary:
         return {"ok": False, "error": "LoRA trainer not installed. Run: bash jetson-native/setup_lora_trainer.sh"}

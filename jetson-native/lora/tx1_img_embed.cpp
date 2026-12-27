@@ -8,6 +8,7 @@
 // Usage:
 //   tx1-img-embed --model <base.gguf> --mmproj <mmproj.gguf> --image <img.jpg> --out <emb.bin> [--threads 4]
 
+#include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
 
@@ -66,10 +67,16 @@ int main(int argc, char ** argv) {
 
     llama_backend_init();
 
-    // Load only vocab + hparams (n_embd) from the base model to save RAM on the 4 GB TX1.
+    // Not vocab_only: b5488 then leaves out n_embd as well, and mtmd needs it. With mmap the weights stay
+    // on disk, as nothing here reads them: plain CPU buffers, not a copy arranged for speed, and no GPU.
+    ggml_backend_dev_t no_devices[1] = { nullptr };
+    llama_model_tensor_buft_override plain[2] = { { ".*", ggml_backend_cpu_buffer_type() }, { nullptr, nullptr } };
     llama_model_params mparams = llama_model_default_params();
-    mparams.vocab_only = true;
+    mparams.use_mmap = true;
+    mparams.use_mlock = false;
     mparams.n_gpu_layers = 0;
+    mparams.devices = no_devices;
+    mparams.tensor_buft_overrides = plain;
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) {
         die("failed to load base model metadata from " + model_path);

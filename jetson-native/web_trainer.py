@@ -243,6 +243,7 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
 
     Returns {"ok": bool, "out": str, "n_tokens": int, "n_embd": int, "error": str|None}.
     """
+    lora_trainer.rebuild_if_changed(job)
     emb_bin = lora_trainer.img_embed_binary()
     if not emb_bin:
         return {"ok": False, "out": "", "error": "tx1-img-embed not installed"}
@@ -315,6 +316,8 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
                 (" (free RAM %d MB before, %d MB at the lowest)" % (free[0], min(free)) if free else "")
         else:
             why = (said or rest)[-1][-200:] if said or rest else "exit %s" % proc.returncode
+        if "invalid n_embd" in why:
+            why = "its old version is installed. The next training builds the new one. If this stays, try Trainer (rebuild) under Settings, Check for updates"
         print("[embed] %s: %s | %s" % (image_path, why, (proc.stderr_text or "").strip()[-600:]))
         return {"ok": False, "out": out_path, "error": why, "later": killed}
     info = {"ok": True, "out": out_path, "error": None}
