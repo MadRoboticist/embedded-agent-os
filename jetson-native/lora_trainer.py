@@ -2362,14 +2362,9 @@ def _rebuild_fix(spec):
 
     def worker(job):
         try:
-            if not local_only:
-                import agent_router
-                res = agent_router.fix_model(provider, prompt, bad_reply or "", index_id,
-                                             None, None, model=spec.get("model"), job=job)
-                if not res.get("ok"):
-                    update_job(job, state="error", error=res.get("error"),
-                               message=res.get("error") or "Fix model failed", result=res,
-                               finished=_now())
+            if not local_only:          # an API is only asked when somebody presses the button
+                why = "He was restarted before the API had been asked, so this fix was not made. Press Fix model again if you still want it."
+                update_job(job, state="error", error=why, message=why, finished=_now())
                 return
             if hint:
                 set_fix_batch_hint(focus_pairs=hint.get("focus_pairs"), new_count=hint.get("new_count"))

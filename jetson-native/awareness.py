@@ -34,7 +34,6 @@ REACH_M = 9.0                   # nothing is believed to be farther away
 MOVERS = ("person", "man", "woman", "child", "dog", "cat")
 MOVER_S = 45.0                  # they are forgotten after this
 ONCE_S = 600.0                 # what only the detector saw, and hardly, is forgotten after this
-LOOK_GAP_S = 20.0               # least time between looks of his own
 SAME = {"sofa": "couch", "settee": "couch", "loveseat": "couch", "television": "tv", "tv monitor": "tv", "tvmonitor": "tv", "monitor": "tv",
         "dining table": "table", "diningtable": "table", "coffee table": "table", "desk": "table", "potted plant": "plant", "pottedplant": "plant",
         "cardboard box": "box", "bookshelf": "shelf", "bookcase": "shelf", "man": "person", "woman": "person", "human": "person", "office chair": "chair"}
@@ -104,17 +103,17 @@ class Awareness(object):
         self._stop = threading.Event()
         self.busy, self.note = False, ""
         self._changed, self._saved, self._ticked, self._still_since, self._detected = False, 0.0, None, 0.0, 0.0
-        self._tried = 0.0
         self._empty()
         try:
             with open(PATH, encoding="utf-8") as f:
                 self.m.update(json.load(f))
+            self.m.pop("auto", None)        # older versions could look again by themselves, with an API
         except (OSError, ValueError, TypeError):
             pass
 
     def _empty(self):
         self.m = {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 0.05, "herr": 0.03}, "things": [], "walls": [], "wrong": [], "ratios": [],
-                  "next": 1, "auto": False, "looked": None, "watch": True}
+                  "next": 1, "looked": None, "watch": True}
 
     def _save(self, force=False):
         now = self._clock()
@@ -173,15 +172,6 @@ class Awareness(object):
                 self._see([{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]],
                             "on_floor": True, "sure": b.get("conf", 0.5) * 0.5} for b in self.tracks() if b.get("box")], [], 0.75, "detector")
             self._save()
-        if self.m["auto"] and still and not self.busy and self._away() and now - (self.m["looked"] or {}).get("t", 0) > LOOK_GAP_S \
-                and now - self._still_since > 2.0 and now - self._tried > LOOK_GAP_S:
-            self._tried = now
-            self.look()
-
-    def _away(self):
-        """Whether he stands somewhere else than at the last look."""
-        l, p = self.m["looked"], self.m["pose"]
-        return l is None or math.hypot(p["x"] - l["x"], p["y"] - l["y"]) > 0.7 or abs(_turned(p["h"] - l["h"])) > 0.6
 
     def _run(self):
         while not self._stop.wait(0.1):
@@ -428,8 +418,8 @@ class Awareness(object):
 
     # ------------------------------------------------------------- looking, with an API
 
-    def look(self, provider=None, asked=False):
-        """Show the camera picture to the API once, in the background. If the operator asks, the one from behind too."""
+    def look(self, provider=None):
+        """Show the camera picture to the API once, in the background, and the one from behind. Only when a person presses the button."""
         with self._lock:
             if self.busy:
                 return {"ok": False, "error": "He is looking already."}
@@ -443,7 +433,7 @@ class Awareness(object):
             self.busy, self.note = True, "Looking..."
             self.m["looked"] = dict(x=pose["x"], y=pose["y"], h=pose["h"], t=self._clock())
             views = [(jpeg, simulator.mount())]
-            behind = self.back() if self.back and asked else None
+            behind = self.back() if self.back else None
             if behind:
                 views.append((behind, simulator.mount(True)))
         t = threading.Thread(target=self._look, args=(provider, views, pose), name="awareness-look")
@@ -504,7 +494,7 @@ class Awareness(object):
         t.update(sure=1.0, missed=0, seen=self._clock())
 
     def correct(self, data):
-        """{"action": "set" | "right" | "gone" | "add" | "pose" | "auto" | "clear", ...}. Returns None or what is wrong."""
+        """{"action": "set" | "right" | "gone" | "add" | "pose" | "clear", ...}. Returns None or what is wrong."""
         action = data.get("action")
         with self._lock:
             t = [t for t in self.m["things"] if t["id"] == data.get("id")]
@@ -569,14 +559,12 @@ class Awareness(object):
                     p.update(x=x, y=y, err=0.1)
                 if h is not None:
                     p.update(h=_turned(h), herr=0.06)
-            elif action == "auto":
-                self.m["auto"] = data.get("on") is True
             elif action == "watch":
                 self.m["watch"] = data.get("on") is True
             elif action == "clear":
-                keep = self.m["ratios"], self.m["auto"], self.m["watch"]
+                keep = self.m["ratios"], self.m["watch"]
                 self._empty()
-                self.m["ratios"], self.m["auto"], self.m["watch"] = keep
+                self.m["ratios"], self.m["watch"] = keep
                 self.near.clear()
             else:
                 return "Unknown action."
@@ -735,7 +723,7 @@ class Awareness(object):
             things.sort(key=lambda t: t["distance"])
             return {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "auto": self.m["auto"], "watch": self.m["watch"], "by": self.by, "learned": len(self.m["ratios"]), "size": simulator.sizes(), "near": self.near.picture(), "close": self.close(), "close_words": self.close_words()}
+                    "watch": self.m["watch"], "by": self.by, "learned": len(self.m["ratios"]), "size": simulator.sizes(), "near": self.near.picture(), "close": self.close(), "close_words": self.close_words()}
 
 
 MAP = EYES = BACK_EYES = None
@@ -790,7 +778,7 @@ def request(data=None):
     data = data if isinstance(data, dict) else {}
     error = None
     if data.get("action") == "look":
-        res = MAP.look(data.get("provider"), True)
+        res = MAP.look(data.get("provider"))
         error = res.get("error")
     elif data.get("action") == "laser":
         error = lidar.SCANNER.change(data) if lidar.SCANNER else "The laser scanner is not running."

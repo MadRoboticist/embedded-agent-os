@@ -518,8 +518,8 @@ body.help-open .wrap { display: none; }
     <div id="mapPanel">
       <div class="small" style="margin-top:6px;">What he believes is around him. Faint means he isn't sure, a green edge means you told him. Drag a name to move it, tap it to correct it.</div>
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
-      <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Look around</button></div>
-      <div class="setrow"><label for="mapAuto">Look again after he has moved<span class="small">Sends one picture each time he stops somewhere new</span></label><input type="checkbox" id="mapAuto" onchange="mapPost({action: 'auto', on: this.checked})"></div>
+      <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
+      <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
       <div class="small" id="mapClose"></div>
       <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Red posts show what it measures. It does not stop him or steer him yet</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
@@ -626,6 +626,11 @@ body.help-open .wrap { display: none; }
     <button class="mini" id="apiModelUse" style="display:none" onclick="saveCustomApiModel()">Use</button>
     <span class="small" id="modelSelStatus"></span>
   </div>
+  <details id="apiUse" ontoggle="if (this.open) apiUseLoad()"><summary class="small">When an API is asked, and what was sent</summary>
+    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Fix output, Fix model, Auto-fill in the review list, or Ask to look around on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send.</div>
+    <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
+    <div id="apiUseList"></div>
+  </details>
     </div>
   <div id="updatePanel">
     <div class="row" style="margin:0; flex-wrap:wrap;">
@@ -679,7 +684,7 @@ body.help-open .wrap { display: none; }
     <button onclick="send('local')">Send</button>
     <button class="grok apiask" id="askApiBtn" onclick="send('api')">Ask API</button>
   </div>
-  <div class="small">Send uses the local model. The Ask button (or /api, /grok, /claude, /openai, /gemini, /openrouter, /base44) uses the selected API model.</div>
+  <div class="small">Send stays on the TX1. The Ask button (or a message that begins with /api, /grok, /claude, /openai, /gemini, /openrouter or /base44) sends your message, the recent conversation and usually a camera picture to that API.</div>
 </div>
 </div>
 <script>
@@ -752,14 +757,31 @@ function fillApiModelSelect() {
   });
   sel.value = current;
 }
+function apiUseLoad() {
+  var box = document.getElementById('apiUseList');
+  fetch('/api/api_use').then(function(r) { return r.json(); }).then(function(p) {
+    box.innerHTML = '';
+    if (!p.sent.length) box.innerText = 'Nothing sent since this list was added.';
+    p.sent.slice(0, 50).forEach(function(s) {
+      var d = document.createElement('div');
+      d.style.cssText = 'padding:5px 0; border-top:1px solid #2a313b; font-size:13px; overflow-wrap:anywhere;';
+      d.innerText = new Date(s.at * 1000).toLocaleString() + ' \u00b7 ' + s.api + (s.model ? ' (' + s.model + ')' : '') + '\n' + s.what + ' \u00b7 ' +
+        (s.pictures ? 'text and ' + s.pictures + (s.pictures === 1 ? ' picture' : ' pictures') : 'text only') + ', ' + s.kb + ' KB' + (s.ok === false ? ' \u00b7 failed' : s.ok ? '' : ' \u00b7 no answer yet');
+      box.appendChild(d);
+    });
+  }).catch(function() { box.innerText = 'The list could not be loaded.'; });
+}
 function updateApiLabels() {
   var btn = document.getElementById('askApiBtn');
-  if (btn) btn.innerText = 'Ask ' + providerLabel(apiSel.provider);
+  var api = providerLabel(apiSel.provider) + ' (API)';
+  if (btn) btn.innerText = 'Ask ' + api;
+  document.getElementById('mapGo').innerText = 'Ask ' + api + ' to look around';
+  document.getElementById('mapGoNote').innerText = 'Each press sends ' + providerLabel(apiSel.provider) + ' one picture from his camera, and one from the back camera if it works. Everything else on this page is worked out on the TX1.';
   var autos = document.querySelectorAll('.rqauto');
   for (var a = 0; a < autos.length; a++) {
-    if (!autos[a].disabled) autos[a].innerText = 'Auto-fill with ' + providerLabel(apiSel.provider);
+    if (!autos[a].disabled) autos[a].innerText = 'Auto-fill with ' + api;
   }
-  var txt = 'Using ' + providerLabel(apiSel.provider) + ' (' + apiSel.model + ')';
+  var txt = 'API: ' + providerLabel(apiSel.provider) + ' (' + apiSel.model + ')';
   var subs = document.querySelectorAll('.fixusing');
   for (var i = 0; i < subs.length; i++) subs[i].innerText = txt;
 }
@@ -1404,7 +1426,7 @@ function send(target, voiceWhat) {
         ctxNote = ' | ctx ' + res.context_messages + (res.context_messages === 1 ? ' msg' : ' msgs');
         setContextPill(res.context_messages);
       }
-      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote + ctxNote + (res.seconds >= 2 ? ' | ' + res.seconds + ' s' : '');
+      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote + ctxNote + (res.seconds >= 2 ? ' | ' + res.seconds + ' s' : '') + (res.sent ? ' | ' + res.sent : '');
       pending.appendChild(meta);
       if (res.auto_created_index) {
         var badge = document.createElement('span');
@@ -1478,7 +1500,7 @@ function showFixStrip(div, item) {
   strip.className = 'fixstrip';
   var note = document.createElement('span');
   note.className = 'small';
-  note.innerText = 'Have the selected API model fix it:';
+  note.innerText = 'Have an API fix it. This sends your message, his answer and a camera picture:';
   strip.appendChild(note);
   var buttons = [];
   [['output', 'Fix output'], ['model', 'Fix model']].forEach(function(spec) {
@@ -1491,7 +1513,7 @@ function showFixStrip(div, item) {
   });
   var using = document.createElement('span');
   using.className = 'fixusing';
-  using.innerText = 'Using ' + providerLabel(apiSel.provider) + ' (' + apiSel.model + ')';
+  using.innerText = 'API: ' + providerLabel(apiSel.provider) + ' (' + apiSel.model + ')';
   strip.appendChild(using);
   div.appendChild(strip);
   div._strip = strip;
@@ -2995,7 +3017,8 @@ function reviewCard(it) {
   row.className = 'rqactions';
   var auto = document.createElement('button');
   auto.className = 'grok rqauto';
-  auto.innerText = 'Auto-fill with ' + providerLabel(apiSel.provider);
+  auto.innerText = 'Auto-fill with ' + providerLabel(apiSel.provider) + ' (API)';
+  auto.title = 'Sends this picture to ' + providerLabel(apiSel.provider);
   auto.onclick = function(){ autofillReview(it.id, card); };
   var save = document.createElement('button');
   save.className = 'rqsave';
@@ -3123,7 +3146,7 @@ function autofillReview(id, card) {
       }
     })
     .catch(function(e){ reviewMsg(card, 'Auto-fill failed: ' + e, true); })
-    .then(function(){ if (btn) { btn.disabled = false; btn.innerText = 'Auto-fill with ' + providerLabel(apiSel.provider); } });
+    .then(function(){ if (btn) { btn.disabled = false; btn.innerText = 'Auto-fill with ' + providerLabel(apiSel.provider) + ' (API)'; } });
 }
 function labelReview(id, card) {
   var ta = card.querySelector('textarea');
@@ -4094,7 +4117,6 @@ function mapTake(st) {
   if (!simShown) simShown = JSON.parse(JSON.stringify(st));
   note.innerText = st.error || st.note || (st.things.length ? '' : 'His map is empty. Let him look around, or add a thing.');
   document.getElementById('mapGo').disabled = st.busy;
-  document.getElementById('mapAuto').checked = st.auto;
   laserTake(st.laser);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;

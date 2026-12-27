@@ -362,7 +362,7 @@ try:
     check("UI single Ask button", html.count('id="askApiBtn"') == 1 and "Ask Claude" not in html)
     check("UI two fix buttons", "['output', 'Fix output'], ['model', 'Fix model']" in html
           and "Fix output (Grok)" not in html and "Fix model (Grok)" not in html)
-    check("UI fix subtitle", "fixusing" in html and "'Using ' + providerLabel(apiSel.provider)" in html)
+    check("UI fix subtitle", "fixusing" in html and "'API: ' + providerLabel(apiSel.provider)" in html)
     check("UI API keys button and panel", 'id="apiKeysBtn"' in html and 'id="keysPanel"' in html
           and "type = 'password'" in html and "'/api/keys'" in html)
     check("UI keeps monitor, chats, exit", all(x in html for x in [

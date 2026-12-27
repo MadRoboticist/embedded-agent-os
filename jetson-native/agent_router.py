@@ -27,6 +27,7 @@ import urllib.request
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import api_use
 import chat_turns
 import weight_index
 import training_sets
@@ -1145,7 +1146,25 @@ def parse_overlays(text):
     return clean, overlays
 
 
+def _api_name(url):
+    """The API behind an address, for the list of what was sent."""
+    host = url.split("/")[2] if "://" in url else url
+    return next((p["label"] for p in PROVIDERS.values() if host in (p.get("url") or "")), "Base44")       # its address is set by the owner
+
+
 def _post_json(url, payload, headers=None, timeout=120):
+    """POST and return the parsed answer. To an API only if a person asked for it, see api_use.py."""
+    row = api_use.sending(url, json.dumps(payload), _api_name(url), LLAMA_URL)
+    try:
+        got = _post(url, payload, headers, timeout)
+    except BaseException:
+        api_use.ended(row, False)
+        raise
+    api_use.ended(row, True)
+    return got
+
+
+def _post(url, payload, headers=None, timeout=120):
     hdrs = {"Content-Type": "application/json"}
     if headers:
         hdrs.update(headers)
@@ -2368,7 +2387,17 @@ def ask_claude(text, detections=None, use_vision=False, history=None, image_jpeg
     return parse_overlays(raw_reply)
 
 
-def handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
+def handle_chat(text, *args, **kw):
+    """Full loop. Returns a dict suitable for JSON. Asks an API only if this message says so."""
+    named = dict(zip(("ask_grok_flag", "index_override", "detections", "history", "image_jpeg", "vlm_mode", "ask_claude_flag"), args), **kw)
+    if explicit_external_provider(text, *[named.get(k) for k in ("ask_grok_flag", "ask_claude_flag", "ask_api_flag", "provider")]) is None:
+        return _handle_chat(text, *args, **kw)
+    with api_use.asked("Your question in the chat") as sent:
+        got = _handle_chat(text, *args, **kw)
+        return dict(got, sent=api_use.in_words(sent))
+
+
+def _handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
                 history=None, image_jpeg=None, vlm_mode=None, ask_claude_flag=False,
                 grok_model=None, claude_model=None, model=None, ask_api_flag=False,
                 provider=None):
@@ -2677,6 +2706,18 @@ def _base44_text(result):
 
 
 def _post_json_text(url, payload, headers=None, timeout=120):
+    """The same, but the answer may be plain text."""
+    row = api_use.sending(url, json.dumps(payload), _api_name(url), LLAMA_URL)
+    try:
+        got = _post_text(url, payload, headers, timeout)
+    except BaseException:
+        api_use.ended(row, False)
+        raise
+    api_use.ended(row, True)
+    return got
+
+
+def _post_text(url, payload, headers=None, timeout=120):
     """POST JSON, return parsed JSON or the raw string body."""
     hdrs = {"Content-Type": "application/json"}
     if headers:
@@ -3275,7 +3316,8 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
 
     def worker(job):
         try:
-            res = fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model, job=job)
+            with api_use.asked("Fix model"):
+                res = fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model, job=job)
             if not res.get("ok"):
                 lora_trainer.update_job(job, state="error", error=res.get("error"),
                                        message=res.get("error") or "Fix model failed", result=res,
@@ -3325,9 +3367,11 @@ def supervised_fix(mode, provider, prompt, bad_reply, index_id=None, image_jpeg=
     else:
         model = None
     if mode == "output":
-        return fix_output(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model)
+        with api_use.asked("Fix output"):
+            return fix_output(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model)
     if mode == "model":
-        return fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model)
+        with api_use.asked("Fix model"):
+            return fix_model(provider, prompt, bad_reply, index_id, image_jpeg, detections, model=model)
     return {"ok": False, "error": "mode must be output or model"}
 
 

@@ -255,7 +255,7 @@ try:
     check("UI fix buttons present", "['output', 'Fix output'], ['model', 'Fix model']" in html
           and "Fix output (Grok)" not in html and "Fix model (Claude)" not in html)
     check("UI Saved as good", "Saved as good" in html)
-    check("UI single Ask button kept", 'id="askApiBtn"' in html and "'Ask ' + providerLabel(apiSel.provider)" in html
+    check("UI single Ask button kept", 'id="askApiBtn"' in html and "'Ask ' + api" in html
           and "Ask Claude" not in html)
 
     # ---- Python 3.6 AST

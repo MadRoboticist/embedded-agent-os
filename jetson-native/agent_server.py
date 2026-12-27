@@ -44,6 +44,7 @@ import weight_index
 import xbox_link
 import lora_trainer
 import agent_router
+import api_use
 import local_agent
 import chat_turns
 import conversation_store
@@ -290,6 +291,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/keys":
             self._json(agent_router.keys_status())
+            return
+        if path == "/api/api_use":
+            self._json({"ok": True, "sent": api_use.recent()})
             return
         if path == "/api/indices":
             self._json({"indices": index_summaries()})
@@ -1267,14 +1271,15 @@ def review_autofill(item_id, data):
     except Exception:
         used_model = model
     try:
-        text = agent_router.call_provider(
-            provider,
-            "You describe objects in camera images briefly and accurately.",
-            REVIEW_AUTOFILL_PROMPT,
-            image_jpeg=img,
-            max_tokens=200,
-            model=used_model,
-        )
+        with api_use.asked("Describe a picture in the review list"):
+            text = agent_router.call_provider(
+                provider,
+                "You describe objects in camera images briefly and accurately.",
+                REVIEW_AUTOFILL_PROMPT,
+                image_jpeg=img,
+                max_tokens=200,
+                model=used_model,
+            )
     except Exception as e:
         return {"ok": False, "error": "%s auto-fill failed: %s" % (agent_router._provider_label(provider), e),
                 "provider": provider, "model": used_model}, 502
@@ -2033,12 +2038,13 @@ def _boxes_seen():
 
 
 def _map_picture(provider, system, text, jpeg):
-    """One picture for his map, shown to the chosen API."""
+    """One picture for his map, shown to the chosen API. Only the button Look around leads here."""
     provider = agent_router.normalize_provider(provider) or agent_router.get_active_selection()[0]
     if not agent_router.provider_ready(provider):
         raise RuntimeError("%s has no API key yet. Add one under Settings." % agent_router.PROVIDERS[provider]["label"])
     model = agent_router.resolve_call_model(provider, with_image=True)
-    got = agent_router._extract_json_object(agent_router.call_provider(provider, system, text, image_jpeg=jpeg, max_tokens=2500, model=model, json_mode=True))
+    with api_use.asked("Look around, on his map"):
+        got = agent_router._extract_json_object(agent_router.call_provider(provider, system, text, image_jpeg=jpeg, max_tokens=2500, model=model, json_mode=True))
     if got is None:
         raise RuntimeError("%s did not answer with a map" % agent_router.PROVIDERS[provider]["label"])
     return got

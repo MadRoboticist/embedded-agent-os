@@ -227,7 +227,7 @@ grab, m.grab = m.grab, lambda: None
 check("no look without a picture", not m.look()["ok"] and len(asked) == n)
 m.grab = grab
 
-# ---- looking by himself only when that is on
+# ---- he never looks by himself
 reply[0] = {"things": []}
 run(1, (100, 0, 10))
 now[0] += 30
@@ -235,14 +235,11 @@ for _ in range(50):
     now[0] += 0.1
     m.tick()
 check("he never asks an API by himself", len(asked) == n)
-m.correct({"action": "auto", "on": True})
+m.m["auto"] = True                      # as an older version may have saved it
 for _ in range(300):
     now[0] += 0.1
     m.tick()
-    while m.busy:
-        time.sleep(0.002)
-check("switched on: once after he has moved", len(asked) == n + 1, len(asked) - n)
-m.correct({"action": "auto", "on": False})
+check("not even with the old setting", len(asked) == n and m.correct({"action": "auto", "on": True}) and "auto" not in m.state())
 
 # ---- the detector
 m.correct({"action": "clear"})
@@ -253,7 +250,7 @@ for _ in range(100):
     now[0] += 0.1
     m.tick()
 c = get("chair")
-check("the detector fills the map for free", near(c, 0.3, 2.2, 0.5) and c["by"] == "detector" and c["sure"] < 0.6 and len(asked) == n + 1, c)
+check("the detector fills the map for free", near(c, 0.3, 2.2, 0.5) and c["by"] == "detector" and c["sure"] < 0.6 and len(asked) == n, c)
 boxes[0] = []
 
 # ---- kept, and practiced in
