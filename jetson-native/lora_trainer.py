@@ -1764,8 +1764,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         update_job(job, message="Saving new LoRA weights (previous adapter backed up to .bak)...")
     dest, backup = install_lora(index_id, out_tmp)
     record_training_result(index_id, summary.get("loss_end"))
-    import practice
-    practice.trained(index_id, pairs)
+    if reason != "practice":            # that counts its own, without the old lessons it mixes in
+        import practice
+        practice.trained(index_id, pairs)
     if stop_requested(job):
         return _canceled_result(index_id)
     if job:

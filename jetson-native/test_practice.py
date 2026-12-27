@@ -61,7 +61,6 @@ def run_training(index, pairs=None, job=None, reason="", check=None, **kw):
         return {"ok": False, "rejected": True, "error": "new LoRA rejected: " + why}
     for p in pairs:
         know[p["prompt"]] = know.get(p["prompt"], 3.0) - 1.0
-    practice.trained(index, pairs)
     return {"ok": True, "index": index}
 
 
@@ -98,7 +97,7 @@ check("he goes on until everything is known or was practised enough", s["left"] 
 most = {}
 for k, v in practice._state()["general"].items():
     most[k.split("\n")[0][0] == "w"] = max(most.get(k.split("\n")[0][0] == "w", 0), v["n"])
-check("never without end", max(most.values()) <= 2 * practice.ROUNDS + 1 and len(rounds) < 60, (most, len(rounds)))
+check("never without end", max(most.values()) <= 2 * practice.ROUNDS + 1 and most[True] <= 2 * practice.WEB_ROUNDS + 1 and len(rounds) < 60, (most, len(rounds)))
 state = practice._state()["general"]
 one = {"prompt": "q1", "reply": "r", "kind": "good"}
 state[practice.key(one)] = {"n": practice.ROUNDS, "loss": 0.8, "stuck": False}

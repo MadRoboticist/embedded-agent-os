@@ -2130,7 +2130,6 @@ def idle_learn_tick(now=None):
     if operator_queued() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return "active"
     idle_learning.start(subject)
-    IDLE_STATE["last_kind"] = "pictures"
     return "started"
 
 
@@ -2199,7 +2198,6 @@ def maybe_idle_router_training(now=None):
         return False
     job = agent_router.start_idle_router_training(now=now)
     if job:
-        IDLE_STATE["last_kind"] = "router"
         IDLE_STATE["last_router_train_reason"] = reason
         IDLE_STATE["last_note"] = "Idle router training queued (%s)" % reason
         return True
@@ -2216,7 +2214,6 @@ def maybe_more_of_drives(now=None):
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health() or not rec.more():
         return False
-    IDLE_STATE["last_kind"] = "drives"
     return True
 
 
@@ -2229,17 +2226,51 @@ def maybe_practice(now=None):
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health() or not practice.start(now):
         return False
-    IDLE_STATE["last_kind"] = "lessons"
     return True
 
 
+def _turns_path():
+    return os.path.join(weight_index.INDEX_ROOT, "idle_turns.json")
+
+
+def _turn_of(kinds, last):
+    """The kinds in the order they get a chance: the one after the last comes first."""
+    names = [k for k, _ in kinds]
+    at = names.index(last) + 1 if last in names else 0
+    return kinds[at:] + kinds[:at]
+
+
 def use_idle_time(now=None):
-    """Start one thing to learn, if nothing is queued. What he was taught, the rest of his drives, new objects and the
-    router take turns, so that none keeps the others from their share. If one has nothing to do, it is the next one's turn."""
-    kinds = [("lessons", lambda: maybe_practice(now)), ("drives", lambda: maybe_more_of_drives(now)), ("pictures", lambda: idle_learn_tick(now) == "started"),
-             ("router", lambda: maybe_idle_router_training(now))]
-    last = [k for k, _ in kinds].index(IDLE_STATE["last_kind"]) + 1 if IDLE_STATE.get("last_kind") else 0
-    return any(run() for _, run in kinds[last:] + kinds[:last])
+    """Start one thing to learn, if nothing is queued: the queue always comes first. Practice, the router and web
+    training take turns. If one has nothing to do, it is the next one's turn. Practice is what he was taught and, every
+    other time, the rest of his drives. Whose turn it is survives a restart."""
+    if "turn" not in IDLE_STATE:
+        try:
+            with open(_turns_path()) as f:
+                got = json.load(f)
+            IDLE_STATE.update(turn=got.get("turn"), practiced=got.get("practiced"))
+        except (OSError, IOError, ValueError, AttributeError):
+            IDLE_STATE.update(turn=None, practiced=None)
+
+    def practice_turn():
+        for kind, run in _turn_of([("lessons", lambda: maybe_practice(now)), ("drives", lambda: maybe_more_of_drives(now))], IDLE_STATE["practiced"]):
+            if run():
+                IDLE_STATE["practiced"] = kind
+                return True
+        return False
+
+    for kind, run in _turn_of([("practice", practice_turn), ("router", lambda: maybe_idle_router_training(now)),
+                               ("web", lambda: idle_learn_tick(now) == "started")], IDLE_STATE["turn"]):
+        if run():
+            IDLE_STATE["turn"] = kind
+            try:
+                with open(_turns_path() + ".tmp", "w") as f:
+                    json.dump({"turn": kind, "practiced": IDLE_STATE["practiced"]}, f)
+                os.replace(_turns_path() + ".tmp", _turns_path())
+            except (OSError, IOError) as e:
+                print("[idle] can't save whose turn it is: %s" % e)
+            return True
+    return False
 
 
 def _idle_loop():

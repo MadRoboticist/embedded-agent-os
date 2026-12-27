@@ -171,7 +171,7 @@ def run(index_id, job):
         _note(index_id, batch, 2)                   # more of the same would not help much
         res.update(ok=True, kept=False, text="Practice for %s: not kept, because %s. His old weights stay." % (index_id, str(res.get("error")).replace("new LoRA rejected: ", "")))
     elif res.get("ok"):
-        _note(index_id, batch, 0, after[:len(batch)], learned=True)
+        _note(index_id, batch, 1, after[:len(batch)], learned=True)
         _note(index_id, tests, 0, after[len(batch):])
         now = _mean(after[:len(batch)])
         res["text"] = "Practiced %d lessons of %s: loss %.2f -> %.2f, he knows %d of them now. %d still to learn." % (

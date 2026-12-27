@@ -195,45 +195,45 @@ check("a deleted index is not trained", lora_trainer.build_samples("router", [
 lora_trainer.tokenize = orig_tok
 lora_trainer.run_training = orig_run
 
-# they take turns, and whichever has nothing to do leaves its turn to the other
-calls, does = [], {"pictures": True, "router": True}
+# they take turns, and whichever has nothing to do leaves its turn to the next
+calls, does = [], dict.fromkeys(["lessons", "drives", "router", "web"], True)
 
 
 def fake(kind, yes, no):
     def run(now=None):
         calls.append(kind)
-        if does[kind]:
-            agent_server.IDLE_STATE["last_kind"] = kind
         return yes if does[kind] else no
     return run
 
 
-real_two = agent_server.idle_learn_tick, agent_server.maybe_idle_router_training
-agent_server.idle_learn_tick, agent_server.maybe_idle_router_training = fake("pictures", "started", "nothing_new"), fake("router", True, False)
-agent_server.IDLE_STATE["last_kind"] = None
-for _ in range(4):
-    agent_server.use_idle_time()
-check("new objects and the router take turns", calls == ["pictures", "router"] * 2, calls)
-does["router"], calls[:] = False, []
-agent_server.use_idle_time()
-agent_server.use_idle_time()
-check("the router has nothing to do: objects again", calls == ["pictures", "router", "pictures"], calls)
-does.update(router=True, pictures=False)
-calls[:] = []
-agent_server.use_idle_time()
-agent_server.use_idle_time()
-check("nothing new to see: the router", calls == ["router", "pictures", "router"], calls)
-real_more, agent_server.maybe_more_of_drives = agent_server.maybe_more_of_drives, fake("drives", True, False)
-real_practice, agent_server.maybe_practice = agent_server.maybe_practice, fake("lessons", True, False)
-does.update(router=True, pictures=True, drives=True, lessons=True)
-agent_server.IDLE_STATE["last_kind"], calls[:] = None, []
-for _ in range(8):
-    agent_server.use_idle_time()
-check("what he was taught and the rest of his drives take their turns too", calls == ["lessons", "drives", "pictures", "router"] * 2, calls)
-agent_server.maybe_practice = real_practice
-agent_server.maybe_more_of_drives = real_more
-agent_server.IDLE_STATE["last_kind"] = None
-agent_server.idle_learn_tick, agent_server.maybe_idle_router_training = real_two
+def turns(n, *idle):
+    calls[:] = []
+    does.update((k, k not in idle) for k in does)
+    done = []
+    for _ in range(n):
+        agent_server.use_idle_time()
+        done.append(calls[-1])
+    return done
+
+
+NAMES = ["maybe_practice", "maybe_more_of_drives", "maybe_idle_router_training", "idle_learn_tick"]
+real_all = [getattr(agent_server, n) for n in NAMES]
+for name, f in zip(NAMES, [fake("lessons", True, False), fake("drives", True, False), fake("router", True, False), fake("web", "started", "nothing_new")]):
+    setattr(agent_server, name, f)
+got = turns(6)
+check("practice, router and web training take turns", got == ["lessons", "router", "web", "drives", "router", "web"], got)
+got = turns(4, "router")
+check("the router has nothing to do: the others go on", got == ["lessons", "web", "drives", "web"], got)
+got = turns(4, "web", "drives")
+check("so with web training, and practice without drives", got == ["lessons", "router"] * 2, got)
+check("nothing to do at all", not agent_server.use_idle_time() if does.update(dict.fromkeys(does, False)) is None else False)
+turns(2)
+for k in ("turn", "practiced"):
+    agent_server.IDLE_STATE.pop(k)                    # a restart
+got = turns(2)
+check("a restart doesn't begin with practice again", got == ["router", "web"], got)
+for name, f in zip(NAMES, real_all):
+    setattr(agent_server, name, f)
 
 
 class Rec(object):
