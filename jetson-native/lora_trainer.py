@@ -1784,16 +1784,26 @@ _SCHED_WORKER = [None]
 _SCHED_CV = threading.Condition(TRAIN_LOCK)
 
 
+def self_started(j):
+    """Whether he began this training himself, to use idle time. Everything the operator queued comes first."""
+    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental") or _is_idle_job(j))
+
+
+def _rank(j):
+    return (self_started(j), _job_level(j))
+
+
 def _order_locked():
-    """All waiting jobs in the order they run: by priority, except where the operator moved them ("place")."""
+    """All waiting jobs in the order they run: the operator's by priority, then his own, except where the operator moved them ("place")."""
     waiting = [j for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q)
                if j.get("state") == "queued" and not j.get("cancel_requested")]
+    waiting.sort(key=self_started)
     order = sorted([j for j in waiting if j.get("place") is not None], key=lambda j: j["place"])
     if not order:
         return waiting
     for j in waiting:
         if j.get("place") is None:          # came later: behind the last one that is as important
-            at = max([i + 1 for i, o in enumerate(order) if _job_level(o) <= _job_level(j)] or [0])
+            at = max([i + 1 for i, o in enumerate(order) if _rank(o) <= _rank(j)] or [0])
             order.insert(at, j)
     return order
 
@@ -1812,7 +1822,7 @@ def move_job(job_id, before=None):
         order.insert(len(order) if at is None else at, job)
         for i, j in enumerate(order):
             j["place"] = i
-        if _RUNNING_JOB[0] is not None:
+        if _RUNNING_JOB[0] is not None and (not self_started(_RUNNING_JOB[0]) or _RUNNING_JOB[0].get("place") is not None):
             _RUNNING_JOB[0]["place"] = -1       # in case it is paused and goes on later
         _SCHED_CV.notify_all()
     save_queue()
@@ -1874,9 +1884,19 @@ def submit_job(index_id, kind, runner, source=None, fields=None):
         if not _SHUTDOWN_EVENT.is_set():
             _PERSIST_FROZEN[0] = False
         _RUNNERS[job["job_id"]] = runner
-        if level == 0:
+        running = _RUNNING_JOB[0]
+        if self_started(running) and not self_started(job) and running.get("place") is None \
+                and not (level == 0 and running.get("kind") == "auto_incremental"):     # a fix makes that one needless
+            # He uses idle time only: what the operator queues does not wait for it. It goes on afterwards.
+            _queue_for_level(level).append(job)
+            job["message"] = "Queued"
+            if running.get("state") == "running" and not running.get("pause_requested"):
+                running["pause_requested"] = True
+                running["pause_reason"] = "directed"
+                running["message"] = "Pausing for what you queued..."
+                _kill_training_procs()
+        elif level == 0:
             _HIGH_Q.append(job)
-            running = _RUNNING_JOB[0]
             if running is not None and running.get("priority_level", 2) != 0                     and running.get("state") == "running":
                 if running.get("kind") == "web_learn":
                     running["pause_requested"] = True
@@ -1892,13 +1912,6 @@ def submit_job(index_id, kind, runner, source=None, fields=None):
         elif level == 1:
             _MED_Q.append(job)
             job["message"] = "Queued"
-            running = _RUNNING_JOB[0]
-            # A user-directed topic pauses a running idle-camera web job so it starts now.
-            if _is_idle_job(running) and running.get("state") == "running":
-                running["pause_requested"] = True
-                running["pause_reason"] = "directed"
-                running["message"] = "Pausing for your Learn topic..."
-                _kill_training_procs()
         else:
             _LOW_Q.append(job)
             job["message"] = "Queued"
@@ -1987,9 +2000,9 @@ def _scheduler_loop():
                        finished=_now())
         with _SCHED_CV:
             paused = (job.get("pause_requested") and not job.get("cancel_requested")
-                      and (job.get("kind") == "web_learn" or job.get("ram_preempt"))
+                      and (job.get("kind") == "web_learn" or job.get("ram_preempt") or self_started(job))
                       and not _SHUTDOWN_EVENT.is_set())
-            if paused and job.get("ram_preempt") and job.get("state") == "done" \
+            if paused and (job.get("ram_preempt") or self_started(job)) and job.get("state") == "done" \
                     and isinstance(job.get("result"), dict) and job["result"].get("ok"):
                 paused = False  # finished successfully just before the pause: nothing to resume
             if paused:
@@ -2000,14 +2013,14 @@ def _scheduler_loop():
                     job["ram_preempt"] = False
                     job["message"] = "Paused to free RAM for the camera detector - resumes when idle"
                 elif job.get("pause_reason") == "directed":
-                    job["message"] = "Paused for your Learn topic — will resume when higher-priority training is done"
+                    job["message"] = "Paused for what you queued. It goes on when that is done"
                 else:
                     job["message"] = "Paused for Fix model — will resume when queue is empty"
                 job["pause_reason"] = None
-                job["finished"] = None
+                job["finished"] = job["error"] = None
                 job.pop("finished_ts", None)
                 places = [j["place"] for j in _order_locked() if j.get("place") is not None]
-                if places and job.get("place") is None:
+                if places and job.get("place") is None and not self_started(job):
                     job["place"] = min(places) - 1
                 _queue_for_level(int(job.get("priority_level", 2) or 0)).insert(0, job)
             elif job.get("state") in ("queued", "running"):
@@ -2329,7 +2342,7 @@ def _spec_sort_key(item):
         seq = int(s.get("fifo_seq"))
     except (TypeError, ValueError):
         seq = i
-    return (max(0, min(2, lvl)), 0 if s.get("was_running") else 1, seq, i)
+    return (self_started(s), max(0, min(2, lvl)), 0 if s.get("was_running") else 1, seq, i)
 
 
 def _dedupe_key(s):
@@ -2880,7 +2893,7 @@ def _rebuild_router(spec):
     def worker(job):
         try:
             import agent_router
-            pairs = agent_router.router_training_pairs()
+            pairs = agent_router.build_router_training_pairs()
             res = run_training("router", pairs=pairs, job=job, reason="router auto training (restored)")
             if res.get("ok"):
                 agent_router.mark_router_examples_trained()

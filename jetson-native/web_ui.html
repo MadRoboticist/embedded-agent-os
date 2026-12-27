@@ -376,6 +376,10 @@ body.help-open .wrap { display: none; }
       <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
       <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
     </details>
+    <div class="row" style="margin:6px 0; flex-wrap:wrap;">
+      <button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button>
+      <span class="small">If he is connected but doesn’t drive. Takes about 3 seconds.</span>
+    </div>
     <div id="robotCtl">
       <div id="robotPad">
         <span></span><button class="hold" data-f="1" data-t="0">Fwd</button><span></span>
@@ -657,6 +661,35 @@ var modelSel = {grok: '', claude: ''};
 var apiSel = {provider: 'grok', model: 'grok-4.7', label: 'Grok'};
 var apiProviders = [];
 var agentStopped = false;
+// A browser keeps only about six connections to one address, for all its tabs together. A request that gets
+// no answer would hold one for minutes, and soon no button gets through while the page still shows the old
+// state. So none waits for long, and the same question is not asked again while it is still open.
+(function() {
+  var real = window.fetch, open = {};
+  if (!window.AbortController) return;
+  var within = function(ms, url, o) {
+    var c = new AbortController(), t = setTimeout(function() { c.abort(); }, ms);
+    var opts = {signal: c.signal};
+    for (var k in o || {}) opts[k] = o[k];
+    var end = function() { clearTimeout(t); };
+    return real.call(window, url, opts).then(function(r) {
+      // the time limit is for the whole answer
+      return r.blob().then(function(b) { end(); return new Response(b, {status: r.status, statusText: r.statusText, headers: r.headers}); });
+    }).catch(function(e) { end(); throw e; });
+  };
+  window.fetch = function(url, o) {
+    if (typeof url !== 'string' || (o && o.signal)) return real.call(window, url, o);
+    if (!o) {
+      if (!open[url]) {
+        var done = function() { delete open[url]; };
+        open[url] = within(url.indexOf('/api/robot/status') === 0 ? 4000 : 20000, url);
+        open[url].then(done, done);
+      }
+      return open[url].then(function(r) { return r.clone(); });
+    }
+    return /^\/api\/robot\/(estop|clear_estop|arm|disarm|move|arms|halt|resume|wake)$/.test(url) ? within(4000, url, o) : real.call(window, url, o);
+  };
+})();
 var refreshTimer = null;
 var modelSelBusy = {api: false};
 var CUSTOM = '__custom__';
@@ -1181,7 +1214,7 @@ function renderIdleLearn(s) {
   var info = document.getElementById('idleLearnInfo');
   if (info) {
     var bits = [];
-    if (s.idle_last) bits.push(s.idle_last);
+    if (s.idle_last) bits.push('Last' + (s.idle_last_at ? ', ' + relTime(s.idle_last_at) : '') + ': ' + s.idle_last);
     info.innerText = bits.join(' \u00b7 ');
   }
 }
@@ -1228,9 +1261,20 @@ function clearContext() {
     loadConversation(null, true);
   }).catch(function(){});
 }
+// The page itself changed on the robot since it was opened here: load the new one, but not in the middle of something.
+var pageIs = null;
+function pageCheck(v) {
+  if (!v) return;
+  if (pageIs === null) pageIs = v;
+  if (v === pageIs) return;
+  var a = document.activeElement, busy = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  if (document.hidden || busy || document.getElementById('msg').value.trim() || Object.keys(robotHolds).length || document.getElementById('updCover')) return;
+  location.reload();
+}
 function refresh() {
   if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
+    pageCheck(s.page);
     syncConversation(s);
     drawWaiting(s.chat_waiting || []);
     trainingPageLoad();
@@ -1713,7 +1757,10 @@ function relTime(ts) {
     last = now;
     if (same >= 4) again();
   }, 2000);
-  document.addEventListener('visibilitychange', function() { if (!document.hidden) again(); });
+  // A tab in the background gives its video connection back, see fetch above.
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) cam.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA='; else again();
+  });
 })();
 // The people he knows, see faces.py.
 var people = null, peopleSig = '', peopleBusy = false;
@@ -3262,7 +3309,27 @@ function robotOffline() {
   document.getElementById('robotPill').innerText = 'no answer from the TX1';
   document.getElementById('robotPill').className = 'pill warn';
 }
+// What the page shows must be how he is now. Without news for a few seconds it says so, and the buttons are off.
+var robotNews = Date.now(), robotOld = false;
+function robotStale() {
+  if (agentStopped || document.hidden) return;
+  var s = Math.round((Date.now() - robotNews) / 1000);
+  if (s < 5) return;
+  robotOld = true;
+  robotOffline();
+  robotStopHold();
+  document.getElementById('robotPads').innerText = '';
+  [].forEach.call(document.querySelectorAll('#robotPanel button.hold, #robotArmBtn, #robotReleaseBtn, #wheelWake'), function(b) { b.disabled = true; });
+  robotErrUntil = 0;
+  robotMsg('Nothing heard from him for ' + s + ' s, so this is not how he is now. This page keeps trying. If it stays like this, check the Wi-Fi and close other tabs of this page.', true);
+}
+setInterval(robotStale, 1000);
+function wheelWake() {
+  robotPost('wake').then(function(res) { if (res.ok) robotMsg(res.message); robotPoll(); wheelLogLoad(); }).catch(robotOffline);
+}
 function renderRobot(s) {
+  robotNews = Date.now();
+  if (robotOld) { robotOld = false; robotErrUntil = 0; }
   var st = s.stat || {};
   var pill = document.getElementById('robotPill');
   var panel = document.getElementById('robotPanel');
@@ -3278,6 +3345,7 @@ function renderRobot(s) {
   document.getElementById('robotClearBtn').style.display = st.estop ? '' : 'none';
   document.getElementById('robotResumeBtn').style.display = s.agent_paused ? '' : 'none';
   document.getElementById('robotFindBtn').style.display = s.fresh ? 'none' : '';
+  document.getElementById('wheelWake').disabled = !s.fresh || !(st.fw >= 12);
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
   var rec = s.record;
@@ -3288,7 +3356,7 @@ function renderRobot(s) {
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
       : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s');
-    document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. Are the wheels moving?' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
+    document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, press Wake wheelbase above.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }
   if (!robotArmPowerBusy && s.arm_power) {
@@ -3306,7 +3374,7 @@ function renderRobot(s) {
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
   document.getElementById('robotButton').innerText = s.button ? 'Joystick power button sent: ' + s.button : '';
   document.getElementById('robotPads').innerText = !s.fresh ? '' :
-    'Wheelbase ' + (st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : st.hold ? 'on, waiting for the stick to be released once' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
+    'Wheelbase ' + (st.asleep ? 'asleep, wakes when you drive' : st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : st.hold ? 'on, waiting for the stick to be released once' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
     (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
 }
 function wheelLogLoad() {
@@ -3387,8 +3455,12 @@ function robotStopHold(id) {
 }
 function robotStartHold(btn, id) {
   robotStopHold(id);
+  var waiting = 0;
   var go = function() {
-    robotSend(btn, true).then(function(res) { if (!res.ok) robotStopHold(id); }).catch(function() { robotStopHold(id); });
+    if (waiting > 1) return;            // slow Wi-Fi: more of them would only queue up
+    waiting++;
+    robotSend(btn, true).then(function(res) { waiting--; if (!res.ok) robotStopHold(id); })
+      .catch(function() { waiting--; robotStopHold(id); robotMsg('No answer from the TX1, so that did nothing.', true); });
   };
   robotHolds[id] = {btn: btn, timer: setInterval(go, 200)};
   go();
@@ -3403,7 +3475,7 @@ function robotStartHold(btn, id) {
     window.addEventListener(ev, function(e) { robotStopHold(e.pointerId); });
   });
   window.addEventListener('blur', function() { robotStopHold(); });
-  document.addEventListener('visibilitychange', function() { if (document.hidden) robotStopHold(); });
+  document.addEventListener('visibilitychange', function() { if (document.hidden) robotStopHold(); else { robotStale(); robotPoll(); } });
 })();
 robotPoll();
 // What he heard waits in the text box. voice is the item shown there or above it.

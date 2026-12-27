@@ -94,6 +94,29 @@ check("order, photos and drives survive a restart", [j["kind"] for j in back] ==
 for j in back:
     lt.remove_job(j["job_id"])
 check("an empty queue holds nothing back", not lt.queue_held())
+
+# ---- what he trains by himself uses idle time only
+active[0] = False
+wait(lambda: not lt.training_busy() or bool(go.set()))
+go.clear()
+n = len(ran)
+add("router", "router_train", source="router", index="router")
+wait(lambda: ran[n:] == ["router"])
+lt._kill_training_procs, was_kill = (lambda: go.set()), lt._kill_training_procs
+add("drive9", "drive_learn", package=["z"], index="driving")
+check("a queued drive interrupts his own training", wait(lambda: ran[n:] == ["router", "drive9"]), ran[n:])
+check("which waits, and keeps no error", names() == ["router"] and lt.scheduler_snapshot()[1][0]["error"] is None)
+lt._kill_training_procs = lambda: None
+add("photos9", "camera_set", index="vision_scene")
+add("object", "web_learn", source="idle_camera", index="vision_scene")
+add("fix9", "fix_model")
+check("the operator's come first, whatever kind", names() == ["fix9", "photos9", "router", "object"], names())
+for want in (["fix9"], ["photos9"], ["router"], ["object"]):
+    k = len(ran)
+    go.set()
+    wait(lambda: len(ran) > k)
+    check("then " + want[0], ran[k:] == want, ran[k:])
+lt._kill_training_procs = was_kill
 print("RESULT %d passed, %d failed" % (PASS, FAIL))
 sys.stdout.flush()
 os._exit(1 if FAIL else 0)

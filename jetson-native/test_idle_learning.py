@@ -42,6 +42,23 @@ il._write(studied={"coffee mug": time.time(), "helmet": time.time()})
 check("or nothing", il.guess(CAMERA) is None)
 il._write(studied={})
 
+# ---- first what he doesn't recognize
+il.trt_detector.available = lambda: True
+il.trt_detector.detect_jpeg = lambda j: {"detections": [{"label": "chair", "conf": 0.9, "box": [0, 0, 20, 20]}, {"label": "vase", "conf": 0.3, "box": [40, 40, 10, 10]}]}
+il.zoom_crop.crop_jpeg_region = lambda j, x, y, w, h: (b"CROP %d" % x, None)
+seen, says = [], {b"CROP 40": "oil lamp", CAMERA: "chairs, toolbox", b"CROP 25": "chair", b"DRIVE": "mailbox"}
+real_look, il._look = il._look, lambda jpeg: seen.append(jpeg) or says[jpeg]
+check("what the detector is unsure of comes first", il.guess(CAMERA) == "oil lamp" and seen == [b"CROP 40"], seen)
+il._write(studied={"oil lamp": time.time()})
+check("then what else he sees, without what it is sure of", il.guess(CAMERA) == "toolbox")
+il._write(studied={"oil lamp": time.time(), "toolbox": time.time()})
+check("then what he saw on his drives", il.guess(CAMERA, lambda: b"DRIVE") == "mailbox")
+check("and last what the detector knows", il.guess(CAMERA, lambda: None) == "chair")
+check("he stops looking when he is needed", il.guess(CAMERA, None, lambda: True) is None)
+il._look = real_look
+il.trt_detector.available = lambda: False
+il._write(studied={})
+
 # ---- pictures with captions
 pages = {}
 for n in range(9):
@@ -115,6 +132,30 @@ check("nothing is recorded twice", len(weight_index.load_examples(il.INDEX)) == 
 job = go("helmet", True)
 check("too few labeled pictures: no training", job["state"] == "failed" and len(batches) == 2 and "too few" in il.last()["text"], job)
 check("not looked for again soon", "helmet" in il._read()["studied"])
+knew = il._test
+il._test = lambda job, tests, trained: len(tests)
+job = il.start("coffee mug")
+end = time.time() + 10
+while job.get("state") not in ("done", "failed", "canceled") and time.time() < end:
+    time.sleep(0.02)
+check("what he knows already is not trained on", job["state"] == "done" and "right already" in job["message"] and len(batches) == 2, job)
+il._test = knew
+
+# a folder that an earlier version made as root doesn't stop him
+makedirs = os.makedirs
+
+
+def refuse(path, *a, **k):
+    if "/web_images/" in path:
+        raise PermissionError(13, "Permission denied", path)
+    return makedirs(path, *a, **k)
+
+
+web_trainer.os.makedirs = refuse
+got = web_trainer.fetch_images("one", count=2, slug="other")
+web_trainer.os.makedirs = makedirs
+check("a folder he may not write to is replaced", got["ok"] and "/web_images_2/other/" in got["images"][0]["path"], got)
+
 il._write(testing={"had": os.path.getmtime(LORA)})
 train(il.INDEX, [])
 il.undo_untested()

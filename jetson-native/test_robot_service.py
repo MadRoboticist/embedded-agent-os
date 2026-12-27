@@ -727,5 +727,58 @@ res = svc.reconnect()
 check("there, but not allowed", "ttyACM0" in res["error"] and "no permission" in res["error"] and "seen" not in res, res)
 usb_ports.find_mega = find
 check("connected", usb_ports.find_mega(lambda: True)["ok"])
+
+# ---- a wheelbase that went idle
+class Sleepy(FakeMega):
+    """As firmware 12 does: asleep it answers nothing useful, and the wake flag starts it again after a while."""
+    back = flag = 0
+
+    def send_drive(self, x, y, wake=False, **k):
+        if wake and not self.flag and self.back is not None:
+            self.st.update(connected=0, asleep=0)
+            self.back = time.monotonic() + 0.8
+        self.flag = wake
+        if self.back and time.monotonic() > self.back:
+            self.st["connected"], self.back = 1, 0
+        return FakeMega.send_drive(self, x, y, **k)
+
+
+mega = Sleepy()
+mega.st.update(fw=12, asleep=1)
+svc = robot_service.RobotService(base_factory=lambda port: mega, find_port=lambda: "fake").start()
+wait(lambda: svc.status()["fresh"])
+check("asleep and without control: not woken", not svc.move(1, 0, 0.5)["ok"] and mega.st["asleep"])
+check("taking control wakes it", svc.arm()["ok"] and wait(lambda: not mega.st["connected"]) and wait(lambda: mega.st["connected"]) and not mega.st["asleep"])
+mega.st.update(asleep=1)
+time.sleep(0.6)
+check("asleep is no reason to refuse", svc.status()["drive_blocked"] is None)
+res = svc.move(1, 0, 0.5)
+check("a drive button wakes it and says so", not res["ok"] and res["error"] == robot_service.ASLEEP and not svc.status()["moving"], res)
+wait(lambda: mega.st["connected"] and not mega.st["asleep"], 3)
+time.sleep(0.2)
+check("then it drives", svc.move(1, 0, 0.3)["ok"] and wait(lambda: (100, 0) in mega.sent))
+time.sleep(0.5)
+del mega.sent[:]
+mega.st.update(connected=0, asleep=1)
+time.sleep(0.2)
+res = svc.run_plan([{"forward": 1, "turn": 0, "left": None, "right": None, "seconds": 0.3, "speed": None, "say": "forward"}])
+check("a chat command waits until it is awake, then runs", res["ok"] and mega.st["connected"] and wait(lambda: (100, 0) in mega.sent), res)
+wait(lambda: not svc.status()["moving"])
+mega.back = None
+mega.st.update(connected=0, asleep=1)
+time.sleep(0.2)
+was, robot_service.WAKE_S = robot_service.WAKE_S, 0.7
+res = svc.run_plan([{"forward": 1, "turn": 0, "left": None, "right": None, "seconds": 0.3, "speed": None, "say": "forward"}])
+check("one that stays silent is reported", not res["ok"] and "does not answer" in res["error"], res)
+robot_service.WAKE_S = was
+mega.st.update(connected=1, asleep=0, x=40)
+time.sleep(0.2)
+check("no new session while he is driven", not svc.wake_wheels()["ok"])
+mega.st.update(x=0, fw=11)
+time.sleep(0.2)
+check("older firmware can't", "firmware" in svc.wake_wheels()["error"])
+log = open(os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")).read()
+check("sleep and waking are in the log", "asleep, left alone" in log and "asked to wake it" in log)
+svc.stop()
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))
 sys.exit(1 if FAIL else 0)

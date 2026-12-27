@@ -328,7 +328,7 @@ agent_server.trt_detector.is_user_active = lambda *a: False
 weight_index_health, agent_server.weight_index.llama_health = agent_server.weight_index.llama_health, lambda: True
 real_grab, agent_server._grab_camera_jpeg = agent_server._grab_camera_jpeg, lambda: b"jpeg"
 real_learning, started = (agent_server.idle_learning.guess, agent_server.idle_learning.start), []
-agent_server.idle_learning.guess = lambda jpeg: "coffee mug"
+agent_server.idle_learning.guess = lambda jpeg, *a: "coffee mug"
 agent_server.idle_learning.start = started.append
 agent_server.IDLE_STATE["last_look_ts"] = 0
 check("the idle tick studies his guess, not the picture", agent_server.idle_learn_tick() == "started" and started == ["coffee mug"], started)

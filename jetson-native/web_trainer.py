@@ -149,13 +149,16 @@ def fetch_images(query, count=6, slug=None, timeout=HTTP_TIMEOUT):
         return {"ok": False, "dir": "", "images": [], "error": "empty query"}
     count = max(1, min(12, int(count or 6)))
     folder_slug = _slugify(slug or q)
-    out_dir = os.path.join(_web_images_root(), folder_slug)
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-        if not os.access(out_dir, os.W_OK):
-            raise PermissionError(out_dir)
-    except PermissionError:
-        raise RuntimeError("He may not write to %s, which an earlier version made. Press Restart TX1 in Settings: starting up repairs that." % _web_images_root())
+    for root in (_web_images_root(), _web_images_root() + "_2"):       # an earlier version made the first one as root
+        out_dir = os.path.join(root, folder_slug)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            if os.access(out_dir, os.W_OK):
+                break
+        except PermissionError:
+            pass
+    else:
+        raise RuntimeError("He may not write to %s. Press Restart TX1 in Settings: starting up repairs that." % _web_images_root())
 
     params = urllib.parse.urlencode({
         "action": "query",

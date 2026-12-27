@@ -36,6 +36,7 @@ Python 3.6 compatible.
 import collections
 import json
 import os
+import random
 import re
 import shutil
 import threading
@@ -517,6 +518,16 @@ class DriveRecorder(object):
             open(f, "w").close()
         elif os.path.exists(f):
             os.remove(f)
+
+    def any_picture(self):
+        """A picture from some recorded drive, as he saw places that he isn't in now. None without drives."""
+        paths = self._paths()
+        for path in random.sample(paths, min(3, len(paths))):
+            names = [n for n in os.listdir(path) if n.endswith(".jpg")]
+            if names:
+                with open(os.path.join(path, random.choice(names)), "rb") as f:
+                    return f.read()
+        return None
 
     def queued(self):
         return [p for p in self._paths() if self._state(p) == "queued"]

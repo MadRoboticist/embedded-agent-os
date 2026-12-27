@@ -16,6 +16,7 @@ flags:
          Dropping it releases control.
   bit 2  clear: a rising edge clears an E-stop that USB latched, never a Guide one.
   bit 3  release: gives up autonomy, however it was granted
+  bit 4  wake: a rising edge starts a new session with the wheelbase (firmware 12)
 
 Mega -> TX1 status, about 5 Hz and on changes:
   STAT {"fw":4,"connected":1,"xbox":1,"joy":0,"autonomy":0,"estop":0,"estop_by":"",
@@ -53,6 +54,7 @@ FLAG_ESTOP = 0x01
 FLAG_ENABLE = 0x02
 FLAG_CLEAR = 0x04
 FLAG_RELEASE = 0x08
+FLAG_WAKE = 0x10
 ARM_STOP = 128
 
 
@@ -74,7 +76,7 @@ def clamp_int(value, lo, hi):
 
 
 def encode_drive_packet(seq, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False,
-                        enable=False, clear=False, release=False):
+                        enable=False, clear=False, release=False, wake=False):
     """Build one 10-byte TX1 -> Mega command.
 
     x and y are clamped to +/-USB_MAX_SPEED before they are packed as int8.
@@ -86,7 +88,8 @@ def encode_drive_packet(seq, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop
     l_b = clamp_int(l_arm, 0, 255)
     r_b = clamp_int(r_arm, 0, 255)
     flags = ((FLAG_ESTOP if estop else 0) | (FLAG_ENABLE if enable else 0)
-             | (FLAG_CLEAR if clear else 0) | (FLAG_RELEASE if release else 0))
+             | (FLAG_CLEAR if clear else 0) | (FLAG_RELEASE if release else 0)
+             | (FLAG_WAKE if wake else 0))
     body = bytes([seq_b, x_b, y_b, dial_b, l_b, r_b, flags])
     return bytes([SYNC0, SYNC1]) + body + bytes([xor_checksum(body)])
 
@@ -236,14 +239,14 @@ class RobotBase:
             return False
 
     def send_drive(self, x, y, dial=0, l_arm=ARM_STOP, r_arm=ARM_STOP, estop=False,
-                   enable=False, clear=False, release=False):
+                   enable=False, clear=False, release=False, wake=False):
         """Send one framed command. x/y are signed and clamped to +/-100."""
         self._dial = clamp_int(dial, 0, MAX_DIAL)
         self._l_arm = clamp_int(l_arm, 0, 255)
         self._r_arm = clamp_int(r_arm, 0, 255)
         pkt = encode_drive_packet(
             self.seq, x, y, self._dial, self._l_arm, self._r_arm, estop=estop,
-            enable=enable, clear=clear, release=release
+            enable=enable, clear=clear, release=release, wake=wake
         )
         self.seq = (self.seq + 1) & 0xFF
         return self._send(pkt)

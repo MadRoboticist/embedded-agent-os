@@ -43,6 +43,9 @@ REOPEN_S = 2.0
 MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in robot_language
 MIN_FIRMWARE = 4
 LOG_MAX = 200000
+WAKE_FIRMWARE = 12
+WAKE_S = 12.0              # waking the wheelbase takes about 3 s
+ASLEEP = "The wheelbase was asleep. I'm waking it, so try again in a few seconds."
 TAKEN_OVER = "You took over, so I'm waiting. Press Resume or say \"resume\" when I may move again."
 
 
@@ -87,6 +90,7 @@ class RobotService(object):
         self.dial = _env_int("ROBOT_DIAL", 0, 0, robot_base.MAX_DIAL)
         self._wheels = None         # (connected, drops, seconds the Mega runs) of the last status
         self._wheels_note = ""      # how the wheelbase was last lost
+        self._asleep = False
         self._told = 0              # status lines in a row with the wheels told to move
         self._replies = set()       # what the wheelbase has answered, and whether it was told to move
         self._button = ""               # what the joystick's power button sent last
@@ -112,6 +116,8 @@ class RobotService(object):
         self._estop_since = None   # unconfirmed E-stop request
         self._clear_until = 0.0
         self._release_until = 0.0
+        self._wake_until = 0.0     # the Mega is being asked to wake the wheelbase
+        self._unmoved = False      # told to move, but the camera's view doesn't change
         self._note = ""
 
     # ------------------------------------------------------------- thread
@@ -218,9 +224,14 @@ class RobotService(object):
             dial = self.dial
             if self._plan_step is not None and self._plan_step.get("speed") is not None:
                 dial = int(round(self._plan_step["speed"] * robot_base.MAX_DIAL))
+            waking = now < self._wake_until
+            if waking:
+                x = y = 0                   # the Mega ignores the request while anything is commanded
             args = dict(dial=dial, l_arm=self._arms.get("left", stopped)[0],
                         r_arm=self._arms.get("right", stopped)[0], estop=self._estop_since is not None,
                         enable=self._enable, clear=now < self._clear_until, release=now < self._release_until)
+            if waking:
+                args["wake"] = True
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
 
@@ -230,6 +241,15 @@ class RobotService(object):
             return
         on, drops, up = bool(stat.get("connected")), int(stat.get("drops") or 0), int(stat.get("up") or 0)
         old, self._wheels = self._wheels, (on, drops, up)
+        asleep = bool(stat.get("asleep"))
+        if asleep != self._asleep:
+            self._asleep = asleep
+            self._log(("asleep, left alone until someone wants to drive | " if asleep else "no longer asleep | ") + self._now())
+        rec = drive_recorder.RECORDER
+        unmoved = bool(rec is not None and rec.still)
+        if unmoved and not self._unmoved:
+            self._log("told to move, but the camera's view doesn't change | " + self._now())
+        self._unmoved = unmoved
         if "up" not in stat:            # older firmware
             why = "Lost." if old and old[0] and not on else None
         elif old and up < old[2]:
@@ -258,8 +278,8 @@ class RobotService(object):
         st = self._stat
         if not st:
             return "the Mega sends no status (%s)" % self._link
-        return "%s, %s in control, told %s, %s at speed %s, E-stop %s, held back %s, reply %s, %s valid, %s not, Mega up %s s" % (
-            "connected" if st.get("connected") else "NOT connected", st.get("source"), st.get("x"), st.get("y"), st.get("dial"),
+        return "%s%s, %s in control, told %s, %s at speed %s, E-stop %s, held back %s, reply %s, %s valid, %s not, Mega up %s s" % (
+            "connected" if st.get("connected") else "NOT connected", ", asleep" if st.get("asleep") else "", st.get("source"), st.get("x"), st.get("y"), st.get("dial"),
             "on" if st.get("estop") else "off", "yes" if st.get("hold") else "no", st.get("reply"), st.get("ctl_ok"), st.get("ctl_bad"), st.get("up"))
 
     def wheel_log(self, lines=60):
@@ -402,9 +422,31 @@ class RobotService(object):
     def _drive_blocked(self, now):
         """Why the wheels would not move, or None. The arms do not need the wheelbase."""
         p = self._blocked(now)
-        if p is None and not self._flag("connected"):
+        if p is None and not self._flag("connected") and not self._flag("asleep"):
             p = "The Mega is not connected to the wheelbase. %sThe arms still work." % (self._wheels_note and self._wheels_note + " ")
         return p
+
+    def _awake(self):
+        return self._flag("connected") and not self._flag("asleep") and time.monotonic() >= self._wake_until
+
+    def wake_wheels(self, wait=False):
+        """Start a new session with the wheelbase, as restarting the Mega does, but nothing else restarts."""
+        with self._lock:
+            now = time.monotonic()
+            p = self._link_problem(now)
+            if p is None and int(self._stat.get("fw") or 0) < WAKE_FIRMWARE:
+                p = "The Mega needs its newest firmware for that. Press Check for updates on the Settings page."
+            if p is None and max(abs(self._stat.get("x") or 0), abs(self._stat.get("y") or 0)):
+                p = "He is being told to move. Let go of the stick first."
+            if p:
+                return {"ok": False, "error": p}
+            if now >= self._wake_until:
+                self._log("asked to wake it | " + self._now())
+                self._motion = None
+                self._wake_until = now + 0.5
+        if wait and not self._wait(self._awake, WAKE_S):
+            return {"ok": False, "error": "The wheelbase does not answer. Is it switched on? The wheelbase log on the Controls page may tell more."}
+        return {"ok": True, "message": "The wheelbase is awake." if wait else "Waking the wheelbase. It takes a few seconds."}
 
     def _wait(self, test, timeout):
         self._wake.set()
@@ -555,6 +597,9 @@ class RobotService(object):
         if self._wait(lambda: self._confirmed and self._token == token, 1.0):
             with self._lock:
                 self._note = by
+                asleep = self._flag("asleep")
+            if asleep:
+                self.wake_wheels()
             return {"ok": True, "message": "I have control."}
         with self._lock:
             if self._token == token:
@@ -609,6 +654,9 @@ class RobotService(object):
         with self._lock:
             now = time.monotonic()
             p = self._drive_blocked(now)
+            if p is None and self._flag("asleep"):
+                self.wake_wheels()
+                p = ASLEEP
             if p:
                 return {"ok": False, "error": p}
             self._interrupt()
@@ -618,6 +666,12 @@ class RobotService(object):
 
     def run_plan(self, steps):
         """Run steps from robot_language one after another, replacing whatever is running."""
+        with self._lock:
+            asleep = self._drives(steps) and self._flag("asleep") and not self._drive_blocked(time.monotonic()) and not self._paused
+        if asleep:
+            res = self.wake_wheels(wait=True)
+            if not res["ok"]:
+                return res
         with self._lock:
             now = time.monotonic()
             p = self._drive_blocked(now) if self._drives(steps) else self._blocked(now)

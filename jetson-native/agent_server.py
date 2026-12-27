@@ -500,6 +500,8 @@ class Handler(BaseHTTPRequestHandler):
             res = svc.clear_estop()
         elif action == "reconnect":
             res = svc.reconnect()
+        elif action == "wake":
+            res = svc.wake_wheels()
         elif action == "arm":
             res = svc.arm()
         elif action == "disarm":
@@ -1932,11 +1934,22 @@ def note_activity():
     LAST_ACTIVITY_TS[0] = time.time()
 
 
+def page_version():
+    """Changes when web_ui.html does, so that a page that was opened before an update notices."""
+    try:
+        st = os.stat(WEB_UI_PATH)
+        return "%d-%d" % (st.st_mtime, st.st_size)
+    except OSError:
+        return ""
+
+
 def idle_status_fields():
     enabled = agent_router.get_idle_auto_learn()
     return {
         "idle_auto_learn": bool(enabled),
         "idle_last": idle_learning.last().get("text") or "",
+        "page": page_version(),
+        "idle_last_at": idle_learning.last().get("when") or 0,
         "idle_note": IDLE_STATE.get("last_note") or "",
     }
 
@@ -2016,6 +2029,12 @@ def _map_picture(provider, system, text, jpeg):
     return got
 
 
+def operator_queued():
+    """Whether anything trains or waits for it, drives that are queued but have no job yet included."""
+    rec = drive_recorder.RECORDER
+    return lora_trainer.training_busy() or bool(rec is not None and rec.queued())
+
+
 def idle_learn_tick(now=None):
     """One idle check: guess what is in view and study captioned web pictures of it (idle_learning.py).
 
@@ -2034,7 +2053,7 @@ def idle_learn_tick(now=None):
         return "user_active"
     if now - IDLE_STATE["last_look_ts"] < _env_float("AGENT_IDLE_LEARN_COOLDOWN", 180):
         return "cooldown"
-    if lora_trainer.training_busy():
+    if operator_queued():
         return "training"
     if not weight_index.llama_health():
         return "llama_down"
@@ -2042,12 +2061,15 @@ def idle_learn_tick(now=None):
     if not jpeg:
         return "no_frame"
     IDLE_STATE["last_look_ts"] = now
-    subject = idle_learning.guess(jpeg)
+    rec = drive_recorder.RECORDER
+    subject = idle_learning.guess(jpeg, rec.any_picture if rec else None,
+                                  lambda: time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or motion_priority.held() or operator_queued())
     if not subject:
         return "nothing_new"
-    if lora_trainer.training_busy() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
+    if operator_queued() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return "active"
     idle_learning.start(subject)
+    IDLE_STATE["last_kind"] = "pictures"
     return "started"
 
 
@@ -2101,11 +2123,13 @@ def maybe_idle_maintenance(now=None):
 
 
 def maybe_idle_router_training(now=None):
-    """Idle time: train the router first when it is due. Returns True if a job was queued."""
+    """Idle time: train the router when it is due. Returns True if a job was queued."""
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or lora_trainer.training_busy() or motion_priority.held():
+    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held():
+        return False
+    if not agent_router.get_idle_auto_learn():
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
         return False
@@ -2114,10 +2138,20 @@ def maybe_idle_router_training(now=None):
         return False
     job = agent_router.start_idle_router_training(now=now)
     if job:
+        IDLE_STATE["last_kind"] = "router"
         IDLE_STATE["last_router_train_reason"] = reason
         IDLE_STATE["last_note"] = "Idle router training queued (%s)" % reason
         return True
     return False
+
+
+def use_idle_time(now=None):
+    """Start one thing to learn, if nothing is queued. New objects and the router take turns, so that neither
+    keeps the other from its share. If one has nothing to do, it is the other's turn."""
+    pictures = lambda: idle_learn_tick(now) == "started"
+    router = lambda: maybe_idle_router_training(now)
+    first, second = (router, pictures) if IDLE_STATE.get("last_kind") == "pictures" else (pictures, router)
+    return first() or second()
 
 
 def _idle_loop():
@@ -2127,16 +2161,10 @@ def _idle_loop():
             maybe_resume_restored_queue()
         except Exception as e:
             IDLE_STATE["last_note"] = "Queue resume check error: %s" % str(e)[:120]
-        router_started = False
         try:
-            router_started = maybe_idle_router_training()
+            use_idle_time()
         except Exception as e:
-            IDLE_STATE["last_note"] = "Idle router check error: %s" % str(e)[:120]
-        if not router_started:
-            try:
-                idle_learn_tick()
-            except Exception as e:
-                IDLE_STATE["last_note"] = "Idle watcher error: %s" % str(e)[:120]
+            IDLE_STATE["last_note"] = "Idle learning error: %s" % str(e)[:120]
         try:
             maybe_idle_maintenance()
         except Exception:

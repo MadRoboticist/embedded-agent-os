@@ -3568,7 +3568,7 @@ def maybe_train_router(force=False):
 
     def worker(job):
         try:
-            pairs = router_training_pairs()
+            pairs = build_router_training_pairs()       # what is new and a balanced rest: an hour, not three
             res = lora_trainer.run_training("router", pairs=pairs, job=job, reason="router auto training")
             if res.get("ok"):
                 mark_router_examples_trained()
@@ -3660,14 +3660,14 @@ def _dataset_prompt_groups(exclude_norms):
 def build_router_training_pairs(max_pairs=24):
     """Balanced router batch: logged routes/corrections + real prompts from every index.
 
-    Logged routing examples come first (corrections and newer ones first), then
+    Logged routing examples come first (new ones, then corrections and newer ones), then
     prompts sampled round-robin across all non-router index datasets.
     """
     out = []
     seen = set()
     logged = [r for r in _router_records() if r.get("type") == "router_example" and not _own_choice(r)
               and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
-    logged.sort(key=lambda r: (1 if r.get("corrected") else 0, float(r.get("updated") or 0.0)), reverse=True)
+    logged.sort(key=lambda r: (0 if r.get("trained") else 1, 1 if r.get("corrected") else 0, float(r.get("updated") or 0.0)), reverse=True)
     logged_pairs = []
     for r in logged:
         norm = r.get("norm") or normalize_route_text(r.get("prompt"))

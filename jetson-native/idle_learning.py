@@ -4,7 +4,8 @@ He guesses what an object in front of his camera is, searches the web for that n
 pictures whose own title or caption says it. The guess only picks the subject: the picture he guessed
 from is never saved or trained on. If the guess was wrong, he still learns something true about
 another object. Some of the pictures are held out. New training is kept only if he then names and
-recognizes more of them than before, counted here without any big model.
+recognizes more of them than before, counted here without any big model. What he already gets right is
+not trained on.
 """
 import json
 import os
@@ -23,6 +24,7 @@ INDEX, SOURCE = "vision_scene", "idle_camera"
 AGAIN_S = 7 * 24 * 3600.0       # before he studies the same thing again
 PICTURES, LEAST, HELD_OUT = 10, 4, 2
 OLD_TESTS = 4                   # held-out pictures of earlier subjects, so he doesn't forget them
+SURE = 0.6                      # the detector's own confidence, from which it counts as recognized
 FILE = os.path.join(weight_index.INDEX_ROOT, "idle_learning.json")
 
 GUESS = ("List 1 to 3 concrete physical objects you can see in this camera image. "
@@ -83,20 +85,45 @@ def _look(jpeg):
         agent_router.LLM_LOCK.release()
 
 
-def guess(jpeg):
-    """Something he thinks he sees and hasn't studied lately, or None."""
+def _box(d):
+    """x, y, width and height of a detection in percent, or None."""
+    try:
+        x, y, w, h = [float(v) for v in d["box"]]
+        return x, y, w, h
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def guess(jpeg, elsewhere=None, stop=lambda: False):
+    """Something he thinks he sees and hasn't studied lately, or None.
+
+    What the detector doesn't recognize comes first: that is where he has most to learn. When the view has
+    nothing new, elsewhere() gives a picture from one of his drives. Things the detector is sure of come last.
+    """
     done, now = _read().get("studied") or {}, time.time()
-    fresh = lambda found: next((n for n in found if now - float(done.get(n) or 0) >= AGAIN_S), None)
     try:
         boxes = trt_detector.detect_jpeg(jpeg).get("detections") or [] if trt_detector.available() else []
     except Exception:
         boxes = []
     boxes = sorted(boxes, key=lambda d: -float(d.get("conf") or 0))
-    found = fresh([n for d in boxes for n in names(str(d.get("label") or ""))]) or fresh(names(_look(jpeg)))
-    if not found:
-        crop = zoom_crop.crop_jpeg_region(jpeg, 25, 25, 50, 50)[0]
-        found = fresh(names(_look(crop))) if crop else None
-    return found
+    sure = [n for d in boxes if float(d.get("conf") or 0) >= SURE for n in names(str(d.get("label") or ""))]
+    same = set(n.rstrip("s") for n in sure)
+    fresh = lambda found: next((n for n in found if now - float(done.get(n) or 0) >= AGAIN_S), None)
+    new = lambda found: fresh([n for n in found if n.rstrip("s") not in same])
+
+    def views():
+        for d in [d for d in boxes if float(d.get("conf") or 0) < SURE and _box(d)][:2]:
+            yield zoom_crop.crop_jpeg_region(jpeg, *_box(d))[0]
+        yield jpeg
+        yield zoom_crop.crop_jpeg_region(jpeg, 25, 25, 50, 50)[0]
+        yield elsewhere() if elsewhere else None
+    for view in views():
+        if stop():
+            return None
+        found = new(names(_look(view))) if view else None
+        if found:
+            return found
+    return fresh(sure)
 
 
 def start(subject):
@@ -173,6 +200,9 @@ def _round(job, subject):
     tests = new + old[-OLD_TESTS:]
     had = lora_trainer.current_lora(INDEX)
     before = _test(job, tests, "old" if had else None)
+    if before == len(tests):            # nothing to gain, and an hour of training to lose
+        _write(tests=(old + [t for t in new if t["q"] == NAME_IT])[-40:])
+        return "%s: he answered all %d test questions right already, so he goes on with something else." % (subject, len(tests))
 
     known = set((r.get("image_path"), r.get("prompt")) for r in weight_index.load_examples(INDEX))
     pairs = []

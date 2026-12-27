@@ -195,12 +195,60 @@ check("a deleted index is not trained", lora_trainer.build_samples("router", [
 lora_trainer.tokenize = orig_tok
 lora_trainer.run_training = orig_run
 
-# idle loop order: router before idle camera
-src = open(os.path.join(HERE, "agent_server.py")).read()
-loop = src.split("def _idle_loop():", 1)[1].split("\ndef ", 1)[0]
-check("idle loop checks router before idle_camera tick",
-      "maybe_idle_router_training()" in loop and loop.index("maybe_idle_router_training()") < loop.index("idle_learn_tick()")
-      and "if not router_started:" in loop)
+# they take turns, and whichever has nothing to do leaves its turn to the other
+calls, does = [], {"pictures": True, "router": True}
+
+
+def fake(kind, yes, no):
+    def run(now=None):
+        calls.append(kind)
+        if does[kind]:
+            agent_server.IDLE_STATE["last_kind"] = kind
+        return yes if does[kind] else no
+    return run
+
+
+real_two = agent_server.idle_learn_tick, agent_server.maybe_idle_router_training
+agent_server.idle_learn_tick, agent_server.maybe_idle_router_training = fake("pictures", "started", "nothing_new"), fake("router", True, False)
+agent_server.IDLE_STATE["last_kind"] = None
+for _ in range(4):
+    agent_server.use_idle_time()
+check("new objects and the router take turns", calls == ["pictures", "router"] * 2, calls)
+does["router"], calls[:] = False, []
+agent_server.use_idle_time()
+agent_server.use_idle_time()
+check("the router has nothing to do: objects again", calls == ["pictures", "router", "pictures"], calls)
+does.update(router=True, pictures=False)
+calls[:] = []
+agent_server.use_idle_time()
+agent_server.use_idle_time()
+check("nothing new to see: the router", calls == ["router", "pictures", "router"], calls)
+agent_server.idle_learn_tick, agent_server.maybe_idle_router_training = real_two
+
+
+class Rec(object):
+    drives = ["a drive"]
+
+    def queued(self):
+        return self.drives
+
+    def any_picture(self):
+        return None
+
+
+# drives wait in the queue, even before they have a job
+was_rec, agent_server.drive_recorder.RECORDER = agent_server.drive_recorder.RECORDER, Rec()
+real_need, agent_router.router_needs_idle_training = agent_router.router_needs_idle_training, lambda **k: (True, "test")
+agent_server.LAST_ACTIVITY_TS[0] = time.time() - 10000
+agent_server.IDLE_STATE["last_look_ts"] = 0
+end = time.time() + 5
+while lora_trainer.training_busy() and time.time() < end:
+    time.sleep(0.05)
+check("nothing of his own while drives are queued", not agent_server.maybe_idle_router_training() and agent_server.idle_learn_tick() == "training")
+agent_server.drive_recorder.RECORDER = was_rec
+real_pref, agent_router.get_idle_auto_learn = agent_router.get_idle_auto_learn, lambda: False
+check("Idle learning Off means the router too", not agent_server.maybe_idle_router_training())
+agent_router.get_idle_auto_learn, agent_router.router_needs_idle_training = real_pref, real_need
 
 
 print("\n%d passed, %d failed" % (PASS, FAIL))
