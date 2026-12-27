@@ -615,6 +615,18 @@ mega.st.update(connected=0, up=3)
 time.sleep(0.2)
 check("so is a Mega restart", svc._wheels_note == "The Mega restarted." and "last bytes 37FE" in log(), svc._wheels_note)
 
+mega.st.update(estop=0, autonomy=0, source="xbox", connected=1, up=9, x=0, y=0, reply="FE5402A0A13137")
+time.sleep(0.4)
+mega.st.update(x=80, reply="FE5402A8A1312F")
+time.sleep(0.4)
+told = [l for l in log().splitlines() if "new answer" in l and "reply FE5402A8A1312F" in l]
+check("a new answer of the wheelbase is logged once, with what it was told", len(told) == 1 and "xbox in control, told 80, 0" in told[0], told or log()[-600:])
+got = svc.wheel_log()
+check("the page can show the log and how it is now", got["ok"] and "told 80, 0" in got["now"] and "new answer" in got["lines"][-1], got)
+mega.st.update(before)
+mega.st.update(x=0, y=0)
+time.sleep(0.2)
+
 mega.wake = {"first": 0, "us": [120000, 5000, 286]}
 time.sleep(0.2)
 check("the power button's signal is shown and logged", svc.status()["button"] == "low 120 ms, high 5 ms, low 0.286 ms, then high" and "joystick line" in log(), svc._button)
@@ -658,6 +670,7 @@ for again in (False, True):
     s.stop(reset_base=again)
     if again:
         check("Restart robot: he stops first, then the Mega restarts", Port.did == [("flush",), ("dtr", False, [(0, 0)]), ("dtr", True, [(0, 0)])] and mega.ser is None, Port.did)
+        check("and what it was like before is in the log", "Restart robot was pressed |" in log())
     else:
         check("a plain exit doesn't restart the Mega", Port.did == [] and mega.ser is None, Port.did)
 

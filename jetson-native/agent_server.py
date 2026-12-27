@@ -203,6 +203,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/awareness":
             self._json(awareness.request())
             return
+        if path == "/api/robot/log":
+            svc = robot_service.SERVICE
+            self._json(svc.wheel_log() if svc else {"ok": False, "error": "The robot base is turned off."})
+            return
         if path == "/api/people":
             self._json(faces.PEOPLE.state() if faces.PEOPLE else {"ok": False, "error": "It is not running."})
             return

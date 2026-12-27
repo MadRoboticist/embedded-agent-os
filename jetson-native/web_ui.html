@@ -371,6 +371,11 @@ body.help-open .wrap { display: none; }
     <div class="small" id="robotMsg"></div>
     <div class="small" id="robotPads"></div>
     <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
+    <details id="wheelLog" ontoggle="wheelLogLoad()"><summary class="small">Wheelbase log</summary>
+      <div class="small">Look here before a restart when he doesn’t respond. The first line is how it is now.</div>
+      <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
+      <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
+    </details>
     <div id="robotCtl">
       <div id="robotPad">
         <span></span><button class="hold" data-f="1" data-t="0">Fwd</button><span></span>
@@ -3301,8 +3306,14 @@ function renderRobot(s) {
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
   document.getElementById('robotButton').innerText = s.button ? 'Joystick power button sent: ' + s.button : '';
   document.getElementById('robotPads').innerText = !s.fresh ? '' :
-    'Wheelbase ' + (st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
+    'Wheelbase ' + (st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : st.hold ? 'on, waiting for the stick to be released once' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
     (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
+}
+function wheelLogLoad() {
+  if (!document.getElementById('wheelLog').open) return;
+  fetch('/api/robot/log').then(function(r) { return r.json(); }).then(function(s) {
+    document.getElementById('wheelLogText').innerText = s.ok ? 'Now: ' + s.now + '\n\n' + s.lines.slice().reverse().join('\n') : s.error;
+  }).catch(function() { document.getElementById('wheelLogText').innerText = 'No answer from the robot.'; });
 }
 // The Xbox controller that the ESP32 is paired with. It connects to no other.
 var padSig = '', padWork = false;

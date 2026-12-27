@@ -87,6 +87,8 @@ class RobotService(object):
         self.dial = _env_int("ROBOT_DIAL", 0, 0, robot_base.MAX_DIAL)
         self._wheels = None         # (connected, drops, seconds the Mega runs) of the last status
         self._wheels_note = ""      # how the wheelbase was last lost
+        self._told = 0              # status lines in a row with the wheels told to move
+        self._replies = set()       # what the wheelbase has answered, and whether it was told to move
         self._button = ""               # what the joystick's power button sent last
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -125,6 +127,8 @@ class RobotService(object):
         """Stop the base and release the port. reset_base: and restart the Mega, as its reset button does."""
         with self._lock:
             self._release("Agent stopped")
+        if reset_base:
+            self._log("Restart robot was pressed | " + self._now())
         self._reset_base = reset_base
         self._quit.set()
         self._wake.set()
@@ -240,6 +244,33 @@ class RobotService(object):
         if why or old is None or on != old[0]:
             self._log("%s | %s | Mega up %s s, last bytes %s, reply %s, %s valid, %s not" % (
                 ("connected" + self._way(stat)) if on else "NOT connected", why or "-", up, stat.get("ctl_last"), stat.get("reply"), stat.get("ctl_ok"), stat.get("ctl_bad")))
+
+        # It can answer and still refuse to drive. Its answers may tell, so note each new one.
+        moving = on and max(abs(stat.get("x") or 0), abs(stat.get("y") or 0)) >= 30
+        self._told = self._told + 1 if moving else 0
+        key = (stat.get("reply"), moving)
+        if on and stat.get("reply") and key not in self._replies and self._told != 1 and len(self._replies) < 60:
+            self._replies.add(key)
+            self._log("new answer | " + self._now())
+
+    def _now(self):
+        """What the Mega tells the wheelbase, and what that says, for the log."""
+        st = self._stat
+        if not st:
+            return "the Mega sends no status (%s)" % self._link
+        return "%s, %s in control, told %s, %s at speed %s, E-stop %s, held back %s, reply %s, %s valid, %s not, Mega up %s s" % (
+            "connected" if st.get("connected") else "NOT connected", st.get("source"), st.get("x"), st.get("y"), st.get("dial"),
+            "on" if st.get("estop") else "off", "yes" if st.get("hold") else "no", st.get("reply"), st.get("ctl_ok"), st.get("ctl_bad"), st.get("up"))
+
+    def wheel_log(self, lines=60):
+        """The end of the log, after a line on how it is now."""
+        try:
+            with open(os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")) as f:
+                old = f.read().splitlines()[-lines:]
+        except OSError:
+            old = []
+        with self._lock:
+            return {"ok": True, "now": self._now(), "lines": old}
 
     @staticmethod
     def _way(stat):
