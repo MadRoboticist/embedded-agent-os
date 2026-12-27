@@ -39,7 +39,7 @@ keep_log() {
 # Run as root. What an earlier start with sudo left behind belongs to root, and the serial port,
 # microphone and camera need a group: without these an agent that runs as USER fails on them.
 access() {
-    local user="$1" home="$2" data="$3" group path
+    local user="$1" home="$2" data="$3" group path link disk
     [ "$user" != root ] && id "$user" > /dev/null 2>&1 || return 0
     for group in dialout audio video; do
         getent group "$group" > /dev/null || continue
@@ -52,7 +52,18 @@ access() {
         echo on > "$(readlink -f "$path")/../power/control"
         chown "$user" "$path/authorized"
     done 2> /dev/null
-    for path in "$data" "$(dirname "$SCRIPT_DIR")" "${ROBOT_BASE_REPO:-$(dirname "$(dirname "$SCRIPT_DIR")")/robot-base-controller}" "$home/.arduino15"; do
+    # Everything in his data folder is his, whoever made it and on whichever disk it is.
+    if [ -d "$data" ]; then
+        find "$data/" ! -user "$user" ! -name '*swapfile*' -exec chown -h "$user:" {} +
+        find "$data/" -type d ! -perm -u+rwx -exec chmod u+rwx {} +
+        disk="$(df --output=target "$data/" | tail -1)"
+        [ "$disk" != / ] || disk="$home"
+        find "$data/" -maxdepth 2 -type l | while IFS= read -r link; do      # folders of it that were moved elsewhere
+            path="$(readlink -f "$link")"
+            case "$path" in "$home"/*|"$disk"/*) [ ! -d "$path" ] || find "$path/" -xdev -user root ! -name '*swapfile*' -exec chown -h "$user:" {} + ;; esac
+        done
+    fi
+    for path in "$(dirname "$SCRIPT_DIR")" "${ROBOT_BASE_REPO:-$(dirname "$(dirname "$SCRIPT_DIR")")/robot-base-controller}" "$home/.arduino15" "$home/.cache/arduino"; do
         [ ! -d "$path" ] || find "$path/" -xdev -user root ! -name '*swapfile*' -exec chown -h "$user:" {} +
     done
 }

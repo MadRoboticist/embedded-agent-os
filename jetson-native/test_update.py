@@ -292,12 +292,23 @@ try:
         os.symlink("/etc/hostname", home + "/data/link")
         os.symlink(home + "/data", home + "/ssd-weights")
         write(T + "/bin/usermod", "#!/bin/bash\necho $@ >> %s/usermod\n" % T, 0o755)
+        # pictures that an earlier version saved, as somebody else, and a folder that was moved away
+        os.makedirs(home + "/data/web_images/old")
+        os.makedirs(home + "/elsewhere/kept")
+        os.chown(home + "/data/web_images", 12345, 12345)
+        os.chmod(home + "/data/web_images", 0o555)
+        os.symlink(home + "/elsewhere", home + "/data/moved")
+        os.symlink("/etc", home + "/data/system")
+        sh("chmod 755 %s" % T)
         before = os.stat("/etc/hostname").st_uid
         sh(run + "access-only nobody %s %s/ssd-weights" % (home, home))
         uid = lambda f: os.lstat(home + "/data/" + f).st_uid
         nobody = int(sh("id -u nobody"))
         check("files of root go back to the user", [uid(f) for f in ("speech_log.jsonl", "sub/x", "link", "tx1-swapfile")] == [nobody] * 3 + [0]
               and os.stat("/etc/hostname").st_uid == before)
+        can = sh("setpriv --reuid=%d --clear-groups bash -c 'mkdir %s/ssd-weights/web_images/idle-containers && echo yes'" % (nobody, home))
+        check("and he can save pictures again, whoever made the folder", can.strip() == "yes", can)
+        check("also in a folder that was moved away, but not in the system's", os.stat(home + "/elsewhere/kept").st_uid == nobody and os.stat("/etc").st_uid == 0)
         check("the user may use the serial port", "-aG dialout nobody" in open(T + "/usermod").read())
         sh("chown -R root %s" % R)
     if shutil.which("systemd-analyze"):
