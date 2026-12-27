@@ -127,6 +127,10 @@ with open(slow, "w") as f:
     f.write("#!%s\nimport os\nos.write(2, b'tx1-img-embed error: invalid n_embd from base model')\nos._exit(1)\n" % sys.executable)
 res = web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"))
 check("the old encoder: he says what to do", not res["ok"] and "rebuild" in res["error"], res)
+with open(slow, "w") as f:
+    f.write("#!%s\nimport os, time\nopen('%s/runs', 'a').write('%%d\\n' %% os.nice(0))\n\n" % (sys.executable, TMP))
+web_trainer.encode_image_embedding(os.path.join(TMP, "good.jpg"))
+check("the encoder is last in line for the processor", open(TMP + "/runs").read().split() == ["19"])
 here, calls = lora_trainer.HERE, []
 lora_trainer.HERE = os.path.join(TMP, "code")
 os.makedirs(os.path.join(lora_trainer.HERE, "lora"))

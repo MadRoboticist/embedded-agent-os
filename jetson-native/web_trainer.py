@@ -257,9 +257,10 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
         return {"ok": False, "out": "", "error": "image not found"}
     if not out_path:
         out_path = os.path.splitext(image_path)[0] + ".emb.bin"
-    threads = lora_trainer._env_int("AGENT_TRAIN_THREADS", 4)
+    threads = min(3, lora_trainer._env_int("AGENT_TRAIN_THREADS", 4))
+    # Last in line, and one core stays free: the commands to the wheels must not wait for this
     cmd = [
-        emb_bin,
+        "nice", "-n", "19", emb_bin,
         "--model", base_model,
         "--mmproj", mmproj,
         "--image", image_path,

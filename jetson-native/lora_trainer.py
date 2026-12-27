@@ -248,7 +248,7 @@ def rebuild_if_changed(job=None):
         log = os.path.join(TRAIN_DIR, "build.log")
         os.makedirs(TRAIN_DIR, exist_ok=True)
         with open(log, "wb") as f:
-            code = subprocess.call(["bash", os.path.join(HERE, "setup_lora_trainer.sh")], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=1800)
+            code = subprocess.call(["nice", "-n", "19", "bash", os.path.join(HERE, "setup_lora_trainer.sh")], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=1800)
         print("[train] building ended with %s, see %s" % (code, log))
     except (OSError, IOError, subprocess.SubprocessError) as e:
         print("[train] the trainer could not be built: %s" % e)
