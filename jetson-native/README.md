@@ -103,6 +103,8 @@ A noisy robot can drown out your voice. Do not rely on speech as the only way to
 
 A blue dot on the Settings tab means there is a software update. He looks on GitHub when he starts, whenever somebody opens the page or comes back to it, and every half hour, and installs nothing by himself.
 
+**Which version he runs:** he follows the `main` branch. Under **Settings**, *Version he runs* switches him to another branch on GitHub to try something out, and back to `main`. The robot base repo goes along if it has a branch of the same name, and is on `main` otherwise, so give both the same branch name. If the other version does not load, or stops within a minute, he goes back to the one before. When only the web page differs, updates and switches happen without a restart.
+
 **Restart robot** restarts his software and the Mega, the TX1 stays on. **Restart TX1** and **Shut down TX1** are at the bottom of the Settings page. Restart stops the agent cleanly, restarts the TX1, and the page comes back by itself when he runs again. Shut down stops the agent and switches the TX1 off cleanly. Use it before cutting the power. When he starts by himself at power on, the service does this and no password is needed; otherwise it takes `sudo` without a password.
 
 He also keeps control of the base when the page is closed, until **Release**, the Xbox or the joystick takes it back.

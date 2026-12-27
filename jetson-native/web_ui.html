@@ -576,6 +576,11 @@ body.help-open .wrap { display: none; }
     </div>
     <div class="small" id="updLast"></div>
     <div id="updBody"></div>
+    <div class="row" id="updBranchRow" style="margin:10px 0 0; flex-wrap:wrap; display:none;">
+      <label class="small" for="updBranch">Version he runs</label>
+      <select id="updBranch" onchange="updateBranch()" style="flex:0 1 auto; min-width:0; max-width:100%;"></select>
+      <span class="small" id="updBranchNote"></span>
+    </div>
     <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
       <button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button>
       <button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button>
@@ -1681,6 +1686,15 @@ function relTime(ts) {
 // Software updates, see update.py.
 function updateShow(s) {
   document.getElementById('updVersion').innerText = s.version ? s.branch + ' \u00b7 ' + s.version : '';
+  var pick = document.getElementById('updBranch'), names = (s.branches || []).slice();
+  if (s.branch && names.length && names.indexOf(s.branch) < 0) names.push(s.branch);
+  pick.innerHTML = '';
+  names.forEach(function(n) { var o = document.createElement('option'); o.value = n; o.innerText = n === 'main' ? 'main (normal)' : n + ' (test)'; pick.appendChild(o); });
+  pick.value = pick.was = s.branch; pick.boot = s.boot;
+  pick.disabled = !s.can_apply;
+  if (!names.length && s.can_apply) setTimeout(function() { fetch('/api/update').then(function(r) { return r.json(); }).then(updateShow).catch(function() {}); }, 5000);     // he has just started and hasn't asked GitHub yet
+  document.getElementById('updBranchRow').style.display = names.length ? '' : 'none';
+  document.getElementById('updBranchNote').innerText = s.branch === 'main' ? '' : 'This is a test version. Choose main to go back to the normal one.';
   var last = document.getElementById('updLast');
   last.innerText = s.last && s.last.text ? 'Last time (' + s.last.time + '): ' + s.last.text : '';
   if (s.last && s.last.text && !s.last.ok && s.last.log) {
@@ -1769,16 +1783,29 @@ function updateCheck(known) {
       updateApply(n > 0, boxes.filter(function(c) { return c.checked; }).map(function(c) { return c.value; }), s.boot);
     };
     body.appendChild(go);
+    if (n) line(s.page_only ? 'Only the web page changes, so he keeps running.' : 'His own code changes too, so he has to restart.');
     if (!s.can_apply) line('Start the agent with "bash jetson-native/run.sh" to update from here.');
   }).catch(function(e) { body.innerText = 'Could not check: ' + e; }).then(function() {
     updBusy = false; btn.disabled = false; btn.innerText = 'Check for updates';
   });
 }
-function updateApply(pull, scripts, boot) {
-  if (!confirm('Stop the agent, ' + (pull ? 'install the update' : 'run the scripts') + ' and start it again? The robot stops and is released.'
+function updateBranch() {
+  var pick = document.getElementById('updBranch'), to = pick.value;
+  if (to === pick.was) return;
+  if (!confirm('Switch him to ' + (to === 'main' ? 'the normal version (main)' : 'the test version \u201c' + to + '\u201d') + '? If more than the web page is different, the robot stops and his software restarts. What he learned stays.')) { pick.value = pick.was; return; }
+  pick.disabled = true;
+  document.getElementById('updBranchNote').innerText = 'Switching...';
+  postJSON('/api/update', {action: 'page', branch: to}).then(function(res) {
+    if (res.ok) location.reload();
+    else if (res.restart) updateApply(true, [], pick.boot, to);
+    else { alert(res.error); updSeen = 0; updateCheck(true); }
+  }).catch(function(e) { alert('Could not switch: ' + e); pick.disabled = false; pick.value = pick.was; });
+}
+function updateApply(pull, scripts, boot, branch) {
+  if (!branch && !confirm('Stop the agent, ' + (pull ? 'install the update' : 'run the scripts') + ' and start it again? The robot stops and is released.'
     + (scripts.indexOf('mega') >= 0 ? ' The Mega is flashed and restarts, so keep clear of the wheels and arms.' : ''))) return;
-  postJSON('/api/update', {action: 'apply', pull: pull, scripts: scripts}).then(function(res) {
-    if (!res.ok) { alert(res.error); return; }
+  postJSON('/api/update', {action: 'apply', pull: pull, scripts: scripts, branch: branch || null}).then(function(res) {
+    if (!res.ok) { alert(res.error); updSeen = 0; updateCheck(true); return; }
     showStopped();
     document.getElementById('exitBanner').style.display = 'none';
     var cover = document.createElement('div');

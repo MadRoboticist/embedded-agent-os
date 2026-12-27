@@ -98,18 +98,20 @@ START = git("rev-parse", "HEAD")        # the version this process runs, whateve
 START = START[1] if START[0] else ""
 
 
-def page_only():
+def page_only(there="@{upstream}"):
     """True when nothing that the running agent has loaded differs from the version on GitHub.
     The web page is read from disk for every visit."""
     if not START:
         return False
-    ok, names = git("diff", "--name-only", "--no-renames", START, "@{upstream}")
+    ok, names = git("diff", "--name-only", "--no-renames", START, there)
     return ok and all(n == "jetson-native/web_ui.html" or n.endswith(".md") or re.match(r"jetson-native/test_\w+\.py$", n)
                       for n in names.splitlines())
 
 
-def update_page():
-    """Pull while the agent keeps running. Refuses when the update needs a restart after all."""
+def update_page(branch=None):
+    """Pull, or go to another branch, while the agent keeps running. Refuses when that needs a restart after all."""
+    if branch is not None and not known(branch):
+        return {"ok": False, "error": "GitHub has no such branch. Press Check for updates and try again."}
     if not _LOCK.acquire(False):
         return {"ok": False, "error": "An update is already running."}
     try:
@@ -118,6 +120,17 @@ def update_page():
             if repo == BASE and not os.path.isdir(os.path.join(BASE, ".git")):
                 continue
             give_back(repo)
+            if branch is not None:
+                target = "refs/remotes/origin/" + (branch if branch in BRANCHES.get(repo, []) else MAIN)
+                ok = git("fetch", "origin", "+%s:%s" % (target.replace("remotes/origin", "heads"), target), timeout=60, repo=repo)[0]
+                if repo == REPO and not (ok and page_only(target)):
+                    return {"ok": False, "restart": True, "error": "This needs a restart."}
+                old, why = switch(repo, branch)[1:]
+                if why:
+                    problems.append("%s not switched. %s" % (name, why))
+                    break
+                done.append("%s: on the branch %s now, without a restart" % (name, git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]))
+                continue
             ok, text = git("fetch", timeout=60, repo=repo)
             if ok and repo == REPO and not page_only():
                 return {"ok": False, "error": "This update needs a restart. Check for updates again."}
@@ -206,19 +219,87 @@ def newer(repo, fetch):
         with _FETCHING:
             give_back(repo)
             ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
+            gone = not ok and "couldn't find remote ref" in text
+            listed = (ok or gone) and list_branches(repo)
         if not ok:
             out["error"] = explain(text, repo)
+        gone = gone or listed and git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1] not in BRANCHES[repo]
     ok, head = git("log", "-1", "--format=%h %cd %s", "--date=short", repo=repo)
     if not ok:
         return dict(out, error=explain(head))
     out["version"] = head
     out["branch"] = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]
+    if fetch and gone:
+        out["error"] = "The branch %s is no longer on GitHub. Choose another one below." % out["branch"]
     ok, log = git("log", "--format=%s", "HEAD..@{upstream}", repo=repo)
     if ok:
         out["changes"] = log.splitlines()
     else:
         out.setdefault("error", "This branch does not follow one on GitHub.")
     return out
+
+
+MAIN = "main"
+BRANCHES = {}                   # repo: the names of its branches on GitHub, as of the last look
+
+
+def list_branches(repo):
+    ok, text = git("ls-remote", "--heads", "origin", timeout=60, repo=repo)
+    if ok:
+        BRANCHES[repo] = [l.split("refs/heads/", 1)[1] for l in text.splitlines() if "\trefs/heads/" in l]
+    return ok
+
+
+def branches():
+    """The versions he can run: main, and any other branch of the agent or the robot base, to try something out.
+    A repo that has no branch of that name uses main."""
+    names = set(BRANCHES.get(REPO, []) + BRANCHES.get(BASE, []))
+    return ([MAIN] if MAIN in names else []) + sorted(names - set([MAIN]))
+
+
+def known(branch):
+    """Is there such a branch? Right after the start, or when it is new, that takes a look at GitHub."""
+    if branch not in branches():
+        list_branches(REPO)
+        list_branches(BASE)
+    return branch in branches()
+
+
+def switch(repo, name):
+    """Go to a branch of GitHub, or main if this repo has none of that name. Returns (branch before, commit before, what went wrong or "")."""
+    give_back(repo)
+    was, old = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1], git("rev-parse", "HEAD", repo=repo)[1]
+    if not list_branches(repo):
+        return was, old, explain(git("ls-remote", "--heads", "origin", timeout=60, repo=repo)[1] or "GitHub can't be reached.", repo)
+    if name not in BRANCHES[repo]:
+        name = MAIN
+    if name not in BRANCHES[repo]:
+        return was, old, "There is no branch %s on GitHub." % name
+    there = "refs/remotes/origin/" + name
+    ok, text = git("fetch", "origin", "+refs/heads/%s:%s" % (name, there), timeout=180, repo=repo)
+    if ok and repo == REPO and "\ndef switch(" not in git("show", there + ":jetson-native/update.py", repo=repo)[1]:
+        return was, old, "The branch %s is older than this switch, so there would be no way back from the web page." % name
+    if ok and "refs/heads/*:" not in git("config", "--get-all", "remote.origin.fetch", repo=repo)[1]:
+        git("config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", repo=repo)
+        # This copy was made with one branch only. Naming branches there would break every update once one is deleted.
+    if ok and name != was:
+        ok, text = git("checkout", name, "--", timeout=60, repo=repo) if git("rev-parse", "--verify", "refs/heads/" + name, repo=repo)[0] else \
+            git("checkout", "-b", name, "--track", "origin/" + name, timeout=60, repo=repo)
+    if ok:
+        git("branch", "--set-upstream-to=origin/" + name, name, repo=repo)
+        ok, text = git("merge", "--ff-only", there, timeout=60, repo=repo)
+        if not ok:
+            go_back(repo, was, old)
+    return was, old, "" if ok else explain(text, repo)
+
+
+def go_back(repo, was, old):
+    """Return to a branch, and to the commit it was at."""
+    if git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1] != was:
+        ok, text = git("checkout", was, "--", timeout=60, repo=repo)
+        if not ok:
+            return ok, text
+    return git("reset", "--keep", old, repo=repo)
 
 
 WAITING = [0]                   # new changes on GitHub, as of the last look
@@ -324,6 +405,7 @@ def status(fetch=False, firmware=None):
     count(out, base)
     out["waiting"] = WAITING[0]
     out["base"] = dict(base, firmware=firmware)
+    out["branches"] = branches()
     out["page_only"] = page_only()
     sudo = can_sudo()
     out["scripts"] = []
@@ -352,11 +434,15 @@ def request_restart():
     return {"ok": True}
 
 
-def request(pull, scripts):
+def request(pull, scripts, branch=None):
     """Write the request. The caller shuts the agent down when this returns ok."""
     if os.environ.get("AGENT_CAN_UPDATE") != "1":
         return {"ok": False, "error": "Start the agent with: bash jetson-native/run.sh   to update from here."}
     names = [s for s in ORDER if s in scripts] if isinstance(scripts, list) else []
+    if branch is not None:
+        if not known(branch):
+            return {"ok": False, "error": "GitHub has no such branch. Press Check for updates and try again."}
+        pull, names = True, []
     if not pull and not names:
         return {"ok": False, "error": "Nothing to do."}
     if pull and shutil.disk_usage(REPO).free < MIN_FREE_MB * 1048576:
@@ -369,7 +455,7 @@ def request(pull, scripts):
     if "esp32" in names and esp32_blocked():
         return {"ok": False, "error": "The ESP32 can't be flashed from here: %s." % esp32_blocked()}
     try:
-        write_json(REQUEST, {"pull": bool(pull), "scripts": names})
+        write_json(REQUEST, {"pull": bool(pull), "scripts": names, "branch": branch})
     except (OSError, IOError) as e:
         return {"ok": False, "error": "Could not write the request: %s" % e}
     return {"ok": True, "boot": BOOT}
@@ -508,31 +594,51 @@ def apply():
     progress = Progress()
     progress.serve(int(os.environ.get("AGENT_PORT", "8888")))
     problems, done = [], []
+    branch, failed = req.get("branch"), False
     if req.get("pull"):
-        progress.say("Getting the new version from GitHub")
-        old, new, why = pull(REPO, progress)
+        progress.say("Getting the %s from GitHub" % ("branch " + branch if branch else "new version"))
+        was = git("rev-parse", "--abbrev-ref", "HEAD")[1]
+        if branch:
+            was, old, why = switch(REPO, branch)
+            new = git("rev-parse", "HEAD")[1]
+        else:
+            old, new, why = pull(REPO, progress)
+        now = git("rev-parse", "--abbrev-ref", "HEAD")[1]
+        failed = bool(why)
         if why:
-            problems.append("The update was not installed. " + why)
+            problems.append(("He is still on the branch %s. " % now if branch else "The update was not installed. ") + why)
         elif new != old:
             progress.say("Checking that the new version loads")
             if loads(progress):
-                write_json(TRIAL, {"old": old, "new": new})
-                done.append("Updated to " + git("log", "-1", "--format=%h %s")[1])
+                write_json(TRIAL, {"old": old, "new": new, "branch": was})
+                done.append(("He is on the branch %s now: " % now if branch else "Updated to ") + git("log", "-1", "--format=%h %s")[1])
             else:
-                back, why = git("reset", "--keep", old)
+                failed = True
+                back, why = go_back(REPO, was, old)
                 problems.append("The new version does not load, so the previous one %s. See the log." %
                                 ("was put back" if back else "should be put back, but that failed: " + why[-200:]))
         else:
-            done.append("Already up to date")
+            done.append("He is on the branch %s now, with the same version" % now if branch else "Already up to date")
     base_failed = False
-    if req.get("pull") and os.path.isdir(os.path.join(BASE, ".git")):
+    if req.get("pull") and os.path.isdir(os.path.join(BASE, ".git")) and not (branch and failed):
         progress.say("Getting the robot base files from GitHub")
-        old, new, why = pull(BASE, progress)
+        if branch:
+            was, old, why = switch(BASE, branch)
+            new = git("rev-parse", "HEAD", repo=BASE)[1]
+            trial = read_json(TRIAL)
+            if trial and not why:
+                write_json(TRIAL, dict(trial, base=[was, old]))
+        else:
+            old, new, why = pull(BASE, progress)
         base_failed = bool(why)
         if why:
             problems.append("The robot base files were not updated. " + why)
         elif new != old:
             done.append("Robot base files updated")
+    if branch and not failed and not base_failed:
+        flash = [n for n, old_one in (("Mega", mega_outdated([], None)), ("ESP32", esp32_outdated([]))) if old_one]
+        if flash:
+            done.append("This branch has other firmware for the %s: flash it under Check for updates" % " and the ".join(flash))
     for name in req.get("scripts") or []:
         if name not in SCRIPTS:
             continue
@@ -558,7 +664,9 @@ def rollback():
     remove(TRIAL)
     if not trial.get("old") or git("rev-parse", "HEAD")[1] != trial.get("new"):
         return False
-    ok, text = git("reset", "--keep", trial["old"])
+    ok, text = go_back(REPO, trial.get("branch") or git("rev-parse", "--abbrev-ref", "HEAD")[1], trial["old"])
+    if ok and trial.get("base"):
+        go_back(BASE, *trial["base"])
     print("[update] The new version stopped with an error. %s" %
           ("The previous version was put back." if ok else "Could not go back: " + text))
     write_json(LAST, {"ok": False, "time": time.strftime("%Y-%m-%d %H:%M"), "log": tail(3000),
