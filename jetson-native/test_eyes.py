@@ -45,6 +45,7 @@ FLOOR, WALL, BOX = pattern(60), pattern(35), pattern(70)
 # x from, to, y from, to, top: a couch, a table on the right, a box
 BOXES = [(-2.4, -1.5, 0.5, 2.4, 0.8), (1.3, 2.4, 1.2, 1.9, 0.75), (-0.4, 0.1, 3.2, 3.6, 0.5)]
 ROOM = (-2.6, 2.6, -2.2, 4.4)
+APART = 0.0                     # metres between the parts of the pattern on two walls
 ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
 
 
@@ -58,7 +59,7 @@ RAYS = rays(TILT, FOV)
 
 
 def look(tex, u, v):
-    return tex[(v * 200).astype(int) & 1023, (u * 200).astype(int) & 1023]
+    return tex[(v * 200).astype(int) % tex.shape[0], (u * 200).astype(int) % tex.shape[1]]
 
 
 def picture(x, y, h, arm=True, light=1.0, person=None, mount=None):
@@ -77,9 +78,9 @@ def picture(x, y, h, arm=True, light=1.0, person=None, mount=None):
             img[hit] = look(tex, u[hit], v[hit]) * dim
         t = -HIGH / UP
         put(t, UP < 0, FLOOR, cx + dx * t, cy + dy * t, 1.0)
-        for edge, d, c in ((ROOM[0], dx, cx), (ROOM[1], dx, cx), (ROOM[2], dy, cy), (ROOM[3], dy, cy)):
+        for k, (edge, d, c) in enumerate(((ROOM[0], dx, cx), (ROOM[1], dx, cx), (ROOM[2], dy, cy), (ROOM[3], dy, cy))):
             t = (edge - c) / d
-            put(t, t > 0, WALL, cx + dx * t + cy + dy * t, HIGH + UP * t, 0.9)
+            put(t, t > 0, WALL, cx + dx * t + cy + dy * t + k * APART, HIGH + UP * t, 0.9)
         for n, (x0, x1, y0, y1, top) in enumerate(BOXES + ([person] if person else [])):
             for edge, d, c, d2, c2, lo, hi in ((x0, dx, cx, dy, cy, y0, y1), (x1, dx, cx, dy, cy, y0, y1), (y0, dy, cy, dx, cx, x0, x1), (y1, dy, cy, dx, cx, x0, x1)):
                 t = (edge - c) / d

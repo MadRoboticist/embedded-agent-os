@@ -348,6 +348,10 @@ def pause_daemon():
         _stop_daemon_locked()
 
 
+def daemon_paused():
+    return _DAEMON_PAUSED[0]
+
+
 def resume_daemon():
     """Allow the daemon to start again on the next detection call."""
     with _LOCK:

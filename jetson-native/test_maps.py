@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Keeping several maps, handing them over as a file, and knowing which place it is. The rooms are drawn, see test_stitch.py."""
+import io
+import json
+import math
+import os
+import sys
+import tempfile
+import time
+import zipfile
+
+import test_eyes as room
+import numpy as np
+import awareness
+import maps
+import simulator
+import stitch
+import test_stitch as t
+
+good = bad = 0
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, detail)
+
+
+t.furnish()
+OUT = t.LAP[:33]
+now = [1000.0]
+at = [(0.0, 0.0, 0.0)]
+
+
+def look_from(m, pose, times=1):
+    """He stands there and looks."""
+    at[0] = pose
+    for _ in range(times):
+        now[0] += 5
+        m.tick()
+        m.stitch_now()
+
+
+m = awareness.Awareness(clock=lambda: now[0], shots=lambda: [(t.seen(*at[0]), (0.0, 0.0, 0.0), None, False)])
+m.tick()
+first = m.m["map"]
+check("he begins with a map", maps.good_id(first) and m._stitch_state()["maps"][0]["id"] == first)
+pose = (0.0, 0.0, 0.0)
+look_from(m, pose)
+for way, turn in OUT:                       # he is moved by hand, and told by how much
+    pose = stitch.add(pose, (way * math.sin(turn / 2), way * math.cos(turn / 2), turn))
+    m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.1, herr=0.05)
+    look_from(m, pose)
+check("it fills with views", len(m.stitch.views) >= 8 and m.state()["stitch"]["floor"], len(m.stitch.views))
+p = m.m["pose"]
+p.update(x=p["x"] + 0.12, y=p["y"] - 0.1, h=p["h"] + 0.06, err=0.25, herr=0.1)
+look_from(m, pose, 3)
+check("a wrong idea of his place is put right", math.hypot(p["x"] - pose[0], p["y"] - pose[1]) < 0.05 and abs(stitch.turned(p["h"] - pose[2])) < 0.03 and p["err"] < 0.1, (p, pose))
+m.correct({"action": "add", "name": "Red couch", "x": 1.0, "y": 2.0})
+m.correct({"action": "add", "name": "door", "x": -1.0, "y": 3.0})
+m.map_action({"do": "name", "name": "  The  living room "})
+check("named", maps.info(first)["name"] == "The living room")
+
+# the file
+blob = maps.pack(m.stitch, m.m["things"], m.m["walls"], {"id": first, "name": "The living room", "made": 1, "changed": 2, "by": "twisty"})
+z = zipfile.ZipFile(io.BytesIO(blob))
+photos = [v.jpeg for v in m.stitch.views]
+check("small", len(blob) < 45000 * len(m.stitch.views), "%d kB, %d views" % (len(blob) / 1024, len(m.stitch.views)))
+check("no photo leaves him", all(ph not in z.read(n) for n in z.namelist() for ph in photos) and all(os.path.splitext(n)[1] in (".npz", ".json") or n == "floor.jpg" for n in z.namelist()))
+head, views, links, things, walls = maps.unpack(blob)
+check("read again", len(views) == len(m.stitch.views) and len(links) == len(m.stitch.links) and sorted(o["name"] for o in things) == ["door", "red couch"])
+
+
+def broken(change):
+    data = json.loads(z.read("map.json").decode())
+    data = change(data) or data
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as o:
+        for n in z.namelist():
+            o.writestr(n, json.dumps(data) if n == "map.json" else z.read(n))
+    try:
+        maps.unpack(out.getvalue())
+        return False
+    except ValueError as e:
+        return str(e)
+
+
+check("bad files are refused", all([broken(lambda d: d.update(format="x")), broken(lambda d: d.update(version=2)), broken(lambda d: d.update(id="../../etc")),
+                                    broken(lambda d: d["views"][0].update(pose=[1, 2])), broken(lambda d: d["views"][0].update(id="../x")), broken(lambda d: d["things"][0].update(x=float("nan")))]))
+try:
+    maps.unpack(b"nonsense")
+    check("nonsense is refused", False)
+except ValueError as e:
+    check("nonsense is refused", True, e)
+
+# another robot, which sits lower and sees wider, knows the place from the file, and adds to it
+low = dict(simulator.mount(), camera=0.8, tilt=8, fov=70)
+folder = tempfile.mkdtemp()
+other = stitch.Stitch(lambda back=False: low, folder)
+other.join(views, links)
+real = room.picture
+room.picture = lambda x, y, h, **k: real(x, y, h, **dict(k, mount=low))
+q = (0.12, 0.35, 0.08)
+v = other.look(t.seen(*q), False)
+got = other.find(v)
+check("a robot with another camera finds itself on it", got and math.hypot(got[0][0] - q[0], got[0][1] - q[1]) < 0.12 and abs(stitch.turned(got[0][2] - q[2])) < 0.06, got)
+place, truth = got[0] if got else q, q
+n0 = len(other.views)
+for way, turn in [(0, -0.15)] * 8 + [(-0.1, 0)] * 3 + [(0, -0.15)] * 4:
+    step = (way * math.sin(turn / 2), way * math.cos(turn / 2), turn)
+    truth, place = stitch.add(truth, step), stitch.add(place, step)
+    if not other.near_views(place):
+        img = t.seen(*truth)
+        place = other.keep(other.look(img, False), place, img)
+room.picture = real
+theirs = maps.pack(other, [dict(o, x=o["x"] + 0.1) for o in things] + [dict(things[0], name="lamp", x=-1.5, y=0.5, told=[])], [], {"id": first, "name": "The living room", "made": 1, "changed": 3, "by": "rover"})
+check("it adds to the map", len(other.views) > n0, len(other.views) - n0)
+
+# meanwhile he went on, too: both copies become one
+mine = len(m.stitch.views)
+for way, turn in t.LAP[33:45]:
+    pose = stitch.add(pose, (way * math.sin(turn / 2), way * math.cos(turn / 2), turn))
+    m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.1, herr=0.05)
+    look_from(m, pose)
+went = len(m.stitch.views)
+new = m.merge(theirs)
+check("both copies become one", went > mine and new == len(other.views) - n0 and len(m.stitch.views) == went + new, (mine, went, new))
+names = sorted(o["name"] for o in m.m["things"])
+check("things are not doubled, new ones are there", names == ["door", "lamp", "red couch"] and next(o for o in m.m["things"] if o["name"] == "red couch")["x"] == 1.0, names)
+check("a second time adds nothing", m.merge(theirs) == 0 and len(m.m["things"]) == 3)
+
+# a second place, then back in the first one
+m.map_action({"do": "new", "name": ""})
+second = m.m["map"]
+check("a new map is empty, the other one rests", not m.m["things"] and not m.stitch.views and second != first and len(maps.every()) == 2)
+check("the one in use can't be deleted", m.map_action({"do": "remove", "id": second}) and maps.info(second))
+home = room.WALL, room.FLOOR, room.BOX
+room.WALL, room.FLOOR, room.BOX = room.WALL[:, ::-1].copy(), room.FLOOR[::-1].copy(), room.BOX[::-1].copy()
+q = (0.0, 0.0, 0.0)
+look_from(m, q)
+for i in range(1, 6):
+    q = (0.0, 0.0, i * 0.5)
+    m.m["pose"].update(x=q[0], y=q[1], h=q[2], err=0.1, herr=0.05)
+    look_from(m, q)
+check("another place stays another map", m.m["map"] == second and len(m.stitch.views) >= 5)
+m.map_action({"do": "name", "name": "Garage"})
+room.WALL, room.FLOOR, room.BOX = home
+m.map_action({"do": "new"})
+q = (0.02, 0.05, 0.0)                       # he was carried into the living room, and doesn't know it
+off = (3.0, -1.0, 1.1)                      # his count begins anywhere
+for i in range(4):
+    here = stitch.add(q, (0, 0, -0.5 * i))
+    if m.m["map"] == first:
+        break
+    b = stitch.add(off, (0, 0, -0.5 * i))
+    m.m["pose"].update(x=b[0], y=b[1], h=b[2], err=0.1, herr=0.05)
+    look_from(m, here)
+p = m.m["pose"]
+check("he recognizes the living room and goes on with its map", m.m["map"] == first and not m.m["lost"] and math.hypot(p["x"] - here[0], p["y"] - here[1]) < 0.15 and abs(stitch.turned(p["h"] - here[2])) < 0.08, (m.note, p, here))
+check("the couch is there", m.find_thing("couch") is not None and len(maps.every()) == 2)
+m.map_action({"do": "open", "id": second})
+check("opened by hand he looks for his place first", m.m["lost"] and m.m["map"] == second)
+look_from(m, (0.0, 0.0, 0.5), 2)
+check("and doesn't claim to know it", m.m["lost"])
+m.map_action({"do": "open", "id": first})
+look_from(m, (0.02, 0.05, 0.0), 2)
+p = m.m["pose"]
+check("found", not m.m["lost"] and math.hypot(p["x"] - 0.02, p["y"] - 0.05) < 0.1, p)
+
+# the simulator can practice in any of them
+simulator.practice_in(m.for_simulator)
+st = simulator.request({"action": "world", "to": "map", "id": first})
+check("the simulator opens the living room", st["world"] == "known" and st["which"] == first and any("couch" in o["name"] for o in st["things"]))
+m.map_action({"do": "open", "id": second})
+st = simulator.request({"action": "world", "to": "map", "id": first})
+check("also while it rests", any("couch" in o["name"] for o in st["things"]))
+check("deleted", m.map_action({"do": "remove", "id": first}) is None and not maps.info(first) and m.map_action({"do": "open", "id": first}))
+m.stop()
+again = awareness.Awareness(clock=lambda: now[0])
+check("after a restart he goes on where he was", again.m["map"] == second and len(again.stitch.views) == len(m.stitch.views))
+print("RESULT %d passed, %d failed" % (good, bad))
+sys.exit(1 if bad else 0)

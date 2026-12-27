@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Driving to a tapped spot: everything is real but the Mega, the wheels and the room, which are made up. The pictures are drawn, see test_eyes.py."""
+import math
+import os
+import sys
+import threading
+import time
+
+import test_eyes as room            # sets a folder of its own, and leaves without OpenCV
+import cv2
+import numpy as np
+import awareness
+import drive_to
+import planner
+import robot_service
+import simulator
+import test_stitch
+
+test_stitch.furnish()
+good = bad = 0
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, detail)
+
+
+class World(object):
+    """Where he really is. His wheels are weaker than he thinks, and pull to one side."""
+
+    def __init__(self):
+        self.x = self.y = self.h = self.v = self.w = 0.0
+        self.told, self.at, self.stuck, self.person = (0, 0, 0), time.monotonic(), False, None
+        self.lock = threading.Lock()
+        self.frame, self.dark, self.quit = (0, None), False, False
+        threading.Thread(target=self.see, daemon=True).start()
+
+    def go(self):
+        with self.lock:
+            now = time.monotonic()
+            dt, self.at = min(0.3, now - self.at), now
+            ahead, side, dial = self.told
+            v = 0 if self.stuck else ahead / 100.0 * dial / 14.0 * simulator.size("speed") * 0.92
+            w = 0 if self.stuck else side / 100.0 * dial / 14.0 * math.radians(simulator.size("turn")) * 0.95 + 0.03 * v
+            k = min(1.0, dt / 0.25)
+            self.v += (v - self.v) * k
+            self.w += (w - self.w) * k
+            self.x += self.v * dt * math.sin(self.h + self.w * dt / 2)
+            self.y += self.v * dt * math.cos(self.h + self.w * dt / 2)
+            self.h += self.w * dt
+
+    def see(self):
+        n = 0
+        while not self.quit:
+            n += 1
+            self.go()
+            img = np.zeros((480, 640), np.uint8) if self.dark else room.picture(self.x, self.y, self.h, person=self.person)
+            self.frame = n, cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+            time.sleep(0.03)
+
+    def inside(self):
+        """The thing that he stands in, if any."""
+        f, b, s = simulator.shape()
+        me = planner.corners(self.x, self.y, self.h, f, b, s)
+        for x0, x1, y0, y1, _ in room.BOXES + ([self.person] if self.person else []):
+            if planner.overlap(me, planner.corners((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0, (y1 - y0) / 2.0, (y1 - y0) / 2.0, (x1 - x0) / 2.0)):
+                return x0, y0
+        return None
+
+
+WORLD = World()
+
+
+class Mega(object):
+    def __init__(self, port="made up"):
+        self.ser, self.status_time, self.auto, self.estop, self.enable = object(), 0.0, 0, 0, False
+
+    def open(self):
+        return True
+
+    def close(self):
+        self.ser = None
+
+    def poll_status(self):
+        self.status_time = time.monotonic()
+        x, y, dial = WORLD.told
+        return {"fw": 12, "connected": 1, "xbox": 0, "autonomy": self.auto, "estop": self.estop, "estop_by": "usb" if self.estop else "", "source": "usb" if self.auto else "idle", "x": x, "y": y, "dial": dial}
+
+    def send_drive(self, x, y, dial=0, l_arm=128, r_arm=128, estop=False, enable=False, clear=False, release=False, wake=False):
+        WORLD.go()
+        self.auto = 0 if estop or release or not enable else 1
+        self.estop = 1 if estop else 0 if clear else self.estop
+        WORLD.told = (x, y, dial) if self.auto and not self.estop else (0, 0, 0)
+        return True
+
+
+def wait(test, s):
+    end = time.monotonic() + s
+    while time.monotonic() < end:
+        if test():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def off(x, y):
+    return math.hypot(WORLD.x - x, WORLD.y - y)
+
+
+if __name__ == "__main__":
+    part = sys.argv[1] if len(sys.argv) > 1 else ""
+    svc = robot_service.SERVICE = robot_service.RobotService(Mega, lambda: "made up").start()
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: WORLD.frame)
+    d = drive_to.start(lambda: svc, lambda: awareness.MAP)
+    wait(lambda: svc.status()["fresh"], 3)
+    ask = lambda **k: drive_to.request(k)
+    check("not without control", ask(do="plan", x=0.2, y=1.5) is None and "control" in (ask(do="go") or "") and d.state == "ready", d.note)
+    svc.arm()
+    check("not at speed 0", "speed is 0" in (ask(do="go") or ""), d.note)
+    svc.set_dial(5)
+    check("nothing moves until Go", not svc.agent_moving() and off(0, 0) < 0.01)
+    check("not where he doesn't fit, or nowhere", ask(do="plan", x="a") and ask(do="fly") and ask(do="plan", x=500, y=0))
+
+    if part in ("", "go"):
+        ask(do="plan", x=0.3, y=1.4)
+        check("he sets off", ask(do="go") is None and wait(lambda: off(0, 0) > 0.1, 5) and svc.agent_moving(), svc.status()["step"])
+        check("training makes room while he drives", robot_service.motion_priority.held() or svc.agent_moving())
+        done = wait(lambda: d.state == "", 40)
+        p = m.m["pose"]
+        check("he arrives at the spot", done and "Done" in d.note and off(0.3, 1.4) < 0.2, "%s, really %.2f %.2f, he thinks %.2f %.2f" % (d.note, WORLD.x, WORLD.y, p["x"], p["y"]))
+        check("and stands", wait(lambda: abs(WORLD.v) < 0.01, 2) and not svc.agent_moving())
+        check("the map grew on the way", len(m.stitch.views) >= 3, len(m.stitch.views))
+        ask(do="plan", x=0.0, y=0.4)
+        ask(do="go")
+        done = wait(lambda: d.state == "", 40)
+        check("and back", done and off(0.0, 0.4) < 0.25, "%s %.2f %.2f, he thinks %.2f %.2f" % (d.note, WORLD.x, WORLD.y, p["x"], p["y"]))
+
+    if part in ("", "stops"):
+        for name, how, paused in (("Stop button", lambda: svc.halt(True), True), ("\"Twisty stop\"", lambda: svc.stop_all(), False), ("emergency stop", svc.estop, False),
+                                  ("a person takes the buttons", lambda: svc.move(0.0, 0.3, 0.2), True), ("Stop on the map", lambda: ask(do="stop"), False)):
+            svc.clear_estop() if svc.estopped() else None
+            wait(lambda: not svc.estopped(), 2)
+            svc.arm() if svc.why_blocked() else None
+            svc.resume()
+            goal = (0.0, 1.5) if WORLD.y < 0.8 else (0.0, 0.0)
+            why = ask(do="plan", x=goal[0], y=goal[1]) or ask(do="go")
+            began = wait(lambda: abs(WORLD.v) + abs(WORLD.w) > 0.05, 6)
+            how()
+            ended = wait(lambda: d.state == "" and not svc.agent_moving(), 1.0)
+            time.sleep(0.9)
+            check("%s ends it" % name, why is None and began and ended and abs(WORLD.v) + abs(WORLD.w) < 0.02 and svc.paused() == paused, (why, began, ended, d.note))
+        svc.resume()
+        # the program that steers hangs
+        tok = svc.begin_way("x")["token"]
+        svc.steer(tok, 0.0, 0.5)
+        moved = wait(lambda: WORLD.told[1] > 0, 1)
+        check("nobody steers any more: he stands", moved and wait(lambda: WORLD.told[:2] == (0, 0), 0.8))
+        svc.end_way(tok)
+        check("an old one can't steer", not svc.steer(tok, 1.0, 0.0))
+
+    if part in ("", "care"):
+        WORLD.stuck = True
+        ask(do="plan", x=0.0, y=1.2)
+        ask(do="go")
+        check("wheels that don't turn", wait(lambda: d.state == "", 12) and "doesn't move" in d.note or "cameras" in d.note, d.note)
+        WORLD.stuck = False
+        ask(do="plan", x=0.0, y=1.6)
+        ask(do="go")
+        wait(lambda: off(0, 0) > 0.2, 8)
+        WORLD.dark = True
+        at = WORLD.y
+        ended = wait(lambda: d.state == "", 20)
+        check("he sees nothing: he stops soon", ended and "cameras" in d.note and WORLD.y - at < 1.1, (d.note, round(WORLD.y - at, 2)))
+        WORLD.dark = False
+        m.m["lost"] = True
+        check("he doesn't know where he is: no", "where I am" in (ask(do="plan", x=0.0, y=1.0) or ""))
+        m.m["lost"] = False
+        m.correct({"action": "pose", "x": WORLD.x, "y": WORLD.y, "h": WORLD.h})
+        m.correct({"action": "add", "name": "crate", "x": WORLD.x, "y": WORLD.y + 1.3})
+        t = m.find_thing("crate")
+        m.correct({"action": "set", "id": t, "w": 6.0, "l": 0.3})
+        check("no way through a thing on his map", ask(do="plan", x=WORLD.x, y=WORLD.y + 1.3) is not None, d.note)
+    if part in ("", "blocked"):
+        # Somebody has put a thing in his way that isn't on the map
+        WORLD.person = (-0.35, 0.35, 2.0, 2.4, 1.2)
+        ask(do="plan", x=0.0, y=1.75)               # his front would be in it
+        ask(do="go")
+        hit = wait(lambda: WORLD.inside(), 25) if d.state == "going" else None
+        check("he doesn't run into what is not on the map", not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
+    WORLD.quit = True
+    drive_to.stop()
+    awareness.stop()
+    svc.stop()
+    print("RESULT %d passed, %d failed" % (good, bad))
+    sys.exit(1 if bad else 0)

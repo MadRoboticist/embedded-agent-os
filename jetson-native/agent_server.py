@@ -64,6 +64,7 @@ import robot_language
 import robot_service
 import simulator
 import awareness
+import drive_to
 import faces
 import lidar
 import planner
@@ -203,7 +204,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json(simulator.request())
             return
         if path == "/api/awareness":
-            self._json(awareness.request())
+            self._json(his_map())
+            return
+        if path in ("/api/map/floor", "/api/map/points", "/api/map/eye"):
+            st = awareness.MAP.stitch if awareness.MAP else None
+            if path == "/api/map/eye":
+                back = "back" in self.path
+                img = VISION.second.jpeg(320, 60) if back and VISION and VISION.second else VISION.get_latest_raw_jpeg(320, 60) if VISION and not back else None
+            elif path == "/api/map/points":
+                v, dots = st.cloud() if st else (0, [])
+                self._json({"v": v, "dots": dots})
+                return
+            else:
+                pic = st.picture() if st else None
+                img = pic[1] if pic else None
+            if img is None:
+                self._json({"ok": False, "error": "There is no picture."}, 404)
+            else:
+                self._send(200, img, "image/jpeg")
             return
         if path == "/api/robot/log":
             svc = robot_service.SERVICE
@@ -340,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(simulator.request(data))
             return
         if path == "/api/awareness":        # his map; "look" is the only thing here that asks an API
-            self._json(awareness.request(data))
+            self._json(his_map(data))
             return
         if path == "/api/people":           # another web site open in the same browser can't send this type
             self._json(faces.PEOPLE.act(data) if faces.PEOPLE and "application/json" in (self.headers.get("Content-Type") or "") else {"ok": False, "error": "It is not running."})
@@ -691,6 +709,7 @@ class Handler(BaseHTTPRequestHandler):
             svc.stop_all(by_controls=True)
         speech.stop()
         robot_service.stop(reset_base)
+        drive_to.stop()
         awareness.stop()
         faces.stop()
         try:
@@ -1823,6 +1842,7 @@ def _signal_shutdown(signum, frame):
     def _cleanup_and_exit():
         speech.stop()
         robot_service.stop()
+        drive_to.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)
@@ -1895,15 +1915,28 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
         yes = robot_language.answer(text)
         if yes is not None:
             if not yes:
+                if pending[0] == "way" and drive_to.DRIVE:
+                    drive_to.DRIVE.stop("")
                 return "OK, I won't move.", "direct command"
             why = svc.arm_by_voice() if spoken else None
+            if pending[0] == "way":
+                res = {"ok": False, "error": why} if why else drive_to.DRIVE.go()
+                return res.get("error") or "On my way. Say \"Twisty stop\" to stop me.", "his map"
             return why or robot_service.run_command(svc, {"cmd": "plan", "steps": pending[0]}), "confirmed plan"
     cmd = robot_language.parse(text)
     where = planner.destination(text) if not for_api and (cmd is None or cmd["cmd"] == "ask") else None
+    if where and awareness.MAP is not None and drive_to.DRIVE is not None:
+        hits = awareness.MAP.find_thing(where)
+        if hits:
+            why = svc.arm_by_voice() if spoken else None
+            res = {"ok": False, "error": why} if why else drive_to.DRIVE.plan(thing=hits)
+            if not res["ok"]:
+                return res["error"], "his map"
+            ROBOT_PENDING[0] = ("way", time.monotonic() + 60)
+            return "I know a way to the %s, it is on my map on the Sim tab. Say \"go\" and I drive there, or \"cancel\"." % where, "his map"
     if where:
-        # Only the simulator goes places. A guess at the driving steps would send him blindly.
-        known = awareness.MAP.chat("where is the " + where) if awareness.MAP else None
-        return (known + " " if known else "") + "I can't find my own way yet, except in the simulator on the Sim tab. Tell me the steps, like \"drive forward for 2 seconds, then turn left\".", "his map"
+        # A guess at the driving steps would send him blindly.
+        return "I don't know where the %s is. Add it to my map on the Sim tab, or tap the spot there. You can also tell me the steps, like \"drive forward for 2 seconds, then turn left\"." % where, "his map"
     if cmd is None or (cmd["cmd"] in ("ask", "refuse") and for_api) or (cmd["cmd"] == "resume" and not svc.paused()):
         return None, None
     why = svc.arm_by_voice() if spoken and cmd["cmd"] in ("plan", "ask") else None
@@ -2078,6 +2111,33 @@ def _map_picture(provider, system, text, jpeg):
     if got is None:
         raise RuntimeError("%s did not answer with a map" % agent_router.PROVIDERS[provider]["label"])
     return got
+
+
+def his_map(data=None):
+    """The state of his map for the page, with the way that he is going."""
+    data = data if isinstance(data, dict) else {}
+    if data.get("action") == "go":
+        why = drive_to.request(data)
+        out = awareness.request()
+        if why:
+            out.update(ok=False, error=why)
+    else:
+        if data.get("action") in ("map", "clear", "pose") and data.get("do") != "mapping":
+            drive_to.stop()                 # the way was found on the map as it was
+        out = awareness.request(data)
+    if drive_to.DRIVE is not None and out.get("size"):
+        out["go"] = drive_to.DRIVE.show()
+    second = VISION.second if VISION else None
+    out["eyes"] = {"front": bool(VISION and VISION.fresh_frame() is not None), "back": bool(second and second.set["points"] == "back" and second.behind() is not None)}
+    return out
+
+
+def _map_detect(jpeg):
+    """Boxes of the detector in a picture that he kept while he drove, or None if it has to wait."""
+    if not trt_detector.available() or trt_detector.daemon_paused() or motion_priority.held():
+        return None
+    got = trt_detector.detect_jpeg(jpeg)
+    return got.get("detections") or [] if got.get("ok") else None
 
 
 def _map_lesson(provider, jpeg, words):
@@ -2418,7 +2478,8 @@ def main():
     second = vision_detector.get_second()
     second.start()
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
-                    lambda: second.jpeg() if second.behind() else None, _map_lesson)
+                    lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
+    drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
     simulator.practice_in(awareness.MAP.for_simulator)
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
@@ -2446,6 +2507,7 @@ def main():
     finally:
         speech.stop()
         robot_service.stop()
+        drive_to.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)

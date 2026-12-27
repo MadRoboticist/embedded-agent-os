@@ -45,6 +45,7 @@ MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in rob
 MIN_FIRMWARE = 4
 LOG_MAX = 200000
 WAKE_FIRMWARE = 12
+STEER_S = 0.4             # a steering command of drive_to lives this long
 WAKE_S = 12.0              # waking the wheelbase takes about 3 s
 ASLEEP = "The wheelbase was asleep. I'm waking it, so try again in a few seconds."
 TAKEN_OVER = "You took over, so I'm waiting. Press Resume or say \"resume\" when I may move again."
@@ -109,6 +110,8 @@ class RobotService(object):
         self._plan = []            # steps still to run, see robot_language
         self._plan_step = None     # the step running now
         self._plan_until = 0.0
+        self._trip = None           # token of a drive to a place, see drive_to
+        self._trip_says = ""
         self._paused = False       # a person interrupted the agent and has not resumed it
         self.planning = False      # the language model is working out a motion
         self._enable = False       # web arm requested or active
@@ -360,8 +363,8 @@ class RobotService(object):
         drive_blocked = self._drive_blocked(now)
         if self._motion is not None and drive_blocked:
             self._motion = None
-        if self._plan_step is not None or self._plan:
-            why = blocked or (drive_blocked if self._drives(self._plan + [self._plan_step]) else None)
+        if self._plan_step is not None or self._plan or self._trip:
+            why = blocked or (drive_blocked if self._trip or self._drives(self._plan + [self._plan_step]) else None)
             if why:
                 self._motion = None
                 self._arms.clear()
@@ -375,6 +378,7 @@ class RobotService(object):
     def _drop_plan(self):
         self._plan = []
         self._plan_step = None
+        self._trip = None
 
     def _advance(self, now):
         """Start the next plan step when the current one is over."""
@@ -482,7 +486,7 @@ class RobotService(object):
     def agent_moving(self):
         """True while the agent plans or runs its own motion. People driving do not count."""
         with self._lock:
-            return bool(self.planning or self._plan or self._plan_step is not None)
+            return bool(self.planning or self._plan or self._plan_step is not None or self._trip)
 
     def wheels(self):
         """(x, y, dial) that the wheelbase is being told, whoever drives. None if that is unknown."""
@@ -557,7 +561,7 @@ class RobotService(object):
                 "blocked": self._blocked(now),
                 "drive_blocked": self._drive_blocked(now), "armed": self._confirmed,
                 "moving": self._motion is not None or bool(self._arms) or self._plan_step is not None,
-                "step": self._plan_step["say"] if self._plan_step else None, "steps_left": len(self._plan),
+                "step": self._plan_step["say"] if self._plan_step else self._trip_says if self._trip else None, "steps_left": len(self._plan),
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial, "button": self._button,
                 "arm_power": int(round(robot_language.ARM_POWER[0] * 100)),
@@ -698,15 +702,55 @@ class RobotService(object):
             p = self._drive_blocked(now) if self._drives(steps) else self._blocked(now)
             if p is None and self._paused:
                 p = TAKEN_OVER
-            if p is None and self._plan_step is None and (self._motion is not None or self._arms):
+            if p is None and self._plan_step is None and self._trip is None and (self._motion is not None or self._arms):
                 p = "You're driving right now, so I didn't move."
             if p:
                 return {"ok": False, "error": p}
+            if self._trip:
+                self._motion = None
             self._drop_plan()
             self._plan = [dict(s) for s in steps]
         motion_priority.note_motion()
         self._wake.set()
         return {"ok": True}
+
+    def begin_way(self, says):
+        """The agent drives itself to a place, steering all the time. {"ok", "token"}: for steer() and end_way()."""
+        with self._lock:
+            asleep = self._flag("asleep") and not self._drive_blocked(time.monotonic()) and not self._paused
+        if asleep:
+            res = self.wake_wheels(wait=True)
+            if not res["ok"]:
+                return res
+        with self._lock:
+            p = self._drive_blocked(time.monotonic())
+            if p is None and self._paused:
+                p = TAKEN_OVER
+            if p is None and not self.agent_moving() and (self._motion is not None or self._arms):
+                p = "You're driving right now, so I didn't move."
+            if p:
+                return {"ok": False, "error": p}
+            self._drop_plan()
+            self._motion, self._trip, self._trip_says = None, uuid.uuid4().hex, says
+            token = self._trip
+        motion_priority.note_motion()
+        return {"ok": True, "token": token}
+
+    def steer(self, token, forward, turn):
+        """Go on like this for STEER_S at most. False when the drive has been ended: by a stop, a person, or a problem."""
+        with self._lock:
+            if token is None or self._trip != token or self._drive_blocked(time.monotonic()):
+                return False
+            forward, turn = [min(1.0, max(-1.0, float(v))) for v in (forward, turn)]
+            self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), time.monotonic() + STEER_S) if forward or turn else None
+        self._wake.set()
+        return True
+
+    def end_way(self, token):
+        with self._lock:
+            if self._trip == token:
+                self._trip = self._motion = None
+        self._wake.set()
 
     def why_blocked(self):
         with self._lock:

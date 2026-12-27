@@ -74,7 +74,8 @@ class Simulator(object):
         self._set = {}                  # what the operator measured, in the units on the page
         self.dial = 5
         self.known = None              # returns (things, pose) of his map
-        self.world = "room"            # or "known"
+        self.world = "room"            # or "known", with the id of a map in self.which, or None for the one he uses
+        self.which = None
         self._map = []
         self.tow = True                 # the tow post with the tray for the TX1 is on him
         try:
@@ -128,7 +129,7 @@ class Simulator(object):
     def _reset(self):
         self.x, self.y, self.heading = self.size("room_w") * 0.45, self.size("room_l") * 0.35, 0.0
         if self.world == "known":
-            self._map, (self.x, self.y, self.heading) = self.known()
+            self._map, (self.x, self.y, self.heading) = self.known(self.which) if self.which else self.known()
         self.v = self.w = 0.0
         self.arms = {"left": ARM_MIN, "right": ARM_MIN}
         self.roll = {"left": 0.0, "right": 0.0}
@@ -356,7 +357,8 @@ class Simulator(object):
             elif action == "reset":
                 self._reset()
             elif action == "world":
-                self.world = "known" if data.get("to") == "known" and self.known else "room"
+                self.world = "known" if data.get("to") in ("known", "map") and self.known else "room"
+                self.which = str(data.get("id") or "") or None if data.get("to") == "map" else None
                 self._reset()
             elif action == "dial":
                 try:
@@ -376,7 +378,7 @@ class Simulator(object):
 
     def _state(self):
         return {"ok": True, "x": self.x, "y": self.y, "heading": self.heading, "arms": dict(self.arms), "roll": dict(self.roll),
-                "dial": self.dial, "world": self.world, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan or self._way),
+                "dial": self.dial, "world": self.world, "which": self.which, "bumps": self.bumps, "note": self.note, "busy": bool(self._plan or self._way),
                 "way": [[self.x, self.y]] + [[p[0], p[1]] for p in self._way["points"]] if self._way else [],
                 "size": self.sizes(), "things": self.things(),
                 "fields": [{"key": k, "label": label, "unit": unit, "value": self._set.get(k, d), "guess": k not in self._set}

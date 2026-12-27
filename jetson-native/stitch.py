@@ -1,0 +1,989 @@
+#!/usr/bin/env python3
+"""What his cameras saw, stitched into one map, and his place in it.
+
+While he drives, some of the pictures are kept ("views"), each with the place it was taken from. A view gives:
+  floor      the part of the picture that shows floor, laid flat as if seen from above
+  landmarks  small details (ORB points), with their place in 3D when it is known: measured from two views, or on the floor
+  points     what eyes.py measured beside the way, and the dots of the laser scanner
+Two views of the same spot must agree: their floors must look the same where they overlap, and landmarks must be where the
+other view saw them. Every such pair is a link, "from there to here it is so far and so much turned". solve() finds the
+places of all views that bend all links as little as possible (least squares on a pose graph). So a mistake that has added
+up is spread over the way when he comes back to a place that he knows, instead of being drawn into the map.
+
+The same measure, how badly pairs of views fit, tells how the camera really sits: calibrate() looks for the tilt and the
+angle of view with which all pairs fit best. Its height can't be found that way, it only makes everything bigger or smaller.
+
+Poses are (x, y, h) as in awareness.py. Kept in the folder stitch/. Python 3.6. Test: test_stitch.py
+"""
+import json
+import math
+import os
+import threading
+import zlib
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = np = None
+
+import eyes
+import simulator
+
+FOLDER = os.path.join(simulator.ROOT, "stitch")
+WIDTH = 480
+CELL = 0.025                    # metres for each point of the stitched floor
+FAR, SIDE = 4.4, 2.2            # floor farther away than this, or more to the side, is not used
+APART_M, APART_H = 0.35, 0.45   # so much from every other view: worth a new one
+MOST = 400                      # views
+DETAILS = 700
+AGREE = 16                      # landmarks that must fit when he knows about where he is
+SURE = 24                       # and when he has no idea
+POINTS = 400                    # of a view
+SHOW = 7000                     # points sent to the page
+BINS = 72                       # directions, for what hides the floor behind it
+
+
+def on():
+    return cv2 is not None
+
+
+def turned(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def add(a, b):
+    """The pose b, given as seen from a, on the map."""
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return a[0] + b[0] * c + b[1] * s, a[1] - b[0] * s + b[1] * c, turned(a[2] + b[2])
+
+
+def sub(a, b):
+    """The pose b of the map, as seen from a."""
+    c, s, dx, dy = math.cos(a[2]), math.sin(a[2]), b[0] - a[0], b[1] - a[1]
+    return dx * c - dy * s, dx * s + dy * c, turned(b[2] - a[2])
+
+
+def where(pose, p):
+    """Places [(right, forward)] seen from a pose, on the map."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return np.stack([pose[0] + p[:, 0] * c + p[:, 1] * s, pose[1] - p[:, 0] * s + p[:, 1] * c], 1)
+
+
+class Lens(object):
+    """How a camera sits. Places are (right, forward, up) from the floor under the axle, in the direction that it looks."""
+
+    def __init__(self, mount, w, h):
+        self.f = w / 2.0 / math.tan(math.radians(mount["fov"]) / 2)
+        t = math.radians(mount["tilt"])
+        self.ct, self.st, self.high, self.ahead, self.w, self.h = math.cos(t), math.sin(t), mount["camera"], mount["ahead"], w, h
+        self.key = (round(mount["fov"], 3), round(mount["tilt"], 3), round(mount["camera"], 3), round(mount["ahead"], 3), w, h)
+
+    def rays(self, p):
+        a, b = (p[:, 0] - self.w / 2.0) / self.f, (p[:, 1] - self.h / 2.0) / self.f
+        return np.stack([a, self.ct - b * self.st, -self.st - b * self.ct], 1)
+
+    def pixels(self, q):
+        """(places in the picture, whether they are in front of the camera)"""
+        r, f, u = q[:, 0], q[:, 1] - self.ahead, q[:, 2] - self.high
+        z = f * self.ct - u * self.st
+        d = np.maximum(z, 0.05)
+        return np.stack([r / d * self.f + self.w / 2.0, (-f * self.st - u * self.ct) / d * self.f + self.h / 2.0], 1), z > 0.1
+
+    def floor(self, p):
+        """Where these points of the picture are if they are on the floor; nan where they can't be."""
+        d = self.rays(p)
+        ok = d[:, 2] < -0.05
+        k = np.where(ok, self.high / np.where(ok, -d[:, 2], 1.0), np.nan)
+        out = np.stack([d[:, 0] * k, d[:, 1] * k + self.ahead, np.zeros(len(p))], 1)
+        out[~ok | (out[:, 1] > FAR + 1.5)] = np.nan
+        return out
+
+
+ROWS, COLS = int(FAR / CELL), int(2 * SIDE / CELL)
+
+
+def flat(img, lens, hidden, stuck=None):
+    """The floor in a picture as seen from above: (picture ROWS x COLS, how good each point is, 0 = not seen).
+    Row 0 is at the axle, the last one FAR ahead. hidden: distance of the first thing for each of BINS directions."""
+    at = _flat_at(lens)
+    x, y, good = at["x"], at["y"], at["good"].copy()
+    out = cv2.remap(img, x, y, cv2.INTER_LINEAR)
+    good[at["far"] > np.asarray(hidden, np.float32)[at["bin"]]] = 0
+    if stuck is not None:                       # his own arms
+        big = cv2.resize(stuck.astype(np.uint8), (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
+        good[cv2.remap(big, x, y, cv2.INTER_NEAREST) > 0] = 0
+    return out, good
+
+
+_FLAT = {}
+
+
+def _flat_at(lens):
+    got = _FLAT.get(lens.key)
+    if got is None:
+        f, r = np.mgrid[0:ROWS, 0:COLS].astype(np.float32)
+        f, r = (f + 0.5) * CELL, (r + 0.5) * CELL - SIDE
+        p, front = lens.pixels(np.stack([r.ravel(), f.ravel(), np.zeros(f.size, np.float32)], 1))
+        p = p.astype(np.float32).reshape(ROWS, COLS, 2)
+        far = np.hypot(r, f)
+        ok = front.reshape(ROWS, COLS) & (p[..., 0] > 3) & (p[..., 1] > 3) & (p[..., 0] < lens.w - 4) & (p[..., 1] < lens.h - 4) & (far < FAR)
+        if len(_FLAT) > 6:
+            _FLAT.clear()
+        got = _FLAT[lens.key] = {"x": p[..., 0].copy(), "y": p[..., 1].copy(), "good": np.where(ok, 1.0 / (0.3 + far * far), 0).astype(np.float32), "far": far,
+                                 "bin": ((np.arctan2(r, f) + math.pi) / (2 * math.pi) * BINS).astype(int) % BINS}
+    return got
+
+
+def shadows(things):
+    """For flat(): things [(right, forward)] that stand on the floor."""
+    out = np.full(BINS, 99.0, np.float32)
+    for r, f in things:
+        d, a = math.hypot(r, f), math.atan2(r, f)
+        half = math.atan2(0.15, max(0.15, d))
+        for k in range(int(math.floor((a - half + math.pi) / (2 * math.pi) * BINS)), int(math.floor((a + half + math.pi) / (2 * math.pi) * BINS)) + 1):
+            out[k % BINS] = min(out[k % BINS], d - 0.15)
+    return out
+
+
+def _smooth(img, good, size):
+    """Smaller by size, and only what is well inside of the seen part."""
+    ok = (good > 0).astype(np.float32)
+    g = cv2.GaussianBlur(img.astype(np.float32) * ok, (0, 0), 0.6 * size)
+    n = cv2.GaussianBlur(ok, (0, 0), 0.6 * size)
+    return g / np.maximum(n, 1e-3), (cv2.erode(ok, np.ones((3, 3), np.uint8), iterations=size) > 0) & (n > 0.8)
+
+
+def fit_floors(a, b, guess):
+    """Shift and turn the flat floor b until it looks like the floor a, starting from the guess, the pose of b as seen from a.
+    Gauss-Newton on the difference of the brightness, first coarse, then fine.
+    (pose, information 3x3, likeness -1..1, square metres that overlap) or None."""
+    pose = np.array(guess, float)
+    out = None
+    for size in (8, 4, 2):
+        (ia, oa), (ib, ob) = _smooth(a[0], a[1], size), _smooth(b[0], b[1], size)
+        gx, gy = cv2.Sobel(ia, cv2.CV_32F, 1, 0, ksize=3) / 8 / CELL, cv2.Sobel(ia, cv2.CV_32F, 0, 1, ksize=3) / 8 / CELL
+        rows, cols = np.nonzero(ob[::size, ::size])
+        rows, cols = rows * size, cols * size
+        r, f = (cols + 0.5) * CELL - SIDE, (rows + 0.5) * CELL
+        vb = ib[rows, cols]
+        last = None
+        for _ in range(12):
+            c, s = math.cos(pose[2]), math.sin(pose[2])
+            x, y = pose[0] + r * c + f * s, pose[1] - r * s + f * c
+            u, v = ((x + SIDE) / CELL - 0.5).astype(np.float32), (y / CELL - 0.5).astype(np.float32)
+            inside = (u > 1) & (v > 1) & (u < COLS - 2) & (v < ROWS - 2)
+            ok = inside & oa[np.clip(v, 0, ROWS - 1).astype(int), np.clip(u, 0, COLS - 1).astype(int)]
+            area = ok.sum() * (size * CELL) ** 2
+            if ok.sum() < 40 or area < 0.35:
+                return None
+            at = u[ok].reshape(-1, 1), v[ok].reshape(-1, 1)
+            va, dx, dy = [cv2.remap(m, at[0], at[1], cv2.INTER_LINEAR).ravel() for m in (ia, gx, gy)]
+            w = vb[ok]
+            sa, sb = va.std(), w.std()
+            if sa < 0.5 or sb < 0.5:
+                return None                         # a plain floor tells nothing
+            k = sa / sb                             # the camera may have changed its exposure
+            e = (va - va.mean()) - (w - w.mean()) * k
+            noise = max(1.0, 1.48 * float(np.median(np.abs(e))))
+            weight = np.minimum(1.0, 1.5 * noise / np.maximum(np.abs(e), 1e-6))
+            # what a turn changes: x by f c - r s, y by -r c - f s
+            j = np.stack([dx, dy, dx * (f[ok] * c - r[ok] * s) - dy * (r[ok] * c + f[ok] * s)], 1)
+            j -= j.mean(0)
+            h = (j * weight[:, None]).T.dot(j)
+            info = h / noise ** 2
+            if np.linalg.eigvalsh(info)[0] < 1e-3:
+                return None
+            step = np.linalg.solve(h + np.diag(np.diag(h)) * 1e-3, -(j * weight[:, None]).T.dot(e))
+            big = max(abs(step[0]), abs(step[1])) / 0.15, abs(step[2]) / 0.1
+            pose += step / max(1.0, max(big))
+            if max(abs(step[0]), abs(step[1])) < 0.0015 and abs(step[2]) < 0.0007:
+                break
+        like = float(((va - va.mean()) * (w - w.mean())).mean() / (sa * sb))
+        out = (tuple(float(p) for p in pose), info, like, area)
+        if like < 0.2:
+            return None
+    return out
+
+
+class View(object):
+    """cam: how the camera sits, for a view that another robot gave. None: it is his own, and simulator.mount() tells.
+    ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
+    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground")
+
+    def __init__(self):
+        self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
+
+    def as_dict(self):
+        return {"n": self.n, "pose": list(self.pose), "back": self.back, "size": list(self.size), "named": self.named, "cam": self.cam}
+
+
+def new_id():
+    """Unlike that of any view of any robot, so that maps can be put together."""
+    return int.from_bytes(os.urandom(6), "big")
+
+
+def pack_floor(img, good):
+    ok = good > 0
+    img = img.copy()
+    img[~ok] = 0
+    return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes(), zlib.compress(np.packbits(ok).tobytes(), 9)
+
+
+def unpack_floor(ground):
+    img = cv2.imdecode(np.frombuffer(ground[0], np.uint8), cv2.IMREAD_COLOR)
+    ok = np.unpackbits(np.frombuffer(zlib.decompress(ground[1]), np.uint8))[:ROWS * COLS].reshape(ROWS, COLS) > 0
+    f, r = np.mgrid[0:ROWS, 0:COLS].astype(np.float32)
+    far = np.hypot((r + 0.5) * CELL - SIDE, (f + 0.5) * CELL)
+    return img, np.where(ok, 1.0 / (0.3 + far * far), 0).astype(np.float32)
+
+
+def small(img):
+    """A picture as wide as he uses it."""
+    if img.shape[1] == WIDTH:
+        return img
+    return cv2.resize(img, (WIDTH, int(round(img.shape[0] * float(WIDTH) / img.shape[1]))), interpolation=cv2.INTER_AREA)
+
+
+def details(gray, stuck=None):
+    mask = None
+    if stuck is not None:
+        mask = np.where(cv2.resize(stuck.astype(np.uint8), (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST) > 0, 0, 255).astype(np.uint8)
+    at, what = cv2.ORB_create(nfeatures=DETAILS, fastThreshold=10).detectAndCompute(gray, mask)
+    if what is None:
+        return np.zeros((0, 2), np.float32), np.zeros((0, 32), np.uint8)
+    return np.array([p.pt for p in at], np.float32).reshape(-1, 2), what
+
+
+def same(a, b, better=0.8, most=60):
+    """Pairs (index in a, index in b) of details that look alike, each the best for the other."""
+    if len(a) < 2 or len(b) < 2:
+        return np.zeros((0, 2), int)
+    m = cv2.BFMatcher(cv2.NORM_HAMMING)
+    there = [g[0] for g in m.knnMatch(a, b, k=2) if len(g) == 2 and g[0].distance < better * g[1].distance and g[0].distance < most]
+    back = dict((g.queryIdx, g.trainIdx) for g in m.match(b, a))
+    return np.array([(g.queryIdx, g.trainIdx) for g in there if back.get(g.trainIdx) == g.queryIdx], int).reshape(-1, 2)
+
+
+class Stitch(object):
+    def __init__(self, mount=simulator.mount, folder=None):
+        self.mount, self.folder = mount, folder or FOLDER
+        self.lock = threading.RLock()       # the lists; slow work is done without it
+        self.clear(False)
+        if on():
+            self._load()
+
+    def clear(self, files=True):
+        with self.lock:
+            self.views, self.links = [], []
+            self.pairs = 0                  # of views that calibrate() has not seen yet
+            self.version, self.points_version = getattr(self, "version", 0) + 1, getattr(self, "points_version", 0) + 1
+            self._canvas, self._jpeg, self._dots, self._drawn = None, (None, None, None), (None, None), {}
+            self.misfit = None              # how far the links are off on the whole, metres
+            self.last = {}                  # camera -> its newest view
+            if files and os.path.isdir(self.folder):
+                for name in os.listdir(self.folder):
+                    if name == "views.json" or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
+                        os.remove(os.path.join(self.folder, name))
+
+    # ------------------------------------------------------------- the folder
+
+    def open(self, folder):
+        """Go on with the map in another folder."""
+        with self.lock:
+            self.clear(False)
+            self.folder = folder
+            if on():
+                self._load()
+
+    def _load(self):
+        self.views, self.links = [], []
+        try:
+            with open(os.path.join(self.folder, "views.json"), encoding="utf-8") as f:
+                got = json.load(f)
+        except (OSError, IOError):
+            return
+        except ValueError as e:
+            print("[stitch] could not be read: %s" % e)
+            return
+        views = []
+        for d in got.get("views") or []:
+            try:                            # one that is broken must not cost him the others
+                v = View()
+                v.n, v.pose, v.back, v.size, v.named, v.cam = d["n"], tuple(d["pose"]), d["back"], tuple(d["size"]), d["named"], d.get("cam")
+                path = os.path.join(self.folder, "%d" % v.n)
+                if os.path.exists(path + ".jpg"):
+                    with open(path + ".jpg", "rb") as f:
+                        v.jpeg = f.read()
+                with np.load(path + ".npz", allow_pickle=False) as z:
+                    v.at, v.what, v.spot, v.sure, v.hidden, v.cloud = [z[k] for k in ("at", "what", "spot", "sure", "hidden", "cloud")]
+                    v.stuck = z["stuck"] if "stuck" in z.files else None
+                    if "floor" in z.files:
+                        v.ground = z["floor"].tobytes(), z["seen"].tobytes()
+                if v.jpeg or v.ground:
+                    views.append(v)
+            except Exception as e:
+                print("[stitch] a view could not be read: %s" % e)
+        here = set(v.n for v in views)
+        self.views, self.links = views, [(l[0], l[1], tuple(l[2]), np.array(l[3], float), l[4]) for l in got.get("links") or [] if l[0] in here and l[1] in here]
+
+    def save(self, all_=False):
+        """The picture and the details of a view are written when it is kept; this writes the rest."""
+        with self.lock:
+            if not self.views:
+                return
+            data = {"views": [v.as_dict() for v in self.views], "links": [[a, b, list(p), np.asarray(i).tolist(), k] for a, b, p, i, k in self.links]}
+            some = [(v.n, self._arrays(v)) for v in (self.views if all_ else self.views[-4:])]
+            folder = self.folder
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        for n, arrays in some:
+            self._write(n, arrays)
+        path = os.path.join(folder, "views.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+
+    @staticmethod
+    def _arrays(v):
+        out = dict((k, getattr(v, k)) for k in ("at", "what", "spot", "sure", "hidden", "cloud"))
+        if v.stuck is not None:
+            out["stuck"] = v.stuck
+        if v.ground is not None:
+            out["floor"], out["seen"] = [np.frombuffer(g, np.uint8) for g in v.ground]
+        return out
+
+    def _write(self, n, arrays):
+        if not os.path.isdir(self.folder):
+            os.makedirs(self.folder)
+        path = os.path.join(self.folder, "%d.npz" % n)
+        with open(path + ".tmp", "wb") as f:
+            np.savez(f, **arrays)
+        os.replace(path + ".tmp", path)
+
+    # ------------------------------------------------------------- views
+
+    def _lens(self, v):
+        return Lens(v.cam or self.mount(v.back), v.size[1], v.size[0])
+
+    def look(self, img, back, hidden=None, stuck=None):
+        """What a picture gives, as a View that is not on the map yet."""
+        img = small(img)
+        v = View()
+        v.n, v.pose, v.back, v.size = 0, None, bool(back), img.shape[:2]
+        v.hidden = np.full(BINS, 99.0, np.float32) if hidden is None else hidden
+        v.stuck = (stuck > 6) if stuck is not None and (stuck > 6).any() else None
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        v.at, v.what = details(gray, v.stuck)
+        v.spot, v.sure = np.full((len(v.at), 3), np.nan, np.float32), np.zeros(len(v.at), np.uint8)
+        v.cloud = np.zeros((0, 6), np.float32)
+        v.flat = (self._lens(v).key, flat(gray, self._lens(v), v.hidden, v.stuck))
+        return v
+
+    def _picture(self, v):
+        return cv2.imdecode(np.frombuffer(v.jpeg, np.uint8), cv2.IMREAD_COLOR)
+
+    def _floor_of(self, v):
+        """The flat floor of a view in gray, made again if the camera is known better by now."""
+        lens = self._lens(v)
+        if v.flat is None or v.flat[0] != lens.key:
+            if v.jpeg is None:
+                img, good = unpack_floor(v.ground)
+                v.flat = (lens.key, (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), good))
+            else:
+                v.flat = (lens.key, flat(cv2.cvtColor(self._picture(v), cv2.COLOR_BGR2GRAY), lens, v.hidden, v.stuck))
+            old = [o for o in self.views if o.flat is not None and o is not v]
+            for o in old[:-60]:
+                o.flat = None               # they can be made again: memory is short
+        return v.flat[1]
+
+    def _spots(self, v):
+        """Where the details of a view are, from it: measured, or else as if they were on the floor."""
+        out = self._lens(v).floor(v.at)
+        known = v.sure > 0
+        out[known] = v.spot[known]
+        return out, known
+
+    def _measure(self, a, b, between_them, pairs):
+        """Details seen from two places: where they are. between_them: pose of b from a. Fills in spot and sure of both."""
+        if a.jpeg is None or b.jpeg is None:
+            return
+        la, lb = self._lens(a), self._lens(b)
+        pa, pb, pairs = self._exact(a, b, pairs)
+        if not len(pairs):
+            return
+        ra, rb = la.rays(pa), lb.rays(pb)
+        c, s = math.cos(between_them[2]), math.sin(between_them[2])
+        turn = lambda q: np.stack([q[:, 0] * c + q[:, 1] * s, -q[:, 0] * s + q[:, 1] * c, q[:, 2]], 1)
+        ra, rb = ra / np.linalg.norm(ra, axis=1)[:, None], turn(rb / np.linalg.norm(rb, axis=1)[:, None])
+        oa = np.array([0.0, la.ahead, la.high])
+        ob = np.array([between_them[0] + lb.ahead * s, between_them[1] + lb.ahead * c, lb.high])
+        o = ob - oa
+        ab, ao, bo = (ra * rb).sum(1), ra.dot(o), rb.dot(o)
+        n = 1 - ab * ab
+        ok = n > 0.0019                     # at least 2.5 degrees apart: half a pixel is 0.06
+        n = np.maximum(n, 1e-9)
+        da, db = (ao - ab * bo) / n, (ab * ao - bo) / n
+        p, q = oa + ra * da[:, None], ob + rb * db[:, None]
+        miss = np.linalg.norm(p - q, axis=1)
+        ok &= (da > 0.3) & (db > 0.3) & (da < 8) & (miss < 0.015 + 0.006 * da)
+        mid = (p + q) / 2
+        ok &= (mid[:, 2] > -0.12) & (mid[:, 2] < 3.2)
+        for v, idx, spots in ((a, pairs[ok, 0], mid[ok]), (b, pairs[ok, 1], None)):
+            if spots is None:
+                d = mid[ok] - np.array([between_them[0], between_them[1], 0.0])
+                spots = np.stack([d[:, 0] * c - d[:, 1] * s, d[:, 0] * s + d[:, 1] * c, d[:, 2]], 1)
+            old = v.sure[idx].astype(float)
+            v.spot[idx] = np.where(old[:, None] > 0, (np.nan_to_num(v.spot[idx]) * old[:, None] + spots) / (old[:, None] + 1), spots)
+            v.sure[idx] = np.minimum(old + 1, 5)
+
+    # ------------------------------------------------------------- how two views belong together
+
+    def by_landmarks(self, a, v, guess=None):
+        """The pose of v as seen from the view a, from the landmarks that both see: (pose, information, how many agree) or None.
+        One whose place isn't measured yet may be on the floor or anywhere on the line that a saw it on."""
+        pairs = same(a.what, v.what)
+        if len(pairs) < AGREE:
+            return None
+        spots, known = self._spots(a)
+        spots, known, to = spots[pairs[:, 0]].astype(float), known[pairs[:, 0]], v.at[pairs[:, 1]].astype(float)
+        some = ~np.isnan(spots[:, 0])
+        la, lens = self._lens(a), self._lens(v)
+        rays = la.rays(a.at[pairs[:, 0]].astype(float))
+        see = (np.where(some[:, None], spots, 0.0), some, known, np.array([0.0, la.ahead, la.high]), rays / np.hypot(rays[:, 0], rays[:, 1])[:, None], to, lens)
+        tries = [tuple(guess)] if guess is not None else []
+        if some.sum() >= 8:
+            tries += self._three(spots[some], to[some], lens)
+        if known.sum() >= 12:
+            tries += self._three(spots[known], to[known], lens)
+        if not tries:
+            return None
+        got = self._settle(see, tries)
+        if got is None:
+            return None
+        pose, h, q, which = got
+        use = q < 9.0
+        cells = lambda pick: len(set(tuple(p) for p in (to[pick] / 10).astype(int).tolist()))      # each part of the picture once
+        n = cells(use)
+        spread = to[use].max(0) - to[use].min(0) if use.any() else np.zeros(2)
+        if n < AGREE or cells(use & which) < 8 or use.sum() < 0.45 * len(pairs) or spread[0] < 0.2 * lens.w:
+            return None                     # only what has a place tells how far it was
+        return (float(pose[0]), float(pose[1]), turned(float(pose[2]))), h / 2.25, n
+
+    def _settle(self, see, tries, rounds=8):
+        """The pose with the least energy, starting from the best of the tries: (pose, how firmly it is held, squares, which at their place) or None."""
+        cost = lambda p, cap: float(np.minimum(self._off(see, p)[1], cap * cap).sum())
+        pose = np.array(min(tries, key=lambda t: cost(t, 8.0)), float)
+        for cap in (12.0, 5.0, 3.0):
+            for _ in range(rounds):
+                e, q, which = self._off(see, pose)
+                use = q < cap * cap
+                if use.sum() < 8:
+                    return None
+                j = np.stack([(self._off(see, pose + d, which)[0] - e)[use].ravel() / 1e-4 for d in np.eye(3) * 1e-4], 1)
+                h = j.T.dot(j)
+                step = np.linalg.solve(h + np.eye(3) * 1e-3, -j.T.dot(e[use].ravel()))
+                pose = pose + np.clip(step, -0.4, 0.4)
+                if np.abs(step).max() < 1e-4:
+                    break
+        _, q, which = self._off(see, pose)
+        return pose, h, q, which
+
+    @staticmethod
+    def _off(see, pose, which=None):
+        """How far, in pixels, landmarks are from where a camera at this pose would see them: (x and y, the square, which were taken at their place)."""
+        spots, some, known, eye, rays, to, lens = see
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+
+        def seen(q):
+            dx, dy = q[:, 0] - pose[0], q[:, 1] - pose[1]
+            p, front = lens.pixels(np.stack([dx * c - dy * s, dx * s + dy * c, q[:, 2]], 1))
+            return p, front
+        p, front = seen(spots)
+        a = p - to
+        a[~front | ~some] = 1e3
+        near, ok1 = seen(eye + rays * eyes.NEAR_M)
+        far, ok2 = seen(eye + rays * 60.0)
+        line = near - far
+        t = np.clip(((to - far) * line).sum(1) / np.maximum((line * line).sum(1), 1e-9), 0, 1)
+        b = far + line * t[:, None] - to
+        b[~ok2 | ~ok1 | known] = 1e3
+        qa, qb = (a * a).sum(1), (b * b).sum(1) + 0.5
+        if which is None:
+            which = qa <= qb
+        return np.where(which[:, None], a, b), np.where(which, qa, qb), which
+
+    def _three(self, q, to, lens):
+        """Poses that a few landmarks alone suggest."""
+        f = np.array([[lens.f, 0, lens.w / 2.0], [0, lens.f, lens.h / 2.0], [0, 0, 1.0]])
+        try:
+            ok, r, t, _ = cv2.solvePnPRansac(q.reshape(-1, 1, 3), to.reshape(-1, 1, 2), f, None, iterationsCount=200, reprojectionError=6.0, flags=cv2.SOLVEPNP_EPNP)
+        except cv2.error:
+            return []
+        if not ok:
+            return []
+        r = cv2.Rodrigues(r)[0]
+        eye, ahead = -r.T.dot(t).ravel(), r[2]
+        h = math.atan2(ahead[0], ahead[1])
+        if not np.isfinite(eye).all() or abs(eye[2] - lens.high) > 1.0:
+            return []
+        return [(eye[0] - lens.ahead * math.sin(h), eye[1] - lens.ahead * math.cos(h), h)]
+
+    def fit(self, a, v, guess, known=False):
+        """The link from view a to v: (pose of v from a, information, "landmarks" / "floor") or None.
+        known: the guess is good to some 10 cm, so floors may be compared even if no landmark is seen from both."""
+        marks = self.by_landmarks(a, v, guess)
+        if marks is None and not known:
+            return None
+        start = marks[0] if marks else guess
+        if marks is None and math.hypot(start[0], start[1]) > 2.5:
+            return None
+        got = fit_floors(self._floor_of(a), self._floor_of(v), start)
+        if got and got[2] > (0.45 if marks else 0.8) and (marks or got[3] > 1.2):
+            off = sub(start, got[0])
+            if math.hypot(off[0], off[1]) < (0.12 if marks else 0.15) and abs(off[2]) < (0.06 if marks else 0.08):
+                # What stands on the floor is smeared over it, so the floor alone is not trusted much.
+                info = self._sober(got[1], *((0.02, 0.01) if marks else (0.08, 0.05)))
+                if marks:
+                    return self._both(marks[0], self._sober(marks[1], 0.03, 0.01), got[0], info) + ("landmarks",)
+                return got[0], info, "floor"
+        if marks:
+            return marks[0], self._sober(marks[1], 0.03, 0.01), "landmarks"
+        return None
+
+    @staticmethod
+    def _sober(info, way, turn):
+        """Neighbouring points of a picture aren't independent, so it is never as exact as it looks."""
+        cov = np.linalg.inv(info + np.eye(3) * 1e-6) * 20
+        return np.linalg.inv(cov + np.diag([way ** 2, way ** 2, turn ** 2]))
+
+    @staticmethod
+    def _both(p, ip, q, iq):
+        d = np.array([q[0] - p[0], q[1] - p[1], turned(q[2] - p[2])])
+        d = np.linalg.solve(ip + iq, iq.dot(d))
+        return (p[0] + d[0], p[1] + d[1], turned(p[2] + d[2])), ip + iq
+
+    # ------------------------------------------------------------- what comes in
+
+    def near_views(self, pose, far=APART_M, turn=APART_H):
+        """The views from about here, the nearest first."""
+        out = []
+        for v in self.views:
+            d, a = math.hypot(v.pose[0] - pose[0], v.pose[1] - pose[1]), abs(turned(v.pose[2] - pose[2]))
+            if d < far and a < turn:
+                out.append((d / far + a / turn, v))
+        return [v for _, v in sorted(out, key=lambda o: o[0])]
+
+    def place(self, v, pose, err=0.3, herr=0.2):
+        """Where v was really taken, by what is on the map already: (pose, error, error of the heading) or None. Adds nothing."""
+        for a in self.near_views(pose, 1.2, 0.7)[:3]:
+            got = self.fit(a, v, sub(a.pose, pose), err < 0.35)
+            if got is None:
+                continue
+            at = add(a.pose, got[0])
+            off = math.hypot(at[0] - pose[0], at[1] - pose[1]), abs(turned(at[2] - pose[2]))
+            if off[0] > 0.4 + 3 * err or off[1] > 0.2 + 3 * herr:
+                continue
+            c = np.linalg.inv(got[1])
+            return at, math.sqrt(max(c[0, 0], c[1, 1])) + 0.02, math.sqrt(c[2, 2]) + 0.005
+        return None
+
+    def find(self, v):
+        """Where on the whole map v was taken, without any idea: (pose, how many landmarks agree) or None."""
+        best = None
+        with self.lock:
+            views = list(self.views)
+        for a in views:
+            got = self.by_landmarks(a, v)
+            if got and got[2] >= SURE and (best is None or got[2] > best[1]):
+                best = (add(a.pose, got[0]), got[2])
+        return best
+
+    def keep(self, v, pose, img, err=0.1, herr=0.05):
+        """Put a view on the map. pose: where he believes it was taken. Returns where it was, after everything was fitted together."""
+        lens = self._lens(v)
+        links, before = [], self.last.get(v.back)
+        before = before if before in self.views else None
+        close = [a for a in self.near_views(pose, 2.2, 1.0) if a is not before][:4]
+        for a in ([before] if before else []) + close:
+            rel = sub(a.pose, pose)
+            got = self.fit(a, v, rel, a is before or err < 0.3)
+            if got:
+                off = sub(rel, got[0])
+                if math.hypot(off[0], off[1]) < 0.4 + 3 * err and abs(off[2]) < 0.2 + 3 * herr:
+                    links.append((a, got))
+        with self.lock:
+            v.n, v.pose = new_id(), tuple(pose)
+            for a, got in links:
+                self.links.append((a.n, v.n, got[0], got[1], got[2]))
+            # What the wheels and eyes.py say. Also the only link where a floor is plain and nothing stands about.
+            newest = next((o for o in reversed(self.views) if o in self.last.values()), None) or (min(self.views, key=lambda o: math.hypot(o.pose[0] - v.pose[0], o.pose[1] - v.pose[1])) if self.views else None)
+            if newest is not None:
+                d = sub(newest.pose, v.pose)
+                spin = abs(turned(d[2] - (math.pi if newest.back != v.back else 0)))
+                sw, sh = 0.03 + 0.08 * math.hypot(d[0], d[1]) + 0.03 * spin, 0.02 + 0.05 * spin + 0.02 * math.hypot(d[0], d[1])
+                self.links.append((newest.n, v.n, d, np.diag([sw ** -2, sw ** -2, sh ** -2]), "moves"))
+            self.views.append(v)
+            self.last[v.back] = v
+            v.jpeg = cv2.imencode(".jpg", small(img), [cv2.IMWRITE_JPEG_QUALITY, 82])[1].tobytes()
+        self.solve()
+        for a, _ in links[:3]:
+            self._measure(a, v, sub(a.pose, v.pose), same(a.what, v.what, 0.75))
+        self.pairs += len(links)
+        self._cloud_of_details(v, img, lens)
+        for a, _ in links[:1]:
+            self._cloud_of_details(a, None, lens)
+        self._paint(v)
+        if not os.path.isdir(self.folder):
+            os.makedirs(self.folder)
+        with open(os.path.join(self.folder, "%d.jpg" % v.n), "wb") as f:
+            f.write(v.jpeg)
+        self._write(v.n, self._arrays(v))
+        if len(self.views) > MOST:
+            self._thin()
+        return v.pose
+
+    def _cloud_of_details(self, v, img, lens):
+        """Measured landmarks are points too."""
+        idx = np.nonzero(v.sure > 0)[0]
+        if len(idx):
+            if img is None and v.jpeg is None:
+                return                      # another robot's: its points came with it
+            img = small(img) if img is not None else self._picture(v)
+            at = np.clip(v.at[idx].astype(int), 0, [v.size[1] - 1, v.size[0] - 1])
+            color = img[at[:, 1], at[:, 0]] if img.ndim == 3 else np.repeat(img[at[:, 1], at[:, 0]][:, None], 3, 1)
+            self._more(v, np.concatenate([v.spot[idx], color.astype(np.float32)], 1))
+
+    def _more(self, v, rows):
+        """More points of a view: right, forward, up, blue, green, red. Floor is left to the picture of the floor."""
+        rows = np.asarray(rows, np.float32).reshape(-1, 6)
+        rows = rows[(rows[:, 2] > 0.05) & (rows[:, 2] < 2.6)]
+        if len(rows):
+            with self.lock:
+                both = np.concatenate([v.cloud, rows])
+                _, first = np.unique((both[:, :3] / 0.04).round().astype(np.int32), axis=0, return_index=True)
+                v.cloud = both[np.sort(first)][-POINTS * 3:]
+                self.points_version += 1
+
+    def points(self, pose, spots, img=None, back=False, color=None):
+        """Places [(right, forward, up)] measured from a pose of him, by eyes.py or a laser. They go with the newest view of that camera."""
+        v = self.last.get(back)
+        if v is None or v not in self.views or not len(spots):
+            return
+        q = np.asarray(spots, float).reshape(-1, 3)
+        cam = add(pose, (0, 0, math.pi)) if back else pose
+        if back:
+            q = q * [-1, -1, 1]
+        if color is None:
+            rgb = np.full((len(q), 3), 150.0)
+            if img is not None:
+                img = small(img)
+                p, front = Lens(self.mount(back), img.shape[1], img.shape[0]).pixels(q)
+                ok = front & (p[:, 0] >= 0) & (p[:, 1] >= 0) & (p[:, 0] < img.shape[1]) & (p[:, 1] < img.shape[0])
+                at = p[ok].astype(int)
+                rgb[ok] = img[at[:, 1], at[:, 0]] if img.ndim == 3 else img[at[:, 1], at[:, 0]][:, None]
+        else:
+            rgb = np.tile(np.array(color, float), (len(q), 1))
+        rel = sub(v.pose, cam)
+        self._more(v, np.concatenate([where(rel, q[:, :2]), q[:, 2:3], rgb], 1))
+
+    def _thin(self):
+        """Too many: the one that has others closest to it goes."""
+        with self.lock:
+            old = self.views[:max(2, len(self.views) - 20)]
+            p, back = np.array([v.pose for v in old]), np.array([v.back for v in old])
+            d = np.hypot(p[:, None, 0] - p[None, :, 0], p[:, None, 1] - p[None, :, 1]) + 0.8 * np.abs((p[:, None, 2] - p[None, :, 2] + math.pi) % (2 * math.pi) - math.pi)
+            d[back[:, None] != back[None, :]] = 99
+            np.fill_diagonal(d, 99)
+            d[0] = 99                       # the first one holds the map in place
+            gone = self.views[int(np.argmin(d.min(1)))]
+            mine = [l for l in self.links if gone.n in (l[0], l[1])]
+            self.links = [l for l in self.links if gone.n not in (l[0], l[1])]
+            others = sorted(set(n for l in mine for n in l[:2] if n != gone.n))
+            by = dict((v.n, v) for v in self.views)
+            for a, b in zip(others, others[1:]):            # what hung together through it still does
+                self.links.append((a, b, sub(by[a].pose, by[b].pose), np.diag([400.0, 400.0, 2500.0]), "moves"))
+            self.views.remove(gone)
+            self._canvas = None
+            self.version += 1
+        for end in (".jpg", ".npz"):
+            try:
+                os.remove(os.path.join(self.folder, "%d%s" % (gone.n, end)))
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------- the least energy
+
+    def poses(self):
+        with self.lock:
+            return dict((v.n, v.pose) for v in self.views)
+
+    def solve(self, rounds=8):
+        """Move all views but the first so that the links are bent as little as possible. A link that would have to bend a lot counts less."""
+        with self.lock:
+            views, links = list(self.views), list(self.links)
+        if len(views) < 2 or not links:
+            return
+        n, at = len(views), dict((v.n, i) for i, v in enumerate(views))
+        x = np.array([v.pose for v in views], float)
+        ia, ib = np.array([at[l[0]] for l in links]), np.array([at[l[1]] for l in links])
+        z, info = np.array([l[2] for l in links]), np.array([l[3] for l in links])
+        for _ in range(rounds):
+            c, s = np.cos(x[ia, 2]), np.sin(x[ia, 2])
+            dx, dy = x[ib, 0] - x[ia, 0], x[ib, 1] - x[ia, 1]
+            e = np.stack([dx * c - dy * s - z[:, 0], dx * s + dy * c - z[:, 1], (x[ib, 2] - x[ia, 2] - z[:, 2] + math.pi) % (2 * math.pi) - math.pi], 1)
+            cost = np.einsum("ni,nij,nj->n", e, info, e)
+            w = np.minimum(1.0, 4.0 / np.maximum(np.sqrt(cost), 1e-9))
+            o, l = np.zeros_like(c), np.ones_like(c)
+            ja = np.stack([np.stack([-c, s, -dx * s - dy * c], 1), np.stack([-s, -c, dx * c - dy * s], 1), np.stack([o, o, -l], 1)], 1)
+            jb = np.stack([np.stack([c, -s, o], 1), np.stack([s, c, o], 1), np.stack([o, o, l], 1)], 1)
+            h, g = np.zeros((3 * n, 3 * n)), np.zeros(3 * n)
+            m = info * w[:, None, None]
+            for p, jp in ((ia, ja), (ib, jb)):
+                part = np.einsum("nki,nkl,nl->ni", jp, m, e)
+                np.add.at(g, (3 * p[:, None] + np.arange(3)), part)
+                for q, jq in ((ia, ja), (ib, jb)):
+                    np.add.at(h, (3 * p[:, None, None] + np.arange(3)[None, :, None], 3 * q[:, None, None] + np.arange(3)[None, None, :]), np.einsum("nki,nkl,nlj->nij", jp, m, jq))
+            h[:3] = 0
+            h[:, :3] = 0
+            h[range(3 * n), range(3 * n)] += 1e-6
+            h[range(3), range(3)] = 1
+            g[:3] = 0
+            step = np.linalg.solve(h, -g).reshape(n, 3)
+            x += np.clip(step, -1.0, 1.0)
+            if np.abs(step).max() < 1e-4:
+                break
+        moved = False
+        with self.lock:
+            for v, p in zip(views, x):
+                new = (float(p[0]), float(p[1]), turned(float(p[2])))
+                v.pose = new
+                old = self._drawn.get(v.n)
+                moved = moved or old is not None and (math.hypot(old[0] - new[0], old[1] - new[1]) > 0.02 or abs(turned(old[2] - new[2])) > 0.012)
+            real = np.array([l[4] != "moves" for l in links])
+            self.misfit = float(np.sqrt((e[real, :2] ** 2).sum(1).mean())) if real.any() else None
+            if moved:
+                self._canvas = None         # drawn anew, with everything in its new place
+                self.version += 1
+                self.points_version += 1
+
+    # ------------------------------------------------------------- the camera itself
+
+    def misfits(self, mount, pairs):
+        """The energy of pairs of pictures if the camera sat like this: how badly the details of both fit together at best."""
+        all_ = []
+        for a, b, w, h, guess in pairs:
+            lens = Lens(mount, w, h)
+            spots, rays = lens.floor(a), lens.rays(a)
+            some = ~np.isnan(spots[:, 0])
+            see = (np.where(some[:, None], spots, 0.0), some, np.zeros(len(a), bool), np.array([0.0, lens.ahead, lens.high]), rays / np.hypot(rays[:, 0], rays[:, 1])[:, None], b, lens)
+            got = self._settle(see, [guess] + (self._three(spots[some].astype(float), b[some], lens) if some.sum() >= 8 else []), 5)
+            # Some of the details only look alike. The better part of them decides, and no pair alone.
+            all_.append(9.0 if got is None else float(np.sort(np.minimum(got[2], 9.0))[:int(0.6 * len(a))].mean()))
+        return (float(np.median(all_)) + float(np.mean(all_))) / 2 if all_ else 0.0
+
+    def calibrate(self, back=False, stop=lambda: False):
+        """Which tilt and angle of view fit best to all that he saw. {"tilt", "fov", "before", "after"} or None if that is not clear.
+        Half of the pairs are used to find it. The other half, which had no say in it, must fit better with it too."""
+        with self.lock:
+            by = dict((v.n, v) for v in self.views if v.cam is None and v.back == back)
+            todo = dict(((l[0], l[1]), l[2]) for l in self.links if l[0] in by and l[1] in by and math.hypot(l[2][0], l[2][1]) + 0.5 * abs(l[2][2]) > 0.15)
+        pairs = []
+        for (a, b), p in list(todo.items())[-60:]:
+            got = self._exact(by[a], by[b])
+            if len(got[0]) >= 60:
+                pairs.append(got[:2] + (by[a].size[1], by[a].size[0], p))
+            if stop():
+                return None
+        if len(pairs) < 10:
+            return None
+        learn, test = pairs[::2][:10], pairs[1::2][:10]
+        now = dict(self.mount(back))
+        cost = lambda t, f, on: self.misfits(dict(now, tilt=t, fov=f), on)
+        t, f = now["tilt"], now["fov"]
+        # First all around, because there are side valleys, then downhill from the best.
+        best = (cost(t, f, learn), t, f)
+        for dt in (-6, -4, -2, 0, 2, 4, 6):
+            for df in (-9, -6, -3, 0, 3, 6, 9):
+                if stop():
+                    return None
+                best = min(best, (cost(t + dt, f + df, learn[:6]) if dt or df else 99.0, t + dt, f + df))
+        best = (cost(best[1], best[2], learn),) + best[1:]
+        for size in (1.0, 0.5, 0.25):
+            for _ in range(5):
+                if stop():
+                    return None
+                got = min((cost(best[1] + a * size, best[2] + b * size, learn), best[1] + a * size, best[2] + b * size) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)))
+                if got[0] >= best[0]:
+                    break
+                best = got
+        t, f = best[1:]
+        if abs(t - now["tilt"]) + abs(f - now["fov"]) < 1.5 or not 20 < f < 150:
+            return None
+        a, b = cost(now["tilt"], now["fov"], test), cost(t, f, test)
+        self.tried = (t, f, a, b)
+        if b > 0.8 * a or b > 1.4:          # better, but not good: it is something else
+            return None
+        return {"tilt": round(t, 2), "fov": round(f, 2), "before": round(a, 3), "after": round(b, 3)}
+
+    def _exact(self, a, b, m=None):
+        """Details that two views share, to a part of a pixel: (places in a, places in b, the pairs)."""
+        m = same(a.what, b.what, 0.75) if m is None else m
+        pa, pb = a.at[m[:, 0]].astype(np.float32), b.at[m[:, 1]].astype(np.float32)
+        if len(m) < 10:
+            return pa[:0].astype(float), pb[:0].astype(float), m[:0]
+        ga, gb = [cv2.cvtColor(self._picture(v), cv2.COLOR_BGR2GRAY) for v in (a, b)]
+        q, ok, off = cv2.calcOpticalFlowPyrLK(ga, gb, pa.reshape(-1, 1, 2), pb.reshape(-1, 1, 2).copy(), winSize=(13, 13), maxLevel=0,
+                                              flags=cv2.OPTFLOW_USE_INITIAL_FLOW, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01))
+        q = q.reshape(-1, 2)
+        ok = (ok.ravel() > 0) & (np.hypot(q[:, 0] - pb[:, 0], q[:, 1] - pb[:, 1]) < 4) & (off.ravel() < 14)
+        return pa[ok].astype(float), q[ok].astype(float), m[ok]
+
+    def refit(self):
+        """The camera is known better now: measure all links again, and draw everything anew."""
+        with self.lock:
+            views, links = list(self.views), list(self.links)
+        by = dict((v.n, v) for v in views)
+        for v in views:
+            if v.cam is None:
+                v.sure[:] = 0
+                v.cloud = v.cloud[:0]
+        out = []
+        for a, b, p, info, how in links:
+            if how != "moves":
+                got = self.fit(by[a], by[b], p, True)
+                if got is None:
+                    continue
+                p, info, how = got
+            out.append((a, b, p, info, how))
+        with self.lock:
+            new = [l for l in self.links if not any(l[0] == o[0] and l[1] == o[1] for o in links)]
+            self.links = out + new
+            self._canvas = None
+        self.solve()
+        for a, b, p, _, how in out:
+            if how == "landmarks":
+                self._measure(by[a], by[b], p, same(by[a].what, by[b].what, 0.75))
+        for v in views:
+            self._cloud_of_details(v, None, self._lens(v))
+            self._write(v.n, self._arrays(v))
+        with self.lock:
+            self._canvas = None
+            self.version += 1
+            self.points_version += 1
+        self.save()
+
+    # ------------------------------------------------------------- views from elsewhere
+
+    def join(self, views, links):
+        """Add views that another robot, or he on another day, has made of the same place. Their poses and links must already be given
+        in the frame of this map. How many were new."""
+        with self.lock:
+            here = set(v.n for v in self.views)
+            new = [v for v in views if v.n not in here]
+            self.views += new
+            here |= set(v.n for v in new)
+            known = set((l[0], l[1], l[4]) for l in self.links)
+            self.links += [l for l in links if l[0] in here and l[1] in here and (l[0], l[1], l[4]) not in known]
+            self._canvas = None
+            self.version += 1
+            self.points_version += 1
+        for v in new:
+            for a in [a for a in self.near_views(v.pose, 1.5, 0.8) if a is not v and (a not in new)][:2]:
+                got = self.by_landmarks(a, v, sub(a.pose, v.pose))
+                if got:
+                    self.links.append((a.n, v.n, got[0], self._sober(got[1], 0.03, 0.01), "landmarks"))
+        if new:
+            self.solve()
+            while len(self.views) > MOST:
+                self._thin()
+        return len(new)
+
+    # ------------------------------------------------------------- the picture of it
+
+    def _paint(self, v):
+        """Lay the floor of a view on the canvas. Where several saw the same spot, the one who was closest is shown."""
+        with self.lock:
+            canvas = self._canvas
+        if canvas is None:
+            return
+        lens = self._lens(v)
+        img, good = flat(self._picture(v), lens, v.hidden, v.stuck) if v.jpeg else unpack_floor(v.ground)
+        x0, y0, cell, pic, best = canvas
+        far = where(v.pose, np.array([[-SIDE, 0], [SIDE, 0], [-SIDE, FAR], [SIDE, FAR]], float))
+        lo, hi = ((far.min(0) - (x0, y0)) / cell).astype(int) - 1, ((far.max(0) - (x0, y0)) / cell).astype(int) + 2
+        if (lo < 0).any() or hi[0] > pic.shape[1] or hi[1] > pic.shape[0]:
+            with self.lock:
+                self._canvas = None         # it has become too small
+                self.version += 1
+            return
+        # from a point of the flat floor to one of the canvas
+        c, s, k = math.cos(v.pose[2]), math.sin(v.pose[2]), CELL / cell
+        shift = where(v.pose, np.array([[0.5 * CELL - SIDE, 0.5 * CELL]]))[0]
+        m = np.array([[c * k, s * k, (shift[0] - x0) / cell - 0.5 - lo[0]], [-s * k, c * k, (shift[1] - y0) / cell - 0.5 - lo[1]]])
+        size = int(hi[0] - lo[0]), int(hi[1] - lo[1])
+        img = cv2.warpAffine(img, m, size, flags=cv2.INTER_LINEAR)
+        good = cv2.warpAffine(good, m, size, flags=cv2.INTER_NEAREST)
+        with self.lock:
+            part, old = pic[lo[1]:hi[1], lo[0]:hi[0]], best[lo[1]:hi[1], lo[0]:hi[0]]
+            use = good > old
+            part[use] = np.maximum(img[use], 24)        # darker means: not seen
+            old[use] = good[use]
+            self._drawn[v.n] = v.pose
+            self.version += 1
+
+    def picture(self):
+        """(version, JPEG of the floor from above, {"x", "y", "w", "l"} of it on the map) or None. Dark is what he has not seen. The first row is the lowest y."""
+        with self.lock:
+            views, canvas = list(self.views), self._canvas
+            if not views:
+                return None
+            if self._jpeg[0] == self.version and canvas is not None:
+                return self._jpeg
+        if canvas is None:
+            p = np.array([v.pose[:2] for v in views])
+            lo, hi = p.min(0) - FAR - 2.5, p.max(0) + FAR + 2.5
+            cell = max(CELL, float((hi - lo).max()) / 2000)
+            w, l = [int(math.ceil(a / cell)) for a in hi - lo]
+            with self.lock:
+                self._canvas, self._drawn = (float(lo[0]), float(lo[1]), cell, np.zeros((l, w, 3), np.uint8), np.zeros((l, w), np.float32)), {}
+            for v in views:
+                self._paint(v)
+        with self.lock:
+            if self._canvas is None:
+                return None
+            x0, y0, cell, pic, best = self._canvas
+            rows, cols = np.nonzero(best.max(1))[0], np.nonzero(best.max(0))[0]
+            if not len(rows):
+                return None
+            a, b, c, d = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+            part, version = pic[a:b, c:d].copy(), self.version
+        data = cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        self._jpeg = (version, data, dict((k, round(float(n), 3)) for k, n in (("x", x0 + c * cell), ("y", y0 + a * cell), ("w", (d - c) * cell), ("l", (b - a) * cell))))
+        return self._jpeg
+
+    def cloud(self):
+        """(version, [x, y, z in cm, color, ...]) of all measured points."""
+        with self.lock:
+            if self._dots[0] == self.points_version:
+                return self._dots
+            version, views = self.points_version, [(v.pose, v.cloud) for v in self.views if len(v.cloud)]
+        out = []
+        if views:
+            all_ = np.concatenate([np.concatenate([where(p, c[:, :2].astype(float)), c[:, 2:]], 1) for p, c in views])
+            box = (all_[:, :3] / 0.05).round().astype(np.int64)
+            box -= box.min(0)
+            size = box.max(0) + 3
+            line = lambda b: (b[:, 0] * size[1] + b[:, 1]) * size[2] + b[:, 2]
+            keys, first, many = np.unique(line(box), return_index=True, return_counts=True)
+            # A single point with nothing next to it is a mistake more often than not.
+            coarse = np.unique(line(box // 4), return_inverse=True, return_counts=True)
+            good = coarse[2][coarse[1].ravel()][first] >= 3
+            pick = first[good]
+            if len(pick) > SHOW:
+                pick = pick[np.linspace(0, len(pick) - 1, SHOW).astype(int)]
+            q = all_[pick]
+            color = q[:, 5].astype(int) * 65536 + q[:, 4].astype(int) * 256 + q[:, 3].astype(int)
+            out = np.concatenate([(q[:, :3] * 100).round().astype(int), color[:, None]], 1).ravel().tolist()
+        self._dots = (version, out)
+        return self._dots

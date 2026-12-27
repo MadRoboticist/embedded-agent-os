@@ -41,9 +41,12 @@ def picture(jpeg):
 class Sight(object):
     def __init__(self):
         self._lock = threading.RLock()
+        self.load_from(PATH)
+
+    def load_from(self, path):
         self.views = {}         # id of a thing: [(places in the picture, details, box in the picture)]
         try:
-            with open(PATH) as f:
+            with open(path) as f:
                 for i, got in json.load(f).items():
                     self.views[int(i)] = [(np.array(v["at"], np.float32), np.frombuffer(base64.b64decode(v["what"]), np.uint8).reshape(-1, 32).copy(), v["box"]) for v in got]
         except (OSError, IOError):
@@ -53,11 +56,14 @@ class Sight(object):
             self.views = {}
 
     def _save(self):
+        self.save_to(PATH)
+
+    def save_to(self, path):
         data = dict((str(i), [{"at": [[round(float(a), 1) for a in p] for p in at], "what": base64.b64encode(what.tobytes()).decode(), "box": [round(float(b), 1) for b in box]}
                               for at, what, box in views]) for i, views in self.views.items())
-        with open(PATH + ".tmp", "w") as f:
+        with open(path + ".tmp", "w") as f:
             json.dump(data, f)
-        os.replace(PATH + ".tmp", PATH)
+        os.replace(path + ".tmp", path)
 
     @staticmethod
     def _details(img, most, part=None):

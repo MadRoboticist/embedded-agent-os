@@ -260,6 +260,7 @@ class Eyes(object):
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._taken, self._at, self._way = (0.0, 0.0, 0.0), 0.0, True
+        self._shot = None       # the newest picture, and where it was taken
         self.busy_ms = 0.0
 
     def start(self):
@@ -316,10 +317,24 @@ class Eyes(object):
         with self._lock:
             if afresh:
                 self.m.lost()
+            color = img
             if img.ndim == 3:
                 img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            self._shot = None
             if self.m.feed(img):
                 self._at, self._way = time.monotonic(), self.m.good_way
+                if self._way:
+                    self._shot = color, (self.m.x, self.m.y, self.m.h), self._at
+
+    def shot(self):
+        """(picture, where it was taken: right, forward and turn of him since the last take(), parts of it that show himself), or None."""
+        with self._lock:
+            if self._shot is None or time.monotonic() - self._shot[2] > GAP_S:
+                return None
+            img, (x, y, h), _ = self._shot
+            x0, y0, h0 = self._taken
+            dx, dy, side = x - x0, y - y0, -1 if self.back else 1
+            return img, (side * (dx * math.cos(h0) - dy * math.sin(h0)), side * (dx * math.sin(h0) + dy * math.cos(h0)), h - h0), self.m.stuck
 
     def take(self):
         """(right, forward, turn, whether forward was seen) since the last call, from his place then. None while it is not known."""
