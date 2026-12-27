@@ -22,6 +22,7 @@ Python 3.6 compatible.
 """
 import errno
 import os
+import re
 import sys
 import threading
 import time
@@ -282,15 +283,35 @@ class RobotService(object):
             "connected" if st.get("connected") else "NOT connected", ", asleep" if st.get("asleep") else "", st.get("source"), st.get("x"), st.get("y"), st.get("dial"),
             "on" if st.get("estop") else "off", "yes" if st.get("hold") else "no", st.get("reply"), st.get("ctl_ok"), st.get("ctl_bad"), st.get("up"))
 
-    def wheel_log(self, lines=60):
+    def wheel_log(self, lines=150):
         """The end of the log, after a line on how it is now."""
         try:
             with open(os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")) as f:
-                old = f.read().splitlines()[-lines:]
+                old = f.read().splitlines()
         except OSError:
             old = []
         with self._lock:
-            return {"ok": True, "now": self._now(), "lines": old}
+            return {"ok": True, "now": self._now(), "lines": old[-lines:], "sleep": self.sleep_story(old)}
+
+    @staticmethod
+    def sleep_story(lines):
+        """The last time it slept or was woken, a few short lines: when, what happened, what it answered."""
+        got = []
+        for line in lines:
+            m = re.match(r"\S+ (\S+) wheelbase (.*)$", line)
+            if m:
+                what = m.group(2).split(" | ")
+                reply = re.search(r"reply (.*?), \S+ valid", m.group(2))
+                got.append((m.group(1), what[0].split(",")[0] + (": " + what[1] if len(what) > 2 and what[1] != "-" else ""), reply.group(1) if reply else ""))
+        slept = [i for i, g in enumerate(got) if g[1] == "asleep"]
+        woken = [i for i, g in enumerate(got) if g[1] == "asked to wake it"]
+        if not slept and not woken:
+            return []
+        at = slept[-1] if slept else woken[-1]
+        note = []
+        if woken and at < woken[-1] and any(g[1] == "no longer asleep" for g in got[at:woken[-1]]) or not slept:
+            at, note = woken[-1], ["He did not notice that it was asleep before it was woken."]
+        return note + ["%s  %s%s" % (t, what, "  [%s]" % reply if reply else "") for t, what, reply in got[max(0, at - 3):at + 6]]
 
     @staticmethod
     def _way(stat):

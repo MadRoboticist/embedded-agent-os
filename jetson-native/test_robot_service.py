@@ -778,6 +778,12 @@ mega.st.update(x=0, fw=11)
 time.sleep(0.2)
 check("older firmware can't", "firmware" in svc.wake_wheels()["error"])
 log = open(os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")).read()
+story = svc.wheel_log()["sleep"]
+check("the last sleep in a few lines", 2 <= len(story) <= 10 and any("asleep" in l for l in story) and any("asked to wake it" in l for l in story) and max(map(len, story)) < 130, story)
+L = "2026-12-26 21:0%d:00 wheelbase %s | connected, joy in control, reply 4a 0%d, 5 valid, 0 not, Mega up 9 s"
+story = svc.sleep_story([L % (1, "new answer", 1), L % (2, "asked to wake it", 2), "2026-12-26 21:03:00 wheelbase connected after 2 silent seconds | It stopped answering. | Mega up 9 s, last bytes 1, reply 4a 03, 5 valid, 0 not"])
+check("waking without having noticed the sleep is said", "did not notice" in story[0] and "21:02:00  asked to wake it  [4a 02]" in story and "It stopped answering" in story[-1], story)
+check("no sleep, no story", svc.sleep_story([L % (1, "new answer", 1)]) == [])
 check("sleep and waking are in the log", "asleep, left alone" in log and "asked to wake it" in log)
 svc.stop()
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))

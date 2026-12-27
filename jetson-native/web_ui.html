@@ -389,8 +389,10 @@ body.help-open .wrap { display: none; }
     <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
     <details id="wheelLog" ontoggle="wheelLogLoad()"><summary class="small">Wheelbase log</summary>
       <div class="small">Look here before a restart when he doesn’t respond. The first line is how it is now.</div>
+      <pre class="small" id="wheelSleep" style="white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; padding:8px; background:#0d1014; border-radius:6px; user-select:text;"></pre>
       <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
       <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
+      <button class="mini" type="button" id="wheelLogCopy" onclick="wheelLogCopy()">Copy all of it</button>
     </details>
     <div class="row" style="margin:6px 0; flex-wrap:wrap;">
       <button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button>
@@ -3501,10 +3503,22 @@ function renderRobot(s) {
     'Wheelbase ' + (st.asleep ? 'asleep, wakes when you drive' : st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : st.hold ? 'on, waiting for the stick to be released once' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
     (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
 }
+// The page has no https, so the browser's newer way to copy is not there.
+function wheelLogCopy() {
+  var t = document.createElement('textarea'), b = document.getElementById('wheelLogCopy'), ok = false;
+  t.value = document.getElementById('wheelSleep').innerText + '\n\n' + document.getElementById('wheelLogText').innerText;
+  t.style.cssText = 'position:fixed; top:0; left:0; opacity:0;'; t.readOnly = true;
+  document.body.appendChild(t); t.select(); t.setSelectionRange(0, t.value.length);
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  document.body.removeChild(t);
+  b.innerText = ok ? 'Copied' : 'Could not copy';
+  setTimeout(function() { b.innerText = 'Copy all of it'; }, 2000);
+}
 function wheelLogLoad() {
   if (!document.getElementById('wheelLog').open) return;
   fetch('/api/robot/log').then(function(r) { return r.json(); }).then(function(s) {
     document.getElementById('wheelLogText').innerText = s.ok ? 'Now: ' + s.now + '\n\n' + s.lines.slice().reverse().join('\n') : s.error;
+    document.getElementById('wheelSleep').innerText = !s.ok ? '' : s.sleep.length ? 'Last sleep and waking, oldest first. [ ] is what it answered:\n' + s.sleep.join('\n') : 'It has not slept or been woken yet.';
   }).catch(function() { document.getElementById('wheelLogText').innerText = 'No answer from the robot.'; });
 }
 // The Xbox controller that the ESP32 is paired with. It connects to no other.
