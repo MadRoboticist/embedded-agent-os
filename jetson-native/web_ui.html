@@ -3159,13 +3159,15 @@ function padShow(p) {
   var short = function(id) { return id.match(/../g).join(':'); };
   var list = document.getElementById('padList'), mate = document.getElementById('padMate');
   list.innerHTML = '';
+  var lost = '';
   p.saved.slice(0, 1).forEach(function(c) {
     var d = document.createElement('div'), t = document.createElement('span'), s = document.createElement('span'), n = document.createElement('input');
     var on = c.id === p.on;
     d.className = 'setrow padrow';
     n.className = 'padName'; n.maxLength = 30; n.placeholder = 'Give it a name'; n.value = c.name; n.setAttribute('aria-label', 'Name of the controller');
     n.onchange = function() { padPost({do: 'name', id: c.id, name: n.value}); };
-    s.className = 'small'; s.innerText = short(c.id) + (on ? ' \u00b7 on' + (p.battery ? ', battery ' + p.battery + '%' : '') : '');
+    s.className = 'small'; s.innerText = short(c.id) + (on ? ' \u00b7 on' + (p.battery ? ', battery ' + p.battery + '%' : '') : ' \u00b7 not connected');
+    if (!on && !p.mating) lost = ' Switched on but not connecting? Hold its pair button, on the edge next to the USB socket, until its light blinks fast.';
     t.appendChild(n); t.appendChild(s); d.appendChild(t);
     list.appendChild(d);
   });
@@ -3176,7 +3178,7 @@ function padShow(p) {
   document.getElementById('padNow').innerText = p.mating ? 'Hold the pair button on the new controller until its light blinks fast. The present one is off meanwhile, and stays his if no other connects.'
     : !p.known ? (p.plugged && !p.looked ? 'Asking the ESP32...' : p.old_mega || p.xbox || p.plugged ? 'Any controller can connect. So that only yours can, ' + flash : 'Nothing heard from the ESP32. Is it on? If it has its old firmware, ' + flash)
     : !p.saved.length ? 'Not paired yet. Switch your controller on: the first one that connects is his, and then no other can.'
-    : (p.note ? p.note + ' ' : '') + 'No other controller can connect.' + (p.old ? ' To be able to pair a different one, the ESP32 needs its newest firmware: plug it in instead of the camera, then press Check for updates below.'
+    : (p.note ? p.note + ' ' : '') + 'No other controller can connect.' + lost + (p.old ? ' To be able to pair a different one, the ESP32 needs its newest firmware: plug it in instead of the camera, then press Check for updates below.'
       : p.plugged ? '' : ' To pair a different one, hold View and Menu on this one for 5 seconds, then hold the pair button on the new one. If this one is lost, plug the ESP32 into the TX1.');
   if (p.plugged && !p.looked && !padWork && !p.mating) padPost({do: 'look'}, true);
 }
