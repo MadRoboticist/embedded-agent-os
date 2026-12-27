@@ -124,6 +124,8 @@ def kept(i):
 def taken_back(index_id):
     """The last training of this index did not pass its test."""
     _append({"back": index_id})
+    import experts
+    experts.taken_back(index_id)
 
 
 def runs():

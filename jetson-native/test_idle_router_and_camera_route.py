@@ -124,9 +124,17 @@ ran = []
 orig_run = lora_trainer.run_training
 
 
-def fake_run(index_id, pairs=None, hparams=None, job=None, reason=""):
+def fake_grade(index_id, pairs, adapter, job=None):
+    return [1.0] * len(pairs), [int(adapter == "new")] * len(pairs)      # all wrong before, all right after
+
+
+orig_grade, lora_trainer.measure_exact = lora_trainer.measure_exact, fake_grade
+
+
+def fake_run(index_id, pairs=None, hparams=None, job=None, reason="", check=None):
+    assert check("new") == ""
     ran.append((index_id, len(pairs or []), reason))
-    return {"ok": True, "loss_start": 1.0, "loss_end": 0.4}
+    return {"ok": True, "loss_start": 1.0, "loss_end": 0.4, "steps": 6}
 
 
 lora_trainer.run_training = fake_run
@@ -151,7 +159,7 @@ need, why = agent_router.router_needs_idle_training()
 check("new index makes router due again", need, why)
 
 
-def fail_run(index_id, pairs=None, hparams=None, job=None, reason=""):
+def fail_run(index_id, pairs=None, hparams=None, job=None, reason="", check=None):
     ran.append((index_id, len(pairs or []), reason))
     return {"ok": False, "error": "boom"}
 
@@ -194,6 +202,7 @@ check("a deleted index is not trained", lora_trainer.build_samples("router", [
     {"prompt": "x", "reply": '{"index": "gone"}', "target_index": "gone"}]) == [])
 lora_trainer.tokenize = orig_tok
 lora_trainer.run_training = orig_run
+lora_trainer.measure_exact = orig_grade
 
 # they take turns, and whichever has nothing to do leaves its turn to the next
 calls, does = [], dict.fromkeys(["lessons", "drives", "router", "web"], True)

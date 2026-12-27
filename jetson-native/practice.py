@@ -69,7 +69,8 @@ def lessons(index_id):
     except OSError:
         return []
     if _CACHE.get(index_id, (None,))[0] != sig:
-        _CACHE[index_id] = (sig, lora_trainer.training_pairs(index_id, limit=100000))
+        import experts
+        _CACHE[index_id] = (sig, experts.without_aside(index_id, lora_trainer.training_pairs(index_id, limit=100000)))
     return _CACHE[index_id][1]
 
 
@@ -201,10 +202,11 @@ def start(now=None):
     now = time.time() if now is None else now
     if not lora_trainer.trainer_binary():
         return None
+    import experts
     best = None
     for e in weight_index.list_indices():
         i = e.get("id")
-        if not i or i in SKIP or _WAIT.get(i, 0) > now:
+        if not i or i in SKIP or _WAIT.get(i, 0) > now or experts.resting(i):
             continue
         todo = due(i, now)
         if todo:

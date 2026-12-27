@@ -359,6 +359,16 @@ def results():
                        vs_first=compare(pick(runs[0]["got"]), now) if len(runs) > 1 else None, runs=[[r["at"], sum(pick(r["got"]).values()), r.get("hours")] for r in runs],
                        questions=[{"q": i["q"] if not i.get("subject") else "%s (a picture of: %s)" % (i["q"], i["subject"]), "said": (s.get("said") or {}).get(i["id"], ""), "right": now[i["id"]], "plain": plain.get(i["id"])}
                                   for i in s.get("items") or [] if i["id"] in now])
+            if part == "choosing":
+                by = {}
+                for i in s["items"]:
+                    if i["id"] in now:
+                        b = by.setdefault(i["a"], [0, 0, {}])
+                        b[0], b[1] = b[0] + now[i["id"]], b[1] + 1
+                        if not now[i["id"]]:
+                            to = (agent_router._parse_route_json((s.get("said") or {}).get(i["id"], "")) or {}).get("index") or "none"
+                            b[2][to] = b[2].get(to, 0) + 1
+                row["skills"] = [[study_log._name(k), v[0], v[1], study_log._name(max(v[2], key=v[2].get)) if v[2] else ""] for k, v in by.items()]
             if part == "driving":
                 moves = [i["a"] for i in s["items"] if i["id"] in now]
                 row["always"] = max(moves.count(m) for m in moves) if moves else 0

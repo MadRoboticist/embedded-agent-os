@@ -50,6 +50,7 @@ import chat_turns
 import conversation_store
 import camera_set
 import exam
+import experts
 import idle_learning
 import memory_use
 import methods
@@ -244,6 +245,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/train/exam":
             self._json(exam.results())
+            return
+        if path == "/api/train/experts":
+            self._json(experts.results())
             return
         if path == "/api/train/methods":
             self._json(methods.results())

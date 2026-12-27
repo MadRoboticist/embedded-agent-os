@@ -485,6 +485,11 @@ body.help-open .wrap { display: none; }
       <div class="row" style="margin:6px 0 0 0;"><button class="mini" id="examBtn" onclick="examStart()">Test him now</button><span class="small" id="examNote"></span></div>
       <div id="examParts"></div>
     </div>
+    <div class="tmsection" id="expertPanel">
+      <strong style="font-size:14px;">His skills</strong>
+      <span class="small">Each skill has weights of its own. One lesson in eight is set aside, never one that you taught him. While he trains he keeps only weights that are not worse on those, and stops when there is nothing more to gain.</span>
+      <div id="expertBox"></div>
+    </div>
     <div class="tmsection" id="methodPanel">
       <strong style="font-size:14px;">Finding better ways to train him</strong>
       <span class="small">He learns the same lessons in two or three ways, with the same amount of computing. The way that does best on lessons he has not seen wins. After at least 3 trials a clear winner is used for his real training, and the next changes are tried. If he then does worse in the exam, it is undone. No API is used.</span>
@@ -2511,6 +2516,7 @@ function examPart(p, color) {
   var text = !p.trained ? 'He has no training for this yet, so this is where he starts from.' :
     examSay(p.vs_plain, 'him untrained') + (p.vs_first ? ' ' + examSay(p.vs_first, 'his first exam') : '');
   text += ' With so few questions the real figure lies between ' + pc(p.low) + '% and ' + pc(p.high) + '%.';
+  if (p.skills) text += ' ' + p.skills.map(function(s) { return s[0].charAt(0).toUpperCase() + s[0].slice(1) + ' ' + s[1] + ' of ' + s[2] + (s[3] ? ', mostly mistaken for ' + (s[3] === 'none' ? 'nothing he knows' : s[3]) : ''); }).join('. ') + '.';
   if (p.always) text += ' Always giving the same move would get ' + p.always + '.';
   var d = examBox(p.name, p.right + ' of ' + p.n + ' right (' + pc(p.right / p.n) + '%)' + (p.trained ? ', ' + p.plain + ' without training' : ''), text);
   if (p.runs.length > 1) d.appendChild(examChart(p.runs.map(function(r) { return [r[0], 100 * r[1] / p.n, r[1] + ' of ' + p.n + (r[2] ? ', after ' + r[2] + ' h of training in use' : '')]; }), 100 * p.plain / p.n, color));
@@ -2546,6 +2552,37 @@ function examChart(points, base, color) {
   return s;
 }
 setInterval(examLoad, 5000);
+
+// ---- His skills (experts.py)
+var expertSig = '';
+function expertLoad() {
+  if (agentStopped || !trainingShown()) return;
+  fetch('/api/train/experts').then(function(r) { return r.json(); }).then(function(res) {
+    var sig = JSON.stringify(res), box = document.getElementById('expertBox');
+    if (!res.ok || sig === expertSig) return;
+    expertSig = sig; box.innerHTML = '';
+    var words = {'new': 'not trained yet', learning: 'learning', expert: 'expert', careful: 'learning in smaller steps', full: 'needs other lessons'};
+    res.rows.forEach(function(e) {
+      var say = [];
+      if (e.grade) say.push(e.grade.by.map(function(b) { return b[0] + ' ' + b[1] + ' of ' + b[2]; }).join(', ') + '.' + (e.grade.left ? ' Still to put right: ' + e.grade.left + '.' : ''));
+      else if (e.known) say.push('Knows ' + e.known[0] + ' of ' + e.known[1] + ' lessons.');
+      else say.push(e.lessons + ' lessons.');
+      if (e.runs) say.push('Trained ' + e.runs + (e.runs === 1 ? ' time, ' : ' times, ') + e.kept + ' kept' + (e.stopped ? ', ' + e.stopped + ' stopped because he would have got worse' : '') + (e.enough ? ', ' + e.enough + ' ended early because he knew it' : '') + '.');
+      if (!e.aside) say.push('Too few lessons to set any aside.');
+      if (e.state === 'full') say.push('More training on the same lessons would only make him forget others, so he waits for new ones.');
+      else if (e.why) say.push('Last time: ' + e.why + '. The next steps are smaller.');
+      if (e.room > 8) say.push('His weights were given ' + e.room / 8 + ' times the usual room.');
+      var d = examBox(e.name, words[e.state], say.join(' '));
+      if (e.watched.length > 1) {
+        var a = e.watched[0][1], z = e.watched[e.watched.length - 1][2], pc = Math.round(100 * (a - z) / a), p = document.createElement('div');
+        p.className = 'small'; p.innerText = 'Error on the lessons set aside: ' + (pc ? Math.abs(pc) + '% ' + (pc > 0 ? 'lower' : 'higher') + ' than on ' : 'the same as on ') + new Date(e.watched[0][0] * 1000).toLocaleDateString() + '.';
+        d.appendChild(p);
+      }
+      box.appendChild(d);
+    });
+  }).catch(function() {});
+}
+setInterval(expertLoad, 7000);
 
 // ---- Which way of training works best (methods.py)
 var methodSig = '';

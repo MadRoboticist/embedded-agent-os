@@ -19,6 +19,7 @@ import threading
 import time
 
 import exam
+import experts
 import lora_trainer
 import study_log
 import weight_index
@@ -390,5 +391,5 @@ def results():
 
 def report():
     """Everything there is to judge his training by, in one file for whoever works on the methods."""
-    return {"made": time.strftime("%Y-%m-%d %H:%M"), "time_spent": study_log.summary(), "runs": study_log.runs()[-2000:], "exam": exam._read(), "methods": dict((f, dict(_read().get(f) or {}, open=None)) for f, _ in FAMILIES),
+    return {"made": time.strftime("%Y-%m-%d %H:%M"), "time_spent": study_log.summary(), "runs": study_log.runs()[-2000:], "exam": exam._read(), "experts": experts._read(), "methods": dict((f, dict(_read().get(f) or {}, open=None)) for f, _ in FAMILIES),
             "original_method": original(), "jobs": lora_trainer.history(), "settings": dict((k, v) for k, v in os.environ.items() if k.startswith(("AGENT_TRAIN_", "AGENT_LORA_")))}

@@ -1470,9 +1470,50 @@ def wait_for_motion(job):
         motion_priority.wait_until_clear(lambda: stop_requested(job))
 
 
+def frozen_flags(binary):
+    """Where the trainer remembers what the layers without an adapter make of a lesson: it never changes, and is three quarters of the work."""
+    if not _trainer_supports_flag(binary, "--cache"):
+        return []
+    path = os.path.join(TRAIN_DIR, "frozen")
+    try:
+        os.makedirs(path, exist_ok=True)
+        if shutil.disk_usage(path).free < 4 * 1073741824:
+            path = ""                   # only in RAM
+    except (OSError, IOError):
+        path = ""
+    return ["--cache", path, "--cache-mb", str(_env_int("AGENT_TRAIN_CACHE_MB", 128))]
+
+
+def frozen_tidy(most_mb=None):
+    """Forget what was not used for the longest time."""
+    most = (most_mb if most_mb is not None else _env_int("AGENT_TRAIN_CACHE_DISK_MB", 3000)) * 1048576
+    path, files = os.path.join(TRAIN_DIR, "frozen"), []
+    try:
+        for n in os.listdir(path):
+            if n.endswith((".act", ".act.tmp")):
+                st = os.stat(os.path.join(path, n))
+                files.append((st.st_mtime, st.st_size, os.path.join(path, n)))
+    except (OSError, IOError):
+        return
+    total = sum(f[1] for f in files)
+    for _, size, f in sorted(files):
+        if total <= most:
+            break
+        _remove_file(f)
+        total -= size
+
+
 def measure(index_id, pairs, adapter, job=None):
+    """The losses of measure_exact()."""
+    got = measure_exact(index_id, pairs, adapter, job)
+    return None if got is None else got[0]
+
+
+def measure_exact(index_id, pairs, adapter, job=None):
     """How well he knows lessons: the loss of each with this adapter (None: the plain model). A lesson that does not
-    fit gets None. Returns None if the job was stopped. The pictures must have been encoded."""
+    fit gets None. Returns (losses, whether he would
+    answer exactly so: 1 or 0, or None if the trainer is too old to tell), or None if the job was stopped. The pictures
+    must have been encoded."""
     samples, at = [], []
     for p in pairs:
         got = build_samples(index_id, [p], max_tokens=train_max_tokens(index_id))
@@ -1481,14 +1522,14 @@ def measure(index_id, pairs, adapter, job=None):
         at.append(len(samples) if got else None)
         samples += got
     if not samples:
-        return [None] * len(pairs)
+        return [None] * len(pairs), None
     os.makedirs(TRAIN_DIR, exist_ok=True)
     path = os.path.join(TRAIN_DIR, "%s_measure.json" % index_id)
     with open(path, "w") as f:
         json.dump({"samples": samples}, f)
     threads, nice_level, _mode = train_resource_settings()
     cmd = ["nice", "-n", str(nice_level or 5), trainer_binary(), "--model", base_model_path(), "--samples", path, "--eval-only",
-           "--threads", str(threads), "--max-tokens", str(train_max_tokens(index_id))] + (["--init", adapter] if adapter else [])
+           "--threads", str(threads), "--max-tokens", str(train_max_tokens(index_id))] + (["--init", adapter] if adapter else ["--lora-layers", str(max(0, _env_int("AGENT_LORA_LAYERS", 8)))] if _trainer_supports_flag(trainer_binary(), "--lora-layers") else []) + frozen_flags(trainer_binary())
     while True:
         wait_for_motion(job)
         if stop_requested(job):
@@ -1510,12 +1551,13 @@ def measure(index_id, pairs, adapter, job=None):
             err.seek(0)
             said = err.read()[-200:].strip()
         try:
-            losses = json.loads(out.strip().splitlines()[-1])["losses"]
+            said_all = json.loads(out.strip().splitlines()[-1])
+            losses, exact = said_all["losses"], said_all.get("exact")
         except (ValueError, KeyError, IndexError, TypeError):
             raise RuntimeError("the trainer could not measure (exit %s): %s" % (proc.returncode, said))
         if len(losses) != len(samples):
             raise RuntimeError("the trainer measured %d of %d lessons" % (len(losses), len(samples)))
-        return [None if i is None else _finite(losses[i]) for i in at]
+        return [None if i is None else _finite(losses[i]) for i in at], [None if i is None else exact[i] for i in at] if exact and len(exact) == len(losses) else None
 
 
 def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=None, trial=None):
@@ -1560,6 +1602,12 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
                       "newest_first": True, "passes": None}
     elif "web_learn" in (reason or "").lower():
         pairs = mix_replay_pairs(index_id, pairs)
+    import experts
+    aside = []
+    if not trial:
+        pairs = experts.without_aside(index_id, pairs)
+        if _trainer_supports_flag(binary, "--aside"):
+            aside = embed_pictures(experts.aside(index_id), job)
     pairs = embed_pictures(pairs, job)
     if stop_requested(job):
         return _canceled_result(index_id)
@@ -1588,6 +1636,15 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     samples_path = os.path.join(TRAIN_DIR, "%s_samples.json" % index_id)
     with open(samples_path, "w") as f:
         json.dump({"samples": samples}, f)
+    aside_path = os.path.join(TRAIN_DIR, "%s_aside.json" % index_id)
+    if aside:
+        try:
+            aside = build_samples(index_id, aside, max_tokens=train_max_tokens(index_id))
+        except Exception as e:
+            print("[train] training without lessons set aside: %s" % e)
+            aside = []
+        with open(aside_path, "w") as f:
+            json.dump({"samples": aside}, f)
 
     init = None if trial else current_lora(index_id)
     out_tmp = os.path.join(TRAIN_DIR, "%s_new.gguf" % index_id)
@@ -1609,6 +1666,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         usual, eff_accum = eff_accum, min(method["accum"], max(1, len(samples)))
         hp["steps"] = trial["steps"] if trial else methods.steps_for(dict(method, accum=eff_accum), hp["steps"], usual, len(samples))
         hp["lr"] = method["lr"]
+    if not trial:
+        hp["lr"] *= experts.pace(index_id)
+        if not init:
+            hp["rank"] = max(hp["rank"], experts.room(index_id))
+            hp["alpha"] = max(hp["alpha"], float(hp["rank"]))
     passes = training_passes(hp["steps"], eff_accum, len(samples))
     if batch_info is not None:
         batch_info["passes"] = passes
@@ -1628,6 +1690,13 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         cmd += ["--shuffle"]
     if init:
         cmd += ["--init", init]
+        if not trial and _trainer_supports_flag(binary, "--grow"):
+            cmd += ["--grow", str(experts.room(index_id))]
+    cmd += frozen_flags(binary)
+    if aside:
+        cmd += ["--aside", aside_path, "--watch", str(max(1, int(math.ceil(len(samples) / float(eff_accum)))))]
+    if not trial and _trainer_supports_flag(binary, "--enough"):
+        cmd += ["--enough", str(experts.ENOUGH)]
     state = os.path.join(TRAIN_DIR, "%s_state.bin" % index_id)
     _remove_file(state)
     if _trainer_supports_flag(binary, "--state"):
@@ -1731,14 +1800,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
             update_job(job, state="canceled", finished=_now(),
                        message="Training canceled: agent shutting down")
         return _canceled_result(index_id)
-    if proc.returncode != 0 or not os.path.isfile(out_tmp):
-        tail = ""
-        try:
-            with open(log_path) as f:
-                tail = f.read()[-600:]
-        except OSError:
-            pass
-        return {"ok": False, "error": "LoRA trainer failed (exit %s): %s" % (proc.returncode, tail.strip())}
+    frozen_tidy()
     summary = {}
     for line in stdout.splitlines():
         line = line.strip()
@@ -1747,16 +1809,30 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
                 summary = json.loads(line)
             except ValueError:
                 pass
-    with open(out_tmp, "rb") as f:
-        magic = f.read(4)
-    if magic != b"GGUF":
+    harm = proc.returncode == 0 and bool(summary.get("aside")) and summary.get("good_step") == 0
+    if proc.returncode != 0 or not (harm or os.path.isfile(out_tmp)):
+        tail = ""
+        try:
+            with open(log_path) as f:
+                tail = f.read()[-600:]
+        except OSError:
+            pass
+        return {"ok": False, "error": "LoRA trainer failed (exit %s): %s" % (proc.returncode, tail.strip())}
+    magic = b""
+    if not harm:
+        with open(out_tmp, "rb") as f:
+            magic = f.read(4)
+    if not harm and magic != b"GGUF":
         return {"ok": False, "error": "trainer output is not a GGUF file"}
 
     if stop_requested(job):
         return _canceled_result(index_id)
-    bad = divergence_reason(summary.get("loss_start"), summary.get("loss_end")) or (check(out_tmp) if check else "")
+    bad = "he got worse at lessons of this skill that he does not train on" if harm else \
+        divergence_reason(summary.get("loss_start"), summary.get("loss_end")) or (check(out_tmp) if check else "")
     if stop_requested(job):
         return _canceled_result(index_id)
+    if not trial:
+        experts.learned(index_id, summary, bad, reason)
     if bad:
         try:
             if os.path.isfile(out_tmp):
@@ -3054,12 +3130,7 @@ def _rebuild_router(spec):
     def worker(job):
         try:
             import agent_router
-            pairs = agent_router.build_router_training_pairs()
-            res = run_training("router", pairs=pairs, job=job, reason="router auto training (restored)")
-            if res.get("ok"):
-                agent_router.mark_router_examples_trained()
-                agent_router.record_router_catalog_sig()
-            _finish_train_result(job, res, "Router LoRA training done", "Router LoRA training failed")
+            agent_router.router_job(job, "router auto training (restored)")
         except Exception as e:
             update_job(job, state="error", finished=_now(), error=str(e),
                        message="Router training failed: %s" % e)

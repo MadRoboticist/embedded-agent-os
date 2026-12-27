@@ -244,9 +244,17 @@ ran = []
 orig_run = lora_trainer.run_training
 
 
-def fake_run(index_id, pairs=None, hparams=None, job=None, reason=""):
+def fake_grade(index_id, pairs, adapter, job=None):
+    return [1.0] * len(pairs), [int(adapter == "new")] * len(pairs)      # all wrong before, all right after
+
+
+orig_grade, lora_trainer.measure_exact = lora_trainer.measure_exact, fake_grade
+
+
+def fake_run(index_id, pairs=None, hparams=None, job=None, reason="", check=None):
+    assert check("new") == ""
     ran.append((index_id, len(pairs or [])))
-    return {"ok": True, "loss_start": 1.0, "loss_end": 0.5}
+    return {"ok": True, "loss_start": 1.0, "loss_end": 0.5, "steps": 6}
 
 
 lora_trainer.run_training = fake_run
@@ -269,6 +277,7 @@ check("router examples marked trained", agent_router.router_pending_count() == 0
 jobs = [j for j in lora_trainer._JOBS.values() if j.get("index") == "router"]
 check("router job is low priority background", jobs and all(j.get("priority_level") == 2 for j in jobs))
 lora_trainer.run_training = orig_run
+lora_trainer.measure_exact = orig_grade
 lora_trainer.trainer_binary = orig_bin
 os.environ.pop("AGENT_ROUTER_TRAIN_EVERY")
 
