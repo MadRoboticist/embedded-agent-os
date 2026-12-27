@@ -1523,6 +1523,15 @@ def measure_exact(index_id, pairs, adapter, job=None):
         samples += got
     if not samples:
         return [None] * len(pairs), None
+    said = evaluate(index_id, samples, adapter, job)
+    if said is None:
+        return None
+    losses, exact = said["losses"], said.get("exact")
+    return [None if i is None else _finite(losses[i]) for i in at], [None if i is None else exact[i] for i in at] if exact and len(exact) == len(losses) else None
+
+
+def evaluate(index_id, samples, adapter, job=None):
+    """What the trainer says about samples without training on them, or None if the job was stopped."""
     os.makedirs(TRAIN_DIR, exist_ok=True)
     path = os.path.join(TRAIN_DIR, "%s_measure.json" % index_id)
     with open(path, "w") as f:
@@ -1552,17 +1561,19 @@ def measure_exact(index_id, pairs, adapter, job=None):
             said = err.read()[-200:].strip()
         try:
             said_all = json.loads(out.strip().splitlines()[-1])
-            losses, exact = said_all["losses"], said_all.get("exact")
+            losses = said_all["losses"]
         except (ValueError, KeyError, IndexError, TypeError):
             raise RuntimeError("the trainer could not measure (exit %s): %s" % (proc.returncode, said))
         if len(losses) != len(samples):
             raise RuntimeError("the trainer measured %d of %d lessons" % (len(losses), len(samples)))
-        return [None if i is None else _finite(losses[i]) for i in at], [None if i is None else exact[i] for i in at] if exact and len(exact) == len(losses) else None
+        return said_all
 
 
-def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=None, trial=None):
+def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=None, trial=None, fresh=False):
     """Run the real trainer for one index, install the adapter, reload llama-server.
     check(adapter) may say why the new weights must not be used, or "".
+    If it says so with judge.Undecided, that does not count as harm.
+    fresh: start from nothing, not from what he has now.
     trial: a method of methods.py to train a new adapter with. check() must refuse it, it is only for measuring.
 
     Returns a result dict. Never reports success unless the trainer wrote a file.
@@ -1646,7 +1657,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         with open(aside_path, "w") as f:
             json.dump({"samples": aside}, f)
 
-    init = None if trial else current_lora(index_id)
+    init = None if trial or fresh else current_lora(index_id)
     out_tmp = os.path.join(TRAIN_DIR, "%s_new.gguf" % index_id)
     if os.path.exists(out_tmp):
         os.remove(out_tmp)
@@ -1831,8 +1842,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         divergence_reason(summary.get("loss_start"), summary.get("loss_end")) or (check(out_tmp) if check else "")
     if stop_requested(job):
         return _canceled_result(index_id)
-    if not trial:
-        experts.learned(index_id, summary, bad, reason)
+    import judge
+    if not trial and not (fresh and bad):       # a fresh start that lost says nothing about the weights he has
+        experts.learned(index_id, summary, bad, reason, harm=not isinstance(bad, judge.Undecided))
     if bad:
         try:
             if os.path.isfile(out_tmp):
@@ -1841,7 +1853,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
             pass
         if job and not trial:
             update_job(job, rejected_reason=bad)
-        return {"ok": False, "rejected": True, "index": index_id, "error": "new LoRA rejected: %s" % bad,
+        return {"ok": False, "rejected": True, "index": index_id, "error": "new LoRA rejected: %s" % bad, "undecided": isinstance(bad, judge.Undecided),
                 "loss_start": summary.get("loss_start"), "loss_end": summary.get("loss_end"),
                 "kept_existing": current_lora(index_id)}
     wait_for_motion(job)      # reloading llama-server would take the motion planner away
@@ -1981,7 +1993,7 @@ _SCHED_CV = threading.Condition(TRAIN_LOCK)
 
 def self_started(j):
     """Whether he began this training himself, to use idle time. Everything the operator queued comes first."""
-    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental") or j.get("kind") in ("exam", "method_trial") and j.get("source") == "idle" or _is_idle_job(j))
+    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental") or j.get("kind") in ("exam", "method_trial", "drive_contest") and j.get("source") == "idle" or _is_idle_job(j))
 
 
 def _rank(j):

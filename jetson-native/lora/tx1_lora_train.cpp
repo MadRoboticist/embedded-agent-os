@@ -1323,8 +1323,25 @@ struct Sample {
     std::vector<float> img_emb;
     int n_img;
     int img_pos;
+    std::vector<int> ask_at, ask_tok;   // how likely is this token at this place?
     Sample() : loss_from(0), n_img(0), img_pos(0) {}
 };
+
+// The numbers of "key": [1, 2, 3] between two places of the samples file
+static std::vector<int> int_list(const std::string & s, const char * key, size_t from, size_t to) {
+    std::vector<int> out;
+    size_t p = s.find(key, from);
+    if (p == std::string::npos || p > to) return out;
+    p = s.find('[', p);
+    size_t e = s.find(']', p);
+    while (p < e) {
+        p++;
+        while (p < e && (s[p] == ' ' || s[p] == ',' || s[p] == '\n')) p++;
+        if (p < e) out.push_back(atoi(s.c_str() + p));
+        while (p < e && s[p] != ',') p++;
+    }
+    return out;
+}
 
 static std::string read_file(const std::string & p) {
     FILE * f = fopen(p.c_str(), "rb");
@@ -1415,6 +1432,9 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
             sm.toks.push_back(atoi(s.c_str() + q));
             while (q < b && s[q] != ',') q++;
         }
+        sm.ask_at = int_list(s, "\"ask_at\"", obj, objend);
+        sm.ask_tok = int_list(s, "\"ask_tok\"", obj, objend);
+        if (sm.ask_at.size() != sm.ask_tok.size()) die("ask_at and ask_tok differ in length");
         if (lp != std::string::npos && lp < objend) {
             size_t c = s.find(':', lp);
             if (c != std::string::npos && c < objend) sm.loss_from = atoi(s.c_str() + c + 1);
@@ -1456,6 +1476,8 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
         // visual embedding span; trim user-prompt body first, then reply tail.
         int total_len = (int)sm.toks.size() + sm.n_img;
         if (total_len > max_tokens) {
+            sm.ask_at.clear();          // the places are no longer right
+            sm.ask_tok.clear();
             int excess = total_len - max_tokens;
             int protect_end = sys_len > sm.img_pos ? sys_len : sm.img_pos;
             // Keep at least 4 boundary tokens before loss_from (e.g. <end_of_utterance>\nAssistant:)
@@ -1536,7 +1558,7 @@ static bool is_number(double v) {
     return ((b >> 52) & 0x7ff) != 0x7ff;
 }
 // exact: whether he would answer exactly this, word for word, if he always takes the likeliest one
-static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<double> & each, std::vector<int> * exact = NULL) {
+static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<double> & each, std::vector<int> * exact = NULL, std::vector<std::vector<double> > * asked = NULL) {
     double tot = 0;
     int n = 0;
     for (size_t i = 0; i < samples.size(); i++) {
@@ -1549,6 +1571,7 @@ static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<do
         double tot0 = tot;
         int n0 = n;
         bool all = true;
+        std::vector<double> odds(sm.ask_at.size(), -1e9);
         for (int t = 0; t + 1 < T; t++) {
             if (t + 1 < eff_lf) continue;
             logits_at(m, &run.xf[(size_t)t * m.n_embd], &lg[0]);
@@ -1558,8 +1581,11 @@ static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<do
             for (int v = 0; v < m.n_vocab; v++) sum += exp((double)lg[v] - mx);
             if (lg[sm.toks[(t + 1) - sm.n_img]] < mx) all = false;
             tot += -(((double)lg[sm.toks[(t + 1) - sm.n_img]] - mx) - log(sum));
+            for (size_t k = 0; k < odds.size(); k++)
+                if (sm.ask_at[k] == t + 1 - sm.n_img && sm.ask_tok[k] >= 0 && sm.ask_tok[k] < m.n_vocab) odds[k] = ((double)lg[sm.ask_tok[k]] - mx) - log(sum);
             n++;
         }
+        if (asked) asked->push_back(odds);
         each.push_back(n > n0 ? (tot - tot0) / (n - n0) : 0);
         if (exact) exact->push_back(all ? 1 : 0);
     }
@@ -1580,6 +1606,7 @@ static std::string json_escape(const std::string & s) {
 static void usage() {
     fprintf(stderr,
         "usage: tx1-lora-train --model BASE.gguf --samples samples.json --out LORA.gguf [options]\n"
+        "  samples may have ask_at and ask_tok: with --eval-only, how likely each token is at that place\n"
         "  --init LORA.gguf     resume from existing LoRA (current weights)\n"
         "  --rank N             LoRA rank for a fresh adapter (default 8)\n"
         "  --alpha F            LoRA alpha (default = rank)\n"
@@ -1898,11 +1925,18 @@ int main(int argc, char ** argv) {
     if (eval_only) {
         std::vector<double> each;
         std::vector<int> exact;
-        double ev = eval_loss(m, samples, each, &exact);
+        std::vector<std::vector<double> > asked;
+        double ev = eval_loss(m, samples, each, &exact, &asked);
         printf("{\"loss\": %.5f, \"samples\": %zu, \"resumed\": %s, \"losses\": [", ev, samples.size(), resumed ? "true" : "false");
         for (size_t i = 0; i < each.size(); i++) printf(i ? ", %.4f" : "%.4f", each[i]);
         printf("], \"exact\": [");
         for (size_t i = 0; i < exact.size(); i++) printf(i ? ", %d" : "%d", exact[i]);
+        printf("], \"asked\": [");
+        for (size_t i = 0; i < asked.size(); i++) {
+            printf(i ? ", [" : "[");
+            for (size_t k = 0; k < asked[i].size(); k++) printf(k ? ", %.5f" : "%.5f", asked[i][k]);
+            printf("]");
+        }
         printf("]}\n");
         return 0;
     }

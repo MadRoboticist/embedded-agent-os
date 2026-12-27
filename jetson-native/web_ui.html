@@ -1151,6 +1151,7 @@ function tmKind(j) {
   }
   if (k === 'auto_incremental') return j.source === 'practice' ? 'Practice of what you taught him' : 'Auto incremental training';
   if (k === 'drive_learn') return 'Your driving';
+  if (k === 'drive_contest') return 'Driving, learned again from nothing';
   if (k === 'camera_set') return 'Camera photos';
   if (k === 'router_train') return 'Choosing the right skill';
   if (k === 'exam') return 'Exam';
@@ -2355,7 +2356,7 @@ function resultsLoad() {
     if (!res.ok || sig === resultSig) return;
     resultSig = sig;
     box.innerHTML = res.jobs.length ? '' : '<div class="small">Nothing yet.</div>';
-    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
+    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], unclear: ["Can't tell yet", '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
     res.jobs.forEach(function(j) {
       var row = document.createElement('div'), head = document.createElement('div'), what = document.createElement('div'), say = looks[j.outcome] || looks.nothing, tag = document.createElement('strong');
       row.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
@@ -3918,7 +3919,8 @@ function renderRobot(s) {
     document.getElementById('robotSug').checked = rec.suggest;
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
-      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s');
+      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : sg.how === 'shock' ? ', because he bumped into something here' : ''))
+      + (rec.suggest && rec.reflexes ? ' \u00b7 reflexes: ' + (rec.reflexes.in_use ? 'in use' : 'not good enough yet') + ', learned from ' + rec.reflexes.moments + ' moments' + (rec.reflexes.asked ? ', on test drives he reacted at once ' + rec.reflexes.fired + ' of ' + rec.reflexes.asked + ' times, ' + rec.reflexes.right + ' right' : '') : '');
     document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, press Wake wheelbase above.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }

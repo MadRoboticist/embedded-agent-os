@@ -124,8 +124,8 @@ def _strike(index_id, s, why, unknown):
             s.update(rest=len(_lessons(index_id)), strikes=0)
 
 
-def learned(index_id, summary, why, reason=""):
-    """After every training. why: it was refused because of this, or ""."""
+def learned(index_id, summary, why, reason="", harm=True):
+    """After every training. why: it was refused because of this, or "". harm: and that shows that it did harm."""
     s = _of(index_id)
     start = lora_trainer._finite(summary.get("loss_start"))
     run = {"at": time.time(), "kept": not why, "loss": [start, lora_trainer._finite(summary.get("loss_end"))], "steps": summary.get("steps"), "ended": summary.get("ended") or "", "why": why, "reason": reason}
@@ -134,7 +134,9 @@ def learned(index_id, summary, why, reason=""):
     s["runs"] = (s.get("runs") or [])[-39:] + [run]
     unknown = start is not None and start > 0.35
     s["back"] = None
-    if why:
+    if why and not harm:
+        s["why"] = ""
+    elif why:
         _strike(index_id, s, why, unknown)
     else:
         s["back"] = {"pace": s.get("pace") or 1.0, "strikes": s.get("strikes") or 0, "unknown": unknown}
