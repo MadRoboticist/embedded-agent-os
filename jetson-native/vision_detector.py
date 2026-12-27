@@ -53,6 +53,7 @@ NMS_THRESH = float(os.environ.get("DETECTOR_NMS", "0.45"))
 CHOICE_PATH = os.path.join(WEIGHTS_ROOT, "camera.json")
 SECOND_PATH = os.path.join(WEIGHTS_ROOT, "camera2.json")
 SECOND_RETRY_S = 20.0
+FRESH_S = 1.5                   # an older picture is not live any more: the camera has stalled
 SYS_VIDEO = "/sys/class/video4linux"
 
 
@@ -445,6 +446,7 @@ class VisionSystem(object):
         self.lock = threading.Lock()
         self.latest_frame = None
         self.latest_jpeg = None
+        self.frame_at = 0.0
         self.detections = []
         self.frame_seq = 0
         self.camera_ok = False
@@ -586,7 +588,26 @@ class VisionSystem(object):
             self.latest_frame = self.latest_jpeg = None
             self.detections = []
 
+    def fresh_frame(self):
+        """(number, picture) as it came from the camera, or None. Never an old one. Not to be written to."""
+        with self.lock:
+            return (self.frame_seq, self.latest_frame) if self.latest_frame is not None and time.monotonic() - self.frame_at < FRESH_S else None
+
     def _capture_loop(self):
+        """Whatever goes wrong with the camera, try again."""
+        while self.running:
+            try:
+                self._capture()
+                return
+            except Exception as e:
+                print("[camera] stopped by an error, starting it again: %s" % e)
+                self._release_cap(self._cap)
+                self._no_picture()
+                self.camera_error = "The camera stopped: %s. Starting it again..." % str(e)[:120]
+                self._wake.wait(1.0)
+                self._wake.clear()
+
+    def _capture(self):
         try:
             import cv2
         except Exception as e:
@@ -656,7 +677,7 @@ class VisionSystem(object):
                 frames = 0
                 last_t = now
             with self.lock:
-                self.latest_frame = frame
+                self.latest_frame, self.frame_at = frame, time.monotonic()
                 dets = list(self.detections)
                 seq = self.frame_seq + 1
             annotated = self._draw(frame, dets)
@@ -734,13 +755,12 @@ class VisionSystem(object):
 
     def get_latest_jpeg(self):
         with self.lock:
-            return self.latest_jpeg
+            return self.latest_jpeg if time.monotonic() - self.frame_at < FRESH_S else None
 
     def get_latest_raw_jpeg(self, max_width=512, quality=80):
         """Return a clean, resized JPEG of the newest raw camera frame for VLM input."""
-        with self.lock:
-            frame = None if self.latest_frame is None else self.latest_frame.copy()
-        return None if frame is None else small_jpeg(frame, max_width, quality)
+        got = self.fresh_frame()
+        return small_jpeg(got[1], max_width, quality) if got else None
 
     def get_latest_detections(self):
         with self.lock:

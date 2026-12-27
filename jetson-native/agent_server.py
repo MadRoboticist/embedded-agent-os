@@ -1950,11 +1950,7 @@ def _wheels_told():
 
 def _camera_frame():
     """(number, picture) as it came from the camera, or None. Not to be written to."""
-    v = VISION
-    if v is None:
-        return None
-    with v.lock:
-        return None if v.latest_frame is None else (v.frame_seq, v.latest_frame)
+    return VISION.fresh_frame() if VISION is not None else None
 
 
 def _boxes_seen():
@@ -2228,7 +2224,7 @@ def main():
     VISION = vision_detector.get_vision()
     VISION.start()
     if robot_service.SERVICE is not None:
-        drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg)
+        drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg, lambda: VISION.camera_error)
     second = vision_detector.get_second()
     second.start()
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,

@@ -247,8 +247,9 @@ def pick_lessons(lessons, limit):
 # ----------------------------------------------------------------- recorder
 
 class DriveRecorder(object):
-    def __init__(self, control, grab_frame):
-        """control() returns what a person is commanding now, or None. grab_frame() returns a JPEG or None."""
+    def __init__(self, control, grab_frame, why_dark=None):
+        """control() returns what a person is commanding now, or None. grab_frame() returns a JPEG or None, why_dark() then says why."""
+        self._why_dark = why_dark or (lambda: "")
         self._control = control
         self._grab = grab_frame
         self._quit = threading.Event()
@@ -264,6 +265,7 @@ class DriveRecorder(object):
         self._recent = collections.deque(maxlen=75)     # the last rows, with their pictures
         self._suggesting = threading.Event()
         self.suggestion = None
+        self.blind = False          # driven now, but not recorded: the camera gives no picture
         self.still = False          # told to move, but the view doesn't change
         self._lock = threading.RLock()
         self._infos = {}
@@ -323,7 +325,7 @@ class DriveRecorder(object):
         self._save(format=FORMAT)
 
     def status(self):
-        return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note, still=self.still,
+        return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note, still=self.still, blind=self.blind,
                     suggest=self._suggesting.is_set(), suggestion=self.suggestion, test=self._settings.get("test"))
 
     def _run(self):
@@ -348,6 +350,7 @@ class DriveRecorder(object):
     def _tick(self, now):
         c = self._control() if self.on else None
         moving = c is not None and move_words(c) != "wait"
+        self.blind = False
         if moving:
             self._active_at = now
         row = dict(c or {"by": "", "x": 0, "y": 0, "dial": 0, "left": 0.0, "right": 0.0}, at=now)
@@ -360,6 +363,11 @@ class DriveRecorder(object):
                 return
             # Start with the last second, so that he also learns what makes a person set off
             before = [r for r in self._recent if now - r[0]["at"] <= VIEWS_S[0] + PERIOD_S]
+            if not any(jpg for _, jpg in before):       # nothing to learn from. It begins as soon as there is a picture
+                why = self._why_dark()
+                self.note = "Not recorded at %s: no picture from the camera%s." % (time.strftime("%H:%M"), " (%s)" % why.rstrip(". ") if why else "")
+                self.blind = True
+                return
             if not self._open(before[0][0]["at"]):
                 return
             for r, jpg in before:
@@ -417,8 +425,6 @@ class DriveRecorder(object):
         self.still = False
         if self._moving < MIN_MOVING_ROWS:
             shutil.rmtree(path, ignore_errors=True)      # a bumped stick
-        elif not any(r.get("frame") for r in read_log(path)):
-            self.note = "The last drive has no camera frames, so it can't be used for training."
         self._tidy()
 
     def _tidy(self):
@@ -964,10 +970,10 @@ def _run_job(job):
 lora_trainer.register_job_rebuilder(KIND, lambda spec: _run_job if spec.get("package") else None)
 
 
-def start(control, grab_frame):
+def start(control, grab_frame, why_dark=None):
     global RECORDER
     if RECORDER is None:
-        RECORDER = DriveRecorder(control, grab_frame).start()
+        RECORDER = DriveRecorder(control, grab_frame, why_dark).start()
     return RECORDER
 
 

@@ -229,5 +229,32 @@ check("no scrambled picture was ever used", shown and not any(shown))
 s.stop()
 v.VisionSystem._draw = draw
 
+
+class Odd(Cap):
+    """Stalls, and then fails in a way nobody thought of."""
+    mode = ""
+
+    def read(self):
+        while Odd.mode == "stall" and s.running:
+            time.sleep(0.02)
+        if Odd.mode == "crash":
+            Odd.mode = ""
+            raise RuntimeError("out of memory")
+        time.sleep(0.01)
+        return True, smooth.view(Real)
+
+
+sys.modules["cv2"].VideoCapture = Odd
+v.FRESH_S = 0.3
+s = v.VisionSystem()
+s.start()
+check("a picture", seen(b"good") and s.fresh_frame() and s.get_latest_raw_jpeg(None))
+Odd.mode = "stall"
+check("the camera stalls: the last picture is not taken for a live one", wait(lambda: s.get_latest_jpeg() is None) and s.fresh_frame() is None and s.get_latest_raw_jpeg() is None)
+Odd.mode = "crash"
+check("an unexpected error: said, and the camera is started again", wait(lambda: "out of memory" in s.camera_error) and seen(b"good") and s.camera_ok)
+s.stop()
+check("and nothing keeps running", not any(t.is_alive() for t in s._threads))
+
 print("RESULT %d passed, %d failed" % (sum(results), len(results) - sum(results)))
 sys.exit(0 if all(results) else 1)

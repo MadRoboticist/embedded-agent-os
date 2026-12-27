@@ -3150,7 +3150,7 @@ function renderRobot(s) {
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
       : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s');
-    document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. Are the wheels moving?' : rec.recording ? '\u25cf recording'
+    document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. Are the wheels moving?' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }
   if (!robotArmPowerBusy && s.arm_power) {

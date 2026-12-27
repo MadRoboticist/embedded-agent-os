@@ -243,10 +243,16 @@ check("turning it off stops recording", rec.set_on(False)["ok"] and (drive(0.8, 
 check("the setting is remembered", not dr.DriveRecorder(None, None).on)
 rec.set_on(True)
 now["jpg"] = None
+had = os.listdir(dr.SESSIONS)
+rec._why_dark = lambda: "The USB camera is not connected"
+drive(1.0, x=100)
+check("no picture from the camera: said while he is driven, with the reason", rec.status()["blind"] and "The USB camera is not connected" in rec.status()["note"], rec.status())
+check("and no drive is saved that nothing can be learned from", os.listdir(dr.SESSIONS) == had and not rec.status()["recording"])
+now["jpg"] = b"x" * 300000
+check("the camera comes back during the drive: it is recorded from there", wait(lambda: rec.status()["recording"], 2) and not rec.status()["blind"] and rec.status()["note"] == "", rec.status())
 drive(1.0, x=100)
 now["c"] = None
-check("no camera is reported", wait(lambda: "no camera frames" in rec.status()["note"], 3), rec.status())
-now["jpg"] = b"x" * 300000
+check("with pictures", wait(lambda: not rec.status()["recording"], 4) and rec.list()[0]["frames"])
 dr.MAX_MB = 1
 before = sorted(os.listdir(dr.SESSIONS))
 drive(1.4, x=100)
