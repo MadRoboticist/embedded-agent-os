@@ -169,7 +169,7 @@ def answer(part, item, trained):
             with open(f, "rb") as h:
                 jpegs.append(h.read())
         said = drive_recorder.ask(jpegs, trained)
-        return said, drive_recorder.kind(said) == item["a"]
+        return said, drive_recorder.near(drive_recorder.kind(said), item["a"])
     if part == "choosing":
         catalog = "\n".join(line for i, line in agent_router.catalog_lines() if i in SKILLS)
         said = _say(agent_router.router_system_prompt(catalog), item["q"], use, 40,

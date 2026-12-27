@@ -52,6 +52,7 @@ _FASTER = re.compile(r"^(?:(?:go|drive|move) )?(?:a (?:little|bit) )?(faster|slo
 
 _DUR = re.compile(r"(?:\bfor )?(?:about )?(?<![\w.])%s(?:(?<=\d) ?| )(?:s|secs?|seconds?)\b" % _N)
 _BRIEF = re.compile(r"\b(?:for )?(?:just )?a (?:little(?: bit)?|bit|moment|tiny bit)\b|\b(?:briefly|slightly)\b")
+_STICK = re.compile(r"\b(?:(?:with|at) )?(?:(\d+) ?(?:%|percent)|(half)|(full)) (?:of the )?stick\b")       # how far it is pushed; the speed setting stays
 _PCT = re.compile(r"\b(?:at )?(\d+) ?(?:%|percent)(?: (?:speed|power))?(?!\w)")
 _SPEEDS = (
     (re.compile(r"\b(?:at )?(?:full (?:speed|power)|(?:top|max(?:imum)?) speed)\b|\bas fast as you can\b|\b(?:fast|quickly)\b"), 1.0),
@@ -67,6 +68,9 @@ _WHEELS = r"(?:(?:your|the|his|her|its|their) (?:drive )?wheels|(?:the )?wheels|
 _FWD = re.compile(r"^(?:%s(?: %s)? (?:straight )?(?:forwards?|ahead)|%s straight)$" % (_VERB, _WHEELS, _VERB))
 _BACK = re.compile(r"^(?:%s(?: %s)? (?:straight )?(?:backwards?|back|in reverse)|back up|reverse)$" % (_VERB, _WHEELS))
 _TURN = re.compile(r"^(?:turn|rotate|spin|pivot|go|steer|move)(?: %s)? (?:to (?:the|your) )?(left|right)$" % _WHEELS)
+_BEAR = re.compile(r" (?:and )?(?:bearing|veering|curving|steering) (?:to (?:the|your) )?(left|right)$")
+_CURVE = re.compile(r"^(?:bear|veer|curve) (?:to (?:the|your) )?(left|right)$")
+BEARING = 0.4           # sideways for each forward
 _WHEELS_ONLY = re.compile(r"^(?:move|spin|turn|run|roll) %s$" % _WHEELS)
 _TEST = re.compile(r"^(?:test|check|exercise|try)(?: out)? %s$" % _WHEELS)
 _WHICH = r"(?:(?:your|the|my|his|her|its|their|both|both your|both of your) )?(?:(left|right) )?arms?(?: motors?)?"
@@ -144,7 +148,10 @@ def _clause(text):
     if seconds is None:
         m, text = _take(_BRIEF, text)
         seconds = 0.5 if m else None
-    speed = None
+    speed, stick = None, None
+    m, text = _take(_STICK, text)
+    if m:
+        stick = int(m.group(1)) / 100.0 if m.group(1) else 0.5 if m.group(2) else 1.0
     m, text = _take(_PCT, text)
     if m:
         speed = int(m.group(1)) / 100.0
@@ -160,16 +167,27 @@ def _clause(text):
     if seconds is None:
         seconds = DEFAULT_S
     if _WAIT.match(text):
-        return [_step("wait", seconds)] if speed is None else None
-    how = "" if speed is None else " at %d%%" % round(speed * 100)
-    if _FWD.match(text) or _WHEELS_ONLY.match(text):
-        return [_step("drive forward" + how, seconds, forward=1.0, speed=speed)]
+        return [_step("wait", seconds)] if speed is None and stick is None else None
+    how = ("" if stick is None else " with %d%% stick" % round(stick * 100)) + ("" if speed is None else " at %d%%" % round(speed * 100))
+    push = 1.0 if stick is None else stick
+    m = _CURVE.match(text)
+    if m:
+        text = "drive forward bearing " + m.group(1)
+    m, text = _take(_BEAR, text)
+    side = 0.0 if not m else -BEARING * push if m.group(1) == "left" else BEARING * push
+    bearing = " bearing " + m.group(1) if m else ""
+    if _FWD.match(text) or _WHEELS_ONLY.match(text) and not bearing:
+        return [_step("drive forward" + bearing + how, seconds, forward=push, turn=side, speed=speed)]
     if _BACK.match(text):
-        return [_step("back up" + how, seconds, forward=-1.0, speed=speed)]
+        return [_step("back up" + bearing + how, seconds, forward=-push, turn=side, speed=speed)]
+    if bearing:
+        return None
     m = _TURN.match(text)
     if m:
-        return [_step("turn %s%s" % (m.group(1), how), seconds, turn=-1.0 if m.group(1) == "left" else 1.0,
+        return [_step("turn %s%s" % (m.group(1), how), seconds, turn=-push if m.group(1) == "left" else push,
                       speed=speed)]
+    if stick is not None:
+        return None
     if _TEST.match(text):
         out = []
         for say, f, t in (("drive forward", 1.0, 0.0), ("back up", -1.0, 0.0), ("turn left", 0.0, -1.0),
@@ -262,7 +280,7 @@ HELP = [
         ["emergency stop", "Latches the E-stop. Needs no wake word"]]},
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
-        ["drive forward at half speed, then turn right", ""], ["test your wheels", "Each direction for a second"]]},
+        ["drive forward at half speed, then turn right", ""], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"], ["test your wheels", "Each direction for a second"]]},
     {"title": "Arms", "rows": [
         ["raise your left arm", ""], ["lower both arms", ""], ["move your right arm down for 2 seconds", ""],
         ["wave your right arm", "Up, then down"], ["test your arms", "Both, up and down"]]},

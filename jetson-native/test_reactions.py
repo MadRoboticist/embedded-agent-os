@@ -71,6 +71,29 @@ check("one drive is not enough", R.Reflexes(D[:1], (), D[7:]).model is None and 
 C = [drive("c%d" % i, True) for i in range(8)]
 st = R.Reflexes(C[:6], (), C[6:]).status()
 check("moves that have nothing to do with the view: not used", not st["in_use"], st)
+check("nor is a stick that has nothing to do with the view", R.Reflexes(C[:6], (), C[6:]).stick([picture("l", .5, 1, 0, 0)] * 3) is None)
+
+
+def around(name):
+    """Someone who steers around things: the nearer the middle one is, the farther to the side the stick goes."""
+    p = os.path.join(dr.SESSIONS, name)
+    os.makedirs(p)
+    light = rnd.uniform(.6, 1.3)
+    with open(p + "/log.jsonl", "w") as f:
+        for i in range(150):
+            if i % 10 == 0:
+                at = rnd.randint(20, 300)
+                y = int((60 - abs(at - 160) * .5) * (1 if at < 160 else -1)) if abs(at - 160) < 120 else 0
+            with open(p + "/%05d.jpg" % i, "wb") as h:
+                h.write(picture("m", .5, light, 0, at - 160))
+            f.write(json.dumps(dict(x=80, y=y, t=i * .2, frame="%05d.jpg" % i, by="xbox", dial=14, left=0, right=0)) + "\n")
+    return p
+
+
+A = [around("a%d" % i) for i in range(9)]
+q = R.Reflexes(A[:7], (), A[7:])
+aim = [q.stick([picture("m", .5, 1, 0, o)] * 3) for o in (-30, 30)]
+check("how far to the side is learned too, finer than the names of the moves", q.aims[0] < .7 * q.aims[1] and None not in aim and aim[0][1] > .2 and aim[1][1] < -.2 and min(a[0] for a in aim) > .6, (q.aims, aim))
 keep = os.path.join(R.DIR, "d0.npz")
 with open(keep, "wb") as f:
     f.write(b"PK\x03\x04 cut short by a power loss")

@@ -28,6 +28,7 @@ import maps
 import near
 import sight
 import simulator
+import steering
 import stitch
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
@@ -136,6 +137,7 @@ class Awareness(object):
         self.back = back                # newest JPEG of the camera that looks backward, or None
         self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
         self.near = near.Near(clock)
+        self.steering = steering.Steering()
         self.view = simulator.mount()   # the camera that the picture at hand is from
         self.by = ""                    # what his last move was measured with: "camera" or "wheels"
         self.ask = ask                  # ask(provider, system, text, jpeg) -> dict
@@ -191,6 +193,7 @@ class Awareness(object):
             told = bool(v or t)
             side, way, turn, off = 0.0, v * gap, t * gap, 0.2
             got = self.seen() if self.seen else None
+            self.steering.tick(now, w, got)
             if got is not None and self.m["watch"]:
                 # The camera knows better than the wheels what became of it. Without floor in view it only knows the turn.
                 turn = got[2]

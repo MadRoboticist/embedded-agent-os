@@ -21,7 +21,18 @@ POLKIT = os.environ.get("TWISTY_POLKIT", "/etc/polkit-1")
 ACTIONS = ["org.freedesktop.NetworkManager." + a for a in ("settings.modify.system", "settings.modify.own", "network-control", "enable-disable-wifi", "wifi.scan")]
 TYPE, SEC = "802-11-wireless", "802-11-wireless-security"
 UP_S, ROUTE_S, LOOK_S = 45, 15, 10.0
+GRANTED = os.environ.get("TWISTY_GRANTED", "/run/twisty-wifi")      # what permit() did since power on
 NOT_YET = "He may not change this yet. Restart the TX1 once, after that it works."
+
+
+def not_yet():
+    """Why he may not. After a restart that did not help, not the same advice again."""
+    try:
+        with open(GRANTED) as f:
+            why = f.read().strip()
+    except OSError:
+        return NOT_YET
+    return "He may not change this: he was given the right when the TX1 started, but the system still refuses. Tell Claude: \"%s\"." % (why or "granted")
 
 
 class Problem(Exception):
@@ -39,7 +50,7 @@ def _nm(*args, **more):
     if p.returncode:
         why = " ".join(p.stderr.decode("utf-8", "replace").split())
         if re.search(r"not authorized|insufficient privileges|permission", why, re.I):
-            raise Problem(NOT_YET)
+            raise Problem(not_yet())
         raise Problem(re.sub(r"^Error: ", "", why)[:200] or "NetworkManager refused that.")
     return p.stdout.decode("utf-8", "replace")
 
@@ -158,7 +169,8 @@ class Wifi(object):
                     for n in nets:
                         n["signal"] = near.get(n["ssid"], {}).get("signal")
                     known = set(n["ssid"] for n in nets)
-                    self._seen = {"ok": True, "can": allowed(), "networks": nets, "near": sorted([dict(v, ssid=k) for k, v in near.items() if k not in known], key=lambda v: -v["signal"])[:30]}
+                    can = allowed()
+                    self._seen = {"ok": True, "can": can, "why": "" if can else not_yet(), "restart": not can and not os.path.exists(GRANTED), "networks": nets, "near": sorted([dict(v, ssid=k) for k, v in near.items() if k not in known], key=lambda v: -v["signal"])[:30]}
                     self._name = next((n["ssid"] for n in nets if n["active"]), "")
                 except Problem as e:
                     self._seen = {"ok": False, "error": str(e), "can": False, "networks": [], "near": []}
@@ -183,7 +195,7 @@ class Wifi(object):
                         _nm("device", "wifi", "rescan")
                         time.sleep(4)
                     except Problem as e:
-                        if str(e) == NOT_YET:
+                        if str(e) == not_yet():
                             raise                   # otherwise: it has just looked by itself
                 elif what == "save":
                     self._save(clean_ssid(data.get("ssid")), clean_key(data.get("key")), data.get("hidden") is True)
@@ -231,7 +243,7 @@ class Wifi(object):
         if not n["active"] and not n["hidden"] and n["ssid"] not in around():
             raise Problem("%s is not in reach here. He joins it by himself where it is." % n["ssid"])
         if not allowed():
-            raise Problem(NOT_YET)
+            raise Problem(not_yet())
         self.busy, self.note = "He is changing to %s." % n["ssid"], ""
         t = threading.Thread(target=self._go, args=(n, before), name="wifi-change")
         t.daemon = True
@@ -295,6 +307,7 @@ def permit(user):
         return
     old = "[Twisty changes the Wi-Fi]\nIdentity=unix-user:%s\nAction=%s\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n" % (user, ";".join(ACTIONS))
     new = "// Twisty changes the Wi-Fi\npolkit.addRule(function(action, subject) {\n  if (subject.user == \"%s\" && [%s].indexOf(action.id) >= 0) return polkit.Result.YES;\n});\n" % (user, ", ".join('"%s"' % a for a in ACTIONS))
+    done = []
     for folder, name, text in ((os.path.join(POLKIT, "localauthority", "50-local.d"), "twisty-wifi.pkla", old), (os.path.join(POLKIT, "rules.d"), "50-twisty-wifi.rules", new)):
         path = os.path.join(folder, name)
         try:
@@ -303,13 +316,22 @@ def permit(user):
             if os.path.exists(path):
                 with open(path) as f:
                     if f.read() == text:
+                        done.append(name)
                         continue
             with open(path + ".new", "w") as f:
                 f.write(text)
             os.chmod(path + ".new", 0o644)
             os.replace(path + ".new", path)
+            done.append(name)
         except OSError as e:
+            done.append(str(e))
             print("Wi-Fi permission: %s" % e)
+    try:
+        with open(GRANTED, "w") as f:
+            f.write("; ".join(done) or "no polkit folder in %s" % POLKIT)
+        os.chmod(GRANTED, 0o644)
+    except OSError as e:
+        print("Wi-Fi permission: %s" % e)
 
 
 if __name__ == "__main__":

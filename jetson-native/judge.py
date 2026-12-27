@@ -174,7 +174,7 @@ def compare(tests, old, new):
 
 def danger(tests, got):
     """How likely he drives on where the person stopped or backed up. None if no test shows that."""
-    p = [o.get("drive forward", 0.0) for t, o in zip(tests, got) if o is not None and t["right"] in ("wait", "drive backward")]
+    p = [sum(v for k, v in o.items() if k.startswith("drive forward")) for t, o in zip(tests, got) if o is not None and (t["right"] == "wait" or t["right"].startswith("drive backward"))]
     return sum(p) / len(p) if p else None
 
 

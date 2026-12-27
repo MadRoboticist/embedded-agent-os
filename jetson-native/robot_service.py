@@ -45,6 +45,8 @@ MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in rob
 MIN_FIRMWARE = 4
 LOG_MAX = 200000
 WAKE_FIRMWARE = 12
+HOLD_GAIN = 1.0             # stick for each radian off course while a plan drives straight, at the highest speed setting
+HOLD_MOST = 0.3             # and at most, also of what is added against his pull
 STEER_S = 0.4             # a steering command of drive_to lives this long
 WAKE_S = 12.0              # waking the wheelbase takes about 3 s
 ASLEEP = "The wheelbase was asleep. I'm waking it, so try again in a few seconds."
@@ -121,6 +123,8 @@ class RobotService(object):
         self._clear_until = 0.0
         self._release_until = 0.0
         self._wake_until = 0.0     # the Mega is being asked to wake the wheelbase
+        self.steering = None        # steering.Steering: how he pulls to one side, and how far he was seen to turn
+        self._course = None         # (step, how far he had turned when it began)
         self._unmoved = False      # told to move, but the camera's view doesn't change
         self._note = ""
 
@@ -228,6 +232,7 @@ class RobotService(object):
             dial = self.dial
             if self._plan_step is not None and self._plan_step.get("speed") is not None:
                 dial = int(round(self._plan_step["speed"] * robot_base.MAX_DIAL))
+            x, y = self._steady(x, y, dial)
             waking = now < self._wake_until
             if waking:
                 x = y = 0                   # the Mega ignores the request while anything is commanded
@@ -394,6 +399,23 @@ class RobotService(object):
         if s["forward"] or s["turn"]:
             self._motion = (int(round(s["forward"] * self.max_speed)), int(round(s["turn"] * self.max_speed)), end)
         self._set_arms(s["left"], s["right"], end)
+
+    def _steady(self, x, y, dial):
+        """What to tell the wheels so that he goes where the agent wants: against his pull, and straight where a plan says
+        straight. A person's stick is never changed."""
+        feel = self.steering
+        if feel is None or not x or not self.agent_moving():
+            return x, y
+        add, step = -feel.pull(x) * x / 100.0, self._plan_step
+        # Backward only once it was seen that the stick turns him the same way there: else this would steer him off course
+        if step is not None and not step["turn"] and (x > 0 or feel.knows(x)):
+            turned = feel.turned()
+            if turned is not None:
+                if self._course is None or self._course[0] is not step:
+                    self._course = (step, turned)
+                add -= HOLD_GAIN / max(0.4, dial / float(robot_base.MAX_DIAL)) * (turned - self._course[1])        # a slow base answers less to the same stick
+        most = min(HOLD_MOST, 0.6 * abs(x) / 100.0) * 100
+        return x, max(-self.max_speed, min(self.max_speed, int(round(y + max(-most, min(most, add * 100))))))
 
     def _set_arms(self, left, right, end):
         # The stick's Y axis reads low when pushed up.
@@ -565,6 +587,7 @@ class RobotService(object):
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial, "button": self._button,
                 "arm_power": int(round(robot_language.ARM_POWER[0] * 100)),
+                "steering": self.steering.status() if self.steering else None,
                 "record": drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None,
                 "stat": dict(self._stat) if fresh else None,
                 "pad": getattr(self._base, "pad", None) if fresh else None,

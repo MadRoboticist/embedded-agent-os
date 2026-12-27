@@ -26,6 +26,10 @@ drives, the same way as live, and new training is kept only if he gets no worse.
 The operator can label a moment or a whole drive with what happened (labels.json). He learns the
 labels as answers to "What is happening?". A drive marked "the wheels didn't move" teaches him no moves.
 
+A move is what the stick does, the way people drive: which way it is pushed, also a little to one side (WAYS), and how far.
+The speed setting is a control of its own, so it is not part of the move. Where he pulls to one side by himself, a person
+holds against it. That is taken out ("pull" in the log, see steering.py): what he learns is the way he went.
+
 With suggestions on, he says what he would do while a person drives. He never acts on it.
 
 Environment: ROBOT_RECORD=0 disables it, ROBOT_RECORD_MAX_MB (default 4000) limits the
@@ -35,6 +39,7 @@ Python 3.6 compatible.
 """
 import collections
 import json
+import math
 import os
 import random
 import re
@@ -62,7 +67,11 @@ SYSTEM = "You drive a robot and see through its camera. Answer shortly."
 WHAT = "These are the views 1 second ago, half a second ago and now. What is happening?"
 STILL = 2.0                     # mean change of 32x32 gray pictures in a second, at most, when nothing moves
 VIEWS_S = (1.0, 0.5, 0.0)       # how long before the move each view was taken
-FORMAT = 2                      # of the lessons. 1 had one view
+FORMAT = 3                      # of the lessons. 1 had one view, 2 only four ways to drive, with the speed setting in them
+# Around the stick, clockwise from straight forward
+WAYS = ("drive forward", "drive forward bearing right", "turn right", "drive backward bearing right",
+        "drive backward", "drive backward bearing left", "turn left", "drive forward bearing left")
+STRAIGHT, TURNING = 12, 55      # degrees off straight: less is straight, more is turning on the spot
 TEST_EVERY, TESTS = 4, 24       # one drive in four is for testing, and the moments asked about
 PERIOD_S = 0.2
 TAIL_S = 2.0             # keep recording this long after the last movement, to capture stops
@@ -93,19 +102,42 @@ MORE_LEAST, MORE_REST_S = 4, 86400     # moves left in a drive to go back to it 
 
 def move_words(row):
     """The main move in one log row, as a robot_language command without its time."""
-    x, y = row.get("x") or 0, row.get("y") or 0
-    if max(abs(x), abs(y)) >= 10:
-        name = ("drive forward" if x > 0 else "drive backward") if abs(x) >= abs(y) else \
-            ("turn right" if y > 0 else "turn left")
-        power = max(abs(x), abs(y)) / 100.0 * max(1, row.get("dial") or 0) / 14.0
-    else:
+    if drives(row):
+        return stick_words(*stick(row))
+    if row:
         left, right = row.get("left") or 0.0, row.get("right") or 0.0
         if max(abs(left), abs(right)) < 0.15:
             return "wait"
         side, power = ("left", left * robot_language.LEFT_ARM_UP) if abs(left) >= abs(right) else ("right", right)
         name = "move %s arm %s" % (side, "up" if power > 0 else "down")
         power = abs(power)
-    return "%s at %d%%" % (name, min(100, max(25, int(round(power * 4)) * 25)))
+    return "%s at %d%%" % (name, _quarters(power))
+
+
+def _quarters(power):
+    return min(100, max(25, int(round(power * 4)) * 25))
+
+
+def drives(row):
+    return max(abs(row.get("x") or 0), abs(row.get("y") or 0)) >= 10
+
+
+def stick(row):
+    """(forward, right), -1..1, where he goes with it: what a person adds against his pull is taken out."""
+    x, y = (row.get("x") or 0) / 100.0, (row.get("y") or 0) / 100.0
+    return x, max(-1.0, min(1.0, y + (row.get("pull") or 0.0) * x))
+
+
+def stick_words(x, y):
+    off = math.degrees(math.atan2(abs(y), abs(x)))
+    side = "right" if y > 0 else "left"
+    name = "turn " + side if off > TURNING else ("drive forward" if x > 0 else "drive backward") + (" bearing " + side if off > STRAIGHT else "")
+    return "%s with %d%% stick" % (name, _quarters(max(abs(x), abs(y))))
+
+
+def near(a, b):
+    """Whether two moves are the same or next to each other around the stick: nobody pushes it the same way twice."""
+    return a == b or a in WAYS and b in WAYS and (WAYS.index(a) - WAYS.index(b)) % len(WAYS) in (1, len(WAYS) - 1)
 
 
 def read_log(path):
@@ -137,11 +169,26 @@ def views(rows, t):
     return out
 
 
+def main_stick(rows, t):
+    """(forward, right) that the person drove with in the second after t, or None if he mostly didn't drive."""
+    now = [r for r in rows if t <= r["t"] <= t + LOOKAHEAD_S]
+    on = [stick(r) for r in now if drives(r)]
+    if not on or len(on) * 2 <= len(now):
+        return None
+    x, y = [sum(s[k] for s in on) / len(on) for k in (0, 1)]
+    if math.hypot(x, y) < 0.5 * sum(math.hypot(*s) for s in on) / len(on):       # forward, then back: not something in between
+        return on[len(on) // 2]
+    return x, y
+
+
 def main_move(rows, t):
     """What the person mostly did in the second after t."""
+    s = main_stick(rows, t)
+    if s:
+        return stick_words(*s)
     votes = {}
     for r in rows:
-        if t <= r["t"] <= t + LOOKAHEAD_S:
+        if t <= r["t"] <= t + LOOKAHEAD_S and not drives(r):
             w = move_words(r)
             votes[w] = votes.get(w, 0) + 1
     return max(sorted(votes), key=votes.get) if votes else None
@@ -149,7 +196,7 @@ def main_move(rows, t):
 
 def kind(words):
     """The move without its speed, or None if it isn't one."""
-    m = re.match(r"(drive (?:forward|backward)|turn (?:left|right)|move (?:left|right) arm (?:up|down)|wait)\b", (words or "").strip().lower())
+    m = re.match(r"(drive (?:forward|backward)(?: bearing (?:left|right))?|turn (?:left|right)|move (?:left|right) arm (?:up|down)|wait)\b", (words or "").strip().lower())
     return m.group(1) if m else None
 
 
@@ -214,6 +261,11 @@ def looks_still(path):
 
 def session_lessons(path):
     """[((frame path, ...), reply)], one for each second or so of a drive."""
+    return [(files, reply) for files, reply, _ in session_moments(path)]
+
+
+def session_moments(path):
+    """The same with main_stick() of each."""
     if read_labels(path)["stuck"]:
         return []
     rows, out, last = read_log(path), [], None
@@ -224,7 +276,7 @@ def session_lessons(path):
         files = tuple(os.path.join(path, r["frame"]) for r in seen or [])
         if files and all(os.path.isfile(f) for f in files):
             last = row["t"]
-            out.append((files, "%s for 1 seconds" % main_move(rows[i:i + 12], row["t"])))
+            out.append((files, "%s for 1 seconds" % main_move(rows[i:i + 12], row["t"]), main_stick(rows[i:i + 12], row["t"])))
     return out
 
 
@@ -234,14 +286,14 @@ def ask(jpegs, adapter=True):
     content = [{"type": "image_url", "image_url": {"url": agent_router._image_data_uri(j)}} for j in jpegs]
     with agent_router.LLM_LOCK:
         return agent_router.llama_chat([{"role": "system", "content": (weight_index.get_index(INDEX) or {}).get("system_prompt") or SYSTEM}, {"role": "user", "content": content + [{"type": "text", "text": PROMPT}]}],
-                                       lora=weight_index.lora_request_for(INDEX if adapter else None)[0], max_tokens=16, temperature=0.0)
+                                       lora=weight_index.lora_request_for(INDEX if adapter else None)[0], max_tokens=24, temperature=0.0)
 
 
 def pick_lessons(lessons, limit):
     """Take turns between the different moves, so driving straight does not drown out the rest."""
     groups = {}
     for item in lessons:
-        groups.setdefault(item[1], []).append(item)
+        groups.setdefault(kind(item[1]) or item[1], []).append(item)
     out = []
     todo = sorted(groups.values(), key=len)
     for n, items in enumerate(todo):
@@ -260,6 +312,8 @@ class DriveRecorder(object):
     def __init__(self, control, grab_frame, why_dark=None):
         """control() returns what a person is commanding now, or None. grab_frame() returns a JPEG or None, why_dark() then says why."""
         self._why_dark = why_dark or (lambda: "")
+        self.steering = None        # steering.Steering, once the cameras run
+        self._went = None           # what it had seen at the last row
         self._control = control
         self._grab = grab_frame
         self._quit = threading.Event()
@@ -332,13 +386,36 @@ class DriveRecorder(object):
         os.replace(SETTINGS + ".tmp", SETTINGS)
 
     def _upgrade(self):
-        """Lessons with one view are no longer used, so their drives can be queued again."""
+        """Lessons with one view are no longer used, so their drives can be queued again. Those with the old words are
+        put into the new ones, from what was recorded. What he learned from them stays in use."""
         if self._settings.get("format") == FORMAT:
+            return
+        if self._settings.get("format") == 2:
+            self._reword()
+            self._save(format=FORMAT)
             return
         for p in self._paths():
             self._mark(p, "TRAINED", False)
         lora_trainer.set_aside_lora(INDEX)
         self._save(format=FORMAT)
+
+    def _reword(self):
+        old, said, changed = weight_index.load_examples(INDEX, excluded=True), {}, 0
+        for r in old:
+            embs, was = r.get("image_embs"), r.get("ideal_reply") or ""
+            m = re.match(r"((?:drive|turn) \w+) at \d+% (for .*)$", was)
+            if r.get("prompt") != PROMPT or not embs or not m:
+                continue
+            drive, frame = os.path.basename(embs[-1])[:-len(".emb.bin")].rsplit("_", 1)
+            if drive not in said:
+                path = os.path.join(SESSIONS, drive)
+                said[drive] = dict((os.path.basename(f[-1])[:-4], reply) for f, reply in session_lessons(path)) if os.path.isdir(path) else {}
+            # The recording may be gone by now. Then the way he went is still true, and how far the stick was pushed is not known.
+            r["ideal_reply"] = said[drive].get(frame) or "%s %s" % m.groups()
+            changed += 1
+        if changed:
+            weight_index.rewrite_examples(INDEX, old)
+            print("[record] put %d driving lessons into the new words" % changed)
 
     def _queue_again(self):
         """Once: the encoder of older versions failed on every picture, and drives that were queued were dropped for it."""
@@ -402,6 +479,7 @@ class DriveRecorder(object):
         if moving:
             self._active_at = now
         row = dict(c or {"by": "", "x": 0, "y": 0, "dial": 0, "left": 0.0, "right": 0.0}, at=now)
+        self._feel(row)
         if self._path is None:
             if c is None:
                 self._recent.clear()
@@ -430,6 +508,18 @@ class DriveRecorder(object):
         self._moving += moving
         if self._count % 5 == 0:
             self._watch_view(now)
+
+    def _feel(self, row):
+        """Add how he pulls to one side by himself, and how far the cameras saw him move and turn since the last row."""
+        feel = self.steering
+        if feel is None:
+            return
+        pull = feel.pull(row["x"])
+        if pull:
+            row["pull"] = round(pull, 3)
+        was, self._went = self._went, (feel.way, feel.turn, list(feel.gaps))
+        if was and was[2] == self._went[2]:
+            row["went"] = [round(self._went[0] - was[0], 3), round(self._went[1] - was[1], 4)]
 
     def _watch_view(self, now):
         """Notice within seconds that the wheels are told to move and the camera sees no change."""
@@ -628,7 +718,7 @@ class DriveRecorder(object):
             rows = read_log(path)
             moves, by = {}, {}
             for r in rows:
-                w = move_words(r).split(" at ")[0]
+                w = kind(move_words(r))
                 if w != "wait":
                     moves[w] = moves.get(w, 0) + PERIOD_S
                     by[r.get("by")] = by.get(r.get("by"), 0) + 1
@@ -1074,7 +1164,7 @@ class DriveRecorder(object):
     def _judged(self, tests, lessons):
         """The test moments for judge.py. Moments that follow each other with the same move are one piece of evidence."""
         moves = set(kind(r) for _, r in tests) | set(kind(p["reply"]) for p in lessons if p["prompt"] == PROMPT)
-        choices = dict((m, m + (" for 1 seconds" if m == "wait" else " at 50% for 1 seconds")) for m in moves if m)
+        choices = dict((m, m + (" for 1 seconds" if m == "wait" else " with 50% stick for 1 seconds" if m in WAYS else " at 50% for 1 seconds")) for m in moves if m)
         out, run, last = [], 0, None
         for frames, reply in sorted(tests):
             here = (os.path.dirname(frames[-1]), kind(reply))
@@ -1223,7 +1313,7 @@ class DriveRecorder(object):
                 self._quit.wait(2.0)
             if got and self._suggesting.is_set():
                 total += 1
-                right += got["his"] == got["yours"]
+                right += near(got["his"], got["yours"])
                 self.suggestion = dict(got, right=right, total=total)
             elif not got:
                 self._quit.wait(0.2)
@@ -1277,10 +1367,16 @@ class DriveRecorder(object):
         t, began = rows[-1]["at"], time.monotonic()
         jpegs = [r["jpg"] for r in seen]
         his, how = self._react(jpegs)
+        try:
+            aim = self.reflexes.stick(jpegs) if self.reflexes is not None and his in WAYS else None
+        except Exception as e:
+            print("[reflex] %s" % e)
+            aim = None
         took = time.monotonic() - began
         self._quit.wait(max(0.0, t + LOOKAHEAD_S + PERIOD_S - time.monotonic()))
-        yours = main_move([dict(r, t=r["at"]) for r, _ in list(self._recent) if r["at"] >= t], t)
-        return {"his": his or "no idea", "yours": kind(yours), "seconds": round(took, 2 if took < 1 else 1), "how": how} if yours else None
+        after = [dict(r, t=r["at"]) for r, _ in list(self._recent) if r["at"] >= t]
+        yours = main_move(after, t)
+        return {"his": his or "no idea", "yours": kind(yours), "aim": aim and [round(v, 2) for v in aim], "seconds": round(took, 2 if took < 1 else 1), "how": how} if yours else None
 
 
 RECORDER = None

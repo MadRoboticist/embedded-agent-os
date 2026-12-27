@@ -2586,6 +2586,9 @@ def main():
     second.start()
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
+    for user in (robot_service.SERVICE, drive_recorder.RECORDER):
+        if user is not None:
+            user.steering = awareness.MAP.steering
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
     robolink.start(PORT, _robolink_frame)

@@ -10,7 +10,7 @@ import time
 
 T, HERE = tempfile.mkdtemp(), os.path.dirname(os.path.abspath(__file__))
 os.makedirs(T + "/bin")
-os.environ.update(TWISTY_ROUTES=T + "/route", TWISTY_POLKIT=T + "/polkit", PATH=T + "/bin:" + os.environ["PATH"], NM=T + "/nm.json")
+os.environ.update(TWISTY_ROUTES=T + "/route", TWISTY_POLKIT=T + "/polkit", TWISTY_GRANTED=T + "/granted", PATH=T + "/bin:" + os.environ["PATH"], NM=T + "/nm.json")
 ROUTE = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwlan0\t00000000\t%s\t0003\t0\t0\t600\t00000000\t0\t0\t0\nwlan0\t0000A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n"
 with open(T + "/bin/nmcli", "w") as f:
     f.write("#!%s\n" % sys.executable + r'''
@@ -105,8 +105,11 @@ s = w.state()
 check("what he knows", [(n["ssid"], n["active"], n["signal"], n["personal"]) for n in s["networks"]] == [("Home: 1", True, 80, True)], s)
 check("what is in reach", [(n["ssid"], n["lock"]) for n in s["near"]] == [("Office", "other"), ("Shop", "key"), ("Dead", "key"), ("New", "other"), ("Cafe", "")], s["near"])
 check("the way out", wifi.route() == ("wlan0", "192.168.1.1"), wifi.route())
-check("not allowed yet: he says what to do", not s["can"] and "Restart the TX1" in (w.act({"do": "save", "ssid": "Shop", "key": "shopshop"}) or ""))
+check("not allowed yet: he says what to do", not s["can"] and s["restart"] and "Restart" in s["why"] and "Restart the TX1" in (w.act({"do": "save", "ssid": "Shop", "key": "shopshop"}) or ""))
 nm(may=True)
+open(T + "/granted", "w").write("twisty-wifi.pkla")
+check("after the restart, not the same advice again", wifi.not_yet() != wifi.NOT_YET and "twisty-wifi.pkla" in wifi.not_yet())
+os.remove(T + "/granted")
 check("then he may", w.state(True)["can"])
 
 for what, d in (("no name", {"ssid": ""}), ("a long name", {"ssid": "x" * 33}), ("a line break", {"ssid": "a\nb"}), ("a short key", {"ssid": "Shop", "key": "1234567"}), ("a strange key", {"ssid": "Shop", "key": "12345678\n"}),
@@ -145,5 +148,8 @@ with open(T + "/polkit/localauthority/50-local.d/twisty-wifi.pkla") as f:
 with open(T + "/polkit/rules.d/50-twisty-wifi.rules") as f:
     new = f.read()
 check("only this user, only Wi-Fi", "Identity=unix-user:nvidia\n" in old and '"nvidia"' in new and all(a.startswith("org.freedesktop.NetworkManager.") for a in old.split("Action=")[1].split("\n")[0].split(";")), old + new)
+with open(T + "/granted") as f:
+    said = f.read()
+check("and it is noted what was done", said == "twisty-wifi.pkla; 50-twisty-wifi.rules", said)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

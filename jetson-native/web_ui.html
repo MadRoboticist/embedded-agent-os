@@ -259,7 +259,16 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #robotPanel { margin-top: 8px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
 #robotMsg.err { color: #ff8a80; font-weight: 600; }
 #robotCtl { display: grid; grid-template-columns: 3fr 2fr; gap: 10px 14px; max-width: 460px; margin: 8px auto 0 auto; align-items: center; }
-#robotPad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.stick { position: relative; width: 100%; max-width: 190px; aspect-ratio: 1; margin: 0 auto; border-radius: 50%; border: 2px solid #3b4754; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; box-sizing: border-box;
+  background: linear-gradient(#2c3642, #2c3642) 50% 50% / 1px 84% no-repeat, linear-gradient(#2c3642, #2c3642) 50% 50% / 84% 1px no-repeat, #0d1014; }
+@supports not (aspect-ratio: 1) { .stick { height: 190px; width: 190px; } }
+.stick b, .stick .hint { position: absolute; left: 50%; top: 50%; border-radius: 50%; pointer-events: none; }
+.stick b { width: 38%; height: 38%; margin: -19% 0 0 -19%; background: #2b4a6b; border: 2px solid #6ea8e0; box-sizing: border-box; }
+.stick.on b { background: #1f6feb; }
+.stick.off { opacity: .45; cursor: default; }
+.stick .hint { width: 14%; height: 14%; margin: -7% 0 0 -7%; border: 2px solid #f0a030; box-sizing: border-box; display: none; z-index: 1; }
+button.stop { grid-column: 1 / 3; }
+button.step { flex: 0 0 auto; min-width: 40px; }
 #robotArms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
 #robotArms .small { grid-column: 1 / 3; text-align: center; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
@@ -288,10 +297,9 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #simViews { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; }
 #simEyes { position: absolute; right: 8px; top: 8px; padding: 1px 6px; background: rgba(13,16,20,.75); border-radius: 6px; }
 #simCtl { display: grid; grid-template-columns: 3fr 2fr; gap: 10px 14px; max-width: 460px; margin: 8px auto 0; align-items: center; }
-#simPad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 #simArms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
 #simArms .small { text-align: center; }
-#simPad button, #simArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#simArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #help { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; }
 body.help-open #help { display: block; }
 body.help-open .wrap { display: none; }
@@ -360,7 +368,7 @@ body.help-open .wrap { display: none; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
 #speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
-#robotPad button, #robotArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#robotArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 @media (max-width: 719px) {
   body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel, body.phone-tab-people #robotPanel, body.phone-tab-sim #robotPanel, body.phone-tab-settings #robotPanel { display: none; }
 }
@@ -430,11 +438,7 @@ body.help-open .wrap { display: none; }
       <span class="small">If he is connected but doesn’t drive. Takes about 3 seconds.</span>
     </div>
     <div id="robotCtl">
-      <div id="robotPad">
-        <span></span><button class="hold" data-f="1" data-t="0">Fwd</button><span></span>
-        <button class="hold" data-f="0" data-t="-1">Left</button><button onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button><button class="hold" data-f="0" data-t="1">Right</button>
-        <span></span><button class="hold" data-f="-1" data-t="0">Back</button><span></span>
-      </div>
+      <div class="stick" id="robotStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
       <div id="robotArms" title="Same directions as the Xbox right stick">
         <span class="small">Left arm</span>
         <button class="hold" data-arm="left" data-v="-1" title="Right stick left">&#9664;</button>
@@ -442,11 +446,15 @@ body.help-open .wrap { display: none; }
         <span class="small">Right arm</span>
         <button class="hold" data-arm="right" data-v="1" title="Right stick up">&#9650;</button>
         <button class="hold" data-arm="right" data-v="-1" title="Right stick down">&#9660;</button>
+        <button class="stop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button>
       </div>
-      <div class="robotSlide">
-        <label class="small" for="robotDial">Agent speed <span id="robotDialNum">0 / 14</span></label>
-        <input id="robotDial" type="range" min="0" max="14" step="1" value="0" title="Wheelbase speed dial used while the agent drives" oninput="robotDialDrag()" onchange="robotDialSet()">
+      <div class="robotSlide" title="Like the speed dial on his own joystick: how fast he goes with the stick all the way out. For this stick and when he drives himself.">
+        <label class="small" for="robotDial">Speed <span id="robotDialNum">0 / 14</span></label>
+        <button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button>
+        <input id="robotDial" type="range" min="0" max="14" step="1" value="0" oninput="robotDialDrag()" onchange="robotDialSet()">
+        <button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button>
       </div>
+      <div class="robotSlide small" id="robotPull" style="display:none"></div>
       <div class="robotSlide">
         <label class="small" for="robotArmPower">Arm power <span id="robotArmPct">50%</span></label>
         <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet(this.value)">
@@ -628,15 +636,12 @@ body.help-open .wrap { display: none; }
     <div id="simNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
     <div class="row"><input id="simSay" maxlength="300" placeholder="go to the couch" autocomplete="off" onkeydown="if (event.key === 'Enter') simSay()"><button onclick="simSay()">Go</button></div>
     <div id="simCtl">
-      <div id="simPad">
-        <span></span><button class="hold" data-forward="1">Fwd</button><span></span>
-        <button class="hold" data-turn="-1">Left</button><button onclick="simPost({action: 'halt'})">Stop</button><button class="hold" data-turn="1">Right</button>
-        <span></span><button class="hold" data-forward="-1">Back</button><span></span>
-      </div>
+      <div class="stick" id="simStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
       <div id="simArms">
         <span class="small">Left arm</span><span class="small">Right arm</span>
         <button class="hold" data-left="-1">&#9650;</button><button class="hold" data-right="1">&#9650;</button>
         <button class="hold" data-left="1">&#9660;</button><button class="hold" data-right="-1">&#9660;</button>
+        <button class="stop" onclick="simPost({action: 'halt'})">Stop</button>
       </div>
       <div class="robotSlide"><label class="small" for="simDial">Speed <span id="simDialVal">5</span> of 14</label><input id="simDial" type="range" min="0" max="14" step="1" value="5" oninput="document.getElementById('simDialVal').innerText = this.value" onchange="simPost({action: 'dial', dial: +this.value})"></div>
     </div>
@@ -683,6 +688,7 @@ body.help-open .wrap { display: none; }
     <div class="setcard" id="wifiCard">
       <strong>Wi-Fi</strong>
       <div class="small" id="wifiNow" role="status"></div>
+      <button class="mini good" id="wifiRestart" style="display:none; margin-top:6px;" onclick="reboot()">Restart TX1 now</button>
       <div id="wifiList"></div>
       <div style="margin-top:10px; font-size:13px; font-weight:600;">Add a network</div>
       <div class="setrow"><label for="wifiName">Name<span class="small">Choose one in reach, or type one that he is to know for later</span></label><input id="wifiName" type="text" maxlength="32" list="wifiNear" autocomplete="off" autocapitalize="none" spellcheck="false"><datalist id="wifiNear"></datalist></div>
@@ -3924,6 +3930,11 @@ function robotPost(action, body) {
     return res;
   });
 }
+function robotStickOff(off) {
+  var el = document.getElementById('robotStick');
+  if (off && el.letGo) el.letGo();
+  el.className = 'stick' + (off ? ' off' : / on/.test(el.className) ? ' on' : '');
+}
 function robotEstop() {
   robotStopHold();
   var fail = function(msg) {
@@ -3951,6 +3962,12 @@ function robotArmPowerSet(v) {
 var robotDialBusy = false;   // the slider is being moved or saved, so polls must not reset it
 function robotDialShow(v) { document.getElementById('robotDialNum').innerText = v + ' / 14'; }
 function robotDialDrag() { robotDialBusy = true; robotDialShow(document.getElementById('robotDial').value); }
+function robotDialStep(by) {
+  var d = document.getElementById('robotDial');
+  d.value = +d.value + by;
+  robotDialShow(d.value);
+  robotDialSet();
+}
 function robotDialSet() {
   var done = function() { robotDialBusy = false; return robotPoll(); };
   robotDialBusy = true;
@@ -3976,6 +3993,7 @@ function robotStale() {
   robotOffline();
   robotStopHold();
   document.getElementById('robotPads').innerText = '';
+  robotStickOff(true);
   [].forEach.call(document.querySelectorAll('#robotPanel button.hold, #robotArmBtn, #robotReleaseBtn, #wheelWake'), function(b) { b.disabled = true; });
   robotErrUntil = 0;
   robotMsg('Nothing heard from him for ' + s + ' s, so this is not how he is now. This page keeps trying. If it stays like this, check the Wi-Fi and close other tabs of this page.', true);
@@ -4012,7 +4030,7 @@ function renderRobot(s) {
     document.getElementById('robotSug').checked = rec.suggest;
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
-      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : sg.how === 'shock' ? ', because he bumped into something here' : ''))
+      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : sg.how === 'shock' ? ', because he bumped into something here' : ''))
       + (rec.suggest && rec.reflexes ? ' \u00b7 reflexes: ' + (rec.reflexes.in_use ? 'in use' : 'not good enough yet') + ', learned from ' + rec.reflexes.moments + ' moments' + (rec.reflexes.asked ? ', on test drives he reacted at once ' + rec.reflexes.fired + ' of ' + rec.reflexes.asked + ' times, ' + rec.reflexes.right + ' right' : '') : '');
     document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, press Wake wheelbase above.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
@@ -4026,7 +4044,12 @@ function renderRobot(s) {
     robotDialShow(s.dial);
   }
   var pad = document.querySelectorAll('#robotPanel button.hold');
-  for (var i = 0; i < pad.length; i++) pad[i].disabled = !!(pad[i].getAttribute('data-arm') ? s.blocked : s.drive_blocked);
+  for (var i = 0; i < pad.length; i++) pad[i].disabled = !!s.blocked;
+  robotStickOff(!!s.drive_blocked);
+  stickHint(document.getElementById('robotStick'), rec && rec.suggest && (rec.suggestion || {}).aim);
+  var pull = s.steering && s.steering.forward.pull, line = document.getElementById('robotPull');
+  line.style.display = pull === null || pull === undefined ? 'none' : '';
+  if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
   robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || s.note) + (s.training_hold ? ' | training on hold' : ''));
   padShow(s.controllers);
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
@@ -4107,8 +4130,8 @@ function robotSend(btn, on) {
     body[arm] = on ? btn.getAttribute('data-v') * document.getElementById('robotArmPower').value / 100 : 0;
     return robotPost('arms', body);
   }
-  body.forward = on ? +btn.getAttribute('data-f') : 0;
-  body.turn = on ? +btn.getAttribute('data-t') : 0;
+  body.forward = on ? btn.push[0] : 0;
+  body.turn = on ? btn.push[1] : 0;
   return robotPost('move', body);
 }
 function robotStopHold(id) {
@@ -4119,6 +4142,7 @@ function robotStopHold(id) {
     clearInterval(robotHolds[k].timer);
     btn = robotHolds[k].btn;
     delete robotHolds[k];
+    if (btn.letGo) btn.letGo();
   });
   if (!btn) return;
   (Object.keys(robotHolds).length ? robotSend(btn, false) : robotPost('halt')).catch(robotOffline);
@@ -4132,10 +4156,66 @@ function robotStartHold(btn, id) {
     robotSend(btn, true).then(function(res) { waiting--; if (!res.ok) robotStopHold(id); })
       .catch(function() { waiting--; robotStopHold(id); robotMsg('No answer from the TX1, so that did nothing.', true); });
   };
-  robotHolds[id] = {btn: btn, timer: setInterval(go, 200)};
+  robotHolds[id] = {btn: btn, timer: setInterval(go, btn.push ? 100 : 200)};
   go();
 }
+// A stick to drag, like the one on him. begin(id, el) when it is taken hold of, end(id) when it is released. el.push is
+// [forward, right], -1..1: how far it is pushed. It returns to the middle by itself. The arrow keys push it all the way.
+function stickMake(el, begin, end) {
+  var held = null, keys = {}, KEYS = {ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
+  var show = function(f, r) {
+    var k = 0.06, one = function(v) { return Math.abs(v) < k ? 0 : (v - (v > 0 ? k : -k)) / (1 - k); };       // a finger never is quite in the middle
+    el.push = [Math.round(one(f) * 100) / 100, Math.round(one(r) * 100) / 100];
+    el.querySelector('b').style.transform = 'translate(' + r * 82 + '%, ' + -f * 82 + '%)';
+  };
+  var at = function(e) {
+    var b = el.getBoundingClientRect(), half = b.width * 0.31, r = (e.clientX - b.left - b.width / 2) / half, f = -(e.clientY - b.top - b.height / 2) / half, d = Math.max(1, Math.sqrt(r * r + f * f));
+    show(f / d, r / d);
+  };
+  el.letGo = function() {
+    var id = held;
+    held = null; keys = {};
+    el.className = el.className.replace(' on', '');
+    show(0, 0);
+    if (id !== null) end(id);
+  };
+  el.addEventListener('pointerdown', function(e) {
+    e.preventDefault();
+    if (held !== null || e.button || el.className.indexOf(' off') >= 0) return;
+    try { el.setPointerCapture(e.pointerId); } catch (x) {}
+    held = e.pointerId; el.className += ' on';
+    at(e);
+    begin(held, el);
+  });
+  el.addEventListener('pointermove', function(e) { if (e.pointerId === held) at(e); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(ev) { el.addEventListener(ev, function(e) { if (e.pointerId === held) el.letGo(); }); });
+  el.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+  var press = function(e, down) {
+    if (!KEYS[e.key] || held !== null && held !== 'keys' || el.className.indexOf(' off') >= 0) return;
+    e.preventDefault();
+    if (down) keys[e.key] = 1; else delete keys[e.key];
+    var f = 0, r = 0;
+    Object.keys(keys).forEach(function(k) { f += KEYS[k][0]; r += KEYS[k][1]; });
+    if (!f && !r) { if (held !== null) { var rest = keys; el.letGo(); keys = rest; } return; }
+    var d = Math.sqrt(f * f + r * r);
+    show(f / d, r / d);
+    if (held === null) { held = 'keys'; el.className += ' on'; begin(held, el); }
+  };
+  el.addEventListener('keydown', function(e) { press(e, true); });
+  el.addEventListener('keyup', function(e) { press(e, false); });
+  el.addEventListener('blur', function() { if (held === 'keys') el.letGo(); });
+  show(0, 0);
+}
+function stickHint(el, aim) {
+  var h = el.querySelector('.hint');
+  h.style.display = aim ? 'block' : 'none';
+  if (aim) { h.style.left = 50 + aim[1] * 31 + '%'; h.style.top = 50 - aim[0] * 31 + '%'; }
+}
 (function() {
+  stickMake(document.getElementById('robotStick'), function(id, el) {
+    if (document.getElementById('robotDial').value === '0') robotMsg('His speed is 0, so his wheels hardly turn. Raise it below the stick.', true);
+    robotStartHold(el, id);
+  }, robotStopHold);
   var pad = document.querySelectorAll('#robotPanel button.hold');
   for (var i = 0; i < pad.length; i++) {
     pad[i].addEventListener('pointerdown', function(e) { e.preventDefault(); robotStartHold(this, e.pointerId); });
@@ -4318,6 +4398,7 @@ function simPoll() {
   var body = null;
   Object.keys(simHolds).forEach(function(id) {
     body = body || {action: 'drive'};
+    if (simHolds[id].push) { body.forward = simHolds[id].push[0]; body.turn = simHolds[id].push[1]; return; }
     ['forward', 'turn', 'left', 'right'].forEach(function(k) { var v = simHolds[id].getAttribute('data-' + k); if (v) body[k] = +v; });
   });
   if (simMap) {
@@ -4329,7 +4410,7 @@ function simPoll() {
 }
 function simRelease(id) {
   var had = Object.keys(simHolds).length;
-  if (id == null) simHolds = {}; else delete simHolds[id];
+  if (id == null) { simHolds = {}; document.getElementById('simStick').letGo(); } else delete simHolds[id];
   if (had && !Object.keys(simHolds).length) simPost({action: 'drive'});
 }
 
@@ -4613,7 +4694,7 @@ function simBuildRoom(st) {
 function simNow() { return simMap ? mapState : simState; }
 function simChoose(which) {
   simMap = which === 'map';
-  simShown = null; simTrail = []; simBuilt = simDrawn = ''; mapDrag = null; simHolds = {}; simOrbit.dist = simMap ? 4.6 : 3.4;
+  simShown = null; simTrail = []; simBuilt = simDrawn = ''; mapDrag = null; simRelease(); simOrbit.dist = simMap ? 4.6 : 3.4;
   [].forEach.call(document.querySelectorAll('#simWhich button'), function(b) { b.className = b.getAttribute('data-w') === which ? 'on' : ''; });
   document.getElementById('mapPanel').style.display = simMap ? '' : 'none';
   document.getElementById('simPanel').style.display = simMap ? 'none' : '';
@@ -4700,7 +4781,8 @@ function wifiTake(s) {
   var on = (s.networks || []).filter(function(n) { return n.active; })[0], t, box = document.getElementById('wifiList'), near = document.getElementById('wifiNear');
   if (s.busy) t = s.busy + ' If this page stops, open him in Robolink, or join the same Wi-Fi and use his new address.';
   else t = (on ? 'On ' + on.ssid + (s.address ? ', ' + s.address : '') + '.' : s.cable ? 'On a cable, ' + s.address + '.' : s.error ? '' : 'On no Wi-Fi.') + (s.error && !(s.networks || []).length ? ' ' + s.error : '') + (s.note ? ' ' + s.note.replace(/^! /, '') : '');
-  if (!s.can && (s.networks || []).length) t += ' He may not change this yet. Restart the TX1 once, after that it works.';
+  if (!s.can && (s.networks || []).length) t += ' ' + (s.why || '');
+  document.getElementById('wifiRestart').style.display = s.restart ? '' : 'none';
   document.getElementById('wifiNow').innerText = t;
   document.getElementById('wifiSave').disabled = document.getElementById('wifiLook').disabled = !s.can || !!s.busy || wifiBusy;
   var sig = JSON.stringify([s.networks, s.near, s.can, s.busy, wifiBusy]);
@@ -5290,6 +5372,7 @@ function simSetMode(mode) {
 (function() {
   [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.onclick = function() { simSetMode(b.getAttribute('data-v')); }; });
   simSetMode('follow');
+  stickMake(document.getElementById('simStick'), function(id, el) { simHolds[id] = el; }, simRelease);
   [].forEach.call(document.querySelectorAll('#sim button.hold'), function(b) {
     b.addEventListener('pointerdown', function(e) { e.preventDefault(); simHolds[e.pointerId] = b; });
     b.addEventListener('contextmenu', function(e) { e.preventDefault(); });

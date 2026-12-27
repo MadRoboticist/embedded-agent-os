@@ -66,12 +66,22 @@ check("web takeover is recorded as such", (c["by"], c["x"], c["took_over"]) == (
 
 # ---- words
 row = lambda **k: dict({"x": 0, "y": 0, "dial": 14, "left": 0, "right": 0}, **k)
-for r, want in ((row(x=100), "drive forward at 100%"), (row(x=-60, y=20, dial=7), "drive backward at 25%"),
-                (row(x=20, y=-90), "turn left at 100%"), (row(left=-0.5), "move left arm up at 50%"),
-                (row(right=1.01), "move right arm up at 100%"), (row(x=5), "wait"), (row(x=100, dial=0), "drive forward at 25%")):
+for r, want in ((row(x=100), "drive forward with 100% stick"), (row(x=-60, y=20, dial=7), "drive backward bearing right with 50% stick"),
+                (row(x=20, y=-90), "turn left with 100% stick"), (row(left=-0.5), "move left arm up at 50%"), (row(x=80, y=-30, dial=3), "drive forward bearing left with 75% stick"),
+                (row(x=90, y=12), "drive forward with 100% stick"), (row(right=1.01), "move right arm up at 100%"), (row(x=5), "wait"),
+                (row(x=100, dial=1), "drive forward with 100% stick"), (row(x=80, y=20, pull=-0.25), "drive forward with 75% stick")):
     w = dr.move_words(r)
     check("words: %s" % want, w == want, w)
     check("Twisty can run it: %s" % want, robot_language._plan(w + " for 1 seconds") is not None)
+for w in dr.WAYS:
+    p = robot_language._plan(w + " with 50% stick for 1 seconds")
+    check("the same way back: " + w, p and len(p) == 1 and dr.kind(dr.stick_words(p[0]["forward"], p[0]["turn"])) == w and p[0]["speed"] is None and max(abs(p[0]["forward"]), abs(p[0]["turn"])) == 0.5, p)
+check("next to each other around the stick", dr.near("drive forward", "drive forward bearing left") and dr.near("wait", "wait") and not dr.near("drive forward", "turn left")
+      and not dr.near("wait", "drive forward") and not dr.near("drive forward", "drive backward") and not dr.near(None, "wait"))
+second = lambda *xy: [dict(row(x=x, y=y), t=i * 0.2) for i, (x, y) in enumerate(xy)]
+check("a second of small corrections is one curve", dr.main_move(second((90, 0), (90, 40), (80, 50), (90, 30), (90, 20)), 0) == "drive forward bearing right with 100% stick")
+check("forward, then back is not something in between", dr.kind(dr.main_move(second((90, 0), (90, 0), (90, 0), (-90, 0), (-90, 0)), 0)) in ("drive forward", "drive backward"))
+check("mostly let go: wait", dr.main_move(second((90, 0), (0, 0), (0, 0), (0, 0)), 0) == "wait")
 many = [("f%d" % i, "a") for i in range(100)] + [("g%d" % i, "b") for i in range(3)] + [("h%d" % i, "c") for i in range(20)]
 got = dr.pick_lessons(many, 24)
 n = [sum(1 for _, r in got if r == k) for k in "abc"]
@@ -197,7 +207,7 @@ rec.act("queue", [d["id"]])
 check("the drive is queued and trained on", wait(lambda: jobs() and jobs()[0]["state"] == "done", 8), jobs())
 idx, pairs = trained[0]
 replies = [p["reply"] for p in pairs]
-check("lessons match the drive", idx == "driving" and "drive forward at 100% for 1 seconds" in replies and "turn left at 100% for 1 seconds" in replies, replies)
+check("lessons match the drive", idx == "driving" and "drive forward with 100% stick for 1 seconds" in replies and "turn left with 100% stick for 1 seconds" in replies, replies)
 check("lessons have three camera views in order", all(len(p["image_embs"]) == 3 and p["image_embs"] == sorted(p["image_embs"])
       and all(os.path.isfile(f) and f.startswith(dr.LESSONS) for f in p["image_embs"]) for p in pairs))
 gaps = [[a["t"] - b["t"] for a, b in zip(v[1:], v)] for v in (dr.views(rows, r["t"]) for r in rows if r["t"] >= 1.2) if v]
@@ -724,6 +734,38 @@ s = lora_trainer.build_samples(dr.INDEX, [{"prompt": "Hi", "reply": "Yes", "imag
 check("one picture goes where the server puts it", s["image_pos"] == len(pieces("<|im_start|>" + dr.SYSTEM + "\n\nUser: " + a)) and -1 not in s["tokens"])
 dr.stop()
 shutil.rmtree(TMP, ignore_errors=True)
+# ---- lessons of older versions get the new words, and what he learned stays in use
+D = os.path.join(dr.SESSIONS, "20260101-120000")
+os.makedirs(D)
+with open(D + "/log.jsonl", "w") as f:
+    for i in range(20):
+        open(D + "/%05d.jpg" % (i + 1), "wb").close()
+        f.write(json.dumps(dict(row(x=80, y=30, dial=4), t=round(i * 0.2, 3), frame="%05d.jpg" % (i + 1))) + "\n")
+E = lambda d, n: [os.path.join(dr.LESSONS, "%s_%05d.emb.bin" % (d, k)) for k in (1, 1, n)]
+first = os.path.basename(dr.session_lessons(D)[1][0][-1])[:5]
+was = weight_index.load_examples(dr.INDEX, excluded=True)
+os.makedirs(weight_index.DATASETS_DIR, exist_ok=True)
+weight_index.rewrite_examples(dr.INDEX, [{"prompt": dr.PROMPT, "image_embs": E("20260101-120000", int(first)), "ideal_reply": "drive forward at 25% for 1 seconds", "excluded": True},
+    {"prompt": dr.PROMPT, "image_embs": E("20250101-120000", 7), "ideal_reply": "turn left at 50% for 1 seconds"}, {"prompt": dr.WHAT, "image_embs": E("20250101-120000", 7), "ideal_reply": "he turns at 50% for 1 seconds"}])
+aside, real = [], lora_trainer.set_aside_lora
+lora_trainer.set_aside_lora = lambda i: aside.append(i)
+rec = dr.DriveRecorder(lambda: None, lambda: None)
+rec._mark(D, "TRAINED", True)
+rec._settings["format"] = 2
+rec._upgrade()
+got = [(r["ideal_reply"], r.get("excluded")) for r in weight_index.load_examples(dr.INDEX, excluded=True)]
+check("old lessons in new words, from the recording", got == [("drive forward bearing right with 75% stick for 1 seconds", True), ("turn left for 1 seconds", None), ("he turns at 50% for 1 seconds", None)], got)
+check("nothing he learned is thrown out", not aside and rec._learned(D) and rec._settings["format"] == dr.FORMAT)
+lora_trainer.set_aside_lora = real
+weight_index.rewrite_examples(dr.INDEX, was)
+class Feel(object):
+    way, turn, gaps = 0.0, 0.0, [0, 0]
+    pull = staticmethod(lambda x: 0.1 if x > 0 else 0.0)
+rec.steering, a, b = Feel(), row(x=50), row(x=50)
+rec._feel(a)
+Feel.way, Feel.turn = 0.12, -0.02
+rec._feel(b)
+check("the log says how he pulls and what became of it", a["pull"] == 0.1 and "went" not in a and b["went"] == [0.12, -0.02], (a, b))
 print("RESULT %d passed, %d failed" % (PASS, FAIL))
 sys.stdout.flush()
 os._exit(1 if FAIL else 0)
