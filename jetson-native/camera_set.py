@@ -142,9 +142,14 @@ class CameraSet(object):
 
     # ---------------------------------------------------------- status
 
+    def _current(self):
+        """The job that waits or runs, also one from before a restart. Otherwise the last one."""
+        with lora_trainer.TRAIN_LOCK:
+            return next((j for j in lora_trainer._JOBS.values() if j.get("kind") == KIND and j.get("state") in ("queued", "running")), self._job)
+
     def busy(self):
-        job = self._job
-        return bool(job and job.get("state") in ("queued", "running"))
+        job = self._current()
+        return job is not None and job.get("state") in ("queued", "running")
 
     def status(self):
         labels = [label for _, label in self.items()]
@@ -155,7 +160,7 @@ class CameraSet(object):
                 result = json.load(f)
         except (OSError, ValueError):
             result = None
-        job = self._job or {}
+        job = self._current() or {}
         return {"ok": True, "collecting": self.collecting, "new": len(labels) - len(done), "goal": GOAL, "least": LEAST,
                 "train": len([l for l in done if not l.get("test")]), "test": len([l for l in done if l.get("test")]),
                 "busy": self.busy(), "message": job.get("message") if self.busy() else job.get("error"),
@@ -188,6 +193,7 @@ class CameraSet(object):
         lora_trainer.update_job(job, message=text)
 
     def _work(self, job):
+        self._job = job
         try:
             result = self._round(job)
             lora_trainer.update_job(job, state="done", finished=lora_trainer._now(), result=result, message=result["text"])
@@ -335,6 +341,16 @@ class CameraSet(object):
 
 
 SET = None
+
+
+def _run_job(job):
+    if SET is None:
+        raise RuntimeError("the camera training set is not running")
+    SET._work(job)
+
+
+# So that it is still in the queue after a restart
+lora_trainer.register_job_rebuilder(KIND, lambda spec: _run_job)
 
 
 def start(grab):

@@ -385,6 +385,67 @@ else:
         check("noticed while driving", rec.still is want)
     rec._recent.clear()
 
+# ---- sessions: one package for each time he is driven
+for f in (dr.SESSIONS, dr.LESSONS):
+    shutil.rmtree(f)
+    os.makedirs(f)
+for name in ("20261227-140000", "20261227-140100", "20261227-140600", "20261227-141200", "20261227-150000"):      # each lasts 12 s
+    made(name)
+rec = dr.DriveRecorder(lambda: None, lambda: None)
+base = lambda ps: [[os.path.basename(p)[9:13] for p in g] for g in ps]
+check("a long pause begins a new session", base(rec._sessions()) == [["1400", "1401", "1406"], ["1412"], ["1500"]], base(rec._sessions()))
+rec._recount()
+check("sessions are counted, not their parts", rec.status()["new"] == 3 and rec.status()["drives"] == 3, rec.status())
+with open(os.path.join(dr.SESSIONS, "20261227-150000", "log.jsonl"), "a") as f:
+    f.write('{"t": 99')
+check("a log cut short by a power loss", dr.DriveRecorder(None, None)._span(os.path.join(dr.SESSIONS, "20261227-150000"))[1] % 3600 < 13)
+packs = lambda l: sorted(set(d["session"] for d in rec.list() if d["list"] == l))
+S = sorted(os.listdir(dr.SESSIONS))
+lora_trainer._QUEUE_HOLD[0] = False
+hold, lora_trainer.motion_priority.held = lora_trainer.motion_priority.held, lambda: True      # nothing starts
+v0 = rec.version(rec.list())
+rec.act("queue", S[:3])
+rec.act("queue", S[4:])
+check("new drives and the queue are separate lists", packs("new") == [S[3]] and packs("queue") == [S[0], S[4]] and rec.version(rec.list()) != v0)
+rec._submit()
+rec._submit()
+waits = lambda: [j["package"] for j in lora_trainer.scheduler_snapshot()[1] if j["kind"] == dr.KIND]
+check("one job for each session", waits() == [S[:3], S[4:]], waits())
+check("they are saved with their drives", [j.get("package") for j in lora_trainer.load_persisted_specs() if j["kind"] == dr.KIND] == waits())
+rec.act("unqueue", [S[2]])
+check("a part can leave", waits() == [S[:2], S[4:]])
+rec.act("queue", [S[2]])
+rec._submit()
+check("and come back to the same job", waits() == [S[:3], S[4:]], waits())
+rec.act("unqueue", S[4:])
+check("a session taken out has no job", waits() == [S[:3]] and packs("new") == [S[3], S[4]])
+job = [j for j in lora_trainer.scheduler_snapshot()[1] if j["kind"] == dr.KIND][0]
+lora_trainer.remove_job(job["job_id"])
+[rec._canceled(j) for j in rec._jobs("canceled")]
+check("removing the job gives the session back", not waits() and packs("queue") == [] and packs("new") == [S[0], S[3], S[4]], packs("new"))
+r = rec.label_all(S[:3], "He drives around the table")
+check("a label for the whole session", r["ok"] and sum(len(d["labels"]) for d in rec.list()) == 1 and [l["whole"] for d in rec.list() for l in d["labels"]] == [True], r)
+rec.label_all(S[:3], stuck=True)
+check("wheels didn't move, for all of it", [d["stuck"] for d in rec.list()] == [False, False, True, True, True])
+rec.label_all(S[:3], stuck=False)
+rec.label(S[1], stuck=True)
+rec.act("queue", S[:3])
+check("one bad part doesn't split a session", packs("queue") == [S[0]] and packs("new") == [S[3], S[4]])
+rec.act("unqueue", S[:3])
+rec._mark(os.path.join(dr.SESSIONS, S[0]), "TRAINED", True)
+rec._mark(os.path.join(dr.SESSIONS, S[1]), "TRAINED", True)
+rec._mark(os.path.join(dr.SESSIONS, S[2]), "TEST", True)
+check("test parts stay with their session", packs("done") == [S[0]] and len([d for d in rec.list() if d["list"] == "done"]) == 3)
+rec._mark(os.path.join(dr.SESSIONS, S[2]), "TEST", False)
+lone = lora_trainer.new_job(dr.INDEX, dr.KIND)
+learn, tests = rec._split([os.path.join(dr.SESSIONS, S[4])])
+check("a single drive can be the one that is kept", len(learn) == 1 and not tests)
+rec._mark(os.path.join(dr.SESSIONS, S[3]), "TRAINED", True)
+res = rec._train(lone, [os.path.join(dr.SESSIONS, S[4])])
+check("and that is no failure", res["ok"] and "Kept to test" in res["text"], res)
+lora_trainer.motion_priority.held = hold
+rec = dr.DriveRecorder(lambda: None, lambda: None)
+
 # ---- what he would do
 rec._path, now0 = "x", time.monotonic()
 knows[0] = True

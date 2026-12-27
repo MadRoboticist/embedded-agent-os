@@ -277,7 +277,9 @@ body.help-open .wrap { display: none; }
 .fb.mine input:not([type=checkbox]) { flex: 1 1 100%; }
 .fb.mine button.mini { padding: 2px 9px; font-size: 12px; opacity: .8; }
 .fb.mine input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
-#drives { max-height: 440px; overflow-y: auto; margin-top: 6px; }
+#tmQueue, #drives, #drivesDone { max-height: 440px; overflow-y: auto; margin-top: 6px; }
+.driveParts { display: none; margin-top: 6px; }
+.driveParts .drive { flex-wrap: wrap; }
 .drive { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid #263043; }
 .drive img { width: 112px; height: 84px; object-fit: cover; border-radius: 6px; background: #000; cursor: pointer; flex: none; }
 .drive .fb { margin-top: 6px; }
@@ -408,7 +410,6 @@ body.help-open .wrap { display: none; }
     <div id="tmBody">
     <div id="tmGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:6px;"></div>
     <svg id="tmSpark" viewBox="0 0 320 90" preserveAspectRatio="none" style="width:100%; height:90px; margin-top:8px; background:#0d1014; border-radius:6px; display:none;"></svg>
-    <div class="small" id="tmQueue" style="margin-top:6px;"></div>
     <div class="small" id="tmLog" style="margin-top:4px; color:#c9d3dd;"></div>
     <div class="row" id="tmLearnRow" style="margin:8px 0 0 0; flex-wrap:wrap; gap:6px; align-items:center;">
       <button class="mini" id="idleLearnBtn" onclick="toggleIdleLearn()" title="While no one uses him he guesses what he sees, finds web pictures labeled with that name and trains on those. The picture he guessed from is not used. No tokens.">Idle learning: On</button>
@@ -417,6 +418,11 @@ body.help-open .wrap { display: none; }
       <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
     </div>
     <div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
+    </div>
+    <div class="tmsection" id="queuePanel">
+      <strong style="font-size:14px;">Training queue <span id="tmQueueN"></span></strong>
+      <span class="small" id="tmQueueNote">Everything he will train on, in this order.</span>
+      <div id="tmQueue"></div>
     </div>
     <div class="tmsection" id="cameraSet">
       <strong style="font-size:14px;">Camera training set</strong>
@@ -429,11 +435,15 @@ body.help-open .wrap { display: none; }
       </div>
     </div>
     <div class="tmsection" id="drivesPanel">
-      <strong style="font-size:14px;">Recorded drives</strong>
-      <span class="small">Tap a picture to play it. Only drives you queue are trained on. One in four is kept to test him.</span>
+      <strong style="font-size:14px;">New drives <span id="drivesN"></span></strong>
+      <span class="small">Tap a picture to play it. Only drives you queue are trained on. A pause of more than 5 minutes begins a new one. One in four is kept to test him.</span>
       <div class="small" id="drivesTest"></div>
       <div id="drives"></div>
     </div>
+    <details class="tmsection" id="drivesDonePanel">
+      <summary style="cursor:pointer; font-size:14px;"><strong>Already trained on <span id="drivesDoneN"></span></strong></summary>
+      <div id="drivesDone"></div>
+    </details>
     <div class="tmsection" id="reviewPanel">
       <div class="row reviewhead">
         <strong style="font-size:14px;">Photos to review</strong>
@@ -960,6 +970,9 @@ function tmKind(j) {
     return 'Web training';
   }
   if (k === 'auto_incremental') return 'Auto incremental training';
+  if (k === 'drive_learn') return 'Your driving';
+  if (k === 'camera_set') return 'Camera photos';
+  if (k === 'router_train') return 'Choosing the right skill';
   return k;
 }
 function tmNum(x, d) {
@@ -1078,14 +1091,7 @@ function renderTrainingMonitor(t) {
     grid.innerHTML = '';
   }
   tmSpark(j ? j.loss_history : null);
-  var q = document.getElementById('tmQueue');
-  if (queued.length) {
-    q.innerText = 'Queue (' + queued.length + '): ' + queued.map(function(x, i){
-      return '#' + (i + 1) + ' ' + tmKind(x) + ' on ' + (x.index || '-') + (x.message && x.message.indexOf('Paused') === 0 ? ' (paused, will resume)' : '') + (x.restored && t.queue_held ? ' (restored, resumes when idle)' : '');
-    }).join(' \u00b7 ');
-  } else {
-    q.innerText = '';
-  }
+  queueShow(t);
   var log = document.getElementById('tmLog');
   log.innerText = j && j.message ? j.message : '';
   TRAIN_PANE_STATUS = t;
@@ -1819,125 +1825,241 @@ setInterval(csLoad, 3000);
 function robotSuggest(box) {
   robotPost('suggest', {on: box.checked}).then(function(res) { if (res && res.ok === false) { box.checked = false; alert(res.error); } robotPoll(); }).catch(robotOffline);
 }
-// Recorded drives: the operator queues each one for training or deletes it.
-var drivesSig = '', drivePlay = null;
+// Recorded drives: the operator queues each session for training or deletes it. d.parts are its drives, oldest first.
+var drivesSig = '', drivePlay = null, drivesOpen = {}, drivesQueued = [], queueLast = null, queueSig = '';
+function driveStop() { clearInterval(drivePlay); drivePlay = null; }
 function drivesLoad() {
   if (agentStopped || !trainingShown()) return;
-  fetch('/api/drives').then(function(r) { return r.json(); }).then(function(res) {
+  fetch('/api/drives?have=' + drivesSig).then(function(r) { return r.json(); }).then(function(res) {
     document.getElementById('drivesTest').innerText = res.test || '';
-    var sig = JSON.stringify(res.drives.map(function(d) { return [d.id, d.state, d.stuck, d.labels]; }));
-    if (sig === drivesSig || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
-    drivesSig = sig;
+    if (!res.drives || drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
+    drivesSig = res.version;
     drivesDraw(res.drives);
   }).catch(function() {});
 }
-function driveAct(action, ids) {
-  if (action === 'delete' && !confirm('Delete this drive, and what training kept from it? This cannot be undone.')) return;
-  postJSON('/api/drives', {action: action, ids: ids}).then(function(res) {
-    if (!res.ok) alert(res.error);
-    drivesSig = '';
-    drivesLoad();
-  }).catch(function(e) { alert('Could not reach the robot: ' + e); });
-}
-function driveLabel(o) {
-  o.action = 'label';
+function drivePost(o) {
   postJSON('/api/drives', o).then(function(res) {
     if (!res.ok) alert(res.error);
+    driveStop();
     drivesSig = '';
     drivesLoad();
   }).catch(function(e) { alert('Could not reach the robot: ' + e); });
 }
+function driveAct(action, d) {
+  if (action === 'delete' && !confirm('Delete this ' + (d.whole ? 'drive' : 'part') + (d.parts.length > 1 ? ' with its ' + d.parts.length + ' parts' : '') + ', and what training kept from it? This cannot be undone.')) return;
+  drivePost({action: action, ids: d.parts.map(function(p) { return p.id; })});
+}
+function driveTime(s) { s = Math.round(s); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min' + (s % 60 ? ' ' + s % 60 + ' s' : ''); }
+function driveWhen(d) {
+  var clock = function(p) { var t = p.id.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/); return t ? [t[1] + '-' + t[2] + '-' + t[3], t[4] + ':' + t[5]] : [p.id, '']; };
+  var from = clock(d.parts[0]), to = clock(d.parts[d.parts.length - 1]);
+  return (d.whole ? from[0] + ' ' : '') + from[1] + (to[1] !== from[1] ? '\u2013' + to[1] : '');
+}
 function drivesDraw(drives) {
-  var box = document.getElementById('drives');
-  clearInterval(drivePlay);
+  var packs = {}, order = [];
+  drives.slice().reverse().forEach(function(p) {
+    var k = p.list + ' ' + p.session;
+    if (!packs[k]) { packs[k] = {key: k, list: p.list, whole: true, parts: []}; order.push(packs[k]); }
+    packs[k].parts.push(p);
+  });
+  driveStop();
+  [['new', 'drives', 'No new drives.'], ['done', 'drivesDone', 'Nothing yet.']].forEach(function(l) {
+    var box = document.getElementById(l[1]), mine = order.filter(function(d) { return d.list === l[0]; }), at = box.scrollTop;
+    mine.reverse();                                    // newest first
+    document.getElementById(l[1] + 'N').innerText = mine.length ? '(' + mine.length + ')' : '';
+    box.innerHTML = mine.length ? '' : '<div class="small">' + l[2] + '</div>';
+    mine.forEach(function(d) { box.appendChild(driveRow(d)); });
+    box.scrollTop = at;
+  });
+  drivesQueued = order.filter(function(d) { return d.list === 'queue'; });
+  queueSig = '';
+  if (queueLast) queueShow(queueLast);
+}
+// Everything he will train on. The running one is on top and can't be moved; the others can be moved and removed.
+function queueShow(t) {
+  queueLast = t;
+  if (drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
+  var jobs = t.queued || [], act = t.active, note = function(j) {
+    return j.message && j.message.indexOf('Paused') === 0 ? 'Paused, goes on by itself' : j.message && j.message.indexOf('Waiting') === 0 ? 'Starts when you are not using him' : j.restored && t.queue_held ? 'From before the restart, goes on when you are not using him' : '';
+  };
+  var sig = JSON.stringify([act && [act.job_id, act.package], jobs.map(function(j) { return [j.job_id, j.package, note(j)]; }), drivesSig]);
+  if (sig === queueSig) return;
+  queueSig = sig;
+  var box = document.getElementById('tmQueue'), at = box.scrollTop, left = drivesQueued.slice();
   box.innerHTML = '';
-  if (!drives.length) box.innerHTML = '<div class="small">No drives recorded yet.</div>';
-  var who = {xbox: 'Xbox', joy: 'joystick', web: 'web controls'};
-  var states = {'new': '', queued: 'queued for training', training: 'training now', trained: 'trained on', test: 'kept for testing him'};
-  drives.forEach(function(d) {
-    var row = document.createElement('div');
-    row.className = 'drive';
-    var where = document.createElement('input');       // label the moment on screen, not the whole drive
-    where.type = 'checkbox';
-    where.style.cssText = 'flex:none; width:auto; height:auto; vertical-align:middle; margin-right:6px;';
-    where.onchange = function() { if (where.checked && shown === null) { where.checked = false; alert('Tap the picture to play the drive, then tap again at the moment you mean.'); } };
-    var src = function(i) { return '/api/drives/frame?id=' + encodeURIComponent(d.id) + '&f=' + encodeURIComponent(d.frames[i]); };
-    if (d.frames.length) {
-      var img = document.createElement('img');
-      img.loading = 'lazy';
-      img.title = 'Tap to play or pause';
-      img.src = src(Math.floor(d.frames.length / 2));
-      img.onclick = function() {
-        if (img.playing) { clearInterval(drivePlay); img.playing = false; return; }
-        var i = shown === null || shown >= d.frames.length - 1 ? 0 : shown;
-        clearInterval(drivePlay);
-        img.playing = true;
-        drivePlay = setInterval(function() {
-          if (!img.complete) return;                   // wait on a slow link
-          if (i >= d.frames.length) { clearInterval(drivePlay); img.playing = false; return; }
-          shown = i;
-          where.checked = true;
-          img.src = src(i++);
-        }, 200);
-      };
-      row.appendChild(img);
+  var add = function(j, i) {
+    var d = null;
+    if (j && j.kind === 'drive_learn') {
+      d = left.filter(function(x) { return x.parts.some(function(p) { return (j['package'] || []).indexOf(p.id) >= 0; }); })[0] || null;
+      if (d) left.splice(left.indexOf(d), 1);
     }
-    var shown = null;          // the picture on screen, once it was played or paused
-    var t = d.id.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/) || [];
-    var info = document.createElement('div');
-    info.className = 'small';
-    info.innerText = t[1] + '-' + t[2] + '-' + t[3] + ' ' + t[4] + ':' + t[5] + ' \u00b7 ' + d.seconds + ' s \u00b7 ' + (who[d.by] || d.by)
-      + (states[d.state] ? ' \u00b7 ' + states[d.state] : '') + '\n' + d.moves.join(', ') + (d.moves.length ? '\nSpeed setting ' + d.dial + ' of 14' + (d.reply ? ' \u00b7 wheelbase said ' + d.reply : '') : '') + (d.frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
-    var bar = document.createElement('div');
-    bar.className = 'fb';
-    var button = function(text, cls, action) {
+    var row = document.createElement('div'), head = document.createElement('div'), title = document.createElement('span');
+    row.style.cssText = 'border-top:1px solid #263043; padding:8px 0;';
+    head.style.cssText = 'display:flex; flex-wrap:wrap; gap:6px; align-items:center;';
+    title.style.cssText = 'flex:1 1 150px; min-width:0; overflow-wrap:anywhere;';
+    title.className = 'queueTitle';
+    var what = tmKind(j) + (j.topic || j.query ? ': ' + (j.topic || j.query) : j.prompt ? ': \u201c' + (j.prompt.length > 90 ? j.prompt.slice(0, 90) + '\u2026' : j.prompt) + '\u201d' : j.kind === 'drive_learn' || j.kind === 'camera_set' || j.kind === 'router_train' ? '' : ' on ' + (j.index || '-'));
+    title.innerText = (i < 0 ? 'Now: ' : (i + 1) + '. ') + what + (d ? ': ' + driveWhen(d) + ', ' + driveTime(d.parts.reduce(function(a, p) { return a + p.seconds; }, 0)) : '') + (j && i >= 0 && note(j) ? '\n' + note(j) : '');
+    head.appendChild(title);
+    var button = function(text, say, cls, act2, off) {
       var b = document.createElement('button');
-      b.className = 'mini ' + cls; b.innerText = text; b.onclick = function() { driveAct(action, [d.id]); };
-      bar.appendChild(b);
+      b.className = 'mini ' + cls; b.innerText = text; b.title = say; b.setAttribute('aria-label', say); b.disabled = !!off; b.onclick = act2;
+      b.style.flex = 'none';
+      head.appendChild(b);
     };
-    if (d.state === 'new' && d.frames.length) button('Queue for training', 'good', 'queue');
-    if (d.state === 'trained' && d.frames.length) button('Train on more of it', 'good', 'queue');
-    if (d.state === 'queued') button('Remove from queue', '', 'unqueue');
-    if (d.state !== 'training') button('Delete', 'bad', 'delete');
-    info.appendChild(bar);
-    if (d.still && !d.stuck) {
-      var hint = document.createElement('div');
-      hint.style.color = '#ffd23f';
-      hint.innerText = 'The view didn\u2019t change while the wheels were told to move. Did they move?';
-      info.appendChild(hint);
+    if (j && !j.waits && i >= 0) {
+      button('\u25b2', 'Move up', '', function() { queuePost({action: 'move', job: j.job_id, before: jobs[i - 1].job_id}); }, i === 0);
+      button('\u25bc', 'Move down', '', function() { queuePost({action: 'move', job: j.job_id, before: jobs[i + 2] ? jobs[i + 2].job_id : null}); }, i >= jobs.length - 1);
     }
-    var stuck = document.createElement('label'), box2 = document.createElement('input');
-    stuck.style.cssText = 'display:block; margin-top:6px;';
-    box2.type = 'checkbox'; box2.checked = d.stuck;
-    box2.style.cssText = 'flex:none; width:auto; height:auto; vertical-align:middle; margin-right:6px;';
-    box2.onchange = function() { driveLabel({id: d.id, stuck: box2.checked}); };
-    stuck.appendChild(box2);
-    stuck.appendChild(document.createTextNode('The wheels didn\u2019t move (he learns no moves from it)'));
-    info.appendChild(stuck);
-    d.labels.forEach(function(l, n) {
-      var line = document.createElement('div'), x = document.createElement('button');
-      line.innerText = (l.frame ? 'At ' + Math.round(l.t || 0) + ' s: ' : 'Whole drive: ') + l.text + ' ';
-      x.className = 'mini'; x.innerText = 'Remove'; x.onclick = function() { driveLabel({id: d.id, remove: n}); };
+    if (i >= 0) button('Remove', 'Take it out of the queue', 'bad', function() {
+      if (d) driveAct('unqueue', d);               // goes back to the new drives
+      else if (confirm('Take this out of the training queue? He will not train on it.')) queuePost({action: 'remove', job: j.job_id});
+    });
+    row.appendChild(head);
+    if (d) {
+      var card = null, key = 'card ' + d.key, more = document.createElement('button'), show = function() {
+        more.innerText = drivesOpen[key] ? 'Hide' : 'Show';
+        if (drivesOpen[key] && !card) row.appendChild(card = driveRow(d));
+        if (card) card.style.display = drivesOpen[key] ? '' : 'none';
+      };
+      more.className = 'mini'; more.style.flex = 'none';
+      more.onclick = function() { drivesOpen[key] = !drivesOpen[key]; show(); };
+      head.insertBefore(more, title.nextSibling);
+      show();
+    }
+    box.appendChild(row);
+  };
+  if (act) add(act, -1);
+  jobs.forEach(add);
+  left.slice().forEach(function(d, n) { left = [d]; add({kind: 'drive_learn', 'package': [d.parts[0].id], waits: true}, jobs.length + n); });
+  document.getElementById('tmQueueN').innerText = box.children.length ? '(' + box.children.length + ')' : '';
+  if (!box.children.length) box.innerHTML = '<div class="small">Nothing is queued.</div>';
+  box.scrollTop = at;
+}
+function queuePost(o) {
+  postJSON('/api/train/queue', o).then(function(res) {
+    if (!res.ok) alert(res.error);
+    driveStop();
+    drivesSig = '';
+    drivesLoad();
+    refresh();
+  }).catch(function(e) { alert('Could not reach the robot: ' + e); });
+}
+function driveRow(d) {
+  var who = {xbox: 'Xbox', joy: 'joystick', web: 'web controls'};
+  var many = d.parts.length > 1, frames = [], did = {}, by = [], seconds = 0, dial = 0, reply = '', still = 0, count = {};
+  d.parts.forEach(function(p, n) {
+    p.frames.forEach(function(f) { frames.push({part: n, id: p.id, f: f}); });
+    Object.keys(p.did).forEach(function(m) { did[m] = (did[m] || 0) + p.did[m]; });
+    if (p.by && by.indexOf(who[p.by] || p.by) < 0) by.push(who[p.by] || p.by);
+    seconds += p.seconds;
+    dial = Math.max(dial, p.dial);
+    reply = p.reply || reply;
+    still += p.still && !p.stuck ? 1 : 0;
+    count[p.state] = (count[p.state] || 0) + 1;
+  });
+  var row = document.createElement('div'), info = document.createElement('div'), shown = null;      // shown: the picture on screen, once it was played or paused
+  row.className = 'drive';
+  info.className = 'small';
+  var where = document.createElement('input');       // label the moment on screen, not the whole drive
+  where.type = 'checkbox';
+  where.style.cssText = 'flex:none; width:auto; height:auto; vertical-align:middle; margin-right:6px;';
+  where.onchange = function() { if (where.checked && shown === null) { where.checked = false; alert('Tap the picture to play the drive, then tap again at the moment you mean.'); } };
+  var src = function(i) { return '/api/drives/frame?id=' + encodeURIComponent(frames[i].id) + '&f=' + encodeURIComponent(frames[i].f); };
+  if (frames.length) {
+    var img = document.createElement('img'), mine = null;
+    img.loading = 'lazy';
+    img.title = 'Tap to play or pause';
+    img.src = src(Math.floor(frames.length / 2));
+    img.onclick = function() {
+      var on = drivePlay !== null && drivePlay === mine;
+      driveStop();
+      if (on) return;
+      var i = shown === null || shown >= frames.length - 1 ? 0 : shown;
+      mine = drivePlay = setInterval(function() {
+        if (!img.complete) return;                   // wait on a slow link
+        if (i >= frames.length) { driveStop(); return; }
+        shown = i;
+        where.checked = true;
+        if (many) img.title = 'Part ' + (frames[i].part + 1) + ' of ' + d.parts.length;
+        img.src = src(i++);
+      }, 200);
+    };
+    row.appendChild(img);
+  }
+  var moves = Object.keys(did).sort(function(a, b) { return did[b] - did[a]; }).slice(0, 4).map(function(m) { return m + ' ' + driveTime(Math.max(1, did[m])); });
+  var state = count.training ? 'training now' : count.queued || count['new'] ? '' : !count.trained ? 'kept for testing him' : count.test ? count.test + (count.test === 1 ? ' part' : ' parts') + ' kept for testing him' : '';
+  info.innerText = (d.whole ? '' : 'Part ' + d.number + ', ') + driveWhen(d) + ' \u00b7 ' + driveTime(seconds) + (many ? ' in ' + d.parts.length + ' parts' : '') + (by.length ? ' \u00b7 ' + by.join(', ') : '')
+    + (state ? ' \u00b7 ' + state : '') + '\n' + moves.join(', ') + (moves.length ? '\nSpeed setting ' + dial + ' of 14' + (reply ? ' \u00b7 wheelbase said ' + reply : '') : '') + (frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
+  var bar = document.createElement('div');
+  bar.className = 'fb';
+  var button = function(text, cls, act) {
+    var b = document.createElement('button');
+    b.className = 'mini ' + cls; b.innerText = text; b.onclick = act;
+    bar.appendChild(b);
+    return b;
+  };
+  if (d.whole && d.list === 'new' && frames.length) button('Queue for training', 'good', function() { driveAct('queue', d); });
+  if (d.whole && d.list === 'done' && count.trained && frames.length) button('Train on more of it', 'good', function() { driveAct('queue', d); });
+  if (!count.training) button(d.list === 'queue' ? 'Delete recording' : 'Delete', 'bad', function() { driveAct('delete', d); });
+  info.appendChild(bar);
+  if (still) {
+    var hint = document.createElement('div');
+    hint.style.color = '#ffd23f';
+    hint.innerText = (many ? 'In ' + still + ' of ' + d.parts.length + ' parts the' : 'The') + ' view didn\u2019t change while the wheels were told to move. Did they move?';
+    info.appendChild(hint);
+  }
+  var stuck = document.createElement('label'), box = document.createElement('input'), stucks = d.parts.filter(function(p) { return p.stuck; }).length;
+  stuck.style.cssText = 'display:block; margin-top:6px;';
+  box.type = 'checkbox'; box.checked = stucks === d.parts.length; box.indeterminate = stucks > 0 && !box.checked;
+  box.style.cssText = where.style.cssText;
+  box.onchange = function() { drivePost({action: 'label', ids: d.parts.map(function(p) { return p.id; }), stuck: box.checked}); };
+  stuck.appendChild(box);
+  stuck.appendChild(document.createTextNode('The wheels didn\u2019t move (he learns no moves from it)' + (box.indeterminate ? ': ' + stucks + ' of ' + d.parts.length + ' parts' : '')));
+  info.appendChild(stuck);
+  d.parts.forEach(function(p, k) {
+    p.labels.forEach(function(l, n) {
+      var line = document.createElement('div'), x = document.createElement('button'), part = many ? 'Part ' + (k + 1) : '';
+      line.innerText = (l.frame ? (part ? part + ', at ' : 'At ') + Math.round(l.t || 0) + ' s: ' : l.whole ? 'Whole drive: ' : (part || (d.whole ? 'Whole drive' : 'Whole part')) + ': ') + l.text + ' ';
+      x.className = 'mini'; x.innerText = 'Remove'; x.onclick = function() { drivePost({action: 'label', id: p.id, remove: n}); };
       line.appendChild(x);
       info.appendChild(line);
     });
-    if (d.frames.length) {
-      var form = document.createElement('div'), text = document.createElement('input'), add = document.createElement('button');
-      var pick = document.createElement('label');
-      form.style.cssText = 'display:flex; gap:6px; margin-top:6px;';
-      text.className = 'driveLabel'; text.maxLength = 160; text.placeholder = 'What happened?';
-      add.className = 'mini'; add.innerText = 'Add label';
-      add.onclick = function() { text.blur(); driveLabel({id: d.id, text: text.value, frame: where.checked && shown !== null ? d.frames[shown] : null}); };
-      text.onkeydown = function(e) { if (e.key === 'Enter') add.onclick(); };
-      pick.style.cssText = 'display:block; margin-top:4px;';
-      pick.appendChild(where);
-      pick.appendChild(document.createTextNode('Only the moment in the picture. Tap it to play, tap again to pause.'));
-      form.appendChild(text); form.appendChild(add);
-      info.appendChild(form); info.appendChild(pick);
-    }
-    row.appendChild(info);
-    box.appendChild(row);
   });
+  if (frames.length) {
+    var form = document.createElement('div'), text = document.createElement('input'), add = document.createElement('button');
+    var pick = document.createElement('label');
+    form.style.cssText = 'display:flex; gap:6px; margin-top:6px;';
+    text.className = 'driveLabel'; text.maxLength = 160; text.placeholder = 'What happened?';
+    add.className = 'mini'; add.innerText = 'Add label';
+    add.onclick = function() {
+      text.blur();
+      if (where.checked && shown !== null) drivePost({action: 'label', id: frames[shown].id, text: text.value, frame: frames[shown].f});
+      else if (d.whole) drivePost({action: 'label', ids: d.parts.map(function(p) { return p.id; }), text: text.value});
+      else drivePost({action: 'label', id: d.parts[0].id, text: text.value});
+    };
+    text.onkeydown = function(e) { if (e.key === 'Enter') add.onclick(); };
+    pick.style.cssText = 'display:block; margin-top:4px;';
+    pick.appendChild(where);
+    pick.appendChild(document.createTextNode('Only the moment in the picture. Tap it to play, tap again to pause.'));
+    form.appendChild(text); form.appendChild(add);
+    info.appendChild(form); info.appendChild(pick);
+  }
+  row.appendChild(info);
+  if (!many) return row;
+  // The parts, for when one of them is no good
+  var out = document.createElement('div'), parts = document.createElement('div');
+  parts.className = 'driveParts';
+  var open = button('', '', function() { drivesOpen[d.key] = !drivesOpen[d.key]; show(); });
+  var show = function() {
+    var on = !!drivesOpen[d.key];
+    open.innerText = on ? 'Hide parts' : 'Show parts';
+    parts.style.display = on ? 'block' : 'none';
+    if (on && !parts.firstChild) d.parts.forEach(function(p, n) { parts.appendChild(driveRow({key: p.id, list: d.list, whole: false, number: n + 1, parts: [p]})); });
+  };
+  show();
+  out.appendChild(row); out.appendChild(parts);
+  return out;
 }
 setInterval(drivesLoad, 3000);
 // Fix your own message afterwards, or keep it out of the training data.

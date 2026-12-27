@@ -206,7 +206,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
-            self._json({"ok": True, "drives": rec.list() if rec else [], "test": rec.status()["test"] if rec else None})
+            drives = rec.list() if rec else []
+            out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None}
+            if parse_qs(urlparse(self.path).query).get("have", [""])[0] != out["version"]:      # the page asks every 3 seconds
+                out["drives"] = drives
+            self._json(out)
             return
         if path == "/api/camera_set":
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
@@ -320,6 +324,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
+            if rec and data.get("action") == "label" and "ids" in data:
+                self._json(rec.label_all(data["ids"], data.get("text"), data.get("stuck")))
+                return
             if rec and data.get("action") == "label":
                 self._json(rec.label(data.get("id"), data.get("text"), data.get("frame"), data.get("remove"), data.get("stuck")))
                 return
@@ -416,6 +423,11 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import unquote
             label = unquote(path[len("/api/custom-classes/"):-len("/enrich")]).strip("/")
             self._json(*custom_class_enrich(label, data))
+            return
+        if path == "/api/train/queue":
+            job = str(data.get("job") or "")
+            self._json(lora_trainer.move_job(job, data.get("before")) if data.get("action") == "move" else lora_trainer.remove_job(job)
+                       if data.get("action") == "remove" else {"ok": False, "error": "action must be move or remove"})
             return
         if path == "/api/train/cancel":
             clear_all = bool(data.get("all")) or bool(data.get("clear_queue"))

@@ -1784,8 +1784,60 @@ _SCHED_WORKER = [None]
 _SCHED_CV = threading.Condition(TRAIN_LOCK)
 
 
+def _order_locked():
+    """All waiting jobs in the order they run: by priority, except where the operator moved them ("place")."""
+    waiting = [j for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q)
+               if j.get("state") == "queued" and not j.get("cancel_requested")]
+    order = sorted([j for j in waiting if j.get("place") is not None], key=lambda j: j["place"])
+    if not order:
+        return waiting
+    for j in waiting:
+        if j.get("place") is None:          # came later: behind the last one that is as important
+            at = max([i + 1 for i, o in enumerate(order) if _job_level(o) <= _job_level(j)] or [0])
+            order.insert(at, j)
+    return order
+
+
+def move_job(job_id, before=None):
+    """The operator puts a waiting job in front of another one, or last without "before"."""
+    with _SCHED_CV:
+        order = _order_locked()
+        job = next((j for j in order if j.get("job_id") == job_id), None)
+        if job is None:
+            return {"ok": False, "error": "That training has started or is gone."}
+        order.remove(job)
+        at = next((i for i, j in enumerate(order) if j.get("job_id") == before), None)
+        if before is not None and at is None:
+            return {"ok": False, "error": "The queue has changed. Try again."}
+        order.insert(len(order) if at is None else at, job)
+        for i, j in enumerate(order):
+            j["place"] = i
+        if _RUNNING_JOB[0] is not None:
+            _RUNNING_JOB[0]["place"] = -1       # in case it is paused and goes on later
+        _SCHED_CV.notify_all()
+    save_queue()
+    return {"ok": True}
+
+
+def remove_job(job_id, reason="Removed from the queue"):
+    """Take a waiting job out of the queue. The running one is not touched."""
+    with _SCHED_CV:
+        job = next((j for j in _order_locked() if j.get("job_id") == job_id), None)
+        if job is None:
+            return {"ok": False, "error": "That training has started or is gone."}
+        job.update(state="canceled", cancel_requested=True, message=reason, error="canceled", finished=_now(), finished_ts=time.time())
+        for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+            if job in q:
+                q.remove(job)
+        _RUNNERS.pop(job_id, None)
+        if not _order_locked():
+            _QUEUE_HOLD[0] = False
+    save_queue()
+    return {"ok": True}
+
+
 def _queue_position_locked(job):
-    order = list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q)
+    order = _order_locked()
     for i, j in enumerate(order):
         if j is job:
             return i + 1
@@ -1804,7 +1856,7 @@ def _is_idle_job(j):
     return j is not None and j.get("kind") == "web_learn" and j.get("source") == "idle_camera"
 
 
-def submit_job(index_id, kind, runner, source=None):
+def submit_job(index_id, kind, runner, source=None, fields=None):
     """Create a job and put it on the priority queue. Returns (job, queued, position)."""
     job = new_job(index_id, kind, source)
     level = priority_level_for(kind, source)
@@ -1812,6 +1864,7 @@ def submit_job(index_id, kind, runner, source=None):
     job["source"] = source
     job["priority"] = {0: "high", 1: "medium", 2: "low"}[level]
     job["queued_at"] = _now()
+    job.update(fields or {})
     with _SCHED_CV:
         _FIFO_SEQ[0] += 1
         job["fifo_seq"] = _FIFO_SEQ[0]
@@ -1893,24 +1946,18 @@ def background_jobs_deferred(now=None):
 
 
 def _next_job_locked():
-    while _HIGH_Q:
-        j = _HIGH_Q.pop(0)
-        if j.get("state") == "queued" and not j.get("cancel_requested"):
-            return j
-    while _MED_Q:
-        j = _MED_Q.pop(0)
-        if j.get("state") == "queued" and not j.get("cancel_requested"):
-            return j
-    if background_jobs_deferred():
-        # Hold new idle / background jobs until the active cooldown expires.
-        for j in _LOW_Q:
-            if j.get("state") == "queued" and not j.get("cancel_requested"):
-                j["message"] = "Waiting until you are idle (responsiveness first)"
-        return None
-    while _LOW_Q:
-        j = _LOW_Q.pop(0)
-        if j.get("state") == "queued" and not j.get("cancel_requested"):
-            return j
+    for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+        q[:] = [j for j in q if j.get("state") == "queued" and not j.get("cancel_requested")]
+    order, defer = _order_locked(), background_jobs_deferred()
+    for i, j in enumerate(order):
+        # Hold idle / background jobs until the active cooldown expires, unless the operator put one before a job that doesn't wait.
+        if defer and _job_level(j) >= 2 and not any(_job_level(k) < 2 for k in order[i + 1:]):
+            j["message"] = "Waiting until you are idle (responsiveness first)"
+            continue
+        for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+            if j in q:
+                q.remove(j)
+        return j
     return None
 
 
@@ -1959,6 +2006,9 @@ def _scheduler_loop():
                 job["pause_reason"] = None
                 job["finished"] = None
                 job.pop("finished_ts", None)
+                places = [j["place"] for j in _order_locked() if j.get("place") is not None]
+                if places and job.get("place") is None:
+                    job["place"] = min(places) - 1
                 _queue_for_level(int(job.get("priority_level", 2) or 0)).insert(0, job)
             elif job.get("state") in ("queued", "running"):
                 # Runner returned without a terminal state.
@@ -1975,7 +2025,7 @@ def _scheduler_loop():
 def scheduler_snapshot():
     with TRAIN_LOCK:
         running = _RUNNING_JOB[0]
-        queued = [j for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q) if j.get("state") == "queued"]
+        queued = _order_locked()
         def pub(j):
             d = dict(j)
             d.pop("_runner", None)
@@ -2013,7 +2063,7 @@ _SPEC_KEYS = ("kind", "priority_level", "index", "provider", "source", "topic", 
               "zoom_retry", "crop_box", "fix_batch_hint", "prompt", "bad_reply",
               "model", "hparams", "target_index", "camera_image_path",
               "resumes", "queued_at", "fifo_seq", "job_id",
-              "was_running", "step")
+              "was_running", "step", "place", "package")
 
 
 def _weights_root():
@@ -2345,7 +2395,7 @@ def restore_persisted_queue(path=None, hold=True):
             job["source"] = s.get("source")
             for k in ("provider", "topic", "query", "include_images", "image_count", "zoom_retry",
                       "crop_box", "fix_batch_hint", "prompt", "bad_reply", "model", "hparams",
-                      "queued_at"):
+                      "queued_at", "place", "package"):
                 if s.get(k) is not None:
                     job[k] = s.get(k)
             try:
@@ -2628,8 +2678,14 @@ def _job_level(j):
         return 2
 
 
+# Queued by the operator, so never dropped for another job on the same index
+OPERATOR_KINDS = ("drive_learn", "camera_set")
+
+
 def _is_background_spec(j):
     kind = j.get("kind")
+    if kind in OPERATOR_KINDS:
+        return False
     if kind in ("auto_incremental", "router_train"):
         return True
     if kind == "web_learn" and j.get("source") == "idle_camera":
