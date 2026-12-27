@@ -49,7 +49,10 @@ import local_agent
 import chat_turns
 import conversation_store
 import camera_set
+import exam
 import idle_learning
+import memory_use
+import methods
 import training_sets
 import web_trainer
 import vision_detector
@@ -60,6 +63,7 @@ import scene_graph
 import drive_recorder
 import motion_priority
 import practice
+import study_log
 import robot_language
 import robot_service
 import simulator
@@ -230,6 +234,28 @@ class Handler(BaseHTTPRequestHandler):
             if parse_qs(urlparse(self.path).query).get("have", [""])[0] != out["version"]:      # the page asks every 3 seconds
                 out["drives"] = drives
             self._json(out)
+            return
+        if path == "/api/memory":
+            self._json(memory_use.look())
+            return
+        if path == "/api/train/study":
+            m = re.search(r"days=(\d{1,4})", self.path)
+            self._json(study_log.summary(int(m.group(1)) if m else 0))
+            return
+        if path == "/api/train/exam":
+            self._json(exam.results())
+            return
+        if path == "/api/train/methods":
+            self._json(methods.results())
+            return
+        if path == "/api/train/report":
+            body = json.dumps(methods.report(), indent=1).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Disposition", 'attachment; filename="twisty-training-%s.json"' % time.strftime("%Y%m%d"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path == "/api/train/history":
             self._json({"ok": True, "jobs": lora_trainer.history()})
@@ -435,6 +461,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/learn/idle":
             self._learn_idle(data)
             return
+        if path == "/api/memory":
+            # Another web site open in the same browser can send a form here, but not this type.
+            if "application/json" not in (self.headers.get("Content-Type") or ""):
+                self._json({"ok": False, "error": "JSON only"}, 415)
+            else:
+                self._json(memory_use.choose(data.get("off")))
+            return
         if path == "/api/poweroff":
             self._poweroff("poweroff")
             return
@@ -454,6 +487,13 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import unquote
             label = unquote(path[len("/api/custom-classes/"):-len("/enrich")]).strip("/")
             self._json(*custom_class_enrich(label, data))
+            return
+        if path == "/api/train/methods":
+            self._json(methods.act(data))
+            return
+        if path == "/api/train/exam":
+            job = exam.start(idle=False)
+            self._json({"ok": bool(job), "error": None if job else "An exam is waiting or running already."})
             return
         if path == "/api/train/queue":
             job = str(data.get("job") or "")
@@ -2229,6 +2269,26 @@ def maybe_practice(now=None):
     return True
 
 
+def maybe_exam(now=None):
+    """Idle time: test him when his training has changed, at most once a day (exam.py). True if it was queued."""
+    now = time.time() if now is None else now
+    if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
+        return False
+    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+        return False
+    return now - LAST_ACTIVITY_TS[0] >= idle_learn_seconds() and bool(weight_index.llama_health()) and exam.start(now=now) is not None
+
+
+def maybe_trial(now=None):
+    """Idle time: compare ways to train him (methods.py), at most once a day. True if a trial was queued."""
+    now = time.time() if now is None else now
+    if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
+        return False
+    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+        return False
+    return now - LAST_ACTIVITY_TS[0] >= idle_learn_seconds() and bool(weight_index.llama_health()) and methods.start(now=now) is not None
+
+
 def _turns_path():
     return os.path.join(weight_index.INDEX_ROOT, "idle_turns.json")
 
@@ -2241,8 +2301,8 @@ def _turn_of(kinds, last):
 
 
 def use_idle_time(now=None):
-    """Start one thing to learn, if nothing is queued: the queue always comes first. Practice, the router and web
-    training take turns. If one has nothing to do, it is the next one's turn. Practice is what he was taught and, every
+    """Start one thing to learn, if nothing is queued: the queue always comes first. Practice, the router, web
+    training and, once a day, a comparison of training methods take turns. If one has nothing to do, it is the next one's turn. Practice is what he was taught and, every
     other time, the rest of his drives. Whose turn it is survives a restart."""
     if "turn" not in IDLE_STATE:
         try:
@@ -2259,8 +2319,10 @@ def use_idle_time(now=None):
                 return True
         return False
 
+    if maybe_exam(now):                 # takes nobody's turn
+        return True
     for kind, run in _turn_of([("practice", practice_turn), ("router", lambda: maybe_idle_router_training(now)),
-                               ("web", lambda: idle_learn_tick(now) == "started")], IDLE_STATE["turn"]):
+                               ("web", lambda: idle_learn_tick(now) == "started"), ("trial", lambda: maybe_trial(now))], IDLE_STATE["turn"]):
         if run():
             IDLE_STATE["turn"] = kind
             try:

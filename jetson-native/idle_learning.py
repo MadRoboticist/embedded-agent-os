@@ -191,6 +191,8 @@ def _round(job, subject):
     if not pictures and error:
         raise RuntimeError(error)
     _write(studied=dict(_read().get("studied") or {}, **{subject: time.time()}))
+    import exam
+    pictures = [p for p in pictures if not exam.holds(p["path"])]       # he must not learn what he is examined on
     held = [p for p in pictures if p["path"].endswith(".jpg")][:HELD_OUT]
     learn = [p for p in pictures if p not in held]
     if len(held) < HELD_OUT or len(learn) < LEAST:
@@ -208,7 +210,7 @@ def _round(job, subject):
     pairs = []
     for n, p in enumerate(learn):
         for q, a in _lessons(subject, p, n):
-            pairs.append({"prompt": q, "reply": a, "image_path": p["path"]})
+            pairs.append({"prompt": q, "reply": a, "image_path": p["path"], "topic": subject})
             if (p["path"], q) not in known:
                 weight_index.record_example(INDEX, {"type": "web_learn_example", "source": "web_caption", "topic": subject, "prompt": q, "ideal_reply": a,
                                                     "image_path": p["path"], "caption": p.get("caption")})

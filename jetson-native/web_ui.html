@@ -85,6 +85,23 @@ button.apiask { min-width: 96px; }
 .rated { font-size: 12px; margin-left: 4px; }
 .rated.good { color: #9be7b5; }
 .rated.bad { color: #f0a0a0; }
+.pick { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 6px 10px 0 0; }
+.pick button { background: #0d1014; color: #c9d3dd; border: 1px solid #2c3642; border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+.pick button[aria-pressed=true] { background: #2b4a6b; color: #fff; }
+#studyPie { display: block; width: 210px; max-width: 60vw; margin: 10px auto; }
+#studyPie path, #studyPie circle { stroke: #12161b; stroke-width: 2; cursor: pointer; }
+#studyPie .dim, #studyBars .dim { opacity: .35; }
+.studyRow { display: block; width: 100%; background: none; border: 0; padding: 5px 0; text-align: left; color: #e6edf3; font: inherit; font-size: 13px; }
+.studyRow .top { display: flex; gap: 8px; }
+.studyRow .top span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.studyRow .top span:last-child { color: #c9d3dd; white-space: nowrap; }
+.studyRow .bar { display: flex; gap: 2px; height: 12px; margin-top: 3px; }
+.studyRow .bar i { display: block; height: 12px; min-width: 1px; border-radius: 0 4px 4px 0; }
+.examPart { padding: 10px 0; border-top: 1px solid #1f2731; }
+.examPart svg { display: block; width: 100%; height: 110px; margin-top: 6px; }
+.examPart svg text { fill: #9aa7b4; font-size: 11px; }
+.examPart table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.examPart td, .examPart th { text-align: left; vertical-align: top; padding: 4px 6px 4px 0; border-top: 1px solid #1f2731; overflow-wrap: anywhere; }
 .tmsection { margin-top: 10px; padding-top: 10px; border-top: 1px solid #2c3642; }
 .reviewhead { flex-wrap: wrap; margin: 2px 4px 6px 4px; }
 .reviewhead .grow { flex: 1; }
@@ -462,6 +479,28 @@ body.help-open .wrap { display: none; }
       <span class="small" id="tmQueueNote">Everything he will train on, in this order.</span>
       <div id="tmQueue"></div>
     </div>
+    <div class="tmsection" id="examPanel">
+      <strong style="font-size:14px;">Is he getting better?</strong>
+      <span class="small">The same questions every time. He never trains on them. When his training has changed he takes this exam again while he is idle, at most once a day. No API is used.</span>
+      <div class="row" style="margin:6px 0 0 0;"><button class="mini" id="examBtn" onclick="examStart()">Test him now</button><span class="small" id="examNote"></span></div>
+      <div id="examParts"></div>
+    </div>
+    <div class="tmsection" id="methodPanel">
+      <strong style="font-size:14px;">Finding better ways to train him</strong>
+      <span class="small">He learns the same lessons in two or three ways, with the same amount of computing. The way that does best on lessons he has not seen wins. After at least 3 trials a clear winner is used for his real training, and the next changes are tried. If he then does worse in the exam, it is undone. No API is used.</span>
+      <div class="row" style="margin:6px 0 0 0; flex-wrap:wrap;"><button class="mini" id="methodBtn" onclick="methodAct({do: 'start'})">Compare now</button>
+        <label class="small"><input type="checkbox" id="methodOn" onchange="methodAct({do: this.checked ? 'on' : 'off'})"> Once a day while he is idle</label>
+        <a class="small" href="/api/train/report" download style="color:#8ab4f8;">Download all results</a></div>
+      <div id="methodBox"></div>
+    </div>
+    <div class="tmsection" id="studyPanel">
+      <strong style="font-size:14px;">Time spent learning</strong>
+      <span class="small" id="studyNote"></span>
+      <div><span class="pick" id="studyLevel" role="group" aria-label="How fine"><button data-v="1">Category</button><button data-v="2">Subject</button><button data-v="3">Topic</button></span><span class="pick" id="studyDays" role="group" aria-label="Which time"><button data-v="7">7 days</button><button data-v="30">30 days</button><button data-v="0">All</button></span></div>
+      <div id="studyWhere" class="small" style="margin-top:6px;"></div>
+      <svg id="studyPie" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of the time spent learning. The list below has the same numbers."></svg>
+      <div id="studyBars"></div>
+    </div>
     <div class="tmsection" id="resultPanel">
       <strong style="font-size:14px;">Results</strong>
       <span class="small">What came of everything that left the queue, newest first.</span>
@@ -663,6 +702,14 @@ body.help-open .wrap { display: none; }
       <button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button>
       <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
       <span class="small">Shut it down before you switch its power off.</span>
+    </div>
+    <div class="tmsection" id="memPanel">
+      <strong style="font-size:14px;">Memory of the TX1</strong>
+      <button class="mini" id="memLook" onclick="memLoad()">Look</button>
+      <div class="small" id="memSum">Shows which programs take up memory and which of them he doesn't need.</div>
+      <div id="memItems"></div>
+      <div class="row" id="memDo" style="display:none; margin:8px 0; flex-wrap:wrap;"><button class="mini" id="memBtn" onclick="memApply()">Apply and restart TX1</button><span class="small">Ticked programs are off from then on. Untick one to get it back.</span></div>
+      <div id="memRest"></div>
     </div>
   </div>
   </div>
@@ -1101,6 +1148,8 @@ function tmKind(j) {
   if (k === 'drive_learn') return 'Your driving';
   if (k === 'camera_set') return 'Camera photos';
   if (k === 'router_train') return 'Choosing the right skill';
+  if (k === 'exam') return 'Exam';
+  if (k === 'method_trial') return 'Comparing training methods';
   return k;
 }
 function tmNum(x, d) {
@@ -1746,6 +1795,50 @@ function powerOff() {
   }).catch(function(e) { alert('No answer from the TX1, so it may not be shutting down: ' + e); });
 }
 
+// Memory of the TX1 (memory_use.py)
+function memSize(kb) { return kb >= 1048576 ? (kb / 1048576).toFixed(1) + ' GB' : Math.round(kb / 1024) + ' MB'; }
+var memOff = '';
+function memLoad() {
+  var btn = document.getElementById('memLook'), sum = document.getElementById('memSum');
+  btn.disabled = true;
+  fetch('/api/memory').then(function(r) { return r.json(); }).then(function(m) {
+    btn.disabled = false; btn.innerText = 'Look again';
+    var box = document.getElementById('memItems'), rest = document.getElementById('memRest');
+    sum.innerText = memSize(m.available) + ' of ' + memSize(m.total) + ' can still be used.' + (m.swap_used ? ' ' + memSize(m.swap_used) + ' had to move to the SSD.' : '') + (m.note ? ' ' + m.note : '');
+    box.innerHTML = ''; rest.innerHTML = '';
+    if (!m.items.length) box.innerHTML = '<div class="small" style="margin-top:8px;">None of the programs that he can switch off is running.</div>';
+    m.items.forEach(function(i) {
+      var row = document.createElement('label'), tick = document.createElement('input'), text = document.createElement('div'), head = document.createElement('div'), small = document.createElement('div');
+      row.style.cssText = 'display:flex; gap:10px; align-items:flex-start; padding:8px 0; border-top:1px solid #1f2731;';
+      tick.type = 'checkbox'; tick.value = i.id; tick.style.marginTop = '3px';
+      tick.checked = i.want || i.off; tick.disabled = !!i.blocked && !i.off && !i.want;
+      tick.onchange = memChanged;
+      head.innerText = i.name + ': ' + (i.off && !i.kb ? 'off' + (i.was ? ', used ' + memSize(i.was) : '') : memSize(i.kb)) + (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
+      small.className = 'small';
+      small.innerText = i.what + ' Without it: ' + i.loses + (i.programs.length ? ' Programs: ' + i.programs.join(', ') + '.' : '') + (i.blocked && !i.off ? ' Can\'t be switched off now: ' + i.blocked : '');
+      text.style.cssText = 'min-width:0; overflow-wrap:anywhere;';
+      text.appendChild(head); text.appendChild(small); row.appendChild(tick); row.appendChild(text); box.appendChild(row);
+    });
+    memOff = JSON.stringify(m.items.filter(function(i) { return i.off; }).map(function(i) { return i.id; }).sort());
+    [['Twisty himself', m.his], ['Needed by the system', m.needed], ['Unknown, so left alone', m.other]].forEach(function(g) {
+      if (!g[1].length) return;
+      var d = document.createElement('div');
+      d.className = 'small'; d.style.marginTop = '6px'; d.style.overflowWrap = 'anywhere';
+      d.innerText = g[0] + ': ' + g[1].map(function(r) { return r[0] + ' ' + memSize(r[1]); }).join(', ');
+      rest.appendChild(d);
+    });
+    memChanged();
+  }).catch(function(e) { btn.disabled = false; sum.innerText = 'Could not look: ' + e; });
+}
+function memTicked() { return [].map.call(document.querySelectorAll('#memItems input:checked'), function(b) { return b.value; }).sort(); }
+function memChanged() { document.getElementById('memDo').style.display = JSON.stringify(memTicked()) === memOff ? 'none' : ''; }
+function memApply() {
+  postJSON('/api/memory', {off: memTicked()}).then(function(res) {
+    if (!res.ok) { alert(res.error); return; }
+    reboot();
+    if (!agentStopped) memLoad();
+  }).catch(function(e) { alert('Could not reach the robot: ' + e); });
+}
 function reboot(robotOnly) {
   if (agentStopped) return;
   var what = robotOnly ? 'The robot' : 'The TX1';
@@ -2257,7 +2350,7 @@ function resultsLoad() {
     if (!res.ok || sig === resultSig) return;
     resultSig = sig;
     box.innerHTML = res.jobs.length ? '' : '<div class="small">Nothing yet.</div>';
-    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
+    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
     res.jobs.forEach(function(j) {
       var row = document.createElement('div'), head = document.createElement('div'), what = document.createElement('div'), say = looks[j.outcome] || looks.nothing, tag = document.createElement('strong');
       row.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
@@ -2271,6 +2364,235 @@ function resultsLoad() {
   }).catch(function() {});
 }
 setInterval(resultsLoad, 5000);
+// ---- Time spent learning (study_log.py). Rows: [category, subject, topic, seconds, seconds in use].
+var study = null, studySig = '', studyLevel = 1, studyDays = 30, studyIn = [], studyOn = null;
+var STUDY_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'], STUDY_REST = '#77828e';
+function studyTime(s) {
+  var m = Math.round(s / 60);
+  return s < 60 ? Math.round(s) + ' s' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : '');
+}
+function studyName(id) { var c = study.categories.filter(function(c) { return c[0] === id; })[0]; return c ? c[1] : id; }
+function studyLoad() {
+  if (agentStopped || !trainingShown()) return;
+  fetch('/api/train/study?days=' + studyDays).then(function(r) { return r.json(); }).then(function(res) {
+    var sig = JSON.stringify(res);
+    if (!res.ok || sig === studySig) return;
+    studySig = sig; study = res; studyDraw();
+  }).catch(function() {});
+}
+// What is shown: the rows inside the opened category and subject, added up at the chosen level.
+function studySlices() {
+  var by = {}, list = [];
+  study.rows.forEach(function(r) {
+    if (studyIn.some(function(w, i) { return r[i] !== w; })) return;
+    var k = JSON.stringify(r.slice(0, studyLevel)), o = by[k];
+    if (!o) { o = by[k] = {key: k, path: r.slice(0, studyLevel), s: 0, used: 0}; list.push(o); }
+    o.s += r[3]; o.used += r[4];
+  });
+  list.sort(function(a, b) { return b.s - a.s; });
+  var n = 0;
+  list.forEach(function(o) {
+    o.name = studyLevel === 1 ? studyName(o.path[0]) : o.path[studyLevel - 1];
+    o.of = o.path.slice(0, studyLevel - 1).slice(studyIn.length).map(function(w, i) { return i + studyIn.length === 0 ? studyName(w) : w; }).join(', ');
+    // A category always has its own color. Below that there are too many, so the biggest get one.
+    var c = studyLevel === 1 ? study.categories.map(function(c) { return c[0]; }).indexOf(o.path[0]) : n++;
+    o.color = c >= 0 && c < STUDY_COLORS.length ? STUDY_COLORS[c] : STUDY_REST;
+  });
+  return list;
+}
+function studyDraw() {
+  [['studyLevel', studyLevel], ['studyDays', studyDays]].forEach(function(p) {
+    [].forEach.call(document.querySelectorAll('#' + p[0] + ' button'), function(b) {
+      b.setAttribute('aria-pressed', +b.getAttribute('data-v') === p[1]);
+      if (p[0] === 'studyLevel') b.disabled = +b.getAttribute('data-v') <= studyIn.length;
+    });
+  });
+  var list = studySlices(), total = 0, used = 0, pie = document.getElementById('studyPie'), bars = document.getElementById('studyBars'), where = document.getElementById('studyWhere');
+  list.forEach(function(o) { total += o.s; used += o.used; });
+  document.getElementById('studyNote').innerText = 'How long the TX1 computed on it. Getting ready and testing are not counted.' + (study.about ? ' Trainings from before this list was kept are included with their whole time.' : '');
+  where.innerText = '';
+  if (studyIn.length) {
+    var back = document.createElement('button');
+    back.className = 'mini'; back.innerText = 'Back'; back.style.marginRight = '8px';
+    back.onclick = function() { studyIn.pop(); studyLevel = studyIn.length + 1; studyOn = null; studyDraw(); };
+    where.appendChild(back);
+    where.appendChild(document.createTextNode(studyIn.map(function(w, i) { return i ? w : studyName(w); }).join(', ') + ': '));
+  }
+  where.appendChild(document.createTextNode(total ? studyTime(total) + ' in all, ' + studyTime(total - used) + ' of it was thrown away because it did not help.' : 'He has not trained in this time.'));
+  while (pie.firstChild) pie.removeChild(pie.firstChild);
+  bars.innerHTML = '';
+  pie.style.display = total ? '' : 'none';
+  if (!total) return;
+  // The pie shows the biggest seven and everything else as one, starting at the top.
+  var big = list.filter(function(o) { return studyLevel === 1 || o.color !== STUDY_REST; }), rest = list.filter(function(o) { return big.indexOf(o) < 0; }), at = 0;
+  if (rest.length) big = big.concat([{key: 'rest', name: rest.length + ' others', color: STUDY_REST, s: rest.reduce(function(a, o) { return a + o.s; }, 0)}]);
+  big.forEach(function(o) {
+    if (!o.s) return;
+    var part = o.s / total, el, end = at + part, p = function(v) { return (96 * Math.sin(2 * Math.PI * v)).toFixed(2) + ' ' + (-96 * Math.cos(2 * Math.PI * v)).toFixed(2); };
+    el = part > 0.9995 ? svgEl('circle', {r: 96}) : svgEl('path', {d: 'M0 0L' + p(at) + 'A96 96 0 ' + (part > 0.5 ? 1 : 0) + ' 1 ' + p(end) + 'Z'});
+    el.setAttribute('fill', o.color); el.setAttribute('data-k', o.key);
+    var t = svgEl('title', {}); t.textContent = o.name + ': ' + studyTime(o.s) + ', ' + Math.round(100 * part) + '%'; el.appendChild(t);
+    el.onclick = function() { studyOn = studyOn === o.key ? null : o.key; studyMark(); };
+    pie.appendChild(el);
+    at = end;
+  });
+  list.slice(0, 40).forEach(function(o) {
+    var row = document.createElement('button'), top = document.createElement('div'), name = document.createElement('span'), num = document.createElement('span'), bar = document.createElement('div');
+    row.className = 'studyRow'; row.setAttribute('data-k', big.indexOf(o) < 0 ? 'rest' : o.key);
+    top.className = 'top'; name.innerText = o.name + (o.of ? '  (' + o.of + ')' : ''); num.innerText = studyTime(o.s) + '  ' + (o.s / total < 0.01 ? '<1' : Math.round(100 * o.s / total)) + '%';
+    top.appendChild(name); top.appendChild(num); bar.className = 'bar';
+    [[o.used, 1], [o.s - o.used, 0.35]].forEach(function(b) {
+      if (b[0] <= 0) return;
+      var i = document.createElement('i');
+      i.style.width = 100 * b[0] / list[0].s + '%'; i.style.background = o.color; i.style.opacity = b[1];
+      bar.appendChild(i);
+    });
+    row.title = studyTime(o.used) + ' in use, ' + studyTime(o.s - o.used) + ' thrown away';
+    row.onclick = function() {
+      if (studyLevel > 2) return;
+      studyIn = o.path.slice(); studyLevel = studyIn.length + 1; studyOn = null; studyDraw();
+    };
+    row.appendChild(top); row.appendChild(bar); bars.appendChild(row);
+  });
+  var foot = document.createElement('div');
+  foot.className = 'small'; foot.style.marginTop = '4px';
+  foot.innerText = 'Full color: in use. Pale: thrown away.' + (studyLevel < 3 ? ' Tap a line to see what is in it.' : '') + (list.length > 40 ? ' ' + (list.length - 40) + ' more are not listed.' : '');
+  bars.appendChild(foot);
+  studyMark();
+}
+function studyMark() {
+  [].forEach.call(document.querySelectorAll('#studyPie [data-k], #studyBars [data-k]'), function(el) {
+    el.classList.toggle('dim', studyOn !== null && el.getAttribute('data-k') !== studyOn);
+  });
+}
+[].forEach.call(document.querySelectorAll('#studyLevel button'), function(b) { b.onclick = function() { studyLevel = +b.getAttribute('data-v'); studyOn = null; if (study) studyDraw(); }; });
+[].forEach.call(document.querySelectorAll('#studyDays button'), function(b) { b.onclick = function() { studyDays = +b.getAttribute('data-v'); studySig = ''; studyLoad(); }; });
+setInterval(studyLoad, 7000);
+
+// ---- The exam (exam.py)
+var examSig = '', examOpen = {};
+function examStart() {
+  postJSON('/api/train/exam', {do: 'start'}).then(function(res) { if (!res.ok) alert(res.error); examSig = ''; examLoad(); }).catch(function(e) { alert('Could not reach the robot: ' + e); });
+}
+function examLoad() {
+  if (agentStopped || !trainingShown()) return;
+  fetch('/api/train/exam').then(function(r) { return r.json(); }).then(function(res) {
+    var sig = JSON.stringify(res), box = document.getElementById('examParts');
+    if (!res.ok || sig === examSig) return;
+    examSig = sig;
+    document.getElementById('examBtn').disabled = res.busy;
+    document.getElementById('examNote').innerText = res.busy ? 'The exam is in the queue.' : res.at ? 'Last looked at ' + new Date(res.at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) : 'He has not taken it yet.';
+    box.innerHTML = '';
+    res.parts.forEach(function(p, n) { box.appendChild(examPart(p, STUDY_COLORS[n])); });
+    if (res.lessons.length) {
+      var l = res.lessons, last = l[l.length - 1], d = examBox('What you taught him', 'Knows ' + last[1] + ' of ' + last[2] + ' lessons', 'These he practices, so this shows what he remembers, not how he does with something new.');
+      if (l.length > 1) d.appendChild(examChart(l.map(function(r) { return [r[0], 100 * r[1] / r[2], r[1] + ' of ' + r[2]]; }), null, STUDY_COLORS[6]));
+      box.appendChild(d);
+    }
+  }).catch(function() {});
+}
+function examBox(name, big, text) {
+  var d = document.createElement('div'), a = document.createElement('div'), b = document.createElement('div');
+  d.className = 'examPart';
+  a.innerHTML = '<strong style="font-size:13px;"></strong> <span style="font-size:13px;"></span>';
+  a.firstChild.innerText = name; a.lastChild.innerText = big;
+  b.className = 'small'; b.innerText = text;
+  d.appendChild(a); d.appendChild(b);
+  return d;
+}
+function examSay(c, than) {
+  var n = c.better + ' went from wrong to right, ' + c.worse + ' from right to wrong';
+  return c.is === 'same' ? 'Every question came out the same as ' + than + '.' : c.is === 'unclear' ? 'Compared with ' + than + ': ' + n + '. That can be chance.' :
+    (c.is === 'better' ? 'Better' : 'Worse') + ' than ' + than + ': ' + n + '. That is hardly chance.';
+}
+function examPart(p, color) {
+  if (!p.n) return examBox(p.name, '', p.why);
+  var pc = function(v) { return Math.round(100 * v); };
+  var text = !p.trained ? 'He has no training for this yet, so this is where he starts from.' :
+    examSay(p.vs_plain, 'him untrained') + (p.vs_first ? ' ' + examSay(p.vs_first, 'his first exam') : '');
+  text += ' With so few questions the real figure lies between ' + pc(p.low) + '% and ' + pc(p.high) + '%.';
+  if (p.always) text += ' Always giving the same move would get ' + p.always + '.';
+  var d = examBox(p.name, p.right + ' of ' + p.n + ' right (' + pc(p.right / p.n) + '%)' + (p.trained ? ', ' + p.plain + ' without training' : ''), text);
+  if (p.runs.length > 1) d.appendChild(examChart(p.runs.map(function(r) { return [r[0], 100 * r[1] / p.n, r[1] + ' of ' + p.n + (r[2] ? ', after ' + r[2] + ' h of training in use' : '')]; }), 100 * p.plain / p.n, color));
+  var more = document.createElement('details'), t = document.createElement('table');
+  more.innerHTML = '<summary class="small">The questions</summary>'; more.open = !!examOpen[p.id];
+  more.ontoggle = function() { examOpen[p.id] = more.open; };
+  t.innerHTML = '<tr><th>Question</th><th>His answer</th><th>Now</th><th>Untrained</th></tr>';
+  p.questions.forEach(function(q) {
+    var tr = document.createElement('tr');
+    [q.q, q.said, q.right ? 'right' : 'wrong', q.plain == null ? '' : q.plain ? 'right' : 'wrong'].forEach(function(w) { var td = document.createElement('td'); td.innerText = w; tr.appendChild(td); });
+    t.appendChild(tr);
+  });
+  more.appendChild(t); d.appendChild(more);
+  return d;
+}
+// Percent right over time. points: [when, percent, words], base: the untrained model.
+function examChart(points, base, color) {
+  var W = 340, H = 110, L = 34, R = 78, T = 8, B = 18, s = svgEl('svg', {viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'Percent right over time'});
+  var t0 = points[0][0], t1 = points[points.length - 1][0], x = function(t) { return L + (W - L - R) * (t1 > t0 ? (t - t0) / (t1 - t0) : 0); }, y = function(v) { return T + (H - T - B) * (1 - v / 100); };
+  var word = function(tx, ty, text, anchor) { var e = svgEl('text', {x: tx, y: ty, 'text-anchor': anchor || 'start'}); e.textContent = text; s.appendChild(e); };
+  [0, 50, 100].forEach(function(v) { s.appendChild(svgEl('line', {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#242d37'})); word(L - 5, y(v) + 4, v + '%', 'end'); });
+  var end = points[points.length - 1][1], up = base === null ? 0 : Math.abs(end - base) < 14 ? (end >= base ? 7 : -7) : 0;
+  if (base !== null) { s.appendChild(svgEl('line', {x1: L, x2: W - R, y1: y(base), y2: y(base), stroke: '#9aa7b4', 'stroke-dasharray': '4 4'})); word(W - R + 6, y(base) + 4 + up, 'untrained'); }
+  s.appendChild(svgEl('polyline', {points: points.map(function(p) { return x(p[0]) + ',' + y(p[1]); }).join(' '), fill: 'none', stroke: color, 'stroke-width': 2}));
+  points.forEach(function(p) {
+    var c = svgEl('circle', {cx: x(p[0]), cy: y(p[1]), r: 4, fill: color, stroke: '#12161b', 'stroke-width': 2}), hit = svgEl('circle', {cx: x(p[0]), cy: y(p[1]), r: 12, fill: 'transparent'}), t = svgEl('title', {});
+    t.textContent = new Date(p[0] * 1000).toLocaleDateString() + ': ' + p[2]; hit.appendChild(t);
+    s.appendChild(c); s.appendChild(hit);
+  });
+  word(W - R + 6, y(end) + 4 - up, 'now ' + Math.round(end) + '%');
+  var day = function(t) { return new Date(t * 1000).toLocaleDateString([], {month: 'short', day: 'numeric'}); };
+  word(L, H - 4, day(t0)); if (day(t1) !== day(t0)) word(W - R, H - 4, day(t1), 'end');
+  return s;
+}
+setInterval(examLoad, 5000);
+
+// ---- Which way of training works best (methods.py)
+var methodSig = '';
+function methodAct(o) {
+  postJSON('/api/train/methods', o).then(function(res) { if (!res.ok) alert(res.error); methodSig = ''; methodLoad(); }).catch(function(e) { alert('Could not reach the robot: ' + e); });
+}
+function methodLoad() {
+  if (agentStopped || !trainingShown()) return;
+  fetch('/api/train/methods').then(function(r) { return r.json(); }).then(function(res) {
+    var sig = JSON.stringify(res), box = document.getElementById('methodBox');
+    if (!res.ok || sig === methodSig) return;
+    methodSig = sig;
+    document.getElementById('methodBtn').disabled = res.busy;
+    document.getElementById('methodOn').checked = res.on;
+    box.innerHTML = '';
+    res.families.forEach(function(f) {
+      var m = f.method, d = examBox(f.name, f.changed ? 'uses an improved way' : 'uses the original way',
+        'Correction size ' + m.lr.toPrecision(2) + ', ' + m.accum + (m.accum === 1 ? ' lesson' : ' lessons') + ' per correction, goes through them ' + (m.passes === 1 ? 'once' : m.passes + ' times') + '. ' + (f.count ? f.count + (f.count === 1 ? ' trial' : ' trials') + ' so far.' : 'Not compared with anything yet.') +
+        (f.resting && f.resting > Date.now() / 1000 ? ' No change was better. He tries again on ' + new Date(f.resting * 1000).toLocaleDateString() + '.' : ''));
+      if (f.count) {
+        var t = document.createElement('table');
+        t.innerHTML = '<tr><th>Change</th><th>On new lessons</th><th>Trials</th><th></th></tr>';
+        f.changes.forEach(function(c) {
+          if (!c.n && !c.vetoed) return;
+          var tr = document.createElement('tr'), pc = Math.round(100 * Math.abs(c.gain));
+          [c.name, !c.n ? '' : c.gain <= -1 ? 'failed' : !pc ? 'the same' : pc + '% ' + (c.gain > 0 ? 'better' : 'worse'), c.n ? c.won + ' of ' + c.n + ' won' : '', c.vetoed ? 'undone by the exam' : c.is === 'no' ? 'not used' : c.is === 'better' ? 'better' : 'open'].forEach(function(w) { var td = document.createElement('td'); td.innerText = w; tr.appendChild(td); });
+          t.appendChild(tr);
+        });
+        if (t.rows.length > 1) d.appendChild(t);
+      }
+      f.history.slice().reverse().forEach(function(h) {
+        var p = document.createElement('div');
+        p.className = 'small'; p.style.marginTop = '4px';
+        p.innerText = new Date(h.at * 1000).toLocaleDateString() + ': ' + h.name + '. New lessons came out ' + Math.round(100 * h.gain) + '% better in ' + h.trials + ' trials. ' + (h.undone ? 'Undone: ' + h.undone : 'In use.');
+        d.appendChild(p);
+      });
+      if (f.changed) {
+        var b = document.createElement('button');
+        b.className = 'mini'; b.style.marginTop = '6px'; b.innerText = 'Back to the original way';
+        b.onclick = function() { if (confirm('Train ' + f.name.toLowerCase() + ' the original way again? The comparisons start over.')) methodAct({do: 'back', family: f.id}); };
+        d.appendChild(b);
+      }
+      box.appendChild(d);
+    });
+  }).catch(function() {});
+}
+setInterval(methodLoad, 5000);
 var drivesSig = '', drivePlay = null, drivesOpen = {}, drivesQueued = [], queueLast = null, queueSig = '';
 function driveStop() { clearInterval(drivePlay); drivePlay = null; }
 function drivesLoad() {

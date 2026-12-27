@@ -299,7 +299,7 @@ class CameraSet(object):
         for n, (i, label) in enumerate(fresh):
             path = os.path.join(DIR, i + ".jpg")
             for q, a in [(ASK[n % len(ASK)], label["scene"])] + [(p["q"], p["a"]) for p in label["questions"]]:
-                pairs.append({"prompt": q, "reply": a, "image_path": path})
+                pairs.append({"prompt": q, "reply": a, "image_path": path, "source": SOURCE})
                 if not label.get("recorded"):
                     weight_index.record_example(INDEX, {"type": "fix_model_example", "source": SOURCE, "prompt": q, "ideal_reply": a, "image_path": path})
             label["recorded"] = True

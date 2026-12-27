@@ -418,6 +418,8 @@ def training_pairs(index_id, limit=64):
             continue
         seen.add(key)
         item = {"prompt": prompt, "reply": target, "source": r.get("source") or kind, "kind": kind}
+        if r.get("topic"):
+            item["topic"] = r["topic"]
         if img_emb and os.path.isfile(img_emb):
             item["image_emb"] = img_emb
         elif img and camera:
@@ -1516,9 +1518,10 @@ def measure(index_id, pairs, adapter, job=None):
         return [None if i is None else _finite(losses[i]) for i in at]
 
 
-def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=None):
+def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=None, trial=None):
     """Run the real trainer for one index, install the adapter, reload llama-server.
     check(adapter) may say why the new weights must not be used, or "".
+    trial: a method of methods.py to train a new adapter with. check() must refuse it, it is only for measuring.
 
     Returns a result dict. Never reports success unless the trainer wrote a file.
     """
@@ -1586,7 +1589,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     with open(samples_path, "w") as f:
         json.dump({"samples": samples}, f)
 
-    init = current_lora(index_id)
+    init = None if trial else current_lora(index_id)
     out_tmp = os.path.join(TRAIN_DIR, "%s_new.gguf" % index_id)
     if os.path.exists(out_tmp):
         os.remove(out_tmp)
@@ -1600,6 +1603,12 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     hp["steps"] = scale_optimizer_steps(raw_steps, len(samples), eff_accum)
     base_lr = hp["lr"]
     hp["lr"] = scale_lr_for_accum(base_lr, eff_accum)
+    import methods
+    method = trial or (None if newest_batch or hparams else methods.adopted(index_id))
+    if method:                  # what trials have shown to work better than the numbers above
+        usual, eff_accum = eff_accum, min(method["accum"], max(1, len(samples)))
+        hp["steps"] = trial["steps"] if trial else methods.steps_for(dict(method, accum=eff_accum), hp["steps"], usual, len(samples))
+        hp["lr"] = method["lr"]
     passes = training_passes(hp["steps"], eff_accum, len(samples))
     if batch_info is not None:
         batch_info["passes"] = passes
@@ -1688,13 +1697,15 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
                 break
             stopped_at = time.time()
             wait_for_motion(job)
-            if stop_requested(job):
-                break
-            print("[motion] training starts again")
             waited = time.time() - stopped_at
             t_start += waited          # keep the wait out of the step times
             train_started_ts += waited
+            if stop_requested(job):
+                break
+            print("[motion] training starts again")
     _remove_file(state)
+    import study_log
+    studied = study_log.ran(index_id, pairs, time.time() - t_start, trial=bool(trial), method={"lr": hp["lr"], "accum": eff_accum, "steps": hp["steps"], "lessons": len(samples), "why": reason})
     try:
         import trt_detector
         # Training finished: TRT resumes automatically.
@@ -1752,7 +1763,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
                 os.remove(out_tmp)
         except OSError:
             pass
-        if job:
+        if job and not trial:
             update_job(job, rejected_reason=bad)
         return {"ok": False, "rejected": True, "index": index_id, "error": "new LoRA rejected: %s" % bad,
                 "loss_start": summary.get("loss_start"), "loss_end": summary.get("loss_end"),
@@ -1764,6 +1775,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         update_job(job, message="Saving new LoRA weights (previous adapter backed up to .bak)...")
     dest, backup = install_lora(index_id, out_tmp)
     record_training_result(index_id, summary.get("loss_end"))
+    study_log.kept(studied)
     if reason != "practice":            # that counts its own, without the old lessons it mixes in
         import practice
         practice.trained(index_id, pairs)
@@ -1893,7 +1905,7 @@ _SCHED_CV = threading.Condition(TRAIN_LOCK)
 
 def self_started(j):
     """Whether he began this training himself, to use idle time. Everything the operator queued comes first."""
-    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental") or _is_idle_job(j))
+    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental") or j.get("kind") in ("exam", "method_trial") and j.get("source") == "idle" or _is_idle_job(j))
 
 
 def _rank(j):
@@ -2728,6 +2740,8 @@ def set_aside_lora(index_id):
             if e.get("id") == index_id:
                 e["path"], e["lora_path"], e["lora_trained_examples"] = "", None, 0
         weight_index._write(data)
+    import study_log
+    study_log.taken_back(index_id)
     return kept
 
 
@@ -2807,6 +2821,8 @@ def rollback_lora(index_id):
                 e["lora_updated_at"] = _now()
                 break
         weight_index._write(data)
+    import study_log
+    study_log.taken_back(index_id)
     info = ensure_lora_loaded(dest)
     return {"ok": True, "index": index_id, "lora_path": dest, "restored_from": backup, "reload": info}
 

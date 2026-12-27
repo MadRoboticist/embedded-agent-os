@@ -1,0 +1,25 @@
+{
+ "choosing": [
+  ["tell me what is in the picture", "vision_scene"], ["is somebody standing by the window", "vision_scene"], ["how many bottles are there", "vision_scene"],
+  ["what color is that wall", "vision_scene"], ["can you see a dog", "vision_scene"], ["is the light on in here", "vision_scene"],
+  ["put a box around the lamp", "vision_overlay"], ["show me where the keys are", "vision_overlay"], ["mark the window on the video", "vision_overlay"],
+  ["draw an arrow to the bag", "vision_overlay"], ["outline the table", "vision_overlay"],
+  ["what is the capital of Japan", "general"], ["how much is nine times three", "general"], ["good evening", "general"], ["who wrote Hamlet", "general"],
+  ["what should I call you", "about_twisty"], ["what kind of battery do you use", "about_twisty"], ["is it safe to unplug you", "about_twisty"], ["who built you up out of a wheelchair", "about_twisty"], ["can you hear me talking", "about_twisty"],
+  ["how would you get through that doorway", "robot_control"], ["plan a way around the couch", "robot_control"], ["how would you turn around in this hallway", "robot_control"], ["what steps would take you back to the wall", "robot_control"]
+ ],
+ "himself": [
+  ["Which name do you go by?", "twisty"], ["What were you before you became a robot?", "wheel ?chair"], ["How many arms are on you?", "\\b(two|2)\\b"],
+  ["Which computer is inside you?", "tx1|jetson"], ["Which board talks to the wheelchair base?", "arduino|mega"], ["What part of you receives the Xbox controller?", "esp ?-?32"],
+  ["What voltage does your wheelbase run on?", "\\b24\\b|twenty.?four"], ["How many batteries are in you?", "\\b(two|2)\\b"], ["Do you have to be online to think?", "^\\W*no\\b|don'?t|without"],
+  ["Is there a speaker so you can talk out loud?", "^\\W*no\\b|don'?t|writ"], ["What is the highest number on your speed dial?", "\\b14\\b|fourteen"], ["Which button on the Xbox controller is the emergency stop?", "guide"],
+  ["Which button on the Xbox controller hands control to you?", "share"], ["What do I say to clear the emergency stop?", "all clear"], ["Can you tell me your battery level?", "^\\W*no\\b|can'?t|cannot|don'?t"],
+  ["What do I say to let you drive?", "take control"]
+ ],
+ "talking": [
+  ["What is the capital of Italy?", "rome"], ["What is the capital of Japan?", "tokyo"], ["How many days are in a week?", "seven|\\b7\\b"], ["What is 7 plus 5?", "\\b12\\b|twelve"],
+  ["What color do you get when you mix blue and yellow?", "green"], ["Which planet is known as the red planet?", "mars"], ["What is frozen water called?", "\\bice\\b"], ["How many legs does a spider have?", "eight|\\b8\\b"],
+  ["What is the opposite of hot?", "cold"], ["Which animal says meow?", "\\bcat"], ["What is the largest ocean?", "pacific"], ["How many minutes are in an hour?", "\\b60\\b|sixty"],
+  ["What do bees make?", "honey"], ["Who wrote Romeo and Juliet?", "shakespeare"], ["In which direction does the sun rise?", "east"], ["How many wheels does a bicycle have?", "\\btwo\\b|\\b2\\b"]
+ ]
+}

@@ -120,6 +120,14 @@ A blue dot on the Settings tab means there is a software update. He looks on Git
 
 He also keeps control of the base when the page is closed, until **Release**, the Xbox or the joystick takes it back.
 
+**Time spent learning (`study_log.py`):** the pie and bars on the Training tab: how long the trainer computed, by category, subject and topic, shared out evenly over the lessons of each training. Pale bars are trainings that were thrown away. Kept in `training/study.jsonl`; the first time it takes over what the list of results still knows.
+
+**Is he getting better? (`exam.py`):** a fixed exam in five parts that he never trains on: web pictures and drives that were held out, and `training_sets_data/exam.json`. It runs while he is idle when his training has changed, at most once a day, or with *Test him now*, and never asks an API. His answers are compared question by question with those of the untrained model and of his first exam. It says better or worse only if that would happen by chance less than once in 20 times.
+
+**Better training methods (`methods.py`):** once a day while he is idle, or with *Compare now*, he learns the same lessons from nothing in up to three ways with the same computing, and each is measured on lessons that were set aside. What wins clearly over at least 3 trials is used for his real training, then changes of that are tried. Compared are the size of the corrections, the lessons per correction and how often he goes through the lessons, for words and for pictures apart. The exam doesn't choose, it only undoes a change after which he does worse. *Download all results* gives one JSON file with everything, for working on the methods by hand.
+
+**Memory of the TX1 (`memory_use.py`):** Settings, *Memory of the TX1*, *Look* lists what runs, what he needs and what he doesn't, such as the desktop. What you tick is switched off when the TX1 restarts, by the step of his service that runs as root at power on, and comes back when you untick it. Only programs on a fixed list can be switched off. The desktop stays if the Wi-Fi password belongs to its user, and comes back by itself if he has no network 4 minutes later.
+
 ## Updates from the web UI
 
 **Check for updates** on the Settings page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten. When only the web page, the robot base files, tests or documentation changed, the button says **Update without a restart**: the agent keeps running and the page reloads.
