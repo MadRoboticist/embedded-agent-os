@@ -259,6 +259,17 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 body.help-open #help { display: block; }
 body.help-open .wrap { display: none; }
 .padrow > span { flex: 1; min-width: 0; }
+#peopleCard .face { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid #263043; }
+#peopleCard .face > img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; background: #000; flex: none; }
+#peopleCard .face > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#peopleCard .face .row { margin: 4px 0 0; flex-wrap: wrap; }
+#peopleCard .face input { flex: 1 1 110px; min-width: 0; width: auto; padding: 6px 8px; }
+#peopleCard details { border-top: 1px solid #263043; padding: 8px 0; }
+#peopleCard summary { font-size: 14px; }
+.facepics { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.facepics div { position: relative; }
+.facepics img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; display: block; }
+.facepics button { position: absolute; top: 2px; right: 2px; width: 26px; height: 26px; padding: 0; line-height: 24px; border-radius: 13px; background: #0d1014cc; color: #fff; }
 .padrow .padName { width: 100% !important; box-sizing: border-box; }
 .padrow { margin: 6px 0; }
 .setrow.wide { flex-wrap: wrap; gap: 4px 12px; }
@@ -528,6 +539,17 @@ body.help-open .wrap { display: none; }
         <div class="setrow"><label for="speechCheck">Check before sending<span class="small">What he hears waits in the text box until you press Send</span></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
         <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
       </div>
+    </div>
+    <div class="setcard" id="peopleCard">
+      <strong>People</strong>
+      <div class="small" id="peopleNote"></div>
+      <div class="setrow"><label for="peopleOn">Recognize faces<span class="small">Pictures and names stay on the robot</span></label><input type="checkbox" id="peopleOn" onchange="peopleDo({action: 'set', on: this.checked})"></div>
+      <div class="setrow"><label for="peopleAsk">Ask people he doesn't know for their name<span class="small">The question comes in the chat</span></label><input type="checkbox" id="peopleAsk" onchange="peopleDo({action: 'set', ask: this.checked})"></div>
+      <div id="peopleSeen"></div>
+      <div id="peopleList"></div>
+      <div class="row" style="margin:8px 0 0;"><input id="peopleNew" maxlength="40" autocomplete="off" placeholder="Name of somebody new" onkeydown="if (event.key === 'Enter') peopleAdd()"><button class="mini" onclick="peopleAdd()">Add</button></div>
+      <input type="file" id="peopleFile" accept="image/*" multiple style="display:none;">
+      <datalist id="peopleNames"></datalist>
     </div>
     <div class="setcard" id="padCard" style="display:none;">
       <strong>Xbox controller</strong>
@@ -1688,6 +1710,117 @@ function relTime(ts) {
   }, 2000);
   document.addEventListener('visibilitychange', function() { if (!document.hidden) again(); });
 })();
+// The people he knows, see faces.py.
+var people = null, peopleSig = '', peopleBusy = false;
+function peopleDo(body) {
+  return postJSON('/api/people', body).then(function(r) {
+    if (!r.ok && r.ask && confirm(r.error + ' Add it anyway?')) { body.force = true; return peopleDo(body); }
+    if (!r.ok && !r.ask) alert(r.error);
+    peopleLoad();
+    return r;
+  }).catch(function(e) { alert('That did not work: ' + e); peopleLoad(); return {ok: false}; });
+}
+function peopleAdd() {
+  var box = document.getElementById('peopleNew');
+  if (box.value.trim()) peopleDo({action: 'add', name: box.value}).then(function(r) { if (r.ok) box.value = ''; });
+}
+function peopleLoad() {
+  return fetch('/api/people').then(function(r) { return r.json(); }).then(function(p) { if (p.ok) { people = p; peopleDraw(); } }).catch(function() {});
+}
+// Photos are made smaller here, so that any size and kind the browser can show will do.
+function peoplePhotos(id) {
+  var pick = document.getElementById('peopleFile');
+  pick.value = '';
+  pick.onchange = function() {
+    var files = Array.prototype.slice.call(pick.files), bad = [], note = document.getElementById('peopleNote');
+    peopleBusy = true;
+    var next = function() {
+      var f = files.shift();
+      if (!f) { peopleBusy = false; peopleSig = ''; peopleLoad(); if (bad.length) alert(bad.join('\n')); return; }
+      note.innerText = 'Adding ' + f.name + '...';
+      var url = URL.createObjectURL(f), img = new Image();
+      var fail = function(why) { URL.revokeObjectURL(url); bad.push(f.name + ': ' + why); next(); };
+      img.onerror = function() { fail('This browser can\'t open it.'); };
+      img.onload = function() {
+        var k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        var body = {action: 'photo', id: id, jpeg: c.toDataURL('image/jpeg', 0.92)};
+        var send = function() {
+          postJSON('/api/people', body).then(function(r) {
+            if (!r.ok && r.ask && confirm(f.name + ': ' + r.error + ' Add it anyway?')) { body.force = true; send(); return; }
+            if (!r.ok) { fail(r.error); return; }
+            URL.revokeObjectURL(url); next();
+          }).catch(function(e) { fail(String(e)); });
+        };
+        send();
+      };
+      img.src = url;
+    };
+    next();
+  };
+  pick.click();
+}
+function peopleDraw() {
+  var p = people, card = document.getElementById('peopleCard'), at = document.activeElement;
+  if (!p || peopleBusy) return;
+  var ago = function(t) { var m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t * 1000).toLocaleDateString(); };
+  document.getElementById('peopleNote').innerText = p.note || (p.set.on && !p.ready ? 'Starting...' : '');
+  document.getElementById('peopleOn').checked = p.set.on;
+  document.getElementById('peopleAsk').checked = p.set.ask; document.getElementById('peopleAsk').disabled = !p.set.on;
+  var sig = JSON.stringify([p.people, p.faces.map(function(f) { return [f.id, f.here, f.state, f.name, f.good]; })]);
+  if (sig === peopleSig || (at && at.tagName === 'INPUT' && at.type !== 'checkbox' && card.contains(at) && at.id !== 'peopleNew')) return;     // not while somebody types in it
+  peopleSig = sig;
+  var make = function(tag, text, cls) { var e = document.createElement(tag); if (text) e.innerText = text; if (cls) e.className = cls; return e; };
+  var button = function(text, act, cls) { var b = make('button', text, 'mini' + (cls ? ' ' + cls : '')); b.type = 'button'; b.onclick = act; return b; };
+  var names = document.getElementById('peopleNames'), seen = document.getElementById('peopleSeen'), list = document.getElementById('peopleList'), open = {};
+  Array.prototype.forEach.call(list.children, function(d) { open[d.getAttribute('data-id')] = d.open; });
+  names.innerHTML = seen.innerHTML = list.innerHTML = '';
+  p.people.forEach(function(x) { var o = make('option'); o.value = x.name; names.appendChild(o); });
+  if (p.faces.length) seen.appendChild(make('div', 'Seen lately. Tell him who it is, or put him right:', 'small'));
+  p.faces.forEach(function(f) {
+    var row = make('div', '', 'face'), img = make('img'), d = make('div'), r = make('div', '', 'row'), box = make('input');
+    img.src = '/api/people/picture?face=' + f.id + '&n=' + Math.round(f.at / 20); img.alt = f.name || 'Unknown face';
+    d.appendChild(make('div', (f.state === 'known' ? f.name : f.state === 'unsure' ? 'Maybe ' + f.name : f.state === 'stranger' ? 'Not known' : 'Still looking') + (f.here ? ' \u00b7 here now' : ' \u00b7 ' + ago(f.at)), 'small'));
+    if (f.good) {
+      box.maxLength = 40; box.placeholder = 'Name'; box.setAttribute('list', 'peopleNames'); box.setAttribute('aria-label', 'Name of this face'); box.value = f.state === 'known' ? f.name : ''; box.autocomplete = 'off';
+      var save = function() { if (box.value.trim()) { box.blur(); peopleDo({action: 'face', face: f.id, name: box.value}); } };
+      box.onkeydown = function(e) { if (e.key === 'Enter') save(); };
+      r.appendChild(box);
+      r.appendChild(button(f.state === 'known' ? 'That\'s right' : 'Save', save, 'good'));
+      if (f.state === 'known') box.oninput = function() { r.children[1].innerText = box.value.trim().toLowerCase() === f.name.toLowerCase() ? 'That\'s right' : 'Save'; };
+    } else r.appendChild(make('span', 'Not a good enough look to learn from', 'small'));
+    r.appendChild(button('Forget', function() { peopleDo({action: 'face', face: f.id, drop: true}); }));
+    d.appendChild(r); row.appendChild(img); row.appendChild(d); seen.appendChild(row);
+  });
+  p.people.forEach(function(x) {
+    var d = make('details'), n = x.pictures.length, name = make('input'), note = make('input'), pics = make('div', '', 'facepics'), r = make('div', '', 'row');
+    d.setAttribute('data-id', x.id); d.open = !!open[x.id];
+    d.appendChild(make('summary', x.name + ' \u00b7 ' + (n ? n + (n === 1 ? ' picture' : ' pictures') : 'no pictures yet') + (x.here ? ' \u00b7 here now' : x.seen ? ' \u00b7 seen ' + ago(x.seen) : '')));
+    [[name, 'name', 'Name', 40], [note, 'note', 'Note', 200]].forEach(function(e) {
+      var row = make('div', '', 'setrow'), l = make('label', e[2]);
+      e[0].id = 'person-' + e[1] + x.id; l.htmlFor = e[0].id; e[0].maxLength = e[3]; e[0].value = x[e[1]]; e[0].autocomplete = 'off';
+      e[0].onchange = function() { var b = {action: 'edit', id: x.id}; b[e[1]] = e[0].value; e[0].blur(); peopleSig = ''; peopleDo(b); };
+      row.appendChild(l); row.appendChild(e[0]); d.appendChild(row);
+    });
+    note.placeholder = 'For example: my brother, likes robots';
+    x.pictures.forEach(function(q) {
+      var b = make('div'), i = make('img'), del = make('button', '\u00d7');
+      i.src = '/api/people/picture?id=' + x.id + '&p=' + q.id; i.loading = 'lazy'; i.alt = x.name; i.title = {said: 'Learned when the name was said', named: 'Named on this page', photo: 'Added on this page'}[q.how] || '';
+      del.type = 'button'; del.title = 'Delete this picture'; del.setAttribute('aria-label', 'Delete this picture');
+      del.onclick = function() { peopleDo({action: 'remove_picture', id: x.id, picture: q.id}); };
+      b.appendChild(i); b.appendChild(del); pics.appendChild(b);
+    });
+    d.appendChild(pics);
+    d.appendChild(make('div', n < 5 ? 'Five or more pictures from different sides and in different light work best.' : '', 'small'));
+    r.style.flexWrap = 'wrap';
+    r.appendChild(button('Add photos', function() { peoplePhotos(x.id); }));
+    r.appendChild(button('Use his camera now', function() { peopleDo({action: 'now', id: x.id}); }));
+    r.appendChild(button('Forget ' + x.name, function() { if (confirm('Forget ' + x.name + ' and delete ' + (n ? 'all pictures' : 'the entry') + '? This can\'t be undone.')) peopleDo({action: 'remove', id: x.id}); }, 'bad'));
+    d.appendChild(r); list.appendChild(d);
+  });
+}
+setInterval(function() { if (!document.hidden && !agentStopped && document.getElementById('peopleCard').offsetParent !== null) peopleLoad(); }, 2000);
 // Software updates, see update.py.
 function updateShow(s) {
   document.getElementById('updVersion').innerText = s.version ? s.branch + ' \u00b7 ' + s.version : '';

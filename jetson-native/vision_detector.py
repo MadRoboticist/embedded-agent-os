@@ -463,6 +463,7 @@ class VisionSystem(object):
         self._cap = None
         self._cap_lock = threading.Lock()
         self._switch = False
+        self.faces = (0.0, [])              # when, [(box, name)], see faces.py
         self.second = None                  # the SecondCamera, if there is one
         self._wake = threading.Event()      # ends a wait early: stop, or another camera
         try:
@@ -689,9 +690,19 @@ class VisionSystem(object):
         self._release_cap(cap)
         self.camera_ok = False
 
+    def show_faces(self, marks):
+        self.faces = (time.monotonic(), marks)
+
     def _draw(self, frame, dets):
         import cv2
         img = frame.copy()
+        at, marks = self.faces
+        for box, name in marks if time.monotonic() - at < 3.5 else []:
+            x, y, w, h = [int(v) for v in box]
+            cv2.rectangle(img, (x, y), (x + w, y + h), (255, 180, 80), 2)
+            name = name.encode("ascii", "replace").decode()     # the letters OpenCV has
+            for color, thick in (((0, 0, 0), 4), ((255, 200, 120), 2)):
+                cv2.putText(img, name, (x, max(14, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, thick, cv2.LINE_AA)
         for d in dets:
             x1, y1, x2, y2 = d["box"]
             cv2.rectangle(img, (x1, y1), (x2, y2), (80, 220, 80), 2)
