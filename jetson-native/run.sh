@@ -248,7 +248,14 @@ case "${1:-start}" in
     autostart)
         case "${2:-}" in
             on) autostart_on ;;
-            refresh) ! grep -qs "run.sh autostart on" "$UNIT" || autostart_on refresh ;;
+            refresh)
+                # As root at power on: what was chosen under Memory in the web UI. Never a reason not to start.
+                if [ "$(id -u)" -eq 0 ] && grep -qs "run.sh autostart on" "$UNIT"; then
+                    DATA="$(sed -n 's/^Environment="AGENT_WEIGHTS_ROOT=\(.*\)"$/\1/p' "$UNIT" | sed 's/%%/%/g' | head -1)"
+                    [ -n "$DATA" ] || DATA="$(sed -n 's/^Environment="HOME=\(.*\)"$/\1/p' "$UNIT" | sed 's/%%/%/g' | head -1)/ssd-weights"
+                    timeout 120 python3 "$SCRIPT_DIR/memory_use.py" apply "$DATA" < /dev/null || true
+                fi
+                ! grep -qs "run.sh autostart on" "$UNIT" || autostart_on refresh ;;
             off) autostart_off ;;
             *) if [ -f "$UNIT" ]; then echo "on"; else echo "off"; fi ;;
         esac
