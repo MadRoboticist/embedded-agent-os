@@ -52,7 +52,7 @@ def shown(name, x, y, w, h, said=1.0):
 
 
 def ask(provider, system, text, jpeg):
-    asked.append((provider, text))
+    asked.append((provider, text, jpeg))
     if isinstance(reply[0], Exception):
         raise reply[0]
     return reply[0]

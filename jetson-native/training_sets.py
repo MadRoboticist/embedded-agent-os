@@ -50,7 +50,7 @@ def _pairs(index_id):
         for r in weight_index.load_examples(index_id):
             q, kind = (r.get("prompt") or "").strip(), r.get("type")
             a = {"good": r.get("response"), "correction": r.get("correction"), "teacher_correction": r.get("corrected_reply") or r.get("correction"),
-                 "fix_model_example": r.get("ideal_reply"), "web_learn_example": r.get("ideal_reply")}.get(kind)
+                 "fix_model_example": r.get("ideal_reply"), "web_learn_example": r.get("ideal_reply"), "api_answer": r.get("ideal_reply")}.get(kind)
             key = frozenset(words(q))
             if kind == "bad" and key in found and (r.get("response") or "").strip() == found[key][1]:
                 del found[key]                 # he was told this answer is wrong

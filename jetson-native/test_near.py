@@ -85,12 +85,12 @@ m._see([], [], 0.75, "look", True, view)
 check("a look back does", m.m["things"][0]["missed"] == 1, m.m["things"])
 asked = []
 m = aw.Awareness(grab=lambda: b"front", ask=lambda p, s, t, j: asked.append(j) or {"things": []}, back=lambda: b"back", clock=lambda: now[0])
-for by_hand in (False, True):
-    m.look(None, by_hand)
+for _ in range(1):
+    m.look()
     import time
     while m.busy:
         time.sleep(0.01)
-check("looking by himself sends one picture, when asked one of each camera", asked == [b"front", b"front", b"back"], asked)
+check("one request with a picture of each camera", asked == [[b"front", b"back"]], asked)
 f, b = (0.0, 0.1, 0.02, True), (0.02, 0.12, 0.04, True)
 check("two cameras, one move", aw.one_move(f, None) == f and aw.one_move(None, b) == b and aw.one_move(None, None) is None and
       [round(v, 3) for v in aw.one_move(f, b)[:3]] == [0.01, 0.11, 0.03] and aw.one_move(f[:3] + (False,), b)[1] == 0.12)

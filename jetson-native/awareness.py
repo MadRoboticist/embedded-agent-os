@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """What he believes about the world around him: a small map of things, walls and himself.
 
-It is built from three sources, and each belief keeps how sure he is:
+It is built from four sources, and each belief keeps how sure he is:
   detector   the boxes of the on-board detector (free, whenever it runs)
-  look       one camera picture shown to the chosen API, only when asked for, or after he has moved if
-             "look after moving" is on. The API names things and marks them in the picture. Where they
+  sight      things he was shown before and knows again by their details (sight.py). Free, by himself
+  look       the camera pictures shown to the chosen API in one request, only when a person presses the
+             button. The API names things and marks them in the picture. Where they
              stand is computed here from the camera's height, tilt and angle, because models are bad at
              distances; their own guess counts little and is corrected by what the operator said before
   told       corrections. They win over everything, and things in told places tell him where he is
@@ -24,6 +25,7 @@ import time
 import eyes
 import lidar
 import near
+import sight
 import simulator
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
@@ -33,6 +35,7 @@ MAX_WALLS = 24
 REACH_M = 9.0                   # nothing is believed to be farther away
 MOVERS = ("person", "man", "woman", "child", "dog", "cat")
 MOVER_S = 45.0                  # they are forgotten after this
+SIGHT_S = 3.0                   # between looks for what he knows, while he stands
 ONCE_S = 600.0                 # what only the detector saw, and hardly, is forgotten after this
 SAME = {"sofa": "couch", "settee": "couch", "loveseat": "couch", "television": "tv", "tv monitor": "tv", "tvmonitor": "tv", "monitor": "tv",
         "dining table": "table", "diningtable": "table", "coffee table": "table", "desk": "table", "potted plant": "plant", "pottedplant": "plant",
@@ -40,15 +43,49 @@ SAME = {"sofa": "couch", "settee": "couch", "loveseat": "couch", "television": "
 WIDE = {"couch": 1.9, "bed": 1.5, "table": 1.2, "door": 0.85, "shelf": 0.9, "tv": 1.0}
 # depth in metres when nothing says otherwise
 DEPTH = {"couch": 0.9, "bed": 2.0, "table": 0.7, "chair": 0.5, "shelf": 0.35, "tv": 0.1, "door": 0.08, "window": 0.08, "person": 0.35, "refrigerator": 0.75}
+# One short request, and an answer of bare rows: every word of both is paid for. What is asked for is exactly what _rows() reads.
 SYSTEM = (
-    "You help a wheeled robot map the room from one picture of its camera. Answer with one JSON object only: "
-    "{\"things\": [{\"name\": \"couch\", \"box\": [x1, y1, x2, y2], \"on_floor\": true, \"distance_ft\": 6, \"depth_ft\": 3, \"sure\": 0.9}], "
-    "\"walls\": [{\"from\": [x, y], \"to\": [x, y]}]}. "
-    "All picture positions are percent of the width and height, 0,0 is the top left. A box is tight around the whole thing. "
-    "on_floor is true only if its lowest edge in the picture is where it stands on the floor. distance_ft is your best guess of the distance from the camera. "
-    "A wall is the straight line where it meets the floor, from its left to its right visible end; leave out walls whose lower edge is hidden. "
-    "List only what you really see: furniture, doors, boxes, people, appliances and other things a robot must know of or could bump into, at most 20. "
-    "Leave out parts of the robot itself, such as green metal arms, a green basket, a gray steel post, or a tray with a circuit board and antennas, at the edges. Use short common names.")
+    "You map a room for a small wheeled robot from its camera pictures. Reply with this JSON only, without spaces or comments:\n"
+    "{\"things\":[[picture,\"name\",x1,y1,x2,y2,floor,feet,deep,sure]],\"walls\":[[picture,x1,y1,x2,y2]]}\n"
+    "picture: its number. x,y: whole percent of its width and height, 0,0 is the top left. The box is tight around the whole thing. "
+    "floor: 1 if the lowest edge of the box is where the thing stands on the floor, else 0. feet: distance from the camera to its near side. "
+    "deep: its size from front to back in feet. sure: 0 to 100.\n"
+    "walls: the straight line where a wall meets the floor, from its left to its right visible end. Leave out walls whose lower edge is hidden.\n"
+    "At most 20 things for each picture. First what the robot could bump into: furniture, boxes, appliances, doors, people. Then what stays in place and is easy to know again: "
+    "windows, shelves, pictures on a wall. Only what you really see, with short common names. Leave out loose small stuff, floor and ceiling, and parts of the robot at the edges: "
+    "green metal arms, a green basket, a gray post, a tray with a circuit board and antennas.")
+
+
+def in_view(things):
+    """What a picture shows, in a sentence for the local model: only what the API was sure of, with the side it is on."""
+    said = []
+    for t in things:
+        name, box = _name(t.get("name")), t.get("box")
+        box = [_num(b, -5, 105) for b in box] if isinstance(box, (list, tuple)) and len(box) == 4 else [None]
+        if name and None not in box and (_num(t.get("sure"), 0, 1) or 0) >= 0.7:
+            x = (box[0] + box[2]) / 2
+            said.append("%s %s %s" % ("an" if name[0] in "aeiou" else "a", name, "on the left" if x < 36 else "on the right" if x > 64 else "in the middle"))
+    return "I see %s." % (", ".join(said[:-1]) + " and " + said[-1] if len(said) > 1 else said[0]) if said else ""
+
+
+def _rows(got, pictures):
+    """The answer of an API as [(things, walls)] for each picture. Raises ValueError if it is something else."""
+    if not isinstance(got, dict) or not isinstance(got.get("things"), list):
+        raise ValueError("the answer was not a list of things")
+    out = [([], []) for _ in range(pictures)]
+    for t in got["things"]:
+        if isinstance(t, dict):                 # some models insist on names
+            out[0][0].append(t)
+        elif isinstance(t, list) and len(t) >= 7 and t[0] in range(1, pictures + 1):
+            t = t + [None] * 3
+            sure = _num(t[9], 0, 100)
+            out[t[0] - 1][0].append({"name": t[1], "box": t[2:6], "on_floor": t[6] in (1, True), "distance_ft": t[7], "depth_ft": t[8], "sure": sure / 100 if sure is not None and sure > 1 else sure})
+    for w in got.get("walls") if isinstance(got.get("walls"), list) else []:
+        if isinstance(w, dict):
+            out[0][1].append(w)
+        elif isinstance(w, list) and len(w) == 5 and w[0] in range(1, pictures + 1):
+            out[w[0] - 1][1].append({"from": w[1:3], "to": w[3:5]})
+    return out
 
 
 def _turned(a):
@@ -102,6 +139,8 @@ class Awareness(object):
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self.busy, self.note = False, ""
+        self.teach = None               # teach(provider, jpeg, words): what a picture shows, for the local model
+        self.sight, self._paired, self.knew, self._sighted = sight.Sight(), [], [], 0.0     # knew: ids of what he knows again in the picture now
         self._changed, self._saved, self._ticked, self._still_since, self._detected = False, 0.0, None, 0.0, 0.0
         self._empty()
         try:
@@ -181,7 +220,19 @@ class Awareness(object):
                 print("[awareness] %s" % e)
                 self._stop.wait(5)
 
+    def _know(self):
+        while not self._stop.wait(0.5):
+            try:
+                self.recognize()
+            except Exception as e:
+                print("[awareness] recognizing: %s" % e)
+                self._stop.wait(30)
+
     def start(self):
+        if self.sight.on():
+            k = threading.Thread(target=self._know, name="recognize")
+            k.daemon = True
+            k.start()
         t = threading.Thread(target=self._run, name="awareness")
         t.daemon = True
         t.start()
@@ -279,7 +330,11 @@ class Awareness(object):
 
     def _seen(self, things, walls, shape, by, full):
         p, now, turned = self.m["pose"], self._clock(), math.pi if self.view["back"] else 0.0
-        seen = [s for s in (self._measure(t, shape) for t in things[:40] if isinstance(t, dict)) if s]
+        seen = []
+        for t in things[:40]:
+            s = self._measure(t, shape) if isinstance(t, dict) else None
+            if s:
+                seen.append(dict(s, id=t.get("id"), box=t["box"]))
         pairs, used = [], set()
 
         def whole(s, wide):
@@ -293,7 +348,7 @@ class Awareness(object):
             for th in self.m["things"]:
                 far = math.hypot(th["x"] - x, th["y"] - y)
                 room = 0.6 + s["err"] + th["err"] + p["err"] + p["herr"] * s["near"] + th["w"] * 0.25
-                if th["id"] not in used and _same(th["name"], s["name"]) and far < min(3.5, room) and (best is None or far < best[0]):
+                if th["id"] not in used and (th["id"] == s["id"] if s["id"] else _same(th["name"], s["name"])) and far < min(3.5, room) and (best is None or far < best[0]):
                     best = (far, th)
             if best:
                 used.add(best[1]["id"])
@@ -305,11 +360,12 @@ class Awareness(object):
         sure = [(s, th) for s, th in pairs if th and ("place" in th["told"] or th["err"] < 0.35 and th["count"] >= 3) and th["name"] not in MOVERS]
         if sure and (p["err"] > 0.1 or p["herr"] > 0.05):
             self._settle(sure)
+        self._paired = []
         for s, th in pairs:
             x, y = self._place(s["right"], s["forward"])
             err = math.hypot(s["err"], p["err"] + p["herr"] * s["near"])
             if th is None:
-                if any(_same(w["name"], s["name"]) and math.hypot(w["x"] - x, w["y"] - y) < 0.9 for w in self.m["wrong"]) or len(self.m["things"]) >= MAX_THINGS:
+                if s["id"] or any(_same(w["name"], s["name"]) and math.hypot(w["x"] - x, w["y"] - y) < 0.9 for w in self.m["wrong"]) or len(self.m["things"]) >= MAX_THINGS:
                     continue
                 th = {"id": self.m["next"], "name": s["name"], "x": x, "y": y, "z": s["z"], "w": s["w"], "l": s["l"], "h": s["h"], "turn": _turned(p["h"] + s["bearing"] + turned),
                       "err": err, "sure": s["sure"] * 0.6, "told": [], "by": by, "count": 1, "missed": 0}
@@ -336,6 +392,7 @@ class Awareness(object):
             if s["guess"]:
                 th["guess"] = {"said": s["guess"], "x": p["x"], "y": p["y"], "h": p["h"]}
             used.add(th["id"])
+            self._paired.append((th, s))
         if full:
             half = math.radians(self.view["fov"]) / 2
             for th in list(self.m["things"]):
@@ -353,6 +410,35 @@ class Awareness(object):
             self._wall(w, shape)
         self._changed = True
         return len(seen)
+
+    def _remember(self, img):
+        """Keep how the things of the last picture look, to know them again. Only names that an API or a person gave, and nothing that walks."""
+        return sum(self.sight.learn(th["id"], img, s["box"]) for th, s in self._paired
+                   if th["name"] not in MOVERS and (th["by"] == "look" or "name" in th["told"]) and s["sure"] >= 0.6 and th in self.m["things"])
+
+    def recognize(self):
+        """Look for what he knows in the picture of now, by himself. Slow work, so not in tick()."""
+        now = self._clock()
+        if self.busy or now - self._still_since < 1.0 or now < self._sighted or not self.sight.views:
+            return
+        began = time.time()
+        with self._lock:
+            self.sight.keep([t["id"] for t in self.m["things"]])
+            at = dict(self.m["pose"])
+        views = [(self.grab() if self.grab else None, simulator.mount()), (self.back() if self.back else None, simulator.mount(True))]
+        found = [(self.sight.find(sight.picture(jpeg)), jpeg, view) for jpeg, view in views if jpeg]
+        self._sighted = now + max(SIGHT_S, 10 * (time.time() - began))      # a tenth of one processor at most
+        with self._lock:
+            p = self.m["pose"]
+            if self.busy or math.hypot(p["x"] - at["x"], p["y"] - at["y"]) > 0.05 or abs(_turned(p["h"] - at["h"])) > 0.05:
+                return                          # he moved meanwhile
+            known, self.knew = dict((t["id"], t) for t in self.m["things"]), []
+            for got, jpeg, view in found:
+                things = [{"id": i, "name": known[i]["name"], "box": box, "on_floor": known[i]["z"] < 0.05, "depth_ft": known[i]["l"] / FOOT, "sure": min(0.95, 0.5 + n / 80.0)}
+                          for i, n, box in got if i in known]
+                if things:
+                    self._see(things, [], jpeg_shape(jpeg), "sight", False, view)
+                    self.knew += [th["id"] for th, _ in self._paired]
 
     def _settle(self, sure):
         """Shift and turn him so that known things fit best where he sees them (least squares), weighed
@@ -443,26 +529,29 @@ class Awareness(object):
 
     def _look(self, provider, views, pose):
         try:
-            n = 0
-            for jpeg, view in views:
-                with self._lock:
-                    half = math.radians(view["fov"]) / 2 + 0.1
-                    known = sorted(set(t["name"] for t in self.m["things"] if abs(_turned(self._from_me(t["x"], t["y"])[1] - (math.pi if view["back"] else 0))) < half))
-                text = "Map what this picture shows."
-                if known:
-                    text += " Names used so far in this direction, for the same things if you see them: %s." % ", ".join(known[:20])
-                got = self.ask(provider, SYSTEM, text, jpeg)
-                things, walls = got.get("things"), got.get("walls")
-                if not isinstance(things, list):
-                    raise ValueError("the answer was not a list of things")
-                with self._lock:
-                    p = self.m["pose"]
-                    if math.hypot(p["x"] - pose["x"], p["y"] - pose["y"]) > 0.15 or abs(_turned(p["h"] - pose["h"])) > 0.1:
-                        self.note = "He moved while he was looking, so that look doesn't count."
-                        return
-                    n += self._see(things, walls if isinstance(walls, list) else [], jpeg_shape(jpeg), "look", True, view)
-                    pose = dict(p)              # what he knows may have corrected it
+            with self._lock:
+                known = sorted(set(t["name"] for t in self.m["things"] if any(
+                    abs(_turned(self._from_me(t["x"], t["y"])[1] - (math.pi if view["back"] else 0))) < math.radians(view["fov"]) / 2 + 0.1 for _, view in views)))
+            text = "Picture 1: ahead. Picture 2: behind." if len(views) > 1 else "Picture 1."
+            if known:
+                text += " Call these by the same names if you see them: %s." % ", ".join(known[:20])
+            answer = _rows(self.ask(provider, SYSTEM, text, [jpeg for jpeg, _ in views]), len(views))
+            n, new = 0, 0
+            images = [sight.picture(jpeg) for jpeg, _ in views]
+            with self._lock:
+                p = self.m["pose"]
+                if math.hypot(p["x"] - pose["x"], p["y"] - pose["y"]) > 0.15 or abs(_turned(p["h"] - pose["h"])) > 0.1:
+                    self.note = "He moved while he was looking, so that look doesn't count."
+                    return
+                for (things, walls), (jpeg, view), img in zip(answer, views, images):
+                    n += self._see(things, walls, jpeg_shape(jpeg), "look", True, view)
+                    new += self._remember(img)
+                if self.teach:
+                    for (things, _), (jpeg, _) in zip(answer, views):
+                        self.teach(provider, jpeg, in_view(things))
             self.note = "He recognized %d thing%s%s." % (n, "" if n == 1 else "s", " ahead and behind him" if len(views) > 1 else "")
+            if new:
+                self.note += " He will know %d of them again by himself." % new
         except Exception as e:
             self.note = "Looking failed: %s" % str(e)[:200]
         finally:
@@ -566,6 +655,7 @@ class Awareness(object):
                 self._empty()
                 self.m["ratios"], self.m["watch"] = keep
                 self.near.clear()
+                self.sight.keep([])
             else:
                 return "Unknown action."
             self._changed = True
@@ -718,7 +808,7 @@ class Awareness(object):
             for t in self.m["things"]:
                 d, b = self._from_me(t["x"], t["y"])
                 things.append({"id": t["id"], "name": t["name"], "x": r3(t["x"]), "y": r3(t["y"]), "z": r3(t["z"]), "w": r3(t["w"]), "l": r3(t["l"]), "h": r3(t["h"]),
-                               "turn": r3(t["turn"]), "sure": r3(t["sure"]), "err": r3(t["err"]), "told": t["told"], "by": t["by"], "missed": t["missed"],
+                               "turn": r3(t["turn"]), "sure": r3(t["sure"]), "err": r3(t["err"]), "told": t["told"], "by": t["by"], "missed": t["missed"], "sight": self.sight.knows(t["id"]), "now": t["id"] in self.knew,
                                "distance": r3(max(0.0, d - t["l"] / 2)), "bearing": r3(b), "words": self.words(t)})
             things.sort(key=lambda t: t["distance"])
             return {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
@@ -741,7 +831,7 @@ def one_move(front, back):
     return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
 
 
-def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None):
+def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=None):
     """frame() and behind() -> (number, picture) of the cameras that look ahead and backward, or None. back() -> JPEG of the latter."""
     global MAP, EYES, BACK_EYES
 
@@ -755,6 +845,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None):
     MAP = Awareness(grab, wheels, tracks, ask, seen=(lambda: one_move(EYES.take(), BACK_EYES.take() if BACK_EYES else None)) if EYES else None,
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
+    MAP.teach = teach
     for e in both:
         e.start()
     lidar.start()

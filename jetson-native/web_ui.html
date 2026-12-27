@@ -627,7 +627,7 @@ body.help-open .wrap { display: none; }
     <span class="small" id="modelSelStatus"></span>
   </div>
   <details id="apiUse" ontoggle="if (this.open) apiUseLoad()"><summary class="small">When an API is asked, and what was sent</summary>
-    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Fix output, Fix model, Auto-fill in the review list, or Ask to look around on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send.</div>
+    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Fix output, Fix model, Auto-fill in the review list, or Ask to look around on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
     <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
     <div id="apiUseList"></div>
   </details>
@@ -776,7 +776,7 @@ function updateApiLabels() {
   var api = providerLabel(apiSel.provider) + ' (API)';
   if (btn) btn.innerText = 'Ask ' + api;
   document.getElementById('mapGo').innerText = 'Ask ' + api + ' to look around';
-  document.getElementById('mapGoNote').innerText = 'Each press sends ' + providerLabel(apiSel.provider) + ' one picture from his camera, and one from the back camera if it works. Everything else on this page is worked out on the TX1.';
+  document.getElementById('mapGoNote').innerText = 'Each press sends ' + providerLabel(apiSel.provider) + ' one request: a picture from his camera, plus one from the back camera if it works. He keeps how each named thing looks, so he knows it again later by himself. Everything else on this page is worked out on the TX1.';
   var autos = document.querySelectorAll('.rqauto');
   for (var a = 0; a < autos.length; a++) {
     if (!autos[a].disabled) autos[a].innerText = 'Auto-fill with ' + api;
@@ -1426,7 +1426,7 @@ function send(target, voiceWhat) {
         ctxNote = ' | ctx ' + res.context_messages + (res.context_messages === 1 ? ' msg' : ' msgs');
         setContextPill(res.context_messages);
       }
-      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote + ctxNote + (res.seconds >= 2 ? ' | ' + res.seconds + ' s' : '') + (res.sent ? ' | ' + res.sent : '');
+      meta.innerText = modelMeta(res) + ' | index ' + (res.index || '-') + (res.route_method ? ' | ' + res.route_method : '') + (res.weights ? ' | ' + res.weights : '') + ovNote + ctxNote + (res.seconds >= 2 ? ' | ' + res.seconds + ' s' : '') + (res.sent ? ' | ' + res.sent : '') + (res.lesson ? ' | ' + res.lesson : '');
       pending.appendChild(meta);
       if (res.auto_created_index) {
         var badge = document.createElement('span');
@@ -4139,7 +4139,7 @@ function mapRows(st) {
   st.things.forEach(function(t) {
     var b = document.createElement('button'), a = document.createElement('span'), c = document.createElement('span');
     a.innerText = t.name; c.className = 'small';
-    c.innerText = t.words + (t.told.length ? ' \u00b7 you told him' : t.sure >= 0.6 ? '' : ' \u00b7 not sure');
+    c.innerText = t.words + (t.told.length ? ' \u00b7 you told him' : t.now ? ' \u00b7 knows it by sight, sees it now' : t.sight ? ' \u00b7 knows it by sight' : t.sure >= 0.6 ? '' : ' \u00b7 not sure');
     b.appendChild(a); b.appendChild(c);
     b.onclick = function() { mapPick(t.id); };
     box.appendChild(b);

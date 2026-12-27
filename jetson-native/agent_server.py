@@ -2038,7 +2038,7 @@ def _boxes_seen():
 
 
 def _map_picture(provider, system, text, jpeg):
-    """One picture for his map, shown to the chosen API. Only the button Look around leads here."""
+    """The pictures for his map, shown to the chosen API in one request. Only the button Look around leads here."""
     provider = agent_router.normalize_provider(provider) or agent_router.get_active_selection()[0]
     if not agent_router.provider_ready(provider):
         raise RuntimeError("%s has no API key yet. Add one under Settings." % agent_router.PROVIDERS[provider]["label"])
@@ -2048,6 +2048,16 @@ def _map_picture(provider, system, text, jpeg):
     if got is None:
         raise RuntimeError("%s did not answer with a map" % agent_router.PROVIDERS[provider]["label"])
     return got
+
+
+def _map_lesson(provider, jpeg, words):
+    """What an API saw in a picture for his map also teaches the local model to describe that picture."""
+    index_id = _review_index()
+    path = agent_router.save_snapshot(index_id, jpeg, tag="api") if words else ""
+    if path:
+        weight_index.record_example(index_id, {"type": "api_answer", "source": "%s_map" % (agent_router.normalize_provider(provider) or agent_router.get_active_selection()[0]),
+                                               "prompt": "What do you see?", "response": words, "ideal_reply": words, "image_path": path})
+        lora_trainer.maybe_auto_train(index_id)
 
 
 def operator_queued():
@@ -2334,7 +2344,7 @@ def main():
     second = vision_detector.get_second()
     second.start()
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
-                    lambda: second.jpeg() if second.behind() else None)
+                    lambda: second.jpeg() if second.behind() else None, _map_lesson)
     simulator.practice_in(awareness.MAP.for_simulator)
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))

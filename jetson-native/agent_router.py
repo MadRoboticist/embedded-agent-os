@@ -2392,9 +2392,45 @@ def handle_chat(text, *args, **kw):
     named = dict(zip(("ask_grok_flag", "index_override", "detections", "history", "image_jpeg", "vlm_mode", "ask_claude_flag"), args), **kw)
     if explicit_external_provider(text, *[named.get(k) for k in ("ask_grok_flag", "ask_claude_flag", "ask_api_flag", "provider")]) is None:
         return _handle_chat(text, *args, **kw)
+    LAST_FINISH.reason = None
     with api_use.asked("Your question in the chat") as sent:
-        got = _handle_chat(text, *args, **kw)
-        return dict(got, sent=api_use.in_words(sent))
+        got = dict(_handle_chat(text, *args, **kw))
+        got["sent"] = api_use.in_words(sent)
+        got.update(learn_answer(strip_slash_command((text or "").strip()) or "What do you see?", got, named.get("image_jpeg"), named.get("history")))
+        return got
+
+
+LEAN = re.compile(r"\b(?:it|its|that|this|those|these|they|them|he|she|him|her|there|one|ones|again|more|else|instead|same|yes|no|before|now|today|tonight|currently)\b", re.I)
+
+
+def learn_answer(question, got, image_jpeg, history):
+    """An API is asked to teach him, not just to answer: keep its answer as a lesson of the index it belongs to.
+
+    From then on the local model gets it as an example for questions like it, and trains on it. Not kept: failures, and
+    questions that mean nothing without the talk before them or only for now, because then the lesson would be wrong."""
+    reply, index_id = (got.get("reply") or "").strip(), got.get("index")
+    entry = weight_index.get_index(index_id) if index_id else None
+    if got.get("error") or not reply or entry is None or getattr(LAST_FINISH, "reason", None) in ("length", "max_tokens"):
+        return {}
+    visual = _index_is_visual(entry, question)
+    if visual and not image_jpeg:
+        return {"lesson": "Not kept as a lesson: it is about a picture and there was none."}
+    if _refers_back(question) if visual else LEAN.search(question) or len(training_sets.words(question)) < 2:
+        return {"lesson": "Not kept as a lesson: the question only makes sense in this conversation. Good keeps it anyway."}
+    rec = {"type": "api_answer", "source": "%s_answer" % got.get("source"), "model": got.get("model"), "prompt": question[:1000], "response": reply, "ideal_reply": reply[:1500]}
+    if visual:
+        rec["image_path"] = save_snapshot(index_id, image_jpeg, tag="api")      # encoded when it is trained on
+        if not rec["image_path"]:
+            return {}
+    weight_index.record_example(index_id, rec)
+    out = {"lesson": "Kept as a lesson for %s." % index_id}
+    try:
+        job = lora_trainer.maybe_auto_train(index_id)
+        if job:
+            out["train_job"] = job["job_id"]
+    except Exception as e:
+        print("[router] training after an API answer: %s" % e)
+    return out
 
 
 def _handle_chat(text, ask_grok_flag=False, index_override=None, detections=None,
@@ -2747,6 +2783,7 @@ def call_external_provider(provider, prompt, system=None, image_jpeg=None, histo
     prompt may be a plain string. history is a list of {"role", "content"} chat turns.
     """
     LAST_FINISH.reason = None
+    pictures = list(image_jpeg) if isinstance(image_jpeg, (list, tuple)) else [image_jpeg] if image_jpeg else []     # several go in one request
     provider = normalize_provider(provider)
     if not provider:
         raise RuntimeError("unknown API provider")
@@ -2775,9 +2812,8 @@ def call_external_provider(provider, prompt, system=None, image_jpeg=None, histo
         if image_jpeg:
             content = [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                             "data": base64.b64encode(image_jpeg).decode("ascii")}},
-                {"type": "text", "text": user_text},
-            ]
+                                             "data": base64.b64encode(j).decode("ascii")}} for j in pictures]
+            content.append({"type": "text", "text": user_text})
         else:
             content = user_text
         if messages and messages[-1]["role"] == "user":
@@ -2822,7 +2858,7 @@ def call_external_provider(provider, prompt, system=None, image_jpeg=None, histo
                 },
             }
         if image_jpeg:
-            data["file_urls"] = [_image_data_uri(image_jpeg)]
+            data["file_urls"] = [_image_data_uri(j) for j in pictures]
         headers = {"Authorization": "Bearer " + key}
         cfg = load_base44_config()
         if cfg.get("app_id"):
@@ -2837,10 +2873,8 @@ def call_external_provider(provider, prompt, system=None, image_jpeg=None, histo
     messages = [{"role": "system", "content": system}]
     messages.extend(hist)
     if image_jpeg:
-        content = [
-            {"type": "image_url", "image_url": {"url": _image_data_uri(image_jpeg)}},
-            {"type": "text", "text": user_text},
-        ]
+        content = [{"type": "image_url", "image_url": {"url": _image_data_uri(j)}} for j in pictures]
+        content.append({"type": "text", "text": user_text})
     else:
         content = user_text
     messages.append({"role": "user", "content": content})

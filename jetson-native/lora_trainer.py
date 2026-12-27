@@ -354,6 +354,7 @@ def training_pairs(index_id, limit=64):
     correction      -> the user's correction
     teacher_correction (Fix output) -> corrected_reply
     fix_model batch -> ideal_reply
+    api_answer      -> what an API answered when it was asked, unless that was rated or corrected
     Plain chat logs and 'bad' ratings are not targets.
     """
     if index_id == "router":
@@ -365,11 +366,16 @@ def training_pairs(index_id, limit=64):
     pairs = []
     seen = set()
     camera = index_id != "vision_overlay" and "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or [])
-    for r in weight_index.load_examples(index_id):
+    records = weight_index.load_examples(index_id)
+    judged = set(((r.get("prompt") or "").strip(), (r.get("response") or r.get("bad_reply") or "").strip()) for r in records
+                 if r.get("type") in ("good", "bad", "correction", "teacher_correction"))
+    for r in records:
         prompt = (r.get("prompt") or "").strip()
         if not prompt:
             continue
         kind = r.get("type")
+        if kind == "api_answer" and (prompt, (r.get("response") or "").strip()) in judged:
+            continue      # what the operator said about it counts instead
         if own_guess(r) or _loose_web_label(r):
             continue
         target = ""
@@ -377,7 +383,7 @@ def training_pairs(index_id, limit=64):
             target = r.get("response") or ""
         elif kind in ("correction", "teacher_correction"):
             target = r.get("correction") or r.get("corrected_reply") or ""
-        elif kind in ("fix_model_example", "web_learn_example", "router_example", "drive_example"):
+        elif kind in ("fix_model_example", "web_learn_example", "router_example", "drive_example", "api_answer"):
             target = r.get("ideal_reply") or r.get("response") or ""
         target = (target or "").strip()
         if not target:
@@ -392,7 +398,7 @@ def training_pairs(index_id, limit=64):
         img = img if os.path.isfile(img) else ""
         if not os.path.isfile(img_emb):
             img_emb = _emb_path(img) if img and os.path.isfile(_emb_path(img)) else ""
-        if camera and not img and not img_emb and kind in ("good", "correction", "teacher_correction", "fix_model_example"):
+        if camera and not img and not img_emb and kind in ("good", "correction", "teacher_correction", "fix_model_example", "api_answer"):
             continue      # a description without its picture teaches him to say it whatever he sees
         key = (prompt, target, img_emb or img)
         if key in seen:
