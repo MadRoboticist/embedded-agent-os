@@ -178,6 +178,7 @@ class DriveTo(object):
         ways, checked, near_enough = 1, 0.0, 0
         x, y, h = w._pose()
         moved_at, last, blind, boost = self._clock(), (x, y, h), 0.0, 1.0
+        seen = w.steering.way, w.steering.turn          # what the cameras saw. His place on the map also moves a little with what the wheels were told
         while True:
             now = self._clock()
             with self._lock:
@@ -191,7 +192,9 @@ class DriveTo(object):
             step = math.hypot(pose[0] - last[0], pose[1] - last[1])
             if step > 0.01 or abs(planner.turned(pose[2] - last[2])) > 0.01:
                 if by == "camera":
-                    moved_at, blind, boost = now, 0.0, max(1.0, boost - 0.05)
+                    if abs(w.steering.way - seen[0]) > 0.01 or abs(w.steering.turn - seen[1]) > 0.01:
+                        seen = w.steering.way, w.steering.turn
+                        moved_at, blind, boost = now, 0.0, max(1.0, boost - 0.05)
                 else:
                     blind += step
                 last = pose

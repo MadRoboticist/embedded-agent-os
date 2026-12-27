@@ -160,6 +160,35 @@ if __name__ == "__main__":
             wrong.append(i)
     check("in front of the table no wrong distance is claimed", len(wrong) <= 1 and abs(m.h - h) < 0.05, (wrong, m.h - h))
 
+    # his own arm fills much of the picture. It never moves in it, and must not say that he stands
+    big = np.random.RandomState(5).randint(0, 255, (60, 80), np.uint8)
+
+    def armed(img, part, side):
+        t = cv2.resize(big, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
+        out = img.copy()
+        if side:
+            out[:, :int(img.shape[1] * part)] = t[:, :int(img.shape[1] * part)]
+        else:
+            out[int(img.shape[0] * (1 - part)):] = t[int(img.shape[0] * (1 - part)):]
+        return out
+
+    def drive(part, side, way, turn, n=40, really=True):
+        """(way as the map takes it: from the camera, or from the wheels where it can't tell, turn)"""
+        m, x, y, h, far, was, by = eyes.Moves(), 0.0, -1.6, 0.0, 0.0, (0.0, 0.0), 0
+        for i in range(n):
+            m.feed(armed(picture(x, y, h), part, side))
+            far += m.y - was[0] if m.good_way else way if i else 0
+            by += 0 if m.good else turn if i else 0
+            was = m.y, m.h
+            if really:
+                x, y, h = x + way * math.sin(h), y + way * math.cos(h), h + turn
+        return far, m.h + by
+    for part, side in ((0.45, False), (0.6, False), (0.5, True)):
+        a, b = drive(part, side, 0.02, 0.0), drive(part, side, 0.0, 0.02)
+        check("an arm over %d%% of the picture: he still sees that he drives and turns" % (part * 100), abs(a[0] - 0.78) < 0.12 and abs(a[1]) < 0.06 and abs(b[1] - 0.78) < 0.12, (a, b))
+    a = drive(0.45, False, 0.02, 0.0, 20, False)
+    check("and when the wheels don't turn, that he stands", abs(a[0]) < 0.03 and abs(a[1]) < 0.01, a)
+
     # through the thread, as the map uses it
     now = [-1, picture(0, 0, 0), True]
     e = eyes.Eyes(lambda: (now[0], now[1]), lambda: now[2])

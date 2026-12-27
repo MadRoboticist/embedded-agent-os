@@ -222,10 +222,11 @@ def fit_floors(a, b, guess):
 class View(object):
     """cam: how the camera sits, for a view that another robot gave. None: it is his own, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
-    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape")
+    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo")
 
     def __init__(self):
         self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
+        self.odo = None
         self.deep, self.shape = None, None      # what relief.py says about it: the bare answer, and (what it was made with, the distances)
 
     def as_dict(self):
@@ -661,8 +662,9 @@ class Stitch(object):
                 best = (add(a.pose, got[0]), got[2])
         return best
 
-    def keep(self, v, pose, img, err=0.1, herr=0.05):
-        """Put a view on the map. pose: where he believes it was taken. Returns where it was, after everything was fitted together."""
+    def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None):
+        """Put a view on the map. pose: where he believes it was taken. odo: the same by his moves alone, and how far off those
+        have become by now, so that the way between two views is known apart from the landmarks. Returns where it was, after everything was fitted together."""
         lens = self._lens(v)
         links, before = [], self.last.get(v.back)
         before = before if before in self.views else None
@@ -684,7 +686,12 @@ class Stitch(object):
                 d = sub(newest.pose, v.pose)
                 spin = abs(turned(d[2] - (math.pi if newest.back != v.back else 0)))
                 sw, sh = 0.03 + 0.08 * math.hypot(d[0], d[1]) + 0.03 * spin, 0.02 + 0.05 * spin + 0.02 * math.hypot(d[0], d[1])
+                if odo and newest.odo and odo[1][0] >= newest.odo[1][0]:
+                    mine, (e, eh) = sub(newest.odo[0], odo[0]), [0.02 + b - a for a, b in zip(newest.odo[1], odo[1])]
+                    if math.hypot(mine[0] - d[0], mine[1] - d[1]) < 0.3 + 3 * e and abs(turned(mine[2] - d[2])) < 0.2 + 3 * eh:
+                        d, sw, sh = mine, e, eh             # else somebody carried him, or put him right on the page
                 self.links.append((newest.n, v.n, d, np.diag([sw ** -2, sw ** -2, sh ** -2]), "moves"))
+            v.odo = odo
             self.views.append(v)
             self.last[v.back] = v
             v.jpeg = cv2.imencode(".jpg", small(img), [cv2.IMWRITE_JPEG_QUALITY, 82])[1].tobytes()

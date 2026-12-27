@@ -20,7 +20,7 @@ import simulator
 SURE, MAYBE = 0.5, 0.4      # how sure the detector must be while he stands, and to stop for a closer look
 LOOKS, CONFIRM = 4, 3
 TURN_RATE = 25.0            # degrees a second at most, so that the picture isn't smeared
-TURN_ALL = 375.0            # degrees
+TURN_ALL = 390.0            # degrees, a little more than once around: he may believe that he turned more than he did
 TURN_S, DRIVE_S = 45.0, 20.0
 SLOW = 0.3                  # metres a second where the floor isn't known
 STOP_S, ROOM_M, BLIND_M, STUCK_S = 0.8, 0.25, 0.8, 5.0
@@ -119,7 +119,8 @@ class Seek(object):
         w = self.world()
         feel = getattr(w, "steering", None)
         began = last_ok = last = moved_at = self._clock()
-        seen_turn, straight, blind = feel.turn if feel else 0.0, feel.turned() if feel else None, 0.0
+        body = getattr(w, "motion", None)               # wheels and cameras together: without the gaps that the cameras have
+        seen_turn, straight, blind = body.path_both[2] if body else 0.0, feel.turned() if feel else None, 0.0
         way0 = feel.way if feel else 0.0
         while True:
             now = self._clock()
@@ -166,7 +167,7 @@ class Seek(object):
                 full = dial * simulator.size("turn")
                 push = (0.0, side * max(0.18, min(1.0, speed, TURN_RATE / full)))
                 turned += abs(push[1]) * full * dt if moved else 0.0
-                really = math.degrees(abs(feel.turn - seen_turn)) if feel and feel.turned() is not None else None
+                really = math.degrees(abs(body.path_both[2] - seen_turn)) if body and feel and feel.turned() is not None else None
                 # What the wheels were told counts too, more generously: the camera may lose track for a while
                 if really is not None and really >= TURN_ALL or turned >= TURN_ALL * 1.5 or now - began > TURN_S:
                     return "I turned all the way around and didn't see %s%s." % (name, ". %d times I thought so, but it wasn't there when I looked again" % tried if tried > 1 else "") \

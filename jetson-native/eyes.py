@@ -34,6 +34,7 @@ class Moves(object):
     """feed() gray pictures; x, y, h is where he is seen to be, from where it began."""
 
     def __init__(self, mount=simulator.mount):
+        self.breaks = 0         # how often what happened between two pictures stayed unknown
         self.mount = mount      # () -> how the camera sits, see simulator.mount
         self.x = self.y = self.h = 0.0
         self.lost()
@@ -213,6 +214,29 @@ class Moves(object):
         np.add.at(self.stuck, (at[agree, 1], at[agree, 0]), -2)
         np.clip(self.stuck, 0, 20, self.stuck)
 
+    def _without_himself(self, before, after, way, turn):
+        """An arm of his that fills much of the picture says "nothing moves", and it is always sure. If all that does move agrees on a
+        move of his, then that is what he did: (before, after, way, turn, agree, floor) from it alone. Else None."""
+        if abs(way) > 0.03 or abs(turn) > 0.02:
+            return None
+        far = np.abs(after - before).max(1)
+        on = far > 1.5
+        n = int(on.sum())
+        if n < LEAST or n < 0.2 * len(before) or np.ptp(before[on, 0]) < 0.4 * self.w or np.ptp(before[on, 1]) < 0.2 * self.hh:
+            return None                 # too little, or in one spot: more likely somebody who walks by
+        way, turn, agree, floor = self._solve(before[on], after[on], (self.step[0] + self.speed[0], self.step[1] + self.speed[1]))
+        if agree.sum() < max(LEAST, 0.7 * n) or abs(way) < 0.01 and abs(turn) < 0.005:
+            return None
+        return before[on], after[on], way, turn, agree, floor
+
+    def _note_himself(self, before, after):
+        if self.stuck is None:
+            self.stuck = np.zeros((self.hh // CELL + 1, self.w // CELL + 1), np.int16)
+        still = np.abs(after - before).max(1) < 0.7
+        at = (after[still] / CELL).astype(int)
+        np.add.at(self.stuck, (at[:, 1], at[:, 0]), 4)
+        np.clip(self.stuck, 0, 20, self.stuck)
+
     def feed(self, img):
         """A gray picture. True when the movement since the last one is known."""
         if img.shape[1] > WIDTH:
@@ -221,18 +245,26 @@ class Moves(object):
         if self.key is None or self.key.shape != img.shape or len(self.pts) < LEAST:
             self._new_key(img)
             self.good = self.good_way = False
+            self.breaks += 1
             return False
         q, fine = self._follow(img)
         self.good = self.good_way = False
         if fine.sum() >= LEAST:
             before, after = self.key_pts[fine], q[fine]
             way, turn, agree, floor = self._solve(before, after, (self.step[0] + self.speed[0], self.step[1] + self.speed[1]))
+            other = self._without_himself(before, after, way, turn)
+            if other is not None:
+                self._note_himself(before, after)
+                before, after, way, turn, agree, floor = other
             self.agree = int(agree.sum())
-            self.good = bool(self.agree >= LEAST and self.agree >= 0.45 * len(before) and self.agree >= 0.3 * len(q))   # not just his own arms
-            self.good_way = bool(self.good and floor >= LEAST_FLOOR)
+            self.good = bool(self.agree >= LEAST and self.agree >= 0.45 * len(before) and (other is not None or self.agree >= 0.3 * len(q)))   # not just his own arms
+            # "Nothing moves", but some of it does: an arm of his may hide the rest. Until that is clear the wheels tell the way.
+            doubt = other is None and abs(way) < 0.03 and abs(turn) < 0.01 and (np.abs(after - before).max(1) > 0.7).sum() >= max(8, 0.04 * len(before))
+            self.good_way = bool(self.good and floor >= LEAST_FLOOR and not doubt)
         if not self.good:
             self._new_key(img)              # what happened since the last picture is not known
             self.speed = (0.0, 0.0)
+            self.breaks += 1
             return False
         if not self.good_way:
             way = self.step[0] + self.speed[0]      # as before; whoever asks can use the wheels instead
@@ -242,7 +274,7 @@ class Moves(object):
         k = way * (math.sin(turn / 2) / (turn / 2) if abs(turn) > 1e-6 else 1.0)
         x, y, h = self.at
         self.x, self.y, self.h = x + k * math.sin(h + turn / 2), y + k * math.cos(h + turn / 2), h + turn
-        if abs(way) > 0.2 or abs(turn) > 0.14 or fine.sum() < 0.5 * len(self.key_pts) or len(self.key_pts) < 60:
+        if other is not None or abs(way) > 0.2 or abs(turn) > 0.14 or fine.sum() < 0.5 * len(self.key_pts) or len(self.key_pts) < 60:
             if self.good_way:
                 self._measure(before, after, agree, way, turn)
             self._new_key(img)
@@ -261,6 +293,7 @@ class Eyes(object):
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._taken, self._at, self._way = (0.0, 0.0, 0.0), 0.0, True
+        self._new, self._breaks = False, 0      # whether a picture was measured since the last take(), and the breaks until then
         self._shot = None       # the newest picture, and where it was taken
         self.busy_ms = 0.0
         self.level = level.Level()      # measures how far down this camera points, as long as somebody wants to know
@@ -328,7 +361,7 @@ class Eyes(object):
             if self.measure_level:
                 self.level.feed(img, simulator.mount(self.back)["fov"], self.m.stuck)
             if self.m.feed(img):
-                self._at, self._way = time.monotonic(), self.m.good_way
+                self._at, self._way, self._new = time.monotonic(), self.m.good_way, True
                 if self._way:
                     self._shot = color, (self.m.x, self.m.y, self.m.h), self._at
 
@@ -342,6 +375,11 @@ class Eyes(object):
             dx, dy, side = x - x0, y - y0, -1 if self.back else 1
             return img, (side * (dx * math.cos(h0) - dy * math.sin(h0)), side * (dx * math.sin(h0) + dy * math.cos(h0)), h - h0), self.m.stuck
 
+    def waiting(self):
+        """Nothing new since the last take(), but the next picture will tell what happened since then."""
+        with self._lock:
+            return self.m is not None and self.m.good and not self._new and self.m.breaks == self._breaks and time.monotonic() - self._at <= GAP_S
+
     def take(self):
         """(right, forward, turn, whether forward was seen) since the last call, from his place then. None while it is not known."""
         if self.m is None:
@@ -349,8 +387,9 @@ class Eyes(object):
         with self._lock:
             x, y, h = self._taken
             self._taken = (self.m.x, self.m.y, self.m.h)
-            if not self.m.good or time.monotonic() - self._at > GAP_S:
-                return None
+            whole, self._breaks, self._new = self.m.breaks == self._breaks, self.m.breaks, False
+            if not whole or not self.m.good or time.monotonic() - self._at > GAP_S:
+                return None                     # a part of it was not seen, so the rest doesn't tell where he is
             dx, dy = self.m.x - x, self.m.y - y
             side = -1 if self.back else 1
             return side * (dx * math.cos(h) - dy * math.sin(h)), side * (dx * math.sin(h) + dy * math.cos(h)), self.m.h - h, self._way
