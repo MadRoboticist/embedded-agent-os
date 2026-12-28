@@ -378,6 +378,25 @@ class Stitch(object):
             json.dump(data, f)
         os.replace(path + ".tmp", path)
 
+    def raw(self):
+        """All of this map in one file for whoever works on the stitching: the photos, where they lie, and how the cameras sit."""
+        import io
+        import zipfile
+        with self.lock:
+            views, links, folder = list(self.views), list(self.links), self.folder
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("views.json", json.dumps({
+                "cameras": [self.mount(False), self.mount(True)], "views": [v.as_dict() for v in views],
+                "links": [[a, b, [float(k) for k in p], np.asarray(i).tolist(), how] for a, b, p, i, how in links]}))
+            for v in views:
+                if v.jpeg:
+                    z.writestr("%d.jpg" % v.n, bytes(v.jpeg))
+            path = os.path.join(folder, "restitch.json")
+            if os.path.exists(path):
+                z.write(path, "restitch.json")
+        return out.getvalue()
+
     @staticmethod
     def _arrays(v):
         out = dict((k, getattr(v, k)) for k in ("at", "what", "spot", "sure", "hidden", "cloud"))
@@ -905,6 +924,9 @@ class Stitch(object):
     def solve(self, rounds=8):
         """Move all views but the first so that the links are bent as little as possible. A link that would have to bend a lot counts less."""
         with self.lock:
+            here = set(v.n for v in self.views)
+            if any(l[0] not in here or l[1] not in here for l in self.links):       # one of these would keep him from fitting anything
+                self.links = [l for l in self.links if l[0] in here and l[1] in here]
             views, links = list(self.views), list(self.links)
         if len(views) < 2 or not links:
             return
@@ -1111,18 +1133,19 @@ class Stitch(object):
         ok = (ok.ravel() > 0) & (np.hypot(q[:, 0] - pb[:, 0], q[:, 1] - pb[:, 1]) < 4) & (off.ravel() < 14)
         return pa[ok].astype(float), q[ok].astype(float), m[ok]
 
-    def refit(self):
-        """The camera is known better now: measure all links again, and draw everything anew."""
+    def refit(self, stop=lambda: False, among=None):
+        """The camera is known better now: measure all links again, and draw everything anew. That takes a while. If stop() says so, or
+        another map was opened or this one emptied meanwhile, nothing is changed: then False. among: numbers of views; only their links."""
         with self.lock:
-            views, links = list(self.views), list(self.links)
-        by = dict((v.n, v) for v in views)
-        for v in views:
-            if v.cam is None:
-                v.sure[:] = 0
-                v.cloud = v.cloud[:0]
+            views, key = [v for v in self.views if among is None or v.n in among], self.key
+            by = dict((v.n, v) for v in views)
+            links = [l for l in self.links if l[0] in by and l[1] in by]
+        gone = lambda: stop() or self.key is not key
         out = []
         real = set(l[:2] for l in links if l[4] != "moves")
         for a, b, p, info, how in links:
+            if gone():
+                return False
             if how == "moves" and (a, b) not in real:       # perhaps the pictures tell more now
                 got = self.fit(by[a], by[b], p, True)
                 if got is not None and math.hypot(got[0][0] - p[0], got[0][1] - p[1]) < 0.4 and abs(turned(got[0][2] - p[2])) < 0.3:
@@ -1139,8 +1162,14 @@ class Stitch(object):
                 p, info, how = got
             out.append((a, b, p, info, how))
         with self.lock:
-            new = [l for l in self.links if not any(l[0] == o[0] and l[1] == o[1] for o in links)]
-            self.links = out + new
+            if gone():
+                return False
+            for v in views:
+                if v.cam is None:
+                    v.sure[:] = 0
+                    v.cloud = v.cloud[:0]
+            old = set((l[0], l[1]) for l in links)
+            self.links = out + [l for l in self.links if (l[0], l[1]) not in old]
             self._canvas = None
         self.solve()
         for a, b, p, _, how in out:
@@ -1148,12 +1177,16 @@ class Stitch(object):
                 self._measure(by[a], by[b], p, same(by[a].what, by[b].what, 0.75))
         for v in views:
             self._cloud_of_details(v, None, self._lens(v))
-            self._write(v.n, self._arrays(v))
+            with self.lock:
+                if self.key is not key:
+                    return False
+                self._write(v.n, self._arrays(v))
         with self.lock:
             self._canvas = None
             self.version += 1
             self.points_version += 1
         self.save()
+        return True
 
     # ------------------------------------------------------------- views from elsewhere
 

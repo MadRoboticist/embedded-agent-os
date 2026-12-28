@@ -664,6 +664,7 @@ body.help-open .wrap { display: none; }
         <div id="mapAsk" style="display:none; margin-top:8px;"></div>
         <div class="small" id="mapBetter" style="display:none;"></div>
         <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="if (confirm('Forget everything on the map he uses now and start it over from where he stands?')) mapPost({action: 'clear'})">Start over</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
+        <div class="small" style="margin-top:8px;"><a href="/api/map/raw" download style="color:#8ab4f8;">Save the photos of this map as a file</a>. It holds all photos he took here, with whoever is on them. It goes only to this phone or computer.</div>
         <div id="mapGone" style="display:none; margin-top:10px;"></div>
       </div>
       <div class="setcard" id="mapShare" style="display:none;">

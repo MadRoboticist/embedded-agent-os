@@ -191,9 +191,9 @@ class Awareness(object):
         self.seen_as, self.better = "", None        # how he last found his place; {"tilt", "fov", ...} that would fit his pictures better
         self._refit = False
         self._undo_is = None, False
+        self._naming = None                     # what the detector is asked about a photo, see name_views()
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
-        self._leveled, self.told_level = {}, []     # how many photos of a round had been taken when the tilt was last looked at; what came of it
 
     def _empty(self):
         self.m = {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 0.05, "herr": 0.03}, "things": [], "walls": [], "wrong": [], "ratios": [],
@@ -370,6 +370,10 @@ class Awareness(object):
         shots = self._views_now()
         try:
             self._take_in(shots, self._moment, measured, now, still, wanted, job)
+        except Exception as e:
+            if job is not None:
+                job["error"] = "%s: %s" % (type(e).__name__, str(e)[:120])
+            raise
         finally:
             if job is not None:
                 job["done"], job["blank"] = bool(shots), job.get("blank", 0) + (not shots)
@@ -445,7 +449,7 @@ class Awareness(object):
                 laser = [(r, f, 0.3) for r, f in self.laser()]
                 if laser:
                     st.points(pose, laser, None, back, (60, 60, 230))
-                if len(st.views) < 15:
+                if len(st.views) < 15 and (job is None or len(job["round"]) <= 2):      # all other maps are gone through for that
                     self._seems(v, at)
             is_ = stitch.add(at, (0, 0, math.pi)) if back else at
             self._corrected(pose, is_, err, herr)
@@ -742,11 +746,26 @@ class Awareness(object):
         st = self.stitch
         if st is None or self.detect is None or not self.m["mapping"] or not self.placed() or self._clock() - self._still_since < 1.5:
             return False
-        v = next((v for v in list(st.views) if not v.named and v.jpeg), None)
-        if v is None:
+        # The detector may take half a minute, or be stopped in the middle because he is to move. So never wait for it here: this thread
+        # also takes the photos of a round
+        asked = self._naming
+        if asked is None or not asked["done"]:
+            v = next((v for v in list(st.views) if not v.named and v.jpeg), None)
+            if v is not None and asked is None and self.survey is None:
+                self._naming = asked = {"view": v, "got": None, "done": False}
+
+                def ask():
+                    try:
+                        asked["got"] = self.detect(v.jpeg)
+                    except Exception as e:
+                        print("[awareness] naming: %r" % e)
+                    asked["done"] = True
+                t = threading.Thread(target=ask, name="naming")
+                t.daemon = True
+                t.start()
             return False
-        got = self.detect(v.jpeg)
-        if got is None:
+        self._naming, v, got = None, asked["view"], asked["got"]
+        if got is None or not any(v is k for k in st.views):
             return False
         v.named = True
         x, y, h = stitch.add(v.pose, (0, 0, math.pi)) if v.back else v.pose
@@ -785,40 +804,12 @@ class Awareness(object):
             return True
         return False
 
-    def _level_of_round(self):
-        """Turning on the spot shows how far down each camera points (stitch.py). If that is wrong he can't make out the floor in its
-        photos, and then nothing of them shows on his map. So it is looked at early in a round, and once more later on."""
-        job = self.survey
-        if job is None or not job["done"] or self.stitch is None:
-            return
-        for back in (False, True):
-            n = sum(v.back == back and v.n in job["round"] for v in list(self.stitch.views))
-            if n < self._leveled.get(back, 0) + (6 if not self._leveled.get(back) else 12):
-                continue
-            self._leveled[back] = n
-            got = self.stitch.tilt_of_turn(back, set(job["round"]))
-            key, was = "back_tilt" if back else "tilt", simulator.size("back_tilt" if back else "tilt")
-            if got is None or abs(got[0] - was) < 1.5 + got[1]:
-                continue
-            tilt = round(got[0] * 2) / 2.0
-            if simulator.request({"action": "set", "values": {key: tilt}}).get("error"):
-                continue
-            print("[awareness] turning showed %s: %.1f degrees, not %.1f" % (key, tilt, was))
-            for e in (EYES, BACK_EYES):
-                if e is not None and e.back == back:
-                    e.level.clear()
-            self.better = None
-            self.near.clear()
-            before = self.stitch.poses()
-            self.stitch.refit()
-            self._follow_views(before)
-            self.told_level.append("My %s camera points %s by %g\u00b0. I thought it was %g\u00b0 down. I use that now." % ("back" if back else "front", "down" if tilt >= 0 else "up", abs(tilt), was))
-
     def _straighten(self):
         """After he has turned around somewhere: learn from that how his cameras sit, and compare all that he saw from there with all that
         he saw from every other spot, see spots.py. One step at a time, while he stands. True if there was something to do."""
         st = self.stitch
-        busy = lambda: self._stop.is_set() or self.stitch is not st or rest.asleep() or self.survey is not None or self.m["lost"] or self._clock() - self._still_since < 2.0
+        key = st.key if st is not None else None        # another one when the map is emptied or another one opened
+        busy = lambda: self._stop.is_set() or self.stitch is not st or rest.asleep() or self.survey is not None or self.m["lost"] or self._clock() - self._still_since < 2.0 or st.key is not key
         if st is None or busy() or self.busy or self._restitched or self._clock() < self._straight:
             return False
         rings = spots.rings(list(st.views), list(st.links))
@@ -835,6 +826,11 @@ class Awareness(object):
         if names[-1] not in learned:
             self.note = "He works out from the full turn how his cameras sit..."
             got = spots.learn(st, rings[-1], busy)
+            for back, k in ((False, "tilt"), (True, "back_tilt")):
+                if k not in got and not busy():         # not all the way around: how far down it points shows also then
+                    t = st.tilt_of_turn(back, set(v.n for v in rings[-1]))
+                    if t is not None and abs(t[0] - simulator.size(k)) >= 1.5 + t[1]:
+                        got[k] = t[0]
             if busy():
                 return True
             was = dict((k, simulator.size(k)) for k in got)
@@ -857,8 +853,11 @@ class Awareness(object):
         if done.get("sits") != sits:
             self.note = "He puts his map together again with what he learned about his cameras..."
             for r in rings:
+                if busy():
+                    return True
                 spots.square(st, r)
-            st.refit()
+            if not st.refit(busy) or st.key is not key:
+                return True                     # he is wanted for something else. Later again
             restitch._settle(st)
             self._go_with_views(before)
             st.save()
@@ -908,9 +907,12 @@ class Awareness(object):
         """Now and then, while he stands: would another tilt or angle of view fit better to what he saw?"""
         st = self.stitch
         if self._refit:
-            self._refit = False
+            if self.survey is not None:
+                return
             before = st.poses()
-            st.refit()
+            if not st.refit(lambda: self._stop.is_set() or self.survey is not None):
+                return
+            self._refit = False
             self._follow_views(before)
             self.note = "His map is put together with the better numbers."
             return
@@ -919,7 +921,7 @@ class Awareness(object):
             return
         self._fits = n
         for back in (False, True):
-            got = st.calibrate(back, lambda: self._stop.is_set() or self._clock() - self._still_since < 1.0)
+            got = st.calibrate(back, lambda: self._stop.is_set() or self.survey is not None or self._clock() - self._still_since < 1.0)
             if got:
                 self.better = dict(got, back=back)
                 return
@@ -929,7 +931,6 @@ class Awareness(object):
             try:
                 self._restitch_now()
                 self.stitch_now()
-                self._level_of_round()
                 if self._straighten():
                     continue
                 if self._clock() - self._still_since > 1.0:
@@ -1314,6 +1315,8 @@ class Awareness(object):
         after = self.stitch.poses()
         with self._lock:
             now = self._pose()
+            if not any(n in after for n in before):
+                return
             n = min((n for n in before if n in after), key=lambda n: math.hypot(before[n][0] - now[0], before[n][1] - now[1]))
             x, y, h = stitch.add(after[n], stitch.sub(before[n], now))
             self.m["pose"].update(x=x, y=y, h=h)

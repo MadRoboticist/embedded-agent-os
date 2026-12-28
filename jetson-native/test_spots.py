@@ -4,6 +4,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 
 os.environ["AGENT_WEIGHTS_ROOT"] = tempfile.mkdtemp()
 
@@ -143,6 +144,33 @@ if __name__ == "__main__":
         check("he says what came of it", "All 2 places" in m.note and "learned" in m.note, m.note)
         print("     off by %s before, %s now, after %d steps\n     %s" % (was, now, steps, m.note))
         clock[0] += 60
+        import io
+        import json
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(st.raw())) as z:
+            check("the photos can be taken along as a file", len([n for n in z.namelist() if n.endswith(".jpg")]) == len(st.views) and len(json.loads(z.read("views.json").decode())["links"]) == len(st.links))
+        links, poses = list(st.links), st.poses()
+        m.survey = {"done": True, "round": []}
+        t = time.time()
+        check("he drops it at once when he is to turn, and nothing is changed", st.refit(lambda: m.survey is not None) is False and time.time() - t < 0.5 and st.links == links and st.poses() == poses)
+        m.survey = None
         check("and doesn't begin again", not m._straighten())
+        # Start over while he measures everything anew
+        spun, n = st.spun, [0]
+
+        def slow(*k, **kw):
+            n[0] += 1
+            if n[0] == 40:
+                m.correct({"action": "clear"})
+            return spun(*k, **kw)
+        st.spun = slow
+        before = st.poses()
+        check("the map is emptied meanwhile: nothing of it comes back", st.refit() is False and not st.views and not st.links, (len(st.views), len(st.links)))
+        m._go_with_views(before)
+        st.spun = spun
+        st.links = [(1, 2, (0.0, 0.0, 0.1), np.eye(3), "landmarks")]      # as an older version left them behind
+        fresh = {}
+        turn(st, (0.3, 0.2, 0.0), (0, 0, 0), fresh, REAL, 5, 5)
+        check("links to photos that are gone don't stop him from fitting new ones", len(st.views) == 10 and off(st, fresh)[1] < 12 and all(l[0] in fresh and l[1] in fresh for l in st.links), (len(st.views), off(st, fresh)))
     print("RESULT %d passed, %d failed" % (good, bad))
     sys.exit(1 if bad else 0)

@@ -454,6 +454,9 @@ def square(st, ring):
     here = dict((v.n, v) for v in ring)
     linked = set(n for l in st.links if l[4] == "landmarks" and l[0] in here and l[1] in here for n in l[:2])
     with st.lock:
+        now = set(v.n for v in st.views)
+        if any(n not in now for n in here):         # the map was emptied meanwhile
+            return
         out = [l for l in st.links if not (l[4] == "moves" and l[0] in here and l[1] in here and l[0] in linked and l[1] in linked)]
         for n, (a, good, bad) in sure.items():
             if not bad:
@@ -475,6 +478,9 @@ def bind(st, A, B, new):
     """Put the way between two groups on the map. What was believed before and says something else goes: how many links that were."""
     A, B = dict((v.n, v) for v in A), dict((v.n, v) for v in B)
     with st.lock:
+        here = set(v.n for v in st.views)
+        if new[0] not in here or new[1] not in here:
+            return 0
         between = [l for l in st.links if l[0] in A and l[1] in B or l[0] in B and l[1] in A]
         out = [l for l in between if not _agrees(l, A, B, new)]
         st.links = [l for l in st.links if not any(l is o for o in out)] + [new]

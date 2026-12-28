@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, wild, care, two, tilt."""
+"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, wild, care, hang, two, tilt."""
 import math
 import os
 import sys
@@ -89,11 +89,10 @@ if __name__ == "__main__":
         check("then he keeps photos while driving as before", m.survey is None)
     if part == "tilt":                      # the back camera points further down than he thinks
         check("a round begins", not a.start(), a.note)
-        ok = td.wait(lambda: abs(simulator.size("back_tilt") - LEAN) < 1.6 or not a.busy(), 200) and a.busy()
-        check("before he is halfway around he knows how far down it points", ok and a.stops < 18, (simulator.size("back_tilt"), a.stops, a.note))
         ok = td.wait(lambda: not a.busy(), 280)
         check("the round is closed", ok and a.closed, a.note)
-        check("he says so", len(said) == 1 and "back camera points %s" % ("down" if LEAN > 0 else "up") in said[0], said)
+        ok = td.wait(lambda: "learned from the full turn" in m.note, 150)
+        check("then he works out how far down it points, and says so", ok and abs(simulator.size("back_tilt") - LEAN) < 1.6 and "back camera points down by" in m.note, (simulator.size("back_tilt"), m.note))
         check("the front camera, which was right, stays as it was", abs(simulator.size("tilt") - simulator.mount(False)["tilt"]) < 1e-6 and abs(simulator.size("tilt") - 15) < 1.6, simulator.size("tilt"))
         views = [v for v in m.stitch.views if v.n in true]
         base = [v for v in views if not v.back][0]
@@ -131,6 +130,28 @@ if __name__ == "__main__":
         print(len(views), "views,", sum(v.back for v in views), "backward; off", [(round(100 * d), round(t, 1)) for d, t in off])
         check("two rounds make one map", len(views) >= 24 and max(d for d, _ in off) < 0.15 and max(t for _, t in off) < 4, (max(off), math.hypot(true[views[-1].n][0] - at[0], true[views[-1].n][1] - at[1])))
         check("and he knows where he is on it", math.hypot(p[0] - real[0], p[1] - real[1]) < 0.15, (p, real))
+    if part == "hang":                      # the detector hangs while it names a photo, and he is told to turn just then
+        hung = threading.Event()
+        m.detect = lambda jpeg: hung.set() or time.sleep(200)
+        svc.move(.5, 0, .4)
+        check("the detector hangs", td.wait(hung.is_set, 40), len(m.stitch.views))
+        time.sleep(1.0)
+        a.start()
+        check("he turns all the same", td.wait(lambda: a.stops >= 3, 40), (a.note, said))
+        a.stop()
+        time.sleep(1.5)
+        said[:], look = [], m._take_in
+
+        def broken(*k):
+            raise ValueError("odd")
+        m._take_in = broken
+        a.start()
+        check("if a photo can't be used he says why", td.wait(lambda: said, 30) and "ValueError: odd" in said[0], said)
+        m._take_in, m.shots = look, lambda: []
+        time.sleep(6.0)
+        said[:] = []
+        a.start()
+        check("and if the cameras are silent too", td.wait(lambda: said, 40) and "No fresh picture" in said[0], said)
     if part in ("", "care"):
         said[:] = []
         check("he begins again", a.start() is None, a.note)

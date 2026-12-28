@@ -219,6 +219,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/awareness":
             self._json(his_map())
             return
+        if path == "/api/map/raw":
+            st = awareness.MAP.stitch if awareness.MAP else None
+            if st is None or not st.views:
+                self._json({"ok": False, "error": "There are no photos on this map yet."}, 404)
+                return
+            body = st.raw()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="twisty-map-%s.zip"' % time.strftime("%Y%m%d-%H%M"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path in ("/api/map/shape", "/api/map/photos"):
             with relief.RELIEF.lock:
                 data = (relief.RELIEF.files.get("fresh" if "fresh" in self.path else "whole") or (None, None))[path != "/api/map/shape"]

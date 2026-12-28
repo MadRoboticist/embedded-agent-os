@@ -22,7 +22,7 @@ STEP = 10.0                 # degrees. His cameras see 60, so neighbouring photo
 RATE = 10.0                 # degrees a second while he turns, as far as the stick allows
 FIRST, LONGEST_S = (0.2, 0.15, 1.0), 3.0       # what is assumed of a nudge until he knows better, see _learn(), and the longest one
 STAND_S = 1.3               # after he has come to rest, before he looks: the picture must be from then
-LOOK_S = 60.0               # so long a look may take on a busy TX1
+LOOK_S = 120.0              # so long a look may take on a busy TX1
 AGAIN = 180.0               # degrees by his own reckoning, before the first photo can come into view again
 MOST = 480.0                # and here he gives up on it
 STOPS = 110
@@ -39,6 +39,7 @@ class Around(object):
         self._lock = threading.Lock()
         self._token, self.note, self.stops, self.turned = None, "", 0, 0.0
         self.ended = -1e9
+        self.blind = ""                         # why he got no photo
         self._pushes = {}                       # for each speed: seconds until he moves, seconds that he turns for STEP, and how much stick, as parts of the usual
         self.closed = False                     # whether he saw his first view again
 
@@ -115,7 +116,7 @@ class Around(object):
                     self._token, self.ended = None, self._clock()
                     self.note = note or "Stopped after %d of about %d stops." % (self.stops, round(360 / STEP))
         if mine and note:
-            self.tell(" ".join([note] + w.told_level))
+            self.tell(note)
 
     def _ended(self, svc):
         why = svc.why_blocked()
@@ -123,6 +124,7 @@ class Around(object):
 
     def _look(self, svc, w, token):
         """Stand until he rests, and let the map take in what both cameras see. {back: view}, None if it was ended, {} if he can't see."""
+        self.blind = "I never came to rest."
         end = self._clock() + LOOK_S
         rest = self._clock() + 0.6
         while self._clock() < rest or w._clock() - w._still_since < STAND_S:
@@ -132,12 +134,18 @@ class Around(object):
                 return {}
             time.sleep(WORLD_S)
         job = w.survey = {"seen": {}, "done": False, "round": self._round}
+        self.blind = "The map was busy with something else for %d seconds. Try again in a moment." % LOOK_S
         while not job["done"]:
             if self._token != token or not svc.steer(token, 0.0, 0.0):
                 return None
-            if self._clock() > end or job.get("blank", 0) > 40:
+            if job.get("blank", 0) > 40:
+                self.blind = "No fresh picture came from the cameras."
+                return {}
+            if self._clock() > end:
                 return {}
             time.sleep(WORLD_S)
+        if not job["seen"]:
+            self.blind = "The photo could not be used (%s)." % (job.get("error") or "no reason known")
         return job["seen"]
 
     def _nudge(self, svc, w, token, degrees):
@@ -177,7 +185,6 @@ class Around(object):
     def _go(self, svc, w, token):
         where = w.m["map"]
         self._round = []
-        w._leveled, w.told_level = {}, []
         w.survey = {"seen": {}, "done": True, "round": self._round}        # until he stands he takes no photos
         had = set(v.n for v in w.stitch.views)
         first = self._look(svc, w, token)
@@ -186,7 +193,7 @@ class Around(object):
         if first is None:
             return self._ended(svc)
         if not first:
-            return "I can't see enough here, so I didn't turn."
+            return "I didn't turn, because I got no photo to begin with. %s" % self.blind
         self.stops, before, stuck, blind, gaps = 1, first, 0, 0, 0
         loose = 30.0                            # degrees that his own reckoning may be off by now
         ask = STEP
@@ -204,7 +211,7 @@ class Around(object):
             if w.m["map"] != where:
                 return "I stopped, because another map was opened."
             if not now:
-                return "I stopped after %d photos, because my cameras give me no picture any more." % self.stops
+                return "I stopped after %d photos, because I got no further one. %s" % (self.stops, self.blind)
             self.stops += 1
             # Two sharp photos tell best how far that was
             seen, told = self._between(w, before, now), math.degrees(w.odo[2] - odo)
