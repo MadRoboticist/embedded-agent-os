@@ -2935,6 +2935,7 @@ def main():
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
     robolink.start(PORT, _robolink_frame)
     wifi.WIFI.changed.append(robolink.moved)
+    wifi.WIFI.name = lambda: map_share.settings()["robot_id"]
     wifi.WIFI.start()
     simulator.practice_in(awareness.MAP.for_simulator, awareness.MAP.resting)
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)

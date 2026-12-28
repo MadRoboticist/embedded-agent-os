@@ -141,12 +141,42 @@ w.stop()
 # ---- the permission, as root at power on
 for d in ("/polkit/localauthority/50-local.d", "/polkit/rules.d"):
     os.makedirs(T + d)
-import socket
-os.environ["TWISTY_AVAHI"] = T + "/avahi"
-check("nobody answers for his name: it isn't promised", wifi.by_name() is None)
-open(T + "/avahi", "w").close()
-got = wifi.by_name()
-check("his name in the network", got and got["host"] == socket.gethostname().split(".")[0] + ".local" and got["user"], got)
+check("nobody answers for his name: it isn't promised", wifi.by_name("Twisty") is None)
+with open(T + "/bin/busctl", "w") as f:
+    f.write("""#!/bin/bash
+case "$*" in *GetHostName*) echo "s \\"$(cat %s/called)\\"";; *SetHostName*) echo "${@: -1}" > %s/called;; esac
+""" % (T, T))
+os.chmod(T + "/bin/busctl", 0o755)
+
+
+def text(path, new=None):
+    if new is not None:
+        with open(T + path, "w") as f:
+            f.write(new)
+    with open(T + path) as f:
+        return f.read()
+
+
+def boot(robot):
+    text("/home/map_share.json", json.dumps({"robot_id": robot, "password": "x"}))
+    subprocess.check_call([sys.executable, os.path.join(HERE, "wifi.py"), "name", T + "/home"], stdout=subprocess.DEVNULL)
+    return text("/called").strip(), text("/etc/hostname").strip()
+
+
+os.makedirs(T + "/etc")
+os.makedirs(T + "/home")
+os.environ["TWISTY_ETC"] = T + "/etc"
+text("/called", "ubuntu\n"), text("/etc/hostname", "ubuntu\n"), text("/etc/hosts", "127.0.0.1\tlocalhost\n127.0.1.1\tubuntu\n10.0.0.5\tprinter\n")
+got = wifi.by_name("Twisty")
+check("before the restart: the name of now, and the one to come", got and (got["host"], got["soon"]) == ("ubuntu.local", "twisty.local") and got["user"], got)
+check("the computer takes his name", boot("Twisty") == ("twisty", "twisty"))
+check("and knows it, the old one too until it restarts", text("/etc/hosts") == "127.0.0.1\tlocalhost\n10.0.0.5\tprinter\n127.0.1.1\ttwisty ubuntu\n", text("/etc/hosts"))
+check("nothing more to come", wifi.by_name("Twisty")["soon"] == "")
+check("another robot, another name", boot("Rover No. 2") == ("rover-no-2", "rover-no-2"))
+check("no name, or none that a network takes: it stays", [boot(n) for n in ("", None, "localhost", "...", "\n")] == [("rover-no-2", "rover-no-2")] * 5)
+check("nothing that isn't a name gets in there", boot("a b\n127.0.0.1 bank; $(reboot)")[1] == "a-b-127-0-0-1-bank-reboot" and "bank;" not in text("/etc/hosts"))
+text("/called", "twisty-2")
+check("two of one name: the one he really has", wifi.by_name("Twisty") == dict(wifi.by_name("x"), host="twisty-2.local", soon=""), wifi.by_name("Twisty"))
 for user in ("root", "a;b", "nvidia"):
     subprocess.check_call([sys.executable, os.path.join(HERE, "wifi.py"), "permit", user])
 with open(T + "/polkit/localauthority/50-local.d/twisty-wifi.pkla") as f:

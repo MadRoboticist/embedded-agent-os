@@ -7,6 +7,7 @@ Keys go in and never come out again: his page has no login at home. They are sav
 when nobody is logged in on its screen.
 Connecting to another one cuts everybody off for a moment, so it runs by itself, and if it doesn't work he goes back.
 Test: test_wifi.py"""
+import json
 import os
 import pwd
 import re
@@ -18,6 +19,7 @@ import threading
 import time
 
 ROUTES = os.environ.get("TWISTY_ROUTES", "/proc/net/route")
+ETC = os.environ.get("TWISTY_ETC", "/etc")
 POLKIT = os.environ.get("TWISTY_POLKIT", "/etc/polkit-1")
 ACTIONS = ["org.freedesktop.NetworkManager." + a for a in ("settings.modify.system", "settings.modify.own", "network-control", "enable-disable-wifi", "wifi.scan")]
 TYPE, SEC = "802-11-wireless", "802-11-wireless-security"
@@ -151,6 +153,7 @@ class Wifi(object):
     def __init__(self):
         self.busy, self.note, self.changed = "", "", []        # changed: functions to call when he is in another network
         self._lock, self._stop, self._seen, self._seen_at, self._name = threading.RLock(), threading.Event(), None, -1e6, ""
+        self.name, self._called = lambda: "", None         # name: what he is called on his page
 
     def start(self):
         t = threading.Thread(target=self._watch, name="wifi")
@@ -175,9 +178,10 @@ class Wifi(object):
                     self._name = next((n["ssid"] for n in nets if n["active"]), "")
                 except Problem as e:
                     self._seen = {"ok": False, "error": str(e), "can": False, "networks": [], "near": []}
+                self._called = by_name(self.name())
                 self._seen_at = time.monotonic()
             way = route()
-            return dict(self._seen, by_name=by_name(), busy=self.busy, note=self.note, address=address() if way else "", cable=bool(way) and way[0].startswith(("eth", "en", "usb")))
+            return dict(self._seen, by_name=self._called, busy=self.busy, note=self.note, address=address() if way else "", cable=bool(way) and way[0].startswith(("eth", "en", "usb")))
 
     def where(self):
         """(name of the Wi-Fi, address), from what is known already"""
@@ -302,14 +306,61 @@ WIFI = Wifi()
 
 # ------------------------------------------------------------ as root, at power on
 
-def by_name():
-    """How to reach him without knowing his address, in the same network: {"host": "name.local", "user": ...}, or None."""
-    if not os.path.exists(os.environ.get("TWISTY_AVAHI", "/run/avahi-daemon/pid")):       # it answers for his name
-        return None
+def _avahi(what, *more):
+    """Asks the service that answers for his name in the network. None if it isn't there or refuses."""
     try:
-        return {"host": socket.gethostname().split(".")[0] + ".local", "user": pwd.getpwuid(os.getuid()).pw_name}
-    except (KeyError, OSError):
+        p = subprocess.run(["busctl", "--system", "--timeout=5", "call", "org.freedesktop.Avahi", "/", "org.freedesktop.Avahi.Server", what] + list(more),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
+        return p.stdout.decode("utf-8", "replace").strip() if p.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+def host_of(name):
+    """His name as a computer in a network has it: "Twisty 2" is twisty-2. Empty if nothing is left of it."""
+    out = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:40].strip("-")
+    return "" if out in ("localhost", "local") else out
+
+
+def by_name(name=""):
+    """How to reach him without knowing his address, in the same network: {"host": "name.local", "user", "soon"}, or None.
+    name: what he is called on his page. soon: the host he gets from that at the next power on, if it is another one."""
+    got = re.match(r'^s "([A-Za-z0-9-]+)"$', _avahi("GetHostName") or "")
+    if not got:
+        return None
+    # Two with one name in a network: the second is announced as name-2
+    now, want = got.group(1).lower(), host_of(name)
+    try:
+        return {"host": now + ".local", "user": pwd.getpwuid(os.getuid()).pw_name, "soon": want + ".local" if want and not re.match(r"^%s(-\d+)?$" % want, now) else ""}
+    except KeyError:
+        return None
+
+
+def take_name(folder):
+    """As root, at power on: the computer is called what he is called on his page, so ssh and his page follow when that changes."""
+    try:
+        with open(os.path.join(folder, "map_share.json"), encoding="utf-8") as f:
+            want = host_of(json.load(f).get("robot_id"))
+        if not want:
+            return
+        hosts, name = os.path.join(ETC, "hosts"), os.path.join(ETC, "hostname")
+        with open(name) as f:
+            had = f.read().strip()
+        if had != want:
+            with open(hosts, encoding="utf-8") as f:
+                lines = f.read().rstrip("\n").split("\n")
+            # Without its name in here sudo complains. The old one counts until the TX1 restarts
+            lines = [l for l in lines if not re.match(r"127\.0\.1\.1\s", l)] + ["127.0.1.1\t%s %s" % (want, had) if had else "127.0.1.1\t" + want]
+            for path, text in ((hosts, "\n".join(lines) + "\n"), (name, want + "\n")):
+                with open(path + ".new", "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.chmod(path + ".new", 0o644)
+                os.replace(path + ".new", path)
+        if _avahi("GetHostName") != 's "%s"' % want:
+            _avahi("SetHostName", "s", want)
+        print("His name in the network: %s.local" % want)
+    except (OSError, ValueError, AttributeError) as e:
+        print("Name in the network: %s" % e)
 
 
 def permit(user):
@@ -348,3 +399,5 @@ def permit(user):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["permit"] and len(sys.argv) == 3:
         permit(sys.argv[2])
+    elif sys.argv[1:2] == ["name"] and len(sys.argv) == 3:
+        take_name(sys.argv[2])

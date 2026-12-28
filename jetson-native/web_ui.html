@@ -5083,7 +5083,7 @@ function wifiTake(s) {
   document.getElementById('wifiRestart').style.display = s.restart ? '' : 'none';
   document.getElementById('wifiNow').innerText = t;
   var n = s.by_name;      // the same whatever address he gets
-  document.getElementById('wifiName2').innerText = !n ? '' : 'By name, on the same Wi-Fi, whatever his address is:\nhttp://' + n.host + ':' + (location.port || 8888) + '\nssh ' + n.user + '@' + n.host;
+  document.getElementById('wifiName2').innerText = !n ? '' : 'By name, on the same Wi-Fi, whatever his address is:\nhttp://' + n.host + ':' + (location.port || 8888) + '\nssh ' + n.user + '@' + n.host + (n.soon ? '\nAfter Restart TX1: ' + n.soon : '') + '\nIt follows his name under Robolink.';
   document.getElementById('wifiSave').disabled = document.getElementById('wifiLook').disabled = !s.can || !!s.busy || wifiBusy;
   var sig = JSON.stringify([s.networks, s.near, s.can, s.busy, wifiBusy]);
   if (sig === wifiSig) return;

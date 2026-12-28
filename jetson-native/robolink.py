@@ -228,7 +228,7 @@ def live():
                by={"joy": "the joystick", "xbox": "the Xbox controller"}.get(stat.get("source")) if stat.get("source") in ("joy", "xbox") else None,
                moving=bool(st.get("moving")), speed=int(round(100.0 * st.get("dial", 0) / robot_base.MAX_DIAL)), note=st.get("note") or "",
                arms="up_down", cameras=[c for c, on in (("front", GATE.frame("front", 0) is not None), ("back", GATE.frame("back", 0) is not None)) if on],
-               doing=doing(), wifi=wifi.WIFI.where()[0], ip_address=wifi.WIFI.where()[1], way=[], mission=MISSION.words())
+               doing=doing(), asleep=rest.asleep(), wifi=wifi.WIFI.where()[0], ip_address=wifi.WIFI.where()[1], way=[], mission=MISSION.words())
     if d is not None and f and d.state == "going":
         out["way"] = [[round(v, 2) for v in stitch.add(f[1], (p[0], p[1], 0.0))[:2]] for p in d.show()["way"]]
     return out

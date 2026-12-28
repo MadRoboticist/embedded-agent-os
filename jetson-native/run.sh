@@ -48,6 +48,8 @@ access() {
     done
     # The Wi-Fi settings on his page. Nothing else of the system.
     timeout 20 python3 "$SCRIPT_DIR/wifi.py" permit "$user" < /dev/null || true
+    # His name in the network is the one on his page: ssh and the address of his page go by it.
+    timeout 40 python3 "$SCRIPT_DIR/wifi.py" name "$home/.config/agent" < /dev/null || true
     # USB that went to sleep misses what is plugged in later. "authorized" is what the Reconnect button uses.
     for path in /sys/bus/usb/devices/usb*; do
         [ -e "$path/authorized" ] || continue
