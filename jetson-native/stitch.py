@@ -43,6 +43,7 @@ PLENTY, ALIKE = 120, 32         # landmarks in a view: enough that he would know
 ROOM = 2.5                      # metres to what he sees, where nobody measured it
 GUESSED = 0.15                  # metres: how far off a place is that rests on landmarks which weren't measured yet
 SLACK = 0.12, 0.1               # metres and radians: landmarks may correct him by this and four times what he may be off. More is a wrong match
+ACROSS = 1e-4                   # metres: marks a link between his two cameras at one spot
 AGREE = 16                      # landmarks that must fit when he knows about where he is
 SURE = 24                       # and when he has no idea
 POINTS = 400                    # of a view
@@ -56,6 +57,11 @@ def on():
 
 
 def turned(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def turned_all(a):
+    """The same for many of them."""
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
@@ -438,8 +444,8 @@ class Stitch(object):
     def _lens(self, v):
         return Lens(v.cam or self.mount(v.back), v.size[1], v.size[0])
 
-    def look(self, img, back, hidden=None, stuck=None):
-        """What a picture gives, as a View that is not on the map yet."""
+    def look(self, img, back, hidden=None, stuck=None, quick=False):
+        """What a picture gives, as a View that is not on the map yet. quick: only to compare it with another one."""
         img = small(img)
         v = View()
         v.n, v.pose, v.back, v.size = 0, None, bool(back), img.shape[:2]
@@ -449,7 +455,8 @@ class Stitch(object):
         v.at, v.what = details(gray, v.stuck)
         v.spot, v.sure = np.full((len(v.at), 3), np.nan, np.float32), np.zeros(len(v.at), np.uint8)
         v.cloud = np.zeros((0, 6), np.float32)
-        v.flat = (self._lens(v).key, flat(gray, self._lens(v), v.hidden, v.stuck))
+        if not quick:
+            v.flat = (self._lens(v).key, flat(gray, self._lens(v), v.hidden, v.stuck))
         return v
 
     def shape_of(self, v):
@@ -625,15 +632,18 @@ class Stitch(object):
         n = len(same(a.what, v.what))
         return True if n >= ALIKE else False if n < AGREE and min(len(a.at), len(v.at)) >= PLENTY else None
 
-    def spun(self, a, v, pairs=None):
+    def spun(self, a, v, pairs=None, about=None):
         """How far he turned to the right on the spot between two pictures of one camera, how many landmarks say so, and how far
         off that may be; or None. A turn moves all of them by the same angle, near or far, so nothing needs to be measured for it.
-        But a camera that sits away from his axle swings around it, and then what is near moves by more: with ROOM that comes out about right."""
+        But a camera that sits away from his axle swings around it, and then what is near moves by more: with ROOM that comes out about right.
+        about: (how far he turned by his moves, how far off that may be at most). In front of a plain wall his own arm is all
+        that looks alike, and it stays where it is: that must not count as not having turned."""
         pairs = same(a.what, v.what) if pairs is None else pairs
         if len(pairs) < AGREE:
             return None
         far = np.abs(a.at[pairs[:, 0]].astype(float) - v.at[pairs[:, 1]]).max(1) > 3.0
-        if a.back == v.back and far.sum() >= AGREE:
+        moved = about is not None and (abs(about[0]) > 0.02 or about[1] > 0.1)
+        if a.back == v.back and (far.sum() >= AGREE or moved):
             pairs = pairs[far]                  # what stays where it is while the rest moves is a part of himself
         elif a.back == v.back and np.ptp(v.at[pairs[:, 1], 0]) < 0.7 * v.size[1]:
             return None                         # and if nothing else can be told, that says nothing
@@ -643,6 +653,10 @@ class Stitch(object):
         if up.sum() < AGREE:
             return None
         d = d[up]
+        if about is not None:
+            d = d[np.abs(turned_all(d / (1 + abs(self._lens(v).ahead) / ROOM) - about[0])) < about[1]]
+            if len(d) < AGREE:
+                return None
         near = lambda c: np.abs(d - c) < 0.05
         best = max(d.tolist(), key=lambda c: int(near(c).sum()))
         use = near(np.median(d[near(best)]))
@@ -650,6 +664,22 @@ class Stitch(object):
             return None
         turn, swing = float(np.median(d[use])), abs(self._lens(v).ahead) / ROOM
         return turn / (1 + swing), int(use.sum()), 0.012 + 0.5 * swing * abs(turn)
+
+    @staticmethod
+    def told(a, v):
+        """How far he turned from one view to the other by his moves alone, and how far off that may be, for spun(); or None."""
+        if not a.odo or not v.odo:
+            return None
+        d = turned(sub(a.odo[0], v.odo[0])[2])
+        return d, 0.06 + 0.08 * abs(d) + 1.5 * abs(v.odo[1][1] - a.odo[1][1])
+
+    def across(self, a, v):
+        """The link between a photo of the camera in front and one of the back camera from the same spot, or None. Its way isn't quite
+        0, by which it is told from the others: those are of one camera."""
+        import spots
+        about = self.told(a, v)
+        got = spots.across(self, a, v, (about[0], min(0.6, about[1] + 0.04))) if about else None
+        return got and ((ACROSS, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2]), "landmarks")
 
     def _settle(self, see, tries, rounds=8):
         """The pose with the least energy, starting from the best of the tries: (pose, how firmly it is held, squares, which at their place) or None."""
@@ -771,13 +801,20 @@ class Stitch(object):
 
     def find(self, v, but=()):
         """Where on the whole map v was taken, without any idea, not going by the views in but: (pose, how many landmarks agree) or None."""
-        best = None
         with self.lock:
             views = [a for a in self.views if a.n not in but]
+        found = []
         for a in views:
             got = self.by_landmarks(a, v)
-            if got and got[2] >= SURE and (best is None or got[2] > best[1]):
-                best = (add(a.pose, got[0]), got[2])
+            if got and got[2] >= SURE:
+                found.append((add(a.pose, got[0]), got[2]))
+        if not found:
+            return None
+        best = max(found, key=lambda f: f[1])
+        # Two doors that look alike: then he waits for a view that only fits one place
+        for at, n in found:
+            if n > 0.7 * best[1] and (math.hypot(at[0] - best[0][0], at[1] - best[0][1]) > 1.0 or abs(turned(at[2] - best[0][2])) > 0.35):
+                return None
         return best
 
     def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None, spot=(), sure=False):
@@ -787,8 +824,9 @@ class Stitch(object):
         lens = self._lens(v)
         links, spins, before = [], [], self.last.get(v.back)
         if spot:
+            v.odo = odo
             for a in [a for a in self.views if a.n in spot and a.back == v.back and abs(turned(a.pose[2] - pose[2])) < 0.8]:
-                got = self.spun(a, v)
+                got = self.spun(a, v, None, self.told(a, v))
                 if got and got[1] >= ALIKE and abs(turned(a.pose[2] + got[0] - pose[2])) < (0.15 if sure else 0.5 + 4 * herr):
                     spins.append((a, ((0.0, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2]), "landmarks"), got[1]))
             if spins:                           # the most exact one says where he looks
@@ -812,6 +850,12 @@ class Stitch(object):
                 if math.hypot(off[0], off[1]) < SLACK[0] + 4 * err and abs(off[2]) < SLACK[1] + 4 * herr:
                     links.append((a, got))
         links += [s[:2] for s in spins]
+        if spot:                                # what one camera sees now the other one may have seen before
+            other = [a for a in self.views if a.n in spot and a.back != v.back and abs(turned(a.pose[2] - pose[2])) < 0.6]
+            for a in sorted(other, key=lambda a: abs(turned(a.pose[2] - pose[2])))[:3]:
+                got = self.across(a, v)
+                if got:
+                    links.append((a, got))
         with self.lock:
             v.n, v.pose = new_id(), tuple(pose)
             for a, got in links:
@@ -1141,10 +1185,15 @@ class Stitch(object):
                 if got is not None and math.hypot(got[0][0] - p[0], got[0][1] - p[1]) < 0.4 and abs(turned(got[0][2] - p[2])) < 0.3:
                     out.append((a, b) + got)
             if how == "landmarks" and p[0] == p[1] == 0.0:             # he had only turned
-                got = self.spun(by[a], by[b])
+                got = self.spun(by[a], by[b], None, self.told(by[a], by[b]))
                 if got is None:
                     continue                    # it was measured with the wrong numbers, and doesn't hold with the right ones
                 p, info = (0.0, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2])
+            elif how == "landmarks" and p[0] == ACROSS:
+                got = self.across(by[a], by[b])
+                if got is None:
+                    continue
+                p, info, how = got
             elif how != "moves":
                 got = self.fit(by[a], by[b], p, True)
                 if got is None:

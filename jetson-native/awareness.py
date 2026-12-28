@@ -438,7 +438,8 @@ class Awareness(object):
                 job["seen"][back] = v
                 # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice
                 last = next((o for o in reversed(st.views) if o.n in job["round"] and o.back == back), None)
-                got = st.spun(last, v) if last is not None else None
+                v.odo = self._odo(moment, cam)
+                got = st.spun(last, v, None, st.told(last, v)) if last is not None else None
                 known = [last] if got is not None and abs(got[0]) < 0.05 else []
                 if not known and not self.m["mapping"]:
                     continue

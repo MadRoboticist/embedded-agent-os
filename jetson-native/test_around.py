@@ -18,7 +18,8 @@ import simulator
 import stitch
 
 around.DEBUG = bool(os.environ.get("DEBUG"))
-creep.known = lambda: {"clear": False}           # in steps: test_creep.py is about the other way
+# "clear": he once found it too dim to take photos while he turns. That must not make him stop on the way
+creep.known = lambda: {"ultra": {"stick": 0.5, "rate": 5.0}, "creep": {"stick": 0.7, "rate": 7.0}, "clear": False}
 around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
 
 
@@ -49,11 +50,20 @@ if __name__ == "__main__":
     check("without control he doesn't move", a.start() is not None and not a.busy())
     svc.arm()
     svc.set_dial(int(os.environ.get("DIAL", 0)))
-    true, keep = {}, stitch.Stitch.keep
+    true, keep, snap = {}, stitch.Stitch.keep, m.snap
+
+    def snapped():
+        at = W.x, W.y, W.h
+        got = snap()
+        if got:
+            got["true"] = at
+        return got
+    m.snap = snapped
 
     def kept(self, v, *k, **kw):
         got = keep(self, v, *k, **kw)
-        true[v.n] = W.x, W.y, W.h, abs(W.w) + abs(W.v)
+        s = (m.survey or {}).get("snap")
+        true[v.n] = (s["true"] if s else (W.x, W.y, W.h)) + (0.0,)
         return got
     stitch.Stitch.keep = kept
     if part == "dim":                       # and grainy
@@ -73,15 +83,25 @@ if __name__ == "__main__":
         h0, t0 = W.h, time.time()
         check("he begins", a.start() is None and a.busy(), a.note)
         check("only once", a.start() is not None)
+        td.wait(lambda: W.told[1], 30)
+        halts = []
+
+        def watch():
+            while a.busy() and "He has turned" not in a.note:
+                if not W.told[1] and a.busy() and "He has turned" not in a.note:
+                    halts.append(a.note)
+                time.sleep(0.02)
+        threading.Thread(target=watch, daemon=True).start()
         ended = td.wait(lambda: not a.busy(), 280)
         turned = math.degrees(W.h - h0)
         check("he goes on until he sees again what he saw at first", ended and a.closed and 350 < turned < 385, (round(turned), a.stops, round(time.time() - t0), said))
         check("he says so", len(said) == 1 and "once around" in said[0] and a.show()["state"] == "", said)
         views = [v for v in m.stitch.views if v.n in true]
-        check("a sharp photo in every direction", len(views) >= 28 and all(abs(true[v.n][3]) < 0.02 for v in views), len(views))
+        check("he never paused on the way", len(halts) <= 5, (len(halts), halts[:2]))
+        check("a photo in every direction", len(views) >= 28, len(views))
         base, facing = views[0], [math.degrees(true[v.n][2]) for v in views]
         steps = [abs(b - k) for k, b in zip(facing, facing[1:])]
-        check("he turns only a little between two photos", max(steps[3:]) < 16 and max(steps) < 45, [round(d) for d in steps])
+        check("he turns only a little between two photos", max(steps) < 18, [round(d) for d in steps])
         gaps = sorted(d % 360 for d in facing)
         check("and leaves no gap", max(b - k for k, b in zip(gaps, gaps[1:] + [gaps[0] + 360])) < 20)
         off = [math.degrees(stitch.turned((v.pose[2] - base.pose[2]) - (true[v.n][2] - true[base.n][2]))) for v in views]

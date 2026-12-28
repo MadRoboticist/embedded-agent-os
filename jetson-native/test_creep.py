@@ -101,6 +101,10 @@ if __name__ == "__main__":
             t[0] += 0.1
             d.feed((i, real_picture(0, -.3, 0.0 if i < 2 else .4 + math.radians(0.2 * max(0, i - 40)))))
         check("a first picture from elsewhere is soon forgotten", abs(d.total - 15.8) < 1.5, d.total)
+        seen = []
+        check("his own arm is not the place where he began", not any(around.Around._again(seen, t, 0.0) for t in (305, 310, 315, 340, 358)))
+        seen = [(320, 1.0)]
+        check("the place where he began is", [around.Around._again(seen, t, t - 357.0) for t in (335, 341, 347, 354)] == [False, False, False, True])
         for text in ("find your creep speed", "find your creep speeds", "learn to creep", "test how slowly you can turn"):
             check("he understands: %s" % text, (td.robot_service.robot_language.parse(text) or {}).get("cmd") == "creep", td.robot_service.robot_language.parse(text))
         check("the usual: 25% and 35% stick, at speed setting 0", creep.found() is None and [creep.gears()[k] for k in creep.KINDS] == [.35] * 3 and [creep.gears(True)[k] for k in creep.KINDS] == [.25] * 3 and creep.known()["clear"] and "usual" in creep.words(creep.known()), creep.table())
@@ -119,6 +123,9 @@ if __name__ == "__main__":
         print("RESULT %d passed, %d failed" % (good, bad))
         sys.exit(1 if bad else 0)
 
+    if part == "garage":                    # a door at each end, plain walls between them
+        import test_doors
+        test_doors.garage()
     W.go, td.room.picture = go, picture
     W.x, W.y, W.h = 0.0, -.3, .4
     seen = W.frame[0]
@@ -135,7 +142,7 @@ if __name__ == "__main__":
     def behind():
         n_[0] += 1
         return n_[0], cv2.cvtColor(td.room.picture(W.x, W.y, W.h, mount=simulator.mount(True)), cv2.COLOR_GRAY2BGR)
-    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame, behind=behind if part == "two" else None)
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame, behind=behind if part in ("two", "garage") else None)
     m.told = lambda s: (time.monotonic(), []) if s is None else svc.told_since(s)
     drive_to.start(lambda: svc, lambda: awareness.MAP)
     said = []
@@ -200,7 +207,7 @@ if __name__ == "__main__":
         else:
             check("too dim: he knows", not got["clear"] and "too dim" in a.note, got)
             creep._save(dict(got))
-            check("then he goes around in steps", a.start() is None and td.wait(lambda: "in steps" in a.note, 40), a.note)
+            check("he turns without stopping all the same", a.start() is None and td.wait(lambda: a.stops >= 4, 60) and W.told[1] > 0 and "without stopping" in a.note, a.note)
             a.stop()
     if part == "slow":
         # On the TX1 looking and checking take long. The stick must not go back to rest meanwhile, or his brake closes again and again
@@ -249,7 +256,7 @@ if __name__ == "__main__":
             check("wheels that answer no more (%s): he says so and pushes no harder" % how, ended and word in a.note, (a.note, most))
         log = open(os.path.join(robot_service.weight_index.INDEX_ROOT, "wheelbase.log")).read()
         check("the log tells", "he stopped turning at" in log and "lets go of the stick" in log and "passes on nothing" in log)
-    if part in ("round", "two", "floor"):
+    if part in ("round", "two", "floor", "garage"):
         if part != "round":                     # there with the usual ones, nothing measured
             creep._save(KNOWN)
         if part == "floor":
@@ -271,9 +278,12 @@ if __name__ == "__main__":
         views = [v for v in m.stitch.views if v.n in true]
         base = views[0]
         turn = [abs(math.degrees(stitch.turned((v.pose[2] - base.pose[2]) - (true[v.n][2] - true[base.n][2]) - (math.pi if v.back else 0)))) for v in views]
+        if os.environ.get("DEBUG"):
+            worst = lambda back: sorted(round(t, 1) for t, v in zip(turn, views) if v.back == back)[-6:]
+            print("     front %s back %s" % (worst(False), worst(True)))
         way = [math.hypot(v.pose[0] - base.pose[0], v.pose[1] - base.pose[1]) for v in views]
-        check("a photo every few degrees", len([v for v in views if not v.back]) >= 34 and (part != "two" or len([v for v in views if v.back]) >= 30), (len(views), sum(v.back for v in views)))
-        check("each lies in the right direction", max(turn) < 3, [round(t, 1) for t in turn])
+        check("a photo every few degrees", len([v for v in views if not v.back]) >= 34 and (part not in ("two", "garage") or len([v for v in views if v.back]) >= 30), (len(views), sum(v.back for v in views)))
+        check("each lies in the right direction", max(turn) < (5 if part == "garage" else 3), [round(t, 1) for t in turn])
         check("and he stayed on his spot", max(way) < 0.15, max(way))
         p = stitch.sub(base.pose, m._pose())
         check("he knows where he looks now", abs(math.degrees(stitch.turned(p[2] - (W.h - true[base.n][2])))) < 5, p)
@@ -299,19 +309,21 @@ if __name__ == "__main__":
         check("something comes too close on the way", td.wait(lambda: not a.busy(), 30) and "too close" in a.note, a.note)
         with m._lock:
             m.m["things"] = []
-        slow, take = [True], m._take_in
+        slow, take, look = [True], m._take_in, m.front
 
         def lazy(*k):
             while slow[0]:
                 time.sleep(0.05)
             return take(*k)
-        around.WAITING = 6
         a.start()
         td.wait(lambda: a.stops >= 2, 30)
-        m._take_in = lazy                       # the map can't keep up
-        check("he waits for his map", td.wait(lambda: "caught up" in a.note, 40) and td.wait(lambda: W.w < 0.005, 3), a.note)
+        m._take_in, m.front = lazy, lambda: time.sleep(1.1) or look()       # the map can't keep up, and he sees and steers late
+        halts, t0, h = 0, time.time(), W.h
+        while time.time() < t0 + 25:
+            halts += not W.told[1]
+            time.sleep(0.05)
+        check("he turns on without a pause", not halts and W.h - h > math.radians(25) and a.busy(), (halts, W.h - h, a.note))
         slow[0] = False
-        check("and goes on", td.wait(lambda: W.w > 0.02, 30), a.note)
         a.stop()
     print("RESULT %d passed, %d failed" % (good, bad))
     sys.stdout.flush()

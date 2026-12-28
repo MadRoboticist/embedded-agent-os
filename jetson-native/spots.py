@@ -323,6 +323,29 @@ def yaw(st, ring, stop=lambda: False):
     return round(st.mount(True).get("yaw", 0.0) + math.degrees(float((h[near] * part ** 3).sum() / (part ** 3).sum())), 1)
 
 
+def across(st, a, b, about):
+    """Two photos of one spot, one of each camera, that show the same things: (how far b looks to the right of a, how many things
+    fit, how far off that may be), or None. about: (that by his moves, how far off it may be at most). The cameras sit apart, so what is
+    near moves in the picture by more than what is far; only one angle explains all of it at whatever distance."""
+    n = stitch.same(a.what, b.what)
+    if len(n) < 20:
+        return None
+    half = (0.0, 0.0, 0.0)
+    m = _rays(st, a, half, n[:, 0], half) + _rays(st, b, half, n[:, 1], half)
+    h = about[0] + np.arange(-about[1], about[1] + 0.002, 0.004)
+    zero = np.zeros(len(h))
+    weight = np.clip(np.abs(m[1][:, 2]) / 0.12, 0.15, 1.0)
+    many = np.convolve(_score(m, zero, zero, h, 0.015, weight), np.ones(3) / 3, "same")
+    k = int(np.argmax(many))
+    fits = _good(*[c[0] for c in _fit(m, zero[:1], zero[:1], h[k:k + 1])], exact=0.015)
+    far = np.abs(h - h[k]) > 0.10
+    if fits.sum() < 20 or fits.sum() < 0.5 * len(n) or many[k] < 8 or k in (0, 1, len(h) - 2, len(h) - 1) or far.any() and many[k] < 1.35 * many[far].max():
+        return None
+    near = np.abs(h - h[k]) < 0.03
+    part = np.maximum(many[near] - 0.6 * many[k], 0)
+    return float((h[near] * part).sum() / part.sum()), int(fits.sum()), 0.02
+
+
 # ------------------------------------------------------------- one spot and another
 
 def _some(views):
