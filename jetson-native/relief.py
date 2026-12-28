@@ -41,6 +41,7 @@ SIZE, KEPT = 256, 128           # what the network takes; what is kept of its an
 WIDE, TALL = 64, 48             # corners of the surface of a photo
 FAR_M, HIGH_M = 6.0, 2.3        # farther or higher than this is not shown: a ceiling would cover the room
 USUAL = (0.9, 0.28)             # 1 / distance = this * answer / 1000 + that, for 78 photos of a room with measured distances; it varies by half
+ODD = 0.26                      # a photo in which everything is this much larger or smaller (as a logarithm) than in the others has the wrong size
 STEP = 0.08                     # neighbouring corners whose distance differs by more than this share don't belong together
 FREE_MB = 350                   # memory that must be free to begin; it takes about 140
 CAST = 0.12                     # so much bluer, greener or redder than gray, as a logarithm, all photos together may be
@@ -251,7 +252,8 @@ class Pack(object):
 
 class Packed(object):
     def __init__(self, v, lens, shape):
-        self.n, self.pose, self.jpeg, self.deep, self.lens, self.shape = v.n, v.pose, v.jpeg, True, lens, shape
+        self.n, self.pose, self.jpeg, self.deep, self.lens, self.shape = v.n, v.pose, v.jpeg, v.deep, lens, shape
+        self.stuck = v.stuck
 
 
 class Net(object):
@@ -497,6 +499,84 @@ def _compare(a, b, sure):
     return out, tone
 
 
+def _seen_by(p, o):
+    """Where the corners of the piece o are in the picture of p: (number of p's corner, distance from p, distance p believes, place in the picture)."""
+    k = o.use & o.whole
+    q = o.place[k]
+    c, s, dx, dy = math.cos(p.pose[2]), math.sin(p.pose[2]), q[:, 0] - p.pose[0], q[:, 1] - p.pose[1]
+    q = np.stack([dx * c - dy * s, dx * s + dy * c, q[:, 2]], 1)
+    at, front = p.lens.pixels(q)
+    x, y = (at[:, 0] * WIDE / p.lens.w).astype(int), (at[:, 1] * TALL / p.lens.h).astype(int)
+    ok = front & (at[:, 0] >= 0) & (at[:, 1] >= 0) & (x < WIDE) & (y < TALL)
+    i = y[ok] * WIDE + x[ok]
+    z, at = p.lens.depth(q[ok]), at[ok]
+    ok = p.use[i] & (z > 0.25)
+    return i[ok], z[ok], p.z[i[ok]], at[ok]
+
+
+def _sizes(pieces, near, stop):
+    """[how many times farther away than believed all of it is] for each piece, or None if it was stopped. Small and close looks just like
+    large and far away in one photo. Several that see the same place tell which of them is wrong: the one that most others contradict."""
+    pairs = []
+    for b, p in enumerate(pieces):
+        for a in near[b]:
+            if stop():
+                return None
+            _, z, mine, _ = _seen_by(p, pieces[a])
+            if len(z) < 60:
+                continue
+            r = np.log(z / np.maximum(mine, 0.05))
+            m = float(np.median(r))
+            if np.median(np.abs(r - m)) < 0.2:          # else one looks past what the other sees
+                pairs.append((a, b, m, min(1.0, len(z) / 400.0)))
+    n = len(pieces)
+    s = np.zeros(n)
+    if not pairs:
+        return np.ones(n)
+    a, b, r, w = [np.array(k) for k in zip(*pairs)]
+    for _ in range(25):                                 # least sum of what is off, not of its square: a wrong one can't pull the others along
+        k = w / np.maximum(np.abs(s[b] - s[a] - r), 0.03)
+        own = 0.5 / np.maximum(np.abs(s), 0.03)
+        h, g = np.diag(own), np.zeros(n)
+        np.add.at(h, (a, a), k)
+        np.add.at(h, (b, b), k)
+        np.add.at(h, (a, b), -k)
+        np.add.at(h, (b, a), -k)
+        np.add.at(g, b, k * r)
+        np.add.at(g, a, -k * r)
+        s = np.linalg.solve(h, g)
+    many = np.bincount(np.concatenate([a, b]), minlength=n)
+    return np.exp(np.where(many >= 4, s, 0.0))          # two others at least
+
+
+def _right_size(pieces, near, again, stop):
+    """Those that are much too small or too large are fitted anew to what the others see there. (The numbers of those that still
+    don't fit: they aren't drawn, of those that do now). again(k, marks) -> a new piece, or None."""
+    f = _sizes(pieces, near, stop)
+    if f is None:
+        return None
+    odd = [k for k in range(len(pieces)) if abs(math.log(f[k])) > ODD]
+    left, better = set(), set()
+    for k in odd:
+        if stop():
+            return None
+        marks = [np.concatenate([at, z[:, None]], 1) for _, z, _, at in (_seen_by(pieces[k], pieces[a]) for a in near[k] if a not in odd) if len(z) >= 60]
+        new = again(k, np.concatenate(marks)) if marks else None
+        if new is None:
+            left.add(k)
+            continue
+        old, pieces[k] = pieces[k], new
+        off = [np.median(np.log(z / np.maximum(mine, 0.05))) for _, z, mine, _ in (_seen_by(new, pieces[a]) for a in near[k] if a not in odd) if len(z) >= 60]
+        if not off or abs(np.median(off)) > ODD:
+            pieces[k] = old
+            left.add(k)
+        else:
+            better.add(k)
+    if odd:
+        print("[relief] %d of %d photos had the wrong size (%s), %d of them are left out" % (len(odd), len(pieces), ", ".join("%.2f" % f[k] for k in odd[:8]), len(left)))
+    return left, better
+
+
 def _agree(pieces, near, stop, rounds=4):
     """Bend the distances of all views a little, until they agree about what several of them see. Floor stays where it is."""
     size = (TALL, WIDE)
@@ -589,7 +669,7 @@ def build(st, stop=lambda: False, only=None, beside=()):
     with st.lock:
         views = [v for v in st.views if v.deep is not None and v.jpeg and v.n not in unplaced and (only is None or v.n in only or v.n in beside)]
         firm = set(n for l in st.links if l[4] != "moves" for n in l[:2])
-    pieces, photos, sure = [], [], []
+    pieces, photos, sure, of = [], [], [], []
     for v in views:
         if stop():
             return None
@@ -600,6 +680,7 @@ def build(st, stop=lambda: False, only=None, beside=()):
         sure.append((1.0 if v.n in firm else 1.6) * (1.0 if shape.firm else 1.15))
         pieces.append(_piece(v, st._lens(v), shape, img, sure[-1]))
         photos.append(img)
+        of.append(v)
     if not pieces:
         return None
     pos = np.array([p.pose for p in pieces])
@@ -607,8 +688,25 @@ def build(st, stop=lambda: False, only=None, beside=()):
     for b in range(len(pieces)):
         d = np.hypot(pos[:, 0] - pos[b, 0], pos[:, 1] - pos[b, 1])
         near.append([a for a in np.argsort(d)[:40] if a != b and d[a] < FAR_M])
+
+    def again(k, marks):
+        shape = fit(of[k].deep, pieces[k].lens, marks, of[k].stuck)
+        return shape and _piece(of[k], pieces[k].lens, shape, photos[k], sure[k])
+    got = _right_size(pieces, [n[:14] for n in near], again, stop)
+    if got is None:
+        return None
+    left, wrong = got[0], {}
+    for k in left | got[1]:                             # what it took for floor isn't: that goes by the wrong size
+        wrong[pieces[k].n] = np.ones((TALL, WIDE), bool) if k in left else pieces[k].stands.reshape(TALL, WIDE).copy()
+    fixed = set(pieces[k].n for k in got[1])
+    if left:                                            # nor do they tell the others anything
+        pick = [k for k in range(len(pieces)) if k not in left]
+        new = dict((k, i) for i, k in enumerate(pick))
+        near = [[new[a] for a in near[k] if a in new] for k in pick]
+        pieces, photos, sure = [[l[k] for k in pick] for l in (pieces, photos, sure)]
+        if not pieces:
+            return None
     _agree(pieces, [n[:14] for n in near], stop)
-    wrong = {}
     gone, pairs = [np.zeros(WIDE * TALL, bool) for _ in pieces], []
     for b, p in enumerate(pieces):
         if stop():
@@ -635,7 +733,7 @@ def build(st, stop=lambda: False, only=None, beside=()):
             # Whole parts are left out, not single corners, and they may lie over each other a little: else there are cracks
             left = cv2.erode(cv2.medianBlur(gone[k].reshape(TALL, WIDE).astype(np.uint8), 5), np.ones((3, 3), np.uint8)).ravel() > 0
             ok &= ~left[tri].any(1)
-            if p.n in wrong and (wrong[p.n].ravel() & p.use).sum() > 0.4 * max(1, p.use.sum()):
+            if p.n in wrong and p.n not in fixed and (wrong[p.n].ravel() & p.use).sum() > 0.4 * max(1, p.use.sum()):
                 continue                                # the others say that most of it is not so
         all_[k] = _whole(tri[ok])
     order = np.argsort([-len(t) for t in all_], kind="mergesort")[:MOST]

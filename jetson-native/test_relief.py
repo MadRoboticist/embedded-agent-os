@@ -128,6 +128,29 @@ if __name__ == "__main__":
     check("the photos are on one sheet", img.shape[1] == relief.SHEET and img.shape[0] in (256, 512, 1024, 2048) and img.max() > 100, img.shape)
     check("it can be stopped", relief.build(st, lambda: True) is None)
 
+    # One photo alone can't tell small and close from large and far away. Its neighbours can
+    def surface(keep=None):
+        got = relief.build(st)
+        n = struct.unpack("<I", got["mesh"][:4])[0]
+        q = np.frombuffer(got["mesh"], "<i2", n * 5, 8).reshape(-1, 5)[:, :3] / 100.0
+        return got, np.array([ts.to_surface(p) for p in q])
+    base = float((off > 0.3).mean())
+    for k, f in ((5, 0.45), (9, 1.9)):
+        v = st.views[k]
+        s = st.shape_of(v)
+        small = relief.Shape()
+        small.z, small.floor, small.firm = s.z * f, np.zeros_like(s.floor), s.firm
+        v.shape = v.shape[0], small
+        got, now = surface()
+        check("a photo that hangs in the air at %.2f times its size goes where the others see it" % f, (now > 0.3).mean() < base + 0.01 and v.n in got["wrong"], "%.3f of the corners are off, %.3f before" % ((now > 0.3).mean(), base))
+        v.shape = v.shape[0], s
+    v, was = st.views[5], st.views[5].deep
+    v.shape, v.deep = (v.shape[0], small), np.asarray(rnd.permutation(np.asarray(was).ravel()).reshape(was.shape))
+    small.z = np.where(np.isfinite(st.shape_of(st.views[4]).z), 0.7, np.nan).astype(np.float32) + np.linspace(0, 0.2, 128, dtype=np.float32)
+    got, now = surface()
+    check("nor does one whose distances are nonsense do any harm", (now > 0.3).mean() < base + 0.01, "%.3f" % (now > 0.3).mean())
+    v.deep = was
+
     st.save(True)
     again = stitch.Stitch(folder=folder)
     check("he keeps what the network said", all(v.deep is not None for v in again.views))
