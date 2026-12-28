@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""voice.py with a fake program and speaker, and speech.py while he speaks."""
+import array
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+
+TMP = tempfile.mkdtemp(prefix="voice-")
+os.environ["AGENT_WEIGHTS_ROOT"] = TMP
+os.environ.pop("AGENT_MIC", None)
+os.environ.pop("AGENT_SPEAKER", None)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rest
+import speech
+import voice
+
+PASS = FAIL = 0
+
+
+def check(name, cond, detail=""):
+    global PASS, FAIL
+    PASS, FAIL = PASS + bool(cond), FAIL + (not cond)
+    print("PASS" if cond else "FAIL", name, "" if cond else detail)
+
+
+def wait(test, timeout=4.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+# ---- what he says
+sp = lambda t: voice.spoken(t, "twisty")
+check("a hint with his stop is left out", sp("On my way. Say \"Twisty stop\" to stop me.") == ["On my way."], sp("On my way. Say \"Twisty stop\" to stop me."))
+check("other hints are not", sp("I restart in 6 seconds. Say \"cancel\" to keep me on.") == ["I restart in 6 seconds.", "Say \"cancel\" to keep me on."])
+for t in ("The E-stop is set.", "An emergency stop. Emergency-stop!", "The e stop", "EMERGENCY  STOP is on"):
+    check("never his own emergency stop: %s" % t, sp(t) and not any(speech._ESTOP.search(s.lower().replace("-", " ")) for s in sp(t)), sp(t))
+check("marks of the chat are not read out", sp("**Yes**, see [the map](http://x.y/z) \U0001F600\n- one\n- two\n```\ncode\n```") == ["Yes , see the map", "one", "two"], sp("**Yes**, see [the map](http://x.y/z) \U0001F600\n- one\n- two\n```\ncode\n```"))
+long_ = sp("This is a sentence of some length. " * 30)
+check("a long answer ends early and says so", long_[-1] == "The rest is in the chat." and sum(map(len, long_)) < 380)
+check("one endless sentence too", len(sp("word " * 300)[0]) <= 320)
+check("nothing to say", sp("") == [] and sp("...") == [] and sp(None) == [])
+
+# ---- the speaker
+proc = os.path.join(TMP, "asound")
+
+
+def card(n, name, play=True, mic=False, usb=True):
+    d = os.path.join(proc, "card%d" % n)
+    os.makedirs(d)
+    with open(d + "/id", "w") as f:
+        f.write(name.split()[0])
+    if usb:
+        open(d + "/usbid", "w").close()
+    for on, k in ((play, "p"), (mic, "c")):
+        if on:
+            os.mkdir(d + "/pcm0" + k)
+            with open(d + "/pcm0%s/info" % k, "w") as f:
+                f.write("card: %d\nname: %s\n" % (n, name))
+
+
+card(0, "HDMI", usb=False)
+card(1, "HD Webcam", play=False, mic=True)
+check("neither the TX1's own sound nor a camera is a speaker", voice.find_speaker(proc) is None)
+card(2, "USB Speaker")
+check("a USB speaker is", voice.find_speaker(proc) == ("plughw:2,0", "USB Speaker"))
+card(3, "Speakerphone", mic=True)
+check("a speakerphone comes first, for both", voice.find_speaker(proc) == ("plughw:3,0", "Speakerphone") and speech.find_mic(proc) == ("plughw:3,0", "Speakerphone"))
+
+
+# ---- speaking, with a fake program and speaker
+class Maker(object):
+    made, closed, fail = [], 0, None
+
+    def __init__(self, which, pace):
+        self.which, self.said = (which, pace), []
+        Maker.made.append(self)
+
+    def begin(self, s):
+        self.said.append(s)
+        return s
+
+    def wait(self, path):
+        if Maker.fail:
+            raise voice.Problem(Maker.fail)
+        return 1000, b"\x00\x40" * 100
+
+    def alive(self):
+        return True
+
+    def close(self):
+        Maker.closed += 1
+
+
+class Player(object):
+    all, slow, code, why = [], 0.0, 0, b""
+
+    def __init__(self, device, rate):
+        self.device, self.returncode, self.data, self._gone = device, None, b"", threading.Event()
+        Player.all.append(self)
+
+    def communicate(self, data, timeout):
+        self.data = data
+        self._gone.wait(Player.slow)
+        self.returncode = -9 if self._gone.is_set() else Player.code
+        return None, Player.why
+
+    def kill(self):
+        self._gone.set()
+
+    def wait(self):
+        pass
+
+
+voice.open_up = lambda device: None
+speech.SCAN_S = 0.1
+there, ready = [("plughw:3,0", "Speakerphone")], [True]
+make = lambda: voice.Voice(lambda: "twisty", Maker, Player, lambda: there[0], lambda which: ready[0])
+v = make().start()
+wait(lambda: v.speaker)
+check("he answers what is said", v.say("Hello there. How are you?") and wait(lambda: len(Player.all) == 2) and Maker.made[0].said == ["Hello there.", "How are you?"])
+wait(lambda: not v.busy())
+top = lambda p: max(array.array("h", p.data))
+check("at 70 percent, about half as loud", 7500 < top(Player.all[0]) < 8500, top(Player.all[0]))
+check("the program stays loaded", len(Maker.made) == 1 and Maker.closed == 0)
+check("the microphone may still hear him just after", v.speaking() and wait(lambda: not v.speaking(), 1.0))
+check("typed messages are not answered aloud", not v.say("x y", typed=True) and v.configure({"typed": True})["ok"] and v.say("x y", typed=True))
+wait(lambda: len(Player.all) == 3 and not v.busy())
+Player.slow = 5.0
+v.say("One. Two. Three.")
+v.say("Four.")
+wait(v.busy)
+t = time.time()
+v.hush()
+check("silenced at once, with all he still wanted to say", wait(lambda: not v.busy(), 0.5) and time.time() - t < 0.5)
+time.sleep(0.7)
+check("and nothing of it comes later", len(Player.all) == 4, len(Player.all))
+Player.slow = 0.0
+v.say("Five.")
+check("he goes on afterwards", wait(lambda: len(Player.all) == 5))
+wait(lambda: not v.busy())
+v._moving = lambda: True
+v.say("On my way. It is a nice day.")
+check("one sentence while he moves", wait(lambda: len(Player.all) == 6) and not time.sleep(0.3) and len(Player.all) == 6, len(Player.all))
+v._moving = lambda: False
+v.say("What is your name?", asks=True)
+check("after his question a name counts", wait(v.expects))
+rest.sleep()
+check("asleep he tells nothing by himself, but answers", not v.say("I stopped.") and v.say("Good night.", anyway=True))
+rest.wake()
+wait(lambda: not v.busy() and v._todo.empty())
+Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
+v.say("Six.")
+check("a busy speaker is told", wait(lambda: "Another program" in v.note), v.note)
+Player.code, Player.why = 0, b""
+v.say("Seven.")
+check("and forgotten when it works again", wait(lambda: v.note == ""))
+Maker.fail = "The voice program stopped."
+v.say("Eight.")
+check("a crash of the program is told and it starts anew", wait(lambda: "stopped" in v.note))
+Maker.fail, n = None, len(Maker.made)
+v.say("Nine.")
+check("a new one", wait(lambda: len(Maker.made) == n + 1 and v.note == ""), v.note)
+check("wrong settings are refused", not v.configure({"volume": 0})["ok"] and not v.configure({"volume": "9"})["ok"] and not v.configure({"voice": "../x"})["ok"])
+check("settings are kept", v.configure({"volume": 40, "voice": "alan", "manner": "upbeat"})["ok"] and make().set == {"on": True, "volume": 40, "voice": "alan", "typed": True, "pace": 120, "pitch": 1, "swing": 130})
+check("off is off", v.configure({"on": False})["ok"] and not v.say("Ten.") and not v.configure({"test": True})["ok"])
+v.configure({"on": True})
+v.say("Good day.")
+check("another voice and manner need another program", wait(lambda: Maker.made[-1].which == ("alan", 120)) and not v.configure({"manner": "rude"})["ok"])
+cmd = lambda *a: " ".join(voice.program(*a))
+check("upbeat is brisker", "--length_scale 1.40" in cmd("surrey") and "--length_scale 1.17" in cmd("surrey", 120), cmd("surrey", 120))
+v.configure({"pitch": 5})
+check("the parts of a manner can be set one by one", v.state()["manner"] == "" and v.set["pace"] == 120 and not v.configure({"swing": 900})["ok"] and not v.configure({"pitch": 1.5})["ok"])
+v.configure({"manner": "happy"})
+check("and all at once", v.state()["manner"] == "happy" and v.set["pitch"] == 3)
+there[0] = None
+check("no speaker, no voice, no error", wait(lambda: v.speaker is None) and not v.say("Eleven.") and v.note == "")
+there[0], ready[0] = ("plughw:3,0", "Speakerphone"), False
+wait(lambda: v.speaker)
+check("not installed", not v.say("Twelve.") and v.state()["ready"] is False)
+real_install = voice.install
+
+
+def broken(which, told):
+    told("Voice, 3 MB")
+    raise voice.Problem("The download failed.")
+
+
+voice.install = broken
+v.configure({"get": True})
+check("a failed download is told", wait(lambda: v.note == "The download failed." and v.getting == ""))
+voice.install = lambda which, told: ready.__setitem__(0, True)
+n = len(Player.all)
+v.configure({"get": True})
+check("after the download he introduces himself", wait(lambda: len(Player.all) > n) and v.note == "")
+voice.install = real_install
+json.dumps(v.state())
+v.stop()
+check("he ends", not v._thread.is_alive())
+
+# ---- the download
+junk = os.path.join(TMP, "junk")
+with open(junk, "wb") as f:
+    f.write(b"not the program")
+voice.MACHINE = "x86_64"
+voice.PROGRAM["x86_64"] = ("file://" + junk, voice.PROGRAM["x86_64"][1])
+try:
+    voice.install("surrey")
+    why = ""
+except voice.Problem as e:
+    why = str(e)
+check("a changed download is not installed", "damaged" in why and os.listdir(voice.DIR) == [], why)
+
+
+# ---- listening while he speaks
+class Robot(object):
+    def __init__(self):
+        self.moving, self.calls = True, []
+
+    def others_moving(self):
+        return None
+
+    def agent_moving(self):
+        return self.moving
+
+    def stop_all(self):
+        self.calls.append("halt")
+
+    def estop(self):
+        self.calls.append("estop")
+
+
+class Him(object):
+    def __init__(self):
+        self.on = self.tail = self.asked = False
+        self.words, self.hushed = "", 0
+
+    def busy(self):
+        return self.on
+
+    def speaking(self):
+        return self.on or self.tail
+
+    def expects(self):
+        return self.asked
+
+    def warm(self):
+        pass
+
+    def hush(self):
+        self.hushed += 1
+        self.on, self.tail = False, True
+
+
+class Ears(object):
+    def __init__(self):
+        self.next, self.resets, self.fed, self.only = ("partial", ""), 0, 0, ""
+
+    def feed(self, data):
+        self.fed += 1
+        return self.next
+
+    def stop_words(self, data, begin=False):
+        return self.only
+
+    def reset(self):
+        self.resets += 1
+        self.next = ("partial", "")
+
+
+def scene(moving=True):
+    bot, him, ears, sent = Robot(), Him(), Ears(), []
+    bot.moving = moving
+    lis = speech.Listener(lambda t, h: None, bot)
+    lis.voice = him
+
+    def hear(*got):
+        ears.next = got
+        lis._chunk(b"\x01\x10" * 1600, ears)
+        while not (lis._now.empty() and lis._out.empty()):
+            sent.append((lis._now if not lis._now.empty() else lis._out).get()[0])
+    return bot, him, ears, sent, lis, hear
+
+
+F = lambda t, c="", a="": ("final", t, c, a)
+bot, him, ears, sent, lis, hear = scene()
+him.on, him.words = True, "i drive forward to the couch"
+hear("partial", "i drive forward")
+hear(*F("i drive forward to the couch", "drive forward"))
+check("he takes no orders from himself", sent == [] and bot.calls == [] and not him.hushed and lis.result == "")
+hear("partial", "i drive emergency stop")
+check("emergency stop works while he speaks, and silences him", bot.calls == ["estop"] and him.hushed == 1)
+bot, him, ears, sent, lis, hear = scene()
+him.on, him.words = True, "i drive forward to the couch"
+hear("partial", "i drive forward twisty stop")
+check("Twisty stop too", bot.calls == ["halt"] and him.hushed)
+hear("partial", "i drive forward twisty stop emergency")
+hear(*F("i drive forward twisty stop"))
+check("and is not answered as a message", sent == [] and bot.calls == ["halt"], (sent, bot.calls))
+bot, him, ears, sent, lis, hear = scene()
+him.on, him.words, ears.only = True, "there is a long story", "emergency stop"
+hear("partial", "there is a long gemstone")
+hear("partial", "there is a long gemstone")
+check("the ear for stop words alone is enough, and stops once", bot.calls == ["estop"] and him.hushed, bot.calls)
+bot, him, ears, sent, lis, hear = scene(False)
+him.on, him.words = True, "what is your name"
+hear("partial", "what is your name")
+him.on, him.tail = False, True
+hear("partial", "what is your name my")
+him.tail, him.asked = False, True
+hear("partial", "what is your name my name is")
+hear(*F("what is your name my name is eric"))
+check("a quick answer to his question counts too", sent == ["my name is eric"], sent)
+bot, him, ears, sent, lis, hear = scene(False)
+him.on, him.words = True, "there is a long story"
+hear("partial", "there is a long twisty stop")
+check("at rest Twisty stop only silences him", bot.calls == [] and him.hushed)
+hear("partial", "there is a long twisty stop emergency stop")
+check("and an emergency stop right after it still counts", bot.calls == ["estop"], bot.calls)
+bot, him, ears, sent, lis, hear = scene(False)
+him.on, him.words = True, "there is a long story"
+hear("partial", "there is a long twisty")
+check("his name cuts in", him.hushed == 1)
+him.tail = False
+hear("partial", "there is a long twisty turn left")
+hear(*F("there is a long twisty turn left", "[unk] twisty turn left", "turn left"))
+check("and what follows is the order, without his own words", sent == ["turn left"], sent)
+hear(*F("nice weather"))
+check("then all is as before", sent == ["turn left"] and lis.result == "ignored")
+bot, him, ears, sent, lis, hear = scene(False)
+him.on, him.words = True, "there is a long story"
+hear(*F("there is a long tooth", "twisty lower your arms", ""))
+check("an order that only the pass with command words heard over him is not carried out", sent == [], sent)
+hear(*F("a twisty what time", "twisty lower your arms", ""))
+check("what the other one heard is taken", sent == ["what time"] , sent)
+for said in ("quiet", "be quiet", "shut up please"):
+    bot, him, ears, sent, lis, hear = scene(False)
+    him.on, him.words = True, "blah"
+    hear(*F("blah twisty " + said, "", ""))
+    check("Twisty, %s: no answer to that" % said, him.hushed and sent == [] and lis.result == "quiet")
+bot, him, ears, sent, lis, hear = scene(False)
+him.on, him.words = True, "good day twisty at your service"
+hear("partial", "good day twisty")
+hear(*F("good day twisty at your service"))
+check("his own name in his own mouth does nothing", not him.hushed and sent == [])
+bot, him, ears, sent, lis, hear = scene(False)
+him.on, him.words = True, "what is your name"
+hear("partial", "what is your name")
+him.on, him.tail = False, True
+hear("partial", "what is your name")
+hear("partial", "what is your name")
+him.tail, him.asked, n = False, True, ears.fed
+hear("partial", "what is your name")
+check("when he is done his words are forgotten, and the sound after them is heard again", ears.resets == 1 and ears.fed == n + 4 and not lis._over, (ears.resets, ears.fed - n))
+hear(*F("my name is eric"))
+check("a name needs no wake word after his question", sent == ["my name is eric"], sent)
+hear(*F("drive forward"))
+check("an order does", sent == ["my name is eric"], sent)
+him.asked = False
+hear(*F("my name is eric"))
+check("and later the name does too", len(sent) == 1)
+bot, him, ears, sent, lis, hear = scene()
+him.on, him.words = True, "i am on my way"
+hear("partial", "i am on my way")
+him.on, him.tail = False, True
+hear("partial", "i am on my way emergency")
+him.tail = False
+hear("partial", "i am on my way emergency")
+hear("partial", "i am on my way emergency stop")
+check("an emergency stop begun over his last word is not lost", bot.calls == ["estop"] and ears.resets == 0, (bot.calls, ears.resets))
+bot, him, ears, sent, lis, hear = scene(False)
+lis._attention = time.monotonic() + 8
+him.on = True
+hear("partial", "turn left")
+check("his own words are not the rest of somebody's sentence", lis._attention == 0.0)
+
+# ---- a speakerphone that is plugged in while a camera listens
+mics = [("plughw:1,0", "HD Webcam")]
+speech.find_mic = lambda: mics[0]
+
+
+class Mic(object):
+    opened = []
+
+    def __init__(self, device):
+        Mic.opened.append(device)
+        self.stdout = self.stderr = self
+
+    def read(self, n=0):
+        time.sleep(0.02)
+        return b"\0\0" * (n // 2)
+
+    def terminate(self):
+        pass
+
+    def communicate(self, timeout=None):
+        pass
+
+
+speech.open_mic = Mic
+os.makedirs(speech.MODEL)
+speech.Recognizer = lambda wake, extra=(): Ears()
+lis = speech.Listener(lambda t, h: None).start()
+wait(lambda: Mic.opened)
+mics[0] = ("plughw:3,0", "Speakerphone")
+check("he changes over to it", wait(lambda: Mic.opened[-1] == "plughw:3,0"), Mic.opened)
+lis.stop()
+shutil.rmtree(TMP, ignore_errors=True)
+print("%d passed, %d failed" % (PASS, FAIL))
+sys.exit(1 if FAIL else 0)

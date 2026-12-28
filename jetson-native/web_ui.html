@@ -761,13 +761,24 @@ body.help-open .wrap { display: none; }
   <div id="settings">
     <div class="setcard">
       <strong>Voice</strong>
-      <div class="small" id="speechNone">Plug in a USB microphone, or a USB camera that has one, to talk to him.</div>
+      <div class="small" id="speechNone">Plug in a USB speakerphone or microphone, or a USB camera that has one, to talk to him.</div>
       <div id="speechRow" style="display:none">
         <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
         <div class="setrow"><label for="speechWake">Wake word<span class="small">What he answers to</span></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
         <div class="setrow"><label for="speechTake">Control phrase<span class="small">Say it after the wake word to give him control of the base</span></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
         <div class="setrow"><label for="speechCheck">Check before sending<span class="small">What he hears waits in the text box until you press Send</span></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
         <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
+      </div>
+      <div id="sayRow" style="display:none">
+        <div class="setrow"><label for="sayOn">Speak<span class="small" id="sayWhere"></span></label><input type="checkbox" id="sayOn" onchange="saySet({on: this.checked})"></div>
+        <div class="setrow"><label for="sayVoice">His voice<span class="small" id="sayNote"></span></label><select id="sayVoice" onchange="saySet({voice: this.value, test: sayHere(this.value)})"></select></div>
+        <div class="setrow"><label for="sayManner">Manner</label><select id="sayManner" onchange="saySet({manner: this.value, test: sayReady})"><option value="calm">calm</option><option value="upbeat">upbeat</option><option value="happy">happy</option><option value="" disabled>my own mix</option></select></div>
+        <div class="setrow"><label for="sayPitch">Pitch<span class="small">Deeper to higher</span></label><input type="range" id="sayPitch" min="-4" max="8" step="1" onchange="saySet({pitch: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="saySwing">Rise and fall<span class="small">Even to exaggerated</span></label><input type="range" id="saySwing" min="40" max="260" step="10" onchange="saySet({swing: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="sayPace">Pace<span class="small">Slower to faster</span></label><input type="range" id="sayPace" min="60" max="160" step="1" onchange="saySet({pace: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="sayVolume">How loud</label><input type="range" id="sayVolume" min="5" max="100" step="5" onchange="saySet({volume: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="sayTyped">Also read out answers to typed messages</label><input type="checkbox" id="sayTyped" onchange="saySet({typed: this.checked})"></div>
+        <div class="row" style="justify-content:flex-end; align-items:center;"><span class="small" id="sayInfo" style="flex:1;"></span><button class="mini good" id="sayGet" onclick="saySet({get: true})">Get this voice</button><button class="mini" id="sayTest" onclick="saySet({test: true})">Let me hear it</button></div>
       </div>
     </div>
     <div class="setcard" id="wifiCard">
@@ -4437,10 +4448,12 @@ function voiceStatus(s) {
   if (s.state === 'loading') return 'Voice: getting ready...';
   if (s.state !== 'listening') return 'Voice: starting...';
   if (s.asleep) return 'Asleep. He only listens for \u201c' + name + ', wake up\u201d';
+  if (s.speaking) return 'He is speaking. Say \u201c' + name + '\u201d to cut in.';
   if (s.talking) return 'Hearing: ' + s.talking + '...';
   if (s.result && s.ago < 20) {
     if (s.result === 'ignored') return 'Heard ' + q + '\u2013 ignored, it did not start with ' + name + '.';
     if (s.result === 'name') return s.ago < 8 ? 'Yes? Go on...' : 'Listening. Say \u201c' + name + ', ...\u201d';
+    if (s.result === 'quiet') return 'OK, he is quiet.';
     if (s.result === 'canceled') return 'OK, canceled.';
     if (s.result === 'failed') return 'Heard ' + q + '\u2013 but no answer came back. Try again.';
     if (s.result === 'sent') return 'Heard ' + q + '\u2013 sent.';
@@ -4449,9 +4462,49 @@ function voiceStatus(s) {
   }
   return 'Listening. Say \u201c' + name + ', ...\u201d';
 }
+var sayReady = false, sayCan = false, sayVoices = [];
+function sayHere(id) {
+  return sayCan && sayVoices.some(function(o) { return o.id === id && o.here; });
+}
+function saySet(o) {
+  postJSON('/api/voice', o).then(function(res) {
+    if (!res.ok) alert(res.error);
+    speechPoll();
+  }).catch(function() {});
+}
+function sayShow(v) {
+  document.getElementById('sayRow').style.display = v && (v.speaker || v.ready) ? '' : 'none';
+  if (!v) return;
+  var sel = document.getElementById('sayVoice'), sig = v.voices.map(function(o) { return o.id; }).join();
+  if (sel.getAttribute('data-sig') !== sig) {
+    sel.innerHTML = '';
+    v.voices.forEach(function(o) { sel.appendChild(new Option(o.name, o.id)); });
+    sel.setAttribute('data-sig', sig);
+  }
+  if (document.activeElement !== sel) sel.value = v.voice;
+  sayCan = v.on && !!v.speaker;
+  sayReady = sayCan && v.ready;
+  sayVoices = v.voices;
+  var man = document.getElementById('sayManner');
+  if (document.activeElement !== man) man.value = v.manner;
+  ['Pitch', 'Swing', 'Pace'].forEach(function(k) {
+    var el = document.getElementById('say' + k);
+    if (document.activeElement !== el) el.value = v[k.toLowerCase()];
+  });
+  document.getElementById('sayOn').checked = v.on;
+  document.getElementById('sayTyped').checked = v.typed;
+  var vol = document.getElementById('sayVolume');
+  if (document.activeElement !== vol) vol.value = v.volume;
+  document.getElementById('sayWhere').innerText = v.speaker ? 'Through ' + v.speaker : 'No USB speaker is connected';
+  document.getElementById('sayNote').innerText = v.voices.filter(function(o) { return o.id === v.voice; }).map(function(o) { return o.note; }).join('');
+  document.getElementById('sayGet').style.display = v.ready || v.getting ? 'none' : '';
+  document.getElementById('sayTest').style.display = sayReady ? '' : 'none';
+  document.getElementById('sayInfo').innerText = v.getting ? 'Downloading. ' + v.getting : v.note || (v.ready ? '' : 'Not on him yet. It is a download of about 100 MB, once.');
+}
 function speechPoll() {
   if (agentStopped) return;
   fetch('/api/speech/status').then(function(r) { return r.json(); }).then(function(s) {
+    sayShow(s.voice);
     document.getElementById('speechRow').style.display = s.mic ? '' : 'none';
     document.getElementById('speechNone').style.display = s.mic ? 'none' : '';
     document.getElementById('voiceLine').style.display = s.mic ? 'flex' : 'none';

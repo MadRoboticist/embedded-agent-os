@@ -105,6 +105,18 @@ Starting the agent opens the port, which resets the Mega. Xbox control pauses fo
 
 Test without hardware: `python3 jetson-native/test_robot_service.py`
 
+## His voice
+
+With a USB speaker or speakerphone he says his answers out loud (`voice.py`, `melody.py`), offline on the CPU, with [Piper](https://github.com/rhasspy/piper). Press *Get this voice* once under Settings, Voice: about 100 MB onto the SSD, no password, nothing in the system is changed. Piper needs a newer C library than Ubuntu 18.04 has, so a private copy lies next to it that only Piper uses.
+
+- He says answers to what was spoken to him, and what he tells by himself: how a movement ended, or a question to somebody he doesn't know. Answers to typed messages only when that is switched on. Long answers end after a few sentences; the rest is in the chat. Asleep, he only answers.
+- Six British voices of men. *Manner* is calm, upbeat or happy, and *Pitch*, *Rise and fall* and *Pace* change it bit by bit.
+- **He hears himself.** While he speaks, only "emergency stop", "Twisty stop" and his name count, and each of them silences him ("Twisty, be quiet" too). He never says a sentence that would work as one of the two stops. While he moves he says one sentence at most.
+- A speakerphone that removes its own sound from the microphone matters: where he hears himself about as loud as you, he can miss a stop that is called over his voice. The button and the Xbox always work.
+- After "What is your name?" an answer like "my name is Eric" counts for 10 seconds without the wake word.
+- Voices: Northern from [OpenSLR 83](http://www.openslr.org/83/) (CC BY-SA 4.0), Southern, Midlands and Surrey from [VCTK](https://datashare.ed.ac.uk/handle/10283/3443) (CC BY 4.0), Alan from Mycroft (not for commercial use).
+- `AGENT_SPEAKER=plughw:2,0` picks a device. Tests: `test_voice.py`, `test_melody.py`
+
 ## Speech to text
 
 Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once (without sudo). It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.
@@ -119,6 +131,7 @@ Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_spe
 - **"Twisty, go to sleep"** (`rest.py`): his cameras close, the object detector and the nets for faces and his map leave the memory, he gives up control of the base, and training goes on at once. The queue comes first, then practice, his drives and the router. Web training waits, because it starts from what his camera sees. He reacts to nothing but "Twisty, wake up"; "Twisty stop" and "emergency stop" always work. Driving him, writing to him, or **Wake up** on the page wakes him too. After a start he is awake. Test: `test_rest.py`.
 - **"Twisty, restart"** restarts his software and the base controller, **"reboot"** the TX1, **"shut down"** switches the TX1 off. He stops, waits 6 seconds, and stays on if you say "cancel" or "stop". Once he is off, no words can wake him.
 - Commands follow the same rules as typed ones. Audio is never saved. Sentences meant for him are logged with corrections and grades in `~/ssd-weights/speech_log.jsonl`.
+- When a speakerphone is plugged in while a camera's microphone listens, he changes over to it by himself.
 - `AGENT_MIC=plughw:2,0` picks a device, `AGENT_SPEECH=0` turns speech off.
 
 Check the sound card, microphone and recognition with `python3 jetson-native/check_speech.py` (stop the agent first; nothing moves). `--play` plays your voice back, `--volume 80` sets the microphone volume, and the agent uses it from then on.

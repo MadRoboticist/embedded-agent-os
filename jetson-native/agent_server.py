@@ -85,6 +85,7 @@ import sensors
 import alive
 import planner
 import speech
+import voice
 import update
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
@@ -365,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                         "custom": [{"say": k, "do": v} for k, v in sorted(robot_language.CUSTOM.items())]})
             return
         if path == "/api/speech/status":
-            self._json(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None})
+            self._json(dict(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None}, voice=voice.VOICE.state() if voice.VOICE else None))
             return
         if path == "/api/robot/status":
             svc = robot_service.SERVICE
@@ -494,6 +495,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/commands":
             self._commands(data)
+            return
+        if path == "/api/voice":
+            self._json(voice.VOICE.configure(data) if voice.VOICE else {"ok": False, "error": "His voice is not running."})
             return
         if path == "/api/speech":
             lis = speech.LISTENER
@@ -742,6 +746,7 @@ class Handler(BaseHTTPRequestHandler):
                                   conversation_title=saved.get("title"))
         except Exception as e:
             result["conversation_save_error"] = str(e)
+        voice.say(reply, typed=not data.get("heard"), anyway=True)
         self._json(result)
         return True
 
@@ -968,6 +973,7 @@ class Handler(BaseHTTPRequestHandler):
         elif result.get("overlays") and not behind:
             set_overlays(result["overlays"])
         if result.get("reply"):
+            voice.say(result["reply"], typed=not data.get("heard"))
             if is_active:
                 _remember_turn(text, result)
             try:
@@ -1913,6 +1919,7 @@ def stop_everything(reset_base=False, stand_still=False):
         estop = svc.others_moving() is not None
         svc.stop_all(by_controls=True)
     speech.stop()
+    voice.stop()
     robot_service.stop(reset_base)
     drive_to.stop()
     around.stop()
@@ -2128,6 +2135,7 @@ def _signal_shutdown(signum, frame):
     def _cleanup_and_exit():
         alive.stop()
         speech.stop()
+        voice.stop()
         robot_service.stop()
         drive_to.stop()
         around.stop()
@@ -2242,10 +2250,12 @@ def _seek_told(text):
     if motion_priority.held():
         trt_detector.pause_daemon()
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
+    voice.say(text)
 
 
 def _around_told(text):
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
+    voice.say(text)
 
 
 SEEK_FRAME, SEEK_WHY = [None], [""]
@@ -2457,6 +2467,11 @@ def _faces_slow():
     return motion_priority.held() or lora_trainer.training_busy() and not trt_detector.is_user_active()
 
 
+def _on_the_move():
+    svc = robot_service.SERVICE
+    return svc is not None and bool(svc.agent_moving() or svc.others_moving())
+
+
 def _ask_in_chat(text, face):
     """A question of his own about a face, in the conversation that is open. Returns where it is, or None: not now."""
     svc = robot_service.SERVICE
@@ -2464,6 +2479,7 @@ def _ask_in_chat(text, face):
     if chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and max(abs(wheels[0]), abs(wheels[1])) > 6:         # a stick at rest isn't quite 0
         return None
     conv, msg = conversation_store.append_assistant(None, text, {"source": "who is there", "face": face, "face_img": "face=" + face})
+    voice.say(text.split(" Say \"")[0], asks=True)          # he listens for the name then, see speech.py
     return [conv["id"], msg["id"]] if msg else None
 
 
@@ -2957,7 +2973,7 @@ def main():
             signal.signal(sig, _signal_shutdown)
         except Exception:
             pass
-    speech.start(PORT, robot_service.SERVICE, robot_plan_waiting)
+    speech.start(PORT, robot_service.SERVICE, robot_plan_waiting).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     update.confirm_later()
     update.look_for_updates()
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))
@@ -2968,6 +2984,7 @@ def main():
     finally:
         alive.stop()
         speech.stop()
+        voice.stop()
         robot_service.stop()
         drive_to.stop()
         around.stop()

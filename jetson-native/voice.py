@@ -1,0 +1,608 @@
+#!/usr/bin/env python3
+"""
+His voice: he says his answers out loud over a USB speaker, offline, with Piper.
+
+Does nothing until there is a USB sound card with a speaker and his voice is installed (Settings, Voice, "Get his voice").
+He says answers to what was spoken to him and what he tells by himself. Answers to typed messages only when that is switched on.
+
+He hears himself. So speech.py takes nothing that is heard meanwhile for an order, except "emergency stop", "Twisty stop"
+and his name, which also silences him. And he never says a sentence that would work as one of the two (see spoken()).
+
+Installing needs no password and changes nothing in the system: everything is in models/voice on the SSD. Piper needs a
+newer C library than Ubuntu 18.04 has. A private copy lies next to it and only Piper uses it, by being started through
+that copy's own loader.
+
+Environment: AGENT_SPEAKER names an ALSA device such as plughw:2,0.
+Python 3.6 compatible. Test: test_voice.py
+"""
+import glob
+import hashlib
+import json
+import os
+import platform
+import queue
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.request
+import wave
+
+import numpy as np
+
+import melody
+import rest
+import speech
+import weight_index
+
+DIR = os.path.join(weight_index.INDEX_ROOT, "models", "voice")
+SETTINGS = os.path.join(weight_index.INDEX_ROOT, "voice.json")
+MACHINE = platform.machine()
+
+_PIPER = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_%s.tar.gz"
+_VOICES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_GB-%s.tar.bz2"
+_UBUNTU = "http://ports.ubuntu.com/ubuntu-ports/pool/main/g/"
+# (address, sha256). What differs from these is not installed.
+PROGRAM = {
+    "aarch64": (_PIPER % "aarch64", "fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb"),
+    "x86_64": (_PIPER % "x86_64", "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992"),
+}
+LIBRARIES = {
+    "aarch64": [(_UBUNTU + "glibc/libc6_2.31-0ubuntu9_arm64.deb", "783130400addeedde4c32e020d8e6bb612d9c8296eea66c74f2f86cbc938c033"),
+                (_UBUNTU + "gcc-10/libstdc++6_10-20200411-0ubuntu1_arm64.deb", "bf29481e8373a4da958104daeaf32bb05fa405121a3aa0bbfbbd5d462725df3c"),
+                (_UBUNTU + "gcc-10/libgcc-s1_10-20200411-0ubuntu1_arm64.deb", "ac157ece7e0d41abf7c05309d8c85742f5f895a09c573add08152198390840ee")],
+}
+LOADER = "ld-linux-aarch64.so.1"
+PRIVATE = (LOADER, "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libstdc++.so.6", "libgcc_s.so.1")
+MODELS = {
+    "vctk-medium": "abafd35bdab0a72a3c6b947228ae3cccdf3624db83313c77d1abb5cbc75e1f64",
+    "alan-medium": "a48d4017da0f77668b27bed63fe6e04dd64c6397e1fadad4f460efb0ef7c9012",
+    "northern_english_male-medium": "2bb2c1e709f58c11f17c693b3b38f500e110e7f54f2651774ec48b8d41f12c55",
+}
+# id: (name, note, model, speaker in it, pace: more is slower)
+VOICES = {
+    "surrey": ("Surrey, deep", "Free to use, also in a business", "vctk-medium", 76, 1.4),
+    "surrey2": ("Surrey, lighter", "Free to use, also in a business", "vctk-medium", 95, 1.4),
+    "southern": ("Southern, lively", "Free to use, also in a business", "vctk-medium", 60, 1.4),
+    "midlands": ("Midlands, bright", "Free to use, also in a business", "vctk-medium", 69, 1.4),
+    "alan": ("Alan", "Private use only, not for a business", "alan-medium", None, 1.1),
+    "northern": ("Northern", "Free to use, also in a business", "northern_english_male-medium", None, 1.1),
+}
+ORDER = ["northern", "southern", "midlands", "surrey", "surrey2", "alan"]
+FIRST = "northern"
+# What he can be set to: (lowest, highest). pace and swing (rise and fall) in percent of the voice's own, pitch in semitones.
+TUNING = {"pace": (60, 160), "pitch": (-4, 8), "swing": (40, 260)}
+MANNERS = {"calm": {"pace": 100, "pitch": 0, "swing": 100}, "upbeat": {"pace": 120, "pitch": 1, "swing": 130},
+           "happy": {"pace": 120, "pitch": 3, "swing": 170}}
+
+LONGEST = 320           # characters of one answer. The rest is in the chat
+TAIL_S = 0.5            # his last word is still in the room and in the recognizer
+WARM_S = 180.0          # the program stays loaded this long after he spoke
+MAKE_S = 40.0           # for one sentence, while he trains
+LEAD_S = 0.25           # many speakerphones swallow the first moment
+ANSWER_S = 10.0         # after a question of his, a name counts without the wake word
+
+
+class Problem(Exception):
+    """Said to the user as it is."""
+
+
+# ------------------------------------------------------------- what he says
+
+_STOPS = re.compile(r"\b(?:stop|halt|freeze|whoa)\b", re.I)
+
+
+def spoken(text, wake):
+    """[sentences] to say for an answer in the chat. None of them can work as a stop when he hears himself."""
+    text = re.sub(r"```.*?(?:```|$)", " ", str(text or ""), flags=re.S)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"(?m)^\s*(?:[-*#>]+|\d+[.)])\s+", "", text)
+    text = text.replace(u"\u00b0", " degrees").replace("&", " and ").replace(u"\u2019", "'")
+    text = re.sub(u"[\u201c\u201d]", '"', text)
+    text = re.sub(r"[*_`#|<>~^{}\[\]\\]", " ", text)
+    text = re.sub(u"[^\\s!-~\u00a1-\u024f\u2013\u2014\u2026]", " ", text)        # emojis
+    # "emergency stop" works without his name, so he has other words for it.
+    text = re.sub(r"\b(?:emergency[\s-]*stop|e[\s-]*stop)\b", "safety brake", text, flags=re.I)
+    name = re.compile(r"\b%s\b" % r"\W+".join(re.escape(w) for w in wake.split()), re.I)
+    out, size = [], 0
+    for line in text.splitlines():
+        for s in re.split(r"(?<=[.!?\u2026])[\"')]*\s+", " ".join(line.split())):
+            s = s.strip(" -")
+            if not re.search(r"\w", s) or (name.search(s) and _STOPS.search(s)):
+                continue
+            if size + len(s) > LONGEST:
+                if not out:
+                    out.append(s[:LONGEST].rsplit(" ", 1)[0])
+                out.append("The rest is in the chat.")
+                return out
+            out.append(s)
+            size += len(s)
+    return out
+
+
+# ------------------------------------------------------------- the speaker
+
+def find_speaker(root="/proc/asound"):
+    """(ALSA device, name) of a USB sound card that can play, or None. One with a microphone too, a speakerphone, comes first."""
+    if os.environ.get("AGENT_SPEAKER"):
+        return os.environ["AGENT_SPEAKER"], os.environ["AGENT_SPEAKER"]
+    found = []
+    for card in glob.glob(os.path.join(root, "card[0-9]*")):
+        pcms = sorted(glob.glob(os.path.join(card, "pcm*p")))
+        if not pcms or not os.path.exists(os.path.join(card, "usbid")):
+            continue
+        try:
+            with open(os.path.join(pcms[0], "info")) as f:
+                info = f.read()
+        except (OSError, IOError):
+            continue            # unplugged just now
+        m = re.search(r"^name: *(.+)$", info, re.M)
+        num = int(re.search(r"(\d+)$", card).group(1))
+        dev = int(re.search(r"pcm(\d+)p$", pcms[0]).group(1))
+        found.append((not glob.glob(os.path.join(card, "pcm*c")), num, "plughw:%d,%d" % (num, dev), m.group(1).strip() if m else "USB speaker"))
+    return min(found)[2:] if found else None
+
+
+def open_up(device):
+    """The sound card's own volume all the way up and not muted. How loud he is, he does himself."""
+    card = speech._card(device)
+    for block in ("\n" + speech._out(["amixer", "-c", card])[1]).split("\nSimple mixer control ")[1:]:
+        m = re.match(r"'([^']+)'", block)
+        if m and re.search(r"^ .*Playback \d+ \[\d+%\]", block, re.M) and not re.search(r"mic|sidetone|capture", m.group(1), re.I):
+            speech._out(["amixer", "-c", card, "sset", m.group(1), "playback", "100%", "unmute"])
+
+
+def play(device, rate):
+    return subprocess.Popen(["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate)],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+# ------------------------------------------------------------- installing
+
+def _model_file(model):
+    return os.path.join(DIR, model, "en_GB-%s.onnx" % model)
+
+
+def installed(which):
+    return os.path.isfile(os.path.join(DIR, "piper", "piper")) and os.path.isfile(_model_file(VOICES[which][2]) + ".json")
+
+
+def fetch(url, sha, path, told):
+    """Download with a check. told(bytes so far)"""
+    h, n = hashlib.sha256(), 0
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(path, "wb") as f:
+            while True:
+                part = r.read(1 << 17)
+                if not part:
+                    break
+                f.write(part)
+                h.update(part)
+                n += len(part)
+                told(n)
+    except (OSError, IOError) as e:
+        if getattr(e, "errno", None) == 28:
+            raise Problem("There is no room for it on the SSD.")
+        raise Problem("The download failed. Is he on the internet? (%s)" % str(e)[:80])
+    if h.hexdigest() != sha:
+        raise Problem("The download arrived damaged or changed, so it was thrown away. Try again.")
+
+
+def _unpack(path, into, wanted):
+    """Files of the archive for which wanted(name) gives a relative path."""
+    with tarfile.open(path) as t:
+        for m in t:
+            to = wanted(m.name)
+            if not to or to.startswith("/") or ".." in to.split("/"):
+                continue
+            at = os.path.join(into, to)
+            if m.issym():
+                if "/" in m.linkname or not os.path.isdir(os.path.dirname(at)):
+                    continue
+                os.symlink(m.linkname, at)
+            elif m.isfile():
+                if not os.path.isdir(os.path.dirname(at)):
+                    os.makedirs(os.path.dirname(at))
+                with t.extractfile(m) as src, open(at, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                os.chmod(at, 0o755 if m.mode & 0o100 else 0o644)
+
+
+def install(which, told=lambda text: None):
+    """Download what this voice still needs. Nothing half done stays behind. Raises Problem."""
+    if MACHINE not in PROGRAM:
+        raise Problem("There is no voice for this kind of computer (%s)." % MACHINE)
+    model = VOICES[which][2]
+    if not os.path.isdir(DIR):
+        os.makedirs(DIR)
+    tmp = tempfile.mkdtemp(prefix=".new-", dir=DIR)
+    try:
+        if not os.path.isfile(os.path.join(DIR, "piper", "piper")):
+            got = os.path.join(tmp, "a")
+            fetch(PROGRAM[MACHINE][0], PROGRAM[MACHINE][1], got, lambda n: told("Program, %d MB" % (n >> 20)))
+            new = os.path.join(tmp, "piper")
+            _unpack(got, tmp, lambda n: n if n.startswith("piper/") else None)
+            for url, sha in LIBRARIES.get(MACHINE, ()):
+                fetch(url, sha, got, lambda n: told("Its libraries"))
+                if subprocess.call(["dpkg-deb", "-x", got, os.path.join(tmp, "sys")]):
+                    raise Problem("Could not unpack its libraries.")
+            if LIBRARIES.get(MACHINE):
+                os.mkdir(os.path.join(new, "lib"))
+                for name in PRIVATE:
+                    hits = [p for d in ("lib", "usr/lib") for p in glob.glob(os.path.join(tmp, "sys", d, "aarch64-linux-gnu", name))]
+                    if not hits:
+                        raise Problem("Its libraries are not complete: %s is missing." % name)
+                    shutil.copy(hits[0], os.path.join(new, "lib", name))
+                os.chmod(os.path.join(new, "lib", LOADER), 0o755)
+            shutil.rmtree(os.path.join(DIR, "piper"), ignore_errors=True)
+            os.rename(new, os.path.join(DIR, "piper"))
+        if not os.path.isfile(_model_file(model) + ".json"):
+            got = os.path.join(tmp, "m")
+            fetch(_VOICES % model, MODELS[model], got, lambda n: told("Voice, %d MB" % (n >> 20)))
+            told("Unpacking")
+            base = "en_GB-%s.onnx" % model
+            _unpack(got, os.path.join(tmp, "v"), lambda n: os.path.basename(n) if os.path.basename(n) in (base, base + ".json", "MODEL_CARD") else None)
+            shutil.rmtree(os.path.join(DIR, model), ignore_errors=True)
+            os.rename(os.path.join(tmp, "v"), os.path.join(DIR, model))
+    except (OSError, IOError, tarfile.TarError) as e:
+        raise Problem("There is no room for it on the SSD." if getattr(e, "errno", None) == 28 else "Could not install his voice: %s" % str(e)[:120])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def program(which, pace_percent=100):
+    """The command that turns lines of JSON into sound files."""
+    name, note, model, speaker, pace = VOICES[which]
+    home = os.path.join(DIR, "piper")
+    cmd = [os.path.join(home, "piper")]
+    if os.path.isdir(os.path.join(home, "lib")):
+        cmd = [os.path.join(home, "lib", LOADER), "--library-path", os.path.join(home, "lib") + ":" + home] + cmd
+    cmd += ["-q", "--json-input", "--model", _model_file(model), "--espeak_data", os.path.join(home, "espeak-ng-data")]
+    cmd += ["--length_scale", "%.2f" % (pace * 100.0 / pace_percent)]
+    # One core stays free for driving him, whatever he has to say.
+    return ["nice", "-n", "5"] + (["taskset", "-c", "1-3"] if os.cpu_count() == 4 else []) + cmd
+
+
+class Maker(object):
+    """The program, loaded once for many sentences."""
+
+    def __init__(self, which, pace=100):
+        self.which, self.speaker = (which, pace), VOICES[which][3]
+        self.dir = tempfile.mkdtemp(prefix="twisty-voice-", dir="/dev/shm" if os.access("/dev/shm", os.W_OK) else None)
+        self._n, self._done = 0, queue.Queue()
+        self._err = open(os.path.join(self.dir, "err"), "w+b")
+        self._proc = subprocess.Popen(program(which, pace), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._err, cwd=self.dir)
+        t = threading.Thread(target=self._read, name="voice-maker")
+        t.daemon = True
+        t.start()
+
+    def _read(self):
+        for line in self._proc.stdout:
+            self._done.put(line.decode("utf-8", "replace").strip())
+        self._done.put(None)
+
+    def begin(self, sentence):
+        """Returns the file it will be in. They come in the order they were begun."""
+        self._n += 1
+        path = os.path.join(self.dir, "%d.wav" % self._n)
+        job = {"text": sentence, "output_file": path}
+        if self.speaker is not None:
+            job["speaker_id"] = self.speaker
+        try:
+            self._proc.stdin.write((json.dumps(job) + "\n").encode("utf-8"))
+            self._proc.stdin.flush()
+        except (OSError, IOError, ValueError):
+            pass                # wait() tells
+        return path
+
+    def wait(self, path):
+        """(rate, sound) of this file. Drops those before it that nobody wants any more."""
+        end = time.monotonic() + MAKE_S
+        while True:
+            try:
+                got = self._done.get(timeout=max(0.01, end - time.monotonic()))
+            except queue.Empty:
+                raise Problem("His voice takes too long. He may be short of memory.")
+            if got is None:
+                self._err.seek(0)
+                why = self._err.read()[-300:].decode("utf-8", "replace").strip().splitlines()
+                raise Problem("The voice program stopped%s" % (": " + why[-1][-120:] if why else "."))
+            try:
+                if got == path:
+                    with wave.open(path) as w:
+                        return w.getframerate(), w.readframes(w.getnframes())
+            except (OSError, IOError, EOFError, wave.Error) as e:
+                raise Problem("The voice program made no sound (%s)" % e)
+            finally:
+                try:
+                    os.remove(got)
+                except OSError:
+                    pass
+
+    def alive(self):
+        return self._proc.poll() is None
+
+    def close(self):
+        self._proc.kill()
+        self._proc.wait()
+        for f in (self._proc.stdin, self._err):
+            try:
+                f.close()
+            except (OSError, IOError):
+                pass
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+# ------------------------------------------------------------- he speaks
+
+class Voice(object):
+    def __init__(self, wake=lambda: speech.WAKE, maker=Maker, player=play, find=find_speaker, ready=installed, moving=lambda: False):
+        self._wake, self._make, self._player, self._find, self._ready = wake, maker, player, find, ready
+        self._moving = moving
+        self._lock = threading.Lock()
+        self._todo = queue.Queue(6)
+        self._quit = threading.Event()
+        self._maker, self._proc = None, None
+        self._round = 0                 # goes up when he is silenced
+        self._busy, self._end = False, -99.0
+        self._asked = -99.0
+        self.words = ""                 # what he is saying, in small letters
+        self.speaker, self.note, self.getting = None, "", ""
+        self._thread = None
+        self.set = {"on": True, "volume": 70, "voice": FIRST, "typed": False}
+        self.set.update(MANNERS["happy"])
+        try:
+            with open(SETTINGS) as f:
+                got = json.load(f)
+            self.set.update((k, got[k]) for k in ("on", "typed") if isinstance(got.get(k), bool))
+            if got.get("voice") in VOICES:
+                self.set["voice"] = got["voice"]
+            self.set.update((k, got[k]) for k, (lo, hi) in TUNING.items() if type(got.get(k)) is int and lo <= got[k] <= hi)
+            if type(got.get("volume")) is int and 0 < got["volume"] <= 100:
+                self.set["volume"] = got["volume"]
+        except (OSError, IOError, ValueError, AttributeError):
+            pass
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="voice")
+        self._thread.daemon = True
+        self._thread.start()
+        return self
+
+    def stop(self, wait_s=2.0):
+        self._quit.set()
+        self.hush()
+        if self._thread is not None:
+            self._thread.join(wait_s)
+
+    # ------------------------------------------------------------- used by others
+
+    def say(self, text, typed=False, asks=False, anyway=False):
+        """Say it as soon as he is done with what he is saying. typed: it answers a typed message.
+        asks: he wants to know a name. anyway: even while he sleeps."""
+        if not self.set["on"] or (typed and not self.set["typed"]) or (rest.asleep() and not anyway) or self._quit.is_set() \
+                or self.speaker is None or not self._ready(self.set["voice"]):
+            return False
+        lines = spoken(text, self._wake())
+        if not lines:
+            return False
+        try:
+            self._todo.put_nowait((self._round, lines, asks))
+        except queue.Full:
+            return False
+        return True
+
+    def hush(self):
+        """Be quiet now, and forget what he still wanted to say."""
+        with self._lock:
+            self._round += 1
+            proc = self._proc
+        self._asked = -99.0
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def speaking(self):
+        """Whether what the microphone hears may be himself."""
+        return self._busy or time.monotonic() - self._end < TAIL_S
+
+    def busy(self):
+        return self._busy
+
+    def expects(self):
+        """Whether he has just asked somebody for a name."""
+        return not self._busy and time.monotonic() - self._asked < ANSWER_S
+
+    def warm(self):
+        """Somebody talks to him: load the program already, so that the answer comes sooner."""
+        try:
+            self._todo.put_nowait((self._round, [], False))
+        except queue.Full:
+            pass
+
+    def state(self):
+        return dict(self.set, speaker=self.speaker[1] if self.speaker else None, ready=self._ready(self.set["voice"]), speaking=self._busy,
+                    note=self.note, getting=self.getting, manner=next((m for m in MANNERS if all(self.set[k] == v for k, v in MANNERS[m].items())), ""),
+                    voices=[{"id": k, "name": VOICES[k][0], "note": VOICES[k][1], "here": self._ready(k)} for k in ORDER])
+
+    def configure(self, data):
+        """From the page: on, typed, volume, voice, manner or its parts (TUNING); get downloads the chosen voice, test lets him speak."""
+        new = dict(self.set)
+        for k in ("on", "typed"):
+            if k in data:
+                new[k] = data[k] is True
+        if "volume" in data:
+            v = data["volume"]
+            if type(v) is not int or not 0 < v <= 100:
+                return {"ok": False, "error": "The volume must be from 1 to 100."}
+            new["volume"] = v
+        if "voice" in data:
+            if data["voice"] not in VOICES:
+                return {"ok": False, "error": "There is no such voice."}
+            new["voice"] = data["voice"]
+        if "manner" in data:
+            if data["manner"] not in MANNERS:
+                return {"ok": False, "error": "He can be calm, upbeat or happy."}
+            new.update(MANNERS[data["manner"]])
+        for k, (lo, hi) in TUNING.items():
+            if k in data:
+                if type(data[k]) is not int or not lo <= data[k] <= hi:
+                    return {"ok": False, "error": "That must be from %d to %d." % (lo, hi)}
+                new[k] = data[k]
+        if new != self.set:
+            if not new["on"] or new["voice"] != self.set["voice"]:
+                self.hush()
+            self.set = new
+            try:
+                with open(SETTINGS + ".tmp", "w") as f:
+                    json.dump(new, f)
+                os.replace(SETTINGS + ".tmp", SETTINGS)
+            except (OSError, IOError) as e:
+                return {"ok": False, "error": "Could not save the setting: %s" % e}
+        if data.get("get") is True and not self._ready(new["voice"]):
+            with self._lock:
+                if self.getting:
+                    return {"ok": False, "error": "He is already downloading."}
+                self.getting = "Starting"
+            t = threading.Thread(target=self._get, args=(new["voice"],), name="voice-install")
+            t.daemon = True
+            t.start()
+        if data.get("test") is True:
+            self.hush()
+            if not self.say("Good day. %s at your service." % self._wake().title(), anyway=True):
+                return {"ok": False, "error": "He can't speak now: " + ("switch \"Speak\" on first." if not new["on"] else "there is no USB speaker." if self.speaker is None
+                                                                       else "this voice is not on him yet.")}
+        return {"ok": True}
+
+    def _get(self, which):
+        def told(text):
+            self.getting = text
+        try:
+            install(which, told)
+            self.note = ""
+            print("[voice] installed %s" % which)
+        except Problem as e:
+            self.note = str(e)
+        except Exception as e:
+            self.note = "Could not install his voice: %s" % str(e)[:120]
+        self.getting = ""
+        if not self.note and self.set["voice"] == which:
+            self.say("Good day. %s at your service." % self._wake().title(), anyway=True)
+
+    # ------------------------------------------------------------- his thread
+
+    def _drop(self):
+        if self._maker is not None:
+            self._maker.close()
+            self._maker = None
+
+    def _run(self):
+        used, looked, known = 0.0, -99.0, None
+        while not self._quit.is_set():
+            now = time.monotonic()
+            if now - looked > speech.SCAN_S:
+                looked, self.speaker = now, self._find()
+                if self.speaker and self.speaker != known and self.set["on"]:
+                    open_up(self.speaker[0])
+                    known = self.speaker
+                elif not self.speaker:
+                    known = None
+            if self._maker is not None and (now - used > WARM_S or not self.set["on"] or self.speaker is None or rest.asleep()):
+                self._drop()
+            try:
+                item = self._todo.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item[0] != self._round or not self.set["on"] or self.speaker is None or not self._ready(self.set["voice"]):
+                continue
+            try:
+                if self._maker is not None and (self._maker.which != (self.set["voice"], self.set["pace"]) or not self._maker.alive()):
+                    self._drop()
+                if self._maker is None:
+                    self._maker = self._make(self.set["voice"], self.set["pace"])
+                if item[1]:
+                    self._speak(*item)
+                    self.note = ""
+            except Problem as e:
+                self.note = str(e)
+                print("[voice] %s" % e)
+                self._drop()
+            except Exception as e:
+                self.note = "His voice failed: %s" % str(e)[:120]
+                print("[voice] %s" % self.note)
+                self._drop()
+            used = time.monotonic()
+        self._drop()
+
+    def _speak(self, turn, lines, asks):
+        files = [self._maker.begin(s) for s in lines]
+        try:
+            for i, path in enumerate(files):
+                if turn != self._round or i and self._moving():        # he hears orders better when he is quiet
+                    return              # the files are dropped by the next wait()
+                rate, sound = self._maker.wait(path)
+                try:
+                    sound = melody.shape(sound, rate, self.set["pitch"], self.set["swing"] / 100.0)
+                except Exception as e:          # then he says it in the voice's own melody
+                    print("[voice] melody: %s" % e)
+                with self._lock:
+                    if turn != self._round:
+                        return
+                    # words before busy: who hears him speak wants to know what he says
+                    self.words = " ".join(lines).lower()
+                    self._busy = True
+                    proc = self._proc = self._player(self.speaker[0], rate)
+                sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
+                if i == 0:
+                    sound = b"\0\0" * int(rate * LEAD_S) + sound
+                why = b""
+                try:
+                    why = proc.communicate(sound + b"\0\0" * int(rate * 0.2), timeout=len(sound) / 2.0 / rate + 5.0)[1] or b""
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    why = b"it hangs"
+                finally:
+                    with self._lock:
+                        self._proc = None
+                if turn != self._round:
+                    return
+                if proc.returncode:
+                    why = why.decode("utf-8", "replace").strip()
+                    raise Problem("Another program is using the speaker." if "busy" in why else "The speaker did not play%s" % (": " + why.splitlines()[-1][-100:] if why else "."))
+            if asks:
+                self._asked = time.monotonic()
+        finally:
+            self._end = time.monotonic()
+            self._busy = False
+
+
+VOICE = None
+
+
+def start(wake, moving):
+    """wake() is his name at the moment, moving() whether anything drives him."""
+    global VOICE
+    if VOICE is None:
+        VOICE = Voice(wake, moving=moving).start()
+    return VOICE
+
+
+def stop():
+    if VOICE is not None:
+        VOICE.stop()
+
+
+def say(text, **how):
+    """Never in the way of what he does: whatever goes wrong here, he only stays silent."""
+    try:
+        return VOICE is not None and VOICE.say(text, **how)
+    except Exception as e:
+        print("[voice] %s" % e)
+        return False

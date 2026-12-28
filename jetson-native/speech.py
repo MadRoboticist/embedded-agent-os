@@ -14,6 +14,8 @@ motion, and it can be corrected or excluded from training on the chat message af
                      over. "stop" without the wake word does nothing
   "emergency stop"   without the wake word, always
 
+While he speaks himself (voice.py), only those two and his name count, and each of them silences him.
+
 While he sleeps (rest.py), besides those two only "Twisty, wake up" counts.
 
 Each sentence is recognized twice: with the open vocabulary, and with only the words used in
@@ -205,6 +207,11 @@ def mic_trouble(why):
     return "The microphone stopped: %s. Trying again." % why.splitlines()[-1][:100]
 
 
+_QUIET = re.compile(r"^(?:be |please be |just be )?(?:quiet|silent|silence|hush|shush|shut up|stop talking|enough)(?: please| now)?$")
+_TELLS = re.compile(r"\b(?:my name is|my name's|call me) \w.*$")
+_NAMED = re.compile(r"^(?:my name is|my name's|call me) \w|^(?:i'm|i am) \w+(?: \w+)?$|^(?:yes|yeah|yep|no|nope)$")
+
+
 class Recognizer(object):
     """Open vocabulary while the sentence runs, then a second pass with command words only."""
 
@@ -224,8 +231,20 @@ class Recognizer(object):
         self._open.SetWords(True)
         self._commands = vosk.KaldiRecognizer(model, RATE, json.dumps(phrases + list(extra)))
         self._commands.SetWords(True)
+        # While he speaks himself: only these, which it picks out of his voice far better.
+        self._only = vosk.KaldiRecognizer(model, RATE, json.dumps(["emergency stop", wake + " stop", wake, wake + " at", wake + " what", "emergency", "stopped", "stop", "[unk]"]))
         self._audio = bytearray()
         self._last = ""
+
+    def stop_words(self, data, begin=False):
+        """"emergency stop", the wake word with "stop", or "" in what is heard while he speaks."""
+        if begin:
+            self._only.Reset()
+        if self._only.AcceptWaveform(data):
+            text = json.loads(self._only.Result()).get("text", "")
+        else:
+            text = json.loads(self._only.PartialResult()).get("partial", "")
+        return "emergency stop" if "emergency stop" in text else self._wake + " stop" if self._wake + " stop" in text else ""
 
     def _command_pass(self, audio):
         self._commands.AcceptWaveform(audio)
@@ -305,6 +324,11 @@ class Listener(object):
         self._reload = False
         self._item = None               # the last sentence meant for the robot
         self._ids = int(time.time())    # so that a page left open does not mix up items after a restart
+        self.voice = None               # see voice.py
+        self._over = False              # he spoke during this sentence
+        self._quiet = False             # and was told to stop
+        self._own, self._tail = "", []  # what was heard until his last word, and the sound since then
+        self._cut = False               # and somebody said his name over it: what comes before that is himself
         self.mic = None
         self.level = 0
         self.heard = ""
@@ -408,7 +432,8 @@ class Listener(object):
             said = m[1]
         elif c:
             said = " ".join(c[1]) if clean else after
-        elif attentive or (self._waiting() and robot_language.answer(text) is not None):
+        elif attentive or (self._waiting() and robot_language.answer(text) is not None) or \
+                (self.voice is not None and self.voice.expects() and _NAMED.match(text) and not _is_command(text)):
             said = text
         else:
             self._missed = text
@@ -420,6 +445,8 @@ class Listener(object):
                 said = alone
         if m and wake_word.about_him(m[0]) and _is_command(said):
             said = text                 # "why did twisty turn left" is a question, not a command
+        if self.voice is not None:
+            self.voice.warm()
         if not said:
             self._attention = now + ATTENTION_S
             self._did("name", text)
@@ -591,7 +618,7 @@ class Listener(object):
         if item:
             item["age"] = round(time.monotonic() - item.pop("at"), 1)
         return {"on": self.on, "mic": self.mic, "level": self.level, "heard": self.heard, "note": self.note,
-                "state": self.state, "talking": "" if rest.asleep() else self.talking, "result": self.result, "asleep": rest.asleep(),
+                "state": self.state, "talking": "" if rest.asleep() else self.talking, "result": self.result, "asleep": rest.asleep(), "speaking": self.voice is not None and self.voice.speaking(),
                 "ago": round(time.monotonic() - self._result_at, 1) if self.result else None,
                 "wake": self.wake, "take": robot_language.TAKE[0], "auto": self.auto, "item": item}
 
@@ -661,9 +688,15 @@ class Listener(object):
         self.note, self.state = "", "listening"
         self._acted = False
         self._loud_at = time.monotonic()
+        self._over = self._cut = self._quiet = False
         recognizer.reset()
+        looked = time.monotonic()
         try:
             while self.on and not self._reload and not self._quit.is_set():
+                if time.monotonic() - looked > SCAN_S:
+                    looked, better = time.monotonic(), find_mic()
+                    if better is not None and better[0] != device:
+                        return              # a speakerphone was plugged in, and this is a camera's microphone
                 data = proc.stdout.read(CHUNK)
                 if len(data) < CHUNK:
                     why = proc.stderr.read().decode("utf-8", "replace").strip()
@@ -681,6 +714,44 @@ class Listener(object):
                 proc.stdout.close()
                 proc.stderr.close()
 
+    def _over_him(self, got):
+        """What is heard while he speaks is mostly himself."""
+        texts = got[1:3] if got[0] == "final" else got[1:2]
+        for text in texts:
+            self.partial(text)
+            if self._stops(text):
+                self._quiet = True          # also when he doesn't move: then it means his talking
+            if self._acted or self._quiet:
+                self.voice.hush()
+                self._cut = False
+            elif not self._cut and self.wake not in self.voice.words and self._named(text):
+                self.voice.hush()
+                self._cut = True
+        if got[0] == "final":
+            m = _TELLS.search(got[1]) if self.voice.expects() else None
+            if self._cut and not self._acted:
+                self._cut_in(got)
+            elif m and not self._acted and not self._quiet:
+                self.final(m.group(0))      # an answer that came quickly, right after his question
+            self._acted = self._quiet = False
+
+    def _named(self, text):
+        """The words from his name on, if it was said exactly."""
+        m = re.search(r"\b%s\b.*" % re.escape(self.wake), text)
+        return m.group(0) if m else ""
+
+    def _cut_in(self, got):
+        """The end of a sentence that began while he spoke."""
+        self._cut, self.talking = False, ""
+        text = self._named(got[1])
+        said = text[len(self.wake):].strip()
+        if _QUIET.match(said):
+            self._did("quiet", said)
+        else:
+            # The pass with command words makes orders of what is half drowned in his voice. So it has no say here,
+            # and when only his name came through, the rest has to be said again.
+            self.final(text or self.wake)
+
     def _chunk(self, data, recognizer):
         samples = array.array("h", data)
         peak = max(max(samples), -min(samples))
@@ -693,6 +764,37 @@ class Listener(object):
         elif now - self._loud_at > SILENT_S:
             self.note = "No sound from the sound card. Is the microphone plugged in?"
         got = recognizer.feed(data)
+        if self.voice is not None and self.voice.speaking():
+            begin = not self._over
+            if begin:
+                self._over, self._attention, self.talking = True, 0.0, ""
+            self._over_him(("partial", recognizer.stop_words(data, begin)))
+            if self.voice.busy():
+                self._tail, self._own = [], got[1] if got[0] == "partial" else ""
+            else:
+                self._tail.append(data)
+                if got[0] == "final":
+                    self._own = ""
+            self._over_him(got)
+            return
+        if self._over:
+            self._over_him(("partial", recognizer.stop_words(data)))
+            new = got[1].split()[len(self._own.split()):]
+            if self._cut or self._quiet or self._acted or any(w not in self.voice.words for w in new):
+                self._over_him(got)         # somebody talks since before he was done: to the end of the sentence
+                if got[0] == "final":
+                    self._over = False
+                return
+            # Only himself until now. What came after his last word is heard again, without him before it.
+            self._over = False
+            recognizer.reset()
+            for part in self._tail + [data]:
+                self._heard(recognizer.feed(part))
+            self._tail = []
+            return
+        self._heard(got)
+
+    def _heard(self, got):
         self.talking = got[1] if got[0] == "partial" else ""
         if got[0] == "final":
             self.final(*got[1:])
