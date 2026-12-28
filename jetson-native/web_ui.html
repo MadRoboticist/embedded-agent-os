@@ -651,12 +651,17 @@ body.help-open .wrap { display: none; }
         <div class="setrow"><label for="laserFlip">Mounted upside down</label><input type="checkbox" id="laserFlip" onchange="mapPost({action: 'laser', flip: this.checked})"></div>
       </div>
       <div class="setcard" id="mapCard" style="display:none;"></div>
+      <div class="setcard" id="mapThings">
+        <div class="row" style="margin:0;"><strong style="flex:1;">Things on this map</strong><button class="mini" onclick="mapAdd()">Add a thing</button></div>
+        <div class="small" id="mapNone" style="display:none;">None yet. He names things when he stands, or you add them.</div>
+        <div id="mapList"></div>
+      </div>
       <div class="setcard" id="mapMaps">
         <div class="setrow"><label for="mapPickMap">Map he uses<span class="small" id="mapAbout"></span></label><select id="mapPickMap" onchange="mapOpen(this.value)"></select></div>
         <div class="setrow"><label for="mapMapping">Mapping<span class="small">He adds what he sees while he moves, and names things when he stands. Only you begin a new map. Off: he only looks where he is</span></label><input type="checkbox" id="mapMapping" onchange="mapPost({action: 'map', do: 'mapping', on: this.checked})"></div>
         <div id="mapAsk" style="display:none; margin-top:8px;"></div>
         <div class="small" id="mapBetter" style="display:none;"></div>
-        <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
+        <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="if (confirm('Forget everything on the map he uses now and start it over from where he stands?')) mapPost({action: 'clear'})">Start over</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
         <div id="mapGone" style="display:none; margin-top:10px;"></div>
       </div>
       <div class="setcard" id="mapShare" style="display:none;">
@@ -666,8 +671,6 @@ body.help-open .wrap { display: none; }
           <div class="small">Each press sends one photo and the names on your maps to the AI of your Base44 app, and uses its credits. He keeps the answer and doesn&rsquo;t ask about the same view again.</div>
           <div id="mapGuess"></div></div>
       </div>
-      <div id="mapList"></div>
-      <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapAdd()">Add a thing</button><button class="mini" onclick="simPost({action: 'world', to: 'known'}).then(function() { simChoose('sim'); })">Practice in this map</button><button class="mini" onclick="if (confirm('Forget everything on his map and start over from where he stands?')) mapPost({action: 'clear'})">Start over</button></div>
     </div>
     <div id="simPanel">
     <div class="small" style="margin-top:6px;">This is a simulator. Nothing here moves the real Twisty. Tap the floor or say where to go, and he finds his way around things.</div>
@@ -683,7 +686,7 @@ body.help-open .wrap { display: none; }
       </div>
       <div class="robotSlide"><label class="small" for="simDial">Speed <span id="simDialVal">5</span> of 14</label><input id="simDial" type="range" min="0" max="14" step="1" value="5" oninput="document.getElementById('simDialVal').innerText = this.value" onchange="simPost({action: 'dial', dial: +this.value})"></div>
     </div>
-    <div class="setrow"><label for="simWorld">He practices in</label><select id="simWorld" onchange="simTrail = []; simPost(this.value.length > 20 ? {action: 'world', to: 'map', id: this.value} : {action: 'world', to: this.value})"><option value="room">a made-up room</option><option value="known">the world on his map</option></select></div>
+    <div class="setrow"><label for="simWorld">He practices in</label><select id="simWorld" onchange="simTrail = []; simPost(this.value.length > 20 ? {action: 'world', to: 'map', id: this.value} : {action: 'world', to: this.value})"><option value="room">a made-up room</option><option value="known">the map he uses</option></select></div>
     <div id="simRoom"></div>
     <div class="row" style="justify-content:flex-end;"><button class="mini" onclick="simTrail = []; simPost({action: 'reset'})">Back to the start</button></div>
     </div>
@@ -5261,6 +5264,7 @@ function senseUpdate(st) {
 function mapRows(st) {
   var box = document.getElementById('mapList');
   box.innerHTML = '';
+  document.getElementById('mapNone').style.display = st.things.length ? 'none' : '';
   st.things.forEach(function(t) {
     var b = document.createElement('button'), a = document.createElement('span'), c = document.createElement('span');
     a.innerText = t.name; c.className = 'small';
