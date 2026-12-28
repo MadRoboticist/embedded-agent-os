@@ -277,6 +277,25 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 .robotSlide label { flex: 0 0 120px; }
 #settings, #sim, #peoplePane { display: none; }
 #simView { position: relative; }
+#place { display: none; position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 55; background: #0d1014; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; box-sizing: border-box; }
+#place.open { display: block; }
+#placeIn { max-width: 1040px; margin: 0 auto; }
+#placeBody { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; align-items: start; margin-top: 8px; }
+@media (max-width: 760px) { #placeBody { grid-template-columns: minmax(0, 1fr); } }
+#placeView { position: relative; height: 60vh; border-radius: 10px; overflow: hidden; background: #12151a; }
+@media (max-width: 760px) { #placeView { height: 42vh; } }
+#placeCanvas, #placeMarks { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+#placeMarks { touch-action: none; user-select: none; -webkit-user-select: none; }
+#placeMarks text { font: 12px sans-serif; fill: #e6edf3; paint-order: stroke; stroke: #0d1014; stroke-width: 3px; pointer-events: none; }
+#placeMarks .grab { cursor: grab; }
+#placeViews { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; }
+#placeViews button.on, #placeList button.on { background: #2b4a6b; }
+#placeList { display: flex; flex-wrap: wrap; gap: 6px; }
+#placeList button { padding: 8px 12px; }
+#placePic { display: block; width: 100%; max-height: 34vh; object-fit: contain; background: #000; border-radius: 8px; margin: 6px 0; }
+#placeFoot { position: sticky; bottom: 0; padding: 8px 0; background: #12161b; }
+@media (max-width: 760px) { #placePic { max-height: 20vh; } }
+#placeNote.err { color: #ff9b9b; }
 #simCanvas { display: block; width: 100%; height: 46vh; border-radius: 10px; background: #0d1014; touch-action: none; cursor: grab; }
 #mapWay { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
 #simView.drive #mapWay { bottom: 176px; }
@@ -409,6 +428,16 @@ body.help-open .wrap { display: none; }
   </div>
   <div id="helpList"></div>
 </div>
+<div id="place" role="dialog" aria-label="His cameras and sensors"><div id="placeIn">
+  <div class="row" style="margin:0;"><strong style="flex:1;">His cameras and sensors</strong><button class="mini" onclick="placeOpen(false)">Close</button></div>
+  <div class="small" style="margin:4px 0 8px;">Drag a dot to where the sensor sits on him, and the small ring at the end of its line to where it points. Or type the numbers. Nothing changes until you save.</div>
+  <div id="placeList"></div>
+  <div id="placeBody">
+    <div id="placeView"><canvas id="placeCanvas"></canvas><svg id="placeMarks"></svg>
+      <div id="placeViews"><button class="mini" data-v="side">Side</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="behind">Behind</button></div></div>
+    <div id="placeCard" class="setcard" style="margin:0;"></div>
+  </div>
+</div></div>
 <div class="wrap">
 <div class="left">
   <div class="video">
@@ -661,9 +690,7 @@ body.help-open .wrap { display: none; }
       <div class="small" id="mapClose"></div>
       <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Red posts show what it measures. It does not stop him or steer him yet</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
       <div id="laserSet" style="display:none;">
-        <div class="robotSlide"><label class="small" for="laserTurn">Turned <span id="laserTurnVal">0</span>°</label><input id="laserTurn" type="range" min="-180" max="180" step="1" value="0" oninput="document.getElementById('laserTurnVal').innerText = this.value" onchange="mapPost({action: 'laser', turn: +this.value})"></div>
-        <div class="setrow"><label for="laserAhead">Inches in front of the big wheels’ axle<span class="small">Less than 0 is behind it</span></label><input type="number" step="any" id="laserAhead" onchange="if (this.value !== '') mapPost({action: 'laser', ahead: this.value * 0.0254})"></div>
-        <div class="setrow"><label for="laserFlip">Mounted upside down</label><input type="checkbox" id="laserFlip" onchange="mapPost({action: 'laser', flip: this.checked})"></div>
+        <div class="setrow"><label>Where it sits on him</label><button class="mini" onclick="placeOpen(true, 'lidar')">Place it</button></div>
       </div>
       <div class="setcard" id="mapCard" style="display:none;"></div>
       <div class="setcard" id="mapThings">
@@ -710,6 +737,7 @@ body.help-open .wrap { display: none; }
       <strong>His measurements</strong>
       <div class="small">Estimates come from your photo. Measure him and type the real numbers. Empty a field to go back to the estimate.</div>
       <div class="setrow"><label for="simTow">Tow post with the TX1 tray is on him<span class="small">He keeps room for it behind him and when he turns</span></label><input type="checkbox" id="simTow" onchange="simPost({action: 'attach', on: this.checked})"></div>
+      <div class="setrow"><label>Cameras and sensors<span class="small">Where they sit on him and where they point</span></label><button class="mini good" onclick="placeOpen(true)">Place them</button></div>
       <div id="simFields"></div>
     </div>
   </div>
@@ -773,6 +801,7 @@ body.help-open .wrap { display: none; }
     </div>
     <div class="setcard">
       <strong>Camera</strong>
+      <div class="setrow"><label>Cameras and sensors<span class="small">Add one, or set where they sit on him</span></label><button class="mini good" onclick="placeOpen(true)">Place them</button></div>
       <div class="setrow" id="cameraRow"><label for="cameraPick">Use</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
       <div id="secondRows" style="display:none;">
         <div class="setrow"><label for="secondPick">Second camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
@@ -1201,9 +1230,9 @@ function cameraLoad() {
     document.getElementById('cameraRow').style.display = s.cameras.length ? '' : 'none';
   }).catch(function() {});
 }
-var camSecond = false;
+var camSecond = '', camExtra = [];      // "", "second" or "third": which one is shown; and which others have a picture
 function secondShow(s) {
-  var c = s.second, pick = document.getElementById('secondPick'), others = s.cameras.filter(function(x) { return x.id !== s.camera; });
+  var c = s.second, pick = document.getElementById('secondPick'), others = s.cameras.filter(function(x) { return x.id !== s.camera && !(s.third && s.third.camera === x.id); });
   document.getElementById('secondRows').style.display = c && (others.length || c.live) ? '' : 'none';
   simBehind = !!(c && c.points === 'back');
   if (!c) return;
@@ -1216,8 +1245,9 @@ function secondShow(s) {
   document.getElementById('secondNote').innerText = c.live ? 'Working: ' + (c.name || 'camera') : c.camera === 'off' ? '' : c.error || 'No picture yet';
   document.getElementById('secondBack').checked = c.points === 'back';
   document.getElementById('secondFlip').checked = c.flip;
-  document.getElementById('camSwap').style.display = c.live ? '' : 'none';
-  if (camSecond && !c.live) camSwap();
+  camExtra = (s.third && s.third.live ? ['third'] : []).concat(c.live ? ['second'] : []);
+  document.getElementById('camSwap').style.display = camExtra.length ? '' : 'none';
+  if (camSecond && camExtra.indexOf(camSecond) < 0) camSwap('');
   camLabel();
 }
 var simBehind = false;
@@ -1226,10 +1256,11 @@ function secondSet(v) {
   postJSON('/api/camera', {second: v}).then(function(res) { if (!res.ok) alert(res.error); }).catch(function(e) { alert('Could not change the camera: ' + e); })
     .then(function() { cameraSig = ''; simFieldSig = ''; cameraLoad(); });
 }
-function camLabel() { document.getElementById('camSwap').innerText = camSecond ? 'Main camera' : simBehind ? 'Look behind' : 'Second camera'; }
-function camSwap() {
-  camSecond = !camSecond;
-  camSource('/video_feed' + (camSecond ? '?second=' : '?main=') + Date.now());
+function camNext() { var list = [''].concat(camExtra); return list[(list.indexOf(camSecond) + 1) % list.length]; }
+function camLabel() { var n = camNext(); document.getElementById('camSwap').innerText = n === 'third' ? 'Face camera' : n === 'second' ? (simBehind ? 'Look behind' : 'Second camera') : 'Main camera'; }
+function camSwap(to) {
+  camSecond = to == null ? camNext() : to;
+  camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
   document.getElementById('overlay').style.display = camSecond ? 'none' : '';     // the marks belong to the main picture
   camLabel();
 }
@@ -4466,13 +4497,15 @@ function simSay() {
   simPost({action: 'say', text: box.value});
   box.select();
 }
+// These are set where the sensors are placed.
+var PLACE_KEYS = ['camera', 'cam_ahead', 'cam_side', 'tilt', 'fov', 'yaw', 'lean', 'back_camera', 'back_off', 'back_side', 'back_tilt', 'back_fov', 'back_yaw', 'back_lean'];
 function simFields(fields, tow) {
   var box = document.getElementById('simFields'), made = document.getElementById('simRoom'), sig = JSON.stringify(fields) + simBehind + tow;
   if (sig === simFieldSig || box.contains(document.activeElement) || made.contains(document.activeElement)) return;
   simFieldSig = sig;
   box.innerHTML = made.innerHTML = '';
   fields.forEach(function(f) {
-    if (f.key.indexOf('back_') === 0 && !simBehind || f.key.indexOf('tow_') === 0 && !tow) return;
+    if (PLACE_KEYS.indexOf(f.key) >= 0 || f.key.indexOf('back_') === 0 && !simBehind || f.key.indexOf('tow_') === 0 && !tow) return;
     var row = document.createElement('div'), label = document.createElement('label'), hint = document.createElement('span'), input = document.createElement('input');
     row.className = 'setrow';
     label.htmlFor = input.id = 'simField_' + f.key;
@@ -4682,8 +4715,18 @@ function simBuildRobot(size) {
   function fit(v, sy) { for (var i = 0; i < v.length; i += 11) { v[i] *= sx; v[i + 1] *= sy || (v[i + 1] > 0 ? front : back); v[i + 2] *= sz; } return v; }
   // The arms turn, so they are stretched the same way in both directions, or they would bend.
   function part(m) { return fit(m.v, sz); }
-  return {body: size.tow ? fit(body.v).concat(simTowPost(size)) : fit(body.v), head: fit(head.v), left: part(arm.left), right: part(arm.right), leftbar: part(bar.left), rightbar: part(bar.right), leftlink: part(link.left), rightlink: part(link.right), wheel: wheel.v,
+  return {body: fit(body.v).concat(size.tow ? simTowPost(size) : simShelf(size)), head: fit(head.v), left: part(arm.left), right: part(arm.right), leftbar: part(bar.left), rightbar: part(bar.right), leftlink: part(link.left), rightlink: part(link.right), wheel: wheel.v,
           top: [SIM_ARM.top[0] * front, SIM_ARM.top[1] * sz], bar: SIM_ARM.bar * sz, gap: SIM_ARM.gap * sz, side: size.width / 2 - 0.045};
+}
+// Without the post the TX1 lies on a shelf above the seat post, its camera at the rear edge.
+function simShelf(size) {
+  var m = new SimMesh(), y = -size.back_off + 0.09, z = size.back_camera - 0.03;
+  m.box(0, y + 0.02, z - 0.02, 0.24, 0.2, 0.02, SIM_BLACK);
+  m.box(0, y, z, 0.17, 0.17, 0.006, [0.10, 0.13, 0.12]);
+  m.box(0.01, y + 0.03, z + 0.006, 0.08, 0.06, 0.03, [0.72, 0.73, 0.74]);
+  m.box(0, y + 0.1, z, 0.07, 0.008, 0.1, [0.75, 0.76, 0.78]);
+  [0.05, 0.02].forEach(function(d) { m.tube([[0.09, y - d, z + 0.01], [0.10, y - d * 1.6, z + 0.18]], 0.006, SIM_BLACK); });
+  return m.v;
 }
 // The tow post pinned to his back, with the tray for the TX1. In real measures, not stretched with him.
 function simTowPost(size) {
@@ -4890,13 +4933,10 @@ function mapTake(st) {
   if (sig !== mapSig) { mapSig = sig; mapRows(st); mapCard(); }
 }
 function laserTake(l) {
-  function put(id, key, v) { var i = document.getElementById(id); if (document.activeElement !== i) i[key] = v; }
   if (!l) return;
   document.getElementById('laserOn').checked = l.on;
   document.getElementById('laserSet').style.display = l.on ? '' : 'none';
   document.getElementById('laserNote').innerText = !l.on ? 'Red posts show what it measures. It does not stop him or steer him yet' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach'));
-  put('laserTurn', 'value', Math.round(l.turn)); document.getElementById('laserTurnVal').innerText = document.getElementById('laserTurn').value;
-  put('laserAhead', 'value', Math.round(l.ahead / 0.0254 * 10) / 10); put('laserFlip', 'checked', l.flip);
 }
 // ---- Going there, the maps he keeps, and what his sensors see.
 function mapTravel(go) {
@@ -5129,7 +5169,7 @@ function camSource(url) {
     if (me !== camFarAt || agentStopped) return;
     if (document.hidden) { setTimeout(next, 500); return; }
     var began = Date.now();
-    fetch('/_robolink/frame?w=640&cam=' + (camSecond ? 'back' : 'front')).then(function(r) { if (!r.ok) throw 0; return r.blob(); }).then(function(b) {
+    fetch('/_robolink/frame?w=640&cam=' + (camSecond === 'third' ? 'up' : camSecond ? 'back' : 'front')).then(function(r) { if (!r.ok) throw 0; return r.blob(); }).then(function(b) {
       if (me !== camFarAt) return;
       var old = cam.src;
       cam.src = URL.createObjectURL(b);
@@ -5255,8 +5295,8 @@ function senseImage(name, url, done) {
 // The pyramid from a camera to where its picture hangs, for the size of that picture.
 function senseCone(size, back, img) {
   var pre = back ? 'back_' : '', t = size[pre + 'tilt'] * Math.PI / 180, half = Math.tan(size[pre + 'fov'] * Math.PI / 360), tall = half * img.height / img.width, far = 1.25, side = back ? -1 : 1;
-  var eye = [0, side * (back ? size.back_off : 0.05 * size.axle / 0.52), size[pre + 'camera']];
-  function at(a, b) { return [side * a * far, eye[1] + side * (Math.cos(t) - b * Math.sin(t)) * far, eye[2] + (-Math.sin(t) - b * Math.cos(t)) * far]; }
+  var eye = [back ? size.back_side : size.cam_side, side * (back ? size.back_off : size.cam_ahead), size[pre + 'camera']];
+  function at(a, b) { return [eye[0] + side * a * far, eye[1] + side * (Math.cos(t) - b * Math.sin(t)) * far, eye[2] + (-Math.sin(t) - b * Math.cos(t)) * far]; }
   var c = [at(-half, -tall), at(half, -tall), at(half, tall), at(-half, tall)], name = back ? 'back' : 'front', uv = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], pic = [], sides = [], lines = [], blue = [0.25, 0.75, 1];
   [0, 1, 2, 0, 2, 3].forEach(function(i) { pic = pic.concat(c[i], uv[i]); });
   for (var i = 0; i < 4; i++) {
@@ -5446,8 +5486,8 @@ function mapHold(b, id) {
   });
   b.addEventListener('pointercancel', function() { from = null; mapDrag = null; simDrawn = ''; });
 }
-function simStart() {
-  var canvas = document.getElementById('simCanvas');
+function simStart(id) {
+  var canvas = document.getElementById(id || 'simCanvas');
   var gl = canvas.getContext('webgl', {antialias: true}) || canvas.getContext('experimental-webgl');
   if (!gl) return null;
   function shader(type, text) { var s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); return s; }
@@ -5494,14 +5534,24 @@ function simDrawMesh(name, model, alpha) {
   gl.uniform1f(simGl.un.alpha, alpha == null ? 1 : alpha);
   gl.drawArrays(gl.TRIANGLES, 0, b.n);
 }
+// His arms and big wheels, as they stand.
+function simLimbs(me, s, size, faint) {
+  ['left', 'right'].forEach(function(side) {
+    var r = simGl.robot, a = s.arms[side] * Math.PI / 180, turn = simTurnX(a);
+    simDrawMesh(side + 'bar', simMul(me, simMul(simMove(0, r.top[0], r.top[1]), turn)), faint);
+    simDrawMesh(side + 'link', simMul(me, simMul(simMove(0, r.top[0] - r.gap * SIM_ARM.lean[0], r.top[1] - r.gap * SIM_ARM.lean[1]), turn)), faint);
+    simDrawMesh(side, simMul(me, simMove(0, r.top[0] + r.bar * Math.sin(a), r.top[1] - r.bar * Math.cos(a))), faint);   // it never tips
+    simDrawMesh('wheel', simMul(me, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
+  });
+}
 // One picture into a part of the canvas: x, y, w, h in pixels from the lower left.
 function simPicture(mode, x, y, w, h) {
   var gl = simGl.gl, s = simShown, size = simNow().size, eye, view, lens, aspect = w / h, id = simMove(0, 0, 0);
   gl.viewport(x, y, w, h); gl.scissor(x, y, w, h); gl.enable(gl.SCISSOR_TEST);
   gl.clearColor(0.07, 0.08, 0.10, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   if (mode === 'eyes') {
-    var f = 0.05 * size.axle / 0.52, t = size.tilt * Math.PI / 180, half = Math.tan(size.fov * Math.PI / 360);
-    eye = [s.x + f * Math.sin(s.heading), s.y + f * Math.cos(s.heading), size.camera];
+    var f = size.cam_ahead, e = size.cam_side, t = size.tilt * Math.PI / 180, half = Math.tan(size.fov * Math.PI / 360);
+    eye = [s.x + f * Math.sin(s.heading) + e * Math.cos(s.heading), s.y + f * Math.cos(s.heading) - e * Math.sin(s.heading), size.camera];
     view = simLook(eye, [eye[0] + Math.sin(s.heading) * Math.cos(t), eye[1] + Math.cos(s.heading) * Math.cos(t), eye[2] - Math.sin(t)], [0, 0, 1]);
     lens = simLens(half, half / aspect);
   } else {
@@ -5536,13 +5586,7 @@ function simPicture(mode, x, y, w, h) {
   gl.depthMask(true);
   simDrawMesh('body', me);
   if (mode !== 'eyes') simDrawMesh('head', me);
-  ['left', 'right'].forEach(function(side) {
-    var r = simGl.robot, a = s.arms[side] * Math.PI / 180, turn = simTurnX(a);
-    simDrawMesh(side + 'bar', simMul(me, simMul(simMove(0, r.top[0], r.top[1]), turn)));
-    simDrawMesh(side + 'link', simMul(me, simMul(simMove(0, r.top[0] - r.gap * SIM_ARM.lean[0], r.top[1] - r.gap * SIM_ARM.lean[1]), turn)));
-    simDrawMesh(side, simMul(me, simMove(0, r.top[0] + r.bar * Math.sin(a), r.top[1] - r.bar * Math.cos(a))));   // it never tips
-    simDrawMesh('wheel', simMul(me, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
-  });
+  simLimbs(me, s, size);
   gl.depthMask(false);        // see-through last
   if (simMap && mode !== 'eyes') { simDrawMesh('laser', me, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
   if (simMap && mode !== 'eyes' && mapLayer('cone')) ['front', 'back'].forEach(function(k) {
@@ -5574,7 +5618,7 @@ function simFrame() {
     room.walls.forEach(function(v, n) { simPut('wall' + n, v); });
     simGl.things = room.things; simGl.area = room.area; simGl.open = st.world === 'known'; simDrawn = '';
     room.things.forEach(function(t) { simPut(t.key, t.v); });
-    var see = new SimMesh(), half = st.size.fov * Math.PI / 360, eyeAt = 0.05 * st.size.axle / 0.52, fan = [[0, eyeAt, 0.008]];
+    var see = new SimMesh(), half = st.size.fov * Math.PI / 360, eyeAt = st.size.cam_ahead, fan = [[0, eyeAt, 0.008]];
     for (var i = -6; i <= 6; i++) fan.push([3 * Math.sin(half * i / 6), eyeAt + 3 * Math.cos(half * i / 6), 0.008]);
     see.solid([fan], [0.25, 0.75, 1]);
     simPut('sight', see.v);
@@ -5686,6 +5730,273 @@ function simSetMode(mode) {
   c.addEventListener('webglcontextrestored', function() { simGl = null; simBuilt = simDrawn = ''; });
   [].forEach.call(document.querySelectorAll('#simWhich button'), function(b) { b.onclick = function() { simChoose(b.getAttribute('data-w')); }; });
   simChoose('map');
+})();
+// ---- Where his cameras and sensors sit: a drawing of him from three sides, with a dot for each. sensors.py keeps it.
+var placeNow = null, placeSel = 'front', placeView = 'side', placeDraft = {}, placeGl = null, placeDrag = null, placeMsg = ['', false], placeTimer = null, placePicAt = 0, placeSig = '', placeSwung = {left: 14, right: 14};
+var PLACE_COLORS = {front: '#39c5f0', up: '#f0c039', back: '#b58cff', lidar: '#ff6b5e', voice: '#5fd38a'}, PLACE_IN = 0.0254;
+var PLACE_WORDS = {ahead: ['In front of the big wheels\u2019 middle', 'inches, less than 0 is behind'], right: ['To his right of his middle', 'inches, less than 0 is to his left'], height: ['Height above the floor', 'inches'],
+  tilt: ['Points down by', 'degrees, less than 0 is up'], yaw: ['Points to its right by', 'degrees'], lean: ['Leans to its right by', 'degrees'], fov: ['Sees, side to side', 'degrees']};
+function placeOpen(on, id) {
+  var changed = Object.keys(placeDraft).length;
+  if (!on && changed && !confirm('Close without saving what you moved?')) return;
+  document.getElementById('place').className = on ? 'open' : '';
+  placeDraft = {}; placeMsg = ['', false]; placeSig = '';
+  if (id) placeSel = id;
+  clearInterval(placeTimer);
+  if (!on) { simFieldSig = ''; cameraSig = ''; cameraLoad(); return; }
+  placeLoad();
+  placeTimer = setInterval(function() { if (!document.hidden) placeLoad(); }, 2500);
+  placePicture(++placePicAt);
+}
+function placeIsOpen() { return document.getElementById('place').className === 'open'; }
+function placeLoad() { return fetch('/api/sensors').then(function(r) { return r.json(); }).then(placeTake).catch(function() { placeSay('Could not reach the robot\u2019s computer.', true); }); }
+function placeSay(text, bad) { placeMsg = [text, bad]; var n = document.getElementById('placeNote'); if (n) { n.innerText = text; n.className = bad ? 'small err' : 'small'; } }
+function placeTake(st) {
+  if (!st || !st.sensors) { if (st && st.error) placeSay(st.error, true); return; }
+  placeNow = st;
+  if (!placeGet(placeSel) || !placeGet(placeSel).on) placeSel = 'front';
+  placeShow();
+}
+function placePost(o) {
+  return postJSON('/api/sensors', o).then(function(st) {
+    if (st.ok) placeSay('', false);
+    placeSig = ''; placeTake(st);
+    if (!st.ok) placeSay(st.error || 'That did not work.', true);
+    return st;
+  }).catch(function() { placeSay('Could not reach the robot\u2019s computer.', true); return {}; });
+}
+function placeGet(id) { return placeNow && placeNow.sensors.filter(function(s) { return s.id === id; })[0]; }
+function placeVal(id) { var s = placeGet(id), o = {}; Object.keys(s.values).forEach(function(k) { o[k] = placeDraft[id] && placeDraft[id][k] != null ? placeDraft[id][k] : s.values[k]; }); return o; }
+function placeSet(id, k, v) {
+  var s = placeGet(id), l = s.limits[k];
+  v = Math.min(l[1], Math.max(l[0], v));
+  if (!placeDraft[id]) placeDraft[id] = {};
+  placeDraft[id][k] = v;
+  if (Math.abs(v - s.values[k]) < 0.005) delete placeDraft[id][k];
+  if (!Object.keys(placeDraft[id]).length) delete placeDraft[id];
+}
+// What a camera makes of its numbers, in words that can be checked with a tape measure.
+function placeWords(id, v) {
+  if (v.fov == null) return '';
+  var half = Math.atan(Math.tan(v.fov * Math.PI / 360) * 0.75) * 180 / Math.PI, far = 60;
+  function at(deg) { return deg > 85 ? 1e3 : v.height + far * Math.tan(Math.max(-85, deg) * Math.PI / 180); }
+  function feet(i) { return Math.round(i / 1.2) / 10; }
+  var low = at(-v.tilt - half), high = at(-v.tilt + half), t = '5 feet away it sees from ' + (low <= 0 ? 'the floor' : feet(low) + ' feet') + ' up to ' + (high >= 1e3 ? 'the ceiling' : feet(Math.max(0, high)) + ' feet high') + '.';
+  if (v.tilt + half > 0.5) t += ' It sees the floor from ' + feet(v.height / Math.tan(Math.min(89, v.tilt + half) * Math.PI / 180)) + ' feet away.';
+  return t;
+}
+function placeShow() {
+  placeDraw();
+  var list = document.getElementById('placeList'), sig = JSON.stringify([placeNow.sensors.map(function(s) { return [s.id, s.on, s.camera, s.live, s.flip, s.error, s.values]; }), placeNow.cameras, placeSel, Object.keys(placeDraft)]);
+  if (sig === placeSig || document.getElementById('placeCard').contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+  placeSig = sig;
+  list.innerHTML = '';
+  function button(box, text, cls, act) { var b = document.createElement('button'); b.type = 'button'; b.className = cls; b.innerText = text; b.onclick = act; box.appendChild(b); return b; }
+  placeNow.sensors.forEach(function(s) {
+    if (!s.on) return;
+    var b = button(list, '\u25cf ' + s.name + (placeDraft[s.id] ? ' *' : ''), s.id === placeSel ? 'mini on' : 'mini', function() { placePick(s.id); });
+    b.style.color = PLACE_COLORS[s.id];
+  });
+  var off = placeNow.sensors.filter(function(s) { return !s.on; });
+  if (off.length) {
+    var add = document.createElement('select');
+    add.id = 'placeAdd'; add.setAttribute('aria-label', 'Add a sensor');
+    [{id: '', name: '+ Add a sensor'}].concat(off).forEach(function(s) { var o = document.createElement('option'); o.value = s.id; o.innerText = s.name; add.appendChild(o); });
+    add.onchange = function() { var id = add.value; add.blur(); if (id) placeAdd(id); };
+    list.appendChild(add);
+  }
+  placeCard();
+}
+function placePick(id) { placeSel = id; placeSig = ''; placeSay('', false); placeShow(); }
+function placeAdd(id) {
+  var o = {action: 'add', id: id}, cams = placeNow.cameras.filter(function(c) { return !c.used; });
+  placeSig = '';
+  if (id === 'up' || id === 'back') {
+    if (!cams.length) { placeSay('Plug the camera into the USB hub first. It shows up here after a few seconds.', true); placeShow(); return; }
+    o.camera = cams[0].id;
+  }
+  placeSel = id;
+  placePost(o).then(function(st) { if (st.ok) { placePick(id); if (cams.length > 1 && o.camera) placeSay('Check in the picture that it is the right camera. If not, choose another one.', false); } });
+}
+function placeCard() {
+  var card = document.getElementById('placeCard'), s = placeGet(placeSel), v = placeVal(placeSel);
+  card.innerHTML = '';
+  function row(label, hint, el) {
+    var d = document.createElement('div'), l = document.createElement('label'), h = document.createElement('span');
+    d.className = 'setrow'; l.innerText = label; l.htmlFor = el.id; h.className = 'small'; h.innerText = hint; l.appendChild(h); d.appendChild(l); d.appendChild(el); card.appendChild(d);
+  }
+  var head = document.createElement('strong'); head.innerText = s.name; card.appendChild(head);
+  if (s.camera !== undefined) {
+    var img = document.createElement('img');
+    img.id = 'placePic'; img.alt = 'What it sees now'; img.style.display = 'none'; card.appendChild(img);
+    var pick = document.createElement('select');
+    pick.id = 'placeCam';
+    placeNow.cameras.forEach(function(c) {
+      var o = document.createElement('option'), by = c.used && c.used !== s.id ? placeGet(c.used) : null;
+      o.value = c.id; o.innerText = c.name + (by ? ' (now the ' + by.name.toLowerCase() + ')' : ''); o.selected = c.id === s.camera; pick.appendChild(o);
+    });
+    if (!s.camera) pick.selectedIndex = -1;
+    pick.onchange = function() { pick.blur(); placePost({action: 'camera', id: s.id, camera: pick.value}); };
+    row('Which camera it is', s.live ? 'If two are mixed up, choose the other one here and they change places' : s.error || 'No picture yet', pick);
+  } else if (s.id === 'lidar') row('Measuring', s.live ? 'Yes. Red posts on his map show it' : s.error || 'Nothing yet', document.createElement('span'));
+  ['ahead', 'right', 'height', 'tilt', 'yaw', 'lean', 'fov'].forEach(function(k) {
+    if (v[k] == null) return;
+    var i = document.createElement('input');
+    i.type = 'number'; i.step = 'any'; i.id = 'place_' + k; i.value = Math.round(v[k] * 100) / 100; i.style.flex = '0 0 90px';
+    i.oninput = function() { if (i.value !== '' && isFinite(i.value)) { placeSet(s.id, k, +i.value); placeDraw(); placeButtons(); } };
+    i.onchange = function() { i.value = Math.round(placeVal(s.id)[k] * 100) / 100; };
+    row(s.id === 'lidar' && k === 'yaw' ? 'Its front is turned to the right by' : PLACE_WORDS[k][0], PLACE_WORDS[k][1], i);
+  });
+  var words = document.createElement('div'); words.className = 'small'; words.id = 'placeWords'; card.appendChild(words);
+  if (s.flip !== undefined && s.id !== 'front') {
+    var f = document.createElement('input'); f.type = 'checkbox'; f.id = 'placeFlip'; f.checked = s.flip;
+    f.onchange = function() { f.blur(); placePost({action: 'flip', id: s.id, on: f.checked}); };
+    row('It is mounted upside down', '', f);
+  }
+  var note = document.createElement('div'), foot = document.createElement('div');
+  note.id = 'placeNote'; note.style.margin = '6px 0'; card.appendChild(note);
+  foot.className = 'row'; foot.id = 'placeFoot'; foot.style.flexWrap = 'wrap'; card.appendChild(foot);
+  function button(text, cls, act) { var b = document.createElement('button'); b.type = 'button'; b.className = 'mini ' + cls; b.innerText = text; b.onclick = act; foot.appendChild(b); return b; }
+  button('Save', 'good', placeSave).id = 'placeSave';
+  button('Undo', '', function() { delete placeDraft[placeSel]; placePick(placeSel); }).id = 'placeUndo';
+  if (!s.fixed) button('Take it off him', 'bad', function() { if (confirm('Take the ' + s.name.toLowerCase() + ' off him? Its place is remembered.')) { delete placeDraft[s.id]; placePost({action: 'remove', id: s.id}); } });
+  placeSay(placeMsg[0], placeMsg[1]);
+  placeButtons();
+}
+function placeButtons() {
+  var on = !!placeDraft[placeSel];
+  document.getElementById('placeSave').disabled = document.getElementById('placeUndo').disabled = !on;
+  document.getElementById('placeWords').innerText = placeWords(placeSel, placeVal(placeSel));
+}
+function placeSave() {
+  var id = placeSel, map = id === 'front' || id === 'back';
+  if (!placeDraft[id]) return;
+  placePost({action: 'place', id: id, values: placeDraft[id]}).then(function(st) {
+    if (!st.ok) return;
+    delete placeDraft[id];
+    placePick(id);
+    placeSay('Saved.' + (map && st.photos ? ' His map still has ' + st.photos + ' photos. If you moved the camera, start a new map: the old photos were taken from its old place. If you only put a number right, keep the map.' : ''), false);
+  });
+}
+function placePicture(me) {
+  var el = document.getElementById('placePic'), id = placeSel;
+  if (me !== placePicAt || !placeIsOpen() || agentStopped) return;
+  function again(ms) { setTimeout(function() { placePicture(me); }, ms); }
+  if (!el || document.hidden || !placeGet(id).live) { if (el) el.style.display = 'none'; again(600); return; }
+  fetch('/api/sensors/picture?id=' + id + '&t=' + Date.now()).then(function(r) { if (!r.ok) throw 0; return r.blob(); }).then(function(b) {
+    var now = document.getElementById('placePic'), old = now && now.src;
+    if (now && placeSel === id) { now.src = URL.createObjectURL(b); now.style.display = ''; if (old && old.indexOf('blob:') === 0) setTimeout(function() { URL.revokeObjectURL(old); }, 500); }
+    again(400);
+  }).catch(function() { again(1500); });
+}
+// The part of him that the view shows, in metres: middle and pixels per metre.
+function placeFrame() {
+  var box = document.getElementById('placeView'), W = box.clientWidth, H = box.clientHeight, z = placeNow.size, b = z.back + 0.15, f = z.axle + 0.35, side = z.width / 2 + 0.3, top = z.height + 0.12;
+  var u = placeView === 'side' ? [-b, f] : [-side, side], v = placeView === 'top' ? [-b, f] : [-0.08, top], pad = 44;       // the buttons lie over the top
+  var k = Math.min(W / (u[1] - u[0]), (H - pad) / (v[1] - v[0]));
+  return {W: W, H: H, k: k, u: (u[0] + u[1]) / 2, v: (v[0] + v[1]) / 2 + pad / 2 / k};
+}
+function placeFlat(p) { return placeView === 'side' ? [p[1], p[2]] : placeView === 'top' ? [p[0], p[1]] : [p[0], p[2]]; }
+function placeAt(f, p) { var q = placeFlat(p); return [f.W / 2 + (q[0] - f.u) * f.k, f.H / 2 - (q[1] - f.v) * f.k]; }
+// The direction that a part of its picture is in: a to its right, b down.
+function placeRay(id, v, a, b) {
+  var t = (v.tilt || 0) * Math.PI / 180, y = (v.yaw || 0) * Math.PI / 180, l = (v.lean || 0) * Math.PI / 180, s = id === 'back' ? -1 : 1;
+  var p = a * Math.cos(l) - b * Math.sin(l), q = a * Math.sin(l) + b * Math.cos(l), f = Math.cos(t) - q * Math.sin(t);
+  return [s * (p * Math.cos(y) + f * Math.sin(y)), s * (f * Math.cos(y) - p * Math.sin(y)), -Math.sin(t) - q * Math.cos(t)];
+}
+var PLACE_ARM = 0.34;       // metres from a dot to the ring that turns it
+function placeDraw() {
+  if (!placeNow || !placeIsOpen()) return;
+  var f = placeFrame(), svg = document.getElementById('placeMarks'), html = '', size = JSON.parse(JSON.stringify(placeNow.size)), bv = placeVal('back');
+  if (!f.W || !f.H) return;
+  size.back_off = -bv.ahead * PLACE_IN; size.back_camera = bv.height * PLACE_IN;
+  placePaint(f, size);
+  if (placeView !== 'top') { var g = placeAt(f, [0, 0, 0])[1]; html += '<line x1="0" x2="' + f.W + '" y1="' + g + '" y2="' + g + '" stroke="#3a4552"/>'; }
+  html += '<text x="' + (f.W - 8) + '" y="24" text-anchor="end">' + (placeView === 'side' ? 'his front \u2192' : placeView === 'top' ? 'his front \u2191' : 'his right \u2192') + '</text>';
+  var order = placeNow.sensors.filter(function(s) { return s.on; }).sort(function(a, b) { return (a.id === placeSel) - (b.id === placeSel); });
+  order.forEach(function(s) {
+    var v = placeVal(s.id), at = [v.right * PLACE_IN, v.ahead * PLACE_IN, v.height * PLACE_IN], p = placeAt(f, at), c = PLACE_COLORS[s.id], me = s.id === placeSel;
+    function to(d, far) { return placeAt(f, [at[0] + d[0] * far, at[1] + d[1] * far, at[2] + d[2] * far]); }
+    if (v.fov != null) {
+      var h = Math.tan(v.fov * Math.PI / 360), w = h * 0.75, q = [[-h, -w], [h, -w], [h, w], [-h, w]].map(function(e) { return to(placeRay(s.id, v, e[0], e[1]), 0.8); });
+      for (var i = 0; i < 4; i++) html += '<polygon points="' + p + ' ' + q[i] + ' ' + q[(i + 1) % 4] + '" fill="' + c + '" fill-opacity="' + (me ? 0.10 : 0.04) + '" stroke="' + c + '" stroke-opacity="' + (me ? 0.55 : 0.2) + '" pointer-events="none"/>';
+    }
+    if (me && placeAims(s.id)) {
+      var e = placeRing(f, s.id, v);
+      html += '<line x1="' + p[0] + '" y1="' + p[1] + '" x2="' + e[0] + '" y2="' + e[1] + '" stroke="' + c + '" stroke-width="2" pointer-events="none"/><circle cx="' + e[0] + '" cy="' + e[1] + '" r="7" fill="#0d1014" stroke="' + c + '" stroke-width="2" pointer-events="none"/>' +
+        '<circle class="grab" data-aim="1" cx="' + e[0] + '" cy="' + e[1] + '" r="20" fill="transparent"/>';
+    }
+    html += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="' + (me ? 8 : 6) + '" fill="' + c + '" stroke="#0d1014" stroke-width="2" pointer-events="none"/><circle class="grab" data-id="' + s.id + '" cx="' + p[0] + '" cy="' + p[1] + '" r="' + (me ? 22 : 15) + '" fill="transparent"/>';
+    if (me) html += '<text x="' + Math.min(f.W - 96, Math.max(4, p[0] + 12)) + '" y="' + (p[1] - 12) + '">' + s.name + '</text>';
+  });
+  svg.innerHTML = html;
+}
+function placeAims(id) { return id === 'lidar' ? placeView === 'top' : id !== 'voice' && placeView !== 'behind'; }
+function placeRing(f, id, v) {
+  // In the drawing the line keeps its length, whatever the other angle is.
+  var a = (placeView === 'side' ? v.tilt : v.yaw) * Math.PI / 180, s = id === 'back' ? -1 : 1, p = placeAt(f, [v.right * PLACE_IN, v.ahead * PLACE_IN, v.height * PLACE_IN]), r = Math.max(48, PLACE_ARM * f.k);
+  return placeView === 'side' ? [p[0] + s * r * Math.cos(a), p[1] + r * Math.sin(a)] : [p[0] + s * r * Math.sin(a), p[1] - s * r * Math.cos(a)];
+}
+function placePaint(f, size) {
+  if (placeGl === false) return;
+  if (!placeGl) placeGl = simStart('placeCanvas') || false;
+  if (!placeGl) return;
+  var keep = simGl, gl = placeGl.gl, c = placeGl.canvas, ratio = Math.min(2, window.devicePixelRatio || 1), W = Math.round(f.W * ratio), H = Math.round(f.H * ratio), sig = JSON.stringify(size);
+  simGl = placeGl;            // the drawing functions work on this one meanwhile
+  try {
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    if (placeGl.sig !== sig) {
+      placeGl.sig = sig;
+      var r = placeGl.robot = simBuildRobot(size);
+      ['body', 'head', 'left', 'right', 'leftbar', 'rightbar', 'leftlink', 'rightlink', 'wheel'].forEach(function(k) { simPut(k, r[k]); });
+    }
+    var x = f.W / 2 / f.k, y = f.H / 2 / f.k, far = 20, lens = [1 / x, 0, 0, 0, 0, 1 / y, 0, 0, 0, 0, -2 / far, 0, 0, 0, -1, 1];      // no perspective, so that it can be measured
+    var at = placeView === 'side' ? [0, f.u, f.v] : placeView === 'top' ? [f.u, f.v, 0] : [f.u, 0, f.v], off = placeView === 'side' ? [10, 0, 0] : placeView === 'top' ? [0, 0, 10] : [0, -10, 0];
+    var view = simLook([at[0] + off[0], at[1] + off[1], at[2] + off[2]], at, placeView === 'top' ? [0, 1, 0] : [0, 0, 1]), me = simMove(0, 0, 0);
+    gl.viewport(0, 0, W, H); gl.clearColor(0.20, 0.23, 0.27, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix4fv(placeGl.un.cam, false, new Float32Array(simMul(lens, view)));
+    simDrawMesh('body', me); simDrawMesh('head', me);
+    simLimbs(me, {arms: placeSwung, roll: {left: 0, right: 0}}, size, 0.3);
+  } finally { simGl = keep; }
+}
+(function() {
+  var svg = document.getElementById('placeMarks');
+  [].forEach.call(document.querySelectorAll('#placeViews button'), function(b) { b.onclick = function() { placeView = b.getAttribute('data-v'); placeTurn(); placeDraw(); }; });
+  function placeTurn() { [].forEach.call(document.querySelectorAll('#placeViews button'), function(b) { b.className = b.getAttribute('data-v') === placeView ? 'mini on' : 'mini'; }); }
+  placeTurn();
+  function where(e) { var r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  svg.addEventListener('pointerdown', function(e) {
+    var id = e.target.getAttribute('data-id'), aim = e.target.getAttribute('data-aim');
+    if (!id && !aim) return;
+    e.preventDefault();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    if (id && id !== placeSel) placePick(id);
+    placeDrag = {aim: !!aim, from: where(e), v: placeVal(placeSel), by: e.pointerId, f: placeFrame()};      // the scale stays while he is dragged
+    try { svg.setPointerCapture(e.pointerId); } catch (x) {}
+  });
+  svg.addEventListener('pointermove', function(e) {
+    var d = placeDrag, p = where(e);
+    if (!d || d.by !== e.pointerId) return;
+    if (d.aim) {
+      var o = placeAt(d.f, [d.v.right * PLACE_IN, d.v.ahead * PLACE_IN, d.v.height * PLACE_IN]), s = placeSel === 'back' ? -1 : 1, x = p[0] - o[0], y = p[1] - o[1];
+      if (x * x + y * y < 100) return;
+      var a = placeView === 'side' ? Math.atan2(y, s * x) : Math.atan2(s * x, -s * y);
+      placeSet(placeSel, placeView === 'side' ? 'tilt' : 'yaw', Math.round(a * 180 / Math.PI));
+    } else {
+      var du = (p[0] - d.from[0]) / d.f.k / PLACE_IN, dv = -(p[1] - d.from[1]) / d.f.k / PLACE_IN;
+      if (!d.moved && Math.abs(p[0] - d.from[0]) + Math.abs(p[1] - d.from[1]) < 5) return;
+      d.moved = true;
+      var keys = placeView === 'side' ? ['ahead', 'height'] : placeView === 'top' ? ['right', 'ahead'] : ['right', 'height'];
+      placeSet(placeSel, keys[0], Math.round((d.v[keys[0]] + du) * 4) / 4); placeSet(placeSel, keys[1], Math.round((d.v[keys[1]] + dv) * 4) / 4);
+    }
+    var v = placeVal(placeSel);
+    Object.keys(v).forEach(function(k) { var i = document.getElementById('place_' + k); if (i) i.value = Math.round(v[k] * 100) / 100; });
+    placeDraw(); placeButtons();
+  });
+  ['pointerup', 'pointercancel'].forEach(function(ev) { svg.addEventListener(ev, function(e) { if (placeDrag && placeDrag.by === e.pointerId) { placeDrag = null; placeSig = ''; placeShow(); } }); });
+  window.addEventListener('resize', placeDraw);
+  document.getElementById('placeCanvas').addEventListener('webglcontextlost', function(e) { e.preventDefault(); });
+  document.getElementById('placeCanvas').addEventListener('webglcontextrestored', function() { placeGl = null; placeDraw(); });
 })();
 simPoll();
 loadConversation(null);

@@ -77,7 +77,7 @@ class Seen(object):
         self.box, self.who, self.sim, self.state, self.asked, self.thumb = None, None, 0.0, "", False, None
         self.told = None                        # a name that was said before he had a good look
         self.beside = set()                     # who was in one picture with this one: brothers and sisters look alike, but are two
-        self.cam = ""                           # what saw it last: "" the main camera, "back", or "second" when nobody said where that looks
+        self.cam = ""                           # what saw it last: "" the main camera, "back", "up", or "second" when nobody said where that looks
 
     def waits(self):
         """He needs a person to say who this is."""
@@ -137,7 +137,8 @@ def _sharp(img, face):
 
 
 class People(object):
-    def __init__(self, frame=None, busy=None, ask=None, show=None, clock=time.time, nets=None, slow=None, told=None, second=None, show_second=None):
+    def __init__(self, frame=None, busy=None, ask=None, show=None, clock=time.time, nets=None, slow=None, told=None, second=None, show_second=None, third=None, show_third=None):
+        self.third, self.show_third = third or (lambda: None), show_third or (lambda marks: None)      # the one that looks up in front of him: (number, picture, "up")
         self.second, self.show_second = second or (lambda: None), show_second or (lambda marks: None)      # second: (number, picture, "back" or "second")
         self.frame, self.busy = frame or (lambda: None), busy or (lambda: False)
         self.ask, self.show, self.clock = ask, show or (lambda marks: None), clock
@@ -366,7 +367,7 @@ class People(object):
             self._forget_some(now)
             here = self.here(now)
             mine = [s for s in here if s.cam == cam]
-            (self.show_second if cam else self.show)([(s.box, self._label(s)) for s in mine])
+            (self.show_third if cam == "up" else self.show_second if cam else self.show)([(s.box, self._label(s)) for s in mine])
             self._maybe_ask(mine, now)
             self._keep()
             return here
@@ -428,12 +429,12 @@ class People(object):
                     or s.state not in ("stranger", "unsure"):
                 continue
             where = ""
-            view = {"": "my picture", "back": "my back camera's picture"}.get(s.cam, "my second camera's picture")
+            view = {"": "my picture", "back": "my back camera's picture", "up": "my picture"}.get(s.cam, "my second camera's picture")
             if len(here) > 1:
                 x = sorted(here, key=lambda o: o.box[0] + o.box[2] / 2.0).index(s)
                 where = "To the person on the left of %s: " % view if x == 0 else "To the person on the right of %s: " % view if x == len(here) - 1 else \
                     "To the person in the middle of %s: " % view
-            elif s.cam:
+            elif s.cam and s.cam != "up":
                 where = "To the person behind me: " if s.cam == "back" else "To the person my second camera sees: "
             text = "Hello, I don't think we have met. What is your name?" if s.state == "stranger" else "I'm not sure who you are. Are you %s, or what is your name?" % self._name(s)
             if far:
@@ -520,7 +521,7 @@ class People(object):
             parts = [(self.words(c), w) for c, w in (("", ""), ("back", " behind me"), ("second", " on my second camera"))]
             return ", and ".join(p + w for p, w in parts if p)
         with self.lock:
-            here = [s for s in self.here() if s.cam == cam]
+            here = [s for s in self.here() if s.cam == cam or cam == "" and s.cam == "up"]        # both look forward
             names = [self._name(s) for s in here if s.state == "known"]
             maybe = ["someone who may be " + self._name(s) for s in here if s.state == "unsure"]
             n = sum(1 for s in here if s.state == "stranger")
@@ -687,6 +688,12 @@ class People(object):
                 raw = b""
             return self.picture(data.get("id"), raw, data.get("force") is True, data.get("which"), True)
         if what == "now":
+            got = self.third()          # it sees faces better
+            if got:
+                ok, jpg = cv2.imencode(".jpg", got[1], [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                res = self.picture(data.get("id"), jpg.tobytes(), data.get("force") is True)
+                if res["ok"] or res.get("ask"):
+                    return res
             got = self.frame()
             if not got:
                 return {"ok": False, "error": "The camera has no picture now."}
@@ -781,13 +788,14 @@ class People(object):
                             self.nets = None
                         self.show([])
                         self.show_second([])
+                        self.show_third([])
                     self.note = ""
                 elif not self._ready():
                     pause, wait = wait, min(600.0, wait * 2)
                 elif not self.busy():
                     wait = 20.0
                     t0, here = time.monotonic(), None
-                    for which, get in enumerate((self.frame, self.second)):
+                    for which, get in enumerate((self.frame, self.second, self.third)):
                         got = get()
                         if got and got[0] != last.get(which) and not self._quit.is_set() and (which == 0 or not self.busy()):
                             last[which] = got[0]
@@ -805,9 +813,9 @@ class People(object):
 PEOPLE = None
 
 
-def start(frame, busy, ask, show, slow=None, told=None, second=None, show_second=None):
+def start(frame, busy, ask, show, slow=None, told=None, second=None, show_second=None, third=None, show_third=None):
     global PEOPLE
-    PEOPLE = People(frame, busy, ask, show, slow=slow, told=told, second=second, show_second=show_second)
+    PEOPLE = People(frame, busy, ask, show, slow=slow, told=told, second=second, show_second=show_second, third=third, show_third=show_third)
     PEOPLE.start()
     return PEOPLE
 

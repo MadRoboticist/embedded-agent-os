@@ -44,6 +44,8 @@ FIELDS = [
     ("axle", "Front of the basket to the middle of the big wheels", "in", INCH, 20, 3, 70),
     ("wheel", "Big wheel, across", "in", INCH, 13, 4, 30),
     ("camera", "Camera height", "in", INCH, 45, 4, 90),
+    ("cam_ahead", "Camera, in front of the middle of the big wheels", "in", INCH, 0.05 * 20 / 0.52, -40, 60),
+    ("cam_side", "Camera, to the right of his middle", "in", INCH, 0, -30, 30),
     ("tilt", "Camera points down by", "degrees", 1, 15, -45, 80),
     ("fov", "Camera sees, side to side", "degrees", 1, 60, 20, 150),
     ("yaw", "Camera points to its right by", "degrees", 1, 0, -60, 60),
@@ -51,10 +53,11 @@ FIELDS = [
     ("bend", "Its lens bends the picture by", "%", 0.01, 0, -80, 80),
     ("tow_out", "Tow post: how far it and its tray reach past the back wheels", "in", INCH, 13, 0, 60),
     ("tow_up", "Tow post: height of the tray", "in", INCH, 27, 6, 60),
-    ("back_camera", "Back camera height", "in", INCH, 29, 4, 90),
+    ("back_camera", "Back camera height", "in", INCH, 25, 4, 90),
     ("back_tilt", "Back camera points down by", "degrees", 1, 0, -45, 80),
     ("back_fov", "Back camera sees, side to side", "degrees", 1, 60, 20, 150),
-    ("back_off", "Back camera, behind the middle of the big wheels", "in", INCH, 28, -40, 60),
+    ("back_off", "Back camera, behind the middle of the big wheels", "in", INCH, 12, -40, 60),
+    ("back_side", "Back camera, to the right of his middle", "in", INCH, 0, -30, 30),
     ("back_yaw", "Back camera points to its right by", "degrees", 1, 0, -60, 60),
     ("back_lean", "Back camera leans to its right by", "degrees", 1, 0, -30, 30),
     ("back_bend", "Back camera's lens bends the picture by", "%", 0.01, 0, -80, 80),
@@ -447,17 +450,17 @@ def attachment_chat(s):
 
 
 def camera_ahead():
-    """How far his camera is in front of the big wheels' axle, as drawn."""
-    return 0.05 * size("axle") / 0.52
+    """How far his front camera is in front of the big wheels' axle."""
+    return size("cam_ahead")
 
 
 def mount(back=False):
     """How a camera sits: height, how far it points down and how wide it sees in degrees, how far it is from the
-    axle in the direction it looks, and whether that is backward."""
+    axle in the direction it looks and to the right of his middle as it looks, and whether that is backward."""
     if back:
-        return {"camera": size("back_camera"), "tilt": size("back_tilt"), "fov": size("back_fov"), "ahead": size("back_off"), "yaw": size("back_yaw"), "lean": size("back_lean"), "bend": size("back_bend"), "back": True,
+        return {"camera": size("back_camera"), "tilt": size("back_tilt"), "fov": size("back_fov"), "ahead": size("back_off"), "side": -size("back_side"), "yaw": size("back_yaw"), "lean": size("back_lean"), "bend": size("back_bend"), "back": True,
                 "known": any(size(k) != d for k, d in (("back_tilt", 0), ("back_fov", 60), ("back_yaw", 0)))}      # else it is only assumed
-    return {"camera": size("camera"), "tilt": size("tilt"), "fov": size("fov"), "ahead": camera_ahead(), "yaw": size("yaw"), "lean": size("lean"), "bend": size("bend"), "back": False}
+    return {"camera": size("camera"), "tilt": size("tilt"), "fov": size("fov"), "ahead": camera_ahead(), "side": size("cam_side"), "yaw": size("yaw"), "lean": size("lean"), "bend": size("bend"), "back": False}
 
 
 def request(data=None):

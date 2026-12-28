@@ -262,7 +262,7 @@ class Awareness(object):
                     p = self.m["pose"]
                     self._measured = (self._measured + [((p["x"], p["y"], p["h"]), [q[:3] for q in spots], view["back"])])[-20:]
                 if self.m["watch"]:
-                    self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"]))
+                    self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
                 if gone and not th["told"] and now - th["seen"] > gone:
@@ -886,7 +886,7 @@ class Awareness(object):
             self._learned = said if new else []
             save(believed=names)                 # the older ones say nothing better
             return True
-        sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw")] for b in (False, True)]
+        sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw", "side")] for b in (False, True)]
         if done.get("sits") != sits:
             self.note = "He puts his map together again with what he learned about his cameras..."
             for r in rings:
@@ -1041,7 +1041,7 @@ class Awareness(object):
     def _place(self, right, forward):
         """From camera to map."""
         p = self.m["pose"]
-        forward += self.view["ahead"]
+        right, forward = right + (self.view.get("side") or 0.0), forward + self.view["ahead"]
         if self.view["back"]:
             right, forward = -right, -forward
         return (p["x"] + right * math.cos(p["h"]) + forward * math.sin(p["h"]), p["y"] - right * math.sin(p["h"]) + forward * math.cos(p["h"]))
@@ -1049,8 +1049,8 @@ class Awareness(object):
     def _from_me(self, x, y):
         """(distance, bearing to the right) from his camera to a place on the map."""
         p = self.m["pose"]
-        ahead = simulator.camera_ahead()
-        dx, dy = x - p["x"] - ahead * math.sin(p["h"]), y - p["y"] - ahead * math.cos(p["h"])
+        ahead, side, s, c = simulator.camera_ahead(), simulator.size("cam_side"), math.sin(p["h"]), math.cos(p["h"])
+        dx, dy = x - p["x"] - ahead * s - side * c, y - p["y"] - ahead * c + side * s
         return math.hypot(dx, dy), _turned(math.atan2(dx, dy) - p["h"])
 
     def _scale(self):
@@ -1413,7 +1413,7 @@ class Awareness(object):
             raise rebuild.Failed("The map was changed meanwhile, so it stays as it is. Try again.")
         rings = spots.rings(list(st.views), list(st.links))
         names = [r[0].n for r in rings]
-        sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw")] for b in (False, True)]
+        sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw", "side")] for b in (False, True)]
         restitch.keep(st, undo={"poses": dict((str(n), list(p)) for n, p in before.items()), "links": links, "sizes": old},
                       spots={"believed": names, "sits": sits, "tried": [[names[k], names[i], len(rings[k]), len(rings[i])] for i in range(len(rings)) for k in range(i)]})
         for e in (EYES, BACK_EYES):
@@ -1897,6 +1897,17 @@ def stop():
         if e is not None:
             e.stop()
     lidar.stop()
+
+
+def camera_moved(which):
+    """A camera that the map is made with sits elsewhere, or its place was measured. "front" or "back"."""
+    for e in (EYES, BACK_EYES):
+        if e is not None and e.back == (which == "back"):
+            e.level.clear()
+            e.measure_level = True          # driving shows how far down it points
+    if MAP is not None:
+        MAP.better = None
+        MAP.near.clear()
 
 
 def request(data=None):

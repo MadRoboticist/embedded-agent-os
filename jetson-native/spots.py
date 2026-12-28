@@ -367,7 +367,7 @@ def _rays(st, v, at, k, pose):
     r = lens.rays(v.at[k].astype(float))
     r = r / np.linalg.norm(r, axis=1)[:, None]
     c, s = math.cos(h), math.sin(h)
-    eye = np.array([x + lens.ahead * s, y + lens.ahead * c, lens.high])
+    eye = lens.eye((x, y, h))
     return np.tile(eye, (len(r), 1)), np.stack([r[:, 0] * c + r[:, 1] * s, -r[:, 0] * s + r[:, 1] * c, r[:, 2]], 1)
 
 

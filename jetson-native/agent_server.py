@@ -81,6 +81,7 @@ import robolink
 import wifi
 import faces
 import lidar
+import sensors
 import planner
 import speech
 import update
@@ -94,6 +95,7 @@ HISTORY_LOCK = threading.Lock()
 HISTORY_MAX = 200
 LAST_CONTEXT = {"context_messages": 0, "history_messages_used": 0}
 # questions for the camera that looks backward
+UPWARD = re.compile(r"\b(?:face|upper|top|third|upward) (?:facing )?camera\b", re.I)
 BEHIND = re.compile(r"\b(?:behind (?:you|him|twisty)|in back of (?:you|him)|(?:back|rear|native|built-?in|second|backward) (?:facing )?camera)\b", re.I)
 SENSORS = re.compile(r"^(?:(?:hey |ok )?twisty,? )?(?:what|which) (?:sensors?|cameras?)(?: and (?:sensors?|cameras?))? (?:do|can|are|does)\b[a-z ]*\??$", re.I)
 OVERLAYS = []
@@ -202,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_html(load_web_ui())
             return
         if path == "/video_feed":
-            self._stream("second" in self.path)
+            self._stream("second" if "second" in self.path else "third" if "third" in self.path else None)
             return
         if path == "/api/train/status":
             job = None
@@ -216,6 +218,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/sim":
             self._json(simulator.request())
+            return
+        if path == "/api/sensors":
+            self._json(sensors.SENSORS.request() if sensors.SENSORS else {"ok": False, "error": "He is still starting."})
+            return
+        if path == "/api/sensors/picture":
+            jpg = _robolink_frame(parse_qs(urlparse(self.path).query).get("id", [""])[0], 480)
+            if jpg:
+                self._send(200, jpg, "image/jpeg")
+            else:
+                self._json({"ok": False, "error": "no picture"}, 404)
             return
         if path == "/api/awareness":
             self._json(his_map())
@@ -331,7 +343,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/camera":
             second = VISION.second if VISION else None
-            self._json(dict(VISION.cameras() if VISION else {"cameras": [], "camera": None}, second=second.state() if second else None))
+            third = VISION.third if VISION else None
+            self._json(dict(VISION.cameras() if VISION else {"cameras": [], "camera": None}, second=second.state() if second else None, third=third.state() if third else None))
             return
         if path == "/api/commands":
             lis = speech.LISTENER
@@ -455,6 +468,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(rec.act(data.get("action"), data.get("ids")) if rec
                        else {"ok": False, "error": "The recorder is not running."})
+            return
+        if path == "/api/sensors":
+            self._json(sensors.SENSORS.request(data) if sensors.SENSORS else {"ok": False, "error": "He is still starting."})
             return
         if path == "/api/camera":
             if isinstance(data.get("second"), dict) and VISION and VISION.second:
@@ -818,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         schedule_exit(SERVER)
 
-    def _stream(self, second=False):
+    def _stream(self, extra=None):
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
         self.send_header("Cache-Control", "no-store")
@@ -826,8 +842,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             while not SHUTTING_DOWN.is_set():
-                if second:
-                    jpg = VISION.second.jpeg(640, 70, names=True) if VISION and VISION.second else None
+                if extra:
+                    cam = getattr(VISION, extra, None)
+                    jpg = cam.jpeg(640, 70, names=True) if cam else None
                     if jpg is None:         # the page goes back to the main one
                         return
                 else:
@@ -876,6 +893,11 @@ class Handler(BaseHTTPRequestHandler):
         behind = second.jpeg() if second and BEHIND.search(text) and second.set["points"] == "back" else None
         if behind:                      # the boxes belong to the other picture
             img, dets = behind, {"detections": [], "scene_graph": "This picture is from the camera that looks backward: it shows what is behind the robot."}
+            sg_summary = dets["scene_graph"]
+        third = getattr(VISION, "third", None)
+        above = third.jpeg() if third and not behind and UPWARD.search(text) else None
+        if above:
+            img, dets = above, {"detections": [], "scene_graph": "This picture is from the camera that looks up in front of the robot, at faces."}
             sg_summary = dets["scene_graph"]
         around = awareness.MAP.summary() if awareness.MAP else ""
         close = awareness.MAP.close_words() if awareness.MAP else ""
@@ -1862,8 +1884,9 @@ def stop_camera():
     if v is None:
         return False
     try:
-        if v.second is not None:
-            v.second.stop()
+        for extra in (v.second, v.third):
+            if extra is not None:
+                extra.stop()
         v.stop()
         return True
     except Exception:
@@ -2372,6 +2395,8 @@ def _sensors():
         out.append("the main camera" if VISION.camera_ok else "the main camera (no picture now)")
         if s.get("live"):
             out.append("the %s, %s" % (s["name"].lower() or "second camera", "looking backward" if s["points"] == "back" else "which nobody has told me the direction of"))
+    if VISION and VISION.third and VISION.third.frame() is not None:
+        out.append("the face camera, looking up in front of me")
     if lidar.SCANNER and lidar.SCANNER.set["on"]:
         out.append("the laser scanner" + ("" if lidar.SCANNER.dots() else " (it measures nothing now)"))
     if speech.LISTENER is not None and speech.LISTENER.mic:
@@ -2501,11 +2526,13 @@ def his_map(data=None):
 
 def _robolink_frame(camera, width):
     """A picture for the tele-op app, see robolink.py."""
-    if VISION is None or camera == "back" and not VISION.second:
+    extra = {"back": "second", "up": "third"}.get(camera)
+    cam = getattr(VISION, extra, None) if extra else None
+    if VISION is None or extra and cam is None:
         return None
     if not width:
-        return (VISION.second.frame() if camera == "back" else VISION.fresh_frame()) and b""
-    return VISION.second.jpeg(width, 60) if camera == "back" else VISION.get_latest_raw_jpeg(width, 60)
+        return (cam.frame() if cam else VISION.fresh_frame()) and b""
+    return cam.jpeg(width, 60) if cam else VISION.get_latest_raw_jpeg(width, 60)
 
 
 def _map_detect(jpeg):
@@ -2879,6 +2906,8 @@ def main():
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg, lambda: VISION.camera_error)
     second = vision_detector.get_second()
     second.start()
+    third = vision_detector.get_third()
+    third.start()
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
     awareness.MAP.told = _wheels_since
@@ -2893,7 +2922,8 @@ def main():
     wifi.WIFI.changed.append(robolink.moved)
     wifi.WIFI.start()
     simulator.practice_in(awareness.MAP.for_simulator, awareness.MAP.resting)
-    faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces)
+    faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)
+    sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
         idle_learning.undo_untested()

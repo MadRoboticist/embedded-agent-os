@@ -181,6 +181,32 @@ check("gone: no old picture", wait(lambda: two.frame() is None))
 two.stop()
 s.stop()
 check("both let go", wait(lambda: OPEN == []))
+
+# the third one, that looks up at faces
+Cap.grab = lambda self: True
+plug(0, None, "", "", "vi-output, ov5693 6-0036")
+plug(7, "1-3", "1234", "0001", "Face Cam")
+face = "usb:1234:0001"
+s = v.VisionSystem()
+s.choose(cam)
+two, three = v.SecondCamera(s), v.ThirdCamera(s)
+s.second, s.third = two, three
+up = lambda: shape((three.frame() or (0, None))[1])
+for c in (s, two, three):
+    c.start()
+check("nobody added it: it stays closed", seen(b"6") and wait(lambda: got() == "csi") and up() is None and len(OPEN) == 2)
+check("three at once", three.change({"camera": face}) is None and wait(lambda: up() == 7) and got() == "csi" and len(OPEN) == 3, [c.what for c in OPEN])
+check("it tells where it looks, and is never taken for the one behind", three.face_frame()[2] == "up" and three.behind() is None and three.change({"points": "back"}))
+unplug(0)
+time.sleep(0.5)
+check("the back camera is gone: this one does not take its place", wait(lambda: got() is None) and up() == 7 and two._wanted() is None)
+check("the main view can take it", s.choose(face)["ok"] and seen(b"7") and wait(lambda: up() is None) and len([c for c in OPEN if c.what == 7]) == 1, [c.what for c in OPEN])
+check("the choice survives a restart", v.ThirdCamera(s).set["camera"] == face)
+for c in (three, two, s):
+    c.stop()
+check("all let go", wait(lambda: OPEN == []))
+unplug(7)
+os.remove(v.THIRD_PATH)
 unplug(6)
 put(v.CHOICE_PATH, '{"id": "usb:1111:2222"}')
 plug(4, "1-1", "1111", "2222", "Cam A")

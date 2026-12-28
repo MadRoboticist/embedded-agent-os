@@ -266,7 +266,23 @@ for _ in range(4):
     now[0] += 1
     P.look(picture, cam="back")
 check("he knows somebody from the front camera on the back one", P.words() == "Dana behind me" and P.chat("who is this") == "That is Dana behind me." and P.chat("who am i") == "You are Dana." and P.context().startswith("Behind"), P.words())
-P.seen = [x for x in P.seen if x.cam != "back" or x.state == "known"]
+# the one that looks up in front of him
+up, P.show_third = [], lambda m: up.append(m)
+now[0] += 700
+k = len(asked)
+for _ in range(8):
+    now[0] += 1
+    nets.now = [one(0)]
+    P.look(picture)
+    P.look(picture, cam="up")
+check("one person on both front cameras is one person in front", P.words() == "Dana" and len(P.here()) == 1 and up[-1][0][1] == "Dana" and P.context().startswith("In front of the robot now: Dana") and P.chat("who is this") == "That is Dana.", P.words())
+now[0] += 700
+for _ in range(8):
+    now[0] += 1
+    nets.now = [one(44, 100)]
+    P.look(picture, cam="up")
+check("he asks somebody whose face only that one sees", len(asked) == k + 1 and asked[-1].startswith("Hello"), asked[k:])
+P.seen = [x for x in P.seen if x.cam not in ("back", "up") or x.state == "known"]
 P._keep(True)
 hits, ev, tick = [], faces.EVERY_S, [0]
 def count():

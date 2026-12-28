@@ -161,14 +161,20 @@ def _middle(a):
     return m + float(np.median((a - m + math.pi) % (2 * math.pi) - math.pi))
 
 
+def _axle(x, y, h, mount):
+    """Where the middle of his axle is when a camera is there and he (or his back, for the one behind) faces h."""
+    d, e = mount["ahead"], mount.get("side") or 0.0
+    return x - d * math.sin(h) - e * math.cos(h), y - d * math.cos(h) + e * math.sin(h)
+
+
 def _strays(photos, sizes, pairs, rounds, front, back):
     """Leave out what contradicts how he is built: his cameras are bolted together, and in one full turn his axle stays about where it is.
     What repeats, like the boards of a wall, can put a photo in a wrong place without anything else giving it away."""
     at = {}
     for n, p in photos.items():
         b = n.startswith("back")
-        h, d = p[3] - math.radians(sizes["back_yaw" if b else "yaw"]), (back if b else front)["ahead"]
-        at[n] = np.array([p[0] - d * math.sin(h), p[1] - d * math.cos(h)]), h
+        h = p[3] - math.radians(sizes["back_yaw" if b else "yaw"])
+        at[n] = np.array(_axle(p[0], p[1], h, back if b else front)), h
     far = set()
     for r in rounds:
         r = [n for n in r if n in at]
@@ -195,7 +201,7 @@ def upright(model, pairs, front, back, rounds=()):
     way = np.array([np.subtract(P[b]["at"], P[a]["at"]) for a, b in pairs])         # from the one in front to the one behind
     far = np.linalg.norm(way, axis=1)
     ok = np.abs(far / np.median(far) - 1) < 0.15
-    real = math.hypot(front["ahead"] + back["ahead"], front["camera"] - back["camera"])
+    real = math.hypot(math.hypot(front["ahead"] + back["ahead"], (front.get("side") or 0.0) + (back.get("side") or 0.0)), front["camera"] - back["camera"])
     if ok.sum() < 6 or ok.mean() < 0.6:
         raise Failed("The photos of his two cameras don't agree on how far they are from each other.")
     way, scale = way[ok], real / float(np.median(far[ok]))
@@ -331,7 +337,7 @@ def apply(st, got):
         for n, v in by.items():
             m, (x, y, _, look) = st.mount(v.back), got["photos"][n][:4]
             h = look - math.radians(m.get("yaw") or 0.0)
-            new[n] = x - m["ahead"] * math.sin(h), y - m["ahead"] * math.cos(h), stitch.turned(h)
+            new[n] = _axle(x, y, h, m) + (stitch.turned(h),)
         last = [v for v in st.views if v.n in by][-1]           # where he is now stays where it is
         frame = stitch.add(last.pose, stitch.sub(new[last.n], (0.0, 0.0, 0.0)))
         old = st.poses()

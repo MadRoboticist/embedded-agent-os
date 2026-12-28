@@ -26,7 +26,7 @@ PWM = 660               # Slamtec's normal speed, about 10 turns a second
 NEAR_M, FAR_M = 0.15, 12.0
 STALE_S = 1.5
 RETRY_S = 3.0
-DEFAULTS = {"on": False, "turn": 0.0, "ahead": 0.0, "flip": False}
+DEFAULTS = {"on": False, "turn": 0.0, "ahead": 0.0, "right": 0.0, "height": 0.6, "flip": False}
 STOP, SCAN, INFO, HEALTH, SET_PWM, BOARD = 0x25, 0x20, 0x50, 0x52, 0xF0, 0xFF
 
 
@@ -139,7 +139,7 @@ class Lidar(object):
             self._thread.join(3.0)
 
     def change(self, data):
-        """{"on", "turn" (degrees to the right that its front is off), "ahead" (meters before the wheel axle), "flip"}. None or what is wrong."""
+        """{"on", "turn" (degrees to the right that its front is off), "ahead" (meters before the wheel axle), "right" (of his middle), "height", "flip"}. None or what is wrong."""
         new = dict(self.set)
         try:
             for k in ("on", "flip"):
@@ -147,11 +147,11 @@ class Lidar(object):
                     new[k] = bool(data[k])
             if "turn" in data:
                 new["turn"] = (float(data["turn"]) + 180.0) % 360.0 - 180.0
-            if "ahead" in data:
-                new["ahead"] = float(data["ahead"])
-            if not all(math.isfinite(new[k]) for k in ("turn", "ahead")):
+            for k in ("ahead", "right", "height"):
+                if k in data:
+                    new[k] = max(-2.0, min(2.0, float(data[k]))) if math.isfinite(float(data[k])) else float("nan")
+            if not all(math.isfinite(new[k]) for k in ("turn", "ahead", "right", "height")):
                 return "That is not a number."
-            new["ahead"] = max(-2.0, min(2.0, new["ahead"]))
         except (TypeError, ValueError):
             return "That is not a number."
         self.set = new
@@ -172,7 +172,7 @@ class Lidar(object):
         (front, back, side), out = simulator.shape(), []
         for angle, dist in turn:
             a = math.radians((-angle if s["flip"] else angle) + s["turn"])
-            x, y = dist * math.sin(a), dist * math.cos(a) + s["ahead"]
+            x, y = dist * math.sin(a) + s["right"], dist * math.cos(a) + s["ahead"]
             if not (abs(x) <= side and -back <= y <= front):
                 out.append((x, y))
         return out

@@ -58,6 +58,7 @@ class Moves(object):
         self.f = w / 2.0 / math.tan(math.radians(s["fov"]) / 2)
         t = s["tilt"] * math.pi / 180
         self.ct, self.st, self.high, self.c, self.w, self.hh = math.cos(t), math.sin(t), s["camera"], s["ahead"], w, h
+        self.side = float(s.get("side") or 0.0)         # and sits this far to the right of his middle
         yaw = math.radians(s.get("yaw") or 0.0)         # it looks this much to the right of where it should
         self.cy, self.sy = math.cos(yaw), math.sin(yaw)
 
@@ -70,7 +71,7 @@ class Moves(object):
         """Place on the floor (right, forward) seen from the wheel axle, and which rays reach it near enough."""
         ok = d[:, 2] < -self.high / FLOOR_M
         k = self.high / np.where(ok, -d[:, 2], 1.0)
-        return np.stack([d[:, 0] * k, d[:, 1] * k + self.c], 1), ok
+        return np.stack([d[:, 0] * k + self.side, d[:, 1] * k + self.c], 1), ok
 
     def _pixels(self, r, f, u):
         r, f = r * self.cy - f * self.sy, r * self.sy + f * self.cy
@@ -82,7 +83,7 @@ class Moves(object):
         k = way * (math.sin(turn / 2) / (turn / 2) if abs(turn) > 1e-6 else 1.0)
         r, f = r - k * math.sin(turn / 2), f - k * math.cos(turn / 2)
         c, s = math.cos(turn), math.sin(turn)
-        return r * c - f * s, r * s + f * c - self.c
+        return r * c - f * s - self.side, r * s + f * c - self.c
 
     def _off(self, way, turn, rays, spots, floor, to):
         """How far each point is, in pixels, from where this move would put it: (as floor, as something standing higher or farther)."""
@@ -91,12 +92,12 @@ class Moves(object):
         c, s = math.cos(turn), math.sin(turn)
         end = self._pixels(rays[:, 0] * c - rays[:, 1] * s, rays[:, 0] * s + rays[:, 1] * c, rays[:, 2])
         flat = NEAR_M / np.hypot(rays[:, 0], rays[:, 1])
-        r, f = self._seen_from(way, turn, rays[:, 0] * flat, rays[:, 1] * flat + self.c)
+        r, f = self._seen_from(way, turn, rays[:, 0] * flat + self.side, rays[:, 1] * flat + self.c)
         line = self._pixels(r, f, rays[:, 2] * flat) - end
         # Looking down, nothing is farther than the floor. Without that, a short way past near things looks like a long one past far things
         out = np.hypot(rays[:, 0], rays[:, 1])
         k = self.high * 1.1 / np.maximum(-rays[:, 2] / out - BELOW, 1e-3) / out
-        r, f = self._seen_from(way, turn, rays[:, 0] * k, rays[:, 1] * k + self.c)
+        r, f = self._seen_from(way, turn, rays[:, 0] * k + self.side, rays[:, 1] * k + self.c)
         size = np.maximum((line * line).sum(1), 1e-9)
         least = np.clip(((self._pixels(r, f, rays[:, 2] * k) - end) * line).sum(1) / size, 0, 1)
         t = np.clip(((to - end) * line).sum(1) / size, least, 1)
@@ -162,7 +163,7 @@ class Moves(object):
         c, s = math.cos(turn), math.sin(turn)
         a = np.stack([a[:, 0] * c - a[:, 1] * s, a[:, 0] * s + a[:, 1] * c, a[:, 2]], 1)
         a, b = a / np.linalg.norm(a, axis=1)[:, None], b / np.linalg.norm(b, axis=1)[:, None]
-        r, f = self._seen_from(way, turn, np.zeros(1), np.full(1, self.c))
+        r, f = self._seen_from(way, turn, np.full(1, self.side), np.full(1, self.c))
         o = np.array([r[0], f[0], 0.0])                  # the first camera, from the second
         ab, ao, bo = (a * b).sum(1), a.dot(o), b.dot(o)
         n = np.maximum(1 - ab * ab, 1e-9)
@@ -172,7 +173,7 @@ class Moves(object):
         ok = (far > 0.3) & (far < 7) & (err < 0.12 * far) & (bo * ab - ao > 0)
         if ok.any():
             up = np.abs(b[:, 2]) * err + 0.01
-            self.places.append(((self.x, self.y, self.h), [(float(p[0]), float(p[1]) + self.c, float(p[2]) + self.high, float(u)) for p, u in zip(spot[ok], up[ok])]))
+            self.places.append(((self.x, self.y, self.h), [(float(p[0]) + self.side, float(p[1]) + self.c, float(p[2]) + self.high, float(u)) for p, u in zip(spot[ok], up[ok])]))
             del self.places[:-20]
 
     # ------------------------------------------------------------- pictures

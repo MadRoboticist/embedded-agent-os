@@ -446,7 +446,7 @@ class Piece(object):
         """Put the corners where their distances say."""
         import stitch
         d = self.rays * np.nan_to_num(self.z)[:, None]
-        self.place = np.concatenate([stitch.where(self.pose, d[:, :2] + (0, self.lens.ahead)), d[:, 2:] + self.lens.high], 1)
+        self.place = np.concatenate([stitch.where(self.pose, d[:, :2] + (self.lens.side, self.lens.ahead)), d[:, 2:] + self.lens.high], 1)
         g = np.where(self.use, self.z, 1e3).reshape(TALL, WIDE).astype(np.float32)
         self.whole = (cv2.dilate(g, np.ones((3, 3), np.uint8)) / cv2.erode(g, np.ones((3, 3), np.uint8)) < 1 + 2.5 * STEP).ravel() & self.use
         self.deep = cv2.resize(np.where(self.use, self.z, np.nan).reshape(TALL, WIDE).astype(np.float32), (KEPT, KEPT), interpolation=cv2.INTER_NEAREST)

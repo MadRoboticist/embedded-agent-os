@@ -83,10 +83,10 @@ class Near(object):
                     self.stands.pop(c, None)
 
     def add(self, places, eye, tall=None):
-        """places: [(right, forward, up, error of up)], eye: (forward, up) of the camera that measured them."""
+        """places: [(right, forward, up, error of up)], eye: (forward, up, right) of the camera that measured them."""
         with self._lock:
             now, top = self._clock(), (tall or simulator.size("height")) + HIGH_M
-            here = self._at(0.0, eye[0])
+            here = self._at(eye[2] if len(eye) > 2 else 0.0, eye[0])
             floor, box = [], self._box()
             for r, f, up, err in places:
                 if not 0.05 < self.gap(r, f, box) <= REACH_M or up > top:

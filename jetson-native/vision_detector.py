@@ -53,6 +53,7 @@ NMS_THRESH = float(os.environ.get("DETECTOR_NMS", "0.45"))
 
 CHOICE_PATH = os.path.join(WEIGHTS_ROOT, "camera.json")
 SECOND_PATH = os.path.join(WEIGHTS_ROOT, "camera2.json")
+THIRD_PATH = os.path.join(WEIGHTS_ROOT, "camera3.json")
 SECOND_RETRY_S = 20.0
 FRESH_S = 1.5                   # an older picture is not live any more: the camera has stalled
 SYS_VIDEO = "/sys/class/video4linux"
@@ -87,18 +88,18 @@ def has_csi():
 
 def usb_cameras():
     """[{id, name, device}]. The id stays the same when the camera moves to another port or number."""
-    out, ids = [], {}
+    out, ids, nodes = [], {}, []
     for number, path, usb in _video_nodes():
         # one camera can have more nodes; the picture is on the first
-        if not usb or _sys_text(path, "index") not in ("", "0"):
-            continue
-        port = os.path.dirname(os.path.realpath(os.path.join(path, "device")))
+        if usb and _sys_text(path, "index") in ("", "0"):
+            nodes.append((os.path.dirname(os.path.realpath(os.path.join(path, "device"))), path, number))
+    for port, path, number in sorted(nodes):        # two alike are told apart by their ports: the numbers change from start to start
         model = _sys_text(port, "idVendor") + ":" + _sys_text(port, "idProduct")
         ids[model] = ids.get(model, 0) + 1
         name = _sys_text(path, "name").split(":")[0].strip() or "USB camera"
         out.append({"id": "usb:" + model + ("" if ids[model] == 1 else "#%d" % ids[model]),
                     "name": name + ("" if ids[model] == 1 else " %d" % ids[model]), "device": number})
-    return out
+    return sorted(out, key=lambda c: c["device"])
 
 
 # ------------------------------------------------------------------ CUDA ctypes
@@ -477,7 +478,7 @@ class VisionSystem(object):
         self._cap_lock = threading.Lock()
         self._switch = False
         self.faces = (0.0, [])              # when, [(box, name)], see faces.py
-        self.second = None                  # the SecondCamera, if there is one
+        self.second = self.third = None                  # the SecondCamera, if there is one
         self._wake = threading.Event()      # ends a wait early: stop, or another camera
         try:
             saved = json.loads(_sys_text(CHOICE_PATH) or "{}")
@@ -505,8 +506,9 @@ class VisionSystem(object):
     def woken(self):
         """He slept: open the cameras again now."""
         self._wake.set()
-        if self.second is not None:
-            self.second._wake.set()
+        for other in (self.second, self.third):
+            if other is not None:
+                other._wake.set()
 
     def _release_cap(self, cap):
         """Release cap exactly once, even if stop() races with the capture thread."""
@@ -557,8 +559,9 @@ class VisionSystem(object):
             return {"ok": False, "error": "That camera is not connected."}
         if camera != self.choice:
             self.choice, self.choice_name = camera, found[0]["name"]
-            if self.second is not None:
-                self.second.let_go(camera)
+            for other in (self.second, self.third):
+                if other is not None:
+                    other.let_go(camera)
             self._switch = True
             self._wake.set()
         try:
@@ -826,6 +829,9 @@ class SecondCamera(object):
     """Every picture but the main one: a camera that the main view does not use, usually looking backward.
     It only opens what the main view leaves free, and lets go when the main view wants it."""
 
+    PATH, NAME, LABEL, SKIP, POINTS = SECOND_PATH, "second-camera", "Second camera", 0, ("", "back")
+    START = {"camera": "auto", "points": "back", "flip": False}     # points: "back", as on the tray of the TX1, or "" for elsewhere
+
     def __init__(self, main):
         self.main = main
         self.lock = threading.Lock()
@@ -835,15 +841,15 @@ class SecondCamera(object):
         self._quit, self._wake, self._let_go = threading.Event(), threading.Event(), threading.Event()
         self._busy, self._refused = threading.Lock(), {}
         self._thread = None
-        self.set = {"camera": "auto", "points": "back", "flip": False}     # points: "back", as on the tray of his tow post, or "" for elsewhere
+        self.set = dict(self.START)
         try:
-            got = json.loads(_sys_text(SECOND_PATH) or "{}")
+            got = json.loads(_sys_text(self.PATH) or "{}")
             self.set.update((k, got[k]) for k in self.set if k in got and type(got[k]) is type(self.set[k]))
         except (ValueError, TypeError):
             pass
 
     def start(self):
-        self._thread = threading.Thread(target=self._run, name="second-camera")
+        self._thread = threading.Thread(target=self._run, name=self.NAME)
         self._thread.daemon = True
         self._thread.start()
 
@@ -861,7 +867,7 @@ class SecondCamera(object):
                 return "That camera is not connected."
             new["camera"] = data["camera"]
         if "points" in data:
-            if data["points"] not in ("", "back"):
+            if data["points"] not in self.POINTS:
                 return "Unknown direction."
             new["points"] = data["points"]
         if "flip" in data:
@@ -870,9 +876,9 @@ class SecondCamera(object):
         self._refused.clear()
         self._wake.set()
         try:
-            with open(SECOND_PATH + ".tmp", "w") as f:
+            with open(self.PATH + ".tmp", "w") as f:
                 json.dump(new, f)
-            os.replace(SECOND_PATH + ".tmp", SECOND_PATH)
+            os.replace(self.PATH + ".tmp", self.PATH)
         except (OSError, IOError) as e:
             return "Changed, but not remembered for the next start: %s" % e
         return None
@@ -882,6 +888,11 @@ class SecondCamera(object):
         name = [c["name"] for c in self.main.cameras()["cameras"] if c["id"] == self.camera]
         return dict(self.set, live=live, using=self.camera if live else None, name=name[0] if live and name else "", error=self.error)
 
+    def _others(self):
+        """What is kept for the other extra camera: the third one has only what somebody chose for it."""
+        third = self.main.third
+        return [third.set["camera"]] if third is not None else []
+
     def _wanted(self):
         """The camera to use now, or None."""
         main = self.main
@@ -889,12 +900,12 @@ class SecondCamera(object):
             return None
         if main.choice is None and not main.camera_ok:
             return None                 # the main view is still looking for one, it comes first
-        taken = main.choice or main.camera_source
+        taken = [main.choice or main.camera_source] + self._others()
         ids = [c["id"] for c in usb_cameras()] + (["csi"] if main.csi_seen or has_csi() else [])
         if self.set["camera"] != "auto":
             ids = [c for c in ids if c == self.set["camera"]]
         now = time.monotonic()
-        ids = sorted((c for c in ids if c != taken and self._refused.get(c, 0) < now), key=lambda c: c != "csi")
+        ids = sorted((c for c in ids if c not in taken and self._refused.get(c, 0) < now), key=lambda c: c != "csi")
         return self.camera if self.camera in ids else ids[0] if ids else None
 
     def let_go(self, camera):
@@ -917,7 +928,7 @@ class SecondCamera(object):
                 if cap is None:
                     if want is not None:
                         device = [c["device"] for c in usb_cameras() if c["id"] == want]
-                        got, frame, self.error = open_camera("Second camera", device[0] if device else None) if device or want == "csi" else (None, None, "")
+                        got, frame, self.error = open_camera(self.LABEL, device[0] if device else None) if device or want == "csi" else (None, None, "")
                         if got is None:
                             self._refused[want] = time.monotonic() + SECOND_RETRY_S
                         else:
@@ -927,6 +938,8 @@ class SecondCamera(object):
                         self._wake.clear()
                         continue
                 else:
+                    for _ in range(self.SKIP):
+                        cap.grab()              # to unpack a picture is the work, and not every one is needed
                     ok, frame = cap.read()
                     if not ok or frame is None:
                         cap.release()
@@ -950,7 +963,7 @@ class SecondCamera(object):
                     self.latest_frame, self.at = frame, time.monotonic()
                     self.frame_seq += 1
         except Exception as e:
-            self.error = "Second camera: %s" % e
+            self.error = "%s: %s" % (self.LABEL, e)
             print("[camera] %s" % self.error)
         finally:
             if cap is not None:
@@ -992,7 +1005,23 @@ class SecondCamera(object):
         return small_jpeg(img, max_width, quality)
 
 
-_VISION = _SECOND = None
+class ThirdCamera(SecondCamera):
+    """The one that looks up in front of him, at faces. There is none until somebody adds it, see sensors.py. The map doesn't use it."""
+    PATH, NAME, LABEL, SKIP, POINTS = THIRD_PATH, "third-camera", "Face camera", 2, ("up",)
+    START = {"camera": "off", "points": "up", "flip": False}
+
+    def _others(self):
+        return []
+
+
+_VISION = _SECOND = _THIRD = None
+
+
+def get_third():
+    global _THIRD
+    if _THIRD is None:
+        _THIRD = get_vision().third = ThirdCamera(get_vision())
+    return _THIRD
 
 
 def get_second():

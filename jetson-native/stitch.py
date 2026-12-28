@@ -90,11 +90,12 @@ class Lens(object):
         self.f = w / 2.0 / math.tan(math.radians(mount["fov"]) / 2)
         t = math.radians(mount["tilt"])
         self.ct, self.st, self.high, self.ahead, self.w, self.h = math.cos(t), math.sin(t), mount["camera"], mount["ahead"], w, h
+        self.side = float(mount.get("side") or 0.0)     # it sits this far to the right of his middle, in the direction that it looks
         yaw = math.radians(mount.get("yaw") or 0.0)     # it looks this much to the right of where it should
         self.cy, self.sy, self.yaw = math.cos(yaw), math.sin(yaw), yaw
         lean, self.bend = math.radians(mount.get("lean") or 0.0), float(mount.get("bend") or 0.0)
         self.cl, self.sl = math.cos(lean), math.sin(lean)
-        self.key = (round(yaw, 4), round(lean, 4), round(self.bend, 4), round(mount["fov"], 3), round(mount["tilt"], 3), round(mount["camera"], 3), round(mount["ahead"], 3), w, h)
+        self.key = (round(yaw, 4), round(lean, 4), round(self.bend, 4), round(mount["fov"], 3), round(mount["tilt"], 3), round(mount["camera"], 3), round(mount["ahead"], 3), round(self.side, 3), w, h)
 
     def rays(self, p):
         a, b = (p[:, 0] - self.w / 2.0) / self.f, (p[:, 1] - self.h / 2.0) / self.f
@@ -111,11 +112,11 @@ class Lens(object):
 
     def depth(self, q):
         """How far places are from the camera, along the way it looks."""
-        return (q[:, 0] * self.sy + (q[:, 1] - self.ahead) * self.cy) * self.ct - (q[:, 2] - self.high) * self.st
+        return ((q[:, 0] - self.side) * self.sy + (q[:, 1] - self.ahead) * self.cy) * self.ct - (q[:, 2] - self.high) * self.st
 
     def pixels(self, q):
         """(places in the picture, whether they are in front of the camera)"""
-        r, f, u = q[:, 0], q[:, 1] - self.ahead, q[:, 2] - self.high
+        r, f, u = q[:, 0] - self.side, q[:, 1] - self.ahead, q[:, 2] - self.high
         r, f = r * self.cy - f * self.sy, r * self.sy + f * self.cy
         z = f * self.ct - u * self.st
         d = np.maximum(z, 0.05)
@@ -127,12 +128,17 @@ class Lens(object):
             a, b = a * (1 + self.bend * rr), b * (1 + self.bend * rr)
         return np.stack([a * self.f + self.w / 2.0, b * self.f + self.h / 2.0], 1), ok
 
+    def eye(self, pose=(0.0, 0.0, 0.0)):
+        """Where the camera is when he stands there."""
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        return np.array([pose[0] + self.side * c + self.ahead * s, pose[1] - self.side * s + self.ahead * c, self.high])
+
     def floor(self, p):
         """Where these points of the picture are if they are on the floor; nan where they can't be."""
         d = self.rays(p)
         ok = d[:, 2] < -0.05
         k = np.where(ok, self.high / np.where(ok, -d[:, 2], 1.0), np.nan)
-        out = np.stack([d[:, 0] * k, d[:, 1] * k + self.ahead, np.zeros(len(p))], 1)
+        out = np.stack([d[:, 0] * k + self.side, d[:, 1] * k + self.ahead, np.zeros(len(p))], 1)
         out[~ok | (out[:, 1] > FAR + 1.5)] = np.nan
         return out
 
@@ -567,8 +573,8 @@ class Stitch(object):
         c, s = math.cos(between_them[2]), math.sin(between_them[2])
         turn = lambda q: np.stack([q[:, 0] * c + q[:, 1] * s, -q[:, 0] * s + q[:, 1] * c, q[:, 2]], 1)
         ra, rb = ra / np.linalg.norm(ra, axis=1)[:, None], turn(rb / np.linalg.norm(rb, axis=1)[:, None])
-        oa = np.array([0.0, la.ahead, la.high])
-        ob = np.array([between_them[0] + lb.ahead * s, between_them[1] + lb.ahead * c, lb.high])
+        oa = la.eye()
+        ob = lb.eye(between_them)
         o = ob - oa
         ab, ao, bo = (ra * rb).sum(1), ra.dot(o), rb.dot(o)
         n = 1 - ab * ab
@@ -601,7 +607,7 @@ class Stitch(object):
         some = ~np.isnan(spots[:, 0])
         la, lens = self._lens(a), self._lens(v)
         rays = la.rays(a.at[pairs[:, 0]].astype(float))
-        see = (np.where(some[:, None], spots, 0.0), some, known, np.array([0.0, la.ahead, la.high]), rays / np.hypot(rays[:, 0], rays[:, 1])[:, None], to, lens)
+        see = (np.where(some[:, None], spots, 0.0), some, known, la.eye(), rays / np.hypot(rays[:, 0], rays[:, 1])[:, None], to, lens)
         tries = [tuple(guess)] if guess is not None else []
         if some.sum() >= 8:
             tries += self._three(spots[some], to[some], lens)
@@ -738,7 +744,8 @@ class Stitch(object):
         h = math.atan2(ahead[0], ahead[1]) - lens.yaw
         if not np.isfinite(eye).all() or abs(eye[2] - lens.high) > 1.0:
             return []
-        return [(eye[0] - lens.ahead * math.sin(h), eye[1] - lens.ahead * math.cos(h), h)]
+        off = lens.eye((0.0, 0.0, h))
+        return [(eye[0] - off[0], eye[1] - off[1], h)]
 
     def fit(self, a, v, guess, known=False):
         """The link from view a to v: (pose of v from a, information, "landmarks" / "floor") or None.
@@ -1042,6 +1049,7 @@ class Stitch(object):
         """(tilt, how many pixels the better half is off) for pairs of pictures: [(places in one, places in the other, turn between them)].
         full: and the turns, put right. Things are taken to be a few metres away then unless the pictures say otherwise. known: the turns are right already."""
         f, ahead = w / 2.0 / math.tan(math.radians(mount["fov"]) / 2), mount["ahead"]
+        side = float(mount.get("side") or 0.0)
         yaw = math.radians(mount.get("yaw") or 0.0)
         cy, sy = math.cos(yaw), math.sin(yaw)
 
@@ -1064,7 +1072,7 @@ class Stitch(object):
                 return np.stack([x * math.cos(lean) + y * math.sin(lean), -x * math.sin(lean) + y * math.cos(lean)], 1) * f + (w / 2.0, h / 2.0)
             ray = rays(a, tilt, lean)
             ray = ray / np.linalg.norm(ray, axis=1)[:, None]
-            step = np.array([[ahead * s, ahead * (c - 1), 0.0]])               # the camera swings around his axle
+            step = np.array([[ahead * s + side * (c - 1), ahead * (c - 1) - side * s, 0.0]])               # the camera swings around his axle
             far = place(seen(ray))
             by = (place(seen(ray - 0.05 * step)) - far) / 0.05                  # for each 1 / distance
             near = np.clip(((by * (b - far)).sum(1) + (4.0 if full else 0.0)) / np.maximum((by ** 2).sum(1) + (10.0 if full else 0.0), 1e-6), 0, 2.5)
@@ -1104,7 +1112,7 @@ class Stitch(object):
             lens = Lens(mount, w, h)
             spots, rays = lens.floor(a), lens.rays(a)
             some = ~np.isnan(spots[:, 0])
-            see = (np.where(some[:, None], spots, 0.0), some, np.zeros(len(a), bool), np.array([0.0, lens.ahead, lens.high]), rays / np.hypot(rays[:, 0], rays[:, 1])[:, None], b, lens)
+            see = (np.where(some[:, None], spots, 0.0), some, np.zeros(len(a), bool), lens.eye(), rays / np.hypot(rays[:, 0], rays[:, 1])[:, None], b, lens)
             got = self._settle(see, [guess] + (self._three(spots[some].astype(float), b[some], lens) if some.sum() >= 8 else []), 5)
             # Some of the details only look alike. The better part of them decides, and no pair alone.
             all_.append(9.0 if got is None else float(np.sort(np.minimum(got[2], 9.0))[:int(0.6 * len(a))].mean()))

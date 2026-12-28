@@ -6,7 +6,7 @@ Each map is a folder maps/<id>/ with its views (stitch.py), his beliefs about it
 
 THE FILE (.rmap), version 1. A zip with
   map.json    {"format": "robomap", "version": 1, "id", "name", "made", "changed", "by",
-               "views":  [{"id", "pose": [x, y, h], "camera": {"height", "tilt", "fov", "ahead", "yaw"}, "size": [height, width]}],
+               "views":  [{"id", "pose": [x, y, h], "camera": {"height", "tilt", "fov", "ahead", "side", "yaw"}, "size": [height, width]}],
                "links":  [{"from", "to", "pose": [x, y, h] of "to" as seen from "from", "info": 9 numbers, row by row, "kind"}],
                "things": [{"name", "x", "y", "z", "w", "l", "h", "turn", "err", "sure", "told": [...]}],
                "walls":  [{"x1", "y1", "x2", "y2"}],
@@ -22,7 +22,7 @@ THE FILE (.rmap), version 1. A zip with
                 seen   uint8          which of its pixels were seen, bits, zlib
 Metres, radians and degrees for tilt and fov. x right, y forward, h 0 along y and growing clockwise, from above. The pose of a
 view is that of the floor under the turning axle, facing the way that the camera looks. "height" is that of the camera,
-"ahead" how far it is before the axle. View ids are random, so the same view has the same id in all copies and two copies are
+"ahead" how far it is before the axle, "side" how far to the right of his middle as it looks (0 if missing). View ids are random, so the same view has the same id in all copies and two copies are
 put together by adding what is missing. There are no photos in it: they stay on the robot that took them.
 Python 3.6. Test: test_maps.py
 """
@@ -160,7 +160,7 @@ def tidy(using, most=KEEP):
 # ----------------------------------------------------------------- the file
 
 def _cam(c):
-    return {"height": round(c["camera"], 4), "tilt": round(c["tilt"], 3), "fov": round(c["fov"], 3), "ahead": round(c["ahead"], 4), "yaw": round(c.get("yaw") or 0.0, 3), "lean": round(c.get("lean") or 0.0, 3), "bend": round(c.get("bend") or 0.0, 5)}
+    return {"height": round(c["camera"], 4), "tilt": round(c["tilt"], 3), "fov": round(c["fov"], 3), "ahead": round(c["ahead"], 4), "side": round(c.get("side") or 0.0, 4), "yaw": round(c.get("yaw") or 0.0, 3), "lean": round(c.get("lean") or 0.0, 3), "bend": round(c.get("bend") or 0.0, 5)}
 
 
 def _moved_floor(move, picture):
@@ -257,7 +257,7 @@ def unpack(blob):
                 if v.n < 0 or len(v.pose) != 3:
                     raise ValueError("The map is damaged.")
                 c, v.size = d["camera"], tuple(int(_num(s, 4000)) for s in d["size"])
-                v.cam = {"camera": _num(c["height"], 5), "tilt": _num(c["tilt"], 90), "fov": _num(c["fov"], 179), "ahead": _num(c["ahead"], 5), "yaw": _num(c.get("yaw") or 0.0, 180), "lean": _num(c.get("lean") or 0.0, 90), "bend": _num(c.get("bend") or 0.0, 1), "back": False}
+                v.cam = {"camera": _num(c["height"], 5), "tilt": _num(c["tilt"], 90), "fov": _num(c["fov"], 179), "ahead": _num(c["ahead"], 5), "side": _num(c.get("side") or 0.0, 5), "yaw": _num(c.get("yaw") or 0.0, 180), "lean": _num(c.get("lean") or 0.0, 90), "bend": _num(c.get("bend") or 0.0, 1), "back": False}
                 if v.cam["fov"] < 5 or v.cam["camera"] < 0.02 or min(v.size) < 50 or len(v.size) != 2:
                     raise ValueError("The map is damaged.")
                 with z.open("v/%d.npz" % v.n) as f:
