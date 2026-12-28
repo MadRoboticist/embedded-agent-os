@@ -32,11 +32,12 @@ MODEL_URLS = ["https://media.githubusercontent.com/media/opencv/opencv_zoo/main/
 SURE, STRANGER, MARGIN = 0.42, 0.32, 0.06
 SAME = 0.5                      # the face of a moment ago
 EVERY_S, HERE_S = 1.0, 3.5
-SLOW_S, SLOW_WAIT_S = 6.0, 4.0  # while he trains: to notice a face, and at most between looks at one he has to make out
-LEAST_PX, GOOD_PX = 36, 60      # width of a face: to be looked at, to be learned from
+SLOW_S, SLOW_WAIT_S = 4.0, 1.5  # while he trains: to notice a face, and at most between looks at one he has to make out
+LEAST_PX, GOOD_PX = 36, 45      # width of a face: to be looked at, to be learned from
 ASIDE, GOOD_ASIDE = 0.6, 0.35
 SHARP = 25.0
-ASK_LOOKS, UNSURE_LOOKS, ASK_AFTER_S, ASK_AGAIN_S = 5, 15, 4.0, 60.0
+ASK_LOOKS, UNSURE_LOOKS, ASK_AFTER_S, ASK_AGAIN_S = 4, 9, 2.0, 60.0     # children don't stand still for long
+NEXT_S = 15.0                   # so soon he asks the next one when the one he asked has gone
 OPEN_S = 180.0                  # how long an answer to his question is taken as one
 MOST_PICTURES, MOST_SAMPLES, MOST_SEEN = 40, 5, 24
 MOST_WAITING, KEEP_DAYS = 16, 30
@@ -71,6 +72,7 @@ class Seen(object):
         self.skip, self.message = False, None   # not to be asked about; the chat message with the question
         self.recent, self.samples = [], []      # numbers of the last looks; (goodness, numbers, jpeg) worth learning from
         self.box, self.who, self.sim, self.state, self.asked, self.thumb = None, None, 0.0, "", False, None
+        self.beside = set()                     # who was in one picture with this one: brothers and sisters look alike, but are two
         self.cam = ""                           # what saw it last: "" the main camera, "back", or "second" when nobody said where that looks
 
     def waits(self):
@@ -82,7 +84,7 @@ class Seen(object):
 
     def twin(self, o):
         """Most likely the same person. Two faces in one picture never are."""
-        if self is o or self.last == o.last and self.cam == o.cam:
+        if self is o or self.last == o.last and self.cam == o.cam or o.id in self.beside or self.id in o.beside:
             return False
         a, b = [np.array([s.mean()] + [v for _, v, _j in s.samples]) for s in (self, o)]
         return float(a.dot(b.T).max()) >= SURE
@@ -126,7 +128,8 @@ def _jpeg(img, box):
 
 
 def _sharp(img, face):
-    return float(cv2.Laplacian(cv2.cvtColor(face_net.crop(img, face), cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+    gray = cv2.cvtColor(face_net.crop(img, face), cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var()) * min(3.0, max(1.0, (45.0 / max(1.0, float(gray.std()))) ** 2))     # dim light makes everything fainter
 
 
 class People(object):
@@ -328,6 +331,7 @@ class People(object):
         self.ms = int((time.monotonic() - t0) * 1000)
         with self.lock:
             taken = set()
+            shown = []
             for f, v in faces:
                 near = sorted(((float(s.mean().dot(v)), s) for s in self.seen if s.id not in taken), key=lambda g: -g[0])
                 s = near[0][1] if near and near[0][0] >= SAME else None
@@ -348,6 +352,9 @@ class People(object):
                 s.recent = (s.recent + [v])[-5:]
                 self._sample(s, img, f, v)
                 self._decide(s, now)
+                for o in shown:
+                    s.beside.add(o.id)
+                shown.append(s)
                 if s.state != "known" and not s.skip and s.looks <= ASK_LOOKS:      # the same person from another side
                     twins = [o for o in self.seen if o.state != "known" and (o.skip or o.asked) and s.twin(o)]
                     s.skip = any(o.skip for o in twins)
@@ -404,7 +411,9 @@ class People(object):
         return self._name(s) if s.state == "known" else self._name(s) + "?" if s.state == "unsure" else "?"
 
     def _maybe_ask(self, here, now):
-        if not (self.set["ask"] and self.ask) or now - self.last_ask < ASK_AGAIN_S or self.asking and now < self.asking["until"]:
+        # One question at a time. Who has gone, or doesn't answer, must not keep him from asking the next one: under the picture it can still be answered
+        waits = self.asking is not None and now < self.asking["until"] and now - self.asking["seen"].last <= self.window
+        if not (self.set["ask"] and self.ask) or now - self.last_ask < (ASK_AGAIN_S if waits else NEXT_S):
             return
         for s in sorted(here, key=lambda s: -s.box[2]):
             if s.asked or s.skip or not s.samples or now - s.first < ASK_AFTER_S or s.looks < (ASK_LOOKS if s.state == "stranger" else UNSURE_LOOKS) \

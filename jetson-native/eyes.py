@@ -22,6 +22,7 @@ import simulator
 
 WIDTH = 480                     # pictures are made this wide first
 TILE, WEAK = 40, 2e-4           # up to two points in each part of the picture this big, if there is anything to see
+ENOUGH = 60                     # with fewer points weaker ones are taken too
 LEAST, LEAST_FLOOR = 24, 12     # fewer that agree: not believed
 FLOOR_SHARE = 0.3               # of the points where floor can be, so many must move like it: else furniture fills the view
 CAP = 2.5                       # pixels; what is farther off doesn't agree
@@ -181,17 +182,27 @@ class Moves(object):
         if mask is not None:
             strong[mask == 0] = 0
         strong[:4], strong[-4:], strong[:, :4], strong[:, -4:] = 0, 0, 0, 0
+        # In a dim room, and when a turn smears the picture, no corner is strong. Then weaker ones will do: _follow() drops those that
+        # can't be found again both ways, and the rest still has to agree on one move.
+        for weak in (WEAK, WEAK / 8, WEAK / 64):
+            out = self._corners(strong.copy(), weak)
+            if len(out) >= ENOUGH:
+                break
+        return np.array(out, np.float32).reshape(-1, 2)
+
+    @staticmethod
+    def _corners(strong, weak):
         out = []
-        for y in range(0, img.shape[0] - TILE // 2, TILE):
-            for x in range(0, img.shape[1] - TILE // 2, TILE):
+        for y in range(0, strong.shape[0] - TILE // 2, TILE):
+            for x in range(0, strong.shape[1] - TILE // 2, TILE):
                 part = strong[y:y + TILE, x:x + TILE]
                 for _ in range(2):
                     _, best, _, at = cv2.minMaxLoc(part)
-                    if best < WEAK:
+                    if best < weak:
                         break
                     out.append((x + at[0], y + at[1]))
                     part[max(0, at[1] - 9):at[1] + 10, max(0, at[0] - 9):at[0] + 10] = 0
-        return np.array(out, np.float32).reshape(-1, 2)
+        return out
 
     def _new_key(self, img):
         self.key, self.last = img, img
@@ -199,7 +210,7 @@ class Moves(object):
         self.at, self.step = (self.x, self.y, self.h), (0.0, 0.0)
 
     def _follow(self, img):
-        how = dict(winSize=(17, 17), maxLevel=4, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03))
+        how = dict(winSize=(17, 17), maxLevel=4, criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03), minEigThreshold=1e-6)
         p = self.pts.reshape(-1, 1, 2)
         q, ok, _ = cv2.calcOpticalFlowPyrLK(self.last, img, p, None, **how)
         back, ok2, _ = cv2.calcOpticalFlowPyrLK(img, self.last, q, None, **how)
@@ -229,7 +240,7 @@ class Moves(object):
         far = np.abs(after - before).max(1)
         on = far > 1.5
         n = int(on.sum())
-        if n < LEAST or n < 0.2 * len(before) or np.ptp(before[on, 0]) < 0.4 * self.w or np.ptp(before[on, 1]) < 0.2 * self.hh:
+        if n < LEAST or n < 0.2 * len(before) or np.ptp(before[on, 0]) < 0.35 * self.w or np.ptp(before[on, 1]) < 0.2 * self.hh:
             return None                 # too little, or in one spot: more likely somebody who walks by
         rays = self._rays(before[~on])
         args = (rays,) + self._floor(rays) + (after[~on],)

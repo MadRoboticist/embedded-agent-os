@@ -255,7 +255,7 @@ class Share(object):
             maps.store(*got_map, came_from="the app", rev=rev)
             maps.app_frame(i, blob)
             maps.change(i, name=maps.clean_name(m.get("name")), app_name=maps.clean_name(m.get("name")), sent=maps.signature(i, w))
-        w.recheck = True                        # the landmarks decide. If they fit, he goes on with that map by himself
+        w.recheck = True                        # the landmarks tell whether it fits, and a person decides
         self.guess = {"id": i, "name": maps.info(i).get("name") or "a map without a name", "sure": round(float(got.get("sure") or 0), 2), "things": things}
 
     @staticmethod

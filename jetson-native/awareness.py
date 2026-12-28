@@ -36,6 +36,11 @@ import stitch
 import trt_detector
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
+try:
+    with open("/proc/sys/kernel/random/boot_id") as _f:
+        BOOT = _f.read().strip()        # another one each time that the computer starts
+except (OSError, IOError):
+    BOOT = ""
 FOOT = simulator.FOOT
 MAX_THINGS = 80
 MAX_WALLS = 24
@@ -175,6 +180,9 @@ class Awareness(object):
         self._measured, self._looked_at, self._stitched, self._fits, self._elsewhere = [], 0.0, 0.0, 0, 0
         # After a start somebody may have carried him, so his place counts only once he has seen something there that he knows.
         self.unsure, self._misses, self._missed, self._odd, self._since, self._strange = bool(self.stitch and self.stitch.views), 0, [], set(), None, 0
+        # carried: he was switched off since, so he may stand anywhere. strange: he goes on with his map, but knew nothing on it again
+        self.carried, self.strange, self._calm = self.unsure and self.m.get("boot") not in (None, BOOT), False, -99.0
+        self.like, self._unlike = None, set()       # another map that seems to show the same place; those of which a person said no
         self.seen_as, self.better = "", None        # how he last found his place; {"tilt", "fov", ...} that would fit his pictures better
         self._refit = False
 
@@ -188,7 +196,7 @@ class Awareness(object):
             return
         self._changed, self._saved = False, now
         with open(PATH + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(self.m, f)
+            json.dump(dict(self.m, boot=BOOT), f)
         os.replace(PATH + ".tmp", PATH)
 
     # ------------------------------------------------------------- where he is
@@ -273,6 +281,10 @@ class Awareness(object):
         """Whether he knows where he is on his map. If not, nothing is added to it, and he doesn't drive by it."""
         return not self.m["lost"] and not self.unsure
 
+    def trusted(self):
+        """Whether he may drive by his map: he knows where he is, and what he sees there looks like it."""
+        return self.placed() and not self.strange
+
     def _pose(self):
         p = self.m["pose"]
         return p["x"], p["y"], p["h"]
@@ -331,6 +343,9 @@ class Awareness(object):
         st = self.stitch
         if st is None or self.busy:
             return
+        if self.like is not None and self.like["go"]:
+            self._join()
+            return
         now = self._clock()
         still = now - self._still_since > 1.0
         if now - self._looked_at < (0.7 if not still or self.unsure else 4.0 if st.views and not self.m["lost"] else 0.0):
@@ -368,10 +383,10 @@ class Awareness(object):
                     self._fitting(v, known[0], cam, fits)
                 if got is None:
                     continue
-                if self.recheck and not self._name():       # maps of other places have come
+                self.strange = False
+                if self.recheck:                            # maps of other places have come
                     self.recheck = False
-                    if self._known_place(v, got[0], back):
-                        return
+                    self._seems(v, got[0])
                 at, e, eh = got
                 self._referee(moment, pose, stitch.add(at, (0, 0, math.pi)) if back else at, e, eh)
                 e, eh = max(e, 0.03), max(eh, 0.01)
@@ -380,6 +395,8 @@ class Awareness(object):
                 at = stitch.add(cam, (d[0] * k, d[1] * k, d[2] * kh))
                 err, herr, self.seen_as = err * math.sqrt(1 - k), herr * math.sqrt(1 - kh), "views"
             else:
+                if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and st.near_views(cam, 0.7, 0.8)):
+                    continue                    # a turn smears the photo. There will be a better one when he turns slower
                 before = st.poses()
                 beside = [a for a in st.near_views(cam, 0.6, 0.35) if a.n not in self._odd][:3]
                 at = st.keep(v, cam, img, err, herr, self._odo(moment, cam))
@@ -389,8 +406,8 @@ class Awareness(object):
                 laser = [(r, f, 0.3) for r, f in self.laser()]
                 if laser:
                     st.points(pose, laser, None, back, (60, 60, 230))
-                if not self._name() and len(st.views) < 15:
-                    self._known_place(v, at, back)
+                if len(st.views) < 15:
+                    self._seems(v, at)
             self._corrected(pose, stitch.add(at, (0, 0, math.pi)) if back else at, err, herr)
         if self._stitched and now - self._stitched > 5.0:
             self._stitched = 0.0
@@ -403,6 +420,8 @@ class Awareness(object):
     def _fitting(self, v, a, cam, fits):
         """v was taken where he already has the view a. fits: True, False or None, he can't tell. If place after place looks different
         from what is on the map, he isn't there."""
+        if self._clock() < self._calm:
+            return
         if fits:
             if a.n not in self._odd:            # those say nothing: they may come from the other place too
                 self._missed, self._odd = [], set()
@@ -419,12 +438,12 @@ class Awareness(object):
         same = [st.alike(a, v) for a in beside]
         if to - self._odd or True in same:
             self._missed, self._odd = [], set()
-        elif self._odd or self._missed or False in same:
+        elif self._clock() >= self._calm and (self._odd or self._missed or False in same):
             self._odd.add(v.n)                  # from the first odd one on, until something fits again
             self._fitting(v, v, cam, False)
 
     def _doubt(self, v, cam, pose, back, err, herr):
-        """Is he where he believes? True once that is settled: he is, he is elsewhere on this map, or this is not on it and he has begun a new one."""
+        """Is he where he believes? True once that is settled: he is, he is elsewhere on this map, or he can't find out and goes on."""
         if self._odd:                           # what he kept since then may belong elsewhere
             got = None
         else:
@@ -434,7 +453,7 @@ class Awareness(object):
             got = self.stitch.find(v, self._odd)
             at = got[0] if got else None
         if at is None and any(self.stitch.alike(a, v) for a in self.stitch.near_views(cam, 1.2, 0.7)[:4] if a.n not in self._odd):
-            self.unsure, self._odd, self.note = False, set(), ""       # it is there, only how far away can't be told now
+            self.unsure, self._odd, self.note, self.carried, self.strange = False, set(), "", False, False       # it is there, only how far away can't be told now
             return True
         if at is not None:
             far = math.hypot(at[0] - cam[0], at[1] - cam[1]) > 0.4 + 3 * err or abs(stitch.turned(at[2] - cam[2])) > 0.3 + 3 * herr
@@ -443,20 +462,29 @@ class Awareness(object):
             self._odd = set()
             self._corrected(pose, stitch.add(at, (0, 0, math.pi)) if back else at, *off)
             self._known_at, self.unsure, self.seen_as, self.note = None, False, "views", ""
+            self.carried = self.strange = False
             return True
         if len(v.at) >= stitch.PLENTY:
             self._misses += 1
         self._since = self._since or (self._clock(), pose)
         moved = math.hypot(pose[0] - self._since[1][0], pose[1] - self._since[1][1]) > 0.25 or abs(stitch.turned(pose[2] - self._since[1][2])) > 0.3
         # While he stands it may be somebody right before him, who goes away again
-        if self._misses < 6 or not self.m["mapping"] or not moved and self._clock() - self._since[0] < 20:
+        waited = self._clock() - self._since[0]
+        if (self._misses < 6 or not moved and waited < 20) and waited < 45:
             self.note = "He checks whether he is still where his map says."
             return False
-        if self._odd:
-            self.stitch.take_out(self._odd)
-        self._use(maps.new())
-        self.note = "What he sees isn't on the map he had, so he began a new one here. The old one is kept. If he comes to a place that he knows, he puts them together."
+        if self.carried:                        # he was switched off, and what happened then he can't know
+            self.note = "He was switched off and doesn't recognize where he is. Drive or turn him a little, or tell him below."
+            return False
+        self.stay()
         return True
+
+    def stay(self):
+        """He finds nothing that he knows, but nobody said that this is another place: he goes on with his map where he believes he is.
+        A new map is begun by a person only."""
+        self.unsure, self._misses, self._missed, self._odd, self._since, self.carried = False, 0, [], set(), None, False
+        self.strange, self._calm = True, self._clock() + 60.0
+        self.note = "Little here looks like his map so far, so he goes on adding to it. Only if you took him to another place, press New map."
 
     def _find_myself(self, img, cam, pose, stuck, back):
         """He is somewhere on this map and doesn't know where."""
@@ -468,15 +496,27 @@ class Awareness(object):
         at = stitch.add(got[0], (0, 0, math.pi)) if back else got[0]
         self._corrected(pose, at, 0.12, 0.05)
         self._known_at = None                   # somebody may have carried him
-        self.m["lost"], self.seen_as, self.note = False, "views", "He knows where he is again."
+        self.m["lost"], self.strange, self.seen_as, self.note = False, False, "views", "He knows where he is again."
 
-    def _known_place(self, v, at, back):
-        """The map is new. Is this a place that another map shows already? Then he goes on with that one, and gives it what he has seen."""
+    def _seems(self, v, at):
+        """Does another map show this place already? Then the page asks whether they are the same. Only a person puts maps together."""
+        if self.like is not None:
+            return
         got = maps.search(v, self.m["map"])
-        if got is None:
-            return False
-        old, other, name = self.m["map"], got[0], maps.info(got[0]).get("name") or "a map without a name"
-        shift = stitch.add(got[1], stitch.sub(at, (0.0, 0.0, 0.0)))         # the origin of this map, on the other one
+        if got is None or (self.m["map"], got[0]) in self._unlike:
+            return
+        a = min(self.stitch.views, key=lambda a: math.hypot(a.pose[0] - at[0], a.pose[1] - at[1]))
+        self.like = {"id": got[0], "map": self.m["map"], "there": got[1], "view": a.n, "rel": stitch.sub(a.pose, at), "go": False}
+
+    def _join(self):
+        """A person said that the map he uses and the other one show the same place: he goes on with that one, and gives it what this one has."""
+        like, self.like = self.like, None
+        a = next((a for a in self.stitch.views if a.n == like["view"]), None)
+        if like["map"] != self.m["map"] or a is None or not maps.info(like["id"]):
+            self.note = "That didn't work, because the maps have changed. He will say when he recognizes it again."
+            return
+        old, other, was = self.m["map"], like["id"], self._name()
+        shift = stitch.add(like["there"], stitch.sub(stitch.add(a.pose, like["rel"]), (0.0, 0.0, 0.0)))       # the origin of this map, on the other one
         with self._lock:
             st, things, walls = self.stitch, [dict(t) for t in self.m["things"]], [dict(w) for w in self.m["walls"]]
             views, links, here = list(st.views), list(st.links), self._pose()
@@ -496,11 +536,12 @@ class Awareness(object):
                     f.write(w.jpeg)
         self.stitch.save(True)
         self._keep_beliefs()
+        if was and not self._name():
+            maps.change(other, name=was)
         if maps.info(old).get("rev"):
             maps.forget(old, "joined")
         maps.remove(old)
-        self.note = "He knows this place: it is %s. What he saw now is added to it." % name
-        return True
+        self.note = "Both maps are one now: %s." % (self._name() or "a map without a name")
 
     def _keep_beliefs(self):
         """Put what belongs to the map that he uses into its folder."""
@@ -531,6 +572,7 @@ class Awareness(object):
                 self.stitch.open(maps.folder(i))
             self.m["lost"] = bool(self.stitch is not None and self.stitch.views)
             self.unsure, self._misses, self._missed, self._odd, self._since = False, 0, [], set(), None
+            self.carried, self.strange, self._calm, self.like = False, False, -99.0, None
             maps.change(i, used=time.time(), **{"from": ""})         # now it is one of his
             self._changed = True
             self._save(True)
@@ -587,7 +629,7 @@ class Awareness(object):
         return n
 
     def map_action(self, data):
-        """{"do": "new" | "open" | "name" | "remove" | "find" | "mapping" | "camera", ...}. Returns None or what is wrong."""
+        """{"do": "new" | "open" | "name" | "remove" | "join" | "apart" | "stay" | "find" | "mapping" | "camera", ...}. Returns None or what is wrong."""
         do, i = data.get("do"), data.get("id") or self.m["map"]
         if not maps.good_id(i) or not maps.info(i):
             return "That map is gone."
@@ -607,12 +649,30 @@ class Awareness(object):
             maps.change(i, name=name, changed=time.time())
             if i == self.m["map"]:
                 self._keep_beliefs()
-        elif do == "remove":
-            if i == self.m["map"]:
+        elif do == "remove":                    # one, or those that were ticked
+            ids = data.get("ids") if isinstance(data.get("ids"), list) else [data.get("id")]
+            if self.m["map"] in ids:
                 return "He is using that map. Open another one first, or a new one."
-            if maps.info(i).get("rev"):
-                maps.forget(i, "removed")
-            maps.remove(i)
+            ids = [j for j in ids if maps.good_id(j) and maps.info(j)]
+            if not ids:
+                return "That map is gone."
+            for j in ids:
+                if maps.info(j).get("rev"):
+                    maps.forget(j, "removed")
+                maps.remove(j)
+            if self.like is not None and self.like["id"] in ids:
+                self.like = None
+        elif do in ("join", "apart"):           # the other map shows the same place, says a person, or it doesn't
+            if self.like is None or self.like["id"] != data.get("id"):
+                return "He doesn't take that map for this place any more."
+            if do == "join":
+                self.like["go"] = True
+            else:
+                self._unlike.add((self.m["map"], self.like["id"]))
+                self.like = None
+        elif do == "stay":                      # nobody moved him
+            if self.unsure:
+                self.stay()
         elif do == "find":
             if self.stitch is None or not self.stitch.views:
                 return "There is nothing on this map yet that he could know again."
@@ -1166,7 +1226,7 @@ class Awareness(object):
                 if x is not None and y is not None:
                     p.update(x=x, y=y, err=0.1)
                     self.m["lost"] = self.unsure = False
-                    self._missed, self._odd = [], set()
+                    self._missed, self._odd, self.carried, self.strange = [], set(), False, False
                 if h is not None:
                     p.update(h=_turned(h), herr=0.06)
             elif action == "watch":
@@ -1314,7 +1374,7 @@ class Awareness(object):
 
     def resting(self):
         """The maps besides the one that he uses, if there is something on them."""
-        return [{"id": m["id"], "name": m["name"]} for m in maps.every() if m["id"] != self.m["map"] and (m["things"] or m["views"])]
+        return [dict((k, m[k]) for k in ("id", "name", "views", "things", "used")) for m in maps.every() if m["id"] != self.m["map"] and (m["things"] or m["views"])]
 
     def for_simulator(self, i=None):
         """(things, pose) to practice in: what stands in his way, walls as thin things. i: of a map that rests."""
@@ -1350,8 +1410,9 @@ class Awareness(object):
         return out
 
     def _stitch_state(self):
-        st = self.stitch
-        out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+        st, like = self.stitch, self.like
+        out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,

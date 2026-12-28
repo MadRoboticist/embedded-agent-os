@@ -110,14 +110,14 @@ look(one(5), n=8)
 check("another person of the same name is not mixed in", "looks different" in P.chat("my name is Dana") and pics("Dana") == n, asked)
 now[0] += 200
 
-look(one(6, like=0.37), n=10)
+look(one(6, like=0.37), n=7)
 check("not sure: no name is given", P.here()[0].state == "unsure" and "may be Dana" in P.words() and "may be Dana" in P.chat("who is this"), (P.here()[0].state, P.here()[0].sim))
 check("nor asked at once", not any("not sure" in a for a in asked))
 look(one(6, like=0.37), n=8)
 check("later he asks if it is them", "Are you Dana" in asked[-1], asked)
 check("no: for the name, never mind: he lets it be", "what is your name" in P.chat("no") and "won't ask" in P.chat("never mind") and P.asking is None)
 now[0] += 700
-look(one(7, w=45), n=30)
+look(one(7, w=40), n=30)
 check("too far away to learn from: not asked", "Are you Dana" in asked[-1] and not P.here()[0].samples)
 now[0] += 700
 look(one(8, turned=0.5), n=30)
@@ -205,6 +205,18 @@ look(side(30, 121), n=8)
 check("a stranger from two sides: one row, one to name, not asked twice", len(P.seen) >= 5 and len(rows()) == 1 and P.waiting() == 1 and len(asked) == k, (rows(), P.waiting(), len(asked) - k))
 P.act({"action": "face", "face": rows()[0][2], "name": "Pat"})
 check("named once: both are gone", rows() == [] and P.waiting() == 0 and P.named("Pat"), rows())
+now[0] += 100
+P.seen, P.asking, P.last_ask = [s for s in P.seen if s.state == "known"], None, 0.0
+kid = lambda who, x: (lambda f: (setattr(f, "v", unit(BASIS[60] * 0.72 + BASIS[who] * 0.69)), f)[1])(one(who, x))
+k = len(asked)
+look(kid(61, 60), kid(62, 400), n=8)
+check("brother and sister: he asks one of them", len(asked) == k + 1 and "What is your name" in asked[-1], asked[k:])
+now[0] += 20
+look(kid(62, 400) if "left" in asked[-1] else kid(61, 60), n=8)
+check("and the other one, even when the first has gone without an answer", len(asked) == k + 2, asked[k:])
+now[0] += 100
+P.act({"action": "face", "face": P.seen[-1].id, "drop": True}), P.act({"action": "face", "face": P.seen[-2].id, "drop": True})
+P.asking = None
 now[0] += 100
 look(side(31, 122), n=8)
 P.act({"action": "face", "face": rows()[0][2], "drop": True})

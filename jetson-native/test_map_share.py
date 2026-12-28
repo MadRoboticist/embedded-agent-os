@@ -151,8 +151,12 @@ check("another robot begins a map of its own", own != den and len(maps.every()) 
 rover.sync()
 check("it fetches the one from the app", sorted(m["id"] for m in maps.every()) == sorted([own, den]) and maps.info(den)["name"] == "Den")
 rover.look((0.02, 0.05, 0.0), (3.0, -1.0, 1.1))
+check("it recognizes the place, and asks", rover.m.like and rover.m.like["id"] == den and rover.m.m["map"] == own)
+rover.m.map_action({"do": "join", "id": den})
+rover.look((0.02, 0.05, 0.0), (3.0, -1.0, 1.1))
+rover.look((0.02, 0.05, 0.0), tuple(rover.m.m["pose"][k] for k in "xyh"))
 p = rover.m.m["pose"]
-check("and knows where it is", rover.m.m["map"] == den and math.hypot(p["x"] - 0.02, p["y"] - 0.05) < 0.12 and rover.m.find_thing("couch"), (rover.m.note, p))
+check("yes: it goes on with that map", rover.m.m["map"] == den and math.hypot(p["x"] - 0.02, p["y"] - 0.05) < 0.12 and rover.m.find_thing("couch"), (rover.m.note, p))
 before = len(rover.m.stitch.views)
 at = (0.02, 0.05, 0.0)
 for way, turn in [(0, -0.15)] * 12:

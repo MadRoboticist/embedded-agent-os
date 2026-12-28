@@ -137,14 +137,25 @@ if __name__ == "__main__":
     W.x, W.y, W.h = 0.5, 0.6, 2.4
     pic = room.picture
     room.picture = lambda *a, **k: cv2.flip(pic(a[0], a[1], -a[2]), 1)[:, :].copy()      # a place that is built the other way round
-    other = lambda: m.m["map"] != first
+    asked = lambda: m.strange
     td.wait(lambda: m._missed, 16)
     for f, t, s in ((.5, 0, 2), (0, .9, 9), (.5, 0, 2), (0, .9, 9)):
-        go(f, t, s, other)
-    check("carried to a place that isn't on his map, he begins a new one", other(), (m._missed, m._odd, m.unsure, m.note))
-    check("meanwhile he doesn't drive by the map", not m.placed() or other())
-    old = [i for i in maps.every() if i["id"] == first]
-    check("the old one is kept, without photos of this place", old and old[0]["views"] <= kept + 1, (old, kept))
+        go(f, t, s, asked)
+    check("nothing looks like his map: he says so", asked() and "New map" in m.note, (m._missed, m._odd, m.unsure, m.note))
+    check("but only a person begins a new map", m.m["map"] == first and [i["id"] for i in maps.every()] == [first], maps.every())
+    check("he goes on mapping, but doesn't drive by it", m.placed() and not m.trusted())
+    kept = len(m.stitch.views)
+    go(0, .5, 5)
+    time.sleep(1.5)
+    check("and it grows", len(m.stitch.views) > kept, (kept, len(m.stitch.views)))
+    awareness.stop()
+    m._save(True)
+    check("a restart of the program is no reason to doubt", not awareness.Awareness().carried)
+    awareness.BOOT = "another"
+    m = awareness.Awareness()
+    check("after he was switched off he asks", m.unsure and m.carried and m._doubt is not None)
+    m.map_action({"do": "stay"})
+    check("not moved, says a person: he goes on", m.placed() and not m.carried and m.m["map"] == first)
     print("RESULT %d passed, %d failed" % (good, bad))
     sys.stdout.flush()
     os._exit(1 if bad else 0)

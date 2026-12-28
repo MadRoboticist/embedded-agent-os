@@ -169,6 +169,17 @@ if __name__ == "__main__":
             wrong.append(i)
     check("in front of the table no wrong distance is claimed", len(wrong) <= 1 and abs(m.h - h) < 0.05, (wrong, m.h - h))
 
+    # a dim garage, and exposures so long that a turn smears every picture
+    def smeared(h, dim):
+        parts = [picture(0, 0, h + math.radians(2.5) * k / 3.0, arm=False).astype(np.float32) for k in range(3)]
+        return np.clip(sum(parts) / 3.0 * dim + rnd.normal(0, 1.5, parts[0].shape), 0, 255).astype(np.uint8)
+
+    for dim in (0.35, 0.15):
+        m = eyes.Moves()
+        m.feed(smeared(0, dim))
+        got = sum(m.feed(smeared(math.radians(4 * i), dim)) for i in range(1, 11))
+        check("turning in dim light, %d%% as bright" % (dim * 100), got >= 9 and abs(math.degrees(m.h) - 40) < 3, (got, math.degrees(m.h)))
+
     # his own arm fills much of the picture. It never moves in it, and must not say that he stands
     big = np.random.RandomState(5).randint(0, 255, (60, 80), np.uint8)
 

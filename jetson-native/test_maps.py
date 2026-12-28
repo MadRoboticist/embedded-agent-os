@@ -149,14 +149,19 @@ m.map_action({"do": "new"})
 q = (0.02, 0.05, 0.0)                       # he was carried into the living room, and doesn't know it
 off = (3.0, -1.0, 1.1)                      # his count begins anywhere
 for i in range(4):
-    if m.m["map"] == first:
+    if m.like:
         break
     here = stitch.add(q, (0, 0, -0.5 * i))
     b = stitch.add(off, (0, 0, -0.5 * i))
     m.m["pose"].update(x=b[0], y=b[1], h=b[2], err=0.1, herr=0.05)
     look_from(m, here)
+third = m.m["map"]
+check("he recognizes the living room, but only asks", m.like and m.like["id"] == first and m.m["map"] == third and len(maps.every()) == 3 and m.state()["stitch"]["like"]["name"], m.like)
+check("a map that he didn't mean can't be joined", m.map_action({"do": "join", "id": second}))
+check("yes, says a person", m.map_action({"do": "join", "id": first}) is None)
+look_from(m, here)
 p = m.m["pose"]
-check("he recognizes the living room and goes on with its map", m.m["map"] == first and not m.m["lost"] and math.hypot(p["x"] - here[0], p["y"] - here[1]) < 0.15 and abs(stitch.turned(p["h"] - here[2])) < 0.08, (m.note, p, here))
+check("he goes on with its map", m.m["map"] == first and not m.m["lost"] and math.hypot(p["x"] - here[0], p["y"] - here[1]) < 0.15 and abs(stitch.turned(p["h"] - here[2])) < 0.08, (m.note, p, here))
 check("the couch is there", m.find_thing("couch") is not None and len(maps.every()) == 2)
 m.map_action({"do": "open", "id": second})
 check("opened by hand he looks for his place first", m.m["lost"] and m.m["map"] == second)
@@ -175,6 +180,9 @@ check("the simulator opens the living room", st["world"] == "known" and st["whic
 m.map_action({"do": "open", "id": second})
 st = simulator.request({"action": "world", "to": "map", "id": first})
 check("also while it rests", any("couch" in o["name"] for o in st["things"]))
+extra = [maps.new("a"), maps.new("b")]
+check("not the one in use, not even among others", m.map_action({"do": "remove", "ids": [extra[0], second]}) and maps.info(extra[0]))
+check("several at once", m.map_action({"do": "remove", "ids": extra + ["nonsense", 5]}) is None and not maps.info(extra[0]) and not maps.info(extra[1]) and maps.info(first))
 check("deleted", m.map_action({"do": "remove", "id": first}) is None and not maps.info(first) and m.map_action({"do": "open", "id": first}))
 m.stop()
 again = awareness.Awareness(clock=lambda: now[0])

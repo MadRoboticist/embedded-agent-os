@@ -2217,20 +2217,21 @@ def _camera_frame():
 
 
 def _faces_wait():
-    """Looking for faces takes processor time that driving needs more."""
-    return motion_priority.held()
+    """Driving by himself needs all the processor time. While a person drives he looks now and then: that is when he meets people."""
+    drive = drive_to.DRIVE
+    return drive is not None and drive.state == "going"
 
 
 def _faces_slow():
     """While he trains he looks less often. Never not at all: he trains most of the time, and people come by."""
-    return lora_trainer.training_busy() and not trt_detector.is_user_active()
+    return motion_priority.held() or lora_trainer.training_busy() and not trt_detector.is_user_active()
 
 
 def _ask_in_chat(text, face):
     """A question of his own about a face, in the conversation that is open. Returns where it is, or None: not now."""
     svc = robot_service.SERVICE
     wheels = svc.wheels() if svc is not None else None
-    if chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and any(wheels[:2]):
+    if chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and max(abs(wheels[0]), abs(wheels[1])) > 6:         # a stick at rest isn't quite 0
         return None
     conv, msg = conversation_store.append_assistant(None, text, {"source": "who is there", "face": face, "face_img": "face=" + face})
     return [conv["id"], msg["id"]] if msg else None

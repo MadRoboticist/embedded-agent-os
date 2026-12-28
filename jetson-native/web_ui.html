@@ -648,9 +648,11 @@ body.help-open .wrap { display: none; }
       <div class="setcard" id="mapCard" style="display:none;"></div>
       <div class="setcard" id="mapMaps">
         <div class="setrow"><label for="mapPickMap">Map he uses<span class="small" id="mapAbout"></span></label><select id="mapPickMap" onchange="mapOpen(this.value)"></select></div>
-        <div class="setrow"><label for="mapMapping">Mapping<span class="small">He adds what he sees while he moves, and names things when he stands. Off: he only looks where he is</span></label><input type="checkbox" id="mapMapping" onchange="mapPost({action: 'map', do: 'mapping', on: this.checked})"></div>
+        <div class="setrow"><label for="mapMapping">Mapping<span class="small">He adds what he sees while he moves, and names things when he stands. Only you begin a new map. Off: he only looks where he is</span></label><input type="checkbox" id="mapMapping" onchange="mapPost({action: 'map', do: 'mapping', on: this.checked})"></div>
+        <div id="mapAsk" style="display:none; margin-top:8px;"></div>
         <div class="small" id="mapBetter" style="display:none;"></div>
-        <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="mapRemove()">Delete a map</button></div>
+        <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
+        <div id="mapGone" style="display:none; margin-top:10px;"></div>
       </div>
       <div class="setcard" id="mapShare" style="display:none;">
         <div class="setrow"><label for="mapShareOn">Share maps with your other robots<span class="small" id="mapShareNote"></span></label><input type="checkbox" id="mapShareOn" onchange="mapShareSet({on: this.checked})"></div>
@@ -1624,7 +1626,11 @@ function pollLearnJob(jobId, note) {
 }
 function postJSON(url, body) {
   return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
-    .then(function(r){ return r.json(); });
+    .then(function(r) {
+      return r.text().then(function(t) {
+        try { return JSON.parse(t); } catch (e) { throw new Error('the connection to him broke off (' + r.status + '). Try again in a moment'); }
+      });
+    });
 }
 function attachFeedback(div, item) {
   var fb = document.createElement('div');
@@ -2404,7 +2410,7 @@ function updateApply(pull, scripts, boot, branch) {
         .then(function() { setTimeout(poll, 1500); });
     };
     poll();
-  }).catch(function(e) { alert('Could not start the update: ' + e); });
+  }).catch(function(e) { alert('Could not start the update: ' + (e.message || e)); updSeen = 0; updateCheck(true); });
 }
 fetch('/api/update').then(function(r) { return r.json(); }).then(updateShow).catch(function() {});
 // Pictures from his own camera that a big model labels for him to learn from.
@@ -4811,12 +4817,17 @@ function mapTravel(go) {
   document.getElementById('mapWayStop').innerText = go.state === 'ready' ? 'Cancel' : 'Stop';
 }
 function mapTitle(m) { return m.name || 'No name yet'; }
+function mapCount(m) { return m.views + (m.views === 1 ? ' view, ' : ' views, ') + m.things + (m.things === 1 ? ' thing' : ' things'); }
+function mapWhen(m) {
+  var d = new Date(m.used * 1000);
+  return m.used ? d.toLocaleDateString([], {month: 'short', day: 'numeric'}) + ' ' + d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '';
+}
 function mapOptions(box, maps, keep) {
-  var sig = JSON.stringify(maps.map(function(m) { return [m.id, m.name]; }));
+  var sig = JSON.stringify(maps.map(function(m) { return [m.id, m.name, m.views]; }));
   if (box.getAttribute('data-sig') === sig || document.activeElement === box) return;
   box.setAttribute('data-sig', sig);
   while (box.options.length > keep) box.remove(keep);
-  maps.forEach(function(m) { var o = document.createElement('option'); o.value = m.id; o.innerText = mapTitle(m); box.appendChild(o); });
+  maps.forEach(function(m) { var o = document.createElement('option'); o.value = m.id; o.innerText = mapTitle(m) + (m.name ? '' : ' (' + mapCount(m) + ', ' + mapWhen(m) + ')'); box.appendChild(o); });
 }
 function mapMapsTake(s) {
   document.getElementById('mapMaps').style.display = s && s.on ? '' : 'none';
@@ -4827,6 +4838,8 @@ function mapMapsTake(s) {
   document.getElementById('mapMapping').checked = s.mapping;
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
     s.views + (s.views === 1 ? ' view' : ' views') + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
+  mapAskTake(s);
+  mapGoneTake(s);
   var b = document.getElementById('mapBetter');
   b.style.display = s.better ? '' : 'none';
   if (s.better && b.getAttribute('data-is') !== JSON.stringify(s.better)) {
@@ -4836,6 +4849,79 @@ function mapMapsTake(s) {
     use.className = 'mini'; use.innerText = 'Use these numbers'; use.onclick = function() { mapPost({action: 'map', do: 'camera'}); };
     b.appendChild(use);
   }
+}
+// What only a person can tell him: is this the same place as another map, and was he moved while he was off?
+function mapAskTake(s) {
+  var box = document.getElementById('mapAsk'), l = s.like, sig = JSON.stringify([l && l.id, l && l.busy, s.carried]);
+  if (box.getAttribute('data-is') === sig) return;
+  box.setAttribute('data-is', sig);
+  box.innerText = '';
+  box.style.display = l || s.carried ? '' : 'none';
+  var row = document.createElement('div'), add = function(words, what) {
+    var b = document.createElement('button');
+    b.className = 'mini'; b.innerText = words; b.onclick = what; row.appendChild(b);
+  };
+  row.className = 'row'; row.style.flexWrap = 'wrap'; row.style.marginTop = '6px';
+  if (s.carried) {
+    box.appendChild(document.createTextNode('He was switched off and doesn\u2019t recognize this. Where is he?'));
+    add('Same spot as before', function() { mapPost({action: 'map', do: 'stay'}); });
+    add('Same map, other spot', function() { mapPost({action: 'map', do: 'find'}); });
+    add('Another place: new map', mapNew);
+  } else if (l) {
+    box.appendChild(document.createTextNode(l.busy ? 'He puts the two maps together.' : 'This looks like a place on another map: ' + (l.name || 'one without a name') + ' (' + l.views + ' views). Is it the same place?'));
+    if (!l.busy) {
+      add('Yes, make them one map', function() { mapPost({action: 'map', do: 'join', id: l.id}); });
+      add('No', function() { mapPost({action: 'map', do: 'apart', id: l.id}); });
+    }
+  }
+  box.appendChild(row);
+}
+function mapGoneTake(s) {
+  var box = document.getElementById('mapGone'), i, m, row, tick, label;
+  if (box.style.display === 'none') return;
+  var sig = JSON.stringify(s.maps.map(function(m) { return [m.id, m.name, m.id === s.id]; }));
+  if (box.getAttribute('data-is') === sig) return;
+  box.setAttribute('data-is', sig);
+  var was = mapTicked();
+  box.innerText = '';
+  for (i = 0; i < s.maps.length; i++) {
+    m = s.maps[i];
+    row = document.createElement('div'); row.className = 'setrow';
+    label = document.createElement('label'); label.htmlFor = 'mapGone' + i; label.innerText = mapTitle(m);
+    var more = document.createElement('span');
+    more.className = 'small';
+    more.innerText = m.id === s.id ? 'He is using this one. Open another one first, or press Start over to empty it' : mapCount(m) + '. Last used ' + mapWhen(m) + (m.from ? '. From Robolink' : '');
+    label.appendChild(more);
+    tick = document.createElement('input'); tick.type = 'checkbox'; tick.id = 'mapGone' + i; tick.value = m.id;
+    tick.disabled = m.id === s.id; tick.checked = was.indexOf(m.id) >= 0 && m.id !== s.id; tick.onchange = mapGoneCount;
+    row.appendChild(label); row.appendChild(tick); box.appendChild(row);
+  }
+  row = document.createElement('div'); row.className = 'row'; row.style.flexWrap = 'wrap'; row.style.marginTop = '8px';
+  [['mapGoneGo', 'mini bad', mapGoneGo], ['mapGoneAll', 'mini', mapGoneAll], ['mapGoneNo', 'mini', mapRemove]].forEach(function(b) {
+    var e = document.createElement('button');
+    e.id = b[0]; e.className = b[1]; e.onclick = b[2]; row.appendChild(e);
+  });
+  box.appendChild(row);
+  document.getElementById('mapGoneAll').innerText = 'Tick all';
+  document.getElementById('mapGoneNo').innerText = 'Cancel';
+  mapGoneCount();
+}
+function mapTicked() {
+  return Array.prototype.map.call(document.querySelectorAll('#mapGone input:checked'), function(t) { return t.value; });
+}
+function mapGoneCount() {
+  var n = mapTicked().length, go = document.getElementById('mapGoneGo');
+  go.innerText = n ? 'Delete ' + n + (n === 1 ? ' map' : ' maps') : 'Delete';
+  go.disabled = !n;
+}
+function mapGoneAll() {
+  Array.prototype.forEach.call(document.querySelectorAll('#mapGone input'), function(t) { t.checked = !t.disabled; });
+  mapGoneCount();
+}
+function mapGoneGo() {
+  var ids = mapTicked();
+  if (!ids.length || !confirm('Delete ' + (ids.length === 1 ? 'this map' : 'these ' + ids.length + ' maps') + ' with all photos from him? This can\u2019t be undone. Copies in Robolink stay there.')) return;
+  mapPost({action: 'map', do: 'remove', ids: ids}).then(function(st) { if (st && st.ok) mapRemove(); });
 }
 function mapShareSet(what) {
   what.action = 'share'; what.do = 'set';
@@ -4973,7 +5059,7 @@ function mapShareTake(s) {
   if (box.getAttribute('data-is') === sig) return;
   box.setAttribute('data-is', sig); box.innerText = '';
   if (!g) return;
-  box.innerText = (g.id ? 'The AI takes this for ' + g.name + ' (' + Math.round(g.sure * 100) + '% sure). His landmarks have not confirmed it yet. ' : 'The AI does not know this place. ') +
+  box.innerText = (g.id ? 'The AI takes this for ' + g.name + ' (' + Math.round(g.sure * 100) + '% sure). If his landmarks fit too, he asks under Map he uses. ' : 'The AI does not know this place. ') +
     (g.things.length ? 'It sees: ' + g.things.join(', ') + '. ' : '');
   if (!g.id) return;
   var yes = document.createElement('button');
@@ -4986,7 +5072,7 @@ function mapOpen(id) {
   mapPost({action: 'map', do: 'open', id: id});
 }
 function mapNew() {
-  var name = prompt('Name of the new map. You can leave it empty: if he knows the place from another map, he goes on with that one.');
+  var name = prompt('Name of the new map, for example Garage');
   if (name === null) return;
   mapSel = null; simShown = null; simTrail = [];
   mapPost({action: 'map', do: 'new', name: name});
@@ -4997,11 +5083,11 @@ function mapName() {
   if (name) mapPost({action: 'map', do: 'name', name: name});
 }
 function mapRemove() {
-  var rest = mapState.stitch.maps.filter(function(m) { return m.id !== mapState.stitch.id; });
-  if (!rest.length) { alert('There is only the map that he uses. "Start over" empties it.'); return; }
-  var n = rest.length === 1 ? '1' : prompt('Which one? Type its number.\n' + rest.map(function(m, i) { return (i + 1) + ': ' + mapTitle(m) + ', ' + m.views + ' views, ' + m.things + ' things'; }).join('\n'));
-  var m = rest[+n - 1];
-  if (m && confirm('Delete the map "' + mapTitle(m) + '" with its ' + m.views + ' views and ' + m.things + ' things? This can\u2019t be undone.')) mapPost({action: 'map', do: 'remove', id: m.id});
+  var box = document.getElementById('mapGone'), open = box.style.display === 'none';
+  if (open && mapState.stitch.maps.length < 2) { alert('There is only the map that he uses. "Start over" empties it.'); return; }
+  box.style.display = open ? '' : 'none';
+  box.innerText = ''; box.removeAttribute('data-is');
+  if (open) mapGoneTake(mapState.stitch);
 }
 // Points and boxes stand for what the photos show by themselves once they have a shape.
 function mapLayer(k) { return mapLayers[k] === undefined ? k !== 'dots' && k !== 'boxes' || !mapShaped() : mapLayers[k]; }

@@ -38,6 +38,7 @@ FAR, SIDE = 4.4, 2.2            # floor farther away than this, or more to the s
 APART_M, APART_H = 0.35, 0.45   # so much from every other view: worth a new one
 MOST = 400                      # views
 DETAILS = 700
+SMEARED = 150                   # fewer landmarks while he moves: the photo is smeared, and he takes another one
 PLENTY, ALIKE = 120, 32         # landmarks in a view: enough that he would know the place again; so many in common: the same place
 GUESSED = 0.15                  # metres: how far off a place is that rests on landmarks which weren't measured yet
 SLACK = 0.12, 0.1               # metres and radians: landmarks may correct him by this and four times what he may be off. More is a wrong match
@@ -267,7 +268,10 @@ def details(gray, stuck=None):
     mask = None
     if stuck is not None:
         mask = np.where(cv2.resize(stuck.astype(np.uint8), (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST) > 0, 0, 255).astype(np.uint8)
-    at, what = cv2.ORB_create(nfeatures=DETAILS, fastThreshold=10).detectAndCompute(gray, mask)
+    for least in (10, 5, 3):        # in a dim room, or when a turn smears the picture, details are faint. They compare the same way
+        at, what = cv2.ORB_create(nfeatures=DETAILS, fastThreshold=least).detectAndCompute(gray, mask)
+        if len(at) >= DETAILS // 2:
+            break
     if what is None:
         return np.zeros((0, 2), np.float32), np.zeros((0, 32), np.uint8)
     return np.array([p.pt for p in at], np.float32).reshape(-1, 2), what
