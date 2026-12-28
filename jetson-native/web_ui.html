@@ -2193,7 +2193,7 @@ function peopleDraw() {
   var p = people, card = document.getElementById('peopleCard'), at = document.activeElement;
   if (!p || peopleBusy) return;
   var ago = function(t) { var m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t * 1000).toLocaleDateString(); };
-  document.getElementById('peopleNote').innerText = p.note || (p.set.on && !p.ready ? 'Starting...' : '');
+  document.getElementById('peopleNote').innerText = p.note || (p.set.on && !p.ready ? 'Starting...' : p.last ? 'Last face without a name: ' + ago(p.last.at) + ', ' + p.last.why + '.' : '');
   document.getElementById('peopleOn').checked = p.set.on;
   document.getElementById('peopleAsk').checked = p.set.ask; document.getElementById('peopleAsk').disabled = !p.set.on;
   var sig = JSON.stringify([p.people, p.faces.map(function(f) { return [f.id, f.here, f.state, f.name, f.good, f.waits]; })]);
@@ -4776,11 +4776,23 @@ function knowsWords(m) {
     : 'How exact wheels and cameras are, he finds out when he comes past landmarks that he knows.')
     + (m.speed ? ' He goes ' + pct(m.speed) + ' as fast as his settings say.' : '');
 }
+// His wheels turn as far as he moves on the map.
+var mapRolled = null;
+function mapRoll(st) {
+  var was = mapRolled, r = {left: 0, right: 0};
+  if (was) {
+    var dx = st.x - was.x, dy = st.y - was.y, turn = Math.atan2(Math.sin(st.heading - was.h), Math.cos(st.heading - was.h));
+    var way = dx * Math.sin(st.heading) + dy * Math.cos(st.heading), half = turn * st.size.width / 2, one = Math.abs(way) > 1.5 ? 0 : 2 / st.size.wheel;
+    r = {left: (was.roll.left + (way + half) * one) % (2 * Math.PI), right: (was.roll.right + (way - half) * one) % (2 * Math.PI)};
+  }
+  mapRolled = {x: st.x, y: st.y, h: st.heading, roll: r};
+  return r;
+}
 function mapTake(st) {
   if (!st) return;
   var note = document.getElementById('mapNote');
   if (!st.size) { note.innerText = st.error || ''; return; }
-  st.world = 'known'; st.arms = {left: 14, right: 14}; st.roll = {left: 0, right: 0};
+  st.world = 'known'; st.arms = st.arms || {left: 14, right: 14}; st.roll = mapRoll(st);
   st.way = st.go ? st.go.way : [];
   mapState = st;
   if (!simMap) return;

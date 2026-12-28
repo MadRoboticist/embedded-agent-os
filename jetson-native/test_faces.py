@@ -117,8 +117,16 @@ look(one(6, like=0.37), n=8)
 check("later he asks if it is them", "Are you Dana" in asked[-1], asked)
 check("no: for the name, never mind: he lets it be", "what is your name" in P.chat("no") and "won't ask" in P.chat("never mind") and P.asking is None)
 now[0] += 700
-look(one(7, w=40), n=30)
-check("too far away to learn from: not asked", "Are you Dana" in asked[-1] and not P.here()[0].samples)
+k = len(asked)
+look(one(7, w=28), n=30)
+check("too far away to learn from: he asks once, and to come closer", len(asked) == k + 1 and "come closer" in asked[-1] and not P.here()[0].samples, asked[k:])
+check("the name is kept until he sees them well, nobody is added yet", "come closer" in P.chat("my name is Robin").lower() and "Robin" not in names()  and P.asking is None)
+look(one(7, w=90), n=2)
+check("then he knows them", "Robin" in names() and P.here()[0].state == "known" and pics("Robin") >= 1, names())
+P.act({"action": "remove", "id": P.named("Robin")["id"]})
+now[0] += 700
+look(one(9), n=1)
+check("the page says why he didn't ask", "only 1 time" in P.state()["last"]["why"], P.state()["last"])
 now[0] += 700
 look(one(8, turned=0.5), n=30)
 check("nor turned away", not P.here()[0].samples and "good look" in P.chat("my name is Kim"))

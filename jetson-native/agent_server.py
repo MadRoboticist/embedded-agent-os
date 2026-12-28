@@ -2282,6 +2282,8 @@ def his_map(data=None):
         out = awareness.request(data)
     if drive_to.DRIVE is not None and out.get("size"):
         out["go"] = drive_to.DRIVE.show()
+    if robot_service.SERVICE is not None:
+        out["arms"] = dict(robot_service.SERVICE.arms_at)
     if map_share.SHARE is not None:
         out["share"] = map_share.SHARE.state()
     second = VISION.second if VISION else None

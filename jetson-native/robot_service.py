@@ -111,6 +111,9 @@ class RobotService(object):
         self._stat_at = 0.0
         self.told = collections.deque(maxlen=3000)      # (when, (x, y, dial) at the wheels or None): what they were told, without gaps
         self._motion = None        # (x, y, end time)
+        # Where his arms are, in degrees as in simulator.py. Nothing on him measures that: it is worked out from what the motors were told,
+        # and right again whenever an arm reaches its end
+        self.arms_at, self._armed_at = {"left": simulator.ARM_MIN, "right": simulator.ARM_MIN}, None
         self._arms = {}            # "left" / "right": (packet byte, end time)
         self._plan = []            # steps still to run, see robot_language
         self._plan_step = None     # the step running now
@@ -222,6 +225,7 @@ class RobotService(object):
             self._stat, self._stat_at = stat, base.status_time
             self._watch_wheels(stat)
             self._watch_button(base)
+            self._follow_arms(now, stat)
             self._update(now)
             self._advance(now)
             x = y = 0
@@ -248,6 +252,19 @@ class RobotService(object):
                 args["wake"] = True
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
+
+    def _follow_arms(self, now, stat):
+        dt, self._armed_at = 0.0 if self._armed_at is None else min(0.3, max(0.0, now - self._armed_at)), now
+        if not stat or stat.get("estop"):
+            return
+        if stat.get("source") == "xbox":
+            told = stat.get("rh", robot_base.ARM_STOP), stat.get("rv", robot_base.ARM_STOP)
+        else:
+            told = [self._arms.get(side, (robot_base.ARM_STOP, 0))[0] for side in ("left", "right")]
+        for side, up, v in (("left", robot_language.LEFT_ARM_UP, told[0]), ("right", -1.0, told[1])):        # the stick's Y axis reads low when pushed up
+            power = ((v or 0) - robot_base.ARM_STOP) / 127.0 if v is not None else 0.0
+            if abs(power) > 0.1:
+                self.arms_at[side] = min(simulator.ARM_MAX, max(simulator.ARM_MIN, self.arms_at[side] + power * up * simulator.ARM_DEG_S * dt))
 
     def _watch_wheels(self, stat):
         """Note every loss of the wheelbase and what came before it."""
