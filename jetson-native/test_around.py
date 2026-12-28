@@ -31,6 +31,8 @@ def check(name, ok, detail=""):
 if __name__ == "__main__":
     part = sys.argv[1] if len(sys.argv) > 1 else ""
     W.x, W.y, W.h = [float(v) for v in os.environ.get("AT", "0,-.3,.4").split(",")]
+    seen = W.frame[0]
+    td.wait(lambda: W.frame[0] > seen + 2, 5)          # else his first photo is from where he was before
     svc = robot_service.SERVICE = robot_service.RobotService(td.Mega, lambda: "made up").start()
     count = [0]
     LEAN = float(os.environ.get("LEAN", 9)) if part == "tilt" else None      # how far down the back camera really points; he believes 0

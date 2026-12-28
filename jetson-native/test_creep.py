@@ -20,6 +20,7 @@ import stitch
 
 around.DEBUG = bool(os.environ.get("DEBUG"))
 around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
+DRAG = [12]                         # percent of the stick that it costs to turn
 STICKS, ROLLS = [24], 16            # percent: where he begins to turn, and where he stops again
 STRAIGHT = {1: 18, -1: 31}          # where he begins to drive forward and back
 EXPOSURE = [1 / 30.0]
@@ -46,7 +47,7 @@ def go():
         W.told = ahead, side, dial
     if not ahead:
         push = abs(side)
-        push = max(0.0, push - 12) if push >= (ROLLS if abs(W.w) > 0.01 else STICKS[0]) else 0.0
+        push = max(0.0, push - DRAG[0]) if push >= (ROLLS if abs(W.w) > 0.01 else STICKS[0]) else 0.0
         W.told = 0, math.copysign(max(push, 6.01) if push else 0.0, side), dial
     else:
         way = 1 if ahead > 0 else -1
@@ -120,6 +121,8 @@ if __name__ == "__main__":
 
     W.go, td.room.picture = go, picture
     W.x, W.y, W.h = 0.0, -.3, .4
+    seen = W.frame[0]
+    td.wait(lambda: W.frame[0] > seen + 2, 5)          # else his first photo is from where he was before
     poll = td.Mega.poll_status
 
     def poll_status(self):
@@ -251,7 +254,9 @@ if __name__ == "__main__":
             creep._save(KNOWN)
         if part == "floor":
             STICKS[0] = 50                      # another floor than the one he learned on
-        h0, t0 = W.h, time.time()
+        DRAG[0] = 2                             # or it takes three minutes
+        h0, t0, sticks = W.h, time.time(), []
+        threading.Thread(target=lambda: [sticks.append(W.told[1]) or time.sleep(0.1) for _ in range(900)], daemon=True).start()
         check("he begins", a.start() is None, a.note)
         td.wait(lambda: W.told[1] > 0, 20)
         first = closed[0]
@@ -260,6 +265,8 @@ if __name__ == "__main__":
         print("     %s %.0f degrees, %d photos, %.0f s, stick up to there" % (a.note, turned, len(true), time.time() - t0))
         check("he sees again what he saw at first", ok and a.closed and 350 < turned < 440, (turned, a.note, said))
         check("his brake never closed on the way", closed[0] - first <= 1, closed[0] - first)          # once at the end
+        if part != "floor":
+            check("in ultra creep", set(sticks) - {0} == {round(100 * creep.gears(True)["turn"])}, set(sticks))
         check("at speed setting 0", dials == {0} and svc.dial == 5, dials)
         views = [v for v in m.stitch.views if v.n in true]
         base = views[0]

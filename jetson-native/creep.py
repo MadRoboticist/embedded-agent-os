@@ -5,7 +5,7 @@ He uses creep for whatever he is told without a speed or stick, and to drive som
 letting go in between: at a stop his brake would close, and it takes time to open. Once he moves
 it goes on growing. Then he lets go, and the last picture from the turn is compared with one of the same view from standing: how far it is
 smeared at that speed tells how long the camera exposes, and so how fast he may turn. Straight on may need another stick than a turn, so he
-also finds the least that moves him forward and back, a few centimetres each; creep is as far above it as for a turn. around.py takes its photos at creep, without
+also finds the least that moves him forward and back, a few centimetres each; creep is as far above it as for a turn. around.py takes its photos in ultra creep, without
 stopping, so his brake doesn't close between them. Test: test_creep.py. Python 3.6
 """
 import json
@@ -314,8 +314,8 @@ def _save(got, path=PATH):
 
 def words(got):
     out = "" if found() else "He hasn't measured his creep speeds yet, so these are the usual ones. "
-    out += "Ultra creep: %d%% stick, %.1f\u00b0 a second. Creep: %d%% stick, %.1f\u00b0 a second, once around in %d seconds." % (
-        round(100 * got["ultra"]["stick"]), got["ultra"]["rate"], round(100 * got["creep"]["stick"]), got["creep"]["rate"], round(360 / got["creep"]["rate"]))
+    out += "Ultra creep: %d%% stick, %.1f\u00b0 a second. Creep: %d%% stick, %.1f\u00b0 a second. Once around for his map takes about %d seconds, in ultra creep." % (
+        round(100 * got["ultra"]["stick"]), got["ultra"]["rate"], round(100 * got["creep"]["stick"]), got["creep"]["rate"], round(360 / got["ultra"]["rate"]))
     rows, hand = table(), by_hand()
     if got.get("forward") and got.get("backward") or hand["forward"] or hand["backward"]:
         out += " Straight on: %d%% to %d%% stick forward, %d%% to %d%% back." % tuple(round(100 * rows[k][w]) for k in ("forward", "backward") for w in ("ultra", "creep"))

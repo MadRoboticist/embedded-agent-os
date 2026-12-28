@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Once around on the spot, with a photo in every direction, for his map, until he sees again what he saw at first.
 
-He creeps around without stopping, at speed setting 0 and with the stick that creep.py found: so slowly that the photos are clear, and his
+He goes around in ultra creep (creep.py) without stopping, at speed setting 0 with the least stick that moves him: so slowly that the photos are clear, and his
 brake never closes in between. The photos are put on the map one after the other by a thread of their own, so the turn doesn't wait for that.
 Where it is too dim for that, or he can't creep, he does it in steps: turn a little, stand, look. Neighbouring photos show much of the same,
 so they can be fitted together. How far it was from one to the next is told by the two photos before and after it (stitch.spun). The first one is
@@ -243,8 +243,9 @@ class Around(object):
     def _creep(self, svc, w, token, where, had, first):
         """The round, without stopping. What came of it, None if it was ended, or {} if the photos don't fit together: then in steps."""
         gears = creep.known()
-        least, usual = gears["ultra"]["stick"], gears["creep"]["stick"]
-        most = min(1.0, max(usual + 0.1, 1.5 * usual))
+        least, rate = gears["ultra"]["stick"], gears["ultra"]["rate"]
+        most = min(1.0, max(gears["creep"]["stick"] + 0.1, 1.5 * gears["creep"]["stick"]))         # where the floor needs more
+        low = least                             # less than this let him stand on the way
         drift, waiting, over = creep.Drift(clock=self._clock), collections.deque(), threading.Event()
         got = {"turned": 0.0, "last": first, "at": 0.0, "loose": 0, "why": None, "closed": False}
 
@@ -285,7 +286,7 @@ class Around(object):
         t = threading.Thread(target=put, name="around photos")
         t.daemon = True
         t.start()
-        stick, limit, pushed, looked, snapped, resting = usual, 400.0, self._clock(), 0.0, 0.0, False
+        stick, limit, pushed, looked, snapped, resting = least, 400.0, self._clock(), 0.0, 0.0, False
         begin, slow = 0.0, False
         feeling = w.motion
         feeling.creep = 0.0
@@ -306,8 +307,7 @@ class Around(object):
                 if got["loose"] >= LOOSE:
                     if slow or stick <= least:
                         return {}
-                    slow, got["loose"], usual, most = True, 0, least, least + 0.1
-                    stick = least
+                    slow, got["loose"], stick, low = True, 0, least, least
                 if len(waiting) >= WAITING:
                     resting = True
                 elif resting and len(waiting) < WAITING // 4:
@@ -318,7 +318,7 @@ class Around(object):
                 self.note = ("He has turned. %d photos are still to be put on the map." % len(waiting) if done else "He waits until his map has caught up: %d photos." % len(waiting) if resting
                              else "Creeping around: %d of 360 degrees, %d photos on the map, %d waiting." % (min(360, max(0, drift.total)), self.stops, len(waiting)))
                 drift.feed(w.front())
-                feeling.creep = math.radians(abs(drift.rate())) if not drift.blind else math.radians(gears["creep"]["rate"])
+                feeling.creep = math.radians(abs(drift.rate())) if not drift.blind else math.radians(rate)
                 if not still:
                     if now - looked > 0.5:
                         looked, why = now, svc.not_arriving()
@@ -339,8 +339,10 @@ class Around(object):
                                 return {}
                             return "I stopped: I'm told to turn and hardly move. Is something blocking my wheels?"
                         stick, pushed = min(most, stick + creep.STEP), now
-                    if not gears.get("set") and stick > least and drift.over(1.0)[1] > 0.8 and drift.rate(1.0) > 1.4 * gears["creep"]["rate"] + 1.0:
-                        stick = max(least, stick - creep.STEP / 4)       # another floor, or a fuller battery
+                        if begin > 1.0:
+                            low = stick
+                    if not gears.get("set") and stick > low and drift.over(1.0)[1] > 0.8 and drift.rate(1.0) > 1.4 * rate + 1.0:
+                        stick = max(low, stick - creep.STEP / 4)       # another floor, or a fuller battery
                 time.sleep(WORLD_S)
         finally:
             over.set()
