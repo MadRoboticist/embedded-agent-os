@@ -26,6 +26,7 @@ LEAST, LEAST_FLOOR = 24, 12     # fewer that agree: not believed
 FLOOR_SHARE = 0.3               # of the points where floor can be, so many must move like it: else furniture fills the view
 CAP = 2.5                       # pixels; what is farther off doesn't agree
 NEAR_M, FLOOR_M = 0.5, 6.0      # nothing above the floor is taken to be nearer; floor farther away says too little
+BELOW = 0.05                    # radians that his camera may lean more than he knows
 CELL = 24
 GAP_S = 0.5                     # a longer pause between pictures and it starts afresh
 
@@ -87,7 +88,13 @@ class Moves(object):
         flat = NEAR_M / np.hypot(rays[:, 0], rays[:, 1])
         r, f = self._seen_from(way, turn, rays[:, 0] * flat, rays[:, 1] * flat + self.c)
         line = self._pixels(r, f, rays[:, 2] * flat) - end
-        t = np.clip(((to - end) * line).sum(1) / np.maximum((line * line).sum(1), 1e-9), 0, 1)
+        # Looking down, nothing is farther than the floor. Without that, a short way past near things looks like a long one past far things
+        out = np.hypot(rays[:, 0], rays[:, 1])
+        k = self.high * 1.1 / np.maximum(-rays[:, 2] / out - BELOW, 1e-3) / out
+        r, f = self._seen_from(way, turn, rays[:, 0] * k, rays[:, 1] * k + self.c)
+        size = np.maximum((line * line).sum(1), 1e-9)
+        least = np.clip(((self._pixels(r, f, rays[:, 2] * k) - end) * line).sum(1) / size, 0, 1)
+        t = np.clip(((to - end) * line).sum(1) / size, least, 1)
         b = end + line * t[:, None] - to
         return np.where(floor[:, None], a, 1e3), b
 
@@ -224,6 +231,10 @@ class Moves(object):
         n = int(on.sum())
         if n < LEAST or n < 0.2 * len(before) or np.ptp(before[on, 0]) < 0.4 * self.w or np.ptp(before[on, 1]) < 0.2 * self.hh:
             return None                 # too little, or in one spot: more likely somebody who walks by
+        rays = self._rays(before[~on])
+        args = (rays,) + self._floor(rays) + (after[~on],)
+        if (~on).sum() >= 10 and self._cost((way, turn), args) < 0.7 * self._cost((0.0, 0.0), args):
+            return None                 # an arm doesn't move at all. These do a little, the way he does: he is only slow
         way, turn, agree, floor = self._solve(before[on], after[on], (self.step[0] + self.speed[0], self.step[1] + self.speed[1]))
         if agree.sum() < max(LEAST, 0.7 * n) or abs(way) < 0.01 and abs(turn) < 0.005:
             return None
@@ -260,7 +271,8 @@ class Moves(object):
             self.good = bool(self.agree >= LEAST and self.agree >= 0.45 * len(before) and (other is not None or self.agree >= 0.3 * len(q)))   # not just his own arms
             # "Nothing moves", but some of it does: an arm of his may hide the rest. Until that is clear the wheels tell the way.
             doubt = other is None and abs(way) < 0.03 and abs(turn) < 0.01 and (np.abs(after - before).max(1) > 0.7).sum() >= max(8, 0.04 * len(before))
-            self.good_way = bool(self.good and floor >= LEAST_FLOOR and not doubt)
+            # If many points don't agree, the turn may still be right, but how far he went is a guess
+            self.good_way = bool(self.good and floor >= LEAST_FLOOR and not doubt and self.agree >= 0.6 * len(before))
         if not self.good:
             self._new_key(img)              # what happened since the last picture is not known
             self.speed = (0.0, 0.0)
@@ -281,6 +293,20 @@ class Moves(object):
         else:
             self.last, self.pts, self.key_pts = img, q[fine], before
         return True
+
+
+def tiny(img):
+    g = cv2.resize(img, (64, 48), interpolation=cv2.INTER_AREA)
+    return (cv2.cvtColor(g, cv2.COLOR_BGR2GRAY) if g.ndim == 3 else g).astype(np.float32)
+
+
+def shifted(a, b):
+    """Whether most of the picture looks different, so that he himself may be moving. A person who walks by changes a part of it,
+    and light all of it alike."""
+    d = a - b
+    d = np.abs(d - np.median(d))
+    parts = d.reshape(6, 8, 8, 8).mean((1, 3))
+    return bool((parts > 4.0).sum() >= 0.5 * parts.size)
 
 
 class Eyes(object):
@@ -310,11 +336,18 @@ class Eyes(object):
 
     def _run(self):
         seen, last, until = None, 0.0, 0.0
+        looked, small = 0.0, None
         while not self._stop.wait(0.02):
             try:
                 now = time.monotonic()
                 if self.moving():
                     until = now + 1.0
+                elif now >= until and now - looked > 0.25:
+                    # Somebody may push him, or the wheels don't say what they do: does the whole picture change?
+                    f, looked = self.frame(), now
+                    was, small = small, tiny(f[1]) if f else None
+                    if was is not None and small is not None and shifted(was, small):
+                        until = now + 1.0
                 got = self.frame() if now < until else None
                 if got is None:
                     if self.m.key is not None:

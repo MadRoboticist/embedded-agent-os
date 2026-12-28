@@ -31,6 +31,7 @@ class World(object):
 
     def __init__(self):
         self.x = self.y = self.h = self.v = self.w = 0.0
+        self.rest, self.pushed = 9.0, 0.0          # his brake closes at a stop, and takes a moment to open
         self.told, self.at, self.stuck, self.person = (0, 0, 0), time.monotonic(), False, None
         self.lock = threading.Lock()
         self.frame, self.dark, self.quit = (0, None), False, False
@@ -41,8 +42,16 @@ class World(object):
             now = time.monotonic()
             dt, self.at = min(0.3, now - self.at), now
             ahead, side, dial = self.told
-            v = 0 if self.stuck else ahead / 100.0 * dial / 14.0 * simulator.size("speed") * 0.92
-            w = 0 if self.stuck else side / 100.0 * dial / 14.0 * math.radians(simulator.size("turn")) * 0.95 + 0.03 * v
+            if abs(ahead) + abs(side) < 6 or not dial and not ahead and not side:
+                self.rest, self.pushed = self.rest + dt if abs(self.v) < 0.03 and abs(self.w) < 0.05 else 0.0, 0.0
+            else:
+                self.pushed += dt
+                if self.rest < 0.5 or self.pushed > 0.4:
+                    self.rest = 0.0
+                else:
+                    ahead = side = 0
+            v = 0 if self.stuck else ahead / 100.0 * simulator.pace(dial) * simulator.size("speed") * 0.92
+            w = 0 if self.stuck else side / 100.0 * simulator.pace(dial) * math.radians(simulator.size("turn")) * 0.95 + 0.03 * v
             k = min(1.0, dt / 0.25)
             self.v += (v - self.v) * k
             self.w += (w - self.w) * k
@@ -117,7 +126,16 @@ if __name__ == "__main__":
     ask = lambda **k: drive_to.request(k)
     check("not without control", ask(do="plan", x=0.2, y=1.5) is None and "control" in (ask(do="go") or "") and d.state == "ready", d.note)
     svc.arm()
-    check("not at speed 0", "speed is 0" in (ask(do="go") or ""), d.note)
+    svc.set_dial(0)
+    m.tick()
+    WORLD.told, at = (0, 0, 0), WORLD.y
+    svc.move(0.8, 0, 1.0)
+    time.sleep(1.6)
+    check("speed 0 is his slowest, not standing still, and the map knows it", WORLD.y - at > 0.03 and abs(m.m["pose"]["y"] - WORLD.y) < 0.05, (WORLD.y, m.m["pose"]["y"]))
+    with WORLD.lock:
+        WORLD.x = WORLD.y = WORLD.h = 0.0
+    m.correct({"action": "pose", "x": 0, "y": 0, "h": 0})
+    time.sleep(1.2)
     svc.set_dial(5)
     check("nothing moves until Go", not svc.agent_moving() and off(0, 0) < 0.01)
     check("not where he doesn't fit, or nowhere", ask(do="plan", x="a") and ask(do="fly") and ask(do="plan", x=500, y=0))

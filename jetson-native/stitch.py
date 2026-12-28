@@ -38,6 +38,9 @@ FAR, SIDE = 4.4, 2.2            # floor farther away than this, or more to the s
 APART_M, APART_H = 0.35, 0.45   # so much from every other view: worth a new one
 MOST = 400                      # views
 DETAILS = 700
+PLENTY, ALIKE = 120, 32         # landmarks in a view: enough that he would know the place again; so many in common: the same place
+GUESSED = 0.15                  # metres: how far off a place is that rests on landmarks which weren't measured yet
+SLACK = 0.12, 0.1               # metres and radians: landmarks may correct him by this and four times what he may be off. More is a wrong match
 AGREE = 16                      # landmarks that must fit when he knows about where he is
 SURE = 24                       # and when he has no idea
 POINTS = 400                    # of a view
@@ -531,7 +534,18 @@ class Stitch(object):
         spread = to[use].max(0) - to[use].min(0) if use.any() else np.zeros(2)
         if n < AGREE or cells(use & which) < 8 or use.sum() < 0.45 * len(pairs) or spread[0] < 0.2 * lens.w:
             return None                     # only what has a place tells how far it was
-        return (float(pose[0]), float(pose[1]), turned(float(pose[2]))), h / 2.25, n
+        info = h / 2.25
+        if cells(use & which & known) < 8:
+            # Hardly any of them was measured, the others are only taken for floor. That tells the turn well, but not how far it was.
+            info = np.linalg.inv(np.linalg.inv(info + np.eye(3) * 1e-6) + np.diag([GUESSED ** 2, GUESSED ** 2, 0.0]))
+        return (float(pose[0]), float(pose[1]), turned(float(pose[2]))), info, n
+
+    @staticmethod
+    def alike(a, v):
+        """Whether two views show the same place: True, False, or None if that can't be told. No distances are needed for it, which
+        he doesn't have while he only turns. Views of one place have 60 and more details in common, of two places hardly ten."""
+        n = len(same(a.what, v.what))
+        return True if n >= ALIKE else False if n < AGREE and min(len(a.at), len(v.at)) >= PLENTY else None
 
     def _settle(self, see, tries, rounds=8):
         """The pose with the least energy, starting from the best of the tries: (pose, how firmly it is held, squares, which at their place) or None."""
@@ -645,7 +659,7 @@ class Stitch(object):
                 continue
             at = add(a.pose, got[0])
             off = math.hypot(at[0] - pose[0], at[1] - pose[1]), abs(turned(at[2] - pose[2]))
-            if off[0] > 0.4 + 3 * err or off[1] > 0.2 + 3 * herr:
+            if off[0] > SLACK[0] + 4 * err or off[1] > SLACK[1] + 4 * herr:
                 continue
             c = np.linalg.inv(got[1])
             return at, math.sqrt(max(c[0, 0], c[1, 1])) + 0.02, math.sqrt(c[2, 2]) + 0.005
@@ -674,7 +688,12 @@ class Stitch(object):
             got = self.fit(a, v, rel, a is before or err < 0.3)
             if got:
                 off = sub(rel, got[0])
-                if math.hypot(off[0], off[1]) < 0.4 + 3 * err and abs(off[2]) < 0.2 + 3 * herr:
+                if a is before and odo and a.odo and odo[1][0] >= a.odo[1][0]:
+                    # Since the last one he can't have lost track by much
+                    mine, e = sub(sub(a.odo[0], odo[0]), got[0]), 0.02 + odo[1][0] - a.odo[1][0]
+                    if math.hypot(mine[0], mine[1]) > 0.08 + 3 * e and math.hypot(*sub(sub(a.odo[0], odo[0]), rel)[:2]) < 0.1:
+                        continue
+                if math.hypot(off[0], off[1]) < SLACK[0] + 4 * err and abs(off[2]) < SLACK[1] + 4 * herr:
                     links.append((a, got))
         with self.lock:
             v.n, v.pose = new_id(), tuple(pose)

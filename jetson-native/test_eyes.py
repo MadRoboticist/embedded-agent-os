@@ -123,6 +123,15 @@ if __name__ == "__main__":
         cv2.imwrite(os.environ["SHOW"], picture(0, 0, 0))
     close("standing still adds nothing", [(0, 0)] * 25, far=0.003, angle=0.1)
     close("1.5 m forward", [(0.05, 0)] * 30)
+    close("as slowly as he can", [(0.02, 0)] * 40)
+    for begin, step in (((0.5, 0.5, 0.8), 0.02), ((0.5, 0.5, 0.8), 0.05), ((-0.5, 0.2, -0.8), 0.02), ((0.0, 0.4, 0.75), 0.02)):
+        m, (x, y, h), known, seen = eyes.Moves(), begin, 0.0, 0.0
+        m.feed(picture(x, y, h))
+        for _ in range(int(0.4 / step)):
+            x, y, was = x + step * math.sin(h), y + step * math.cos(h), (m.x, m.y)
+            if m.feed(picture(x, y, h)) and m.good_way:
+                known, seen = known + step, seen + math.hypot(m.x - was[0], m.y - was[1])
+        check("furniture right in front of him never makes the way longer", seen < known * 1.15 + 0.03, (begin, step, "known for %.2f m, seen %.2f m" % (known, seen)))
     m = close("a quarter turn on the spot", [(0, math.radians(3))] * 30)
     check("his own arm is recognized as his", m.stuck is not None and (m.stuck > 6).sum() >= 4)
     close("backward", [(-0.05, 0)] * 24)

@@ -5,6 +5,8 @@ How he moved, from everything that tells: what the wheels were told, and what th
   - What a command does to him is learned, from the seconds that the cameras saw well: how fast he really goes for how much
     stick at which speed setting, forward and backward apart, and that he may not move at all below a certain push.
     Turning, and pulling to one side, come from steering.py, which learns those.
+  - At a stop his brake closes, and it takes a moment to open again before he moves. How long is learned as well, and what the
+    stick does at each speed setting, going and turning.
   - In every step both answers are put together, each counting by how exact it has proven. Where the cameras can't tell
     the distance (no floor in view) or nothing at all, the learned wheels carry on.
   - How exact each of them is, his map decides: when landmarks show him where he really is, both are compared with that.
@@ -22,7 +24,11 @@ PATH = os.path.join(simulator.ROOT, "motion.json")
 TAU_S = 0.3                     # the wheels follow the stick this slowly
 FADE, PRIOR = 0.99, 0.3         # what is left of a second's weight after each newer one; how strongly the normal behavior is believed
 SPAN_S = 1.0
-LEAST_PUSH = 0.02               # of full stick at full speed: less doesn't count as a command
+LEAST_PUSH = 0.012              # of full stick at full speed: less doesn't count as a command
+BRAKE_S = 0.5                   # after so long at a stop the brake is closed again
+SHUT_S = 2.0                    # after so long it is for certain, and he learns how long it takes to open
+OPENS = 0.35, 1.5               # seconds that it takes to open: at first, and at most
+SAME = 2.0                      # speed settings that are so close tell something about each other
 WHEELS, CAMERAS = (0.20, 0.25), (0.06, 0.04)    # how far off at first: of the way, of the turn
 BOUNDS = ((0.08, 0.7), (0.02, 0.4))
 REFEREE_M, REFEREE_TURN = 0.4, 0.35             # moved so much since landmarks were last seen: worth comparing
@@ -39,6 +45,10 @@ class Motion(object):
         self.steering, self.path = steering, path
         self.fits = dict((k, {"s": [0.0] * 5, "n": 0}) for k in ("forward", "backward"))    # sums of uu, u, 1, uv, v
         self.off = {"wheels": list(WHEELS), "cameras": list(CAMERAS)}
+        self.opens = OPENS[0]
+        self.gears = dict((k, [[0.0, 0.0] for _ in range(simulator.MAX_DIAL + 1)]) for k in ("go", "turn"))    # for each speed setting: how sure, how much more than expected (logarithm)
+        self._rest, self._pushed, self._late = 9.0, 0.0, None      # seconds at a stop; since the stick was pushed; None: nothing to learn about the brake now
+        self._spin = None
         self.compared = 0
         self.v = self.w = 0.0           # how he should be moving now
         self._second = None
@@ -48,20 +58,25 @@ class Motion(object):
         try:
             with open(path) as f:
                 got = json.load(f)
-            for k in self.fits:
+            for k in self.fits if got.get("slowest") == simulator.SLOWEST else ():      # older ones took speed 0 for standing still
                 s, n = [float(a) for a in got["fits"][k]["s"]], int(got["fits"][k]["n"])
                 if len(s) == 5 and all(math.isfinite(a) for a in s):
                     self.fits[k] = {"s": s, "n": n}
             for k, (lo, hi) in zip(("wheels", "cameras"), BOUNDS):
                 self.off[k] = [min(hi, max(lo, float(a))) for a in got["off"][k]][:2]
             self.compared = int(got["compared"])
+            if got.get("slowest") == simulator.SLOWEST and "gears" in got:
+                self.opens = min(OPENS[1], max(0.0, float(got["opens"])))
+                gears = dict((k, [[min(30.0, max(0.0, float(a))), min(1.6, max(-1.6, float(b)))] for a, b in got["gears"][k]]) for k in self.gears)
+                if all(len(g) == simulator.MAX_DIAL + 1 for g in gears.values()):
+                    self.gears = gears
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             self.off = {"wheels": list(WHEELS), "cameras": list(CAMERAS)}
 
     def save(self):
         try:
             with open(self.path + ".tmp", "w") as f:
-                json.dump({"fits": self.fits, "off": self.off, "compared": self.compared}, f)
+                json.dump({"slowest": simulator.SLOWEST, "fits": self.fits, "off": self.off, "compared": self.compared, "opens": self.opens, "gears": self.gears}, f)
             os.replace(self.path + ".tmp", self.path)
         except OSError as e:
             print("[motion] not saved: %s" % e)
@@ -84,6 +99,51 @@ class Motion(object):
         gain, start = self._fit("forward" if x > 0 else "backward")
         return math.copysign(min(1.5 * simulator.size("speed"), max(0.0, gain * abs(x) + start)), x)
 
+    def gear(self, kind, dial):
+        """How much faster than expected he is at this speed setting, as a factor. Settings close by count too."""
+        w = s = 0.0
+        for d, (n, off) in enumerate(self.gears[kind]):
+            k = n * math.exp(-0.5 * ((d - dial) / SAME) ** 2)
+            w, s = w + k, s + k * off
+        return math.exp(s / (w + 2.0))
+
+    def _lesson(self, kind, dial, really, expected):
+        g = self.gears[kind][int(max(0, min(simulator.MAX_DIAL, dial)))]
+        off = max(-1.6, min(1.6, math.log(max(0.05, really) / max(0.01, expected))))
+        g[0] = min(30.0, g[0] + 1.0)
+        g[1] += (off - g[1]) / g[0]
+
+    def _brake(self, pushed, moved, dt, waiting=False, gone=0.0, rate=0.0):
+        """The part of this step in which the brake is open. moved: whether the cameras saw him move, None if they can't tell.
+        gone: how far, and rate: how fast he will be in the end. The picture that shows it comes later than the brake opened."""
+        if not pushed:
+            self._pushed, self._late = 0.0, None
+            still = abs(self.v) < 0.03 and abs(self.w) < 0.05
+            self._rest = self._rest + dt if still else 0.0
+            return 1.0
+        if self._rest >= BRAKE_S:
+            if self._pushed == 0.0 and self._rest >= SHUT_S:
+                self._late = True
+            self._pushed += dt
+            if moved is None and not waiting:
+                self._late = None           # it may have opened unseen
+            elif moved and self._late:
+                ago = 0.0
+                while ago < self._pushed and rate * (ago - TAU_S * (1.0 - math.exp(-ago / TAU_S))) < gone:
+                    ago += 0.02
+                self.opens += 0.3 * (max(0.0, min(OPENS[1], self._pushed - ago)) - self.opens)
+                self._late = None
+                self._rest = 0.0
+                return 1.0
+            if self._pushed <= self.opens:
+                return 0.0
+            part = min(1.0, (self._pushed - self.opens) / dt) if dt > 0 else 1.0
+            if self._late is None or self._pushed > OPENS[1] + 0.5:
+                self._rest = 0.0
+            return part
+        self._rest = 0.0
+        return 1.0
+
     def turning(self, x, y):
         """Radians a second to the right."""
         way = "forward" if x >= 0 else "backward"
@@ -100,17 +160,24 @@ class Motion(object):
         Returns (right, forward, turn, how far that may be off: way and turn, whether the cameras saw the way)."""
         x = y = 0.0
         if told:
-            dial = told[2] / float(simulator.MAX_DIAL)
+            dial = simulator.pace(told[2])
             x, y = [a / 100.0 * dial if abs(a) > 6 else 0.0 for a in told[:2]]
+        moved = None if waiting or not seen else bool(abs(seen[2]) > 0.006 or seen[3] and abs(seen[1]) > 0.006)
+        go, about = (self.gear("go", told[2]), self.gear("turn", told[2])) if x or y else (1.0, 1.0)
+        gone, rate = 0.0, 1.0
+        if moved:
+            gone, rate = (abs(seen[1]), abs(self.speed(x) * go)) if x and seen[3] else (abs(seen[2]), abs(self.turning(x, y) * about))
+        dt_all, dt = dt, dt * self._brake(bool(x or y), moved, dt, waiting, gone, rate)
         k = 1.0 - math.exp(-dt / TAU_S) if dt > 0 else 0.0
         v0, w0 = self.v, self.w
-        self.v += (self.speed(x) - self.v) * k
-        self.w += (self.turning(x, y) - self.w) * k
+        self.v += (self.speed(x) * go - self.v) * k
+        self.w += (self.turning(x, y) * about - self.w) * k
         if not x and not y and abs(self.v) < 0.01 and abs(self.w) < 0.01:
             self.v = self.w = 0.0
         way, turn = (v0 + self.v) / 2 * dt, (w0 + self.w) / 2 * dt
         now = way * math.sin(turn / 2), way * math.cos(turn / 2), turn
         before, self.open = self.open, add(self.open, now)
+        dt = dt_all
         self._wait += dt
         self.path_wheels = add(self.path_wheels, now)
         if waiting:
@@ -125,6 +192,10 @@ class Motion(object):
         sw, st = ww * most + 0.02 * spin + 1e-4, wt * spin + 0.05 * most + 1e-4       # of the wheels
         side, ahead, about = wheels
         by_camera = bool(seen and seen[3])
+        if seen and (told and self._too_far(seen[2], turn, 0.15) or abs(seen[2]) > 0.1 + 2.5 * dt):
+            seen, by_camera = None, False
+        elif by_camera and (told and self._too_far(seen[1], way, 0.08) or abs(seen[1]) > 0.1 + 1.5 * dt):
+            by_camera = False               # one odd pair of pictures must not throw him across the room
         if seen:
             s = ct * (abs(seen[2]) + 0.2 * spin) + 0.02 * most + 1e-4       # standing still is what they see best
             g = st * st / (st * st + s * s)
@@ -136,7 +207,7 @@ class Motion(object):
             else:
                 c, s = math.cos((about - turn) / 2), math.sin((about - turn) / 2)
                 side, ahead = side * c + ahead * s, ahead * c - side * s
-        self._learn(x, way, seen, dt, y)
+        self._learn(x, way, seen, dt, y, told)
         # What is left to do from where the wheels have carried him in the meantime
         rest = self._from(before, (side, ahead, about))
         if told or seen or way or turn:
@@ -148,19 +219,37 @@ class Motion(object):
         return rest + (sw, st, by_camera)
 
     @staticmethod
+    def _too_far(seen, wheels, slack):
+        """More than the wheels can have done. Less is possible: they slip, or he is stuck."""
+        return abs(seen) > slack + 2.5 * abs(wheels) or seen * wheels < 0 and abs(seen) > slack + 0.5 * abs(wheels)
+
+    @staticmethod
     def _from(a, b):
         """b as seen from a."""
         d = add((0.0, 0.0, -a[2]), (b[0] - a[0], b[1] - a[1], 0.0))
         return d[0], d[1], b[2] - a[2]
 
-    def _learn(self, x, way, seen, dt, y):
+    def _learn(self, x, way, seen, dt, y, told):
         """A second of steady pushing whose way the cameras saw is a lesson."""
+        t = self._spin
+        if not seen or dt <= 0 or abs(y) < LEAST_PUSH or abs(x) >= LEAST_PUSH or t and (t[0] != told[2] or y * t[1] < 0):
+            self._spin = None               # only turning on the spot
+        elif t is None:
+            self._spin = [told[2], y, -self.opens - 2 * TAU_S, 0.0, 0.0]        # setting, stick, time after it has settled, turned, expected
+        else:
+            t[2] += dt
+            if t[2] > 0:
+                t[3], t[4] = t[3] + seen[2], t[4] + self.turning(0.0, y) * dt
+                if t[2] >= SPAN_S:
+                    if t[3] * t[4] > 0 and abs(t[3]) > 0.02:
+                        self._lesson("turn", t[0], abs(t[3]), abs(t[4]))
+                    self._spin = [told[2], y, 0.0, 0.0, 0.0]
         s = self._second
         if abs(x) < LEAST_PUSH or not (seen and seen[3]) or s and x * s[0] < 0 or dt <= 0:
             self._second = None
             return
         if s is None:
-            s = self._second = [x, 0.0, 0.0, 0.0, -TAU_S * 2]       # push, and since then: time, push x time, way; first it has to settle
+            s = self._second = [x, 0.0, 0.0, 0.0, -TAU_S * 2 - self.opens]       # push, and since then: time, push x time, way; first it has to settle
         s[4] += dt
         if s[4] <= 0:
             return
@@ -173,6 +262,8 @@ class Motion(object):
             return                      # stuck, or too little push to move: the camera says so in every step anyway
         fit = self.fits["forward" if s[0] > 0 else "backward"]
         guess = abs(self.speed(s[0]))
+        if fit["n"] >= 5 and guess > 0.02:          # what all settings have in common comes first
+            self._lesson("go", told[2], v, guess)
         v = max(guess - 0.4, min(guess + 0.4, v))      # one odd second must not decide
         fit["s"] = [FADE * a + b for a, b in zip(fit["s"], (u * u, u, 1.0, u * v, v))]
         fit["n"] += 1
@@ -212,5 +303,6 @@ class Motion(object):
     def status(self):
         full = simulator.size("speed")
         out = {"compared": self.compared, "seconds": self.fits["forward"]["n"] + self.fits["backward"]["n"], "wheels": [round(a, 3) for a in self.off["wheels"]], "cameras": [round(a, 3) for a in self.off["cameras"]]}
+        out["opens"] = round(self.opens, 2)
         out["speed"] = round(self.speed(1.0) / full, 2) if self.fits["forward"]["n"] >= 5 else None
         return out

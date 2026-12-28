@@ -23,6 +23,7 @@ from planner import corners, overlap
 ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights")
 PATH = os.path.join(ROOT, "simulator.json")
 MAX_DIAL = 14
+SLOWEST = 0.2                   # of his full speed at speed setting 0: that is his slowest, not standing still. motion.py learns the rest
 INCH, FOOT = 0.0254, 0.3048
 DT = 0.02
 MAX_GAP_S = 0.5        # a page that was away for longer finds the simulation paused
@@ -175,7 +176,7 @@ class Simulator(object):
         elif self._plan:
             want = self._plan[0]
             self._step_left -= DT
-        dial = self.dial / float(MAX_DIAL)
+        dial = pace(self.dial)
         if want is None and self._way:
             go = planner.follow(self._way, (self.x, self.y, self.heading), dial * self.size("speed"), dial * math.radians(self.size("turn")))
             if go is None:
@@ -183,7 +184,7 @@ class Simulator(object):
             else:
                 want = {"forward": go[0], "turn": go[1]}
         if want is not None and want.get("speed") is not None:
-            dial = round(want["speed"] * MAX_DIAL) / float(MAX_DIAL)
+            dial = pace(round(want["speed"] * MAX_DIAL))
         want = want or {}
         self._drive((want.get("forward") or 0.0) * dial * self.size("speed"),
                     (want.get("turn") or 0.0) * dial * math.radians(self.size("turn")))
@@ -256,9 +257,6 @@ class Simulator(object):
                 return
             target = min(hits, key=lambda t: planner.away(self.x, self.y, t))
             name = target["name"]
-        if not self.dial:
-            self.note = "His speed is 0, so his wheels won't turn."
-            return
         way = planner.route(self.shape(), things, (self.x, self.y, self.heading), target, place)
         if "why" in way:
             self.note = way["why"]
@@ -281,8 +279,6 @@ class Simulator(object):
             self._plan = [dict(s) for s in cmd["steps"]]
             self._step_left = self._plan[0]["seconds"]
             self.note = robot_language.describe(self._plan) + "."
-            if not self.dial and any((s["forward"] or s["turn"]) and s["speed"] is None for s in self._plan):
-                self.note = "His speed is 0, so his wheels won't turn."
         elif kind == "speed":
             to = cmd["to"] * MAX_DIAL if "to" in cmd else cmd["dial"] if "dial" in cmd else self.dial + cmd["by"]
             self.dial = int(min(MAX_DIAL, max(0, round(to))))
@@ -338,8 +334,7 @@ class Simulator(object):
                     if self._plan or self._way:
                         self._halt()
                     self._hold, self._hold_left = want, HOLD_S
-                    self.note = "His speed is 0, so his wheels won't turn." if not self.dial and (want["forward"] or want["turn"]) \
-                        else self.note if self._bump else ""
+                    self.note = self.note if self._bump else ""
                 else:
                     self._hold = None
             elif action == "say":
@@ -400,6 +395,11 @@ def _get():
 def practice_in(known, maps=lambda: []):
     """known(id of a map or None) returns (things, (x, y, heading)): the world as he believes it. maps() lists the maps that rest: [{"id", "name"}]."""
     _get().known, _get().maps = known, maps
+
+
+def pace(dial):
+    """Which part of his full speed a full stick gives at this speed setting, 0 to MAX_DIAL."""
+    return SLOWEST + (1.0 - SLOWEST) * max(0, min(MAX_DIAL, dial or 0)) / float(MAX_DIAL)
 
 
 def size(key):

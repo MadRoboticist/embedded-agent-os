@@ -72,7 +72,9 @@ def place(x=0.0, y=0.0, h=0.0):
 td.wait(lambda: svc.status()["fresh"], 3)
 check("not without control", "control" in go("right")[0] and not s.busy(), s.note)
 svc.arm()
-check("not at speed 0", "speed is 0" in go("right", dial=0)[0])
+check("at speed 0 too", "speed is 0" not in go("right", dial=0, wait_s=1)[0])
+svc.halt()
+td.wait(lambda: not s.busy(), 5)
 
 if part in ("", "turn"):
     for dial, side, bearing in ((6, "right", 120), (14, "left", -100)):

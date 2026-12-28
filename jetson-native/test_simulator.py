@@ -41,12 +41,12 @@ out = subprocess.check_output([sys.executable, "-c", "import sys, simulator; pri
 check("it loads nothing that can reach the robot", out.strip() == "['robot_language']", out)
 a = s.request()
 check("he starts free of obstacles", s._hits(s.x, s.y, s.heading) is None)
-r = run(3, {"action": "say", "text": "drive forward for 2 seconds"})
-want = 5.9 * sm.FOOT * 5 / 14 * 2
+r = run(3, {"action": "say", "text": "drive forward for 1 second"})
+want = 5.9 * sm.FOOT * sm.pace(5)
 check("forward moves him the right distance", near(r["y"] - a["y"], want, 0.05) and near(r["x"], a["x"], 1e-6) and not r["busy"], (r["y"] - a["y"], want))
 check("and he says how far", "feet forward" in r["note"], r["note"])
 r = run(2, {"action": "say", "text": "turn right for 1 second at 50%"})
-check("right is clockwise, at the named speed", near(math.degrees(r["heading"]), 45, 1.5), math.degrees(r["heading"]))
+check("right is clockwise, at the named speed", near(math.degrees(r["heading"]), 90 * sm.pace(7), 1.5), math.degrees(r["heading"]))
 r = run(2, {"action": "say", "text": "turn left at 50%, then wave your left arm"})
 check("left undoes it", near(math.degrees(r["heading"]), 0, 1.5), math.degrees(r["heading"]))
 run(9)
@@ -77,7 +77,7 @@ check("he waits for the page to come back", s.request()["busy"] and near(s.y, y,
 s.request({"action": "reset"})
 r = s.request({"action": "say", "text": "set your speed to 0"})
 check("speed by command", r["dial"] == 0)
-check("speed 0 is explained", "won't turn" in s.request({"action": "say", "text": "drive forward"})["note"])
+check("speed 0 is slow, not off", 0 < sm.pace(0) < sm.pace(1) < sm.pace(14) == 1.0 and "won't" not in s.request({"action": "say", "text": "drive forward"})["note"])
 for text, part in (("take control", "Not needed"), ("what is the weather", "only knows"), ("drive forward for 90 seconds", "at most")):
     check("reply to %s" % text, part in s.request({"action": "say", "text": text})["note"], s.note)
 

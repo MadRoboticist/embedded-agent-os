@@ -76,7 +76,7 @@ s.request({"action": "drive"})
 r = s.request({"action": "go", "x": "a"})
 check("nonsense is refused", not r["ok"] and s.request({"action": "go", "x": float("nan"), "y": 1})["ok"])
 s.request({"action": "dial", "dial": 0})
-check("without speed he says so", "speed is 0" in s.request({"action": "say", "text": "go to the couch"})["note"])
+check("at speed 0 he goes too, slowly", "speed is 0" not in s.request({"action": "say", "text": "go to the couch"})["note"])
 
 # ---- a door only fits when he faces it. He is 25 inches wide, the gap is 31.
 wall = lambda gap: [thing("wall", -2.5 - gap / 2, 3, 5, 0.1), thing("wall", 2.5 + gap / 2, 3, 5, 0.1), thing("wall", -4.9, 1, 0.1, 4), thing("wall", 4.9, 1, 0.1, 4), thing("wall", 0, -1, 10, 0.1), thing("lamp", 1.5, 5, 0.3, 0.3)]

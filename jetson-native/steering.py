@@ -41,7 +41,7 @@ class Steering(object):
         try:
             with open(path) as f:
                 got = json.load(f)
-            for k, v in self.ways.items():
+            for k, v in self.ways.items() if got.get("slowest") == simulator.SLOWEST else ():      # older ones took speed 0 for standing still
                 s, n = [float(a) for a in got[k]["s"]], int(got[k]["n"])
                 if len(s) == 5 and all(math.isfinite(a) for a in s):
                     v.update(s=s, n=n)
@@ -62,7 +62,7 @@ class Steering(object):
             self._log.clear()
         self._last = now
         if told is not None:
-            self._log.append((now, told[0] / 100.0, told[1] / 100.0, told[2] / float(simulator.MAX_DIAL), self.way, self.turn, self.gaps[0]))
+            self._log.append((now, told[0] / 100.0, told[1] / 100.0, simulator.pace(told[2]), self.way, self.turn, self.gaps[0]))
             self._measure(now)
 
     def _measure(self, now):
@@ -97,7 +97,7 @@ class Steering(object):
     def save(self):
         try:
             with open(self.path + ".tmp", "w") as f:
-                json.dump(self.ways, f)
+                json.dump(dict(self.ways, slowest=simulator.SLOWEST), f)
             os.replace(self.path + ".tmp", self.path)
         except OSError as e:
             print("[steering] not saved: %s" % e)

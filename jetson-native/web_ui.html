@@ -4261,7 +4261,6 @@ function stickHint(el, aim) {
 }
 (function() {
   ['robotStick', 'mapStick'].forEach(function(name) { stickMake(document.getElementById(name), function(id, el) {
-    if (document.getElementById('robotDial').value === '0') robotMsg('His speed is 0, so his wheels hardly turn. Raise it below the stick.', true);
     robotStartHold(el, id);
   }, robotStopHold); });
   try { if (localStorage.getItem('mapDrive')) mapDriveShow(true); } catch (e) {}

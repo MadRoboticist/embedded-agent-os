@@ -46,8 +46,6 @@ class Seek(object):
     def start(self, do, name, match, speed=1.0):
         """do: "left", "right" or "forward". match(detections) -> those that are it. Returns what to say."""
         svc = self.service()
-        if not svc.dial:
-            return "My speed is 0, so my wheels won't turn. Raise it in the Robot panel."
         way = "Turning %s" % do if do != "forward" else "Driving forward"
         res = svc.begin_way("%s until he sees %s" % (way, name))
         if not res["ok"]:
@@ -139,9 +137,7 @@ class Seek(object):
                 began += last - now                     # standing does not count
                 moved_at += last - now
                 hit = None
-            dial = svc.dial / float(simulator.MAX_DIAL)
-            if not dial:
-                return "I stopped, because my speed is 0."
+            dial = simulator.pace(svc.dial)
             if ok:
                 last_ok = now
             elif now - last_ok > 10:
@@ -200,7 +196,7 @@ class Seek(object):
             x = hit["box"][0] + hit["box"][2] / 2.0 - 50.0
             if abs(x) <= CLOSE:
                 break
-            full = max(1.0, svc.dial / float(simulator.MAX_DIAL) * simulator.size("turn"))
+            full = max(1.0, simulator.pace(svc.dial) * simulator.size("turn"))
             push = max(0.18, min(1.0, min(15.0, abs(x) * 0.5) / full))
             if not svc.steer(token, 0.0, math.copysign(push, x)):
                 break

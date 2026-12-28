@@ -11,10 +11,14 @@ import cv2
 import numpy as np
 
 import awareness
+import eyes
 import maps
+import motion
 import near
 import relief
 import robot_service as rs
+import steering
+import test_eyes as room
 
 good = bad = 0
 
@@ -81,6 +85,36 @@ if __name__ == "__main__":
     svc.told.clear()
     check("what nobody told is unknown, not standing still", svc.told_since(time.monotonic() - 2.0)[1] == [(2.0, None)] or all(w is None for _, w in svc.told_since(time.monotonic() - 2.0)[1]))
 
+    # --- he only turns on the spot, and nobody says what the wheels do: then the cameras tell
+    a, b = room.picture(0, 0, 0), room.picture(0, 0, 0.15)
+    e = eyes.tiny
+    check("a picture that shifts means that he moves", eyes.shifted(e(a), e(b)))
+    check("one that only gets brighter doesn't", not eyes.shifted(e(a // 2), e(a // 2 + 25)))
+    check("nor does somebody who comes in", not eyes.shifted(e(a), e(room.picture(0, 0, 0, person=(0.3, 0.8, 2.6, 2.9, 1.7)))))
+    W.x, W.y, W.h = 0.0, 0.0, 0.0
+    m = awareness.start(None, lambda: None, None, None, frame=lambda: W.frame)
+    time.sleep(1.5)
+    h0 = m.m["pose"]["h"]
+    for _ in range(40):
+        W.h += 0.03
+        time.sleep(0.1)
+    time.sleep(1.5)
+    turned = m.odo[2]
+    check("turned by hand: he turns on the map as well", abs(turned - 1.2) < 0.25, turned)
+    awareness.stop()
+    st = m.stitch
+    check("turning on the spot he stays on his map", len(st.views) > 2 and not m.unsure and not m._odd, (len(st.views), m._odd))
+    m.map_action({"do": "new"})
+    for i in maps.every():
+        if i["id"] != m.m["map"]:
+            maps.remove(i["id"])
+    m._save(True)
+
+    # one bad pair of pictures, and one wrong match of landmarks, must not throw him across the room
+    mo = motion.Motion(steering.Steering(), path="/nonexistent/x")
+    got = [mo.step((50, 0, 5), (0.0, 0.51 if i == 9 else 0.02, 0.0, True), 0.1) for i in range(12)]
+    check("a jump that the wheels can't have done isn't believed", max(g[1] for g in got) < 0.08, [round(g[1], 3) for g in got])
+
     # --- somebody carries him
     W.x, W.y, W.h = 0.0, -0.6, 0.0
     time.sleep(0.3)
@@ -96,13 +130,16 @@ if __name__ == "__main__":
 
     svc.set_dial(3)
     go(.8, 0, 2)
+    time.sleep(2.5)                     # until he stands, and has kept what he sees from here
     first, there = m.m["map"], (W.x, W.y, W.h)
     kept = len(m.stitch.views)
     check("he has a map", kept >= 1 and not m.unsure, kept)
     W.x, W.y, W.h = 0.5, 0.6, 2.4
+    pic = room.picture
+    room.picture = lambda *a, **k: cv2.flip(pic(a[0], a[1], -a[2]), 1)[:, :].copy()      # a place that is built the other way round
     other = lambda: m.m["map"] != first
-    time.sleep(1.5)
-    for f, t, s in ((.5, 0, 2), (0, .7, 6), (.5, 0, 2), (0, .7, 8)):
+    td.wait(lambda: m._missed, 16)
+    for f, t, s in ((.5, 0, 2), (0, .9, 9), (.5, 0, 2), (0, .9, 9)):
         go(f, t, s, other)
     check("carried to a place that isn't on his map, he begins a new one", other(), (m._missed, m._odd, m.unsure, m.note))
     check("meanwhile he doesn't drive by the map", not m.placed() or other())

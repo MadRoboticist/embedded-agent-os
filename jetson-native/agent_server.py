@@ -2193,10 +2193,7 @@ def _sensors():
 
 def _wheels_told():
     svc = robot_service.SERVICE
-    rec = drive_recorder.RECORDER
-    if svc is None or (rec is not None and rec.still):      # told to move, but the view doesn't change
-        return None
-    return svc.wheels()
+    return None if svc is None else svc.wheels()
 
 
 def _wheels_since(since):
@@ -2205,8 +2202,13 @@ def _wheels_since(since):
     if svc is None or since is None:
         return time.monotonic(), []
     now, parts = svc.told_since(since)
-    rec = drive_recorder.RECORDER
-    return now, [(dt, None) for dt, _ in parts] if rec is not None and rec.still else parts
+    return now, [(dt, None) for dt, _ in parts] if _wheels_idle() else parts
+
+
+def _wheels_idle():
+    """He is told to move, and neither the recorder nor the cameras of the map see anything change: he is switched off or stuck."""
+    rec, m = drive_recorder.RECORDER, awareness.MAP
+    return bool(rec is not None and rec.still and (m is None or m.by != "camera"))
 
 
 def _camera_frame():

@@ -143,21 +143,26 @@ m.tick()
 check("for a moment", get("person") is None)
 
 # ---- following his wheels
+m.motion.opens = 0.0             # without a brake, see test_motion.py
 m.correct({"action": "clear"})
 run(2, (100, 0, 7))
 p = m.state()
-check("driving moves him", abs(p["y"] - 2 * sm.size("speed") / 2) < 0.15 and abs(p["x"]) < 1e-6, p)
+check("driving moves him", abs(p["y"] - 2 * sm.size("speed") * sm.pace(7)) < 0.15 and abs(p["x"]) < 1e-6, p)
 check("and makes him less sure where he is", p["err"] > 0.3)
 run(1, (0, 100, 7))
-check("a turn to the right", abs(m.state()["heading"] - math.radians(45)) < 0.1, m.state()["heading"])
+turned = math.radians(90 * sm.pace(7))
+check("a turn to the right", abs(m.state()["heading"] - turned) < 0.1, m.state()["heading"])
 run(1, (4, -5, 14))
-check("a resting joystick is no driving", abs(m.state()["heading"] - math.radians(45)) < 0.1)
+check("a resting joystick is no driving", abs(m.state()["heading"] - turned) < 0.1)
+before = m.state()
+run(2, (60, 0, 0))
+check("speed setting 0 is his slowest, and he moves on the map", 0.05 < math.hypot(m.state()["x"] - before["x"], m.state()["y"] - before["y"]) < 0.8)
 
 # ---- a told thing tells him where he is
 m.correct({"action": "clear"})
 m.correct({"action": "add", "name": "door", "x": 0.6, "y": 5.0, "w": 0.9, "h": 2.0, "l": 0.08})
 m.correct({"action": "add", "name": "couch", "x": -1.0, "y": 4.0, "w": 1.8, "h": 0.8, "l": 0.08})
-run(1.5, (60, 0, 7))
+run(1.5, (50, 0, 7))
 real[:] = [0.35, m.state()["y"] + 0.3, 0.12]              # his wheels slipped
 off = lambda: math.hypot(m.state()["x"] - real[0], m.state()["y"] - real[1]) + abs(m.state()["heading"] - real[2])
 was = off()

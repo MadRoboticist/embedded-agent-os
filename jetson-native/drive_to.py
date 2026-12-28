@@ -29,6 +29,7 @@ STOP_S = 0.6                # how long he goes on after a command to stop, with 
 ROOM_M = 0.15               # kept free ahead of him
 SLOW = 0.3                  # metres a second where he doesn't know the floor
 BLIND_M = 0.8
+TURN_RATE = 25.0               # degrees a second at most while he drives by himself
 STUCK_S = 5.0
 LEAST = 0.18                # of full stick: less may not turn the wheels
 WAYS = 4
@@ -110,8 +111,6 @@ class DriveTo(object):
             why = self._why_not()
             svc = self.service()
             why = why or svc.why_blocked()
-            if why is None and not svc.dial:
-                why = "My speed is 0, so my wheels won't turn. Raise it in the Robot panel."
             if why is None:
                 res = svc.begin_way("Driving to %s" % self.name)
                 why = None if res["ok"] else res["error"]
@@ -217,10 +216,8 @@ class DriveTo(object):
                     self.note = "Something was in the way, so he takes another one to %s." % self.name
                     moved_at = self._clock()
                     continue
-            dial = svc.dial / float(simulator.MAX_DIAL)
+            dial = simulator.pace(svc.dial)
             top, turn = dial * simulator.size("speed"), dial * math.radians(simulator.size("turn"))
-            if not top:
-                return "He stopped, because his speed is 0."
             with self._lock:
                 want = planner.follow(way, pose, top, turn)
             if want is None:
@@ -247,6 +244,10 @@ class DriveTo(object):
                     return "He stopped: he would have to back up where he can't see."
                 most = min((room - ROOM_M) / STOP_S, max(SLOW, free / STOP_S / 1.5))
                 forward = max(-most / top, min(most / top, forward))
+            most = math.radians(TURN_RATE) / turn        # no faster than his cameras can follow, and slowly when they lost it
+            if w.steering.turned() is None and now - moved_at > 0.7:
+                most /= 2.0
+            side = max(-most, min(most, side))
             if now - moved_at > STUCK_S:
                 return "He stopped, because he was told to drive and doesn't move. Is something blocking his wheels?"
             if now - moved_at > 1.2:

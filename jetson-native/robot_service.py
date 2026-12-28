@@ -36,6 +36,7 @@ import drive_recorder
 import motion_priority
 import robot_base
 import robot_language
+import simulator
 import usb_ports
 import weight_index
 
@@ -417,7 +418,7 @@ class RobotService(object):
             if turned is not None:
                 if self._course is None or self._course[0] is not step:
                     self._course = (step, turned)
-                add -= HOLD_GAIN / max(0.4, dial / float(robot_base.MAX_DIAL)) * (turned - self._course[1])        # a slow base answers less to the same stick
+                add -= HOLD_GAIN / max(0.4, simulator.pace(dial)) * (turned - self._course[1])        # a slow base answers less to the same stick
         most = min(HOLD_MOST, 0.6 * abs(x) / 100.0) * 100
         return x, max(-self.max_speed, min(self.max_speed, int(round(y + max(-most, min(most, add * 100))))))
 
