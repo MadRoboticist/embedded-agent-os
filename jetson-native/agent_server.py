@@ -82,6 +82,7 @@ import wifi
 import faces
 import lidar
 import sensors
+import alive
 import planner
 import speech
 import update
@@ -221,6 +222,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/sensors":
             self._json(sensors.SENSORS.request() if sensors.SENSORS else {"ok": False, "error": "He is still starting."})
+            return
+        if path == "/api/log":
+            body = alive.log()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="twisty-log-%s.zip"' % time.strftime("%Y%m%d-%H%M"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/alive":
+            self._json(alive.state())
             return
         if path == "/api/sensors/picture":
             jpg = _robolink_frame(parse_qs(urlparse(self.path).query).get("id", [""])[0], 480)
@@ -2065,6 +2078,7 @@ def power_reply(text):
 
 def _exit_worker(server, delay):
     time.sleep(delay)
+    alive.stop()
     try:
         if server is not None:
             server.shutdown()
@@ -2112,6 +2126,7 @@ def _signal_shutdown(signum, frame):
     SHUTTING_DOWN.set()
 
     def _cleanup_and_exit():
+        alive.stop()
         speech.stop()
         robot_service.stop()
         drive_to.stop()
@@ -2931,6 +2946,9 @@ def main():
         print("[idle] could not undo untested training: %s" % e)
     start_perception_loop()
     start_idle_watcher()
+    alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
+                 lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
+                 lambda: "front camera ok" if VISION.camera_ok else "front camera: %s" % (VISION.camera_error or "no picture")])
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -2947,6 +2965,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        alive.stop()
         speech.stop()
         robot_service.stop()
         drive_to.stop()

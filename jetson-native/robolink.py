@@ -50,6 +50,7 @@ import weight_index
 import wifi
 
 BEAT_S = 600.0
+ALONE_S = 60.0               # without a door nobody can see for themselves whether he is there, so he says it more often
 SOON_S = 5.0                # changes that come together are told together
 HOLD_S = 0.6                # he goes on for so long after the last sign that a button is held
 OLD_MS = 1000               # a movement that was under way for longer doesn't count
@@ -667,10 +668,16 @@ class Tunnel(object):
             print("[robolink] %s" % self.note)
             self.why = self.note
             self._tries = 0 if time.monotonic() - began > 600 else self._tries + 1
-            self._again.wait(min(900, 10 * 2 ** self._tries))             # they give out only so many addresses
+            full = re.search(r"429|too many|1015|rate.?limit", self.note, re.I)        # they give out only so many addresses
+            self._again.wait(min(900 if full else 120, 10 * 2 ** self._tries))
 
 
 # ----------------------------------------------------------------- being known to the app
+
+def beat():
+    """How often the app hears from him. It takes him for offline when he misses it."""
+    return BEAT_S if TUNNEL is not None and TUNNEL.url and not (LINK is not None and LINK.lost) else ALONE_S
+
 
 class Link(object):
     def __init__(self):
@@ -733,7 +740,7 @@ class Link(object):
             self._rename(s)
             s = map_share.settings()
         news, pose = self._news()
-        got = call("robotConnect", action="register", robot_name=s["robot_id"], beat_s=BEAT_S, camera_active=bool(news["door"]), pose=pose, doing=doing(), **news)
+        got = call("robotConnect", action="register", robot_name=s["robot_id"], beat_s=beat(), camera_active=bool(news["door"]), pose=pose, doing=doing(), **news)
         if isinstance(got.get("now"), (int, float)):
             GATE.skew = got["now"] - time.time() * 1000
         self._sure = news == self._told
@@ -785,7 +792,7 @@ class Link(object):
             except Exception as e:
                 print("[robolink] %r" % e)
                 continue
-            due = asked or news != self._told or now - self._told_at > (60.0 if self.lost else BEAT_S if self._sure else SURE_S)
+            due = asked or news != self._told or now - self._told_at > (ALONE_S if self.lost else beat() if self._sure else SURE_S)
             if not due or (not asked and now - self._told_at < SOON_S * (1 if tries == 0 else min(60, 3 * 2 ** tries))):
                 continue
             if self._told is None and not asked and not TUNNEL.url and now - self._began < DOOR_WAIT_S and self.known:
@@ -838,7 +845,7 @@ class Link(object):
                     if c.get("command_type") == "emergency_stop" and res["ok"]:
                         with self._saying:              # after signing off this would make him look present again
                             if not self._stop.is_set():
-                                call("robotConnect", 5, action="heartbeat", estopped=True, beat_s=BEAT_S, ack=[c.get("id")])
+                                call("robotConnect", 5, action="heartbeat", estopped=True, beat_s=beat(), ack=[c.get("id")])
 
 
 # ----------------------------------------------------------------- missions with other robots
@@ -899,7 +906,7 @@ class Mission(object):
 
     def _report(self, said):
         at = place()
-        got = call("robotMissions", 8, action="report", task=said, can=self._ready(), doing=doing(), beat_s=60 if self.on else BEAT_S, **at)
+        got = call("robotMissions", 8, action="report", task=said, can=self._ready(), doing=doing(), beat_s=60 if self.on else beat(), **at)
         self._heard = time.monotonic()
         self.on, self.name, self.why = got.get("on") is True, str(got.get("name") or ""), str(got.get("why") or "")
         self.others = [o for o in got.get("others") or [] if isinstance(o, dict) and all(isinstance(o.get(k), (int, float)) for k in "xy")]

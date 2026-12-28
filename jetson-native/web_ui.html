@@ -783,6 +783,10 @@ body.help-open .wrap { display: none; }
       <button class="mini good" id="wifiSave" onclick="wifiSave()">Save</button> <button class="mini" id="wifiLook" onclick="wifiAct({do: 'look'}, this)">Look for networks</button>
       <div class="small" style="margin-top:8px;">Saving doesn't disconnect him. He joins a known network by himself when he has none. Saved keys are never shown again.</div>
     </div>
+    <div class="setcard">
+      <div class="row" style="margin:0;"><strong style="flex:1;">When something went wrong</strong><a class="mini" href="/api/log" download style="color:#58a6ff;">Download his log</a></div>
+      <div class="small" id="aliveNote" style="overflow-wrap:anywhere; margin-top:4px;"></div>
+    </div>
     <div class="setcard" id="linkCard">
       <strong>Robolink</strong>
       <div class="small" id="linkNow" role="status"></div>
@@ -1271,6 +1275,13 @@ function cameraChoose(id) {
     clearOverlay();
   }).catch(function(e) { alert('Could not switch the camera: ' + e); }).then(function() { cameraSig = ''; cameraLoad(); });
 }
+// He was cut off the last time: how he was a moment before, in case somebody could not reach him.
+function aliveLoad() {
+  fetch('/api/alive').then(function(r) { return r.json(); }).then(function(s) {
+    document.getElementById('aliveNote').innerText = s.cut ? 'Before this start he was cut off, without shutting down. The last he noted: ' + s.before : 'He notes once a minute how he is, so that one can see afterwards what went wrong.';
+  }).catch(function() {});
+}
+setTimeout(aliveLoad, 1500);
 setInterval(cameraLoad, 5000);
 setTimeout(cameraLoad, 500);
 function clearOverlay() {
