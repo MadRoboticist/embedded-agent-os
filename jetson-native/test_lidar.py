@@ -182,5 +182,56 @@ try:
 except lidar.Problem as e:
     check("a missing driver is told", "driver" in str(e))
 lidar.adapters = was
+# the ESP32 has the same USB chip
+import pty
+import update
+import usb_ports
+import xbox_link
+if lidar.serial is not None:
+    def device(answers):
+        """A port that answers like the scanner, or sends what an ESP32 sends."""
+        master, slave = pty.openpty()
+
+        def run():
+            while True:
+                try:
+                    got = os.read(master, 100)
+                    if not answers:
+                        os.write(master, b"rst:0x1 (POWERON_RESET)\r\n{\"pad\":1}\r\n")
+                    elif b"\xa5\x50" in got:
+                        os.write(master, b"\xa5\x5a\x14\0\0\0\x04" + bytes(20))
+                except OSError:
+                    return
+        import threading
+        threading.Thread(target=run, daemon=True).start()
+        return os.ttyname(slave), slave
+    (scan, _k1), (esp, _k2) = device(True), device(False)
+    check("asked, the scanner says who it is", lidar.is_scanner(scan))
+    check("an ESP32 doesn't", not lidar.is_scanner(esp))
+    times = []
+    check("nobody is asked twice", lidar.is_scanner(scan, times.append) and not lidar.is_scanner(esp, times.append) and not times)
+    plugged = []
+    usb_ports.devices = lambda *a: [{"vendor": "10c4", "ports": [p]} for p in plugged]
+    lidar.SCANNER = None
+    plugged[:] = [scan]
+    check("the scanner alone is not taken for the ESP32", xbox_link.find_port() is None)
+    plugged[:] = [scan, esp]
+    check("next to it the ESP32 is found", xbox_link.find_port() == esp)
+    lidar.SCANNER = lidar.Lidar(Fake, lambda: None)
+    lidar.SCANNER.set["on"] = True
+    check("not while the scanner is still looked for", xbox_link.find_port() is None)
+    lidar.SCANNER.port = scan
+    check("but again when it runs", xbox_link.find_port() == esp)
+    lidar.SCANNER = None
+    real, update.shutil.which = update.subprocess.run, lambda *a, **k: "/x"
+    update.BASE = os.path.dirname(lidar.PATH)
+    os.makedirs(update.BASE + "/scripts", exist_ok=True)
+    open(update.BASE + "/scripts/flash_esp32.sh", "w").close()
+    for p, want in ((scan, "laser scanner, not the ESP32"), (esp, "")):
+        update.subprocess.run = lambda *a, **k: type("R", (), {"stdout": p.encode() + b"\n"})
+        why = update.esp32_blocked()
+        check("flashing: %s" % (want or "the ESP32 may be"), want in why if want else why == "", why)
+    update.subprocess.run = real
+
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

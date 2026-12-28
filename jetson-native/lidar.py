@@ -54,6 +54,8 @@ def find_port():
     own = os.environ.get("LIDAR_PORT", "").strip()
     hits = [own] if own and os.path.exists(own) else [] if own else glob.glob("/dev/serial/by-id/*CP210*")
     if len(hits) > 1:
+        hits = [h for h in hits if is_scanner(h)] or hits
+    if len(hits) > 1:
         raise Problem("More than one USB adapter looks like the laser scanner. Set LIDAR_PORT to the right one: " + ", ".join(sorted(hits)))
     if not hits and not own:
         seen, ports = adapters()
@@ -72,6 +74,50 @@ def command(code, payload=None):
     for b in out:
         check ^= b
     return out + bytes([check])
+
+
+def _answers(port):
+    """Ask what is there who it is. Only a laser scanner answers this."""
+    ser = serial.Serial()
+    ser.port, ser.baudrate, ser.timeout, ser.write_timeout = port, BAUD, 0.1, 0.5
+    ser.dtr = ser.rts = False           # together these two would hold an ESP32 in reset
+    ser.open()
+    try:
+        ser.write(command(STOP))
+        time.sleep(0.05)
+        ser.reset_input_buffer()
+        data, end = b"", time.monotonic() + 0.8
+        ser.write(command(INFO))
+        while time.monotonic() < end and b"\xa5\x5a\x14\0\0\0\x04" not in data:
+            data += ser.read(64)
+        return b"\xa5\x5a\x14\0\0\0\x04" in data
+    finally:
+        ser.close()
+
+
+_WHO, _ASK = {}, threading.Lock()
+
+
+def is_scanner(port, ask=_answers):
+    """Whether the laser scanner is on this port. An ESP32 has the same USB chip, and must not be mistaken for it."""
+    port = os.path.realpath(port)
+    if SCANNER is not None and SCANNER.port and os.path.realpath(SCANNER.port) == port:
+        return True
+    with _ASK:
+        try:
+            st = os.stat(port)
+            plugged = (st.st_ino, st.st_rdev)       # another one after unplugging
+        except OSError:
+            return False
+        known = _WHO.get(port)
+        if known and known[0] == plugged and time.monotonic() < known[2]:
+            return known[1]
+        try:
+            got, keep = ask(port), 600.0
+        except Exception:               # busy, or no permission: ask again later
+            got, keep = False, 10.0
+        _WHO[port] = (plugged, got, time.monotonic() + keep)
+        return got
 
 
 class Points(object):
@@ -119,6 +165,7 @@ class Lidar(object):
         self._lock = threading.Lock()
         self._wake, self._quit = threading.Event(), False
         self._thread = None
+        self.port = None                # while it is open
         self.note, self.model, self._turn, self._at, self._n = "", "", [], 0.0, 0
         self.set = dict(DEFAULTS)
         try:
@@ -204,6 +251,7 @@ class Lidar(object):
                     raise Problem("The laser scanner is not connected: the TX1 does not see its USB adapter. Try another cable, some only carry power.")
                 self.note = "Starting the laser scanner..."
                 ser = self._make(port)
+                self.port = port
                 self._scan(ser)
             except Problem as e:
                 self.note = str(e)
@@ -212,6 +260,7 @@ class Lidar(object):
             finally:
                 if ser is not None:
                     self._rest(ser)
+                self.port = None
             with self._lock:
                 self._turn = []
             if self.set["on"] and not self._quit:

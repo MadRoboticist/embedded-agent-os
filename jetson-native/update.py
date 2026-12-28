@@ -385,6 +385,12 @@ def esp32_blocked():
                               stderr=subprocess.DEVNULL, timeout=15).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         port = b""
+    try:
+        import lidar                    # only here: updating must work whatever is wrong with the rest
+        if port and lidar.is_scanner(port.decode("utf-8", "replace")):
+            return "what is plugged in is the laser scanner, not the ESP32"
+    except Exception as e:
+        print("[update] is that the laser scanner? %s" % e, file=sys.stderr)
     return "" if port else "plug it into the TX1 first, in place of the camera, and check again"
 
 
