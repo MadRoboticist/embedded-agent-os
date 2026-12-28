@@ -82,6 +82,7 @@ LONGEST = 320           # characters of one answer. The rest is in the chat
 TAIL_S = 0.5            # his last word is still in the room and in the recognizer
 WARM_S = 180.0          # the program stays loaded this long after he spoke
 MAKE_S = 40.0           # for one sentence, while he trains
+BUSY_S = 8.0            # so long he tries to get a speaker that something else has. The desktop lets go after 5 when it plays nothing
 LEAD_S = 0.25           # many speakerphones swallow the first moment
 ANSWER_S = 10.0         # after a question of his, a name counts without the wake word
 
@@ -159,6 +160,65 @@ def open_up(device):
 def play(device, rate):
     return subprocess.Popen(["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate)],
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def _pcm(device, way, root):
+    """The folder of a sound device in /proc/asound, way: "p" plays, "c" records."""
+    m = re.match(r"(?:plug)?hw:(\d+),(\d+)$", device)
+    return os.path.join(root, "card%s" % m.group(1), "pcm%s%s" % (m.group(2), way), "sub0") if m else ""
+
+
+def _text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except (OSError, IOError):
+        return ""
+
+
+def holder(device, root="/proc/asound", procs="/proc"):
+    """(process number, name) of the program that has the speaker open, or None."""
+    m = re.search(r"^owner_pid *: *(\d+)", _text(os.path.join(_pcm(device, "p", root), "status")), re.M)
+    return (int(m.group(1)), _text(os.path.join(procs, m.group(1), "comm")).strip() or "a program") if m else None
+
+
+def mic_rate(device, root="/proc/asound"):
+    """At how many Hz its microphone is recording now, or None. Some speakerphones have one clock for both."""
+    for path in sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(_pcm(device, "p", root))) or "-", "pcm*c", "sub0", "hw_params"))):
+        m = re.search(r"^rate: (\d+)", _text(path), re.M)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def free_desktop(run=subprocess.Popen):
+    """Ubuntu's desktop takes every sound card for itself, even if it plays nothing. Ask it to let go of the USB ones: it takes them again when it needs them."""
+    env = dict(os.environ, LC_ALL="C")
+    env.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+
+    def ask(*args):
+        p = run(["pactl"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        try:
+            return p.communicate(timeout=3)[0].decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            return ""
+    try:
+        for line in ask("list", "short", "sinks").splitlines():
+            name = (line.split("\t") + [""])[1]
+            if name.startswith("alsa_output.usb"):
+                ask("suspend-sink", name, "1")
+    except OSError:
+        pass                            # no pactl: then it isn't that desktop
+
+
+def busy_words(who):
+    if who is None:
+        return "The speaker is taken, but no program says that it has it. Unplug it and plug it in again."
+    if who[1].startswith("pulseaudio"):
+        return "The TX1's desktop has the speaker and doesn't let go of it. Turn off Desktop under Memory of the TX1 in Settings: Twisty doesn't need it."
+    return "Another program is using the speaker: %s." % who[1]
 
 
 # ------------------------------------------------------------- installing
@@ -540,6 +600,52 @@ class Voice(object):
             used = time.monotonic()
         self._drop()
 
+    def _play(self, turn, words, sound, rate):
+        """False if he was told to be quiet. While something else has the speaker he tries to get it for a few seconds."""
+        end, asked = time.monotonic() + BUSY_S, False
+        while True:
+            with self._lock:
+                if turn != self._round or self.speaker is None:
+                    return False
+                # words before busy: who hears him speak wants to know what he says
+                self.words, self._busy = words, True
+                device = self.speaker[0]
+                proc = self._proc = self._player(device, rate)
+            why = b""
+            try:
+                why = proc.communicate(sound, timeout=len(sound) / 2.0 / rate + 5.0)[1] or b""
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                why = b"it hangs"
+            finally:
+                with self._lock:
+                    self._proc = None
+            if turn != self._round:
+                return False
+            if not proc.returncode:
+                return True
+            why = why.decode("utf-8", "replace").strip()
+            if "busy" not in why:
+                raise Problem("The speaker did not play%s" % (": " + why.splitlines()[-1][-100:] if why else "."))
+            self._busy = False                  # he isn't heard now, so nobody needs to talk over him
+            who, hz = holder(device), mic_rate(device)
+            if time.monotonic() > end:
+                print("[voice] the speaker %s is taken by %s, its microphone runs at %s Hz" % (device, who, hz))
+                raise Problem(busy_words(who))
+            if who is None and hz and hz != rate:
+                old = np.frombuffer(sound, "<i2")
+                n = int(len(old) * float(hz) / rate)
+                if hz < rate:                   # what the lower rate can't carry would come back as a hiss
+                    k = int(round(float(rate) / hz)) + 1
+                    old = np.convolve(old, np.ones(k) / k, "same")
+                sound, rate = np.interp(np.arange(n) * float(rate) / hz, np.arange(len(old)), old).astype("<i2").tobytes(), hz
+                continue
+            if who is not None and who[1].startswith("pulseaudio") and not asked:
+                asked = True
+                free_desktop()
+            time.sleep(0.4)
+
     def _speak(self, turn, lines, asks):
         files = [self._maker.begin(s) for s in lines]
         try:
@@ -551,31 +657,11 @@ class Voice(object):
                     sound = melody.shape(sound, rate, self.set["pitch"], self.set["swing"] / 100.0)
                 except Exception as e:          # then he says it in the voice's own melody
                     print("[voice] melody: %s" % e)
-                with self._lock:
-                    if turn != self._round:
-                        return
-                    # words before busy: who hears him speak wants to know what he says
-                    self.words = " ".join(lines).lower()
-                    self._busy = True
-                    proc = self._proc = self._player(self.speaker[0], rate)
                 sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
                 if i == 0:
                     sound = b"\0\0" * int(rate * LEAD_S) + sound
-                why = b""
-                try:
-                    why = proc.communicate(sound + b"\0\0" * int(rate * 0.2), timeout=len(sound) / 2.0 / rate + 5.0)[1] or b""
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                    why = b"it hangs"
-                finally:
-                    with self._lock:
-                        self._proc = None
-                if turn != self._round:
+                if not self._play(turn, " ".join(lines).lower(), sound + b"\0\0" * int(rate * 0.2), rate):
                     return
-                if proc.returncode:
-                    why = why.decode("utf-8", "replace").strip()
-                    raise Problem("Another program is using the speaker." if "busy" in why else "The speaker did not play%s" % (": " + why.splitlines()[-1][-100:] if why else "."))
             if asks:
                 self._asked = time.monotonic()
         finally:

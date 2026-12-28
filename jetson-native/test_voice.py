@@ -157,8 +157,46 @@ check("asleep he tells nothing by himself, but answers", not v.say("I stopped.")
 rest.wake()
 wait(lambda: not v.busy() and v._todo.empty())
 Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
+voice.BUSY_S, asked, was = 1.0, [], (voice.holder, voice.free_desktop, voice.mic_rate)
+voice.holder, voice.free_desktop, voice.mic_rate = lambda d: (77, "mpv"), lambda: asked.append(1), lambda d: None
 v.say("Six.")
-check("a busy speaker is told", wait(lambda: "Another program" in v.note), v.note)
+check("a busy speaker is told, and who has it", wait(lambda: "Another program" in v.note and "mpv" in v.note), v.note)
+voice.holder, n = (lambda d: (78, "pulseaudio")), len(Player.all)
+v.say("Six and a half.")
+check("the desktop is asked once to let go of it", wait(lambda: "Turn off Desktop" in v.note) and asked == [1] and len(Player.all) > n + 1, (v.note, asked, len(Player.all) - n))
+voice.BUSY_S = 8.0
+
+
+def lets_go():
+    Player.code, Player.why = 0, b""
+
+
+voice.free_desktop = lets_go
+v.say("Six and three quarters.")
+check("when it does he says it after all", wait(lambda: v.note == "" and not v.busy()), v.note)
+Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
+play, rates = v._player, []
+
+
+def clock(device, rate):
+    rates.append(rate)
+    Player.code, Player.why = (0, b"") if rate == 16000 else (1, b"Device or resource busy")
+    return play(device, rate)
+
+
+v._player, voice.holder, voice.mic_rate = clock, lambda d: None, lambda d: 16000
+v.note = "?"
+v.say("Seven eighths.")
+check("a speakerphone that has one clock for both gets the rate of its microphone", wait(lambda: v.note == "") and rates[-1] == 16000 and len(rates) == 2, (rates, v.note))
+v._player = play
+voice.holder, voice.free_desktop, voice.mic_rate = was
+root = tempfile.mkdtemp()
+for name, text in (("card2/pcm0p/sub0/status", "state: RUNNING\nowner_pid   : 1234\ntrigger_time: 1.0\n"), ("card2/pcm0c/sub0/hw_params", "access: RW_INTERLEAVED\nrate: 48000 (48000/1)\n"), ("card3/pcm0p/sub0/status", "closed\n"), ("proc/1234/comm", "pulseaudio\n")):
+    os.makedirs(os.path.dirname(os.path.join(root, name)))
+    with open(os.path.join(root, name), "w") as f:
+        f.write(text)
+check("Linux tells who has the speaker", voice.holder("plughw:2,0", root, root + "/proc") == (1234, "pulseaudio") and voice.holder("plughw:3,0", root) is None and voice.holder("default", root) is None)
+check("and how fast its microphone runs", voice.mic_rate("plughw:2,0", root) == 48000 and voice.mic_rate("plughw:3,0", root) is None and voice.mic_rate("default", root) is None)
 Player.code, Player.why = 0, b""
 v.say("Seven.")
 check("and forgotten when it works again", wait(lambda: v.note == ""))
