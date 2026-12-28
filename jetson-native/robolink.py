@@ -18,7 +18,6 @@ Missions: the app shares the spots of a mission out to the robots that are on it
 drive_to.py, and says how it went. If somebody stops him or takes over he leaves the mission until a person lets him go on.
 Python 3.6. Test: test_robolink.py
 """
-import ctypes
 import hashlib
 import hmac
 import http.client
@@ -30,6 +29,7 @@ import platform
 import re
 import secrets
 import signal
+import socket
 import socketserver
 import subprocess
 import threading
@@ -259,7 +259,8 @@ class Gate(object):
         self._lock, self._tickets, self._visits = threading.Lock(), {}, {}
         self.server, self.jobs = None, Jobs()
 
-    def start(self):
+    def start(self, port=0):
+        """port: the one of the time before, to which a tunnel may still lead."""
         gate = self
 
         class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -267,7 +268,11 @@ class Gate(object):
 
             def handle_error(self, request, client_address):
                 pass                    # a browser that went away
-        self.server = Server(("127.0.0.1", 0), type("Handler", (Visitor,), {"gate": gate}))
+        handler = type("Handler", (Visitor,), {"gate": gate})
+        try:
+            self.server = Server(("127.0.0.1", port), handler)
+        except (OSError, OverflowError):                    # somebody else has it: a tunnel that led there is of no use then
+            self.server = Server(("127.0.0.1", 0), handler)
         t = threading.Thread(target=self.server.serve_forever, name="robolink-gate")
         t.daemon = True
         t.start()
@@ -514,20 +519,82 @@ class Visitor(http.server.BaseHTTPRequestHandler):
 
 # ----------------------------------------------------------------- the tunnel
 
-def _die_with_me():
+def _tunnel_file(name):
+    return os.path.join(weight_index.INDEX_ROOT, "tools", name)
+
+
+def _kept():
+    """The tunnel of the program before this one: {"pid", "port", "url"}, and "refused": [when, how often] by Cloudflare."""
     try:
-        ctypes.CDLL("libc.so.6").prctl(1, signal.SIGTERM)       # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):
-        pass
+        with open(_tunnel_file("tunnel.json"), encoding="utf-8") as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _keep(**what):
+    got = dict(_kept(), **what)
+    try:
+        if not os.path.isdir(_tunnel_file("")):
+            os.makedirs(_tunnel_file(""))
+        with open(_tunnel_file("tunnel.json.tmp"), "w", encoding="utf-8") as f:
+            json.dump(got, f)
+        os.replace(_tunnel_file("tunnel.json.tmp"), _tunnel_file("tunnel.json"))
+    except OSError as e:
+        print("[robolink] %s" % e)
+
+
+def _online():
+    try:
+        socket.create_connection(HUB, 5).close()
+        return True
+    except OSError:
+        return False
+
+
+def _is_tunnel(pid, port):
+    """Whether that process is a tunnel to that port, and not something else that got its number."""
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            said = f.read().split(b"\0")
+        return b"--no-autoupdate" in said and ("http://127.0.0.1:%d" % port).encode("ascii") in said
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _kill(pid, port):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for _ in range(30):
+            try:
+                os.waitpid(pid, os.WNOHANG)         # if it is a child of this very program
+            except OSError:
+                pass
+            if not _is_tunnel(pid, port):
+                return
+            if _ == 0:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    return
+            time.sleep(0.1)
+
+
+HUB = ("api.trycloudflare.com", 443)            # gives out the addresses
+REFUSED = re.compile(r"\b429\b|too many requests|\b1015\b|rate.?limit", re.I)
+OFFLINE = re.compile(r"no such host|unreachable|dial tcp|lookup |could not be fetched", re.I)
 
 
 class Tunnel(object):
-    """Keeps cloudflared running. url is None until the way through it has been tried out from here."""
+    """Keeps cloudflared running. url is None until the way through it has been tried out from here.
+
+    Cloudflare gives out only so many addresses and then refuses for a while (429). So the tunnel stays when his program restarts,
+    for an update for example, and the next one takes it over: tunnel.json says which it is."""
     def __init__(self, port, name, wanted, changed):
         self.port, self.name, self.wanted, self.changed = port, name, wanted, changed
         self.url, self.note, self.why = None, "", ""        # why: how it failed last
-        self._stop, self._again, self._proc = threading.Event(), threading.Event(), None
-        self._soon, self._tries = threading.Event(), 0
+        self._stop, self._again, self._pid = threading.Event(), threading.Event(), None
+        self._soon, self._tries, self._stay = threading.Event(), 0, False
         self._thread = threading.Thread(target=self._run, name="robolink-tunnel")
         self._thread.daemon = True
 
@@ -535,10 +602,13 @@ class Tunnel(object):
         self._thread.start()
         return self
 
-    def stop(self):
+    def stop(self, stay=False):
+        """stay: the tunnel is for the program that comes next."""
+        self._stay = stay
         self._stop.set()
         self._again.set()
-        self._end()
+        if not stay:
+            self._end()
 
     def poke(self):
         self._again.set()
@@ -550,16 +620,13 @@ class Tunnel(object):
         self._again.set()
 
     def _end(self):
-        p, self._proc = self._proc, None
+        pid, self._pid = self._pid, None
         if self.url:
             self.url = None
             self.changed()
-        if p is not None and p.poll() is None:
-            p.terminate()
-            try:
-                p.wait(3)
-            except subprocess.TimeoutExpired:
-                p.kill()
+        if pid is not None:
+            _kill(pid, self.port)
+            _keep(pid=None, url=None)
 
     @staticmethod
     def program():
@@ -606,31 +673,54 @@ class Tunnel(object):
 
     def _once(self):
         """Run it until it fails or isn't wanted. Returns whether it ever worked."""
-        self.note = "Fetching the tunnel program..." if not os.environ.get("ROBOLINK_TUNNEL") else ""
-        path = self.program()
-        self.note = "Opening the direct way to him..."
-        home = os.path.join(weight_index.INDEX_ROOT, "tools")       # a config file in the real home would get in the way
-        if not os.path.isdir(home):
-            os.makedirs(home)
-        p = self._proc = subprocess.Popen(
-            [path, "tunnel", "--no-autoupdate", "--grace-period", "1s", "--url", "http://127.0.0.1:%d" % self.port],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, HOME=home), preexec_fn=_die_with_me)
-        found, last = [], []
+        was, log = _kept(), _tunnel_file("tunnel.log")
+        found, old = [], _is_tunnel(was.get("pid"), was.get("port"))
+        if old and was.get("port") == self.port and was.get("url"):
+            self._pid = was["pid"]
+            found.append(was["url"])
+            self.note = "Taking over the direct way of before..."
+        else:
+            if old:
+                _kill(was["pid"], was["port"])
+            self.note = "Fetching the tunnel program..." if not os.environ.get("ROBOLINK_TUNNEL") else ""
+            path = self.program()
+            self.note = "Opening the direct way to him..."
+            home = _tunnel_file("")             # a config file in the real home would get in the way
+            if not os.path.isdir(home):
+                os.makedirs(home)
+            with open(log, "wb") as out:        # not a pipe: it goes on when this program has ended
+                self._pid = subprocess.Popen(
+                    [path, "tunnel", "--no-autoupdate", "--grace-period", "1s", "--url", "http://127.0.0.1:%d" % self.port],
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, HOME=home), start_new_session=True).pid
+            _keep(pid=self._pid, port=self.port, url=None)
 
-        def read():
-            for line in iter(p.stdout.readline, b""):
-                line = line.decode("utf-8", "replace").strip()
-                last[:] = (last + [line])[-5:]
-                m = re.search(r"(https://[a-z0-9-]+\.trycloudflare\.com|http://127\.0\.0\.1:\d+)(?=[\s|]|$)", line)
-                if m and not found and "api.trycloudflare" not in m.group(1):
-                    found.append(m.group(1))
-        t = threading.Thread(target=read, name="robolink-tunnel-log")
-        t.daemon = True
-        t.start()
+        def said():
+            try:
+                with open(log, "rb") as f:
+                    f.seek(max(0, os.path.getsize(log) - 20000))
+                    return [l.strip() for l in f.read().decode("utf-8", "replace").split("\n") if l.strip()]
+            except OSError:
+                return []
+
+        def alive():
+            try:
+                if os.waitpid(self._pid, os.WNOHANG)[0]:
+                    return False
+            except OSError:                     # not a child: taken over
+                return _is_tunnel(self._pid, self.port)
+            return True
         began, bad, worked, look = time.monotonic(), 0, False, 0.0
         while not self._stop.is_set() and self.wanted():
-            if p.poll() is not None:
+            if self._pid is None or not alive():
+                last = said()
                 raise Problem("The tunnel ended: %s" % (last[-1][-120:] if last else "no reason given"))
+            if not found:
+                for line in said():
+                    m = re.search(r"(https://[a-z0-9-]+\.trycloudflare\.com|http://127\.0\.0\.1:\d+)(?=[\s|]|$)", line)
+                    if m and "api.trycloudflare" not in m.group(1) and "--url" not in line:
+                        found.append(m.group(1))
+                        _keep(url=m.group(1), refused=None)
+                        break
             now = time.monotonic()
             if found and (now >= look or self._soon.is_set()):
                 self._soon.clear()
@@ -640,15 +730,24 @@ class Tunnel(object):
                         self.url = found[0]
                         self.changed()
                 else:
-                    bad, look = bad + 1, now + (10 if worked else 3)
-                    if bad >= (4 if worked else 40):
+                    # Without internet it isn't the tunnel's fault: it keeps its address and connects again by itself
+                    bad, look = bad + _online(), time.monotonic() + (10 if worked else 3)
+                    if bad >= 4 and self.url:
+                        self.url, self.note = None, "The direct way is broken. He waits for it to come back..."
+                        self.changed()
+                    if bad >= (30 if worked else 40):
                         raise Problem("The tunnel doesn't lead here.")
             elif not found and now - began > 90:
+                last = said()
                 raise Problem("The tunnel got no address: %s" % (last[-1][-120:] if last else "no reason given"))
             self._stop.wait(0.5)
         return worked
 
     def _run(self):
+        at, times = _kept().get("refused") or [0, 0]            # also from before a restart: asking again at once makes it last longer
+        left = at + min(1800, 300 * 2 ** min(max(times, 1) - 1, 5)) - time.time()
+        if 0 < left <= 1800 and self.wanted():
+            self._refused(left)
         while not self._stop.is_set():
             self._again.clear()
             if not self.wanted():
@@ -662,14 +761,25 @@ class Tunnel(object):
                 self.note = str(e)
             except Exception as e:
                 self.note = "The tunnel failed: %s" % str(e)[:100]
+            if self._stay:
+                return
             self._end()
             if self._stop.is_set() or not self.wanted():
                 continue
             print("[robolink] %s" % self.note)
-            self.why = self.note
             self._tries = 0 if time.monotonic() - began > 600 else self._tries + 1
-            full = re.search(r"429|too many|1015|rate.?limit", self.note, re.I)        # they give out only so many addresses
-            self._again.wait(min(900 if full else 120, 10 * 2 ** self._tries))
+            if REFUSED.search(self.note):
+                times = int((_kept().get("refused") or [0, 0])[1]) + 1
+                _keep(refused=[time.time(), times])
+                self._refused(min(1800, 300 * 2 ** min(times - 1, 5)))
+            else:
+                self.why = self.note
+                # Without internet nothing was asked for, so that may be tried more often
+                self._again.wait(min(120 if OFFLINE.search(self.note) else 900, 10 * 2 ** min(self._tries, 10)))
+
+    def _refused(self, wait):
+        self.note = self.why = "Cloudflare gives him no address right now, because he asked for too many (error 429). He tries again at about %s." % time.strftime("%H:%M", time.localtime(time.time() + wait + 30))
+        self._again.wait(wait)
 
 
 # ----------------------------------------------------------------- being known to the app
@@ -987,7 +1097,10 @@ def start(port, frame):
     """frame(camera, width) -> JPEG of "front" or "back", or None. Width 0: just whether there is one."""
     global GATE, TUNNEL, LINK, MISSION
     GATE = Gate(port, frame)
-    inner = GATE.start()
+    try:
+        inner = GATE.start(int(_kept().get("port") or 0))
+    except (TypeError, ValueError):
+        inner = GATE.start()
     MISSION, LINK = Mission(), Link()
     TUNNEL = Tunnel(inner, GATE.name, LINK.ready, LINK.wake).start()
     LINK.start()
@@ -995,8 +1108,12 @@ def start(port, frame):
 
 
 def stop():
+    # update.py starts him again at once if this is there
+    again = os.path.exists(os.path.join(weight_index.INDEX_ROOT, "update", "request.json"))
     for what in (MISSION, LINK, TUNNEL, GATE):
-        if what is not None:
+        if what is TUNNEL and what is not None:
+            what.stop(stay=again)
+        elif what is not None:
             what.stop()
 
 

@@ -350,14 +350,60 @@ robolink.TUNNEL._tries = 6
 robolink.moved()
 check("in another network: he looks at his tunnel, keeps it if it still works, and tells the app at once", wait(lambda: len(App.calls) > n and not robolink.TUNNEL._soon.is_set(), 4) and robolink.TUNNEL.url == was and robolink.TUNNEL._tries == 0, App.calls[n:])
 
+# ---- his program starts again: the tunnel stays, as Cloudflare gives out only so many addresses
+pids = lambda: open(HOME + "/pids").read().split()
+had, old, port = pids(), robolink.TUNNEL, robolink.TUNNEL.port
+old.stop(stay=True)
+wait(lambda: not old._thread.is_alive(), 5)
+check("the tunnel goes on without him", robolink._is_tunnel(int(had[-1]), port))
+new = robolink.TUNNEL = robolink.Tunnel(port, robolink.GATE.name, robolink.LINK.ready, robolink.LINK.wake).start()
+check("the next one takes it over, with the same address", wait(lambda: new.url == was, 8) and pids() == had, (new.url, new.note, pids(), had))
+new.moved()
+wait(lambda: not new._soon.is_set(), 4)
+server, hub, robolink.HUB = robolink.GATE.server, robolink.HUB, ("127.0.0.1", 1)
+new._through, asked = lambda url: asked.append(1), []
+for i in range(6):
+    n = len(asked)
+    new.moved()
+    wait(lambda: len(asked) > n, 4)
+check("no internet for a while: he keeps the tunnel", new.url == was and pids() == had, new.note)
+robolink.HUB = ("127.0.0.1", port)
+for i in range(5):
+    n = len(asked)
+    new.moved()
+    wait(lambda: len(asked) > n, 4)
+check("it leads nowhere: the app is told, but he waits for it", wait(lambda: new.url is None, 3) and pids() == had and "broken" in new.note, new.note)
+del new._through
+new.moved()
+check("and it comes back", wait(lambda: new.url == was, 5) and pids() == had)
+robolink.HUB = hub
+
 # ---- no door: through the app
 for c in App.calls:
     c[1].pop("ack", None)
 robolink.DOOR_WAIT_S = 0
 os.environ["ROBOLINK_TUNNEL"] = "/bin/false"
+n = len(App.calls)
 os.kill(int(open(HOME + "/pids").read().split()[-1]), 15)
-check("the tunnel breaks: the app hears it", wait(lambda: App.calls[-1][1].get("door", 1) is None or any(c[1].get("door", 1) is None for c in App.calls[-5:]), 8) and robolink.state()["door_note"], robolink.state())
+check("the tunnel breaks: the app hears it", wait(lambda: any(c[1].get("door", 1) is None for c in App.calls[n:]), 8) and wait(lambda: robolink.state()["door_note"], 3), robolink.state())
 check("then the emergency stop comes through the app, and is confirmed", wait(lambda: mega.estop == 1, 30) and wait(lambda: any(c[1].get("ack") == ["e1"] for c in App.calls)), App.calls[-3:])
+
+# ---- Cloudflare refuses
+no = os.path.join(HOME, "no.py")
+with open(no, "w") as f:
+    f.write("#!%s\nopen(%r, 'a').write('x')\nprint('ERR quick tunnel provisioning failed with status 429')\n" % (sys.executable, HOME + "/asked"))
+os.chmod(no, 0o755)
+os.environ["ROBOLINK_TUNNEL"] = no
+robolink.TUNNEL.poke()
+asked = lambda: os.path.exists(HOME + "/asked") and len(open(HOME + "/asked").read())
+check("refused: he says so and when he tries again", wait(lambda: "429" in robolink.TUNNEL.note and "again at" in robolink.TUNNEL.why, 8), robolink.TUNNEL.note)
+n = asked()
+t = robolink.Tunnel(robolink.TUNNEL.port, "x", lambda: True, lambda: None).start()
+time.sleep(1.5)
+check("started again meanwhile: he doesn't ask at once", asked() == n and "again at" in t.note, (n, asked(), t.note))
+t.poke()
+check("but does when a person wants him to", wait(lambda: asked() > n, 5))
+t.stop()
 robolink.stop()
 check("he signs off when he stops", App.calls[-1][1].get("action") == "offline", App.calls[-1])
 svc.stop()
