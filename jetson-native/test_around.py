@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, care, two."""
+import math
+import os
+import sys
+import time
+
+import test_drive_to as td          # sets a folder of its own
+import cv2
+import numpy as np
+import around
+import awareness
+import drive_to
+import robot_service
+import simulator
+import stitch
+
+around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, detail)
+
+
+if __name__ == "__main__":
+    part = sys.argv[1] if len(sys.argv) > 1 else ""
+    W.x, W.y, W.h = [float(v) for v in os.environ.get("AT", "0,-.3,.4").split(",")]
+    svc = robot_service.SERVICE = robot_service.RobotService(td.Mega, lambda: "made up").start()
+    count = [0]
+
+    def behind():
+        count[0] += 1
+        return count[0], cv2.cvtColor(td.room.picture(W.x, W.y, W.h, mount=simulator.mount(True)), cv2.COLOR_GRAY2BGR)
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame, behind=behind if part == "two" else None)
+    m.told = lambda s: (time.monotonic(), []) if s is None else svc.told_since(s)
+    drive_to.start(lambda: svc, lambda: awareness.MAP)
+    said = []
+    a = around.start(lambda: svc, lambda: awareness.MAP, said.append)
+    td.wait(lambda: svc.status()["fresh"] and W.frame[1] is not None, 3)
+    check("without control he doesn't move", a.start() is not None and not a.busy())
+    svc.arm()
+    svc.set_dial(int(os.environ.get("DIAL", 0)))
+    true, keep = {}, stitch.Stitch.keep
+
+    def kept(self, v, *k, **kw):
+        got = keep(self, v, *k, **kw)
+        true[v.n] = W.x, W.y, W.h, abs(W.w) + abs(W.v)
+        return got
+    stitch.Stitch.keep = kept
+    if part == "dim":                       # and grainy
+        picture, rnd = td.room.picture, np.random.RandomState(1)
+        td.room.picture = lambda *k, **kw: np.clip(picture(*k, **kw) * 0.25 + rnd.normal(0, 2, (480, 640)), 0, 255).astype(np.uint8)
+        time.sleep(0.5)
+    if part in ("", "go", "dim"):
+        h0, t0 = W.h, time.time()
+        check("he begins", a.start() is None and a.busy(), a.note)
+        check("only once", a.start() is not None)
+        ended = td.wait(lambda: not a.busy(), 170)
+        turned = math.degrees(W.h - h0)
+        check("he goes on until he sees again what he saw at first", ended and a.closed and 350 < turned < 385, (round(turned), a.stops, round(time.time() - t0), said))
+        check("he says so", len(said) == 1 and "once around" in said[0] and a.show()["state"] == "", said)
+        views = [v for v in m.stitch.views if v.n in true]
+        check("a sharp photo in every direction", len(views) >= 13 and all(abs(true[v.n][3]) < 0.02 for v in views), len(views))
+        base = views[0]
+        off = [math.degrees(stitch.turned((v.pose[2] - base.pose[2]) - (true[v.n][2] - true[base.n][2]))) for v in views]
+        way = [math.hypot(*[(v.pose[k] - base.pose[k]) - 0 for k in (0, 1)]) for v in views]
+        check("each lies in the right direction", max(abs(o) for o in off) < 4, [round(o, 1) for o in off])
+        check("and he stayed on his spot", max(way) < 0.15, round(max(way), 2))
+        links = [l for l in m.stitch.links if l[4] == "landmarks"]
+        check("they are fitted together all around", len(links) >= len(views), (len(links), len(views)))
+        check("then he keeps photos while driving as before", m.survey is None)
+    if part == "two":                       # both cameras, at two places
+        for f, t, s in ((0, 0, 0), (.7, 0, 2.4)):
+            end = time.time() + s
+            while time.time() < end:
+                svc.move(f, t, .4)
+                time.sleep(.1)
+            time.sleep(1.5)
+            check("a round begins", not a.start(), a.note)
+            ok = td.wait(lambda: not a.busy(), 110)
+            print("round", a.note, time.strftime("%X"))
+            check("a round is closed", ok and a.closed, a.note)
+        views = [v for v in m.stitch.views if v.n in true]
+        views = [v for v in views if true[v.n][3] < 0.02]       # of the others it isn't known exactly where they were taken
+        base, at = views[0], true[views[0].n]
+        off = []
+        for v in views:
+            w = true[v.n]
+            rel, real = stitch.sub(base.pose, v.pose), stitch.sub(at[:3], w[:2] + (w[2] + (math.pi if v.back else 0.0),))
+            off.append((math.hypot(rel[0] - real[0], rel[1] - real[1]), abs(math.degrees(stitch.turned(rel[2] - real[2])))))
+        p = stitch.sub(base.pose, m._pose())
+        real = stitch.sub(at[:3], (W.x, W.y, W.h))
+        print(len(views), "views,", sum(v.back for v in views), "backward; off", [(round(100 * d), round(t, 1)) for d, t in off])
+        check("two rounds make one map", len(views) >= 24 and max(d for d, _ in off) < 0.15 and max(t for _, t in off) < 4, (max(off), math.hypot(true[views[-1].n][0] - at[0], true[views[-1].n][1] - at[1])))
+        check("and he knows where he is on it", math.hypot(p[0] - real[0], p[1] - real[1]) < 0.15, (p, real))
+    if part in ("", "care"):
+        said[:] = []
+        check("he begins again", a.start() is None, a.note)
+        td.wait(lambda: a.stops >= 2, 30)
+        svc.stop_all()
+        h = W.h
+        check("a stop ends it", td.wait(lambda: not a.busy(), 3) and m.survey is None, a.note)
+        time.sleep(1.0)
+        check("and he stands", abs(W.h - h) < 0.12 and "Stopped after" in a.note and not said, (W.h - h, a.note, said))
+        W.stuck = True
+        a.start()
+        check("wheels that don't turn", td.wait(lambda: not a.busy(), 60) and "hardly move" in a.note, a.note)
+        W.stuck = False
+        x, y, _ = m._pose()
+        with m._lock:
+            m.m["things"].append({"id": 99, "name": "bench", "x": x - 0.75, "y": y, "z": 0.0, "w": 0.3, "l": 0.3, "h": 0.8, "turn": 0.0, "err": 0.1, "sure": 0.9, "told": ["place"], "by": "person", "count": 3, "missed": 0, "seen": time.time()})
+        why = a.start()
+        check("no room to turn: he says what is too close", why and "the bench" in why and not a.busy(), why)
+    print("RESULT %d passed, %d failed" % (good, bad))
+    sys.stdout.flush()
+    os._exit(1 if bad else 0)

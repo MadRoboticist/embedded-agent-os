@@ -71,6 +71,7 @@ import seek
 import simulator
 import awareness
 import relief
+import around
 import drive_to
 import map_share
 import robolink
@@ -784,6 +785,7 @@ class Handler(BaseHTTPRequestHandler):
         speech.stop()
         robot_service.stop(reset_base)
         drive_to.stop()
+        around.stop()
         map_share.stop()
         robolink.stop()
         awareness.stop()
@@ -1919,6 +1921,7 @@ def _signal_shutdown(signum, frame):
         speech.stop()
         robot_service.stop()
         drive_to.stop()
+        around.stop()
         map_share.stop()
         robolink.stop()
         awareness.stop()
@@ -2032,6 +2035,10 @@ def _seek_told(text):
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
 
 
+def _around_told(text):
+    conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
+
+
 SEEK_FRAME, SEEK_WHY = [None], [""]
 
 
@@ -2061,6 +2068,11 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
         if reply is not None:
             return reply, "direct command"
         cmd = None
+    if cmd is not None and cmd["cmd"] == "around":
+        if for_api or around.AROUND is None:
+            return None, None
+        return ((svc.arm_by_voice() if spoken else None) or around.AROUND.start()
+                or "I turn once around in small steps and take photos for my map. That takes a few minutes. Say \"Twisty stop\" to stop me."), "his map"
     where = planner.destination(text) if not for_api and (cmd is None or cmd["cmd"] == "ask") else None
     if where and awareness.MAP is not None and drive_to.DRIVE is not None:
         hits = awareness.MAP.find_thing(where)
@@ -2219,7 +2231,7 @@ def _camera_frame():
 def _faces_wait():
     """Driving by himself needs all the processor time. While a person drives he looks now and then: that is when he meets people."""
     drive = drive_to.DRIVE
-    return drive is not None and drive.state == "going"
+    return drive is not None and drive.state == "going" or around.busy()
 
 
 def _faces_slow():
@@ -2267,7 +2279,12 @@ def his_map(data=None):
     """The state of his map for the page, with the way that he is going."""
     data = data if isinstance(data, dict) else {}
     if data.get("action") == "go":
-        why = drive_to.request(data)
+        if data.get("do") == "around":
+            drive_to.stop()
+            why = around.AROUND.start() if around.AROUND else "It is not running."
+        else:
+            around.stop()
+            why = drive_to.request(data)
         out = awareness.request()
         if why:
             out.update(ok=False, error=why)
@@ -2279,9 +2296,13 @@ def his_map(data=None):
     else:
         if data.get("action") in ("map", "clear", "pose") and data.get("do") != "mapping":
             drive_to.stop()                 # the way was found on the map as it was
+            around.stop()
         out = awareness.request(data)
     if drive_to.DRIVE is not None and out.get("size"):
         out["go"] = drive_to.DRIVE.show()
+        turn = around.AROUND
+        if turn is not None and not out["go"]["state"] and (turn.busy() or time.monotonic() - turn.ended < 300):
+            out["go"] = turn.show()
     if robot_service.SERVICE is not None:
         out["arms"] = dict(robot_service.SERVICE.arms_at)
     if map_share.SHARE is not None:
@@ -2675,6 +2696,7 @@ def main():
         if user is not None:
             user.steering = awareness.MAP.steering
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
+    around.start(lambda: robot_service.SERVICE, lambda: awareness.MAP, _around_told)
     seek.start(lambda: robot_service.SERVICE, _seek_look, _seek_told, lambda: drive_to.DRIVE._room(False), lambda: awareness.MAP, lambda: SEEK_WHY[0])
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
     robolink.start(PORT, _robolink_frame)
@@ -2708,6 +2730,7 @@ def main():
         speech.stop()
         robot_service.stop()
         drive_to.stop()
+        around.stop()
         map_share.stop()
         robolink.stop()
         awareness.stop()

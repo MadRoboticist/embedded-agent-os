@@ -635,6 +635,8 @@ body.help-open .wrap { display: none; }
       <div class="small" id="mapTrip"></div>
       <div class="small" id="mapGrow"></div>
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
+      <div class="row"><button id="mapAround" onclick="mapPost({action: 'go', do: 'around'})">Turn once around and take photos</button></div>
+      <div class="small" style="margin:4px 0 8px;">For a good map: he turns a little, stops, takes a photo with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say "Twisty, look around".</div>
       <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
       <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
@@ -4822,6 +4824,7 @@ function mapTravel(go) {
   var on = go && go.state;
   document.getElementById('mapWay').style.display = on ? '' : 'none';
   if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note;
+  document.getElementById('mapAround').disabled = !!on && go.state === 'going';
   if (!on) return;
   mapWent = '';
   document.getElementById('mapWayNote').innerText = go.note;

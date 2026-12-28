@@ -176,6 +176,8 @@ class Awareness(object):
         if not maps.good_id(self.m.get("map")):
             self.m["map"], self._changed = maps.new(), True
         self.recheck = False
+        self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
+                                        # "round": numbers of the views that he kept on this spot}
         self.stitch = stitch.Stitch(folder=maps.folder(self.m["map"])) if stitch.on() else None
         self._measured, self._looked_at, self._stitched, self._fits, self._elsewhere = [], 0.0, 0.0, 0, 0
         # After a start somebody may have carried him, so his place counts only once he has seen something there that he knows.
@@ -347,16 +349,34 @@ class Awareness(object):
             self._join()
             return
         now = self._clock()
-        still = now - self._still_since > 1.0
-        if now - self._looked_at < (0.7 if not still or self.unsure else 4.0 if st.views and not self.m["lost"] else 0.0):
+        still, job = now - self._still_since > 1.0, self.survey
+        if job is not None:
+            if job["done"] or not still:
+                return
+            wanted, self._looked_at = True, now
+        elif now - self._looked_at < (0.7 if not still or self.unsure else 4.0 if st.views and not self.m["lost"] else 0.0):
             wanted = False
         else:
             wanted, self._looked_at = True, now
         with self._lock:
             measured, self._measured = self._measured, []
         shots = self._views_now()
-        moment = self._moment
+        try:
+            self._take_in(shots, self._moment, measured, now, still, wanted, job)
+        finally:
+            if job is not None:
+                job["done"], job["blank"] = bool(shots), job.get("blank", 0) + (not shots)
+        if self._stitched and now - self._stitched > 5.0:
+            self._stitched = 0.0
+            st.save()
+            maps.change(self.m["map"], views=len(st.views), things=len(self.m["things"]), changed=time.time())
+
+    def _take_in(self, shots, moment, measured, now, still, wanted, job):
+        st = self.stitch
+        moved = None                            # in a round: what the first camera has put right goes for the other one too
         for img, pose, stuck, back in shots:
+            if moved is not None:
+                pose = stitch.add(moved[1], stitch.sub(moved[0], pose))
             cam = stitch.add(pose, (0, 0, math.pi)) if back else pose
             for at, spots, b in measured:
                 if b == back:
@@ -364,19 +384,27 @@ class Awareness(object):
             err, herr = self.m["pose"]["err"], self.m["pose"]["herr"]
             if self.m["lost"]:
                 if wanted:
-                    self._find_myself(img, cam, pose, stuck, back)
+                    v = self._find_myself(img, cam, pose, stuck, back)
+                    if job is not None:
+                        job["seen"][back] = v
                 continue
-            known = st.near_views(cam)
-            if known and not wanted or not known and not self.m["mapping"]:
+            known = st.near_views(cam) if job is None else st.near_views(cam, 0.25, 0.2)
+            if job is not None and not any(o.n in job["round"] and o.back == back for o in st.views):
+                known = []                      # the first photo of the round is what all others are measured from
+            if job is None and (known and not wanted or not known and not self.m["mapping"]):
                 continue
             things = [(-r, -f) if back else (r, f) for r, f, _ in self.near.things(self.laser())]
             v = st.look(img, back, stitch.shadows(things), stuck)
+            if job is not None:
+                job["seen"][back] = v
+                if not known and not self.m["mapping"]:
+                    continue
             if self.unsure:
                 if self._doubt(v, cam, pose, back, err, herr):
                     return
                 continue
-            if known:
-                got = st.place(v, cam, err, herr)
+            got = st.place(v, cam, err, herr) if known else None
+            if known and (job is None or got is not None or not self.m["mapping"]):
                 fits = got is not None or st.alike(known[0], v)
                 self._strange = self._strange + 1 if fits is False else 0
                 if fits or self._strange >= 3:          # somebody may just walk by
@@ -399,7 +427,9 @@ class Awareness(object):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
                 before = st.poses()
                 beside = [a for a in st.near_views(cam, 0.6, 0.35) if a.n not in self._odd][:3]
-                at = st.keep(v, cam, img, err, herr, self._odo(moment, cam))
+                at = st.keep(v, cam, img, err, herr, self._odo(moment, cam), job["round"] if job is not None else (), moved is not None)
+                if job is not None:
+                    job["round"].append(v.n)
                 self._linked(v, beside, cam)
                 self._follow_views(before)
                 self._stitched = now
@@ -408,11 +438,10 @@ class Awareness(object):
                     st.points(pose, laser, None, back, (60, 60, 230))
                 if len(st.views) < 15:
                     self._seems(v, at)
-            self._corrected(pose, stitch.add(at, (0, 0, math.pi)) if back else at, err, herr)
-        if self._stitched and now - self._stitched > 5.0:
-            self._stitched = 0.0
-            st.save()
-            maps.change(self.m["map"], views=len(st.views), things=len(self.m["things"]), changed=time.time())
+            is_ = stitch.add(at, (0, 0, math.pi)) if back else at
+            self._corrected(pose, is_, err, herr)
+            if job is not None:
+                moved = pose, is_
 
     def _name(self):
         return maps.info(self.m["map"]).get("name") or ""
@@ -492,11 +521,12 @@ class Awareness(object):
         got = self.stitch.find(v)
         if got is None:
             self.note = "He is looking for his place on this map. Drive or turn him a little, or drag his name to where he is."
-            return
+            return v
         at = stitch.add(got[0], (0, 0, math.pi)) if back else got[0]
         self._corrected(pose, at, 0.12, 0.05)
         self._known_at = None                   # somebody may have carried him
         self.m["lost"], self.strange, self.seen_as, self.note = False, False, "views", "He knows where he is again."
+        return v
 
     def _seems(self, v, at):
         """Does another map show this place already? Then the page asks whether they are the same. Only a person puts maps together."""

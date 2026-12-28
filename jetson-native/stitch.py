@@ -40,6 +40,7 @@ MOST = 400                      # views
 DETAILS = 700
 SMEARED = 150                   # fewer landmarks while he moves: the photo is smeared, and he takes another one
 PLENTY, ALIKE = 120, 32         # landmarks in a view: enough that he would know the place again; so many in common: the same place
+ROOM = 2.5                      # metres to what he sees, where nobody measured it
 GUESSED = 0.15                  # metres: how far off a place is that rests on landmarks which weren't measured yet
 SLACK = 0.12, 0.1               # metres and radians: landmarks may correct him by this and four times what he may be off. More is a wrong match
 AGREE = 16                      # landmarks that must fit when he knows about where he is
@@ -551,6 +552,32 @@ class Stitch(object):
         n = len(same(a.what, v.what))
         return True if n >= ALIKE else False if n < AGREE and min(len(a.at), len(v.at)) >= PLENTY else None
 
+    def spun(self, a, v):
+        """How far he turned to the right on the spot between two pictures of one camera, how many landmarks say so, and how far
+        off that may be; or None. A turn moves all of them by the same angle, near or far, so nothing needs to be measured for it.
+        But a camera that sits away from his axle swings around it, and then what is near moves by more: with ROOM that comes out about right."""
+        pairs = same(a.what, v.what)
+        if len(pairs) < AGREE:
+            return None
+        far = np.abs(a.at[pairs[:, 0]].astype(float) - v.at[pairs[:, 1]]).max(1) > 3.0
+        if a.back == v.back and far.sum() >= AGREE:
+            pairs = pairs[far]                  # what stays where it is while the rest moves is a part of himself
+        elif a.back == v.back and np.ptp(v.at[pairs[:, 1], 0]) < 0.7 * v.size[1]:
+            return None                         # and if nothing else can be told, that says nothing
+        p, q = [self._lens(o).rays(o.at[pairs[:, k]].astype(float)) for k, o in enumerate((a, v))]
+        d = np.arctan2(p[:, 0], p[:, 1]) - np.arctan2(q[:, 0], q[:, 1])
+        up = np.abs(p[:, 2] / np.hypot(p[:, 0], p[:, 1]) - q[:, 2] / np.hypot(q[:, 0], q[:, 1])) < 0.12        # and leaves them at their height
+        if up.sum() < AGREE:
+            return None
+        d = d[up]
+        near = lambda c: np.abs(d - c) < 0.05
+        best = max(d.tolist(), key=lambda c: int(near(c).sum()))
+        use = near(np.median(d[near(best)]))
+        if use.sum() < AGREE or use.sum() < 0.4 * len(d):
+            return None
+        turn, swing = float(np.median(d[use])), abs(self._lens(v).ahead) / ROOM
+        return turn / (1 + swing), int(use.sum()), 0.012 + 0.5 * swing * abs(turn)
+
     def _settle(self, see, tries, rounds=8):
         """The pose with the least energy, starting from the best of the tries: (pose, how firmly it is held, squares, which at their place) or None."""
         cost = lambda p, cap: float(np.minimum(self._off(see, p)[1], cap * cap).sum())
@@ -680,14 +707,26 @@ class Stitch(object):
                 best = (add(a.pose, got[0]), got[2])
         return best
 
-    def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None):
+    def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None, spot=(), sure=False):
         """Put a view on the map. pose: where he believes it was taken. odo: the same by his moves alone, and how far off those
-        have become by now, so that the way between two views is known apart from the landmarks. Returns where it was, after everything was fitted together."""
+        have become by now, so that the way between two views is known apart from the landmarks. spot: numbers of views from the
+        very same spot, where he has only turned since (around.py); sure: the other camera has already told how far. Returns where it was, after everything was fitted together."""
         lens = self._lens(v)
-        links, before = [], self.last.get(v.back)
+        links, spins, before = [], [], self.last.get(v.back)
+        if spot:
+            for a in [a for a in self.views if a.n in spot and a.back == v.back]:
+                got = self.spun(a, v)
+                if got and got[1] >= ALIKE and abs(turned(a.pose[2] + got[0] - pose[2])) < (0.15 if sure else 0.5 + 4 * herr):
+                    spins.append((a, ((0.0, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2]), "landmarks"), got[1]))
+            if spins:                           # the most exact one says where he looks
+                a, link, _ = max(spins, key=lambda s: s[1][1][2, 2])
+                if link[1][2, 2] > 0.04 ** -2:
+                    pose = add(a.pose, link[0])
         before = before if before in self.views else None
         close = [a for a in self.near_views(pose, 2.2, 1.0) if a is not before][:4]
         for a in ([before] if before else []) + close:
+            if a.n in spot:
+                continue
             rel = sub(a.pose, pose)
             got = self.fit(a, v, rel, a is before or err < 0.3)
             if got:
@@ -699,6 +738,7 @@ class Stitch(object):
                         continue
                 if math.hypot(off[0], off[1]) < SLACK[0] + 4 * err and abs(off[2]) < SLACK[1] + 4 * herr:
                     links.append((a, got))
+        links += [s[:2] for s in spins]
         with self.lock:
             v.n, v.pose = new_id(), tuple(pose)
             for a, got in links:

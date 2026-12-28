@@ -827,5 +827,16 @@ agent_server.trt_detector.ram_ok_for_trt = lambda *a: True
 agent_server.trt_detector.pause_daemon()
 check("the detector is woken for it, and each picture counts once", agent_server._seek_look()[0]["label"] == "dog" and agent_server._seek_look() is None)
 agent_server.VISION, agent_server.vision_detector.small_jpeg, agent_server.trt_detector.detect_jpeg, agent_server.trt_detector.ram_ok_for_trt = keep
+class Round(object):
+    why, n = None, 0
+    def start(self):
+        self.n += 1
+        return self.why
+agent_server.around.AROUND = Round()
+got = agent_server.robot_chat_reply(svc, "Twisty, look around")
+check("look around in the chat begins a round", got[0] and "Twisty stop" in got[0] and agent_server.around.AROUND.n == 1, got)
+agent_server.around.AROUND.why = "No room."
+check("or he says why not", agent_server.robot_chat_reply(svc, "map this room")[0] == "No room." and agent_server.robot_chat_reply(svc, "look around", for_api=True) == (None, None))
+agent_server.around.AROUND = None
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))
 sys.exit(1 if FAIL else 0)

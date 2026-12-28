@@ -310,7 +310,8 @@ HELP = [
         ["emergency stop", "Latches the E-stop. Needs no wake word"]]},
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
-        ["drive forward at half speed, then turn right", ""], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"], ["test your wheels", "Each direction for a second"]]},
+        ["drive forward at half speed, then turn right", ""], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
+        ["look around", "Turns once around in small steps, with a photo at each, for his map. Also: \"map this room\""], ["test your wheels", "Each direction for a second"]]},
     {"title": "Until he sees something", "note": "Things his object detector knows, such as a person, chair, car, motorcycle or dog, and what you taught it. He stops, looks again to be sure, and tells you. At most once around, or 20 seconds ahead.", "rows": [
         ["turn right until you see a motorcycle", ""], ["drive forward until you see a person", "Also stops where something is in the way"],
         ["drive forward and stop when you see a chair", ""], ["look for a dog", "Turns right until he sees one"]]},
@@ -395,9 +396,14 @@ def custom_load():
         print("[robot] %s can't be read: %s" % (CUSTOM_PATH, e))
 
 
+_ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slowly)*(?: the way)? around(?: slowly)?(?: here)? (?:and|to) (?:look|map|take (?:photos|pictures))(?: around)?(?: (?:it|this|here|(?:this|the) (?:place|room|spot|area|garage|shop)))?$"
+                     r"|^(?:take a )?look (?:all )?around(?: you| yourself| here)?$|^(?:map|scan) (?:here|this|your surroundings|(?:this|the) (?:place|room|spot|area|garage|shop|house|yard))$"
+                     r"|^(?:do|make|start) (?:a|the|your) (?:full |complete )?(?:circle|scan|look around)$")
+
+
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
+    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
     "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -430,6 +436,8 @@ def parse(text, custom=True):
         return {"cmd": "speed", "by": 3 if m.group(0).find("fast") >= 0 or "up" in m.group(0) else -3}
     if custom and core in CUSTOM:
         return parse(CUSTOM[core], False)
+    if _ONCE_AROUND.match(core):
+        return {"cmd": "around"}
     steps = _plan(core)
     if steps:
         why = _check(steps)
