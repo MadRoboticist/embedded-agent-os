@@ -409,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sim":              # a drawing on the page; never moves the robot
             self._json(simulator.request(data))
             return
-        if path == "/api/awareness":        # his map; "look" is the only thing here that asks an API
+        if path == "/api/awareness":        # his map; "look" and "restitch" are the only things here that ask an API
             self._json(his_map(data))
             return
         if path == "/api/robolink":
@@ -2425,14 +2425,14 @@ def _boxes_seen():
     return [t for t in snap["tracks"] if not t["missed"] and t["conf"] >= 0.45]
 
 
-def _map_picture(provider, system, text, jpeg):
-    """The pictures for his map, shown to the chosen API in one request. Only the button Look around leads here."""
+def _map_picture(provider, system, text, jpeg, what="look"):
+    """The pictures for his map, shown to the chosen API in one request. Only the buttons Look around and Re-stitch lead here."""
     provider = agent_router.normalize_provider(provider) or agent_router.get_active_selection()[0]
     if not agent_router.provider_ready(provider):
         raise RuntimeError("%s has no API key yet. Add one under Settings." % agent_router.PROVIDERS[provider]["label"])
     model = agent_router.resolve_call_model(provider, with_image=True)
-    with api_use.asked("Look around, on his map"):
-        got = agent_router._extract_json_object(agent_router.call_provider(provider, system, text, image_jpeg=jpeg, max_tokens=2500, model=model, json_mode=True))
+    with api_use.asked("Re-stitch his map") if what == "restitch" else api_use.asked("Look around, on his map"):
+        got = agent_router._extract_json_object(agent_router.call_provider(provider, system, text, image_jpeg=jpeg, max_tokens=6000 if what == "restitch" else 2500, model=model, json_mode=True))
     if got is None:
         raise RuntimeError("%s did not answer with a map" % agent_router.PROVIDERS[provider]["label"])
     return got
@@ -2459,7 +2459,7 @@ def his_map(data=None):
         if why:
             out.update(ok=False, error=why)
     else:
-        if data.get("action") in ("map", "clear", "pose") and data.get("do") != "mapping":
+        if data.get("action") in ("map", "clear", "pose", "restitch") and data.get("do") != "mapping":
             drive_to.stop()                 # the way was found on the map as it was
             around.stop()
         out = awareness.request(data)

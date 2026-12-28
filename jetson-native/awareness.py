@@ -30,6 +30,7 @@ import sight
 import motion
 import motion_priority
 import relief
+import restitch
 import rest
 import simulator
 import steering
@@ -188,6 +189,8 @@ class Awareness(object):
         self.like, self._unlike = None, set()       # another map that seems to show the same place; those of which a person said no
         self.seen_as, self.better = "", None        # how he last found his place; {"tilt", "fov", ...} that would fit his pictures better
         self._refit = False
+        self._undo_is = None, False
+        self.asking, self._restitched = False, None      # see restitch()
         self._leveled, self.told_level = {}, []     # how many photos of a round had been taken when the tilt was last looked at; what came of it
 
     def _empty(self):
@@ -832,6 +835,7 @@ class Awareness(object):
     def _stitching(self):
         while not self._stop.wait(0.15):
             try:
+                self._restitch_now()
                 self.stitch_now()
                 self._level_of_round()
                 if self._clock() - self._still_since > 1.0:
@@ -1169,6 +1173,96 @@ class Awareness(object):
         t.start()
         return {"ok": True}
 
+    def restitch(self, provider=None):
+        """Show the API his photos and let it say which ones show the same spots, see restitch.py. Only when a person presses the button."""
+        with self._lock:
+            st = self.stitch
+            if self.asking or self._restitched:
+                return "He is at it already."
+            if self.survey is not None:
+                return "He is turning around and taking photos. Do this when he is done."
+            if st is None or len(st.views) < 4:
+                return "There are too few photos on this map. Let him turn around once first."
+            views = restitch.choose(st)
+            if len(views) < 4:
+                return "Most of this map came from another robot, without its photos."
+            old = restitch.kept(st)
+            if old.get("answer") and old.get("views") == [v.n for v in views]:
+                self._restitched = self.m["map"], views, old["answer"], provider, True
+                self.note = "These photos were shown to the API before. He uses the answer that he kept, and nothing is sent."
+                return None
+            self.asking, self.note = True, "%d photos are on their way to the API..." % len(views)
+            here = self.m["map"]
+
+        def ask():
+            try:
+                got = self.ask(provider, restitch.SYSTEM, restitch.text(views), restitch.sheets(views), what="restitch")
+                restitch.read(got, len(views))              # raises if it is something else
+                with self._lock:
+                    if self.m["map"] != here:
+                        self.note = "Another map was opened meanwhile, so the answer was not used."
+                        return
+                    restitch.keep(st, views=[v.n for v in views], answer=got)
+                    self._restitched = here, views, got, provider, False
+                    self.note = "The answer is here. He measures now what it says."
+            except Exception as e:
+                self.note = "Asking failed: %s" % str(e)[:200]
+            finally:
+                self.asking = False
+        t = threading.Thread(target=ask, name="awareness-restitch")
+        t.daemon = True
+        t.start()
+        return None
+
+    def _go_with_views(self, before):
+        """All views were fitted together anew: he himself, and what is on his map, stay where they are beside the nearest ones."""
+        after = self.stitch.poses()
+        with self._lock:
+            now = self._pose()
+            n = min((n for n in before if n in after), key=lambda n: math.hypot(before[n][0] - now[0], before[n][1] - now[1]))
+            x, y, h = stitch.add(after[n], stitch.sub(before[n], now))
+            self.m["pose"].update(x=x, y=y, h=h)
+            self._known_at, self._missed, self._odd, self._changed = None, [], set(), True
+        self._follow_views(before)
+
+    def _restitch_now(self):
+        """The part of restitch() that he does himself. In the thread that looks after the views, while he stands."""
+        todo = self._restitched
+        if not todo or self.busy or self.survey is not None or todo[0] != "back" and self._clock() - self._still_since < 1.0:
+            return
+        try:
+            st = self.stitch
+            before = st.poses()
+            if todo[0] == "back":
+                if todo[1] == self.m["map"] and restitch.put_back(st):
+                    self._go_with_views(before)
+                    self.note = "His map is as it was before."
+                return
+            here, views, answer, provider, again = todo
+            if here != self.m["map"]:
+                return
+            got = restitch.apply(st, views, restitch.read(answer, len(views)))
+            if got["new"]:
+                self._go_with_views(before)
+            for n, spots in sorted(got["names"].items(), key=lambda s: -len(s[1]))[:6] if self.teach and not again else []:
+                v, seen, things = next(v for v in views if v.n == n), set(), []
+                for name, x, y in spots:
+                    name = name.split(",")[0].strip()
+                    if name.lower() not in seen:
+                        seen.add(name.lower())
+                        things.append({"name": name, "box": [100 * x, 100 * y, 100 * x, 100 * y], "sure": 0.9})
+                if len(things) > 1:
+                    self.teach(provider, v.jpeg, in_view(things))
+            self.note = ("The API named %d pair%s of photos that show the same spots. " % (got["named"], "" if got["named"] == 1 else "s")
+                         + ("He measured each one himself, and %d held. " % got["held"] if got["named"] else "")
+                         + ("%d of them tied photos together that were not before: photos moved by up to %.1f inches and %.0f\u00b0." % (got["new"], got["moved"][0] / 0.0254, got["moved"][1])
+                            if got["new"] else "None of them was new to him, so his map stays as it is. More photos from other places would help more."))
+        except Exception as e:
+            print("[awareness] restitch: %r" % e)
+            self.note = "Putting the map together again failed: %s" % str(e)[:160]
+        finally:
+            self._restitched = None
+
     def _look(self, provider, views, pose):
         try:
             with self._lock:
@@ -1478,10 +1572,21 @@ class Awareness(object):
         out.update(near=self.near.picture(), close=close, close_words=self.close_words(close=close), stitch=self._stitch_state())
         return out
 
+    def _undo(self):
+        """Whether the map can be put back to how it was before the API helped with it."""
+        try:
+            path = os.path.join(self.stitch.folder, "restitch.json")
+            key = path, os.stat(path).st_mtime
+        except (OSError, IOError, AttributeError):
+            return False
+        if self._undo_is[0] != key:
+            self._undo_is = key, bool(restitch.kept(self.stitch).get("undo"))
+        return self._undo_is[1]
+
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "asking": self.asking or bool(self._restitched), "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,
@@ -1558,6 +1663,13 @@ def request(data=None):
     if data.get("action") == "look":
         res = MAP.look(data.get("provider"))
         error = res.get("error")
+    elif data.get("action") == "restitch":
+        if data.get("do") != "back":
+            error = MAP.restitch(data.get("provider"))
+        elif MAP.asking or MAP._restitched:
+            error = "He is at it already."
+        else:
+            MAP._restitched = "back", MAP.m["map"]
     elif data.get("action") == "laser":
         error = lidar.SCANNER.change(data) if lidar.SCANNER else "The laser scanner is not running."
     elif data.get("action") == "map":

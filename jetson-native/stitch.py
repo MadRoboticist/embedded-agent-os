@@ -307,7 +307,7 @@ class Stitch(object):
             self.last = {}                  # camera -> its newest view
             if files and os.path.isdir(self.folder):
                 for name in os.listdir(self.folder):
-                    if name == "views.json" or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
+                    if name in ("views.json", "restitch.json") or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
                         os.remove(os.path.join(self.folder, name))
 
     # ------------------------------------------------------------- the folder
@@ -510,10 +510,10 @@ class Stitch(object):
 
     # ------------------------------------------------------------- how two views belong together
 
-    def by_landmarks(self, a, v, guess=None):
+    def by_landmarks(self, a, v, guess=None, pairs=None):
         """The pose of v as seen from the view a, from the landmarks that both see: (pose, information, how many agree) or None.
         One whose place isn't measured yet may be on the floor or anywhere on the line that a saw it on."""
-        pairs = same(a.what, v.what)
+        pairs = same(a.what, v.what) if pairs is None else pairs
         if len(pairs) < AGREE:
             return None
         spots, known = self._spots(a)
@@ -552,11 +552,11 @@ class Stitch(object):
         n = len(same(a.what, v.what))
         return True if n >= ALIKE else False if n < AGREE and min(len(a.at), len(v.at)) >= PLENTY else None
 
-    def spun(self, a, v):
+    def spun(self, a, v, pairs=None):
         """How far he turned to the right on the spot between two pictures of one camera, how many landmarks say so, and how far
         off that may be; or None. A turn moves all of them by the same angle, near or far, so nothing needs to be measured for it.
         But a camera that sits away from his axle swings around it, and then what is near moves by more: with ROOM that comes out about right."""
-        pairs = same(a.what, v.what)
+        pairs = same(a.what, v.what) if pairs is None else pairs
         if len(pairs) < AGREE:
             return None
         far = np.abs(a.at[pairs[:, 0]].astype(float) - v.at[pairs[:, 1]]).max(1) > 3.0

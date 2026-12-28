@@ -642,6 +642,8 @@ body.help-open .wrap { display: none; }
       <div class="small" style="margin:4px 0 8px;">For a good map: he turns a little, stops, takes a photo with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say "Twisty, look around".</div>
       <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
       <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
+      <div class="row"><button id="mapRestitch" onclick="mapPost({action: 'restitch'})">Ask API to re-stitch</button><button id="mapPutBack" style="display:none;" onclick="mapPost({action: 'restitch', do: 'back'})">Put it back as it was</button></div>
+      <div class="small" id="mapRestitchNote" style="margin:4px 0 8px;"></div>
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
       <div class="small" id="mapClose"></div>
       <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Red posts show what it measures. It does not stop him or steer him yet</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
@@ -945,6 +947,8 @@ function updateApiLabels() {
   var api = providerLabel(apiSel.provider) + ' (API)';
   if (btn) btn.innerText = 'Ask ' + api;
   document.getElementById('mapGo').innerText = 'Ask ' + api + ' to look around';
+  document.getElementById('mapRestitch').innerText = 'Ask ' + api + ' to re-stitch';
+  document.getElementById('mapRestitchNote').innerText = 'For a map that came out crooked. Each press sends ' + providerLabel(apiSel.provider) + ' one request with up to 24 photos of this map, and where he believes he took them. It says which photos show the same spots. He measures each of those himself and uses only what holds. He keeps the answer and doesn\u2019t ask about the same photos again.';
   document.getElementById('mapGoNote').innerText = 'Each press sends ' + providerLabel(apiSel.provider) + ' one request: a picture from his camera, plus one from the back camera if it works. He keeps how each named thing looks, so he knows it again later by himself. Everything else on this page is worked out on the TX1.';
   var autos = document.querySelectorAll('.rqauto');
   for (var a = 0; a < autos.length; a++) {
@@ -4828,6 +4832,9 @@ function mapTake(st) {
   document.getElementById('mapTrip').innerText = tripWords(st);
   note.innerText = st.error || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
   document.getElementById('mapGo').disabled = st.busy;
+  document.getElementById('mapRestitch').disabled = !!(st.stitch && st.stitch.asking);
+  document.getElementById('mapPutBack').disabled = !!(st.stitch && st.stitch.asking);
+  document.getElementById('mapPutBack').style.display = st.stitch && st.stitch.undo ? '' : 'none';
   laserTake(st.laser);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;
