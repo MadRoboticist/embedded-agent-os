@@ -388,15 +388,17 @@ class Awareness(object):
                     if job is not None:
                         job["seen"][back] = v
                 continue
-            known = st.near_views(cam) if job is None else st.near_views(cam, 0.25, 0.2)
-            if job is not None and not any(o.n in job["round"] and o.back == back for o in st.views):
-                known = []                      # the first photo of the round is what all others are measured from
+            known = st.near_views(cam) if job is None else []
             if job is None and (known and not wanted or not known and not self.m["mapping"]):
                 continue
             things = [(-r, -f) if back else (r, f) for r, f, _ in self.near.things(self.laser())]
             v = st.look(img, back, stitch.shadows(things), stuck)
             if job is not None:
                 job["seen"][back] = v
+                # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice
+                last = next((o for o in reversed(st.views) if o.n in job["round"] and o.back == back), None)
+                got = st.spun(last, v) if last is not None else None
+                known = [last] if got is not None and abs(got[0]) < 0.05 else []
                 if not known and not self.m["mapping"]:
                     continue
             if self.unsure:

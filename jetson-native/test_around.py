@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, care, two."""
+"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, wild, care, two."""
 import math
 import os
 import sys
+import threading
 import time
 
 import test_drive_to as td          # sets a folder of its own
@@ -15,6 +16,7 @@ import robot_service
 import simulator
 import stitch
 
+around.DEBUG = bool(os.environ.get("DEBUG"))
 around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
 
 
@@ -53,17 +55,30 @@ if __name__ == "__main__":
         picture, rnd = td.room.picture, np.random.RandomState(1)
         td.room.picture = lambda *k, **kw: np.clip(picture(*k, **kw) * 0.25 + rnd.normal(0, 2, (480, 640)), 0, 255).astype(np.uint8)
         time.sleep(0.5)
-    if part in ("", "go", "dim"):
+    if part == "wild":                      # he turns three times as fast as he thinks, and his cameras are late
+        TURN = simulator.size("turn")
+        size, simulator.size = simulator.size, lambda k: TURN / 3.0 if k == "turn" and threading.current_thread().name == "around" else size(k)
+        real = W.go
+        def go():
+            W.told, was = (W.told[0], W.told[1] * 3, W.told[2]), W.told
+            real()
+            W.told = was
+        W.go = go
+    if part in ("", "go", "dim", "wild"):
         h0, t0 = W.h, time.time()
         check("he begins", a.start() is None and a.busy(), a.note)
         check("only once", a.start() is not None)
-        ended = td.wait(lambda: not a.busy(), 170)
+        ended = td.wait(lambda: not a.busy(), 280)
         turned = math.degrees(W.h - h0)
         check("he goes on until he sees again what he saw at first", ended and a.closed and 350 < turned < 385, (round(turned), a.stops, round(time.time() - t0), said))
         check("he says so", len(said) == 1 and "once around" in said[0] and a.show()["state"] == "", said)
         views = [v for v in m.stitch.views if v.n in true]
-        check("a sharp photo in every direction", len(views) >= 13 and all(abs(true[v.n][3]) < 0.02 for v in views), len(views))
-        base = views[0]
+        check("a sharp photo in every direction", len(views) >= 28 and all(abs(true[v.n][3]) < 0.02 for v in views), len(views))
+        base, facing = views[0], [math.degrees(true[v.n][2]) for v in views]
+        steps = [abs(b - k) for k, b in zip(facing, facing[1:])]
+        check("he turns only a little between two photos", max(steps[3:]) < 16 and max(steps) < 45, [round(d) for d in steps])
+        gaps = sorted(d % 360 for d in facing)
+        check("and leaves no gap", max(b - k for k, b in zip(gaps, gaps[1:] + [gaps[0] + 360])) < 20)
         off = [math.degrees(stitch.turned((v.pose[2] - base.pose[2]) - (true[v.n][2] - true[base.n][2]))) for v in views]
         way = [math.hypot(*[(v.pose[k] - base.pose[k]) - 0 for k in (0, 1)]) for v in views]
         check("each lies in the right direction", max(abs(o) for o in off) < 4, [round(o, 1) for o in off])
@@ -79,7 +94,7 @@ if __name__ == "__main__":
                 time.sleep(.1)
             time.sleep(1.5)
             check("a round begins", not a.start(), a.note)
-            ok = td.wait(lambda: not a.busy(), 110)
+            ok = td.wait(lambda: not a.busy(), 280)
             print("round", a.note, time.strftime("%X"))
             check("a round is closed", ok and a.closed, a.note)
         views = [v for v in m.stitch.views if v.n in true]

@@ -714,7 +714,7 @@ class Stitch(object):
         lens = self._lens(v)
         links, spins, before = [], [], self.last.get(v.back)
         if spot:
-            for a in [a for a in self.views if a.n in spot and a.back == v.back]:
+            for a in [a for a in self.views if a.n in spot and a.back == v.back and abs(turned(a.pose[2] - pose[2])) < 0.8]:
                 got = self.spun(a, v)
                 if got and got[1] >= ALIKE and abs(turned(a.pose[2] + got[0] - pose[2])) < (0.15 if sure else 0.5 + 4 * herr):
                     spins.append((a, ((0.0, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2]), "landmarks"), got[1]))

@@ -18,15 +18,17 @@ import planner
 import simulator
 import stitch
 
-STEP = 24.0                 # degrees. His cameras see 60, so neighbouring photos share more than half
-RATE = 15.0                 # degrees a second while he turns
+STEP = 10.0                 # degrees. His cameras see 60, so neighbouring photos share five sixths
+RATE = 10.0                 # degrees a second while he turns, as far as the stick allows
+FIRST, LONGEST_S = (0.2, 0.15, 1.0), 3.0       # what is assumed of a nudge until he knows better, see _learn(), and the longest one
 STAND_S = 1.3               # after he has come to rest, before he looks: the picture must be from then
 LOOK_S = 60.0               # so long a look may take on a busy TX1
 AGAIN = 180.0               # degrees by his own reckoning, before the first photo can come into view again
 MOST = 480.0                # and here he gives up on it
-STOPS = 45
-NEAR = 6.0                  # degrees: that is the direction he began with
+STOPS = 110
+NEAR = 4.0                  # degrees: that is the direction he began with
 WORLD_S = 0.05
+DEBUG = False
 
 
 class Around(object):
@@ -37,7 +39,7 @@ class Around(object):
         self._lock = threading.Lock()
         self._token, self.note, self.stops, self.turned = None, "", 0, 0.0
         self.ended = -1e9
-        self._lead, self._boost = 5.0, 1.0      # degrees that he goes on turning; more stick where he hardly moves
+        self._pushes = {}                       # for each speed: seconds until he moves, seconds that he turns for STEP, and how much stick, as parts of the usual
         self.closed = False                     # whether he saw his first view again
 
     def busy(self):
@@ -138,17 +140,39 @@ class Around(object):
             time.sleep(WORLD_S)
         return job["seen"]
 
-    def _turn(self, svc, w, token, degrees):
-        """Turn to the right by about so much, slowly. False if it was ended."""
-        began, start, goal = self._clock(), w.odo[2], math.radians(degrees)
-        lead = math.radians(min(self._lead, degrees * 0.6))
+    def _nudge(self, svc, w, token, degrees):
+        """Push the stick for a moment, to the right or (negative) to the left, and let go. How long is known from the nudges before:
+        what his cameras tell while he turns comes too late to stop by it. False if it was ended."""
         full = simulator.pace(svc.dial) * simulator.size("turn")
-        push = max(drive_to.LEAST, min(1.0, RATE / full))
-        while w.odo[2] - start < goal - lead and self._clock() - began < 3.0 + 3.0 * degrees / RATE:
-            if self._token != token or not svc.steer(token, 0.0, min(1.0, push * self._boost)):
+        dead, more, stick = self._pushes.get(svc.dial, FIRST)
+        push = math.copysign(min(1.0, max(drive_to.LEAST, RATE / full) * stick), degrees)
+        end, start = self._clock() + min(LONGEST_S, dead + more * min(1.0, abs(degrees) / STEP)), w.odo[2]
+        while self._clock() < end and abs(w.odo[2] - start) < math.radians(abs(degrees)):
+            if self._token != token or not svc.steer(token, 0.0, push):
                 return False
-            time.sleep(WORLD_S)
+            time.sleep(0.02)
         return svc.steer(token, 0.0, 0.0)
+
+    def _push_s(self, svc):
+        dead, more, _ = self._pushes.get(svc.dial, FIRST)
+        return min(LONGEST_S, dead + more)
+
+    def _learn(self, svc, ask, went):
+        """The last nudge should have turned him by ask degrees, and did by went. A nudge is a time in which nothing happens yet, because
+        his brake has to open, and one in which he turns. Only the second one grows with the angle."""
+        dead, more, stick = self._pushes.get(svc.dial, FIRST)
+        if went < 0.15 * ask:
+            if dead + more >= LONGEST_S:
+                stick = min(2.5, stick * 1.3)
+            dead, more = min(LONGEST_S, dead + more), max(0.05, more)
+        else:
+            if went > 1.5 * ask and more <= 0.15:
+                stick = max(0.5, stick * 0.8)   # too short to be done exactly: rather push less
+                more *= 1.25
+            more *= max(0.4, min(1.6, ask / went))
+            if more < 0.05:
+                dead, more = max(0.0, dead - 0.05), 0.05
+        self._pushes[svc.dial] = dead, more, stick
 
     def _go(self, svc, w, token):
         where = w.m["map"]
@@ -162,7 +186,7 @@ class Around(object):
             return self._ended(svc)
         if not first:
             return "I can't see enough here, so I didn't turn."
-        self.stops, before, stuck, blind = 1, first, 0, 0
+        self.stops, before, stuck, blind, gaps = 1, first, 0, 0, 0
         loose = 30.0                            # degrees that his own reckoning may be off by now
         ask = STEP
         while True:
@@ -171,7 +195,7 @@ class Around(object):
             if why:
                 return "I stopped after %d photos: something is too close for me to turn any further." % self.stops
             odo = w.odo[2]
-            if not self._turn(svc, w, token, ask):
+            if not self._nudge(svc, w, token, ask):
                 return self._ended(svc)
             now = self._look(svc, w, token)
             if now is None:
@@ -185,19 +209,27 @@ class Around(object):
             seen, told = self._between(w, before, now), math.degrees(w.odo[2] - odo)
             if seen is not None and w.by == "camera" and abs(seen - told) > 15:
                 seen = None                     # a wrong match: the cameras followed him all the way
+            if ask > 0:
+                self._learn(svc, ask, told if seen is None else seen)
+            gaps = gaps + 1 if seen is None else 0
             went = told if seen is None else seen
+            if DEBUG:
+                print("[around] asked %.0f went %.1f told %.1f push %.2f s" % (ask, went, told, self._push_s(svc)))
             loose += 0.0 if seen is not None else 0.4 * abs(told)
+            if seen is None and gaps <= 2 and ask > 0:
+                # These two photos have nothing in common: back a little, for one in between
+                self._pushes[svc.dial] = self._push_s(svc) * 0.5, 0.05, 0.8
+                self.turned += told
+                ask = -STEP
+                continue
             blind = blind + 1 if seen is None and w.by != "camera" else 0
-            if blind >= 5:
+            if blind >= 8:
                 return "I stopped after %d photos: there is too little to see here for me to tell how far I turn. More light would help." % self.stops
             self.turned += went
             before = now
-            stuck = stuck + 1 if went < 0.25 * ask else 0
-            self._boost = min(2.5, self._boost * 1.4) if went < 0.25 * ask else max(1.0, self._boost * 0.95)
-            if stuck >= 4:
+            stuck = stuck + 1 if ask > 0 and went < 0.25 * ask else 0
+            if stuck >= 9:
                 return "I stopped: I'm told to turn and hardly move. Is something blocking my wheels?"
-            if not stuck:
-                self._lead = max(0.0, min(15.0, self._lead + 0.5 * (went - ask)))
             ask = STEP
             if self.turned > AGAIN:
                 past = self._between(w, first, now, stitch.ALIKE)         # to the right of where he began
@@ -209,7 +241,7 @@ class Around(object):
                     return "Done: I turned once around and see again what I saw at first. %s" % (
                         "%d new photos are on my map." % n if n else "I had photos of all of this already." if w.placed() else "But I don't know where on my map this is.")
                 if past is not None:
-                    ask = max(8.0, min(STEP, -past))
+                    ask = max(4.0, min(STEP, -past))
             if self.turned > MOST or self.stops >= STOPS:
                 return "I turned all the way around, but didn't recognize where I began. The photos are on my map, only less certain how they belong together."
 
