@@ -20,7 +20,8 @@ UNIT="${AGENT_UNIT:-/etc/systemd/system/twisty-agent.service}"
 # The process id stays the same through an update, see start_agent.sh and update.py.
 running() {
     P="$(cat "$PID" 2>/dev/null)"
-    [ -n "$P" ] && [ -r "/proc/$P/cmdline" ] || return 1
+    # After the power was cut the file is still there, and at the next power on this very script may get that number.
+    [ -n "$P" ] && [ "$P" != "$$" ] && [ -r "/proc/$P/cmdline" ] || return 1
     CMD="$(tr '\0' ' ' < "/proc/$P/cmdline")"
     [[ "$CMD" == *run.sh* || "$CMD" == *start_agent.sh* || "$CMD" == *update.py* ]]
 }
@@ -116,6 +117,8 @@ autostart_on() {
 Description=Twisty, the TX1 agent
 RequiresMountsFor=$paths
 After=local-fs.target network.target nvargus-daemon.service
+# He is reached through his page only, so he never gives up starting
+StartLimitIntervalSec=0
 
 [Service]
 User=$user
@@ -127,6 +130,10 @@ ExecStartPre=-+/bin/bash "$SCRIPT_DIR/run.sh" autostart refresh
 ExecStart=/bin/bash "$SCRIPT_DIR/run.sh" --service
 # As root: Restart TX1 and Shut down TX1 in the web UI need no password this way
 ExecStopPost=-+/bin/bash "$SCRIPT_DIR/run.sh" power "${val:-$home/ssd-weights}"
+# After a crash, also one for lack of memory. Not after Exit, stop or a shutdown
+Restart=on-failure
+RestartSec=20
+SuccessExitStatus=130 143
 TimeoutStartSec=600
 TimeoutStopSec=60
 

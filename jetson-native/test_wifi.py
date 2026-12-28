@@ -141,6 +141,12 @@ w.stop()
 # ---- the permission, as root at power on
 for d in ("/polkit/localauthority/50-local.d", "/polkit/rules.d"):
     os.makedirs(T + d)
+import socket
+os.environ["TWISTY_AVAHI"] = T + "/avahi"
+check("nobody answers for his name: it isn't promised", wifi.by_name() is None)
+open(T + "/avahi", "w").close()
+got = wifi.by_name()
+check("his name in the network", got and got["host"] == socket.gethostname().split(".")[0] + ".local" and got["user"], got)
 for user in ("root", "a;b", "nvidia"):
     subprocess.check_call([sys.executable, os.path.join(HERE, "wifi.py"), "permit", user])
 with open(T + "/polkit/localauthority/50-local.d/twisty-wifi.pkla") as f:

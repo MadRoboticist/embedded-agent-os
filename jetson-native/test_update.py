@@ -348,6 +348,7 @@ try:
     want = ['Environment="HOME=%s"' % T, 'Environment="AGENT_PORT=%d"' % PORT, 'Environment="ROBOT_DIAL=7"', "UTF-8", "User=" + sh("id -un"), os.path.realpath(T + "/weights")]
     check("as the same user with the same settings", all(w in unit for w in want), unit)
     check("access is put right at every start", "run.sh\" autostart refresh" in unit and "ExecStopPost=-+" in unit, unit)
+    check("he comes back after a crash, not after he was stopped", all(l in unit.splitlines() for l in ("Restart=on-failure", "SuccessExitStatus=130 143", "StartLimitIntervalSec=0")), unit)
     if os.geteuid() == 0:
         home = T + "/nohome"
         os.makedirs(home + "/data/sub")
@@ -386,7 +387,8 @@ try:
     write(T + "/systemctl", "")
     # what systemd does at power on: nothing but the environment in the file
     only = dict(l[len('Environment="'):-1].split("=", 1) for l in unit.splitlines() if l.startswith("Environment="))
-    boot = subprocess.Popen(["bash", R + "/jetson-native/run.sh", "--service"], env=dict(only, AGENT_UNIT=T + "/twisty.service"), stdin=subprocess.DEVNULL,
+    # the power was cut, and at power on the script gets the very number that is still in the file
+    boot = subprocess.Popen(["bash", "-c", "echo $$ > %s/weights/agent.pid; exec bash %s/jetson-native/run.sh --service" % (T, R)], env=dict(only, AGENT_UNIT=T + "/twisty.service"), stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
     check("starts from the service file alone", wait(lambda: get().get("v") == "5"), open(T + "/weights/agent.log").read()[-600:])
     now = open(T + "/twisty.service").read()

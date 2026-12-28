@@ -773,6 +773,7 @@ body.help-open .wrap { display: none; }
     <div class="setcard" id="wifiCard">
       <strong>Wi-Fi</strong>
       <div class="small" id="wifiNow" role="status"></div>
+      <div class="small" id="wifiName2" style="overflow-wrap:anywhere; margin-top:4px; user-select:text; -webkit-user-select:text;"></div>
       <button class="mini good" id="wifiRestart" style="display:none; margin-top:6px;" onclick="reboot()">Restart TX1 now</button>
       <div id="wifiList"></div>
       <div style="margin-top:10px; font-size:13px; font-weight:600;">Add a network</div>
@@ -5081,6 +5082,8 @@ function wifiTake(s) {
   if (!s.can && (s.networks || []).length) t += ' ' + (s.why || '');
   document.getElementById('wifiRestart').style.display = s.restart ? '' : 'none';
   document.getElementById('wifiNow').innerText = t;
+  var n = s.by_name;      // the same whatever address he gets
+  document.getElementById('wifiName2').innerText = !n ? '' : 'By name, on the same Wi-Fi, whatever his address is:\nhttp://' + n.host + ':' + (location.port || 8888) + '\nssh ' + n.user + '@' + n.host;
   document.getElementById('wifiSave').disabled = document.getElementById('wifiLook').disabled = !s.can || !!s.busy || wifiBusy;
   var sig = JSON.stringify([s.networks, s.near, s.can, s.busy, wifiBusy]);
   if (sig === wifiSig) return;

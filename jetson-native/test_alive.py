@@ -34,8 +34,10 @@ b.note("last one")
 check("it doesn't grow for ever", os.path.getsize(alive.PATH) < alive.MOST and alive.Alive.last() == "last one")
 with open(os.path.join(alive.ROOT, "agent.log"), "w") as f:
     f.write("hello")
+with open(os.path.join(alive.ROOT, "agent.log.old"), "w") as f:
+    f.write("before")
 z = zipfile.ZipFile(io.BytesIO(alive.log()))
-check("both logs in one file", z.namelist() == ["alive.log", "agent.log"] and z.read("agent.log") == b"hello")
+check("the logs in one file, also of the time before this start", z.namelist() == ["alive.log", "agent.log", "agent.log.old"] and z.read("agent.log") == b"hello")
 alive.PATH = "/nonexistent/x"
 b.note()
 check("no disk, no harm", True)

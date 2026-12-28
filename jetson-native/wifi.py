@@ -8,6 +8,7 @@ when nobody is logged in on its screen.
 Connecting to another one cuts everybody off for a moment, so it runs by itself, and if it doesn't work he goes back.
 Test: test_wifi.py"""
 import os
+import pwd
 import re
 import socket
 import struct
@@ -176,7 +177,7 @@ class Wifi(object):
                     self._seen = {"ok": False, "error": str(e), "can": False, "networks": [], "near": []}
                 self._seen_at = time.monotonic()
             way = route()
-            return dict(self._seen, busy=self.busy, note=self.note, address=address() if way else "", cable=bool(way) and way[0].startswith(("eth", "en", "usb")))
+            return dict(self._seen, by_name=by_name(), busy=self.busy, note=self.note, address=address() if way else "", cable=bool(way) and way[0].startswith(("eth", "en", "usb")))
 
     def where(self):
         """(name of the Wi-Fi, address), from what is known already"""
@@ -300,6 +301,16 @@ WIFI = Wifi()
 
 
 # ------------------------------------------------------------ as root, at power on
+
+def by_name():
+    """How to reach him without knowing his address, in the same network: {"host": "name.local", "user": ...}, or None."""
+    if not os.path.exists(os.environ.get("TWISTY_AVAHI", "/run/avahi-daemon/pid")):       # it answers for his name
+        return None
+    try:
+        return {"host": socket.gethostname().split(".")[0] + ".local", "user": pwd.getpwuid(os.getuid()).pw_name}
+    except (KeyError, OSError):
+        return None
+
 
 def permit(user):
     """Lets this user change Wi-Fi settings without a password. Both ways of saying it: Ubuntu 18.04 reads the first."""
