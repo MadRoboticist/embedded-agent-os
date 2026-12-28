@@ -446,7 +446,8 @@ def mount(back=False):
     """How a camera sits: height, how far it points down and how wide it sees in degrees, how far it is from the
     axle in the direction it looks, and whether that is backward."""
     if back:
-        return {"camera": size("back_camera"), "tilt": size("back_tilt"), "fov": size("back_fov"), "ahead": size("back_off"), "yaw": size("back_yaw"), "back": True}
+        return {"camera": size("back_camera"), "tilt": size("back_tilt"), "fov": size("back_fov"), "ahead": size("back_off"), "yaw": size("back_yaw"), "back": True,
+                "known": any(size(k) != d for k, d in (("back_tilt", 0), ("back_fov", 60), ("back_yaw", 0)))}      # else it is only assumed
     return {"camera": size("camera"), "tilt": size("tilt"), "fov": size("fov"), "ahead": camera_ahead(), "back": False}
 
 

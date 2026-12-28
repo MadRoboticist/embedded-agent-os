@@ -478,7 +478,7 @@ class Stitch(object):
         import spots
         with self.lock:
             views, links = list(self.views), list(self.links)
-        key = len(views), len(links), views[-1].n if views else 0, self.version
+        key = len(views), len(links), views[-1].n if views else 0, self.version, self.mount(True).get("known", True)
         if self._unplaced[0] == key:
             return self._unplaced[1]
         of = spots.groups(views, links)
@@ -491,12 +491,14 @@ class Stitch(object):
             pick = newest if many[newest] >= 4 else max(many, key=lambda g: many[g])
             if many[pick] >= 4:
                 out = set(v.n for v in views if of[v.n] != pick and not (v is views[-1] or of[v.n] == newest))
+        if not self.mount(True).get("known", True):     # nobody knows yet how the back camera sits: its floor would float in the air
+            out |= set(v.n for v in views if v.back and v.cam is None)
         if out != self._unplaced[1]:
             with self.lock:
                 self._canvas = None
                 self.version += 1
                 self.points_version += 1
-        self._unplaced = (len(views), len(links), views[-1].n if views else 0, self.version), out
+        self._unplaced = key[:3] + (self.version, key[4]), out
         return out
 
     def redraw(self):
@@ -974,34 +976,6 @@ class Stitch(object):
                 self.points_version += 1
 
     # ------------------------------------------------------------- the camera itself
-
-    def tilt_of_turn(self, back, among):
-        """How far down a camera points, from the views in among, between which he only turned on the spot: (degrees, how far off that may
-        be) or None. A landmark then moves on a curve that depends on the tilt alone. Nothing has to be known of how far away it is
-        (that is worked out for each), of the floor or of the height, and the tilt believed so far doesn't matter much."""
-        with self.lock:
-            views = [v for v in self.views if v.n in among and v.back == back and v.jpeg and v.cam is None][-12:]
-        if len(views) < 5:
-            return None
-        sets = []
-        for i, a in enumerate(views):
-            for b in views[i + 1:i + 4]:
-                got = self.spun(a, b)
-                if got is None or not 0.12 < abs(got[0]) < 0.7:
-                    continue
-                p, q, _ = self._exact(a, b)
-                on = np.abs(p - q).max(1) > 3.0             # not his own arms
-                if on.sum() >= 30:
-                    sets.append((p[on], q[on], got[0]))
-        if len(sets) < 5:
-            return None
-        mount, (h, w) = self.mount(back), views[0].size
-        one = self._tilt_from(sets, mount, w, h)
-        parts = [self._tilt_from(sets[k::2], mount, w, h) for k in (0, 1)]          # both halves must say the same
-        if one is None or None in parts or one[1] > 1.5:
-            return None
-        off = abs(parts[0][0] - parts[1][0])
-        return (one[0], off) if off < 2.0 and abs(one[0]) < 50 else None
 
     @staticmethod
     def _tilt_from(sets, mount, w, h, full=False, known=False):

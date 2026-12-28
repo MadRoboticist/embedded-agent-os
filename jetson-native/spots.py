@@ -24,6 +24,8 @@ import stitch
 EXACT = 0.010                   # radians: so well the directions of one thing must fit
 LEAST, CLEAR = 40, 2.0          # so many things must fit, and so many times more than by chance
 WIDE, SHARE = 5, 0.3            # in so many directions (of 20 degrees each), and so much of all that looks alike
+LONG = 0.12                     # of the width of a picture: shorter upright edges may be anything
+USUAL = 15.0, 0.0              # how far down his cameras point as far as anybody has said: in front, behind
 FULL = 24                       # photos of each group that are compared
 SURE_M, SURE_H = 0.10, 0.05     # a way by wheels and cameras that is known like this holds two photos together as well
 
@@ -141,6 +143,78 @@ def learn(st, ring, stop=lambda: False):
         return {} if stop() else out
     finally:
         st.mount = keep
+
+
+def upright(photos, fov):
+    """How far down a camera points and how far it leans, by the edges in its photos: most long ones that are nearly upright belong to posts,
+    legs, shelves and doors, and those meet in one point straight below him. (tilt, lean) in degrees, or None if that isn't clear. Not very
+    exact, but it depends on nothing else that he believes, so it tells whether the rest can be true. photos: pictures in color."""
+    parts = []
+    for img in photos:
+        g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (0, 0), 1.0)
+        h, w = g.shape
+        l = cv2.HoughLinesP(cv2.Canny(g, 40, 110), 1, math.pi / 360, 30, minLineLength=int(w * LONG), maxLineGap=4)
+        if l is not None:
+            s = l.reshape(-1, 4).astype(float) / w                      # in widths of the picture, from its middle
+            s[:, 0::2] -= 0.5
+            s[:, 1::2] -= 0.5 * h / w
+            d = s[:, 2:] - s[:, :2]
+            parts.append(s[np.abs(d[:, 0]) < 0.6 * np.abs(d[:, 1])][:60])
+    # What stays at its place in the picture while he turns is on himself: his arms are upright, too
+    own = [np.zeros(len(p), int) for p in parts]
+    for i, p in enumerate(parts):
+        for k, q in enumerate(parts):
+            if i != k and len(p) and len(q):
+                a, b = (p[:, 0] + p[:, 2])[:, None] / 2, (q[:, 0] + q[:, 2])[None] / 2
+                lean = np.abs(np.arctan2(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])[:, None] - np.arctan2(q[:, 2] - q[:, 0], q[:, 3] - q[:, 1])[None])
+                own[i] += ((np.abs(a - b) < 0.012) & (np.minimum(lean, math.pi - lean) < 0.03)).any(1)
+    parts = [p[o < max(2, 0.25 * len(parts))] for p, o in zip(parts, own)]
+    s = np.concatenate(parts) if parts else np.zeros((0, 4))
+    if len(s) < 25:
+        return None
+    m, d = (s[:, :2] + s[:, 2:]) / 2, s[:, 2:] - s[:, :2]
+    long_, f = np.hypot(d[:, 0], d[:, 1]), 0.5 / math.tan(math.radians(fov) / 2)
+
+    def much(t, r):
+        x, y, z = math.sin(r) * math.cos(t), math.cos(r) * math.cos(t), math.sin(t)      # down, as the camera sees it
+        a, b = f * x - m[:, 0] * z, f * y - m[:, 1] * z
+        off = np.abs(d[:, 0] * b - d[:, 1] * a) / (long_ * np.hypot(a, b) + 1e-9)
+        return float((np.minimum(long_, 0.3) * np.exp(-(off / 0.03) ** 2)).sum())
+    tilts, leans = np.arange(-20, 51, 2.0), np.arange(-8, 8.1, 2.0)
+    all_ = np.array([[much(math.radians(t), math.radians(r)) for r in leans] for t in tilts])
+    i, k = np.unravel_index(int(np.argmax(all_)), all_.shape)
+    other = all_[np.abs(tilts - tilts[i]) >= 12].max()
+    if all_[i, k] < 1.2 * other or all_[i, k] < 0.25 * np.minimum(long_, 0.3).sum() or i in (0, len(tilts) - 1):
+        return None
+    near = slice(max(0, i - 2), i + 3)
+    part = np.maximum(all_[near, k] - other, 0)
+    return round(float((tilts[near] * part).sum() / part.sum()), 1), float(leans[k])
+
+
+def believable(st, ring, got):
+    """Of what learn() says, only what can be true: ({name: value}, {name: what upright edges say of the tilt}). A real lens bends the picture
+    a little, and that can turn a full circle into a wrong tilt."""
+    out, edges = {}, {}
+    for back in (False, True):
+        pre = "back_" if back else ""
+        now = st.mount(back)
+        photos = [st._picture(v) for v in ring if v.back == back and v.jpeg and v.cam is None][:40]
+        fov = got.get(pre + "fov", now["fov"])
+        up = upright(photos, fov)
+        if up is not None:
+            edges[pre + "tilt"] = up[0]
+        if pre + "tilt" not in got or pre + "fov" not in got or not 40 <= fov <= 100:
+            continue
+        tilt = got[pre + "tilt"]
+        if up is not None:
+            if abs(tilt - up[0]) > 6:
+                continue
+        elif min(abs(tilt - now["tilt"]), abs(tilt - USUAL[back])) > (15 if back else 5) or abs(fov - 60) > 12:
+            continue
+        out.update((k, v) for k, v in got.items() if k.startswith("back_") == back)
+    if "fov" not in out:                        # the back one was measured by what the front one saw
+        out = {}
+    return out, edges
 
 
 def _front(st, views, stop):

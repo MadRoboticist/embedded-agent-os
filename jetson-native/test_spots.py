@@ -35,7 +35,7 @@ def paper(seed=8):
     room.WALL, room.APART = out + 120, 12.5
 
 
-REAL = {False: dict(simulator.mount(False), fov=66.0), True: dict(simulator.mount(True), fov=54.0, tilt=11.0, yaw=8.0)}       # he believes 60, 60, 0 and 0
+REAL = {False: dict(simulator.mount(False), fov=66.0), True: dict(simulator.mount(True), fov=54.0, tilt=11.0, yaw=8.0, known=True)}       # he believes 60, 60, 0 and 0
 
 
 def photo(at, h, back, real):
@@ -90,6 +90,12 @@ if __name__ == "__main__":
             v.at, v.what, v.spot, v.sure = v.at[:5], v.what[:5], v.spot[:5], v.sure[:5]
         got = spots.learn(st, st.views)
         check("also if some photos show nothing", "back_yaw" in got and abs(got["fov"] - 66) < 1 and abs(got["back_yaw"] - 8) < 1.5 and abs(got["back_fov"] - 54) < 3, got)
+        ok, edges = spots.believable(st, st.views, got)
+        check("that may be believed", sorted(ok) == sorted(got), (got, ok, edges))
+        print("     upright edges say %s" % edges)
+        for lie in ({"tilt": 1.0}, {"fov": 85.0}):
+            ok, _ = spots.believable(st, st.views, dict(got, **lie))
+            check("but not what no photo of his agrees with", not ok, ok)
         half = spots.rings(st.views, st.links)[0][:40]
         check("half a turn says nothing", spots.learn(st, half) == {}, spots.learn(st, half))
     if part in ("", "tie"):
@@ -132,6 +138,7 @@ if __name__ == "__main__":
         for i, p in enumerate([(0.0, 0.0, 0.2), (0.4, 1.2, 2.5)]):
             turn(st, p, (0, 0, 0) if not i else (1.0, -0.6, 1.2), true, REAL, i)
         was, last = off(st, true), st.views[-2]
+        check("until he knows how the back camera sits, nothing of it is drawn", set(v.n for v in st.views if v.back) <= st.unplaced())
         m.m["pose"].update(zip("xyh", last.pose))
         steps = 0
         while m._straighten() and steps < 12:
@@ -155,6 +162,20 @@ if __name__ == "__main__":
         check("he drops it at once when he is to turn, and nothing is changed", st.refit(lambda: m.survey is not None) is False and time.time() - t < 0.5 and st.links == links and st.poses() == poses)
         m.survey = None
         check("and doesn't begin again", not m._straighten())
+        check("now it is", not st.unplaced())
+        # A full turn says something impossible
+        sizes, up, learn = dict((k, simulator.size(k)) for k in awareness.ANGLES), spots.upright, spots.learn
+        spots.upright, spots.learn = (lambda photos, fov: (14.0, 0.0)), (lambda *k: {"tilt": 24.0, "fov": 71.0})
+        restitch.keep(st, spots={})
+        m._straight = 0.0
+        m._straighten()
+        check("a tilt that the edges in his photos deny is not kept", all(simulator.size(k) == v for k, v in sizes.items()), simulator.sizes())
+        spots.upright, spots.learn = up, learn
+        awareness.forget_angles()
+        check("and once all of it is forgotten", all(simulator.size(k) == v for k, v in awareness.ANGLES.items()), simulator.sizes())
+        simulator.request({"action": "set", "values": sizes})
+        awareness.forget_angles()
+        check("but only once", simulator.size("back_yaw") == sizes["back_yaw"])
         # Start over while he measures everything anew
         spun, n = st.spun, [0]
 

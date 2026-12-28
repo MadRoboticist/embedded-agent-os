@@ -817,24 +817,25 @@ class Awareness(object):
             self._straight = self._clock() + 5.0
             return False
         done = restitch.kept(st).get("spots") or {}
-        learned, tried = done.get("learned") or [], done.get("tried") or []
+        learned, tried = done.get("believed") or [], done.get("tried") or []
         names, before = [r[0].n for r in rings], st.poses()
 
         def save(**new):
             done.update(new)
             restitch.keep(st, spots=done)
         if names[-1] not in learned:
-            self.note = "He works out from the full turn how his cameras sit..."
+            said_before, self.note = self.note, "He works out from the full turn how his cameras sit..."
             got = spots.learn(st, rings[-1], busy)
-            for back, k in ((False, "tilt"), (True, "back_tilt")):
-                if k not in got and not busy():         # not all the way around: how far down it points shows also then
-                    t = st.tilt_of_turn(back, set(v.n for v in rings[-1]))
-                    if t is not None and abs(t[0] - simulator.size(k)) >= 1.5 + t[1]:
-                        got[k] = t[0]
+            if busy():
+                self.note = said_before
+                return True
+            learned_, (got, edges) = got, spots.believable(st, rings[-1], got)
+            print("[awareness] full turn: %s; upright edges: %s; taken: %s" % (learned_, edges, sorted(got)))
             if busy():
                 return True
             was = dict((k, simulator.size(k)) for k in got)
-            new = dict((k, round(v, 1)) for k, v in got.items() if abs(v - was[k]) >= 0.6)
+            first = not simulator.mount(True)["known"]
+            new = dict((k, round(v, 1)) for k, v in got.items() if abs(v - was[k]) >= (0.05 if first and k.startswith("back_") else 0.6))
             said = ["%s %g\u00b0, not %g\u00b0" % ({"tilt": "front camera points down by", "fov": "front camera sees", "back_tilt": "back camera points down by",
                                                 "back_fov": "back camera sees", "back_yaw": "back camera points to its right by"}[k], new[k], was[k]) for k in sorted(new)]
             if new and simulator.request({"action": "set", "values": new}).get("error"):
@@ -847,7 +848,7 @@ class Awareness(object):
                 self.better = None
                 self.near.clear()
             self._learned = said if new else []
-            save(learned=names)                 # the older ones say nothing better
+            save(believed=names)                 # the older ones say nothing better
             return True
         sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw")] for b in (False, True)]
         if done.get("sits") != sits:
@@ -1684,7 +1685,7 @@ class Awareness(object):
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "asking": self.asking or bool(self._restitched), "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "asking": self.asking or bool(self._restitched), "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,
@@ -1705,6 +1706,25 @@ def one_move(front, back):
     if not way:
         return front[0], front[1], turn, False
     return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
+
+
+ANGLES = {"tilt": 15, "fov": 60, "back_tilt": 0, "back_fov": 60, "back_yaw": 0}
+
+
+def forget_angles():
+    """Once: an earlier version saved what it had worked out about the cameras without checking whether that can be true (spots.believable).
+    So he begins again from what was assumed at first, and learns it anew from the next full turn."""
+    path = os.path.join(os.path.dirname(PATH), "camera_angles_checked")
+    if os.path.exists(path):
+        return
+    was = dict((k, simulator.size(k)) for k in ANGLES)
+    if any(abs(was[k] - v) > 1e-6 for k, v in ANGLES.items()):
+        if simulator.request({"action": "set", "values": dict(ANGLES)}).get("error"):
+            return
+        print("[awareness] camera angles forgotten: %s" % was)
+        MAP.note = "He forgot what he believed about how his cameras sit, because it may have been wrong. He learns it anew from the next full turn."
+    with open(path, "w") as f:
+        json.dump(was, f)
 
 
 def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=None, detect=None):
@@ -1735,6 +1755,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                 out.append(got + (e.back,))
         return out
     MAP.shots = shots
+    forget_angles()
     MAP.waits = lambda: any(e.waiting() for e in both)
     for e in both:
         e.start()
