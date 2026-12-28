@@ -580,5 +580,7 @@ def bind(st, A, B, new):
             return 0
         between = [l for l in st.links if l[0] in A and l[1] in B or l[0] in B and l[1] in A]
         out = [l for l in between if not _agrees(l, A, B, new)]
+        if any(l[4] == "laser" for l in out):   # the laser scanner has measured it, and that is not what the photos seemed to show
+            return 0
         st.links = [l for l in st.links if not any(l is o for o in out)] + [new]
     return len(out)

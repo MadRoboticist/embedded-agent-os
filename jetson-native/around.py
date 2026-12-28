@@ -20,6 +20,7 @@ import creep
 import drive_to
 import planner
 import robot_service
+import scans
 import simulator
 import stitch
 
@@ -34,6 +35,7 @@ DEBUG = False
 ROOM_M = 0.4                # ahead of him, to find out how slowly he can drive
 GAP = 8.0                   # degrees from one photo on the map to the next. His cameras see 60
 FINE = 1.5                  # degrees between the pictures that he takes, of which the sharpest goes on the map
+DARK_S = 8.0                    # and so long without any picture from his cameras
 BLIND_S = 25.0              # so long he turns on without seeing whether he does
 LATE_S = 1.0                # when steering is held up for so long, the map waits until he has turned
 MAP_S = 60.0                # so long one may take
@@ -86,7 +88,10 @@ class Around(object):
             svc.end_way(token)
 
     def _short(self):
-        return "Stopped after %d photos." % self.stops if self.stops else "Stopped."
+        return "Stopped after %s." % self._photos() if self.stops else "Stopped."
+
+    def _photos(self):
+        return "%d photo%s" % (self.stops, "" if self.stops == 1 else "s")
 
     def show(self):
         """For the page, like the way to a spot."""
@@ -133,7 +138,7 @@ class Around(object):
 
     def _ended(self, svc):
         why = svc.why_blocked()
-        return ("I stopped after %d photos. %s" % (self.stops, why) if self.stops else "I stopped. %s" % why) if why else ""
+        return ("I stopped after %s. %s" % (self._photos(), why) if self.stops else "I stopped. %s" % why) if why else ""
 
     def _look(self, svc, w, token):
         """Stand until he rests, and let the map take in what both cameras see. {back: view}, None if it was ended, {} if he can't see."""
@@ -196,9 +201,22 @@ class Around(object):
         w.survey = {"seen": {}, "done": True, "round": []}         # no photos for the map meanwhile
         w.motion.creep = 0.0
         try:
-            return "Done. " + creep.words(creep.find(lambda stick: self._push(svc, token, stick), w.front, say, may, feel, self._clock, straight, svc.note))
+            return "Done. " + creep.words(creep.find(lambda stick: self._push(svc, token, stick), w.front, say, may, feel, self._clock, straight, svc.note, self._senses(w)))
         finally:
             w.motion.creep = None
+
+    def _senses(self, w):
+        return creep.Senses(w.looks() if w.looks else [("camera", w.front, simulator.mount())], w.rider, self._clock)
+
+    def _why_blind(self, drift):
+        """What to say when he turns and can't tell whether he does. That it is too dark only if it is."""
+        print("[around] blind. " + drift.words())
+        if drift.silent() > DARK_S / 2:
+            return "I stopped after %s: for %d seconds no camera has given me a new picture. That is not the light, the cameras stopped sending. Is a USB plug loose, or the hub short of power?" % (
+                self._photos(), drift.silent())
+        if drift.plain():
+            return "I stopped after %s: there is too little to see here for me to tell whether I turn. More light would help." % self._photos()
+        return "I stopped after %s: my cameras send pictures, but too few or too smeared ones to tell whether I turn (%s)." % (self._photos(), drift.words())
 
     def _too_close(self, degrees):
         why = self._in_the_way(degrees)
@@ -210,7 +228,7 @@ class Around(object):
         least, rate = gears["ultra"]["stick"], gears["ultra"]["rate"]
         most = min(1.0, max(gears["creep"]["stick"] + 0.1, 1.5 * gears["creep"]["stick"]))         # where the floor needs more
         low = least                             # less than this let him stand on the way
-        drift, waiting, over = creep.Drift(clock=self._clock), collections.deque(), threading.Event()
+        drift, waiting, over = self._senses(w), collections.deque(), threading.Event()
         got = {"turned": 0.0, "last": first, "at": 0.0, "bad": 0, "why": None, "closed": False, "wait": False}
 
         by_photo, by_eye = [], []
@@ -231,7 +249,7 @@ class Around(object):
                 if not job["done"] or job.get("error") or not job["seen"]:
                     got["bad"] += 1             # one less: its neighbours show the same
                     if got["bad"] >= BAD:
-                        got["why"] = "I stopped after %d photos, because %s." % (self.stops, "the map was busy with something else" if not job["done"] else
+                        got["why"] = "I stopped after %s, because %s." % (self._photos(), "the map was busy with something else" if not job["done"] else
                                                                                 "the last ones could not be used (%s)" % (job.get("error") or "no reason known"))
                         return
                     waiting.popleft()
@@ -256,6 +274,9 @@ class Around(object):
         begin, unseen, dark, last, turned, filmed = 0.0, 0.0, None, self._clock(), 0.0, False
         feeling = w.motion
         feeling.creep = 0.0
+        rider = w.rider
+        start = rider.view() if rider is not None else None
+        whole = rider.breaks if start else None
         try:
             while True:
                 now = self._clock()
@@ -275,12 +296,14 @@ class Around(object):
                 if now - last > LATE_S and not got["wait"]:
                     got["wait"] = True
                     print("[around] steering was held up for %.1f s: the map waits until he has turned" % (now - last))
-                drift.feed(w.front())
+                drift.feed()
+                if drift.silent() > DARK_S:     # he turns to take photos
+                    return self._why_blind(drift)
                 if drift.blind:                 # he goes on as fast as he usually does
                     unseen += rate * (now - last)
                     dark = now if dark is None else dark
                     if now - dark > BLIND_S:
-                        return "I stopped after %d photos: there is too little to see here for me to tell whether I turn. More light would help." % self.stops
+                        return self._why_blind(drift)
                 else:
                     dark = None
                 last, turned = now, drift.total + unseen
@@ -289,9 +312,9 @@ class Around(object):
                 if now - looked > 0.5:
                     looked, why = now, svc.not_arriving()
                     if why:
-                        return "I stopped after %d photos, because %s." % (self.stops, why)
+                        return "I stopped after %s, because %s." % (self._photos(), why)
                     if self._too_close(15.0):
-                        return "I stopped after %d photos: something is too close for me to turn any further." % self.stops
+                        return "I stopped after %s: something is too close for me to turn any further." % self._photos()
                 if turned - taken >= FINE:
                     snap, taken = w.snap(), turned
                     if snap is not None:        # a blurred picture makes a smaller file
@@ -300,6 +323,7 @@ class Around(object):
                 if turned > AGAIN and now - compared > 1.0:
                     compared, past = now, self._past(w, first)
                     got["closed"] = got["closed"] or past is not None and abs(turned - 360 - past) < 60 and self._again(by_eye, turned, past)
+                    got["closed"] = got["closed"] or turned > 359 and self._known_again(w, start, whole)
                     filmed = got["closed"] or turned > MOST
                 if best is not None and (turned - window >= GAP or filmed):
                     waiting.append(best[1:])
@@ -337,6 +361,14 @@ class Around(object):
         far as he turned since an earlier look. His own arm looks like the first photo, too, but stays where it is."""
         seen.append((turned, past))
         return past >= -NEAR and any(turned - t >= 4.0 and abs((past - p) - (turned - t)) < 1.5 + 0.25 * (turned - t) for t, p in seen)
+
+    @staticmethod
+    def _known_again(w, start, whole):
+        """After all of 360 degrees: whether the laser scanner, which has followed him without a gap or knows the shape of the room again, says so too."""
+        now = w.rider.view() if start and w.rider is not None else None
+        if now is None:
+            return False
+        return w.rider.breaks == whole or scans.match(start[0], now[0], (0.0, 0.0, 0.0), 0.2, 0.15) is not None
 
     def _past(self, w, first):
         """How many degrees he now looks to the right of where he began, or None if he doesn't see that."""

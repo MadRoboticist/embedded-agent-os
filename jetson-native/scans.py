@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""How he moved and where he is, by the laser scanner (lidar.py). A turn of the scanner is a slice of the room in true size, so laying one
+over the other says how far he turned and went, to about a centimetre and a fraction of a degree, in the dark and before a plain wall too.
+
+  match()   lays one scan over another: a rough search first where little is known, then every point to the surface beside it. A match counts
+            only if most of what both can see fits, and if neither looks right through what the other one saw
+  Rider     follows him from turn to turn, always against the same scan until he has gone on a bit, so that errors don't add up at a stop.
+            It has take() and waiting() like eyes.Eyes, and awareness.py puts it in their place while the scanner measures
+  Own       what turns along with him is a part of him, or hangs on him, and is left out
+  Heading   a scanner that sits turned on him otherwise than was said shows when he drives: he seems to go sideways. That is put right
+
+stitch.py keeps the scan of the moment with every photo and links photos by it. What the scanner says about the way between two photos
+counts more than what the photos say. Where it can't tell (a long plain corridor, open country), the cameras and wheels carry on.
+
+Places are (right, forward) and poses (x, y, h clockwise) as in stitch.py. Python 3.6. Test: test_scans.py
+"""
+import collections
+import math
+import threading
+import time
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+import lidar
+import motion
+import simulator
+
+add = motion.add
+BINS = 180                      # directions, for what is seen how far away
+MOST, FEW = 360, 170            # points of a scan that are kept; of those that are laid over another one
+LEAST = 45                      # so many that both can see
+FIT_M = 0.07                    # that close to a surface fits
+SHARE, THROUGH = 0.62, 0.12     # so much must fit; so much may be where the other one saw nothing in the way (people walk about)
+THROUGH_M = 0.35
+CELL, HALF = 0.06, 9.0          # the rough search: metres
+FAR_M = 4.0                     # from one place to another whose scans are compared
+NOISE_M = 0.02                  # of one point
+WEAK_M = 0.06                   # a way that is known no better than this in some direction isn't known
+KEY_M, KEY_H = 0.3, 0.35        # so far from the scan that he is followed by: a new one
+STALE_S = 0.6
+REST_M, REST_H = 0.008, 0.005   # less than this is no move, as long as nobody told him to
+EXACT = 0.012, 0.010            # so far off at most, of the way and the turn
+IDLE_S = 0.35
+
+
+def turned(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def sub(a, b):
+    """The pose b, as seen from a."""
+    c, s, dx, dy = math.cos(a[2]), math.sin(a[2]), b[0] - a[0], b[1] - a[1]
+    return dx * c - dy * s, dx * s + dy * c, turned(b[2] - a[2])
+
+
+def where(pose, p):
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return np.stack([pose[0] + p[:, 0] * c + p[:, 1] * s, pose[1] - p[:, 0] * s + p[:, 1] * c], 1)
+
+
+_NEARS = collections.deque()
+
+
+class Scan(object):
+    """One turn of the scanner: pts (right, forward) from the axle, eye: where the scanner is, sits: how it was said to sit then."""
+    __slots__ = ("pts", "eye", "sits", "_polar", "_flat", "_near")
+
+    def __init__(self, pts, eye, sits=(0.0, False)):
+        pts = np.asarray(pts, np.float32).reshape(-1, 2)
+        if len(pts) > MOST:
+            pts = pts[np.linspace(0, len(pts) - 1, MOST).astype(int)]
+        self.pts, self.eye, self.sits = pts, (float(eye[0]), float(eye[1])), (float(sits[0]), bool(sits[1]))
+        self._polar = self._flat = self._near = None
+
+    def seen_from(self, pose):
+        """The same, from another place: pose is that place as seen from here."""
+        back = sub(pose, (0.0, 0.0, 0.0))
+        return Scan(where(back, self.pts), where(back, np.array([self.eye]))[0], self.sits)
+
+    def bins(self, p):
+        """(direction, distance) of places, from the scanner."""
+        x, y = p[:, 0] - self.eye[0], p[:, 1] - self.eye[1]
+        return ((np.arctan2(x, y) / (2 * math.pi) + 1.0) * BINS).astype(int) % BINS, np.hypot(x, y)
+
+    def polar(self):
+        """How far he could see in each direction, 0 where nothing came back."""
+        if self._polar is None:
+            b, r = self.bins(self.pts)
+            out = np.full(BINS, 99.0)
+            np.minimum.at(out, b, r)
+            self._polar = np.where(out > 90, 0.0, out)
+        return self._polar
+
+    def flat(self):
+        """For each point what is known about its surface, as 2 x 2 weights: across a wall much, along it next to nothing."""
+        if self._flat is None:
+            n, k = len(self.pts), 3
+            idx = (np.arange(n)[:, None] + np.arange(-k, k + 1)[None]) % max(1, n)
+            q = self.pts[idx] - self.pts[:, None]
+            r = np.hypot(self.pts[:, 0] - self.eye[0], self.pts[:, 1] - self.eye[1])
+            w = (np.hypot(q[..., 0], q[..., 1]) < 0.08 + 0.09 * r[:, None]).astype(float)
+            mean = (q * w[..., None]).sum(1) / w.sum(1)[:, None]
+            q = (q - mean[:, None]) * w[..., None]
+            c = np.einsum("nki,nkj->nij", q, q) / w.sum(1)[:, None, None]
+            big, small = [0.5 * (c[:, 0, 0] + c[:, 1, 1]) + s * np.sqrt(0.25 * (c[:, 0, 0] - c[:, 1, 1]) ** 2 + c[:, 0, 1] ** 2) for s in (1, -1)]
+            a = 0.5 * np.arctan2(2 * c[:, 0, 1], c[:, 0, 0] - c[:, 1, 1])       # along it
+            nx, ny = -np.sin(a), np.cos(a)
+            wall = (w.sum(1) >= 3) & (small < 0.02 ** 2 + 0.03 * big) & (big > 0.02 ** 2)
+            out = np.zeros((n, 2, 2))
+            out[:, 0, 0], out[:, 1, 1], out[:, 0, 1] = nx * nx, ny * ny, nx * ny
+            out[:, 1, 0] = out[:, 0, 1]
+            out[wall] += np.eye(2) * 0.001
+            close = w.sum(1) >= 3                       # a single point far away may lie anywhere on what it hit
+            out[~wall & close], out[~wall & ~close] = np.eye(2) * 0.25, np.eye(2) * 0.002
+            self._flat = out
+        return self._flat
+
+    def near(self):
+        """How close each spot is to something that he saw, 1 at it, for the rough search."""
+        got = self._near
+        if got is None:
+            n = int(2 * HALF / CELL)
+            at = ((self.pts - np.array(self.eye) + HALF) / CELL).astype(int)
+            at = at[(at > 2).all(1) & (at < n - 3).all(1)]
+            got = np.zeros((n, n), np.float32)
+            for dx in range(-3, 4):
+                for dy in range(-3, 4):
+                    v = math.exp(-0.5 * (dx * dx + dy * dy) * (CELL / 0.08) ** 2)
+                    np.maximum.at(got, (at[:, 1] + dy, at[:, 0] + dx), v)
+            self._near = got
+            _NEARS.append(self)             # 350 kB each, and a map has hundreds of scans: only the last few keep theirs
+            while len(_NEARS) > 8:
+                _NEARS.popleft()._near = None
+        return got
+
+
+def _few(p, n=FEW):
+    return p[np.linspace(0, len(p) - 1, n).astype(int)] if len(p) > n else p
+
+
+def _search(a, b, guess, way, turn):
+    """The pose around the guess where b lies best over a, or None if two different ones are about as good."""
+    near, p, best = a.near(), _few(b.pts, 90), []
+    n = len(near)
+    step = 0.12 if way > 0.12 else 0.06
+    k = int(math.ceil(way / step))
+    shift = np.arange(-k, k + 1) * step
+    gx, gy = [g.ravel() for g in np.meshgrid(shift, shift)]
+    m = max(1, int(math.ceil(turn / 0.045)))
+    for i in range(-m, m + 1):
+        h = guess[2] + i * turn / m
+        q = where((guess[0] - a.eye[0] + HALF, guess[1] - a.eye[1] + HALF, h), p)
+        x = np.clip(((q[None, :, 0] + gx[:, None]) / CELL).astype(int), 0, n - 1)
+        y = np.clip(((q[None, :, 1] + gy[:, None]) / CELL).astype(int), 0, n - 1)
+        s = near[y, x].mean(1)
+        j = int(s.argmax())
+        best.append((float(s[j]), guess[0] + gx[j], guess[1] + gy[j], h))
+    top = max(best)
+    if any(s > 0.92 * top[0] and (math.hypot(x - top[1], y - top[2]) > 0.5 or abs(h - top[3]) > 0.3) for s, x, y, h in best):
+        return None
+    return top[1:]
+
+
+def match(a, b, guess, way=0.1, turn=0.08):
+    """(pose of b from a, information, how much of it fits) or None. way, turn: how far off the guess may be."""
+    if a is None or b is None or len(a.pts) < LEAST or len(b.pts) < LEAST:
+        return None
+    if way > 0.2 or turn > 0.12:
+        guess = _search(a, b, guess, min(1.5, way), min(1.2, turn))
+        if guess is None:
+            return None
+        gate = 0.25
+    else:
+        gate = max(0.2, 1.5 * way)
+    pose, p, flat = np.array(guess, float), _few(b.pts).astype(float), a.flat()
+    size = (a.pts ** 2).sum(1)
+    for i in range(14):
+        q = where(pose, p)
+        d = size[None] - 2 * q.dot(a.pts.T) + (q ** 2).sum(1)[:, None]
+        j = d.argmin(1)
+        ok = d[np.arange(len(q)), j] < gate * gate
+        if ok.sum() < LEAST // 2:
+            return None
+        e, w = q[ok] - a.pts[j[ok]], flat[j[ok]]
+        off = np.einsum("ni,nij,nj->n", e, w, e)
+        w = w / (1.0 + off / (0.6 * FIT_M) ** 2)[:, None, None]
+        jac = np.zeros((len(e), 2, 3))
+        jac[:, 0, 0] = jac[:, 1, 1] = 1.0
+        jac[:, 0, 2], jac[:, 1, 2] = q[ok, 1] - pose[1], -(q[ok, 0] - pose[0])
+        h = np.einsum("nki,nkl,nlj->ij", jac, w, jac)
+        step = np.linalg.solve(h + np.eye(3) * 1e-3, -np.einsum("nki,nkl,nl->i", jac, w, e))
+        pose += np.clip(step, -0.3, 0.3)
+        small = max(abs(step[0]), abs(step[1])) < 0.001 and abs(step[2]) < 0.0005
+        if small and gate <= 0.1:
+            break
+        gate = max(0.1, gate * (0.5 if small else 0.75))
+    fits = _fits(a, b, pose)
+    if fits is None:
+        return None
+    # Points beside each other are off alike, so there is less in them than it seems
+    cov = np.linalg.inv(h / NOISE_M ** 2 + np.eye(3) * 1e-3) * 8 + np.diag([0.008 ** 2, 0.008 ** 2, 0.003 ** 2])
+    return (float(pose[0]), float(pose[1]), turned(float(pose[2]))), np.linalg.inv(cov), fits
+
+
+def _fits(a, b, pose):
+    """How much of what each of them can see of the other fits, or None if that is too little."""
+    least = 1.0
+    for one, two, p in ((a, b, pose), (b, a, sub(pose, (0.0, 0.0, 0.0)))):
+        q = where(p, two.pts.astype(float))
+        k, r = one.bins(q)
+        sees = one.polar()
+        near = np.stack([sees[(k + i) % BINS] for i in (-1, 0, 1)])
+        known = (near > 0).all(0)
+        low, high = near.min(0), near.max(0)
+        hidden = r > high + 0.15                        # behind something: he can't tell
+        d = ((q[:, None] - one.pts[None]) ** 2).sum(2).min(1)
+        close = d < np.maximum(FIT_M, 0.03 * r) ** 2
+        see = known & (~hidden | close) & (r < HALF)
+        if see.sum() < LEAST:
+            return None
+        through = (r < low - THROUGH_M) & known & ~close
+        share = close[see].mean()
+        if share < SHARE or through.sum() > THROUGH * see.sum():
+            return None
+        least = min(least, float(share))
+    return least
+
+
+def held(info):
+    """How far off the way may be in the direction that is known least, and the turn."""
+    c = np.linalg.inv(info)
+    return math.sqrt(max(np.linalg.eigvalsh(c[:2, :2])[1], 0)), math.sqrt(c[2, 2])
+
+
+class Own(object):
+    """What stays where it is while he turns belongs to him: his arms, a cable, a trailer."""
+
+    def __init__(self):
+        self.rows, self.mask, self.far = collections.deque(maxlen=6), np.zeros(BINS, bool), np.zeros(BINS)
+
+    def feed(self, scan, h):
+        if self.rows and abs(h - self.rows[-1][0]) < 0.28:
+            return
+        self.rows.append((h, scan.polar()))
+        if len(self.rows) < 6 or np.ptp([r[0] for r in self.rows]) < 1.3:
+            return
+        r = np.stack([r[1] for r in self.rows])
+        self.mask = (r > 0).all(0) & (np.ptp(r, 0) < 0.05) & (r[-1] < 2.5)
+        self.far = np.median(r, 0)
+
+    def without(self, scan):
+        if not self.mask.any():
+            return scan
+        k, r = scan.bins(scan.pts)
+        his = np.zeros(len(k), bool)
+        for i in (-1, 0, 1):
+            his |= self.mask[(k + i) % BINS] & (np.abs(r - self.far[(k + i) % BINS]) < 0.1)
+        return Scan(scan.pts[~his], scan.eye, scan.sits) if his.any() else scan
+
+
+class Heading(object):
+    """Whether the scanner sits turned on him as was said. feed() says by how much it is off (radians to the right), or None."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.x = self.y = self.way = self.wrong = 0.0
+        self.poses = []
+
+    def feed(self, went, told, pose, eye):
+        """went: (right, forward, turn) since the last time, told: (x, y) of the stick, all of that time."""
+        x, y = told if told else (0, 0)
+        if abs(x) > 6 and abs(y) < 0.35 * abs(x):               # straight on: the axle can only go where he looks
+            self.poses = []
+            d = math.hypot(went[0], went[1])
+            if abs(went[2]) < 0.12 and d > 0.02:
+                s = 1 if x > 0 else -1
+                self.x, self.y, self.way = 0.98 * self.x + s * went[0], 0.98 * self.y + s * went[1], 0.98 * self.way + d
+            if self.way > 1.0 and math.hypot(self.x, self.y) > 0.93 * self.way:
+                off = math.atan2(self.x, self.y)
+                if abs(off) > math.radians(4):
+                    return off
+        elif abs(y) > 0 and abs(x) < 3:                         # on the spot: the axle stays, the scanner goes around it
+            self.wrong = max(0.0, self.wrong + (-1 if went[2] * y > 0 else 1) * abs(went[2]))
+            self.poses = (self.poses + [pose])[-40:]
+            r = math.hypot(*eye)
+            for p in self.poses:
+                d = sub(p, pose)
+                if r > 0.25 and 0.8 < abs(d[2]) < 2.4:
+                    c, s = math.cos(d[2]), math.sin(d[2])       # the place c = t + R c that stays
+                    at = np.linalg.solve(np.array([[1 - c, -s], [s, 1 - c]]), np.array(d[:2]))
+                    v, w = at - np.array(eye), -np.array(eye)
+                    off = turned(math.atan2(v[0], v[1]) - math.atan2(w[0], w[1]))
+                    if abs(math.hypot(*v) - r) < 0.35 * r and abs(off) > math.radians(25):
+                        return off
+                    break
+        else:
+            self.poses = []
+        return None
+
+
+class Rider(object):
+    """Follows him by the scanner. turn() -> (number, when it was complete, [(degrees, metres)]) of the newest turn, or None."""
+
+    def __init__(self, turn, setting, told=lambda: None, clock=time.monotonic, changed=None):
+        self._turn, self._setting, self._told, self._clock = turn, setting, told, clock
+        self.changed = changed or (lambda new, text: None)      # the scanner sits otherwise than was said
+        self._lock, self._stop = threading.RLock(), threading.Event()
+        self._number, self._when = None, 0.0
+        self.scan, self.at = None, -99.0                        # the newest, and when
+        self.pose, self.speed = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+        self._key, self._key_pose, self._way = None, self.pose, True
+        self._taken, self._taken_at, self._new = self.pose, -99.0, False
+        self._log = collections.deque(maxlen=60)                # (when, pose)
+        self.breaks, self._breaks, self.good = 0, 0, False
+        self.own, self.heading, self._sits = Own(), Heading(), None
+        self._last_key = None
+        self.total = 0.0                                        # radians to the right that he has turned in all
+        self.busy_ms, self.share = 0.0, 0.0
+
+    def start(self):
+        t = threading.Thread(target=self._run, name="scans")
+        t.daemon = True
+        t.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        while not self._stop.wait(0.02):
+            try:
+                if self.step():
+                    self._stop.wait(min(0.15, 1.5 * self.busy_ms / 1000.0))     # at most two fifths of a core
+            except Exception as e:
+                print("[scans] %r" % e)
+                self._lose()
+                self._stop.wait(2)
+
+    # ------------------------------------------------------------- a turn of the scanner
+
+    def _take_scan(self, turn, period, s):
+        """Points from the axle, as if all had been measured at the end of the turn."""
+        q = np.array(turn, float).reshape(-1, 2)
+        a = np.radians((-q[:, 0] if s["flip"] else q[:, 0]) + s["turn"])
+        p = np.stack([q[:, 1] * np.sin(a) + s["right"], q[:, 1] * np.cos(a) + s["ahead"]], 1)
+        ago = (1.0 - q[:, 0] / 360.0) * period
+        vx, vy, w = self.speed
+        if abs(w) > 0.02 or math.hypot(vx, vy) > 0.02:
+            h = -w * ago                                        # how he stood then, from how he stands now
+            c, n = np.cos(h), np.sin(h)
+            p = np.stack([-vx * ago + p[:, 0] * c + p[:, 1] * n, -vy * ago - p[:, 0] * n + p[:, 1] * c], 1)
+        front, back, side = simulator.shape()
+        out = (np.abs(p[:, 0]) > side + 0.03) | (p[:, 1] < -back - 0.03) | (p[:, 1] > front + 0.03)
+        return Scan(p[out], (s["right"], s["ahead"]), (s["turn"], s["flip"]))
+
+    def _lose(self):
+        with self._lock:
+            self._key, self.good, self.speed = None, False, (0.0, 0.0, 0.0)
+            self.breaks += 1
+
+    def step(self):
+        got = self._turn()
+        now = self._clock()
+        if got is None or got[0] == self._number or len(got[2]) < LEAST:
+            if self._key is not None and now - self.at > STALE_S:
+                self._lose()
+            return False
+        told = self._told()
+        pushed = bool(told and max(abs(told[0]), abs(told[1])) > 0)
+        if not pushed and self.good and max(abs(v) for v in self.speed) < 0.02 and got[1] - self.at < IDLE_S:
+            return False                                        # he stands: now and then is enough
+        begun = time.monotonic()
+        dt = got[1] - self._when
+        period = dt / max(1, got[0] - self._number) if self._number is not None and 0 < dt < 2.0 else 0.1
+        self._number, self._when = got[0], got[1]
+        s = dict(self._setting())
+        sits = tuple(s[k] for k in ("turn", "ahead", "right", "flip"))
+        if sits != self._sits:
+            self._sits, self.own = sits, Own()
+            self.heading.clear()
+            self._lose()
+        whole = self._take_scan(got[2], min(0.25, period), s)
+        scan = self.own.without(whole)
+        if len(scan.pts) < LEAST:
+            self._lose()
+            return False
+        since = got[1] - self.at
+        with self._lock:
+            key, base = self._key, self._key_pose
+        if key is None:
+            self._begin(scan, got[1])
+            return False
+        k = min(since, 0.5)
+        guess = add(sub(base, self.pose), tuple(v * k for v in self.speed))
+        res = match(key, scan, guess, 0.12, 0.1) or match(key, scan, guess, 0.45, 0.5)
+        if res is None and self._last_key is not None:          # what he sees has changed a lot since the key
+            old, at = self._last_key
+            d = sub(at, add(base, guess))
+            res = match(old, scan, d, 0.45, 0.4)
+            key, base = (old, at) if res else (key, base)
+        if res is None:
+            self._lose()
+            self._begin(scan, got[1])
+            return False
+        pose = add(base, res[0])
+        pose = pose[0], pose[1], self.pose[2] + turned(pose[2] - self.pose[2])
+        went = sub(self.pose, pose)
+        off, _ = held(res[1])
+        with self._lock:
+            if since > 0:
+                self.speed = tuple(v / since for v in went) if max(math.hypot(went[0], went[1]), abs(went[2])) > 0.003 else (0.0, 0.0, 0.0)
+            self.total += went[2]
+            self.pose, self.scan, self.at, self.share = pose, scan, got[1], res[2]
+            self._way, self.good, self._new = off < WEAK_M, True, True
+            self._log.append((got[1], pose))
+            self._last = scan, pose
+        self.own.feed(whole, pose[2])
+        d = sub(self._mark[1], pose)
+        still = told and self._mark[0] and all(a * b >= 0 for a, b in zip(told[:2], self._mark[0]))
+        if not still:
+            self._mark = (told[:2] if told else None), pose
+        elif math.hypot(d[0], d[1]) > 0.08 or abs(d[2]) > 0.1:
+            wrong = self.heading.feed(d, told[:2], pose, scan.eye) if self._way else None
+            self._mark = told[:2], pose
+            if self.heading.wrong > 0.9:
+                self._put_right(s, None)
+                return True
+            if wrong is not None:
+                self._put_right(s, wrong)
+                return True
+        d = sub(base, pose)
+        if math.hypot(d[0], d[1]) > KEY_M or abs(d[2]) > KEY_H or res[2] < SHARE + 0.08:
+            with self._lock:
+                self._last_key, self._key, self._key_pose = (key, base), scan, pose
+        self.busy_ms += 0.1 * ((time.monotonic() - begun) * 1000 - self.busy_ms)
+        return True
+
+    _mark = (None, (0.0, 0.0, 0.0))
+
+    def _begin(self, scan, at):
+        with self._lock:
+            self._key, self._key_pose, self._last_key = scan, self.pose, None
+            self.scan, self.at, self.good, self._way = scan, at, True, True
+            self._mark = None, self.pose
+            self._log.append((at, self.pose))
+
+    def _put_right(self, s, wrong):
+        """The scanner sits otherwise than was said. wrong: radians that it is turned too far to the right, None: it is upside down."""
+        self.heading.clear()
+        if wrong is None:
+            new = {"flip": not s["flip"]}
+            text = "The laser scanner sees him turn the other way than he does, so it sits upside down%s. He has put that right." % ("" if new["flip"] else " no longer")
+        else:
+            new = {"turn": round(turned(math.radians(s["turn"]) - wrong) * 180 / math.pi, 1)}
+            text = "By how he moves, the front of the laser scanner is turned to the right by %g\u00b0, not %g\u00b0. He has put that right." % (new["turn"], s["turn"])
+        print("[scans] " + text)
+        self._lose()
+        self.changed(new, text)
+
+    # ------------------------------------------------------------- for awareness.py
+
+    def live(self):
+        """Whether it follows him now."""
+        with self._lock:
+            return self.good and self._clock() - self.at < STALE_S
+
+    def waiting(self):
+        """Nothing new since the last take(), but the next turn will tell what happened since then."""
+        with self._lock:
+            return self.live() and not self._new and self.breaks == self._breaks and self._clock() - self.at < 0.3
+
+    def take(self):
+        """(right, forward, turn, whether the way was seen, how exact that is) since the last call, from his place then. None while it isn't known."""
+        with self._lock:
+            whole, live = self.breaks == self._breaks, self.live()
+            self._breaks, self._new = self.breaks, False
+            if not whole or not live:
+                self._taken = self.pose
+                return None                     # a part of it wasn't seen
+            told = self._told()
+            d = sub(self._taken, self.pose)
+            if not (told and max(abs(told[0]), abs(told[1])) > 0) and math.hypot(d[0], d[1]) < REST_M and abs(d[2]) < REST_H:
+                return 0.0, 0.0, 0.0, True, EXACT
+            way = self._way
+            if told and abs(told[0]) > 6 and abs(told[0]) > 2 * abs(told[1]) and math.hypot(d[0], d[1]) > 0.01:
+                # He can't go sideways, or the other way than he is told: then it isn't known yet how the scanner sits
+                way = way and d[1] * told[0] > 0 and abs(d[0]) < d[1] * (1 if told[0] > 0 else -1)
+            self._taken = self.pose
+            return d + (way, EXACT)
+
+    def rel(self, at):
+        """How he stood at that time, from his place at the last take(), or None."""
+        with self._lock:
+            log, taken = list(self._log), self._taken
+            if not self.live() or not log or at < log[0][0] - 0.2:
+                return None
+        for (t0, p), (t1, q) in zip(log, log[1:]):
+            if t0 <= at <= t1:
+                k = (at - t0) / (t1 - t0) if t1 > t0 else 0.0
+                d = sub(p, q)
+                return sub(taken, add(p, (d[0] * k, d[1] * k, d[2] * k)))
+        if at < log[0][0]:
+            return sub(taken, log[0][1])
+        k = min(0.3, at - log[-1][0])
+        return sub(taken, add(log[-1][1], tuple(v * k for v in self.speed)))
+
+    def view(self):
+        """(the newest scan, how he stood then, from his place at the last take()), or None."""
+        with self._lock:
+            return (self.scan, sub(self._taken, self.pose)) if self.live() and self.scan is not None else None
+
+    def rate(self):
+        """Degrees a second to the right."""
+        return math.degrees(self.speed[2])
+
+    def state(self):
+        return {"follows": self.live(), "fits": round(100 * self.share), "ms": round(self.busy_ms)}
+
+
+def of_scanner():
+    """turn() for Rider."""
+    s = lidar.SCANNER
+    return s.newest() if s is not None and s.set["on"] else None

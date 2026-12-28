@@ -102,6 +102,13 @@ class Drift(object):
         self._log = [r for r in self._log if now - r[0] < 6.0] + [(now, self.total)]
         return True
 
+    def ready(self):
+        return self._last is not None
+
+    def plain(self):
+        """Whether the picture has next to no details."""
+        return self._pts is None or len(self._pts) < 25
+
     def over(self, seconds):
         """(degrees, seconds) of about the last so many seconds."""
         if not self._log:
@@ -113,6 +120,63 @@ class Drift(object):
     def rate(self, seconds=1.0):
         d, s = self.over(seconds)
         return d / s if s > 0.2 else 0.0
+
+
+class Senses(Drift):
+    """The same by all that he has: the laser scanner while it follows him, else the first of his cameras that can tell. One that has no
+    picture for a moment doesn't leave him blind that way, and what the cameras show is never mixed up. All of them count all the time: who
+    takes over goes on from where the other one left off."""
+
+    FRESH_S = 0.5
+
+    def __init__(self, looks, rider=None, clock=time.monotonic):
+        """looks: [(name, frame(), mount)], see awareness.py. rider: scans.Rider"""
+        Drift.__init__(self, clock=clock)
+        self.eyes = [[name, frame, Drift(mount["fov"], clock), 0.0, clock(), 0] for name, frame, mount in looks]       # total when he was last sure, when it had a new picture, how many
+        self.rider, self._rode, self._breaks, self.by, self._sure = rider, None, None, "", clock()
+
+    def feed(self, shot=None):
+        now, told, new = self._clock(), None, False
+        for e in self.eyes:
+            if e[0] != (self.by or self.eyes[0][0]) and now - e[4] < 0.3:
+                continue                        # who doesn't tell now only keeps up, that is less work
+            if e[2].feed(e[1]()):
+                e[4], e[5], new = now, e[5] + 1, True
+        fresh = [e for e in self.eyes if e[5] and not e[2].blind and now - e[4] < self.FRESH_S]
+        fresh.sort(key=lambda e: e[0] != self.by)       # who has told so far goes on, else the first one
+        ride = self.rider is not None and self.rider.live()
+        if ride:
+            total, breaks = math.degrees(self.rider.total), self.rider.breaks
+            if self._rode is None or breaks != self._breaks:    # it has lost him in between: what happened then the cameras may know
+                self._rode, self._breaks = total - (fresh[0][2].total - fresh[0][3] if fresh else 0.0), breaks
+            told, self.by, new = total - self._rode, "laser", True
+        else:
+            self._rode = None
+            if fresh:
+                told, self.by = fresh[0][2].total - fresh[0][3], fresh[0][0]
+        if told is not None and (ride or now == fresh[0][4]):
+            self.total += told
+            self._rode, self._sure = total if ride else None, now
+            for e in self.eyes:
+                e[3] = e[2].total
+        self.blind = told is None and now - self._sure > self.FRESH_S
+        if new:
+            self._log = [r for r in self._log if now - r[0] < 6.0] + [(now, self.total)]
+        return new
+
+    def silent(self):
+        """For how many seconds no camera has given a new picture."""
+        return self._clock() - max([e[4] for e in self.eyes] or [-1e9])
+
+    def plain(self):
+        return all(e[2].plain() for e in self.eyes) and self.by != "laser"
+
+    def ready(self):
+        return bool(self.by) or any(e[5] for e in self.eyes)
+
+    def words(self):
+        """What became of the cameras, for the log."""
+        return ", ".join("%s: %d pictures, the last %.1f s ago, %s details%s" % (e[0], e[5], self._clock() - e[4], len(e[2]._pts) if e[2]._pts is not None else "no", ", can't tell" if e[2].blind else "") for e in self.eyes)
 
 
 class Approach(object):
@@ -363,11 +427,11 @@ def _straight(sign, name, turn, straight, frame, say, clock):
     raise Refused("he could not see himself move %s." % name)
 
 
-def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate: None, clock=time.monotonic, straight=None, note=lambda text: None):
+def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate: None, clock=time.monotonic, straight=None, note=lambda text: None, drift=None):
     """Find both speeds, turning to the right. steer(stick) -> False when he was stopped; it must be called all the time. frame() -> (number, picture)
     or None. straight(forward) steers him forward (or back, below 0), and returns why he can't go on, or None: without it only the turn is tried. may() -> why he can't turn on, or None. feel(degrees a second) is told how fast he turns. note(text) is for
     the log. Returns known(), or raises Ended."""
-    drift = Drift(clock=clock)
+    drift = drift or Drift(clock=clock)
 
     def hold(stick, seconds, until=lambda: False):
         end, looked = clock() + seconds, 0.0
@@ -387,9 +451,9 @@ def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate
             time.sleep(LOOP_S)
         return False
     hold(0.0, 1.0)
-    if drift._last is None:
+    if not drift.ready():
         raise Ended("I can't look for my creep speeds, because there is no camera picture.")
-    if drift.blind and len(drift._pts) < 25:
+    if drift.blind and drift.plain():
         raise Ended("I can't look for my creep speeds here: there is too little to see for me to tell whether I move. More light would help.")
 
     # Up from nothing, until he moves and goes on moving

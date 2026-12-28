@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, wild, care, hang, two, tilt."""
+"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, wild, care, hang, two, tilt,
+laser (two places, with the laser scanner and a camera that drops out), gaps (without the scanner), silent (both cameras stop)."""
 import math
 import os
 import sys
@@ -13,7 +14,9 @@ import around
 import awareness
 import creep
 import drive_to
+import lidar
 import robot_service
+import scans
 import simulator
 import stitch
 
@@ -21,6 +24,41 @@ around.DEBUG = bool(os.environ.get("DEBUG"))
 # "clear": he once found it too dim to take photos while he turns. That must not make him stop on the way
 creep.known = lambda: {"ultra": {"stick": 0.5, "rate": 5.0}, "creep": {"stick": 0.7, "rate": 7.0}, "clear": False}
 around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
+
+
+class Scanner(object):
+    """The laser scanner in the same room, ten turns a second. It really sits turned by OFF degrees more than was said."""
+
+    def __init__(self, off=0.0):
+        import test_scans_room as made
+        self.set = {"on": True, "turn": 0.0, "ahead": -0.4, "right": 0.0, "height": 0.45, "flip": False}
+        r = td.room.ROOM
+        self.walls, self.off, self.made = made.box(*r) + [l for b in td.room.BOXES for l in made.box(*b[:4])], off, made
+        self.n, self.got = 0, None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            t = time.monotonic()
+            sits = dict(self.set, turn=self.off)
+            turn = self.made.scan((W.x, W.y, W.h), self.walls, sits, moves=(0, W.v, W.w), n=300)
+            self.n, self.got = self.n + 1, (self.n + 1, time.monotonic(), turn)
+            time.sleep(max(0.01, 0.1 - (time.monotonic() - t)))
+
+    def newest(self):
+        return self.got
+
+    def change(self, new):
+        self.set = dict(self.set, **new)
+
+    dots = lidar.Lidar.dots
+    _lock, _at, _turn = threading.Lock(), 0.0, []
+
+    def state(self):
+        return dict(self.set, note="", model="made up", n=self.n, ok=True, dots=[])
+
+    def stop(self):
+        pass
 
 
 def check(name, ok, detail=""):
@@ -38,10 +76,25 @@ if __name__ == "__main__":
     count = [0]
     LEAN = float(os.environ.get("LEAN", 9)) if part == "tilt" else None      # how far down the back camera really points; he believes 0
 
+    lost = {"front": lambda: False, "back": lambda: False}
+    last = [None]
+
+    def ahead():
+        if not lost["front"]():
+            last[0] = W.frame, time.monotonic()
+        return last[0][0] if last[0] and time.monotonic() - last[0][1] < 1.5 else None
+
     def behind():
+        if lost["back"]():
+            return None
         count[0] += 1
-        return count[0], cv2.cvtColor(td.room.picture(W.x, W.y, W.h, mount=dict(simulator.mount(True), **({"tilt": LEAN} if LEAN is not None else {}))), cv2.COLOR_GRAY2BGR)
-    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame, behind=behind if part in ("two", "tilt") else None)
+        at = W.x, W.y, W.h
+        img = cv2.cvtColor(td.room.picture(*at, mount=dict(simulator.mount(True), **({"tilt": LEAN} if LEAN is not None else {}))), cv2.COLOR_GRAY2BGR)
+        W.note(img, at)
+        return count[0], img
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=ahead, behind=behind if part in ("two", "tilt", "laser", "gaps", "silent") else None)
+    if part == "laser":
+        lidar.SCANNER = Scanner(float(os.environ.get("OFF", 0)))
     m.told = lambda s: (time.monotonic(), []) if s is None else svc.told_since(s)
     drive_to.start(lambda: svc, lambda: awareness.MAP)
     said = []
@@ -60,8 +113,32 @@ if __name__ == "__main__":
         return got
     m.snap = snapped
 
+    was, views_now, moment = {}, m._views_now, []
+
+    def looked():
+        got = views_now()
+        moment[:] = [dict((s[3], W.truth[id(s[0])][0]) for s in got if id(s[0]) in W.truth)]
+        return got
+
+    def snap_true():
+        got = snapped()
+        if got:
+            got["each"] = moment[0]
+        return got
+
+    def take_in(shots, *k):
+        s = (m.survey or {}).get("snap")
+        was.clear()
+        was.update(s["each"] if s else moment[0] if moment else {})
+        return real_take_in(shots, *k)
+    real_take_in = m._take_in
+    m._views_now, m.snap, m._take_in = looked, snap_true, take_in
+
     def kept(self, v, *k, **kw):
         got = keep(self, v, *k, **kw)
+        if v.back in was:
+            true[v.n] = was[v.back] + (0.0,)
+            return got
         s = (m.survey or {}).get("snap")
         true[v.n] = (s["true"] if s else (W.x, W.y, W.h)) + (0.0,)
         return got
@@ -130,7 +207,20 @@ if __name__ == "__main__":
                 if o > 2:
                     print("OFF", v.n, "back" if v.back else "front", round(o, 1), "number", views.index(v), "pose", [round(p, 2) for p in v.pose], "true", [round(p, 2) for p in true[v.n]],
                           [(l[0], l[1], l[4], [round(p, 2) for p in l[2]]) for l in m.stitch.links if v.n in l[:2]])
-    if part == "two":                       # both cameras, at two places
+    if part in ("gaps", "silent"):
+        check("a round begins", not a.start(), a.note)
+        td.wait(lambda: a.stops >= 2, 60)
+        lost["front"] = (lambda: time.monotonic() % 5 < 3.5) if part == "gaps" else lambda: True        # longer than a picture counts as new
+        lost["back"] = lambda: part == "silent"
+        ok = td.wait(lambda: not a.busy(), 280 if part == "gaps" else 40)
+        if part == "gaps":
+            check("a camera that keeps dropping out doesn't end the round", ok and a.closed, a.note)
+            check("and he knows how far he turned", abs(math.degrees(W.h) - math.degrees(.4) - 360) < 25, math.degrees(W.h) - math.degrees(.4))
+        else:
+            check("when both cameras stop he says that, and not that it is dark", ok and "cameras stopped sending" in a.note and "light" in a.note and "More light" not in a.note, a.note)
+    if part == "laser":
+        lost["front"] = lambda: a.busy() and 20 < time.monotonic() % 40 < 26
+    if part in ("two", "laser"):                       # both cameras, at two places
         for f, t, s in ((0, 0, 0), (.7, 0, 2.4)):
             end = time.time() + s
             while time.time() < end:
@@ -152,6 +242,14 @@ if __name__ == "__main__":
         p = stitch.sub(base.pose, m._pose())
         real = stitch.sub(at[:3], (W.x, W.y, W.h))
         print(len(views), "views,", sum(v.back for v in views), "backward; off", [(round(100 * d), round(t, 1)) for d, t in off])
+        if part == "laser":
+            links = [l for l in m.stitch.links if l[4] == "laser"]
+            check("he went by the scanner", m.rider.live() and m.by == "laser" and len(links) > len(m.stitch.views), (m.by, len(links), len(m.stitch.views), m.rider.state()))
+            check("with it the map is exact", max(d for d, _ in off) < 0.06 and max(t for _, t in off) < 3.0, max(off))
+            check("and so is his place", math.hypot(p[0] - real[0], p[1] - real[1]) < 0.05 and abs(stitch.turned(p[2] - real[2])) < 0.02, (p, real))
+            m.stitch.save(True)
+            again = stitch.Stitch(folder=m.stitch.folder)
+            check("the scans are kept with the photos", sum(v.scan is not None for v in again.views) >= len(again.views) - 2 and len([l for l in again.links if l[4] == "laser"]) == len(links))
         check("two rounds make one map", len(views) >= 24 and max(d for d, _ in off) < 0.15 and max(t for _, t in off) < 4, (max(off), math.hypot(true[views[-1].n][0] - at[0], true[views[-1].n][1] - at[1])))
         check("and he knows where he is on it", math.hypot(p[0] - real[0], p[1] - real[1]) < 0.15, (p, real))
     if part == "hang":                      # the detector hangs while it names a photo, and he is told to turn just then

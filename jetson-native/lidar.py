@@ -1,6 +1,7 @@
 """The laser scanner (Slamtec RPLIDAR A2M8 on its USB adapter): distances all around him, ten times a second.
 
-For now it is only shown on his map. Nothing steers by it and it does not stop him.
+By it he follows how he moves, lines up his map and knows where he is on it (scans.py), and keeps clear of things when he drives himself
+(near.py, drive_to.py). It does not stop a person who drives him.
 Protocol: Slamtec's sl_lidar_cmd.h and sl_lidar_driver.cpp. The plain SCAN command gives 5 bytes per point.
 LIDAR_PORT names the port, when there are more USB serial adapters of this kind.
 
@@ -213,6 +214,11 @@ class Lidar(object):
         except (OSError, IOError) as e:
             return "Changed, but not remembered for the next start: %s" % e
         return None
+
+    def newest(self):
+        """(number, when it was complete, [(degrees clockwise, meters)]) of the newest turn, or None."""
+        with self._lock:
+            return (self._n, self._at, self._turn) if self._turn else None
 
     def dots(self):
         """[(right, forward)] in meters from the middle of his wheel axle, without himself and what is attached to him."""

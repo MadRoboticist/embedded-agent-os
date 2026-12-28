@@ -688,7 +688,7 @@ body.help-open .wrap { display: none; }
       <div class="small" id="mapRestitchNote" style="margin:4px 0 8px;"></div>
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
       <div class="small" id="mapClose"></div>
-      <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Red posts show what it measures. It does not stop him or steer him yet</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
+      <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Measures all around him. By it he knows how he moves and lines up his map</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
       <div id="laserSet" style="display:none;">
         <div class="setrow"><label>Where it sits on him</label><button class="mini" onclick="placeOpen(true, 'lidar')">Place it</button></div>
       </div>
@@ -4995,7 +4995,7 @@ function mapTake(st) {
   laserTake(st.laser);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;
-  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
+  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'laser' ? 'Last move: by the laser scanner' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
   var sig = JSON.stringify([mapSel, st.things.map(function(t) { return [t.id, t.name, t.words, t.told, t.sure > 0.6]; })]);
   if (sig !== mapSig) { mapSig = sig; mapRows(st); mapCard(); }
 }
@@ -5003,7 +5003,7 @@ function laserTake(l) {
   if (!l) return;
   document.getElementById('laserOn').checked = l.on;
   document.getElementById('laserSet').style.display = l.on ? '' : 'none';
-  document.getElementById('laserNote').innerText = !l.on ? 'Red posts show what it measures. It does not stop him or steer him yet' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach'));
+  document.getElementById('laserNote').innerText = !l.on ? 'Measures all around him. By it he knows how he moves and lines up his map' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach') + (l.follows ? ' \u00b7 he goes by it' : ' \u00b7 not used yet: too little that he can go by'));
 }
 // ---- Going there, the maps he keeps, and what his sensors see.
 function mapTravel(go) {

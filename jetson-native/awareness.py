@@ -28,6 +28,7 @@ import eyes
 import lidar
 import maps
 import near
+import scans
 import sight
 import motion
 import motion_priority
@@ -183,6 +184,9 @@ class Awareness(object):
             self.m["map"], self._changed = maps.new(), True
         self.recheck = False
         self.front = lambda: None       # (number, picture) of the first camera that gives one
+        self.looks = None               # () -> [(name, frame() of a camera, its mount)]
+        self.rider = None               # scans.Rider, which follows him by the laser scanner
+        self._lined = 0.0               # when he last lined himself up with the map by it
         self.raw = None                 # () -> [(picture, parts of him in it, back)] of the cameras now, whether or not they can tell how he moves
         self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
                                         # "round": numbers of the views that he kept on this spot, "snap": photos from before, see snap()}
@@ -250,7 +254,7 @@ class Awareness(object):
                 add = (wheeled[0], wheeled[1], abs(got[1]) if got else 0.0, abs(got[2]) if got else 0.0, 1, got is not None or waiting)
                 self.trip = [a + b for a, b in zip(self.trip, add)]
             if told or self.motion.v or self.motion.w or abs(way) + abs(side) + abs(turn) > 0.002:
-                self.by = self.by if waiting and self.by else "camera" if saw else "wheels"
+                self.by = self.by if waiting and self.by else "laser" if got and len(got) > 4 else "camera" if saw else "wheels"
                 p, self.odo = self.m["pose"], motion.add(self.odo, (side, way, turn))
                 x, y, h = stitch.add(self._pose(), (side, way, turn))
                 self.odo_off = [self.odo_off[0] + off, self.odo_off[1] + hoff]
@@ -313,28 +317,31 @@ class Awareness(object):
         """[(picture, where he stood, parts of him in it, back)] of the cameras now."""
         with self._lock:
             now = self._pose()
-            self._moment = now, self.odo, list(self.odo_off), self.motion.paths()       # what belongs to these pictures
             base = stitch.add(now, stitch.sub(self.motion.open, (0.0, 0.0, 0.0)))        # his place when the cameras last told something
+            laser = self.rider.view() if self.rider is not None else None
+            laser = (laser[0], stitch.add(base, laser[1])) if laser else None
+            self._moment = now, self.odo, list(self.odo_off), self.motion.paths(), laser       # what belongs to these pictures
             return [(img, stitch.add(base, rel), stuck, back) for img, rel, stuck, back in (self.shots() if self.shots else [])]
 
     def snap(self):
         """The photos of this moment, to be put on the map later: he turns on meanwhile. Goes into survey as "snap". None without a picture."""
         with self._lock:
             got = self._views_now()
-            now, odo, off, paths = self._moment
+            now, odo, off, paths, laser = self._moment
         have = [s[3] for s in got]
         got = got + [(img, now, stuck, back) for img, stuck, back in (self.raw() if self.raw else []) if back not in have]
         if not got:
             return None
         # As files: dozens of them may be waiting
-        return {"odo": odo, "off": off, "paths": paths, "shots": [(stitch.cv2.imencode(".jpg", img, [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, pose), stuck, back)
+        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "shots": [(stitch.cv2.imencode(".jpg", img, [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, pose), stuck, back)
                                                                   for img, pose, stuck, back in sorted(got, key=lambda s: s[3])]}
 
     def _unsnap(self, snap):
         """As _views_now(), and the moment: where by today's knowledge he was then."""
         with self._lock:
             then = stitch.add(self._pose(), stitch.sub(self.odo, snap["odo"]))
-        return [(stitch.cv2.imdecode(jpg, 1), stitch.add(then, rel), stuck, back) for jpg, rel, stuck, back in snap["shots"]], (then, snap["odo"], snap["off"], snap["paths"])
+        return [(stitch.cv2.imdecode(jpg, 1), stitch.add(then, rel), stuck, back) for jpg, rel, stuck, back in snap["shots"]], (then, snap["odo"], snap["off"], snap["paths"],
+                                                                                                                                      (snap["laser"][0], stitch.add(then, snap["laser"][1])) if snap.get("laser") else None)
 
     @staticmethod
     def _odo(moment, cam):
@@ -398,6 +405,8 @@ class Awareness(object):
         else:
             shots = self._views_now()
             moment = self._moment
+            if self._line_up(moment, now, still, job):
+                return
         try:
             self._take_in(shots, moment, measured, now, still, wanted, job)
         except Exception as e:
@@ -411,6 +420,27 @@ class Awareness(object):
             self._stitched = 0.0
             st.save()
             maps.change(self.m["map"], views=len(st.views), things=len(self.m["things"]), changed=time.time())
+
+    def _line_up(self, moment, now, still, job):
+        """Once a second, where he is by the laser scanner and what it has shown before from here. True if that moved him: photos then come next time."""
+        if job is not None or not moment[4] or not self.placed() or not self.stitch.views or now - self._lined < (5.0 if still else 1.0):
+            return False
+        self._lined = now
+        scan, at = moment[4]
+        err, herr = self.m["pose"]["err"], self.m["pose"]["herr"]
+        got = self.stitch.place_scan(scan, at, err, herr)
+        if got is None:
+            return False
+        is_, e, eh = got
+        self._referee(moment, moment[0], stitch.add(is_, stitch.sub(at, moment[0])), e, eh)
+        d = stitch.sub(at, is_)
+        if math.hypot(d[0], d[1]) < 0.015 and abs(d[2]) < 0.006:
+            with self._lock:                    # as he thought
+                self.m["pose"].update(err=min(err, max(e, 0.03)), herr=min(herr, max(eh, 0.015)))
+            return False
+        self._corrected(at, is_, e, eh)
+        self.seen_as = "laser"
+        return True
 
     def _take_in(self, shots, moment, measured, now, still, wanted, job):
         st = self.stitch
@@ -434,13 +464,17 @@ class Awareness(object):
                 continue
             things = [(-r, -f) if back else (r, f) for r, f, _ in self.near.things(self.laser())]
             v = st.look(img, back, stitch.shadows(things), stuck)
+            if moment[4]:
+                was = moment[4][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[4][1]))
+                v.scan = moment[4][0].seen_from(stitch.sub(was, cam))
             if job is not None:
                 job["seen"][back] = v
                 # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice
                 last = next((o for o in reversed(st.views) if o.n in job["round"] and o.back == back), None)
                 v.odo = self._odo(moment, cam)
                 got = st.spun(last, v, None, st.told(last, v)) if last is not None else None
-                known = [last] if got is not None and abs(got[0]) < 0.05 else []
+                turn = got[0] if got is not None else st.told(last, v)[0] if last is not None and v.scan is not None and last.odo else 9.0
+                known = [last] if abs(turn) < 0.05 else []
                 if not known and not self.m["mapping"]:
                     continue
             if self.unsure:
@@ -477,9 +511,11 @@ class Awareness(object):
                 self._linked(v, beside, cam)
                 self._follow_views(before)
                 self._stitched = now
-                laser = [(r, f, 0.3) for r, f in self.laser()]
-                if laser:
-                    st.points(pose, laser, None, back, (60, 60, 230))
+                laser, stood = (moment[4][0].pts, moment[4][1]) if moment[4] else (self.laser(), pose)
+                if len(laser) and moved is None:
+                    if moment[4]:               # where the photo was put, and he with it
+                        stood = stitch.add(stitch.add(at, (0, 0, math.pi)) if back else at, stitch.sub(pose, stood))
+                    st.points(stood, [(r, f, 0.3) for r, f in laser], None, back, (60, 60, 230))
                 if len(st.views) < 15 and (job is None or len(job["round"]) <= 2):      # all other maps are gone through for that
                     self._seems(v, at)
             is_ = stitch.add(at, (0, 0, math.pi)) if back else at
@@ -512,7 +548,7 @@ class Awareness(object):
     def _linked(self, v, beside, cam):
         """The same for a view that was just kept: does anything that he saw from close by show the same?"""
         st = self.stitch
-        to = set(n for l in list(st.links) if l[4] == "landmarks" and v.n in l[:2] for n in l[:2]) - {v.n}
+        to = set(n for l in list(st.links) if l[4] in ("landmarks", "laser") and v.n in l[:2] for n in l[:2]) - {v.n}
         same = [st.alike(a, v) for a in beside]
         if to - self._odd or True in same:
             self._missed, self._odd = [], set()
@@ -525,7 +561,7 @@ class Awareness(object):
         if self._odd:                           # what he kept since then may belong elsewhere
             got = None
         else:
-            got = self.stitch.place(v, cam, max(err, 0.3), max(herr, 0.2))
+            got = self.stitch.place(v, cam, max(err, 0.3), max(herr, 0.2), False)
         at, off = (got[0], got[1:]) if got else (None, (0.12, 0.05))
         if at is None:
             got = self.stitch.find(v, self._odd)
@@ -1812,7 +1848,7 @@ class Awareness(object):
         return out
 
 
-MAP = EYES = BACK_EYES = None
+MAP = EYES = BACK_EYES = RIDER = None
 
 
 def one_move(front, back):
@@ -1825,6 +1861,18 @@ def one_move(front, back):
     if not way:
         return front[0], front[1], turn, False
     return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
+
+
+def by_all(rider, eyes_):
+    """() -> how he moved, and () -> whether the next answer comes soon, for Awareness: by the laser scanner while it follows him, else by the cameras."""
+    def seen():
+        got = one_move(eyes_[0].take(), eyes_[1].take() if len(eyes_) > 1 else None) if eyes_ else None         # always, so that they go on from here
+        laser = rider.take()
+        return laser if laser is not None else got
+
+    def waits():
+        return rider.waiting() if rider.live() else any(e.waiting() for e in eyes_)
+    return seen, waits
 
 
 def exact():
@@ -1853,7 +1901,7 @@ def forget_angles():
 
 def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=None, detect=None):
     """frame() and behind() -> (number, picture) of the cameras that look ahead and backward, or None. back() -> JPEG of the latter."""
-    global MAP, EYES, BACK_EYES
+    global MAP, EYES, BACK_EYES, RIDER
 
     def moving():
         w = wheels()
@@ -1862,16 +1910,20 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     EYES = eyes.Eyes(frame, moving) if frame else None
     BACK_EYES = eyes.Eyes(behind, moving, True) if behind else None
     both = [e for e in (EYES, BACK_EYES) if e]
-    MAP = Awareness(grab, wheels, tracks, ask, seen=(lambda: one_move(EYES.take(), BACK_EYES.take() if BACK_EYES else None)) if EYES else None,
+    RIDER = scans.Rider(scans.of_scanner, lambda: lidar.SCANNER.set, wheels or (lambda: None), changed=scanner_sits)
+    seen, waits = by_all(RIDER, both)
+    MAP = Awareness(grab, wheels, tracks, ask, seen=seen,
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
 
     def shots():
         """While he moves, the pictures that eyes.py has measured; while he stands, simply the newest."""
-        out = []
+        out, follows = [], RIDER.live()
         for e in both:
-            got = e.shot()
+            got = e.newest() if follows else None
+            rel = RIDER.rel(got[1]) if got else None
+            got = (got[0], rel, got[2]) if rel else e.shot() if not follows else None
             if got is None and MAP._clock() - MAP._still_since > 1.0:
                 f = e.frame()
                 got = (f[1], (0.0, 0.0, 0.0), e.m.stuck) if f and e.m else None
@@ -1882,12 +1934,24 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     MAP.raw = lambda: [(f[1], e.m.stuck if e.m else None, e.back) for e, f in [(e, e.frame()) for e in both] if f and f[1] is not None]
     MAP.front = lambda: next((f for f in (e.frame() for e in both) if f and f[1] is not None), None)
     forget_angles()
-    MAP.waits = lambda: any(e.waiting() for e in both)
+    MAP.waits, MAP.rider = waits, RIDER
+    MAP.looks = lambda: [("back camera" if e.back else "front camera", e.frame, simulator.mount(e.back)) for e in both]
     for e in both:
         e.start()
     lidar.start()
+    RIDER.start()
     MAP.start()
     return MAP
+
+
+def scanner_sits(new, text):
+    """The laser scanner sits otherwise on him than was said, as his moves have shown."""
+    if lidar.SCANNER is not None:
+        lidar.SCANNER.change(new)
+    if MAP is not None:
+        if MAP.stitch is not None:
+            MAP.stitch.forget_scans()
+        MAP.note = text
 
 
 def stop():
@@ -1896,6 +1960,8 @@ def stop():
     for e in (EYES, BACK_EYES):
         if e is not None:
             e.stop()
+    if RIDER is not None:
+        RIDER.stop()
     lidar.stop()
 
 
@@ -1936,7 +2002,7 @@ def request(data=None):
         error = MAP.correct(data)
     out = MAP.state()
     if lidar.SCANNER:
-        out["laser"] = lidar.SCANNER.state()
+        out["laser"] = dict(lidar.SCANNER.state(), **(RIDER.state() if RIDER is not None else {}))
     if error:
         out.update(ok=False, error=error)
     return out

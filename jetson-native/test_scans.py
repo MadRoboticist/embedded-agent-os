@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Following him by the laser scanner. The room, what stands in it and the scanner are made up, with the noise of a real one."""
+import math
+import os
+import sys
+import tempfile
+import time
+
+os.environ["AGENT_WEIGHT_ROOT"] = tempfile.mkdtemp()
+try:
+    import numpy as np
+except ImportError:
+    print("SKIP: no numpy")
+    sys.exit(0)
+import scans
+from test_scans_room import box, scan
+
+good = bad = 0
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, detail)
+
+
+# A garage of 6 by 9 metres with a door at each end, straight across from each other
+GARAGE = box(-3, 3, -4.5, 4.5) + box(-1.4, 1.4, 4.4, 4.5) + box(-1.4, 1.4, -4.5, -4.4)
+for b in ((-2.9, -2.2, -2, 1.5), (2.3, 2.9, -3.5, -1.2), (1.6, 2.2, 1.2, 1.8), (-1.9, -1.5, 2.6, 3.4), (.9, 1.5, -2.6, -2.2), (-1.2, -1, -3, -2.8), (2.4, 2.9, 2.6, 4.2), (-2.6, -2.2, 3.4, 3.8)):
+    GARAGE = GARAGE + box(*b)
+
+
+SITS = {"turn": 0.0, "ahead": -0.4, "right": 0.0, "height": 0.45, "flip": False}
+
+
+def one(pose, walls=GARAGE, s=SITS, **k):
+    r = scans.Rider(lambda: None, lambda: s)
+    return r._take_scan(scan(pose, walls, s, **k), 0.1, s)
+
+
+def off(got, want):
+    return math.hypot(got[0] - want[0], got[1] - want[1]), abs(math.degrees(scans.turned(got[2] - want[2])))
+
+
+def drive(way, s, real, walls=GARAGE, own=(), told=None, r=None, hz=10):
+    """Follow him: way(t) -> (forward, turn) speeds, until it returns None. (rider, true pose at the end, sums of take())"""
+    now, at, n, pose, last = [100.0], [None], [0], [0.0, 0.0, 0.0], [None]
+    made = scans.Rider(lambda: last[0], lambda: s, lambda: at[0], lambda: now[0], lambda new, text: s.update(new))
+    if r is not None:
+        made.own, made._sits = r.own, r._sits
+    r = made
+    seen, begin, nones = (0.0, 0.0, 0.0), None, 0
+    while True:
+        v = way(now[0] - 100.0)
+        if v is None:
+            break
+        at[0] = (100 * v[0], 100 * v[1] * 2, 0) if told is None else told(v)
+        now[0] += 1.0 / hz
+        for _ in range(10):
+            pose[:] = scans.add(pose, (0.0, v[0] / hz / 10, v[1] / hz / 10))
+        n[0] += 1
+        last[0] = n[0], now[0], scan(pose, walls, real, own=own, moves=(0, v[0], v[1]), period=1.0 / hz)
+        r.step()
+        got = r.take()
+        if got is None:
+            nones += 1
+        elif begin is None:
+            begin = tuple(pose)
+        else:
+            seen = scans.add(seen, got[:3])
+    return r, scans.sub(begin or (0, 0, 0), pose), seen, nones
+
+
+def again(r):
+    """Another one that knows already what belongs to him."""
+    new = scans.Rider(lambda: None, lambda: SITS)
+    own, new._sits = r.own, r._sits
+    new.own = own
+    return new
+
+
+t0 = time.time()
+a = one((0, 0, 0))
+worst = [0, 0]
+for p in ((0, 0, 0.1), (.05, .1, -.05), (0, 0, 1.6), (0, 0, 3.1), (.8, 1.1, .7), (-.6, -1.3, 2.4), (1.0, -1.5, -1.2)):
+    b = one(p)
+    got = scans.match(a, b, (p[0] + .06, p[1] - .05, p[2] + .04))
+    d = off(got[0], p) if got else (9, 9)
+    worst = [max(k) for k in zip(worst, d)]
+check("one scan laid over another gives the way and the turn", worst[0] < 0.03 and worst[1] < 0.5, worst)
+fine = 0
+for p, g in (((.5, .8, .4), (.3, 1.1, .1)), ((-.6, .3, -1.0), (-.2, 0, -.7)), ((0, 0, 2.0), (.3, .3, 1.6))):
+    got = scans.match(a, one(p), g, 0.5, 0.45)
+    fine += bool(got and off(got[0], p)[0] < 0.03)
+check("a poor guess is searched around", fine == 3, fine)
+wrong = [scans.match(a, one(p), g, .1, .08) for p, g in (((0, 0, math.pi), (0, 0, 0)), ((0, 0, 0), (0, 0, math.pi)), ((0, 0, 0), (0, 1.0, 0)), ((1, 1, 1), (0, 0, 0)))]
+check("the door behind him is not taken for the one before him", not any(wrong), wrong)
+shed = box(-1.5, 2.2, -2, 1.2) + box(.6, 1.2, -.4, .2)
+check("another room doesn't fit", scans.match(a, one((0, 0, 0), shed), (0, 0, 0), .5, .5) is None)
+hall = [((-1, -40), (-1, 40)), ((1, -40), (1, 40))]
+got = scans.match(one((0, 0, 0), hall), one((0, .3, .05), hall), (0, 0, 0), .1, .08)
+check("in a long plain corridor he knows his turn, and that he doesn't know the way", got and scans.held(got[1])[0] > scans.WEAK_M and abs(got[0][2] - .05) < .01, got and scans.held(got[1]))
+person = box(.5, .9, 1.5, 1.8)
+got = scans.match(a, one((.1, .1, .3), GARAGE + person), (.1, .1, .3), .1, .08)
+check("a person who came in doesn't matter", got and off(got[0], (.1, .1, .3))[0] < .03, got and off(got[0], (.1, .1, .3)))
+t1 = time.time()
+b = one((.1, .1, .1))
+t2 = time.time()
+for _ in range(20):
+    scans.match(a, b, (0, 0, 0))
+print("one match: %.1f ms" % ((time.time() - t2) * 50))
+
+r, real, seen, nones = drive(lambda t: None if t > 40 else (0, 0) if t < 1 else (0, math.radians(10)), dict(SITS), SITS)
+d = off(seen, real)
+check("a slow turn all around is measured", d[0] < 0.04 and d[1] < 1.0 and nones <= 1 and abs(math.degrees(r.total) - 390) < 3, (d, nones, math.degrees(r.total)))
+r, real, seen, nones = drive(lambda t: None if t > 12 else (0, 0) if t < 1 else (.35 * math.sin(t), .8 * math.cos(t * .7)), dict(SITS), SITS)
+d = off(seen, real)
+check("quick driving too", d[0] < 0.06 and d[1] < 1.0 and nones <= 1, (d, nones, real))
+r, real, seen, nones = drive(lambda t: None if t > 8 else (0, 0), dict(SITS), SITS)
+check("while he stands he doesn't creep", seen == (0.0, 0.0, 0.0), seen)
+
+arm = box(-.36, -.30, .3, .8) + box(-.4, .4, -1.9, -1.0)
+r, real, seen, nones = drive(lambda t: None if t > 25 else (0, 0) if t < 1 else (0, math.radians(20)), dict(SITS), SITS, own=arm)
+k, first = r.own.mask, nones
+r, real, seen, nones = drive(lambda t: None if t > 25 else (0, 0) if t < 1 else (0, math.radians(20)), dict(SITS), SITS, own=arm, r=again(r))
+d = off(seen, real)
+check("a trailer behind him that hides a third of the room", d[1] < 1.5 and d[0] < .06 and first <= 4, (d, nones, first))
+check("is known to belong to him", 15 < k.sum() < 110 and bool(k[scans.BINS // 2]), int(k.sum()))
+
+for name, real_turn, way in (("on the first turn", 170.0, lambda t: None if t > 14 else (0, 0) if t < 1 else (0, .2)), ("on the first way", 12.0, lambda t: None if t > 14 else (0, 0) if t < 1 else (.15, .0))):
+    s = dict(SITS)
+    told = []
+    r, *_ = drive(way, s, dict(SITS, turn=real_turn))
+    check("a scanner that sits turned otherwise than was said shows %s" % name, abs(scans.turned(math.radians(s["turn"] - real_turn))) < math.radians(15 if real_turn > 90 else 3), s["turn"])
+s = dict(SITS)
+drive(lambda t: None if t > 14 else (0, 0) if t < 1 else (0, .2), s, dict(SITS, flip=True))
+check("one that sits upside down too", s["flip"], s)
+s = dict(SITS)
+drive(lambda t: None if t > 22 else (0, 0) if t < 1 else (.15, 0) if t < 9 else (0, .4) if t < 14 else (-.12, .05), s, SITS)
+check("and one that sits right stays as it is", s == SITS, s)
+print("%d passed, %d failed, %.0f s" % (good, bad, time.time() - t0))
+sys.exit(bool(bad))

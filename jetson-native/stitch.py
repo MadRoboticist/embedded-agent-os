@@ -29,6 +29,7 @@ except ImportError:
 
 import eyes
 import relief
+import scans
 import simulator
 
 FOLDER = os.path.join(simulator.ROOT, "stitch")
@@ -263,11 +264,12 @@ def fit_floors(a, b, guess):
 class View(object):
     """cam: how the camera sits, for a view that another robot gave. None: it is his own, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
-    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo")
+    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan")
 
     def __init__(self):
         self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
         self.odo = None
+        self.scan = None                        # scans.Scan of that moment, from its place
         self.deep, self.shape = None, None      # what relief.py says about it: the bare answer, and (what it was made with, the distances)
 
     def as_dict(self):
@@ -292,6 +294,15 @@ def unpack_floor(ground):
     f, r = np.mgrid[0:ROWS, 0:COLS].astype(np.float32)
     far = np.hypot((r + 0.5) * CELL - SIDE, (f + 0.5) * CELL)
     return img, np.where(ok, 1.0 / (0.3 + far * far), 0).astype(np.float32)
+
+
+def pack_scan(s):
+    """A turn of the laser scanner as two arrays of whole numbers: places in mm, and where the scanner was and sat (mm, tenths of a degree)."""
+    return (s.pts * 1000).clip(-32000, 32000).round().astype(np.int16), np.array([s.eye[0] * 1000, s.eye[1] * 1000, s.sits[0] * 10, s.sits[1]]).clip(-32000, 32000).round().astype(np.int16)
+
+
+def unpack_scan(pts, at):
+    return scans.Scan(pts / 1000.0, (at[0] / 1000.0, at[1] / 1000.0), (at[2] / 10.0, bool(at[3])))
 
 
 def small(img):
@@ -380,6 +391,8 @@ class Stitch(object):
                     v.at, v.what, v.spot, v.sure, v.hidden, v.cloud = [z[k] for k in ("at", "what", "spot", "sure", "hidden", "cloud")]
                     v.stuck = z["stuck"] if "stuck" in z.files else None
                     v.deep = z["deep"] if "deep" in z.files else None
+                    if "scan" in z.files:
+                        v.scan = unpack_scan(z["scan"], z["scan_at"])
                     if "floor" in z.files:
                         v.ground = z["floor"].tobytes(), z["seen"].tobytes()
                 if v.jpeg or v.ground:
@@ -432,6 +445,8 @@ class Stitch(object):
             out["stuck"] = v.stuck
         if v.deep is not None:
             out["deep"] = v.deep
+        if v.scan is not None:
+            out["scan"], out["scan_at"] = pack_scan(v.scan)
         if v.ground is not None:
             out["floor"], out["seen"] = [np.frombuffer(g, np.uint8) for g in v.ground]
         return out
@@ -792,8 +807,55 @@ class Stitch(object):
                 out.append((d / far + a / turn, v))
         return [v for _, v in sorted(out, key=lambda o: o[0])]
 
-    def place(self, v, pose, err=0.3, herr=0.2):
-        """Where v was really taken, by what is on the map already: (pose, error, error of the heading) or None. Adds nothing."""
+    def by_scans(self, scan, pose, err, herr, most=4):
+        """[(view, (pose from it, information, "laser"))]: what the laser scanner says about the way from views nearby to this pose. Which
+        way they look doesn't matter, the scanner looks all around."""
+        if scan is None:
+            return []
+        near = sorted(((math.hypot(a.pose[0] - pose[0], a.pose[1] - pose[1]) + 0.2 * abs(turned(a.pose[2] - pose[2])), i, a) for i, a in enumerate(self.views)
+                       if a.scan is not None and math.hypot(a.pose[0] - pose[0], a.pose[1] - pose[1]) < scans.FAR_M), key=lambda n: n[:2])
+        pick = near[:most]
+        old = [n for n in near[most:] if n[0] < 2.0]        # and one from long ago, so that errors don't add up from view to view
+        if old:
+            pick.append(min(old, key=lambda n: n[1]))
+        out, way, turn = [], 0.05 + 3 * err, 0.05 + 3 * herr
+        for _, _, a in pick:
+            got = scans.match(a.scan, scan, sub(a.pose, pose), way, turn)
+            if got is None or scans.held(got[1])[0] > scans.WEAK_M:
+                continue
+            if not out:
+                pose, way, turn = add(a.pose, got[0]), 0.2, 0.12
+            out.append((a, (got[0], got[1], "laser")))
+        return out
+
+    def place_scan(self, scan, pose, err, herr):
+        """Where he stood at this scan, by the scans on the map: (pose, error, error of the heading) or None."""
+        got = self.by_scans(scan, pose, err, herr, 2)[:2]
+        if not got:
+            return None
+        a, link = got[0]
+        at = add(a.pose, link[0])
+        for b, l in got[1:]:
+            d = sub(at, add(b.pose, l[0]))
+            if math.hypot(d[0], d[1]) < 0.15 and abs(d[2]) < 0.05:
+                at = add(at, (d[0] / 2, d[1] / 2, d[2] / 2))
+        off = scans.held(link[1])
+        return at, off[0] + 0.01, off[1] + 0.003
+
+    def forget_scans(self):
+        """The scanner sat otherwise than was said: what it seemed to show is wrong."""
+        with self.lock:
+            for v in self.views:
+                v.scan = None
+            self.links = [l for l in self.links if l[4] != "laser"]
+        self.save(True)
+
+    def place(self, v, pose, err=0.3, herr=0.2, laser=True):
+        """Where v was really taken, by what is on the map already: (pose, error, error of the heading) or None. Adds nothing.
+        laser: the scanner may tell too. It knows a shape again, not a place, so not when he may stand anywhere."""
+        got = self.place_scan(v.scan, pose, err, herr) if laser else None
+        if got is not None:
+            return got
         for a in self.near_views(pose, 1.2, 0.7)[:3]:
             got = self.fit(a, v, sub(a.pose, pose), err < 0.35)
             if got is None:
@@ -840,6 +902,10 @@ class Stitch(object):
                 a, link, _ = max(spins, key=lambda s: s[1][1][2, 2])
                 if link[1][2, 2] > 0.04 ** -2:
                     pose = add(a.pose, link[0])
+        lasers = self.by_scans(v.scan, pose, err, herr)
+        if lasers:
+            pose = add(lasers[0][0].pose, lasers[0][1][0])
+            err, herr = min(err, 0.05), min(herr, 0.02)
         before = before if before in self.views else None
         close = [a for a in self.near_views(pose, 2.2, 1.0) if a is not before][:4]
         for a in ([before] if before else []) + close:
@@ -863,8 +929,15 @@ class Stitch(object):
                 got = self.across(a, v)
                 if got:
                     links.append((a, got))
+        if lasers:                              # what looks alike in two photos needn't be the same thing. The shape of the room decides
+            def off(a, got):
+                d = sub(pose, add(a.pose, got[0]))
+                return math.hypot(d[0], d[1]) > 0.2 or abs(d[2]) > 0.08
+            links = [l for l in links if not off(*l)]
         with self.lock:
             v.n, v.pose = new_id(), tuple(pose)
+            for a, got in lasers:
+                self.links.append((a.n, v.n) + got)
             for a, got in links:
                 self.links.append((a.n, v.n, got[0], got[1], got[2]))
             # What the wheels and eyes.py say. Also the only link where a floor is plain and nothing stands about.
@@ -1184,10 +1257,13 @@ class Stitch(object):
             links = [l for l in self.links if l[0] in by and l[1] in by]
         gone = lambda: stop() or self.key is not key
         out = []
-        real = set(l[:2] for l in links if l[4] != "moves")
+        real = set(l[:2] for l in links if l[4] not in ("moves", "laser"))
         for a, b, p, info, how in links:
             if gone():
                 return False
+            if how == "laser":                  # the cameras have nothing to do with it
+                out.append((a, b, p, info, how))
+                continue
             if how == "moves" and (a, b) not in real:       # perhaps the pictures tell more now
                 got = self.fit(by[a], by[b], p, True)
                 if got is not None and math.hypot(got[0][0] - p[0], got[0][1] - p[1]) < 0.4 and abs(turned(got[0][2] - p[2])) < 0.3:

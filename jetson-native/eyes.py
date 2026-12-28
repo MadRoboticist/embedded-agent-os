@@ -337,6 +337,7 @@ class Eyes(object):
         self._taken, self._at, self._way = (0.0, 0.0, 0.0), 0.0, True
         self._new, self._breaks = False, 0      # whether a picture was measured since the last take(), and the breaks until then
         self._shot = None       # the newest picture, and where it was taken
+        self._plain = None      # the same and when, whether or not it told how he moved
         self.busy_ms = 0.0
         self.level = level.Level()      # measures how far down this camera points, as long as somebody wants to know
         self.measure_level = True
@@ -406,7 +407,7 @@ class Eyes(object):
             color = img
             if img.ndim == 3:
                 img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            self._shot = None
+            self._shot, self._plain = None, (color, time.monotonic())
             if self.measure_level:
                 self.level.feed(img, simulator.mount(self.back)["fov"], self.m.stuck)
             if self.m.feed(img):
@@ -423,6 +424,11 @@ class Eyes(object):
             x0, y0, h0 = self._taken
             dx, dy, side = x - x0, y - y0, -1 if self.back else 1
             return img, (side * (dx * math.cos(h0) - dy * math.sin(h0)), side * (dx * math.sin(h0) + dy * math.cos(h0)), h - h0), self.m.stuck
+
+    def newest(self):
+        """(picture, when, parts of it that show himself) of the newest one that was looked at, or None. For who knows his moves otherwise."""
+        with self._lock:
+            return self._plain + (self.m.stuck,) if self._plain and time.monotonic() - self._plain[1] < GAP_S else None
 
     def waiting(self):
         """Nothing new since the last take(), but the next picture will tell what happened since then."""

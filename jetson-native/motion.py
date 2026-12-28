@@ -161,7 +161,8 @@ class Motion(object):
     # ------------------------------------------------------------- one step
 
     def step(self, told, seen, dt, waiting=False):
-        """told: (x, y, dial) or None. seen: (right, forward, turn, whether forward was seen) or None, since it was last not waiting.
+        """told: (x, y, dial) or None. seen: (right, forward, turn, whether forward was seen) or None, since it was last not waiting. If a
+        fifth says how exact that is, as shares of the way and the turn, it comes from the laser scanner (scans.py).
         waiting: the cameras will tell with the next picture. Until then the wheels carry on, and that picture corrects all of it.
         Returns (right, forward, turn, how far that may be off: way and turn, whether the cameras saw the way)."""
         x = y = 0.0
@@ -194,22 +195,28 @@ class Motion(object):
         self.open, self._wait = (0.0, 0.0, 0.0), 0.0
         way, turn = wheels[1], wheels[2]
         (ww, wt), (cw, ct) = self.off["wheels"], self.off["cameras"]
+        laser = bool(seen and len(seen) > 4)
+        if laser:
+            cw, ct = seen[4]
         most, spin = max(abs(way), abs(seen[1]) if seen else 0), max(abs(turn), abs(seen[2]) if seen else 0)
         sw, st = ww * most + 0.02 * spin + 1e-4, wt * spin + 0.05 * most + 1e-4       # of the wheels
         side, ahead, about = wheels
         by_camera = bool(seen and seen[3])
-        if seen and (told and self._too_far(seen[2], turn, 0.15) or abs(seen[2]) > 0.1 + 2.5 * dt):
+        if laser:                       # it has made sure already that all fits
+            if abs(seen[2]) > 0.2 + 3.0 * dt or math.hypot(seen[0], seen[1]) > 0.2 + 2.0 * dt:
+                seen, by_camera, laser = None, False, False
+        elif seen and (told and self._too_far(seen[2], turn, 0.15) or abs(seen[2]) > 0.1 + 2.5 * dt):
             seen, by_camera = None, False
         elif by_camera and (told and self._too_far(seen[1], way, 0.08) or abs(seen[1]) > 0.1 + 1.5 * dt):
             by_camera = False               # one odd pair of pictures must not throw him across the room
         if self.creep is not None:
             st = max(st, 0.5 * spin)            # so slowly, what the stick does says next to nothing
         if seen:
-            s = ct * (abs(seen[2]) + 0.2 * spin) + 0.02 * most + 1e-4       # standing still is what they see best
+            s = ct * (abs(seen[2]) + 0.2 * spin) + (0.004 if laser else 0.02) * most + 1e-4       # standing still is what they see best
             g = st * st / (st * st + s * s)
             about, st = turn + g * (seen[2] - turn), st * s / math.hypot(st, s)
             if by_camera:
-                s = cw * (abs(seen[1]) + 0.2 * most) + 0.02 * spin + 1e-4
+                s = cw * (abs(seen[1]) + 0.2 * most) + (0.005 if laser else 0.02) * spin + 1e-4
                 g = sw * sw / (sw * sw + s * s)
                 side, ahead, sw = side + g * (seen[0] - side), ahead + g * (seen[1] - ahead), sw * s / math.hypot(sw, s)
             else:
@@ -222,8 +229,8 @@ class Motion(object):
             self.path_seen = add(self.path_seen, self._from(before, (seen[0] if by_camera else side, seen[1] if by_camera else ahead, seen[2] if seen else turn)))
             self.path_both = add(self.path_both, rest)
             self.steps += 1
-            self.unseen[0] += not by_camera
-            self.unseen[1] += not seen
+            self.unseen[0] += not by_camera or laser        # by the cameras, that is
+            self.unseen[1] += not seen or laser
         return rest + (sw, st, by_camera)
 
     @staticmethod

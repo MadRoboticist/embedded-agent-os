@@ -33,7 +33,7 @@ class World(object):
         self.x = self.y = self.h = self.v = self.w = 0.0
         self.rest, self.pushed = 9.0, 0.0          # his brake closes at a stop, and takes a moment to open
         self.told, self.at, self.stuck, self.person = (0, 0, 0), time.monotonic(), False, None
-        self.lock = threading.Lock()
+        self.lock, self.truth = threading.Lock(), {}
         self.frame, self.dark, self.quit = (0, None), False, False
         threading.Thread(target=self.see, daemon=True).start()
 
@@ -64,9 +64,17 @@ class World(object):
         while not self.quit:
             n += 1
             self.go()
-            img = np.zeros((480, 640), np.uint8) if self.dark else room.picture(self.x, self.y, self.h, person=self.person)
-            self.frame = n, cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+            at = self.x, self.y, self.h
+            img = cv2.cvtColor(np.zeros((480, 640), np.uint8) if self.dark else room.picture(*at, person=self.person), cv2.COLOR_GRAY2BGR)
+            self.note(img, at)
+            self.frame = n, img
             time.sleep(0.03)
+
+    def note(self, img, at):
+        """Where a picture was really taken: truth[id(picture)]. The picture is kept, so that no other one gets its id."""
+        self.truth[id(img)] = at, img
+        for k in list(self.truth)[:-300]:
+            self.truth.pop(k, None)
 
     def inside(self):
         """The thing that he stands in, if any."""
