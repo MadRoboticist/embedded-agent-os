@@ -18,6 +18,7 @@ import time
 import threading
 
 import motion_priority
+import rest
 
 WEIGHTS_ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", "~/ssd-weights"))
 ENGINE_PATH = os.environ.get("DETECTOR_ENGINE", os.path.join(WEIGHTS_ROOT, "vision", "detector.engine"))
@@ -501,6 +502,12 @@ class VisionSystem(object):
             self.detector_status = "YOLO disabled (VLM vision mode)"
         self._threads = threads
 
+    def woken(self):
+        """He slept: open the cameras again now."""
+        self._wake.set()
+        if self.second is not None:
+            self.second._wake.set()
+
     def _release_cap(self, cap):
         """Release cap exactly once, even if stop() races with the capture thread."""
         if cap is None:
@@ -636,6 +643,15 @@ class VisionSystem(object):
                 self._release_cap(cap)
                 cap = None
                 self._no_picture()
+            if rest.asleep():
+                if cap is not None:
+                    self._release_cap(cap)
+                    cap = None
+                self._no_picture()
+                self.camera_error = rest.NOTE
+                self._wake.wait(1.0)
+                self._wake.clear()
+                continue
             if cap is None:
                 self._switch = False
                 self._wake.clear()
@@ -869,7 +885,7 @@ class SecondCamera(object):
     def _wanted(self):
         """The camera to use now, or None."""
         main = self.main
-        if self.set["camera"] == "off" or not main.running:
+        if self.set["camera"] == "off" or not main.running or rest.asleep():
             return None
         if main.choice is None and not main.camera_ok:
             return None                 # the main view is still looking for one, it comes first

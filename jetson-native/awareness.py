@@ -30,6 +30,7 @@ import sight
 import motion
 import motion_priority
 import relief
+import rest
 import simulator
 import steering
 import stitch
@@ -462,6 +463,11 @@ class Awareness(object):
             if len(self._missed) >= 4:
                 self.unsure, self._misses, self._missed, self._since = True, 0, [], None
 
+    def woken(self):
+        """His cameras were off for a while. Somebody may have pushed him, so his place counts once he has seen something there that he knows."""
+        if self.stitch is not None and self.stitch.views:
+            self.unsure, self._misses, self._missed, self._since = True, 0, [], None
+
     def _linked(self, v, beside, cam):
         """The same for a view that was just kept: does anything that he saw from close by show the same?"""
         st = self.stitch
@@ -784,7 +790,7 @@ class Awareness(object):
             self.note = "His map is put together with the better numbers."
             return
         n = sum(l[4] == "landmarks" for l in st.links)
-        if n < self._fits + 25 or self._clock() - self._still_since < 20:
+        if rest.asleep() or n < self._fits + 25 or self._clock() - self._still_since < 20:
             return
         self._fits = n
         for back in (False, True):
@@ -814,7 +820,7 @@ class Awareness(object):
             try:
                 still = self._clock() - self._still_since > 1.5
                 # after a move of his own the rest is held up for a while, but what he saw on the way should show
-                stop = lambda: self._stop.is_set() or trt_detector.needed() or motion_priority.held() and self._clock() - self._still_since < 1.5
+                stop = lambda: self._stop.is_set() or rest.asleep() or trt_detector.needed() or motion_priority.held() and self._clock() - self._still_since < 1.5
                 if self.stitch is None or self.m["lost"] or stop() or not relief.RELIEF.step(self.stitch, stop, still):
                     self._stop.wait(0.4)
             except Exception as e:

@@ -38,7 +38,7 @@ _CLEAR = re.compile(r"^all clear$")       # the words "emergency stop" only ever
 _HALT = re.compile(r"^(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right|it|everything"
                    r"|(?:your |the )?(?:wheels|arms)))?$")
 
-_RESUME = re.compile(r"^(?:resume|continue|carry on|restart|start again|you (?:can|may) (?:move|drive)(?: again)?|resume (?:control|moving|driving))$")
+_RESUME = re.compile(r"^(?:resume|continue|carry on|start again|you (?:can|may) (?:move|drive)(?: again)?|resume (?:control|moving|driving))$")
 
 # Control of the base. Not called "arm", because he has arms.
 _OF = r"(?: of (?:yourself|the (?:robot|base|wheels)))?"
@@ -308,6 +308,11 @@ HELP = [
     {"title": "Stopping", "rows": [
         ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop"],
         ["emergency stop", "Latches the E-stop. Needs no wake word"]]},
+    {"title": "Sleeping and switching off", "note": "Before he restarts or shuts down he waits 6 seconds. Say \"cancel\" or \"stop\" to keep him on.", "rows": [
+        ["go to sleep", "Cameras off. He only trains and listens for \"wake up\", nothing else. Stopping always works"],
+        ["wake up", "Driving him or writing to him wakes him too"],
+        ["restart", "His software and the base controller"], ["reboot", "The whole TX1. Also: \"restart the computer\""],
+        ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button"]]},
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
         ["drive forward at half speed, then turn right", ""], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
@@ -396,6 +401,15 @@ def custom_load():
         print("[robot] %s can't be read: %s" % (CUSTOM_PATH, e))
 
 
+_POWER = (          # the whole sentence must be one of these. "The robot" and "please" at the end are gone already, see _TAIL
+    ("poweroff", re.compile(r"^(?:shut ?(?:down|off)|power (?:down|off)|(?:shut|power|turn|switch) (?:yourself|the (?:tx1|t x one|computer|jetson)) (?:down|off)"
+                            r"|(?:shut|power) (?:down|off) (?:yourself|the(?: (?:tx1|t x one|computer|jetson))?))$")),
+    ("reboot", re.compile(r"^(?:reboot(?: (?:yourself|the(?: (?:tx1|t x one|computer|jetson))?))?|restart the (?:tx1|t x one|computer|jetson))$")),
+    ("restart", re.compile(r"^restart(?: (?:yourself|the|your (?:software|program)))?$")),
+    ("sleep", re.compile(r"^(?:sleep|go to (?:sleep|bed)|take a nap|sleep mode|go into sleep mode)$")),
+    ("wake", re.compile(r"^(?:wake|wake up|wake yourself up)$")),
+)
+
 _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slowly)*(?: the way)? around(?: slowly)?(?: here)? (?:and|to) (?:look|map|take (?:photos|pictures))(?: around)?(?: (?:it|this|here|(?:this|the) (?:place|room|spot|area|garage|shop)))?$"
                      r"|^(?:take a )?look (?:all )?around(?: you| yourself| here)?$|^(?:map|scan) (?:here|this|your surroundings|(?:this|the) (?:place|room|spot|area|garage|shop|house|yard))$"
                      r"|^(?:do|make|start) (?:a|the|your) (?:full |complete )?(?:circle|scan|look around)$")
@@ -403,8 +417,8 @@ _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slo
 
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"), or
-    "ask" for a motion request in words only translate() might understand.
+    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
+    "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
     if not text or text.startswith("/"):
@@ -436,6 +450,9 @@ def parse(text, custom=True):
         return {"cmd": "speed", "by": 3 if m.group(0).find("fast") >= 0 or "up" in m.group(0) else -3}
     if custom and core in CUSTOM:
         return parse(CUSTOM[core], False)
+    for what, words in _POWER:
+        if words.match(core):
+            return {"cmd": "power", "what": what}
     if _ONCE_AROUND.match(core):
         return {"cmd": "around"}
     steps = _plan(core)

@@ -17,6 +17,7 @@ import threading
 import time
 
 import motion_priority
+import rest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_NAME = "yolov5n"
@@ -922,13 +923,15 @@ def ram_ok_for_trt(mem_mb=None):
 def trt_should_pause(training, now=None, mem_mb=None):
     """Decide whether TRT should be paused. Returns (pause, reason).
 
-    - robot moving: always paused.
+    - robot moving or asleep: always paused.
     - not training: never paused by this policy.
     - training + idle user: pause so the trainer gets the RAM and CPU.
     - training + active user: keep TRT awake unless free RAM < AGENT_TRT_MIN_FREE_MB.
     """
     if needed():
         return False, ""
+    if rest.asleep():
+        return True, "asleep"
     if motion_priority.held():
         return True, "motion"
     if not training:

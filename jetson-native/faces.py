@@ -21,6 +21,7 @@ import time
 import urllib.request
 
 import face_net
+import rest
 from face_net import cv2, np
 
 DIR = os.path.join(os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights"), "faces")
@@ -774,7 +775,7 @@ class People(object):
         while not self._quit.is_set():
             pause = EVERY_S
             try:
-                if not self.set["on"]:
+                if not self.set["on"] or rest.asleep():
                     if self.nets is not None:
                         with self.net_lock:
                             self.nets = None

@@ -12,6 +12,7 @@ TX1 local agent web UI + API on port 8888.
   POST /api/index     switch active index or add a new one
   POST /api/models    save the Grok / Claude model picks (never calls them)
   POST /api/poweroff  the same, then switch the TX1 off
+  POST /api/sleep     {on}: put him to sleep or wake him, see rest.py
   POST /api/reboot    the same, then restart the TX1
   POST /api/restart   the same, then restart the base controller and the agent; the TX1 stays on
   POST /api/shutdown  Exit button: cancel training, stop llama-server, release camera, exit
@@ -71,6 +72,7 @@ import seek
 import simulator
 import awareness
 import relief
+import rest
 import around
 import drive_to
 import map_share
@@ -527,6 +529,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/restart":
             self._poweroff("restart")
             return
+        if path == "/api/sleep":
+            if "application/json" not in (self.headers.get("Content-Type") or ""):
+                self._json({"ok": False, "error": "JSON only"}, 415)
+            else:
+                said = go_to_sleep() if data.get("on") is True else wake_up()
+                self._json({"ok": True, "asleep": rest.asleep(), "message": said})
+            return
         if path == "/api/shutdown":
             self._shutdown()
             return
@@ -661,8 +670,12 @@ class Handler(BaseHTTPRequestHandler):
         """Answer the message here if it is about moving the robot. See robot_language.py."""
         svc = robot_service.SERVICE
         text = str(data.get("message") or data.get("text") or "")
-        reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
         api = data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")
+        reply, how = None if api else power_reply(text), "direct command"
+        if reply is None:
+            if rest.asleep() and not data.get("heard"):
+                wake_up()
+            reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
         if reply is None and faces.PEOPLE is not None and not api:
             reply, how = faces.PEOPLE.chat(text), "who is there"
         if reply is None and awareness.MAP is not None and not api:
@@ -768,9 +781,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._shutdown(reset_base=True, stand_still=True)
             else:
                 self._json(res)
-        elif not (update.service_can_power() or update.can_sudo()):
-            self._json({"ok": False, "error": "Twisty may not do this yet. Restart the TX1 once from its own screen (power symbol at the top right). "
-                        "After that this button works." if os.path.exists(update.UNIT) else "This needs your password. In a terminal run: sudo " + what})
+        elif power_why(what):
+            self._json({"ok": False, "error": power_why(what)})
         else:
             POWEROFF[0] = what
             self._shutdown(stand_still=True)
@@ -778,29 +790,7 @@ class Handler(BaseHTTPRequestHandler):
     def _shutdown(self, reset_base=False, stand_still=False):
         """Exit button: stop training, llama-server and the camera, then exit the agent.
         stand_still: first stop whatever moves him, also a joystick or Xbox that is pushed right now (E-stop)."""
-        svc, estop = robot_service.SERVICE, False
-        if stand_still and svc is not None:
-            estop = svc.others_moving() is not None
-            svc.stop_all(by_controls=True)
-        speech.stop()
-        robot_service.stop(reset_base)
-        drive_to.stop()
-        around.stop()
-        map_share.stop()
-        robolink.stop()
-        awareness.stop()
-        faces.stop()
-        try:
-            stopped = lora_trainer.cancel_all_processes(stop_llama=True)
-        except Exception as e:
-            stopped = {"error": str(e)}
-        cam = stop_camera()
-        if isinstance(stopped, dict):
-            stopped["camera_released"] = bool(cam)
-        SHUTTING_DOWN.set()
-        stopped_idle = stop_idle_watcher()
-        if isinstance(stopped, dict):
-            stopped["idle_watcher_stopped"] = bool(stopped_idle)
+        stopped, estop = stop_everything(reset_base, stand_still)
         self._json({
             "ok": True,
             "stopped": stopped,
@@ -1866,7 +1856,174 @@ def stop_camera():
         return False
 
 
+def stop_everything(reset_base=False, stand_still=False):
+    """Before he exits. Returns (what was stopped, whether the E-stop had to be set). See Handler._shutdown()."""
+    svc, estop = robot_service.SERVICE, False
+    if stand_still and svc is not None:
+        estop = svc.others_moving() is not None
+        svc.stop_all(by_controls=True)
+    speech.stop()
+    robot_service.stop(reset_base)
+    drive_to.stop()
+    around.stop()
+    map_share.stop()
+    robolink.stop()
+    awareness.stop()
+    faces.stop()
+    try:
+        stopped = lora_trainer.cancel_all_processes(stop_llama=True)
+    except Exception as e:
+        stopped = {"error": str(e)}
+    cam = stop_camera()
+    if isinstance(stopped, dict):
+        stopped["camera_released"] = bool(cam)
+    SHUTTING_DOWN.set()
+    stopped_idle = stop_idle_watcher()
+    if isinstance(stopped, dict):
+        stopped["idle_watcher_stopped"] = bool(stopped_idle)
+    return stopped, estop
+
+
 POWEROFF = [None]         # "poweroff" or "reboot": what the TX1 does once the agent has stopped
+
+
+def power_why(what):
+    """Why he can't do this: "restart" (himself), "reboot" or "poweroff" (the TX1). None if he can."""
+    if what == "restart":
+        return None if os.environ.get("AGENT_CAN_UPDATE") == "1" else update.request_restart()["error"]
+    if update.service_can_power() or update.can_sudo():
+        return None
+    return ("Twisty may not do this yet. Restart the TX1 once from its own screen (power symbol at the top right). After that it works."
+            if os.path.exists(update.UNIT) else "This needs your password. In a terminal run: sudo " + what)
+
+
+POWER_WAIT_S = 6.0        # said, not pressed: it may have been heard wrong, and nobody can talk him back on
+POWER_SAID = [None]       # what he does when that is over: [what]. A list of its own for each time, so that an old timer finds out
+POWER_WORDS = {"restart": ("restart", "on"), "reboot": ("restart the TX1", "on"), "poweroff": ("shut down", "on. After that only the power button or switching the power off and on wakes me")}
+POWER_LOCK = threading.Lock()
+
+
+def power_said(what):
+    """Somebody told him to restart or shut down. Returns the answer."""
+    why = power_why(what)
+    if why:
+        return why
+    if robot_service.SERVICE is not None:
+        robot_service.SERVICE.halt()
+    mine = [what]
+    with POWER_LOCK:
+        POWER_SAID[0] = mine
+    t = threading.Timer(POWER_WAIT_S, _power_now, (mine,))
+    t.daemon = True
+    t.start()
+    return "I %s in %d seconds. Say \"cancel\" to keep me %s." % (POWER_WORDS[what][0], POWER_WAIT_S, POWER_WORDS[what][1])
+
+
+def power_cancel():
+    """Whether there was something to cancel."""
+    with POWER_LOCK:
+        was, POWER_SAID[0] = POWER_SAID[0], None
+    return was is not None
+
+
+def _power_now(mine):
+    with POWER_LOCK:
+        if POWER_SAID[0] is not mine:
+            return
+        POWER_SAID[0] = None
+    what = mine[0]
+    if what == "restart":
+        res = update.request_restart()
+        if not res["ok"]:
+            conversation_store.append_assistant(None, res["error"], {"source": "robot base", "index": "robot_control"})
+            return
+    else:
+        POWEROFF[0] = what
+    try:
+        stop_everything(reset_base=what == "restart", stand_still=True)
+    except Exception as e:
+        print("[power] stopping: %r" % e)
+    schedule_exit(SERVER)
+
+
+REST_LOCK = threading.Lock()
+
+
+def go_to_sleep():
+    """See rest.py. Returns the answer."""
+    svc = robot_service.SERVICE
+    if svc is not None and svc.others_moving():
+        return "Somebody is driving me with the %s, so I stay awake." % robot_service.WHO[svc.others_moving()]
+    with REST_LOCK:
+        if not rest.asleep():
+            ROBOT_PENDING[0] = None
+            drive_to.stop()
+            around.stop()
+            if svc is not None:
+                svc.halt()
+                if ((svc.status().get("stat") or {}).get("autonomy")):
+                    svc.disarm()
+            rest.sleep()
+            t = threading.Thread(target=_sleeping, name="sleep")
+            t.daemon = True
+            t.start()
+    lis = speech.LISTENER
+    hears = lis is not None and lis.on and lis.mic
+    return "Good night. My cameras are off and I go on training. " + \
+        ("I only listen for \"%s, wake up\" now." % lis.wake.capitalize() if hears else "I have no microphone now, so wake me on this page, or drive me.") + \
+        ("" if agent_router.get_idle_auto_learn() or operator_queued() else " But nothing is queued, and learning in idle time is off on the Training tab.")
+
+
+def wake_up():
+    """Returns the answer."""
+    with REST_LOCK:
+        if not rest.asleep():
+            return "I'm awake."
+        rest.wake()
+        note_activity()
+        if VISION is not None:
+            VISION.woken()
+        if awareness.MAP is not None:
+            awareness.MAP.woken()
+    t = threading.Thread(target=note_user_input)     # training makes room. That can take seconds
+    t.daemon = True
+    t.start()
+    return "I'm awake. My cameras need a few seconds."
+
+
+def _sleeping():
+    """Until he wakes: makes room for training, and wakes him when somebody drives him or something moves him."""
+    try:
+        motion_priority.end_hold()
+        trt_detector.reset_user_activity()
+        LAST_ACTIVITY_TS[0] = 0.0
+        trt_detector.apply_trt_policy(True)
+        relief.NET.let_go()
+    except Exception as e:
+        print("[sleep] %r" % e)
+    while rest.asleep() and not SHUTTING_DOWN.is_set():
+        svc = robot_service.SERVICE
+        try:
+            by = svc.human_control() if svc is not None else None
+            if by and (max(abs(by["x"]), abs(by["y"])) > 10 or max(abs(by["left"]), abs(by["right"])) > 0.16) or svc is not None and svc.agent_moving():
+                wake_up()
+                return
+        except Exception as e:
+            print("[sleep] %r" % e)
+        time.sleep(0.2)
+
+
+def power_reply(text):
+    """The answer if this is about sleeping, waking, restarting or shutting down, else None. Written to him, anything else wakes him."""
+    cmd = robot_language.parse(text) or {}
+    if POWER_SAID[0] is not None and (cmd.get("cmd") in ("halt", "estop") or robot_language.answer(text) is False):
+        if power_cancel():
+            if cmd.get("cmd") == "estop":
+                return None                 # and that as well
+            return "OK, I stay on."
+    if cmd.get("cmd") != "power":
+        return None
+    return go_to_sleep() if cmd["what"] == "sleep" else wake_up() if cmd["what"] == "wake" else power_said(cmd["what"])
 
 
 def _exit_worker(server, delay):
@@ -2043,6 +2200,9 @@ SEEK_FRAME, SEEK_WHY = [None], [""]
 
 
 def robot_plan_waiting():
+    """Whether "cancel" means something now."""
+    if POWER_SAID[0] is not None:
+        return True
     p = ROBOT_PENDING[0]
     return p is not None and time.monotonic() < p[1]
 
@@ -2151,6 +2311,8 @@ def note_user_input(path=""):
 
 
 def note_activity():
+    if rest.asleep():
+        return                          # his answer "Good night" must not hold up training
     LAST_ACTIVITY_TS[0] = time.time()
 
 
@@ -2167,6 +2329,7 @@ def idle_status_fields():
     enabled = agent_router.get_idle_auto_learn()
     return {
         "idle_auto_learn": bool(enabled),
+        "asleep": rest.asleep(),
         "idle_last": idle_learning.last().get("text") or "",
         "page": page_version(),
         "faces_waiting": faces.PEOPLE.waiting() if faces.PEOPLE else 0,
@@ -2279,6 +2442,8 @@ def his_map(data=None):
     """The state of his map for the page, with the way that he is going."""
     data = data if isinstance(data, dict) else {}
     if data.get("action") == "go":
+        if rest.asleep() and data.get("do") != "stop":
+            wake_up()
         if data.get("do") == "around":
             drive_to.stop()
             why = around.AROUND.start() if around.AROUND else "It is not running."
@@ -2595,6 +2760,9 @@ def perception_tick(grab_frame=None, detect_fn=None):
         return "shutdown"
     if motion_priority.held():
         return "motion"
+    if rest.asleep():
+        trt_detector.apply_trt_policy(True)
+        return "asleep"
     if lora_trainer.training_busy():
         try:
             pol = trt_detector.apply_trt_policy(True)
@@ -2632,7 +2800,7 @@ def _perception_loop():
         except Exception:
             st = "error"
         period = 1.0 / perception_hz()
-        if st in ("training_paused", "no_frame", "error"):
+        if st in ("training_paused", "asleep", "no_frame", "error"):
             period = max(period, 1.5)
         wait = max(0.05, period - (time.time() - t0))
         PERCEPTION_STOP.wait(wait)

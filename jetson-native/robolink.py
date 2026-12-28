@@ -43,6 +43,7 @@ import drive_to
 import map_share
 import maps
 import robot_base
+import rest
 import robot_service
 import stitch
 import weight_index
@@ -878,7 +879,7 @@ class Mission(object):
 
     def _ready(self):
         w, d, svc = awareness.MAP, drive_to.DRIVE, robot_service.SERVICE
-        return bool(w and d and svc and d.state != "going" and w.trusted() and frames())
+        return bool(w and d and svc and not rest.asleep() and d.state != "going" and w.trusted() and frames())
 
     def round(self):
         """Tell the app how it goes, and do what it says. Returns how long to wait, None: until there is a mission. Raises Problem."""

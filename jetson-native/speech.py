@@ -14,6 +14,8 @@ motion, and it can be corrected or excluded from training on the chat message af
                      over. "stop" without the wake word does nothing
   "emergency stop"   without the wake word, always
 
+While he sleeps (rest.py), besides those two only "Twisty, wake up" counts.
+
 Each sentence is recognized twice: with the open vocabulary, and with only the words used in
 robot commands. The second is far better at commands and at hearing the wake word.
 
@@ -40,6 +42,7 @@ import time
 import urllib.request
 
 import chat_turns
+import rest
 import robot_language
 import wake_word
 import weight_index
@@ -63,6 +66,7 @@ MAX_FIXES = 500
 MAX_NAMES = 30
 
 # What command sentences are made of. The recognizer may recombine these words.
+# The last line is no commands: it is there so that these don't get heard as "shut down" or "reboot".
 PHRASES = """
 W stop|W drive forward for two seconds|W move forward three seconds|W go forward|W drive backward for one second
 W back up slowly|W go back|W turn left|W turn right for five seconds|W spin right|W drive forward at half speed
@@ -71,6 +75,8 @@ W move your left arm up|W move your right arm down|W test your wheels|W move you
 W wave your right arm|and then turn left|then turn right|and then back up|then wait two seconds|for four seconds
 for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
 W speed up|W resume|W take control|W all clear|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
+W shut down|W shut yourself down|W power off|W restart|W restart yourself|W reboot|W reboot yourself|W restart the computer|W go to sleep|W sleep|W wake up
+W shut up|W shut the door|W report|W remove it|W remember|W start|W are you asleep|W sit down|W what's up
 """
 
 _STOP = re.compile(r"\b(?:stop|halt|freeze|whoa)\b")
@@ -270,7 +276,15 @@ def post_chat(port, text, heard):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "speed", "resume", "halt", "take", "release", "clear")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "speed", "resume", "halt", "take", "release", "clear", "power")
+
+
+def _switches(text):
+    return (robot_language.parse(text) or {}).get("cmd") == "power"
+
+
+def _wakes(text):
+    return (robot_language.parse(text) or {}).get("what") == "wake"
 
 
 class Listener(object):
@@ -379,10 +393,16 @@ class Listener(object):
             self._attention = 0.0
             return None
         now = time.monotonic()
+        if rest.asleep():
+            return self._wake_up(text, command)
         attentive = now < self._attention
         clean = bool(command) and "[unk]" not in command
         c = wake_word.find(command, self.wake)
         c = c if c and c[2] else None
+        if clean:
+            alone = " ".join(c[1]) if c else command
+            if _switches(alone) and len(after.split()) > len(alone.split()) + 1:
+                clean = False           # "show me the town" is too long to have been "shut down"
         m = self._find(text, bool(c))
         if m:
             said = m[1]
@@ -458,6 +478,20 @@ class Listener(object):
             except queue.Full:
                 self.note = "Still busy with what you said before."
         return guess
+
+    def _wake_up(self, text, command):
+        """He sleeps: only the wake word with "wake up" counts. Nothing else is kept or shown."""
+        self._attention = 0.0
+        for got in (wake_word.find(command, self.wake), wake_word.find(text, self.wake, self.names.get(self.wake, ()))):
+            if got and _wakes(" ".join(got[1])):
+                self._did("sent", "wake up")
+                self.log("sent", text, "wake up", "wake up")
+                try:
+                    self._now.put_nowait(("wake up", text))
+                except queue.Full:
+                    pass
+                return "wake up"
+        return None
 
     def log(self, what, heard, guess, text):
         try:
@@ -557,7 +591,7 @@ class Listener(object):
         if item:
             item["age"] = round(time.monotonic() - item.pop("at"), 1)
         return {"on": self.on, "mic": self.mic, "level": self.level, "heard": self.heard, "note": self.note,
-                "state": self.state, "talking": self.talking, "result": self.result,
+                "state": self.state, "talking": "" if rest.asleep() else self.talking, "result": self.result, "asleep": rest.asleep(),
                 "ago": round(time.monotonic() - self._result_at, 1) if self.result else None,
                 "wake": self.wake, "take": robot_language.TAKE[0], "auto": self.auto, "item": item}
 

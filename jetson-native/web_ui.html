@@ -38,6 +38,8 @@ button.bad { background: #45232a; border-color: #8a3b48; }
 button.on { outline: 2px solid #9be7b5; }
 button.exit { background: #4a1f26; border-color: #a33b4a; color: #ffb3bd; margin-left: auto; }
 button:disabled, input:disabled, select:disabled { opacity: 0.45; cursor: default; }
+#sleepBar { display: none; margin: 8px; padding: 8px 12px; border-radius: 8px; background: #1b2430; border: 1px solid #3c5470; align-items: center; gap: 10px; }
+#sleepBar span { flex: 1; min-width: 0; }
 #exitBanner { display: none; margin: 8px; padding: 12px 14px; border-radius: 8px; background: #3a1c22; border: 1px solid #a33b4a; color: #ffd6db; font-weight: 600; text-align: center; }
 button[disabled] { opacity: 0.55; cursor: default; }
 .fb { flex-wrap: wrap; align-items: center; }
@@ -390,6 +392,7 @@ body.help-open .wrap { display: none; }
 }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
+<div id="sleepBar"><span id="sleepText"></span><button class="mini good" id="wakeBtn" onclick="sleepSet(false)">Wake up</button></div>
 <header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
 <div id="help">
   <div class="row" style="margin:0 0 4px;"><strong style="font-size:16px; flex:1;">Commands</strong><button class="mini" onclick="helpToggle(false)">Close</button></div>
@@ -808,6 +811,7 @@ body.help-open .wrap { display: none; }
     <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
       <button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button>
       <button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button>
+      <button class="mini" id="sleepBtn" onclick="sleepSet(true)" title="Cameras off. He only trains and listens for the wake-up phrase.">Sleep</button>
       <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
       <span class="small">Shut it down before you switch its power off.</span>
     </div>
@@ -1490,6 +1494,7 @@ function refresh() {
     trainingPageLoad();
     updateDot(s.updates);
     peopleDot(s.faces_waiting);
+    sleepShow(s.asleep);
     updateAuto(s.updates);
     if (s.context_messages != null) setContextPill(s.context_messages);
     updateTrainStrip(s.training);
@@ -1906,6 +1911,21 @@ function powerOff() {
     if (!res.ok) { alert(res.error || 'Could not shut down.'); return; }
     off();
   }).catch(function(e) { alert('No answer from the TX1, so it may not be shutting down: ' + e); });
+}
+
+// Asleep he only trains and listens for the wake-up phrase (rest.py)
+var sleepName = '';
+function sleepShow(on) {
+  document.getElementById('sleepBar').style.display = on ? 'flex' : 'none';
+  document.getElementById('sleepBtn').disabled = !!on;
+  document.getElementById('sleepText').innerText = 'He sleeps and trains.' + (sleepName ? ' Say \u201c' + sleepName + ', wake up\u201d, or press' : ' To wake him, press');
+}
+function sleepSet(on) {
+  postJSON('/api/sleep', {on: on}).then(function(res) {
+    if (!res.ok) { alert(res.error || 'That did not work.'); return; }
+    sleepShow(res.asleep);
+    if (on && !res.asleep) alert(res.message);
+  }).catch(function(e) { alert('Could not reach the robot: ' + e); });
 }
 
 // Memory of the TX1 (memory_use.py)
@@ -4352,6 +4372,7 @@ function voiceStatus(s) {
   if (s.note) return 'Voice: ' + s.note;
   if (s.state === 'loading') return 'Voice: getting ready...';
   if (s.state !== 'listening') return 'Voice: starting...';
+  if (s.asleep) return 'Asleep. He only listens for \u201c' + name + ', wake up\u201d';
   if (s.talking) return 'Hearing: ' + s.talking + '...';
   if (s.result && s.ago < 20) {
     if (s.result === 'ignored') return 'Heard ' + q + '\u2013 ignored, it did not start with ' + name + '.';
@@ -4371,6 +4392,7 @@ function speechPoll() {
     document.getElementById('speechNone').style.display = s.mic ? 'none' : '';
     document.getElementById('voiceLine').style.display = s.mic ? 'flex' : 'none';
     voiceItem(s.item || null);
+    sleepName = s.mic && s.on && s.wake ? s.wake.charAt(0).toUpperCase() + s.wake.slice(1) : '';
     if (!s.mic) return;
     document.getElementById('speechOn').checked = s.on;
     document.getElementById('speechCheck').checked = !s.auto;
