@@ -917,6 +917,86 @@ class Stitch(object):
 
     # ------------------------------------------------------------- the camera itself
 
+    def tilt_of_turn(self, back, among):
+        """How far down a camera points, from the views in among, between which he only turned on the spot: (degrees, how far off that may
+        be) or None. A landmark then moves on a curve that depends on the tilt alone. Nothing has to be known of how far away it is
+        (that is worked out for each), of the floor or of the height, and the tilt believed so far doesn't matter much."""
+        with self.lock:
+            views = [v for v in self.views if v.n in among and v.back == back and v.jpeg and v.cam is None][-12:]
+        if len(views) < 5:
+            return None
+        sets = []
+        for i, a in enumerate(views):
+            for b in views[i + 1:i + 4]:
+                got = self.spun(a, b)
+                if got is None or not 0.12 < abs(got[0]) < 0.7:
+                    continue
+                p, q, _ = self._exact(a, b)
+                on = np.abs(p - q).max(1) > 3.0             # not his own arms
+                if on.sum() >= 30:
+                    sets.append((p[on], q[on], got[0]))
+        if len(sets) < 5:
+            return None
+        mount, (h, w) = self.mount(back), views[0].size
+        one = self._tilt_from(sets, mount, w, h)
+        parts = [self._tilt_from(sets[k::2], mount, w, h) for k in (0, 1)]          # both halves must say the same
+        if one is None or None in parts or one[1] > 1.5:
+            return None
+        off = abs(parts[0][0] - parts[1][0])
+        return (one[0], off) if off < 2.0 and abs(one[0]) < 50 else None
+
+    @staticmethod
+    def _tilt_from(sets, mount, w, h):
+        """(tilt, how many pixels the better half is off) for pairs of pictures: [(places in one, places in the other, turn between them)]"""
+        f, ahead = w / 2.0 / math.tan(math.radians(mount["fov"]) / 2), mount["ahead"]
+
+        def rays(p, tilt, lean):
+            x, y = (p[:, 0] - w / 2.0) / f, (p[:, 1] - h / 2.0) / f
+            x, y = x * math.cos(lean) - y * math.sin(lean), x * math.sin(lean) + y * math.cos(lean)
+            return np.stack([x, math.cos(tilt) - y * math.sin(tilt), -math.sin(tilt) - y * math.cos(tilt)], 1)
+
+        def off(k, tilt, lean, turn):
+            """What remains between the places in the second picture and those that the first one lets him expect."""
+            a, b, _ = sets[k]
+            c, s = math.cos(turn), math.sin(turn)
+            seen = lambda r: np.stack([r[:, 0] * c - r[:, 1] * s, r[:, 0] * s + r[:, 1] * c, r[:, 2]], 1)      # as he sees it after the turn
+
+            def place(r):
+                z = r[:, 1] * math.cos(tilt) - r[:, 2] * math.sin(tilt)
+                x, y = r[:, 0] / z, (-r[:, 1] * math.sin(tilt) - r[:, 2] * math.cos(tilt)) / z
+                return np.stack([x * math.cos(lean) + y * math.sin(lean), -x * math.sin(lean) + y * math.cos(lean)], 1) * f + (w / 2.0, h / 2.0)
+            ray = rays(a, tilt, lean)
+            ray = ray / np.linalg.norm(ray, axis=1)[:, None]
+            step = np.array([[ahead * s, ahead * (c - 1), 0.0]])               # the camera swings around his axle
+            far = place(seen(ray))
+            by = (place(seen(ray - 0.05 * step)) - far) / 0.05                  # for each 1 / distance
+            near = np.clip((by * (b - far)).sum(1) / np.maximum((by ** 2).sum(1), 1e-6), 0, 2.5)
+            return b - far - near[:, None] * by
+        best = None
+        for begin in (0.0, 0.35, -0.2):
+            p = np.array([begin, 0.0] + [t for _, _, t in sets])
+            for r in range(14):
+                hh, g, cost = np.eye(len(p)) * 1e-3, np.zeros(len(p)), []
+                cap = 12.0 if r < 4 else 5.0 if r < 8 else 2.5
+                for k in range(len(sets)):
+                    at = (0, 1, 2 + k)
+                    e = off(k, *p[list(at)])
+                    n = np.hypot(e[:, 0], e[:, 1])
+                    cost.append(np.median(n))
+                    m = 1.0 / (1.0 + (n / (cap / 2)) ** 2) ** 2
+                    j = np.stack([(off(k, *(p[list(at)] + d)) - e) / 1e-4 for d in np.eye(3) * 1e-4], 2)
+                    hh[np.ix_(at, at)] += np.einsum("n,nij,nik->jk", m, j, j)
+                    g[list(at)] -= np.einsum("n,nij,ni->j", m, j, e)
+                step = np.clip(np.linalg.solve(hh, g), -0.2, 0.2)
+                p = p + step
+                if abs(p[0]) > 1.0 or abs(p[1]) > 0.4 or not np.isfinite(p).all():
+                    break
+            else:
+                c = float(np.median(cost))
+                if best is None or c < best[1]:
+                    best = math.degrees(p[0]), c
+        return best
+
     def misfits(self, mount, pairs):
         """The energy of pairs of pictures if the camera sat like this: how badly the details of both fit together at best."""
         all_ = []
@@ -1003,7 +1083,12 @@ class Stitch(object):
                 got = self.fit(by[a], by[b], p, True)
                 if got is not None and math.hypot(got[0][0] - p[0], got[0][1] - p[1]) < 0.4 and abs(turned(got[0][2] - p[2])) < 0.3:
                     out.append((a, b) + got)
-            if how != "moves":
+            if how == "landmarks" and p[0] == p[1] == 0.0:             # he had only turned
+                got = self.spun(by[a], by[b])
+                if got is None:
+                    continue                    # it was measured with the wrong numbers, and doesn't hold with the right ones
+                p, info = (0.0, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2])
+            elif how != "moves":
                 got = self.fit(by[a], by[b], p, True)
                 if got is None:
                     continue

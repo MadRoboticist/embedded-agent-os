@@ -115,7 +115,7 @@ class Around(object):
                     self._token, self.ended = None, self._clock()
                     self.note = note or "Stopped after %d of about %d stops." % (self.stops, round(360 / STEP))
         if mine and note:
-            self.tell(note)
+            self.tell(" ".join([note] + w.told_level))
 
     def _ended(self, svc):
         why = svc.why_blocked()
@@ -177,6 +177,7 @@ class Around(object):
     def _go(self, svc, w, token):
         where = w.m["map"]
         self._round = []
+        w._leveled, w.told_level = {}, []
         w.survey = {"seen": {}, "done": True, "round": self._round}        # until he stands he takes no photos
         had = set(v.n for v in w.stitch.views)
         first = self._look(svc, w, token)

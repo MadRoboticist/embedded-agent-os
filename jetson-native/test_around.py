@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, wild, care, two."""
+"""Once around with photos: everything is real but the Mega, the wheels and the room, see test_drive_to.py. Parts: go, dim, wild, care, two, tilt."""
 import math
 import os
 import sys
@@ -31,11 +31,12 @@ if __name__ == "__main__":
     W.x, W.y, W.h = [float(v) for v in os.environ.get("AT", "0,-.3,.4").split(",")]
     svc = robot_service.SERVICE = robot_service.RobotService(td.Mega, lambda: "made up").start()
     count = [0]
+    LEAN = float(os.environ.get("LEAN", 9)) if part == "tilt" else None      # how far down the back camera really points; he believes 0
 
     def behind():
         count[0] += 1
-        return count[0], cv2.cvtColor(td.room.picture(W.x, W.y, W.h, mount=simulator.mount(True)), cv2.COLOR_GRAY2BGR)
-    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame, behind=behind if part == "two" else None)
+        return count[0], cv2.cvtColor(td.room.picture(W.x, W.y, W.h, mount=dict(simulator.mount(True), **({"tilt": LEAN} if LEAN is not None else {}))), cv2.COLOR_GRAY2BGR)
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame, behind=behind if part in ("two", "tilt") else None)
     m.told = lambda s: (time.monotonic(), []) if s is None else svc.told_since(s)
     drive_to.start(lambda: svc, lambda: awareness.MAP)
     said = []
@@ -86,6 +87,26 @@ if __name__ == "__main__":
         links = [l for l in m.stitch.links if l[4] == "landmarks"]
         check("they are fitted together all around", len(links) >= len(views), (len(links), len(views)))
         check("then he keeps photos while driving as before", m.survey is None)
+    if part == "tilt":                      # the back camera points further down than he thinks
+        check("a round begins", not a.start(), a.note)
+        ok = td.wait(lambda: abs(simulator.size("back_tilt") - LEAN) < 1.6 or not a.busy(), 200) and a.busy()
+        check("before he is halfway around he knows how far down it points", ok and a.stops < 18, (simulator.size("back_tilt"), a.stops, a.note))
+        ok = td.wait(lambda: not a.busy(), 280)
+        check("the round is closed", ok and a.closed, a.note)
+        check("he says so", len(said) == 1 and "back camera points %s" % ("down" if LEAN > 0 else "up") in said[0], said)
+        check("the front camera, which was right, stays as it was", abs(simulator.size("tilt") - simulator.mount(False)["tilt"]) < 1e-6 and abs(simulator.size("tilt") - 15) < 1.6, simulator.size("tilt"))
+        views = [v for v in m.stitch.views if v.n in true]
+        base = [v for v in views if not v.back][0]
+        off = [abs(math.degrees(stitch.turned((v.pose[2] - base.pose[2]) - (true[v.n][2] - true[base.n][2]) - (math.pi if v.back else 0)))) for v in views]
+        check("photos of both cameras lie where they were taken", sum(v.back for v in views) > 25 and max(off) < 4 and max(math.hypot(v.pose[0] - base.pose[0], v.pose[1] - base.pose[1]) for v in views) < 0.15, (len(views), sum(v.back for v in views), max(off)))
+        firm = set(n for l in m.stitch.links if l[4] == "landmarks" for n in l[:2])
+        check("and hold together by what they show", sum(v.n not in firm for v in views) <= 2, sum(v.n not in firm for v in views))
+        print("tilt", simulator.size("back_tilt"), "really", LEAN)
+        if os.environ.get("DEBUG"):
+            for v, o in zip(views, off):
+                if o > 2:
+                    print("OFF", v.n, "back" if v.back else "front", round(o, 1), "number", views.index(v), "pose", [round(p, 2) for p in v.pose], "true", [round(p, 2) for p in true[v.n]],
+                          [(l[0], l[1], l[4], [round(p, 2) for p in l[2]]) for l in m.stitch.links if v.n in l[:2]])
     if part == "two":                       # both cameras, at two places
         for f, t, s in ((0, 0, 0), (.7, 0, 2.4)):
             end = time.time() + s

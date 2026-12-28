@@ -188,6 +188,7 @@ class Awareness(object):
         self.like, self._unlike = None, set()       # another map that seems to show the same place; those of which a person said no
         self.seen_as, self.better = "", None        # how he last found his place; {"tilt", "fov", ...} that would fit his pictures better
         self._refit = False
+        self._leveled, self.told_level = {}, []     # how many photos of a round had been taken when the tilt was last looked at; what came of it
 
     def _empty(self):
         self.m = {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 0.05, "herr": 0.03}, "things": [], "walls": [], "wrong": [], "ratios": [],
@@ -779,6 +780,35 @@ class Awareness(object):
             return True
         return False
 
+    def _level_of_round(self):
+        """Turning on the spot shows how far down each camera points (stitch.py). If that is wrong he can't make out the floor in its
+        photos, and then nothing of them shows on his map. So it is looked at early in a round, and once more later on."""
+        job = self.survey
+        if job is None or not job["done"] or self.stitch is None:
+            return
+        for back in (False, True):
+            n = sum(v.back == back and v.n in job["round"] for v in list(self.stitch.views))
+            if n < self._leveled.get(back, 0) + (6 if not self._leveled.get(back) else 12):
+                continue
+            self._leveled[back] = n
+            got = self.stitch.tilt_of_turn(back, set(job["round"]))
+            key, was = "back_tilt" if back else "tilt", simulator.size("back_tilt" if back else "tilt")
+            if got is None or abs(got[0] - was) < 1.5 + got[1]:
+                continue
+            tilt = round(got[0] * 2) / 2.0
+            if simulator.request({"action": "set", "values": {key: tilt}}).get("error"):
+                continue
+            print("[awareness] turning showed %s: %.1f degrees, not %.1f" % (key, tilt, was))
+            for e in (EYES, BACK_EYES):
+                if e is not None and e.back == back:
+                    e.level.clear()
+            self.better = None
+            self.near.clear()
+            before = self.stitch.poses()
+            self.stitch.refit()
+            self._follow_views(before)
+            self.told_level.append("My %s camera points %s by %g\u00b0. I thought it was %g\u00b0 down. I use that now." % ("back" if back else "front", "down" if tilt >= 0 else "up", abs(tilt), was))
+
     def _check_camera(self):
         """Now and then, while he stands: would another tilt or angle of view fit better to what he saw?"""
         st = self.stitch
@@ -803,6 +833,7 @@ class Awareness(object):
         while not self._stop.wait(0.15):
             try:
                 self.stitch_now()
+                self._level_of_round()
                 if self._clock() - self._still_since > 1.0:
                     self.check_level((EYES, BACK_EYES))
                     if self._refit:
@@ -1450,7 +1481,7 @@ class Awareness(object):
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,
