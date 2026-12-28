@@ -301,6 +301,12 @@ def put_back(st):
                 v.pose = tuple(float(x) for x in stitch.add(was[n], stitch.sub(now[n], now[v.n])))
         here = set(now)
         st.links = [(a, b, tuple(p), np.array(i), k) for a, b, p, i, k in old["links"] if a in here and b in here] + [l for l in st.links if l[0] not in was or l[1] not in was]
+        for v in st.views if old.get("sizes") else []:      # rebuild.py: measured with another lens
+            if v.cam is None:
+                v.sure[:], v.cloud, v.shape = 0, v.cloud[:0], None
+    if old.get("sizes"):
+        import simulator
+        simulator.request({"action": "set", "values": old["sizes"]})
     keep(st, undo=None, spots=dict(kept(st).get("spots") or {}, tried=[]))
     _redrawn(st)
     return True

@@ -642,6 +642,8 @@ body.help-open .wrap { display: none; }
       <div class="small" style="margin:4px 0 8px;">For a good map: he turns a little, stops, takes a photo with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say "Twisty, look around".</div>
       <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
       <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
+      <div class="row"><button id="mapRebuild" onclick="mapPost({action: 'rebuild', do: mapState && mapState.stitch && mapState.stitch.building ? 'stop' : 'start'})">Put the photos together</button></div>
+      <div class="small" id="mapRebuildNote" style="margin:4px 0 8px;"></div>
       <div class="row"><button id="mapRestitch" onclick="mapPost({action: 'restitch'})">Ask API to re-stitch</button><button id="mapPutBack" style="display:none;" onclick="mapPost({action: 'restitch', do: 'back'})">Put it back as it was</button></div>
       <div class="small" id="mapRestitchNote" style="margin:4px 0 8px;"></div>
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
@@ -4794,6 +4796,15 @@ function simChoose(which) {
 }
 function mapOffline() { document.getElementById('mapNote').innerText = 'Could not reach the robot\u2019s computer.'; }
 function mapPost(o) { return postJSON('/api/awareness', o).then(function(st) { mapSig = ''; mapTake(st); return st; }).catch(mapOffline); }
+function mapRebuildTake(s) {
+  var b = s.building;
+  document.getElementById('mapRebuild').innerText = b ? 'Stop putting them together' : 'Put the photos together';
+  document.getElementById('mapRebuild').disabled = !!(b && b.stop) || !!s.asking;
+  document.getElementById('mapRebuildNote').innerText = b ? (b.part ? Math.round(100 * b.part) + '%: he ' : '') + b.what + '. You can close the page. He pauses it while he moves.'
+    : 'Works out from the pictures alone where each one was taken and how his cameras see, and lays his map out by that. He does it himself, nothing is sent to an API. Best after he turned around once with both cameras. It takes a while.'
+      + (s.engine ? '' : ' The first time he fetches the program for it (310 MB).');
+}
+
 function tripWords(st) {
   var t = st.trip;
   if (!t || !t[4]) return 'He was not told to drive since he started.';
@@ -4834,7 +4845,8 @@ function mapTake(st) {
   note.innerText = st.error || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
   document.getElementById('mapGo').disabled = st.busy;
   document.getElementById('mapRestitch').disabled = !!(st.stitch && st.stitch.asking);
-  document.getElementById('mapPutBack').disabled = !!(st.stitch && st.stitch.asking);
+  document.getElementById('mapPutBack').disabled = !!(st.stitch && (st.stitch.asking || st.stitch.building));
+  mapRebuildTake(st.stitch || {});
   document.getElementById('mapPutBack').style.display = st.stitch && st.stitch.undo ? '' : 'none';
   laserTake(st.laser);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';

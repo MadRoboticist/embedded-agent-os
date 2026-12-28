@@ -22,6 +22,8 @@ import re
 import threading
 import time
 
+import numpy as np
+
 import eyes
 import lidar
 import maps
@@ -30,6 +32,7 @@ import sight
 import motion
 import motion_priority
 import relief
+import rebuild
 import restitch
 import rest
 import simulator
@@ -194,6 +197,7 @@ class Awareness(object):
         self._naming = None                     # what the detector is asked about a photo, see name_views()
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
+        self.building = None                    # what rebuild() is at: {"part": 0..1, "what": words, "stop": whether it should}
 
     def _empty(self):
         self.m = {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 0.05, "herr": 0.03}, "things": [], "walls": [], "wrong": [], "ratios": [],
@@ -783,6 +787,8 @@ class Awareness(object):
 
     def check_level(self, cameras):
         """Take over how far down the cameras point as driving has shown it, see level.py. All that he measures begins with that."""
+        if exact() or self.building:
+            return False
         for e in cameras:
             got = e.level.result() if e is not None and e.measure_level else None
             if got is None:
@@ -810,7 +816,7 @@ class Awareness(object):
         st = self.stitch
         key = st.key if st is not None else None        # another one when the map is emptied or another one opened
         busy = lambda: self._stop.is_set() or self.stitch is not st or rest.asleep() or self.survey is not None or self.m["lost"] or self._clock() - self._still_since < 2.0 or st.key is not key
-        if st is None or busy() or self.busy or self._restitched or self._clock() < self._straight:
+        if st is None or busy() or self.busy or self._restitched or self.building or self._clock() < self._straight:
             return False
         rings = spots.rings(list(st.views), list(st.links))
         if not rings:
@@ -823,6 +829,9 @@ class Awareness(object):
         def save(**new):
             done.update(new)
             restitch.keep(st, spots=done)
+        if names[-1] not in learned and exact():        # rebuild.py knows it better than one turn can tell
+            save(believed=names)
+            return True
         if names[-1] not in learned:
             said_before, self.note = self.note, "He works out from the full turn how his cameras sit..."
             got = spots.learn(st, rings[-1], busy)
@@ -907,6 +916,8 @@ class Awareness(object):
     def _check_camera(self):
         """Now and then, while he stands: would another tilt or angle of view fit better to what he saw?"""
         st = self.stitch
+        if self.building:
+            return
         if self._refit:
             if self.survey is not None:
                 return
@@ -918,7 +929,7 @@ class Awareness(object):
             self.note = "His map is put together with the better numbers."
             return
         n = sum(l[4] == "landmarks" for l in st.links)
-        if rest.asleep() or n < self._fits + 25 or self._clock() - self._still_since < 20:
+        if exact() or rest.asleep() or n < self._fits + 25 or self._clock() - self._still_since < 20:
             return
         self._fits = n
         for back in (False, True):
@@ -1274,7 +1285,7 @@ class Awareness(object):
         """Show the API his photos and let it say which ones show the same spots, see restitch.py. Only when a person presses the button."""
         with self._lock:
             st = self.stitch
-            if self.asking or self._restitched:
+            if self.asking or self._restitched or self.building:
                 return "He is at it already."
             if self.survey is not None:
                 return "He is turning around and taking photos. Do this when he is done."
@@ -1310,6 +1321,87 @@ class Awareness(object):
         t.daemon = True
         t.start()
         return None
+
+    def rebuild(self, stop=False):
+        """Put the photos of this map together from the pictures alone, see rebuild.py. On him, no API. Only when a person presses the button."""
+        with self._lock:
+            if stop:
+                if self.building:
+                    self.building.update(stop=True, what="stops...")
+                return None
+            st = self.stitch
+            if self.building or self.asking or self._restitched or self._refit:
+                return "He is at it already."
+            if self.survey is not None:
+                return "He is turning around and taking photos. Do this when he is done."
+            if st is None or len(st.views) < rebuild.LEAST:
+                return "There are too few photos on this map. Let him turn around once first."
+            if relief._free_mb() < rebuild.FREE_MB:
+                return "Too little memory is free for that now. Try again when he isn't training."
+            self.building = job = {"part": 0.0, "what": "begins", "stop": False}
+
+        def say(part, what):
+            job.update(part=round(part, 2), what=what if not job["stop"] else "stops...")
+
+        def work():
+            key = st.key
+            stop = lambda: job["stop"] or self._stop.is_set() or self.stitch is not st or st.key is not key
+            try:
+                if rebuild.python() is None:
+                    rebuild.fetch(lambda what: say(0.0, what), stop)
+                got = rebuild.run(st, say, stop)
+                while self.survey is not None or self._clock() - self._still_since < 1.0:       # not under his wheels
+                    if stop():
+                        raise rebuild.Failed("")
+                    time.sleep(0.2)
+                self._rebuilt(st, got, stop)
+            except rebuild.Failed as e:
+                self.note = str(e) or "Stopped. His map is as it was."
+            except Exception as e:
+                print("[rebuild] %r" % e)
+                self.note = "Putting the photos together failed: %s" % str(e)[:160]
+            finally:
+                self.building = None
+        t = threading.Thread(target=work, name="awareness-rebuild")
+        t.daemon = True
+        t.start()
+        return None
+
+    def _rebuilt(self, st, got, stop):
+        """Take over what rebuild.run() found."""
+        with st.lock:
+            before = st.poses()
+            links = [[a, b, list(p), np.asarray(i).tolist(), k] for a, b, p, i, k in st.links]
+        new = dict((k, round(v, 2)) for k, v in got["sizes"].items())
+        shown = dict((f[0], f[3]) for f in simulator.FIELDS)
+        old = dict((k, simulator.size(k) / shown[k]) for k in new)
+        if stop():
+            raise rebuild.Failed("")
+        error = simulator.request({"action": "set", "values": new}).get("error")
+        if error:
+            raise rebuild.Failed("The numbers for his cameras could not be saved: %s" % error)
+        placed = rebuild.apply(st, got)
+        if not placed:
+            simulator.request({"action": "set", "values": old})
+            raise rebuild.Failed("The map was changed meanwhile, so it stays as it is. Try again.")
+        rings = spots.rings(list(st.views), list(st.links))
+        names = [r[0].n for r in rings]
+        sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw")] for b in (False, True)]
+        restitch.keep(st, undo={"poses": dict((str(n), list(p)) for n, p in before.items()), "links": links, "sizes": old},
+                      spots={"believed": names, "sits": sits, "tried": [[names[k], names[i], len(rings[k]), len(rings[i])] for i in range(len(rings)) for k in range(i)]})
+        for e in (EYES, BACK_EYES):
+            if e is not None:
+                e.level.clear()
+        self.better = None
+        self.near.clear()
+        with self._lock:
+            here = self._pose()
+            self._go_with_views(before)
+            self.m["pose"].update(zip("xyh", here))         # apply() leaves the newest photo, and so him, where it was
+        hidden, took = len(st.unplaced()), max(1, int(round(got["seconds"] / 60.0)))
+        self.note = ("He put %d of %d photos together from the pictures alone, in %d minute%s. His front camera sees %.0f\u00b0 and points down by %.0f\u00b0, the one behind %.0f\u00b0 and %.0f\u00b0."
+                     % (len(placed), got["asked"], took, "" if took == 1 else "s", new["fov"], new["tilt"], new["back_fov"], new["back_tilt"])
+                     + (" %d photo%s left out of the picture, because nothing shows where they belong." % (hidden, " is" if hidden == 1 else "s are") if hidden else ""))
 
     def _go_with_views(self, before):
         """All views were fitted together anew: he himself, and what is on his map, stay where they are beside the nearest ones."""
@@ -1685,7 +1777,7 @@ class Awareness(object):
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "asking": self.asking or bool(self._restitched), "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,
@@ -1706,6 +1798,11 @@ def one_move(front, back):
     if not way:
         return front[0], front[1], turn, False
     return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
+
+
+def exact():
+    """Whether the cameras were measured by rebuild.py: then nothing rougher changes that."""
+    return any(simulator.size(k) for k in ("lean", "bend", "back_lean", "back_bend"))
 
 
 ANGLES = {"tilt": 15, "fov": 60, "back_tilt": 0, "back_fov": 60, "back_yaw": 0}
@@ -1785,10 +1882,12 @@ def request(data=None):
     elif data.get("action") == "restitch":
         if data.get("do") != "back":
             error = MAP.restitch(data.get("provider"))
-        elif MAP.asking or MAP._restitched:
+        elif MAP.asking or MAP._restitched or MAP.building:
             error = "He is at it already."
         else:
             MAP._restitched = "back", MAP.m["map"]
+    elif data.get("action") == "rebuild":
+        error = MAP.rebuild(data.get("do") == "stop")
     elif data.get("action") == "laser":
         error = lidar.SCANNER.change(data) if lidar.SCANNER else "The laser scanner is not running."
     elif data.get("action") == "map":

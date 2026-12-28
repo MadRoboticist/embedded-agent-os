@@ -86,10 +86,20 @@ class Lens(object):
         self.ct, self.st, self.high, self.ahead, self.w, self.h = math.cos(t), math.sin(t), mount["camera"], mount["ahead"], w, h
         yaw = math.radians(mount.get("yaw") or 0.0)     # it looks this much to the right of where it should
         self.cy, self.sy, self.yaw = math.cos(yaw), math.sin(yaw), yaw
-        self.key = (round(yaw, 4), round(mount["fov"], 3), round(mount["tilt"], 3), round(mount["camera"], 3), round(mount["ahead"], 3), w, h)
+        lean, self.bend = math.radians(mount.get("lean") or 0.0), float(mount.get("bend") or 0.0)
+        self.cl, self.sl = math.cos(lean), math.sin(lean)
+        self.key = (round(yaw, 4), round(lean, 4), round(self.bend, 4), round(mount["fov"], 3), round(mount["tilt"], 3), round(mount["camera"], 3), round(mount["ahead"], 3), w, h)
 
     def rays(self, p):
         a, b = (p[:, 0] - self.w / 2.0) / self.f, (p[:, 1] - self.h / 2.0) / self.f
+        if self.bend:                           # a point at r from the middle is seen at r * (1 + bend * r * r)
+            seen = np.hypot(a, b)
+            r = seen.copy()
+            for _ in range(8):
+                r = np.clip(r - (r * (1 + self.bend * r * r) - seen) / np.maximum(1 + 3 * self.bend * r * r, 0.1), 0, 3)
+            k = np.where(seen > 1e-9, r / np.maximum(seen, 1e-9), 1.0)
+            a, b = a * k, b * k
+        a, b = a * self.cl - b * self.sl, a * self.sl + b * self.cl
         f = self.ct - b * self.st
         return np.stack([a * self.cy + f * self.sy, f * self.cy - a * self.sy, -self.st - b * self.ct], 1)
 
@@ -103,7 +113,13 @@ class Lens(object):
         r, f = r * self.cy - f * self.sy, r * self.sy + f * self.cy
         z = f * self.ct - u * self.st
         d = np.maximum(z, 0.05)
-        return np.stack([r / d * self.f + self.w / 2.0, (-f * self.st - u * self.ct) / d * self.f + self.h / 2.0], 1), z > 0.1
+        a, b, ok = r / d, (-f * self.st - u * self.ct) / d, z > 0.1
+        a, b = a * self.cl + b * self.sl, -a * self.sl + b * self.cl
+        if self.bend:
+            rr = a * a + b * b
+            ok &= 1 + 3 * self.bend * rr > 0.05         # beyond that the rule folds back into the picture
+            a, b = a * (1 + self.bend * rr), b * (1 + self.bend * rr)
+        return np.stack([a * self.f + self.w / 2.0, b * self.f + self.h / 2.0], 1), ok
 
     def floor(self, p):
         """Where these points of the picture are if they are on the floor; nan where they can't be."""

@@ -160,7 +160,7 @@ def tidy(using, most=KEEP):
 # ----------------------------------------------------------------- the file
 
 def _cam(c):
-    return {"height": round(c["camera"], 4), "tilt": round(c["tilt"], 3), "fov": round(c["fov"], 3), "ahead": round(c["ahead"], 4), "yaw": round(c.get("yaw") or 0.0, 3)}
+    return {"height": round(c["camera"], 4), "tilt": round(c["tilt"], 3), "fov": round(c["fov"], 3), "ahead": round(c["ahead"], 4), "yaw": round(c.get("yaw") or 0.0, 3), "lean": round(c.get("lean") or 0.0, 3), "bend": round(c.get("bend") or 0.0, 5)}
 
 
 def _moved_floor(move, picture):
@@ -257,7 +257,7 @@ def unpack(blob):
                 if v.n < 0 or len(v.pose) != 3:
                     raise ValueError("The map is damaged.")
                 c, v.size = d["camera"], tuple(int(_num(s, 4000)) for s in d["size"])
-                v.cam = {"camera": _num(c["height"], 5), "tilt": _num(c["tilt"], 90), "fov": _num(c["fov"], 179), "ahead": _num(c["ahead"], 5), "yaw": _num(c.get("yaw") or 0.0, 180), "back": False}
+                v.cam = {"camera": _num(c["height"], 5), "tilt": _num(c["tilt"], 90), "fov": _num(c["fov"], 179), "ahead": _num(c["ahead"], 5), "yaw": _num(c.get("yaw") or 0.0, 180), "lean": _num(c.get("lean") or 0.0, 90), "bend": _num(c.get("bend") or 0.0, 1), "back": False}
                 if v.cam["fov"] < 5 or v.cam["camera"] < 0.02 or min(v.size) < 50 or len(v.size) != 2:
                     raise ValueError("The map is damaged.")
                 with z.open("v/%d.npz" % v.n) as f:
