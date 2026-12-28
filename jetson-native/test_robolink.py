@@ -268,7 +268,7 @@ do("left_arm", action="shoulder_up")
 up = wait(lambda: mega.arms[0] < 128, 0.5) and mega.arms[1] == 128
 do("right_arm", action="shoulder_up")
 check("arms, the same way as on his page", up and wait(lambda: mega.arms[1] != 128, 0.5) and wait(lambda: mega.arms == (128, 128), 1.2), mega.arms)
-svc.run_plan([{"forward": 0.3, "turn": 0.0, "left": None, "right": None, "seconds": 5.0, "speed": None, "say": "x"}])
+svc.run_plan([{"forward": 0.3, "turn": 0.0, "left": None, "right": None, "seconds": 5.0, "dial": None, "say": "x"}])
 wait(svc.agent_moving, 1)
 do("drive", forward=0)
 check("a stop of somebody who didn't drive ends nothing", svc.agent_moving())

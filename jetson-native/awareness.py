@@ -182,8 +182,10 @@ class Awareness(object):
         if not maps.good_id(self.m.get("map")):
             self.m["map"], self._changed = maps.new(), True
         self.recheck = False
+        self.front = lambda: None       # (number, picture) of the first camera that gives one
+        self.raw = None                 # () -> [(picture, parts of him in it, back)] of the cameras now, whether or not they can tell how he moves
         self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
-                                        # "round": numbers of the views that he kept on this spot}
+                                        # "round": numbers of the views that he kept on this spot, "snap": photos from before, see snap()}
         self.stitch = stitch.Stitch(folder=maps.folder(self.m["map"])) if stitch.on() else None
         self._measured, self._looked_at, self._stitched, self._fits, self._elsewhere = [], 0.0, 0.0, 0, 0
         # After a start somebody may have carried him, so his place counts only once he has seen something there that he knows.
@@ -228,7 +230,8 @@ class Awareness(object):
                 gap = sum(p[0] for p in parts)
             waiting = bool(self.m["watch"] and self.waits and self.waits())
             got = self.seen() if self.seen and not waiting else None
-            told = any(c and max(abs(c[0]), abs(c[1])) > 6 for _, c in parts)
+            least = 6 if self.motion.creep is None else 0
+            told = any(c and max(abs(c[0]), abs(c[1])) > least for _, c in parts)
             if told:
                 if now - self._told_at > 3.0:
                     self.trip = [0.0, 0.0, 0.0, 0.0, 0, 0]
@@ -314,6 +317,25 @@ class Awareness(object):
             base = stitch.add(now, stitch.sub(self.motion.open, (0.0, 0.0, 0.0)))        # his place when the cameras last told something
             return [(img, stitch.add(base, rel), stuck, back) for img, rel, stuck, back in (self.shots() if self.shots else [])]
 
+    def snap(self):
+        """The photos of this moment, to be put on the map later: he turns on meanwhile. Goes into survey as "snap". None without a picture."""
+        with self._lock:
+            got = self._views_now()
+            now, odo, off, paths = self._moment
+        have = [s[3] for s in got]
+        got = got + [(img, now, stuck, back) for img, stuck, back in (self.raw() if self.raw else []) if back not in have]
+        if not got:
+            return None
+        # As files: dozens of them may be waiting
+        return {"odo": odo, "off": off, "paths": paths, "shots": [(stitch.cv2.imencode(".jpg", img, [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, pose), stuck, back)
+                                                                  for img, pose, stuck, back in sorted(got, key=lambda s: s[3])]}
+
+    def _unsnap(self, snap):
+        """As _views_now(), and the moment: where by today's knowledge he was then."""
+        with self._lock:
+            then = stitch.add(self._pose(), stitch.sub(self.odo, snap["odo"]))
+        return [(stitch.cv2.imdecode(jpg, 1), stitch.add(then, rel), stuck, back) for jpg, rel, stuck, back in snap["shots"]], (then, snap["odo"], snap["off"], snap["paths"])
+
     @staticmethod
     def _odo(moment, cam):
         """Where a picture was taken as his own moves add up, without what landmarks said, and how far off that has become in all."""
@@ -362,7 +384,7 @@ class Awareness(object):
         now = self._clock()
         still, job = now - self._still_since > 1.0, self.survey
         if job is not None:
-            if job["done"] or not still:
+            if job["done"] or not still and not job.get("snap"):
                 return
             wanted, self._looked_at = True, now
         elif now - self._looked_at < (0.7 if not still or self.unsure else 4.0 if st.views and not self.m["lost"] else 0.0):
@@ -371,9 +393,13 @@ class Awareness(object):
             wanted, self._looked_at = True, now
         with self._lock:
             measured, self._measured = self._measured, []
-        shots = self._views_now()
+        if job is not None and job.get("snap"):
+            (shots, moment), measured, still = self._unsnap(job["snap"]), [], True
+        else:
+            shots = self._views_now()
+            moment = self._moment
         try:
-            self._take_in(shots, self._moment, measured, now, still, wanted, job)
+            self._take_in(shots, moment, measured, now, still, wanted, job)
         except Exception as e:
             if job is not None:
                 job["error"] = "%s: %s" % (type(e).__name__, str(e)[:120])
@@ -1830,7 +1856,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
 
     def moving():
         w = wheels()
-        return bool(MAP.m["watch"] and w and max(abs(w[0]), abs(w[1])) > 6)
+        return bool(MAP.m["watch"] and (MAP.motion.creep is not None or w and max(abs(w[0]), abs(w[1])) > 6))
 
     EYES = eyes.Eyes(frame, moving) if frame else None
     BACK_EYES = eyes.Eyes(behind, moving, True) if behind else None
@@ -1852,6 +1878,8 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                 out.append(got + (e.back,))
         return out
     MAP.shots = shots
+    MAP.raw = lambda: [(f[1], e.m.stuck if e.m else None, e.back) for e, f in [(e, e.frame()) for e in both] if f and f[1] is not None]
+    MAP.front = lambda: next((f for f in (e.frame() for e in both) if f and f[1] is not None), None)
     forget_angles()
     MAP.waits = lambda: any(e.waiting() for e in both)
     for e in both:

@@ -58,7 +58,7 @@ check("Xbox driving and arms", (c["by"], c["x"], c["y"], c["dial"], c["left"], c
 check("joystick", stat(source="joy", x=0, y=50, rh=0)["left"] == 0.0)
 check("E-stop is not driving", stat(source="xbox", x=80, estop=1) is None)
 stat()
-svc.run_plan([{"say": "a", "seconds": 5, "speed": None, "forward": 1.0, "turn": 0.0, "left": None, "right": None}])
+svc.run_plan([{"say": "a", "seconds": 5, "dial": None, "forward": 1.0, "turn": 0.0, "left": None, "right": None}])
 check("the agent's own plan is not recorded", stat(x=100) is None and svc.agent_moving())
 svc.move(0.5, 0, 1)
 c = stat(x=100)
@@ -75,7 +75,7 @@ for r, want in ((row(x=100), "drive forward with 100% stick"), (row(x=-60, y=20,
     check("Twisty can run it: %s" % want, robot_language._plan(w + " for 1 seconds") is not None)
 for w in dr.WAYS:
     p = robot_language._plan(w + " with 50% stick for 1 seconds")
-    check("the same way back: " + w, p and len(p) == 1 and dr.kind(dr.stick_words(p[0]["forward"], p[0]["turn"])) == w and p[0]["speed"] is None and max(abs(p[0]["forward"]), abs(p[0]["turn"])) == 0.5, p)
+    check("the same way back: " + w, p and len(p) == 1 and dr.kind(dr.stick_words(p[0]["forward"], p[0]["turn"])) == w and p[0]["dial"] is None and max(abs(p[0]["forward"]), abs(p[0]["turn"])) == 0.5, p)
 check("next to each other around the stick", dr.near("drive forward", "drive forward bearing left") and dr.near("wait", "wait") and not dr.near("drive forward", "turn left")
       and not dr.near("wait", "drive forward") and not dr.near("drive forward", "drive backward") and not dr.near(None, "wait"))
 second = lambda *xy: [dict(row(x=x, y=y), t=i * 0.2) for i, (x, y) in enumerate(xy)]

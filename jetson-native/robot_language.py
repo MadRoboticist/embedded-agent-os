@@ -9,8 +9,9 @@ translate() handles other wording that looks like a motion request. The local la
 model may only answer with phrases parse() accepts. Small models misread things, so the
 operator has to confirm the result before anything moves.
 
-A plan is a list of steps: {"forward", "turn", "left", "right": -1..1, "seconds", "say", "speed"}.
-speed is 0..1 of the wheelbase's own speed dial, or None to use the operator's setting.
+A plan is a list of steps: {"forward", "turn", "left", "right": -1..1, "seconds", "say", "dial"}.
+Two things decide how fast he goes, as on his joystick. A percentage ("at 25%", "with 25% stick", "slowly") is how far the stick is pushed: that part of
+the top speed which the speed setting allows. dial is the speed setting, 0 to 14 ("at speed 3"), or None to use the operator's.
 
 Python 3.6 compatible.
 """
@@ -53,6 +54,7 @@ _FASTER = re.compile(r"^(?:(?:go|drive|move) )?(?:a (?:little|bit) )?(faster|slo
 _DUR = re.compile(r"(?:\bfor )?(?:about )?(?<![\w.])%s(?:(?<=\d) ?| )(?:s|secs?|seconds?)\b" % _N)
 _BRIEF = re.compile(r"\b(?:for )?(?:just )?a (?:little(?: bit)?|bit|moment|tiny bit)\b|\b(?:briefly|slightly)\b")
 _STICK = re.compile(r"\b(?:(?:with|at) )?(?:(\d+) ?(?:%|percent)|(half)|(full)) (?:of the )?stick\b")       # how far it is pushed; the speed setting stays
+_DIAL = re.compile(r"\b(?:(?:at|on|in|with|using) )?(?:the )?speed(?: setting| dial| level)? (?:of )?(\d+|%s)(?! ?(?:%%|percent))\b" % "|".join("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen".split()[::-1]))
 _PCT = re.compile(r"\b(?:at )?(\d+) ?(?:%|percent)(?: (?:speed|power))?(?!\w)")
 _SPEEDS = (
     (re.compile(r"\b(?:at )?(?:full (?:speed|power)|(?:top|max(?:imum)?) speed)\b|\bas fast as you can\b|\b(?:fast|quickly)\b"), 1.0),
@@ -124,16 +126,32 @@ def _until(core):
     if not steps or len(steps) != 1 or steps[0]["left"] is not None or steps[0]["right"] is not None or not (steps[0]["forward"] or steps[0]["turn"]) or _DUR.search(move):
         return None
     s = steps[0]
+    if s["dial"] is not None:
+        return {"cmd": "refuse", "why": "For that I use the speed that is set, so I didn't move. Say \"set your speed to %d\" first." % s["dial"]}
     if s["forward"] < 0:
         return {"cmd": "refuse", "why": "I only look for things ahead of me, so I didn't back up. I can turn or drive forward until I see something."}
     if s["forward"] and s["turn"]:
         return None
-    return {"cmd": "until", "do": "forward" if s["forward"] else "left" if s["turn"] < 0 else "right", "see": thing, "speed": s["speed"], "asked": move != "turn right" or not _LOOK_FOR.match(core)}
+    return {"cmd": "until", "do": "forward" if s["forward"] else "left" if s["turn"] < 0 else "right", "see": thing, "speed": None if max(abs(s["forward"]), abs(s["turn"])) == 1.0 else max(abs(s["forward"]), abs(s["turn"])), "asked": move != "turn right" or not _LOOK_FOR.match(core)}
 EXAMPLE = "Try something like \"drive forward slowly for 2 seconds, then turn left\"."
+
+
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_WORDS = re.compile(r"\b(?:(%s)(?:[- ](%s))?|(%s)|(?:a|one) (hundred)) ?(?=%%|percent\b|per cent\b)" % ("|".join(_TENS), "|".join(_ONES[1:10]), "|".join(sorted(_ONES, key=len, reverse=True))))
+
+
+def _percent(m):
+    if m.group(4):
+        return "100 "
+    if m.group(3):
+        return "%d " % _ONES.index(m.group(3))
+    return "%d " % (20 + 10 * _TENS.index(m.group(1)) + (_ONES.index(m.group(2)) if m.group(2) else 0))
 
 
 def _clean(text):
     text = str(text or "").lower().replace(u"\u2019", "'")
+    text = _WORDS.sub(_percent, text).replace("per cent", "percent")       # speech comes in words
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -159,8 +177,8 @@ def _number(word):
     return float(_NUM[word]) if word in _NUM else float(word)
 
 
-def _step(say, seconds, forward=0.0, turn=0.0, left=None, right=None, speed=None):
-    return {"say": say, "seconds": seconds, "speed": speed, "forward": forward, "turn": turn, "left": left, "right": right}
+def _step(say, seconds, forward=0.0, turn=0.0, left=None, right=None, dial=None):
+    return {"say": say, "seconds": seconds, "dial": dial, "forward": forward, "turn": turn, "left": left, "right": right}
 
 
 def _take(regex, text):
@@ -178,7 +196,10 @@ def _clause(text):
     if seconds is None:
         m, text = _take(_BRIEF, text)
         seconds = 0.5 if m else None
-    speed, stick = None, None
+    speed, stick, dial = None, None, None
+    m, text = _take(_DIAL, text)
+    if m:
+        dial = _ONES.index(m.group(1)) if m.group(1) in _ONES else int(m.group(1))
     m, text = _take(_STICK, text)
     if m:
         stick = int(m.group(1)) / 100.0 if m.group(1) else 0.5 if m.group(2) else 1.0
@@ -193,13 +214,15 @@ def _clause(text):
                 break
     text = text.strip(" ,")
     if _END.match(text):
-        return [] if seconds is None and speed is None else None
+        return [] if seconds is None and speed is None and dial is None else None
     if seconds is None:
         seconds = DEFAULT_S
     if _WAIT.match(text):
-        return [_step("wait", seconds)] if speed is None and stick is None else None
-    how = ("" if stick is None else " with %d%% stick" % round(stick * 100)) + ("" if speed is None else " at %d%%" % round(speed * 100))
-    push = 1.0 if stick is None else stick
+        return [_step("wait", seconds)] if speed is None and stick is None and dial is None else None
+    if stick is not None and speed is not None:
+        return None                     # both say how far to push it
+    push = stick if stick is not None else speed if speed is not None else 1.0
+    how = ("" if stick is None and speed is None else " with %d%% stick" % round(push * 100)) + ("" if dial is None else " at speed %d" % dial)
     m = _CURVE.match(text)
     if m:
         text = "drive forward bearing " + m.group(1)
@@ -207,23 +230,25 @@ def _clause(text):
     side = 0.0 if not m else -BEARING * push if m.group(1) == "left" else BEARING * push
     bearing = " bearing " + m.group(1) if m else ""
     if _FWD.match(text) or _WHEELS_ONLY.match(text) and not bearing:
-        return [_step("drive forward" + bearing + how, seconds, forward=push, turn=side, speed=speed)]
+        return [_step("drive forward" + bearing + how, seconds, forward=push, turn=side, dial=dial)]
     if _BACK.match(text):
-        return [_step("back up" + bearing + how, seconds, forward=-push, turn=side, speed=speed)]
+        return [_step("back up" + bearing + how, seconds, forward=-push, turn=side, dial=dial)]
     if bearing:
         return None
     m = _TURN.match(text)
     if m:
         return [_step("turn %s%s" % (m.group(1), how), seconds, turn=-push if m.group(1) == "left" else push,
-                      speed=speed)]
+                      dial=dial)]
     if stick is not None:
-        return None
+        return None                     # of the wheels, not of the arms
     if _TEST.match(text):
         out = []
         for say, f, t in (("drive forward", 1.0, 0.0), ("back up", -1.0, 0.0), ("turn left", 0.0, -1.0),
                           ("turn right", 0.0, 1.0)):
-            out += [_step(say + how, seconds, f, t, speed=speed), _step("wait", 0.5)]
+            out += [_step(say + how, seconds, f * push, t * push, dial=dial), _step("wait", 0.5)]
         return out[:-1]
+    if dial is not None:
+        return None
     a = ARM_POWER[0] if speed is None else speed
     for regex in (_ARM_GO, _ARM_RAISE, _ARM_LOWER):
         m = regex.match(text)
@@ -267,9 +292,10 @@ def _check(steps):
     for s in steps:
         if not 0 < s["seconds"] <= MAX_STEP_S:
             return "Each step can last at most %g seconds. I didn't move." % MAX_STEP_S
-        if not all(0 < abs(v) <= 1 for v in (s["forward"], s["turn"], s["left"], s["right"]) if v) \
-                or (s["speed"] is not None and not 0 < s["speed"] <= 1):
-            return "Speed must be 1 to 100%. I didn't move."
+        if not all(abs(v) <= 1 for v in (s["forward"], s["turn"], s["left"], s["right"]) if v):
+            return "The stick goes from 1 to 100%. I didn't move."
+        if s["dial"] is not None and not 0 <= s["dial"] <= 14:
+            return "The speed setting goes from 0 to 14. I didn't move."
     if sum(s["seconds"] for s in steps) > MAX_PLAN_S:
         return "A plan can last at most %g seconds in total. I didn't move." % MAX_PLAN_S
     if not any(s["forward"] or s["turn"] or s["left"] or s["right"] for s in steps):
@@ -315,8 +341,8 @@ HELP = [
         ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button"]]},
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
-        ["drive forward at half speed, then turn right", ""], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
-        ["look around", "Turns once around in small steps, with a photo at each, for his map. Also: \"map this room\""], ["test your wheels", "Each direction for a second"]]},
+        ["drive forward at 50%, then turn right", "A percentage is how far the stick is pushed: that part of the top speed at his speed setting"], ["turn right at 25% at speed 0 for 3 seconds", "With another speed setting, 0 to 14, for this move only"], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
+        ["look around", "Turns once around very slowly and takes photos, for his map. Also: \"map this room\""], ["find your creep speeds", "How slowly he can turn, and how fast with clear pictures"], ["test your wheels", "Each direction for a second"]]},
     {"title": "Until he sees something", "note": "Things his object detector knows, such as a person, chair, car, motorcycle or dog, and what you taught it. He stops, looks again to be sure, and tells you. At most once around, or 20 seconds ahead.", "rows": [
         ["turn right until you see a motorcycle", ""], ["drive forward until you see a person", "Also stops where something is in the way"],
         ["drive forward and stop when you see a chair", ""], ["look for a dog", "Turns right until he sees one"]]},
@@ -410,6 +436,7 @@ _POWER = (          # the whole sentence must be one of these. "The robot" and "
     ("wake", re.compile(r"^(?:wake|wake up|wake yourself up)$")),
 )
 
+_CREEP = re.compile(r"^(?:find|learn|test|measure|check)(?: out)? (?:your|the) (?:ultra )?creep(?:ing)?(?: speeds?| modes?)?$|^learn (?:how )?to creep$|^(?:find|test)(?: out)? how slow(?:ly)? you can (?:turn|go)$")
 _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slowly)*(?: the way)? around(?: slowly)?(?: here)? (?:and|to) (?:look|map|take (?:photos|pictures))(?: around)?(?: (?:it|this|here|(?:this|the) (?:place|room|spot|area|garage|shop)))?$"
                      r"|^(?:take a )?look (?:all )?around(?: you| yourself| here)?$|^(?:map|scan) (?:here|this|your surroundings|(?:this|the) (?:place|room|spot|area|garage|shop|house|yard))$"
                      r"|^(?:do|make|start) (?:a|the|your) (?:full |complete )?(?:circle|scan|look around)$")
@@ -417,7 +444,7 @@ _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slo
 
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
+    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "creep" (find out how slowly he can turn), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
     "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -453,6 +480,8 @@ def parse(text, custom=True):
     for what, words in _POWER:
         if words.match(core):
             return {"cmd": "power", "what": what}
+    if _CREEP.match(core):
+        return {"cmd": "creep"}
     if _ONCE_AROUND.match(core):
         return {"cmd": "around"}
     steps = _plan(core)
@@ -498,6 +527,8 @@ _SHOTS = (
 
 def translate(text, chat):
     """Ask the model. chat(messages, grammar) returns its reply. Returns steps or None."""
+    if re.search(r"\d ?%|percent", _clean(text)):
+        return None                     # it can only say 25, 50, 75 or 100%: that must not take the place of what was asked for
     messages = [{"role": "system", "content": _SYSTEM}]
     for q, a in _SHOTS:
         messages += [{"role": "user", "content": q}, {"role": "assistant", "content": a}]

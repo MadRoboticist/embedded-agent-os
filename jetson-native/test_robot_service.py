@@ -15,6 +15,7 @@ os.environ.pop("ROBOT_MAX_SPEED", None)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import simulator
 import robot_service
 import weight_index
 
@@ -198,7 +199,7 @@ svc.clear_estop()
 
 # ---- plans
 def step(say, secs, f=0.0, t=0.0, left=None, right=None):
-    return {"say": say, "seconds": secs, "forward": f, "turn": t, "left": left, "right": right, "speed": None}
+    return {"say": say, "seconds": secs, "forward": f, "turn": t, "left": left, "right": right, "dial": None}
 
 
 svc.arm()
@@ -279,10 +280,10 @@ for t, want in (
         ("Please turn right for a second.", [R + (1,)]), ("Twisty, move your wheels", [F + (1,)]),
         ("Can you move your wheels?", [F + (1,)]), ("spin your wheels backwards", [B + (1,)]),
         ("hey twisty can you please drive forward for half a second", [F + (0.5,)]),
-        ("drive forward slowly for 2 seconds, then turn left", [F + (2,), L + (1,)]),
+        ("drive forward slowly for 2 seconds, then turn left", [(.35, 0, 2), L + (1,)]),
         ("slowly drive forward at 20% for three seconds", None),
-        ("drive forward at 20 percent for three seconds", [F + (3,)]),
-        ("back up at half speed and then wait 2 seconds and turn right a little", [B + (1,), (0, 0, 2), R + (0.5,)]),
+        ("drive forward at 20 percent for three seconds", [(.2, 0, 3)]),
+        ("back up at half speed and then wait 2 seconds and turn right a little", [(-.5, 0, 1), (0, 0, 2), R + (0.5,)]),
         ("I want you to drive straight ahead for 1.5 seconds. Then stop.", [F + (1.5,)]),
         ("turn left and then stop", [L + (1,)]), ("turn to the right fast", [R + (1,)]),
         ("test your wheels", [F + (1,), (0, 0, .5), B + (1,), (0, 0, .5), L + (1,), (0, 0, .5), R + (1,)])):
@@ -306,9 +307,9 @@ check("arm power is limited", svc.set_arm_power(500)["arm_power"] == 100 and svc
       and not svc.set_arm_power("x")["ok"])
 for t, want in (("move forward 2 seconds at full speed", 1.0), ("move forward for 2 seconds at half speed", 0.5),
                 ("slowly drive forward", 0.35), ("back up very slowly", 0.2), ("turn left at quarter speed", 0.25),
-                ("go forward as fast as you can for 1 second", 1.0), ("drive forward", None), ("test your wheels slowly", 0.35)):
+                ("go forward as fast as you can for 1 second", 1.0), ("drive forward", 1.0), ("test your wheels slowly", 0.35)):
     c = P(t) or {}
-    check("speed: %s" % t, [s["speed"] for s in c.get("steps", [{"speed": "?"}])][0] == want, c)
+    check("speed: %s" % t, [max(abs(s["forward"]), abs(s["turn"])) for s in c.get("steps", [{"forward": 9, "turn": 9}])][0] == want and c["steps"][0]["dial"] is None, c)
 for t, want in (("slowly lower your arms", (.35, -.35)), ("Twisty, slowly lower his arms", (.35, -.35)),
                 ("raise your left arm at full speed", (-1.0, None)), ("lower your arms slowly for 2 seconds", (.35, -.35)),
                 ("lift both arms at half power", (-.5, .5))):
@@ -321,10 +322,22 @@ for t, want in (("set your speed to 8", 8), ("set speed to 50%", 7), ("go faster
     check("dial by chat: %s" % t, svc.dial == want, svc.dial)
 check("bad speed refused", P("set your speed to 50")["cmd"] == "refuse" and P("speed limit") is None and P("faster internet") is None)
 svc.arm()
-svc.run_plan(P("drive forward for half a second at full speed, then turn left for half a second")["steps"])
-check("named speed sets the dial", wait(lambda: mega.dial == 14 and mega.sent[-1] == (100, 0), 0.4), mega.dial)
+svc.run_plan(P("drive forward for half a second at 60% at speed 14, then turn left for half a second")["steps"])
+check("named speed sets the dial", wait(lambda: mega.dial == 14 and mega.sent[-1] == (60, 0), 0.4), mega.dial)
 check("the next step uses the slider again", wait(lambda: mega.dial == 3 and mega.sent[-1] == (0, -100), 1), mega.dial)
 check("and so does everything after", wait(lambda: not svc.agent_moving(), 1.5) and mega.dial == 3 and svc.dial == 3)
+# A percentage is the stick, the speed setting is another thing: "turn right at 1%" once was the stick all the way over
+for t, want in (("turn right at 1% for half a second", (3, (0, 1))), ("turn right at one percent for half a second", (3, (0, 1))), ("back up at 10% for half a second", (3, (-10, 0))),
+                ("turn left with 20% stick at speed 0 for half a second", (0, (0, -20))), ("turn right at 100% for half a second at speed setting nine", (9, (0, 100)))):
+    svc.run_plan(P(t)["steps"])
+    check("the wheels get what was asked for: %s" % t, wait(lambda: (mega.dial, mega.sent[-1]) == want, 0.4), (mega.dial, mega.sent[-1]))
+    wait(lambda: not svc.agent_moving(), 1.5)
+check("then the speed setting is as before", svc.dial == 3 and wait(lambda: mega.dial == 3, 0.5))
+for t, want in (("turn right at twenty-five percent for two seconds", .25), ("turn right at ninety nine percent", .99), ("turn right at one hundred percent", 1.0), ("turn right at six per cent", .06)):
+    check("percent in words: %s" % t, ((P(t) or {}).get("steps") or [{"turn": "?"}])[0]["turn"] == want, P(t))
+check("no speed setting 15", (P("turn right at speed 15") or {}).get("cmd") == "refuse", P("turn right at speed 15"))
+check("a slow search is slow", P("turn right at 5% until you see a chair")["speed"] == .05 and P("turn right until you see a chair")["speed"] is None and P("turn right at speed 2 until you see a chair")["cmd"] == "refuse")
+check("the model may not change a percentage", rl.translate("swing to the right at 1% a bit", lambda m, g: "turn right at 100% for 5 seconds") is None)
 svc.disarm()
 time.sleep(0.5)
 for t in ("drive forward if the path is clear", "drive forward until I say stop", "drive forward two feet",
@@ -443,7 +456,7 @@ asked = []
 agent_server._robot_model = lambda m, g: asked.append(m[-1]["content"]) or "drive forward at 25% for 0.5 seconds"
 res = say("scoot ahead a touch")
 check("loose wording asks first", "Say \"go\"" in res["reply"] and not svc.agent_moving() and asked == ["scoot ahead a touch"], res)
-check("go runs it", say("go")["reply"] == "Drive forward at 25% for 0.5 s." and wait(lambda: (100, 0) in mega.sent[-8:] and mega.dial == 4, 0.4))
+check("go runs it", say("go")["reply"] == "Drive forward with 25% stick for 0.5 s." and wait(lambda: (25, 0) in mega.sent[-8:], 0.4))
 svc.halt()
 say("scoot ahead a touch")
 check("cancel", "won't move" in say("cancel")["reply"] and agent_server.ROBOT_PENDING[0] is None)
@@ -771,14 +784,14 @@ time.sleep(0.5)
 del mega.sent[:]
 mega.st.update(connected=0, asleep=1)
 time.sleep(0.2)
-res = svc.run_plan([{"forward": 1, "turn": 0, "left": None, "right": None, "seconds": 0.3, "speed": None, "say": "forward"}])
+res = svc.run_plan([{"forward": 1, "turn": 0, "left": None, "right": None, "seconds": 0.3, "dial": None, "say": "forward"}])
 check("a chat command waits until it is awake, then runs", res["ok"] and mega.st["connected"] and wait(lambda: (100, 0) in mega.sent), res)
 wait(lambda: not svc.status()["moving"])
 mega.back = None
 mega.st.update(connected=0, asleep=1)
 time.sleep(0.2)
 was, robot_service.WAKE_S = robot_service.WAKE_S, 0.7
-res = svc.run_plan([{"forward": 1, "turn": 0, "left": None, "right": None, "seconds": 0.3, "speed": None, "say": "forward"}])
+res = svc.run_plan([{"forward": 1, "turn": 0, "left": None, "right": None, "seconds": 0.3, "dial": None, "say": "forward"}])
 check("one that stays silent is reported", not res["ok"] and "does not answer" in res["error"], res)
 robot_service.WAKE_S = was
 mega.st.update(connected=1, asleep=0, x=40)
@@ -829,7 +842,7 @@ check("the detector is woken for it, and each picture counts once", agent_server
 agent_server.VISION, agent_server.vision_detector.small_jpeg, agent_server.trt_detector.detect_jpeg, agent_server.trt_detector.ram_ok_for_trt = keep
 class Round(object):
     why, n = None, 0
-    def start(self):
+    def start(self, what="around"):
         self.n += 1
         return self.why
 agent_server.around.AROUND = Round()

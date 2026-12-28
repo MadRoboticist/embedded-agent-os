@@ -49,6 +49,7 @@ import api_use
 import local_agent
 import chat_turns
 import conversation_store
+import creep
 import camera_set
 import exam
 import experts
@@ -2241,11 +2242,12 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
         if reply is not None:
             return reply, "direct command"
         cmd = None
-    if cmd is not None and cmd["cmd"] == "around":
+    if cmd is not None and cmd["cmd"] in ("around", "creep"):
         if for_api or around.AROUND is None:
             return None, None
-        return ((svc.arm_by_voice() if spoken else None) or around.AROUND.start()
-                or "I turn once around in small steps and take photos for my map. That takes a few minutes. Say \"Twisty stop\" to stop me."), "his map"
+        return ((svc.arm_by_voice() if spoken else None) or around.AROUND.start(cmd["cmd"])
+                or ("I find out how slowly I can turn. That takes about two minutes, and I may turn around twice." if cmd["cmd"] == "creep" else
+                    "I turn slowly once around and take photos for my map. That takes a few minutes.") + " Say \"Twisty stop\" to stop me."), "his map"
     where = planner.destination(text) if not for_api and (cmd is None or cmd["cmd"] == "ask") else None
     if where and awareness.MAP is not None and drive_to.DRIVE is not None:
         hits = awareness.MAP.find_thing(where)
@@ -2457,9 +2459,9 @@ def his_map(data=None):
     if data.get("action") == "go":
         if rest.asleep() and data.get("do") != "stop":
             wake_up()
-        if data.get("do") == "around":
+        if data.get("do") in ("around", "creep"):
             drive_to.stop()
-            why = around.AROUND.start() if around.AROUND else "It is not running."
+            why = around.AROUND.start(data["do"]) if around.AROUND else "It is not running."
         else:
             around.stop()
             why = drive_to.request(data)
@@ -2483,6 +2485,8 @@ def his_map(data=None):
             out["go"] = turn.show()
     if robot_service.SERVICE is not None:
         out["arms"] = dict(robot_service.SERVICE.arms_at)
+    got = creep.known()
+    out["creep"] = creep.words(got) if got else ""
     if map_share.SHARE is not None:
         out["share"] = map_share.SHARE.state()
     second = VISION.second if VISION else None

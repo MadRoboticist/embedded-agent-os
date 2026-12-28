@@ -638,8 +638,9 @@ body.help-open .wrap { display: none; }
       <div class="small" id="mapTrip"></div>
       <div class="small" id="mapGrow"></div>
       <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
-      <div class="row"><button id="mapAround" onclick="mapPost({action: 'go', do: 'around'})">Turn once around and take photos</button></div>
-      <div class="small" style="margin:4px 0 8px;">For a good map: he turns a little, stops, takes a photo with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say "Twisty, look around".</div>
+      <div class="row"><button id="mapAround" onclick="mapPost({action: 'go', do: 'around'})">Turn once around and take photos</button><button id="mapCreep" onclick="mapPost({action: 'go', do: 'creep'})">Find his creep speeds</button></div>
+      <div class="small" id="mapCreepNote" style="margin:4px 0 0;"></div>
+      <div class="small" style="margin:4px 0 8px;">For a good map: he turns very slowly without stopping, takes photos with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say "Twisty, look around".</div>
       <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
       <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
       <div class="row"><button id="mapRebuild" onclick="mapPost({action: 'rebuild', do: mapState && mapState.stitch && mapState.stitch.building ? 'stop' : 'start'})">Put the photos together</button></div>
@@ -4844,6 +4845,7 @@ function mapTake(st) {
   document.getElementById('mapTrip').innerText = tripWords(st);
   note.innerText = st.error || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
   document.getElementById('mapGo').disabled = st.busy;
+  document.getElementById('mapCreepNote').innerText = st.creep || 'He does not know his creep speeds yet: the slowest turn that moves him, and the fastest with clear pictures. He finds them out before his first turn.';
   document.getElementById('mapRestitch').disabled = !!(st.stitch && st.stitch.asking);
   document.getElementById('mapPutBack').disabled = !!(st.stitch && (st.stitch.asking || st.stitch.building));
   mapRebuildTake(st.stitch || {});
@@ -4869,7 +4871,7 @@ function mapTravel(go) {
   var on = go && go.state;
   document.getElementById('mapWay').style.display = on ? '' : 'none';
   if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note;
-  document.getElementById('mapAround').disabled = !!on && go.state === 'going';
+  document.getElementById('mapAround').disabled = document.getElementById('mapCreep').disabled = !!on && go.state === 'going';
   if (!on) return;
   mapWent = '';
   document.getElementById('mapWayNote').innerText = go.note;

@@ -1,0 +1,274 @@
+"""How slowly he can turn, at speed setting 0:
+    ultra creep   the least stick that gets him moving
+    creep         the most at which the pictures are still clear
+Found by trying (find()): the stick is pushed a little, and if the picture hasn't changed after two seconds, a little more. Once he moves
+it goes on growing. Then he lets go, and the last picture from the turn is compared with one of the same view from standing: how far it is
+smeared at that speed tells how long the camera exposes, and so how fast he may turn. around.py takes its photos at creep, without
+stopping, so his brake doesn't close between them. Test: test_creep.py. Python 3.6
+"""
+import json
+import math
+import os
+import time
+
+import simulator
+import stitch
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = np = None
+
+PATH = os.path.join(simulator.ROOT, "creep.json")
+STEP, FINE = 0.02, 0.01         # of the stick, and until he moves
+WAIT_S = 2.0                    # the picture must change in that time, else the stick is pushed further
+MOVED = 0.4                     # degrees in that time are a move
+LEVEL_S = 1.2                   # at each push after he moves
+TOP = 20.0                      # degrees a second: faster is no creeping
+SMEAR = 3.0                     # pixels of a picture 640 wide: his landmarks are still found
+MOST = 720.0                    # degrees in all
+LOOP_S = 0.05
+WIDE, CELL = 320, 40
+
+
+def _gray(img, wide=None):
+    if wide and img.shape[1] != wide:
+        img = cv2.resize(img, (wide, int(round(img.shape[0] * float(wide) / img.shape[1]))), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+
+
+class Drift(object):
+    """How far he turned by the pictures alone, whatever the wheels are told. Quick, so it can run in the loop that steers."""
+
+    def __init__(self, fov=None, clock=time.monotonic):
+        self.fov, self._clock = fov, clock
+        self.total, self.blind = 0.0, True      # degrees to the right; whether there is too little to see
+        self._number = self._last = self._pts = self._key = None
+        self._base, self._since, self._odd = 0.0, 0.0, 0
+        self._log = []                          # (when, total)
+
+    def _begin(self, g):
+        self._last, self._base, self._since = g, self.total, self._clock()
+        got, (h, w) = [], [n // CELL for n in g.shape]
+        for y in range(h):                      # a few from every part: else his own arms, which never move in it, could get most of them
+            for x in range(w):
+                p = cv2.goodFeaturesToTrack(g[y * CELL:(y + 1) * CELL, x * CELL:(x + 1) * CELL], 3, 0.05, 6)
+                if p is not None and g[y * CELL:(y + 1) * CELL, x * CELL:(x + 1) * CELL].std() > 4:
+                    got.append(p + np.array([x * CELL, y * CELL], np.float32))
+        self._pts = self._key = np.concatenate(got).astype(np.float32) if got else np.zeros((0, 1, 2), np.float32)
+
+    def feed(self, shot):
+        """shot: (number, picture) or None. True if it was a new one."""
+        if not shot or shot[0] == self._number or shot[1] is None:
+            return False
+        self._number, g = shot[0], _gray(shot[1], WIDE)
+        if self._last is None or self._last.shape != g.shape:
+            self._begin(g)
+        elif len(self._pts) < 25:
+            self.blind = True
+            self._begin(g)
+        else:
+            # Always from the same first picture: from one to the next a very slow turn would be lost in the noise
+            q, ok, _ = cv2.calcOpticalFlowPyrLK(self._last, g, self._key, self._pts.copy(), winSize=(21, 21), maxLevel=2, flags=cv2.OPTFLOW_USE_INITIAL_FLOW)
+            ok = ok.ravel() > 0
+            q, k = q[ok], self._key[ok]
+            f = WIDE / 2.0 / math.tan(math.radians(self.fov or simulator.size("fov")) / 2)
+            d = np.degrees(np.arctan((k[:, 0, 0] - WIDE / 2.0) / f) - np.arctan((q[:, 0, 0] - WIDE / 2.0) / f)) if len(q) else np.zeros(0)
+            px = np.abs(k[:, 0, 0] - q[:, 0, 0]) if len(q) else np.zeros(0)
+            moving = px > 0.6
+            self.blind, stale = len(q) < 25, self._clock() - self._since > 2.5
+            # Most of the picture must move, and all of that alike: his own arms stay, and a person who walks by is only a part of its width
+            if not self.blind and moving.mean() > 0.35:
+                m = float(np.median(d[moving]))
+                with_it = moving & (np.abs(d - m) < 0.25 * abs(m) + 0.3)
+                col = np.clip(k[:, 0, 0] // CELL, 0, WIDE // CELL - 1).astype(int)
+                wide = [with_it[col == c].mean() > 0.3 for c in range(WIDE // CELL) if (col == c).sum() > 2]
+                if with_it.sum() > 0.6 * moving.sum() and np.mean(wide) > 0.6:
+                    self.total, self._odd, stale = self._base + m, 0, False
+                else:                           # the first picture shows something else than this one: begin again from here
+                    self._odd, stale = self._odd + 1, True
+                    self.blind = self._odd > 5
+            self._pts, self._key = q, k
+            if len(q) < 60 or abs(self.total - self._base) > 8.0 or stale:
+                self._begin(g)
+        now = self._clock()
+        self._log = [r for r in self._log if now - r[0] < 6.0] + [(now, self.total)]
+        return True
+
+    def over(self, seconds):
+        """(degrees, seconds) of about the last so many seconds."""
+        if not self._log:
+            return 0.0, 0.0
+        now, end = self._log[-1]
+        then, was = next((r for r in self._log if now - r[0] <= seconds + 0.05), self._log[-1])
+        return end - was, now - then
+
+    def rate(self, seconds=1.0):
+        d, s = self.over(seconds)
+        return d / s if s > 0.2 else 0.0
+
+
+def _fine(g):
+    """How much fine detail there is sideways, compared with up and down. A turn smears only the first."""
+    g = cv2.GaussianBlur(g.astype(np.float32), (3, 3), 0)
+
+    def e(d, side):
+        return float(np.mean(np.square(g[:, d:] - g[:, :-d] if side else g[d:] - g[:-d]))) + 1e-3
+    return (e(1, 1) / e(6, 1)) / (e(1, 0) / e(6, 0))
+
+
+def smear(moving, still):
+    """By how many pixels (of 640) the first picture is smeared, 1 = not at all, or None if they don't show the same. still is smeared
+    more and more until it looks like the other one."""
+    a, b = _gray(moving, 640), _gray(still, 640)
+    (p, x), (q, y) = stitch.details(b), stitch.details(a)
+    n = stitch.same(x, y)
+    d, x = q[n[:, 1]] - p[n[:, 0]], p[n[:, 0], 0]
+    if len(d) < 20 or np.ptp(np.percentile(x, (10, 90))) < 0.25 * b.shape[1]:
+        return None                             # only a part of himself is in both
+    if len(d) and (np.abs(d).max(1) > 4).mean() > 0.3:
+        d = d[np.abs(d).max(1) > 4]             # the rest is a part of himself
+    if len(d) < 20:
+        return None
+    dx, dy = [int(round(float(v))) for v in np.median(d, 0)]
+    if (np.abs(d - np.median(d, 0)).max(1) < 20).mean() < 0.6 or abs(dx) > 400 or abs(dy) > 60:
+        return None
+    h, w = a.shape
+    a = a[max(0, dy):h + min(0, dy), max(0, dx):w + min(0, dx)]
+    b = b[max(0, -dy):h + min(0, -dy), max(0, -dx):w + min(0, -dx)]
+    # Part by part: his own arms are not smeared, and a person may have moved
+    rows, cols = a.shape[0] // 3, max(1, a.shape[1] // 160)
+    got, asked, like = [], 0, [cv2.blur(g, (17, 5)) for g in (a, b)]
+    for i in range(3):
+        for k in range(cols):
+            part = np.s_[i * rows:(i + 1) * rows, k * (a.shape[1] // cols):(k + 1) * (a.shape[1] // cols)]
+            if a[part].std() > 6 and b[part].std() > 6:
+                asked += 1
+                if np.corrcoef(like[0][part].ravel(), like[1][part].ravel())[0, 1] > 0.7:
+                    got.append(_smear(a[part], b[part]))
+    return float(np.median(got)) if len(got) >= max(3, 0.5 * asked) else None       # else hardly more than himself is in both
+
+
+def _smear(a, b):
+    want, last = _fine(a), None
+    for s in (1, 2, 3, 4, 5, 6, 8, 10, 13, 16):
+        now = _fine(cv2.blur(b, (s, 1)))
+        if last is not None and now > last[1] + 0.02:           # beyond that it can't be told
+            return float(last[0])
+        if now <= want:
+            return 1.0 if last is None else last[0] + (s - last[0]) * (last[1] - want) / max(1e-6, last[1] - now)
+        last = s, now
+    return 16.0
+
+
+def known():
+    """What was found: {"ultra": {"stick", "rate"}, "creep": {"stick", "rate"}, "clear", "exposure", "why", "when"}, or None."""
+    try:
+        with open(PATH) as f:
+            got = json.load(f)
+        for k in ("ultra", "creep"):
+            if not (0 < float(got[k]["stick"]) <= 1 and 0 < float(got[k]["rate"]) < 90):
+                return None
+        return got
+    except (OSError, IOError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save(got):
+    with open(PATH + ".tmp", "w") as f:
+        json.dump(got, f)
+    os.replace(PATH + ".tmp", PATH)
+
+
+def words(got):
+    out = "Ultra creep: %d%% stick, %.1f\u00b0 a second. Creep: %d%% stick, %.1f\u00b0 a second, once around in %d seconds." % (
+        round(100 * got["ultra"]["stick"]), got["ultra"]["rate"], round(100 * got["creep"]["stick"]), got["creep"]["rate"], round(360 / got["creep"]["rate"]))
+    return out + ("" if got["clear"] else " Even that smears the pictures: it is too dim here to take photos while he turns.")
+
+
+class Ended(Exception):
+    """Somebody stopped him, or he can't go on. With what to say, if anything."""
+
+
+def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate: None, clock=time.monotonic):
+    """Find both speeds, turning to the right. steer(stick) -> False when he was stopped; it must be called all the time. frame() -> (number, picture)
+    or None. may() -> why he can't turn on, or None. feel(degrees a second) is told how fast he turns. Returns known(), or raises Ended."""
+    drift = Drift(clock=clock)
+
+    def hold(stick, seconds, until=lambda: False):
+        end, looked = clock() + seconds, 0.0
+        while clock() < end:
+            if not steer(stick):
+                raise Ended("")
+            drift.feed(frame())
+            feel(drift.rate())
+            if clock() - looked > 0.5:
+                looked, why = clock(), may() if stick else None
+                if why:
+                    raise Ended(why)
+            if abs(drift.total) > MOST:
+                raise Ended("I stopped looking for my creep speeds after two turns.")
+            if until():
+                return True
+            time.sleep(LOOP_S)
+        return False
+    hold(0.0, 1.0)
+    if drift._last is None:
+        raise Ended("I can't look for my creep speeds, because there is no camera picture.")
+    if drift.blind and len(drift._pts) < 25:
+        raise Ended("I can't look for my creep speeds here: there is too little to see for me to tell whether I move. More light would help.")
+
+    # Up from nothing, until he moves and goes on moving
+    stick, ultra = 0.0, None
+    while ultra is None:
+        stick = round(stick + FINE, 3)
+        if stick > 1.0:
+            raise Ended("I don't move at speed setting 0, not even with the stick all the way over.")
+        say("Looking for his slowest turn: stick at %d%%." % round(100 * stick))
+        begin = drift.total
+        if hold(stick, WAIT_S, lambda: drift.total - begin > MOVED):
+            begin = drift.total
+            hold(stick, WAIT_S)
+            if drift.total - begin > MOVED:             # not just a jerk
+                ultra = stick, max(0.05, drift.rate(1.5))
+    levels = [ultra]
+
+    # Faster, until it is no creeping any more
+    while levels[-1][1] < TOP and stick + STEP <= 1.0 and abs(drift.total) < MOST - 180:
+        stick = round(stick + STEP, 3)
+        say("He turns. Looking for the fastest clear speed: stick at %d%%, %.1f\u00b0 a second." % (round(100 * stick), levels[-1][1]))
+        hold(stick, LEVEL_S)
+        levels.append((stick, max(levels[-1][1], drift.rate(0.6))))
+
+    # How clear are the pictures? Let go, and look at the same again
+    fov = math.radians(simulator.size("fov"))
+    px = lambda rate: math.radians(rate) * 320.0 / math.tan(fov / 2)          # pixels a second
+    creep, exposure, why = levels[-1], None, "top" if levels[-1][1] >= TOP else "stick"
+    for _ in range(4):
+        moving, rate = frame(), max(0.05, drift.rate(0.6))
+        hold(0.0, 1.8)
+        got = smear(moving[1], frame()[1]) if moving else None
+        if got is None:
+            raise Ended("I couldn't tell how clear my pictures are while I turn. Try again where there is more to see.")
+        if got <= SMEAR + 0.5:
+            break
+        # A long smear can't be measured well, so not all of the way back at once
+        exposure, why = (got - 1) / px(rate), "blur"
+        slower = [l for l in levels if l[1] < creep[1] and px(l[1]) * exposure + 1 <= SMEAR]
+        if creep is ultra or not slower:
+            if creep is ultra:
+                break
+            creep = ultra
+        else:
+            creep = slower[-1]
+        say("Too fast for clear pictures. He tries %d%% stick, %.1f\u00b0 a second." % (round(100 * creep[0]), creep[1]))
+        hold(max(creep[0], ultra[0]), 3.0)
+        creep = (creep[0], max(0.05, drift.rate(1.0))) if creep is not ultra else ultra
+    if exposure is None and got > 1.2:
+        exposure = (got - 1) / px(rate)
+    out = {"ultra": {"stick": ultra[0], "rate": round(ultra[1], 2)}, "creep": {"stick": creep[0], "rate": round(creep[1], 2)}, "clear": got <= SMEAR + 0.5, "smear": round(got, 1),
+           "exposure": round(exposure, 4) if exposure else None, "why": why, "levels": [[s, round(r, 2)] for s, r in levels], "when": time.time()}
+    _save(out)
+    print("[creep] %s" % json.dumps(out))
+    return out

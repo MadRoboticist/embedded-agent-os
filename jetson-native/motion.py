@@ -49,6 +49,7 @@ class Motion(object):
         self.gears = dict((k, [[0.0, 0.0] for _ in range(simulator.MAX_DIAL + 1)]) for k in ("go", "turn"))    # for each speed setting: how sure, how much more than expected (logarithm)
         self._rest, self._pushed, self._late = 9.0, 0.0, None      # seconds at a stop; since the stick was pushed; None: nothing to learn about the brake now
         self._spin = None
+        self.creep = None               # while creep.py or around.py turns him very slowly: how fast that is by the pictures, radians a second
         self.compared = 0
         self.v = self.w = 0.0           # how he should be moving now
         self._second = None
@@ -121,6 +122,9 @@ class Motion(object):
             still = abs(self.v) < 0.03 and abs(self.w) < 0.05
             self._rest = self._rest + dt if still else 0.0
             return 1.0
+        if self.creep is not None:          # he is pushed too little to move at first: that says nothing about the brake
+            self._rest, self._pushed, self._late = 0.0, self._pushed + dt, None
+            return 1.0
         if self._rest >= BRAKE_S:
             if self._pushed == 0.0 and self._rest >= SHUT_S:
                 self._late = True
@@ -147,6 +151,8 @@ class Motion(object):
     def turning(self, x, y):
         """Radians a second to the right."""
         way = "forward" if x >= 0 else "backward"
+        if self.creep is not None and y:
+            return math.copysign(self.creep, y)
         if abs(x) >= LEAST_PUSH and self.steering.knows(x):
             gain, pull = self.steering._fit(self.steering.ways[way])
             return gain * y + pull * x
@@ -161,9 +167,9 @@ class Motion(object):
         x = y = 0.0
         if told:
             dial = simulator.pace(told[2])
-            x, y = [a / 100.0 * dial if abs(a) > 6 else 0.0 for a in told[:2]]
+            x, y = [a / 100.0 * dial if abs(a) > (6 if self.creep is None else 0) else 0.0 for a in told[:2]]
         moved = None if waiting or not seen else bool(abs(seen[2]) > 0.006 or seen[3] and abs(seen[1]) > 0.006)
-        go, about = (self.gear("go", told[2]), self.gear("turn", told[2])) if x or y else (1.0, 1.0)
+        go, about = (self.gear("go", told[2]), self.gear("turn", told[2])) if (x or y) and self.creep is None else (1.0, 1.0)
         gone, rate = 0.0, 1.0
         if moved:
             gone, rate = (abs(seen[1]), abs(self.speed(x) * go)) if x and seen[3] else (abs(seen[2]), abs(self.turning(x, y) * about))
@@ -196,6 +202,8 @@ class Motion(object):
             seen, by_camera = None, False
         elif by_camera and (told and self._too_far(seen[1], way, 0.08) or abs(seen[1]) > 0.1 + 1.5 * dt):
             by_camera = False               # one odd pair of pictures must not throw him across the room
+        if self.creep is not None:
+            st = max(st, 0.5 * spin)            # so slowly, what the stick does says next to nothing
         if seen:
             s = ct * (abs(seen[2]) + 0.2 * spin) + 0.02 * most + 1e-4       # standing still is what they see best
             g = st * st / (st * st + s * s)
@@ -232,7 +240,7 @@ class Motion(object):
     def _learn(self, x, way, seen, dt, y, told):
         """A second of steady pushing whose way the cameras saw is a lesson."""
         t = self._spin
-        if not seen or dt <= 0 or abs(y) < LEAST_PUSH or abs(x) >= LEAST_PUSH or t and (t[0] != told[2] or y * t[1] < 0):
+        if self.creep is not None or not seen or dt <= 0 or abs(y) < LEAST_PUSH or abs(x) >= LEAST_PUSH or t and (t[0] != told[2] or y * t[1] < 0):
             self._spin = None               # only turning on the spot
         elif t is None:
             self._spin = [told[2], y, -self.opens - 2 * TAU_S, 0.0, 0.0]        # setting, stick, time after it has settled, turned, expected

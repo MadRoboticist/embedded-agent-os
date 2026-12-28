@@ -189,8 +189,8 @@ class Simulator(object):
                 self._way, self.note = None, "Done: he is at %s." % self._way["name"]
             else:
                 want = {"forward": go[0], "turn": go[1]}
-        if want is not None and want.get("speed") is not None:
-            dial = pace(round(want["speed"] * MAX_DIAL))
+        if want is not None and want.get("dial") is not None:
+            dial = pace(want["dial"])
         want = want or {}
         self._drive((want.get("forward") or 0.0) * dial * self.size("speed"),
                     (want.get("turn") or 0.0) * dial * math.radians(self.size("turn")))

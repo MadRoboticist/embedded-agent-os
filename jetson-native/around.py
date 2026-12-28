@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Once around on the spot, with a photo in every direction, for his map: turn a little, stand, look, and so on until he sees
-again what he saw at first.
+"""Once around on the spot, with a photo in every direction, for his map, until he sees again what he saw at first.
 
-Standing is what makes it good: the photos are sharp also where it is dim, and neighbouring ones show much of the same, so they
-can be fitted together. How far a step really was is told by the two photos before and after it (stitch.spun). The first one is
+He creeps around without stopping, at speed setting 0 and with the stick that creep.py found: so slowly that the photos are clear, and his
+brake never closes in between. The photos are put on the map one after the other by a thread of their own, so the turn doesn't wait for that.
+Where it is too dim for that, or he can't creep, he does it in steps: turn a little, stand, look. Neighbouring photos show much of the same,
+so they can be fitted together. How far it was from one to the next is told by the two photos before and after it (stitch.spun). The first one is
 known again at the end, which closes the circle, and stitch.py spreads what was off over all of them.
 
 A person starts it, for the place where he stands. Care is taken as in drive_to.py: nothing may stand where his body sweeps, as far
 as he knows it, every command lives for a moment only, and whatever ends a plan ends this. Test: test_around.py. Python 3.6
 """
+import collections
 import math
 import threading
 import time
 
+import creep
 import drive_to
 import planner
 import simulator
@@ -28,7 +31,12 @@ MOST = 480.0                # and here he gives up on it
 STOPS = 110
 NEAR = 4.0                  # degrees: that is the direction he began with
 WORLD_S = 0.05
+LOST = "I turned all the way around, but didn't recognize where I began. The photos are on my map, only less certain how they belong together."
 DEBUG = False
+GAP = 8.0                   # degrees from one photo to the next while he creeps
+WAITING = 40                # photos that may wait for the map; then he stands until it has caught up
+MAP_S = 60.0                # so long one may take
+LOOSE = 3                   # so many in a row that show nothing of the one before: too fast, or too dim
 
 
 class Around(object):
@@ -46,24 +54,24 @@ class Around(object):
     def busy(self):
         return self._token is not None
 
-    def start(self):
-        """Returns what is wrong, or None."""
+    def start(self, what="around"):
+        """what: "around", or "creep": only find out how slowly he can turn. Returns what is wrong, or None."""
         svc, w = self.service(), self.world()
         if svc is None or w is None or w.stitch is None:
             return "His map or the robot base is not running."
         if self.busy():
             return "He is already at it."
-        if not w.m["mapping"] and w.placed():
+        if what == "around" and not w.m["mapping"] and w.placed():
             return "He may not add to this map now. Turn that on under His map first."
         why = svc.why_blocked() or self._in_the_way(360.0)
         if why:
             return why
-        res = svc.begin_way("Turning once around, with photos")
+        res = svc.begin_way("Turning once around, with photos" if what == "around" else "Finding out how slowly he can turn")
         if not res["ok"]:
             return res["error"]
         with self._lock:
-            self._token, self.stops, self.turned, self.closed, self.note = res["token"], 0, 0.0, False, "He looks at where he begins."
-        t = threading.Thread(target=self._run, args=(res["token"],), name="around")
+            self._token, self.stops, self.turned, self.closed, self.note = res["token"], 0, 0.0, False, "He looks at where he begins." if what == "around" else "He finds out how slowly he can turn."
+        t = threading.Thread(target=self._run, args=(res["token"], what), name="around")
         t.daemon = True
         t.start()
         return None
@@ -72,10 +80,13 @@ class Around(object):
         with self._lock:
             token, self._token = self._token, None
             if token:
-                self.note, self.ended = "Stopped after %d of about %d stops." % (self.stops, round(360 / STEP)), self._clock()
+                self.note, self.ended = self._short(), self._clock()
         svc = self.service()
         if token and svc is not None:
             svc.end_way(token)
+
+    def _short(self):
+        return "Stopped after %d photos." % self.stops if self.stops else "Stopped."
 
     def show(self):
         """For the page, like the way to a spot."""
@@ -99,28 +110,30 @@ class Around(object):
         name = next((h for h in hits if h != "something"), "something")
         return "He has no room to turn here: %s is too close. Move him or it a little." % name
 
-    def _run(self, token):
+    def _run(self, token, what):
         svc, w = self.service(), self.world()
         note = ""
         try:
-            note = self._go(svc, w, token)
+            note = self._go(svc, w, token) if what == "around" else self._find(svc, w, token)
+        except creep.Ended as e:
+            note = str(e) or self._ended(svc)
         except Exception as e:
             print("[around] %r" % e)
             note = "Something went wrong, so I stopped: %s" % str(e)[:100]
         finally:
-            w.survey = None
+            w.survey, w.motion.creep = None, None
             svc.end_way(token)
             with self._lock:
                 mine = self._token == token
                 if mine:
                     self._token, self.ended = None, self._clock()
-                    self.note = note or "Stopped after %d of about %d stops." % (self.stops, round(360 / STEP))
+                    self.note = note or self._short()
         if mine and note:
             self.tell(note)
 
     def _ended(self, svc):
         why = svc.why_blocked()
-        return "I stopped after %d photos. %s" % (self.stops, why) if why else ""
+        return ("I stopped after %d photos. %s" % (self.stops, why) if self.stops else "I stopped. %s" % why) if why else ""
 
     def _look(self, svc, w, token):
         """Stand until he rests, and let the map take in what both cameras see. {back: view}, None if it was ended, {} if he can't see."""
@@ -182,8 +195,154 @@ class Around(object):
                 dead, more = max(0.0, dead - 0.05), 0.05
         self._pushes[svc.dial] = dead, more, stick
 
+    # ------------------------------------------------------------- creeping
+
+    def _push(self, svc, token, stick):
+        return self._token == token and svc.steer(token, 0.0, stick, 0)
+
+    def _find(self, svc, w, token):
+        """Find out how slowly he can turn. What came of it, in words; creep.Ended if nothing did."""
+        def feel(rate):
+            w.motion.creep = math.radians(abs(rate))
+
+        def say(text):
+            self.note = text
+        w.survey = {"seen": {}, "done": True, "round": []}         # no photos for the map meanwhile
+        w.motion.creep = 0.0
+        try:
+            return "Done. " + creep.words(creep.find(lambda stick: self._push(svc, token, stick), w.front, say, lambda: self._too_close(15.0), feel, self._clock))
+        finally:
+            w.motion.creep = None
+
+    def _too_close(self, degrees):
+        why = self._in_the_way(degrees)
+        return "I stopped, because something is too close for me to turn any further." if why else None
+
+    def _creep(self, svc, w, token, where, had, first):
+        """The round, without stopping. What came of it, None if it was ended, or {} if the photos don't fit together: then in steps."""
+        gears = creep.known()
+        least, usual = gears["ultra"]["stick"], gears["creep"]["stick"]
+        most = min(1.0, max(usual + 0.1, 1.5 * usual))
+        drift, waiting, over = creep.Drift(clock=self._clock), collections.deque(), threading.Event()
+        got = {"turned": 0.0, "last": first, "at": 0.0, "loose": 0, "why": None, "closed": False}
+
+        def put():
+            """Puts what waits on the map, one after the other, and watches for the place where he began."""
+            while not over.is_set():
+                if not waiting:
+                    time.sleep(0.03)
+                    continue
+                at, snap = waiting[0]
+                job = w.survey = {"seen": {}, "done": False, "round": self._round, "snap": snap}
+                end = self._clock() + MAP_S
+                while not job["done"] and not over.is_set():
+                    if self._clock() > end:
+                        got["why"] = "I stopped after %d photos, because the map was busy with something else." % self.stops
+                        return
+                    time.sleep(0.02)
+                if over.is_set():
+                    return
+                if job.get("error") or not job["seen"]:
+                    got["why"] = "I stopped after %d photos, because the last one could not be used (%s)." % (self.stops, job.get("error") or "no reason known")
+                    return
+                now, told = job["seen"], at - got["at"]
+                self.stops += 1
+                seen = self._between(w, got["last"], now)
+                if seen is not None and abs(seen - told) > 12:
+                    seen = None                 # a wrong match
+                got["loose"] = got["loose"] + 1 if seen is None else 0
+                got["turned"] += told if seen is None else seen
+                got["last"], got["at"] = now, at
+                if DEBUG:
+                    print("[around] photo %d at %.1f, turned %s, %d wait" % (self.stops, at, seen, len(waiting)))
+                if got["turned"] > AGAIN:
+                    past = self._between(w, first, now, stitch.ALIKE)
+                    if past is not None and past >= -NEAR and abs(got["turned"] - 360 - past) < 45:
+                        got["closed"] = True
+                waiting.popleft()
+        t = threading.Thread(target=put, name="around photos")
+        t.daemon = True
+        t.start()
+        stick, limit, pushed, looked, snapped, resting = usual, 400.0, self._clock(), 0.0, 0.0, False
+        begin, slow = 0.0, False
+        feeling = w.motion
+        feeling.creep = 0.0
+        try:
+            while True:
+                now = self._clock()
+                done = got["closed"] or drift.total > limit
+                if got["why"]:
+                    return got["why"]
+                if w.m["map"] != where:
+                    return "I stopped, because another map was opened."
+                if done and not waiting:
+                    if got["closed"] or limit >= MOST:
+                        self.closed = got["closed"]
+                        break
+                    limit, pushed, begin = limit + 40.0, now, drift.total      # not yet: a little further
+                    continue
+                if got["loose"] >= LOOSE:
+                    if slow or stick <= least:
+                        return {}
+                    slow, got["loose"], usual, most = True, 0, least, least + 0.1
+                    stick = least
+                if len(waiting) >= WAITING:
+                    resting = True
+                elif resting and len(waiting) < WAITING // 4:
+                    resting, pushed, begin = False, now, drift.total
+                still = done or resting
+                if not self._push(svc, token, 0.0 if still else stick):
+                    return None
+                self.note = ("He has turned. %d photos are still to be put on the map." % len(waiting) if done else "He waits until his map has caught up: %d photos." % len(waiting) if resting
+                             else "Creeping around: %d of 360 degrees, %d photos on the map, %d waiting." % (min(360, max(0, drift.total)), self.stops, len(waiting)))
+                drift.feed(w.front())
+                feeling.creep = math.radians(abs(drift.rate())) if not drift.blind else math.radians(gears["creep"]["rate"])
+                if not still:
+                    if now - looked > 0.5:
+                        looked, why = now, self._too_close(15.0)
+                        if why:
+                            return "I stopped after %d photos: something is too close for me to turn any further." % self.stops
+                    if drift.total - snapped >= GAP:
+                        snap = w.snap()
+                        if snap is not None:
+                            waiting.append((drift.total, snap))
+                            snapped = drift.total
+                    if drift.total - begin > creep.MOVED:
+                        begin, pushed = drift.total, now
+                    elif now - pushed > creep.WAIT_S:           # the picture hasn't changed: a little more
+                        if stick >= most:
+                            if drift.blind:
+                                return {}
+                            return "I stopped: I'm told to turn and hardly move. Is something blocking my wheels?"
+                        stick, pushed = min(most, stick + creep.STEP), now
+                    if stick > least and drift.over(1.0)[1] > 0.8 and drift.rate(1.0) > 1.4 * gears["creep"]["rate"] + 1.0:
+                        stick = max(least, stick - creep.STEP / 4)       # another floor, or a fuller battery
+                time.sleep(WORLD_S)
+        finally:
+            over.set()
+            t.join(2.0)
+            feeling.creep = None
+        n = sum(v.n not in had for v in w.stitch.views)
+        if self.closed:
+            return self._closed(w, n)
+        return LOST
+
+    @staticmethod
+    def _closed(w, n):
+        return "Done: I turned once around and see again what I saw at first. %s" % (
+            "%d new photos are on my map." % n if n else "I had photos of all of this already." if w.placed() else "But I don't know where on my map this is.")
+
+    # ------------------------------------------------------------- the round
+
     def _go(self, svc, w, token):
-        where = w.m["map"]
+        where, how = w.m["map"], ""
+        if not creep.known():                   # the first time
+            try:
+                self._find(svc, w, token)
+            except creep.Ended as e:
+                if not str(e) or not self._push(svc, token, 0.0):
+                    raise
+                how = str(e)
         self._round = []
         w.survey = {"seen": {}, "done": True, "round": self._round}        # until he stands he takes no photos
         had = set(v.n for v in w.stitch.views)
@@ -194,11 +353,28 @@ class Around(object):
             return self._ended(svc)
         if not first:
             return "I didn't turn, because I got no photo to begin with. %s" % self.blind
-        self.stops, before, stuck, blind, gaps = 1, first, 0, 0, 0
+        self.stops = 1
+        gears = creep.known()
+        if gears and gears["clear"] and w.front() is not None:
+            got = self._creep(svc, w, token, where, had, first)
+            if got is None:
+                return self._ended(svc)
+            if got:
+                return got
+            how = "The photos from creeping didn't fit together."
+            w.survey = {"seen": {}, "done": True, "round": self._round}
+            first = self._look(svc, w, token)
+            if not first:
+                return self._ended(svc) if first is None else "I stopped, because I got no photo. %s" % self.blind
+        elif gears:
+            how = "It is too dim for clear pictures while he turns."
+        if how:
+            print("[around] in steps: %s" % how)
+        before, stuck, blind, gaps = first, 0, 0, 0
         loose = 30.0                            # degrees that his own reckoning may be off by now
         ask = STEP
         while True:
-            self.note = "Turning around, photo %d of about %d." % (self.stops + 1, round(360 / STEP))
+            self.note = "Turning around in steps, photo %d of about %d." % (self.stops + 1, round(360 / STEP))
             why = self._in_the_way(ask * 1.2)
             if why:
                 return "I stopped after %d photos: something is too close for me to turn any further." % self.stops
@@ -246,12 +422,11 @@ class Around(object):
                 if past is not None and past >= -NEAR:
                     self.closed = True
                     n = sum(v.n not in had for v in w.stitch.views)
-                    return "Done: I turned once around and see again what I saw at first. %s" % (
-                        "%d new photos are on my map." % n if n else "I had photos of all of this already." if w.placed() else "But I don't know where on my map this is.")
+                    return self._closed(w, n)
                 if past is not None:
                     ask = max(4.0, min(STEP, -past))
             if self.turned > MOST or self.stops >= STOPS:
-                return "I turned all the way around, but didn't recognize where I began. The photos are on my map, only less certain how they belong together."
+                return LOST
 
     @staticmethod
     def _between(w, a, b, least=20):

@@ -11,12 +11,14 @@ import cv2
 import numpy as np
 import around
 import awareness
+import creep
 import drive_to
 import robot_service
 import simulator
 import stitch
 
 around.DEBUG = bool(os.environ.get("DEBUG"))
+creep.known = lambda: {"clear": False}           # in steps: test_creep.py is about the other way
 around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
 
 

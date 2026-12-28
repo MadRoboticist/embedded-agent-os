@@ -276,7 +276,7 @@ def post_chat(port, text, heard):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "speed", "resume", "halt", "take", "release", "clear", "power")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "creep", "speed", "resume", "halt", "take", "release", "clear", "power")
 
 
 def _switches(text):

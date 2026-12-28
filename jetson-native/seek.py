@@ -52,7 +52,7 @@ class Seek(object):
             return res["error"]
         with self._lock:
             self._token, self.found, self.note = res["token"], None, ""
-        t = threading.Thread(target=self._run, args=(res["token"], do, name, match, max(0.2, min(1.0, speed or 1.0))), name="seek")
+        t = threading.Thread(target=self._run, args=(res["token"], do, name, match, max(0.01, min(1.0, speed or 1.0))), name="seek")
         t.daemon = True
         t.start()
         return "%s until I see %s. Say \"Twisty stop\" to stop me." % (way, name)
@@ -161,7 +161,7 @@ class Seek(object):
             else:
                 side = 1.0 if do == "right" else -1.0
                 full = dial * simulator.size("turn")
-                push = (0.0, side * max(0.18, min(1.0, speed, TURN_RATE / full)))
+                push = (0.0, side * max(min(0.18, speed), min(1.0, speed, TURN_RATE / full)))
                 turned += abs(push[1]) * full * dt if moved else 0.0
                 really = math.degrees(abs(body.path_both[2] - seen_turn)) if body and feel and feel.turned() is not None else None
                 # What the wheels were told counts too, more generously: the camera may lose track for a while
@@ -183,7 +183,7 @@ class Seek(object):
             return "something is in front of me."
         top = dial * simulator.size("speed")
         most = min((room - ROOM_M) / STOP_S, max(SLOW, free / STOP_S / 1.5))
-        forward = max(0.18, min(1.0, speed, most / top))
+        forward = max(min(0.18, speed), min(1.0, speed, most / top))
         turned, side = feel.turned() if feel else None, 0.0
         if straight is not None and turned is not None:
             side = max(-0.25, min(0.25, -(turned - straight) / max(0.4, dial)))

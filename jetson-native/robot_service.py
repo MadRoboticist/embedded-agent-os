@@ -22,6 +22,7 @@ Python 3.6 compatible.
 """
 import collections
 import errno
+import math
 import os
 import re
 import sys
@@ -120,6 +121,7 @@ class RobotService(object):
         self._plan_until = 0.0
         self._trip = None           # token of a drive to a place, see drive_to
         self._trip_says = ""
+        self._trip_dial = None      # the speed setting that a drive asks for, instead of the usual one
         self._paused = False       # a person interrupted the agent and has not resumed it
         self.planning = False      # the language model is working out a motion
         self._enable = False       # web arm requested or active
@@ -239,8 +241,10 @@ class RobotService(object):
                     del self._arms[side]
             stopped = (robot_base.ARM_STOP, 0)
             dial = self.dial
-            if self._plan_step is not None and self._plan_step.get("speed") is not None:
-                dial = int(round(self._plan_step["speed"] * robot_base.MAX_DIAL))
+            if self._plan_step is not None and self._plan_step.get("dial") is not None:
+                dial = self._plan_step["dial"]
+            elif self._trip and self._trip_dial is not None:
+                dial = self._trip_dial
             x, y = self._steady(x, y, dial)
             waking = now < self._wake_until
             if waking:
@@ -405,7 +409,7 @@ class RobotService(object):
     def _drop_plan(self):
         self._plan = []
         self._plan_step = None
-        self._trip = None
+        self._trip = self._trip_dial = None
 
     def _advance(self, now):
         """Start the next plan step when the current one is over."""
@@ -419,7 +423,8 @@ class RobotService(object):
         self._motion = None
         self._arms.clear()
         if s["forward"] or s["turn"]:
-            self._motion = (int(round(s["forward"] * self.max_speed)), int(round(s["turn"] * self.max_speed)), end)
+            x, y = [int(math.copysign(max(1, round(abs(v) * self.max_speed)), v)) if v else 0 for v in (s["forward"], s["turn"])]
+            self._motion = (x, y, end)
         self._set_arms(s["left"], s["right"], end)
 
     def _steady(self, x, y, dial):
@@ -808,12 +813,13 @@ class RobotService(object):
         motion_priority.note_motion()
         return {"ok": True, "token": token}
 
-    def steer(self, token, forward, turn):
-        """Go on like this for STEER_S at most. False when the drive has been ended: by a stop, a person, or a problem."""
+    def steer(self, token, forward, turn, dial=None):
+        """Go on like this for STEER_S at most. dial: with this speed setting, whatever the usual one is. False when the drive has been ended: by a stop, a person, or a problem."""
         with self._lock:
             if token is None or self._trip != token or self._drive_blocked(time.monotonic()):
                 return False
             forward, turn = [min(1.0, max(-1.0, float(v))) for v in (forward, turn)]
+            self._trip_dial = dial
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), time.monotonic() + STEER_S) if forward or turn else None
         self._wake.set()
         return True
@@ -821,7 +827,7 @@ class RobotService(object):
     def end_way(self, token):
         with self._lock:
             if self._trip == token:
-                self._trip = self._motion = None
+                self._trip = self._motion = self._trip_dial = None
         self._wake.set()
 
     def why_blocked(self):

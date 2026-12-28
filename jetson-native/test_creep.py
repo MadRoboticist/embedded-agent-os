@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Creeping around for photos. The wheels stick until they are pushed enough, his brake closes at a stop, and the camera smears what moves.
+Everything else is real, see test_drive_to.py. Parts: rules, find, round, two, floor, dim, care."""
+import math
+import os
+import sys
+import threading
+import time
+
+import test_drive_to as td          # sets a folder of its own
+import cv2
+import numpy as np
+import around
+import awareness
+import creep
+import drive_to
+import robot_service
+import simulator
+import stitch
+
+around.DEBUG = bool(os.environ.get("DEBUG"))
+around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
+STICKS, ROLLS = [24], 16            # percent: where he begins to turn, and where he stops again
+EXPOSURE = [1 / 30.0]
+closed = [0]                        # how often his brake closed
+
+
+def check(name, ok, detail=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("PASS" if ok else "FAIL", name, detail)
+    sys.stdout.flush()
+
+
+real_go, real_picture = W.go, td.room.picture
+
+
+def go():
+    was = W.told
+    ahead, side, dial = was
+    if not ahead:
+        push = abs(side)
+        push = max(0.0, push - 12) if push >= (ROLLS if abs(W.w) > 0.01 else STICKS[0]) else 0.0
+        W.told = 0, math.copysign(max(push, 6.01) if push else 0.0, side), dial
+    rested = W.rest
+    real_go()
+    closed[0] += rested < 0.5 <= W.rest
+    W.told = was
+
+
+def picture(*k, **kw):
+    img, px = real_picture(*k, **kw), abs(W.w) * EXPOSURE[0] * 554
+    if px < 0.5:
+        return img
+    n = int(math.ceil(px)) + 1
+    line = np.zeros((1, n + (n % 2 == 0)), np.float32)
+    line[0, :n] = 1.0
+    line[0, n - 1] = px + 1 - (n - 1) if n > 1 else 1.0
+    return cv2.filter2D(img, -1, line / line.sum())
+
+
+if __name__ == "__main__":
+    part = sys.argv[1] if len(sys.argv) > 1 else "rules"
+    if part == "rules":
+        a = real_picture(0, -.3, .4)
+        for s in (1, 3, 5, 8):
+            b = cv2.blur(real_picture(0, -.3, .47), (s, 1))
+            got = creep.smear(b, a)
+            check("a picture smeared by %d pixels" % s, got is not None and abs(got - s) <= 0.35 * s, got)
+        got = [creep.smear(real_picture(0, -.3, h), a) for h in (.9, 1.4, 2.0, 2.6, 3.5, 5.0) for _ in range(3)]
+        check("two places say nothing", got == [None] * len(got), got)
+        d, t = creep.Drift(fov=60, clock=lambda: t[0]), [0.0]
+        for i in range(200):
+            t[0] += 0.1
+            d.feed((i, real_picture(0, -.3, .4 + math.radians(0.5 * i))))
+        check("he sees how far he turns, though his own arm stays", abs(d.total - 99.5) < 4, d.total)
+        check("and how fast", abs(d.rate() - 5) < 1, d.rate())
+        d, was = creep.Drift(fov=60, clock=lambda: t[0]), 0
+        for i in range(60):
+            t[0] += 0.1
+            x = -1 + i / 30.0
+            d.feed((i, real_picture(0, -.3, .4, person=(x, x + .4, 1.2, 1.5, 1.7))))
+        check("a person who walks by is no turn", abs(d.total) < 0.4, d.total)
+        for i in range(60, 160):
+            t[0] += 0.1
+            d.feed((i, real_picture(0, -.3, .4 + math.radians(0.03 * (i - 60)))))
+        check("a very slow turn is one", abs(d.total - 3) < 0.6, d.total)
+        d, was = creep.Drift(fov=60, clock=lambda: t[0]), 0
+        for i in range(120):
+            t[0] += 0.1
+            d.feed((i, real_picture(0, -.3, 0.0 if i < 2 else .4 + math.radians(0.2 * max(0, i - 40)))))
+        check("a first picture from elsewhere is soon forgotten", abs(d.total - 15.8) < 1.5, d.total)
+        for text in ("find your creep speed", "find your creep speeds", "learn to creep", "test how slowly you can turn"):
+            check("he understands: %s" % text, (td.robot_service.robot_language.parse(text) or {}).get("cmd") == "creep", td.robot_service.robot_language.parse(text))
+        check("nothing known yet", creep.known() is None)
+        print("RESULT %d passed, %d failed" % (good, bad))
+        sys.exit(1 if bad else 0)
+
+    W.go, td.room.picture = go, picture
+    W.x, W.y, W.h = 0.0, -.3, .4
+    svc = robot_service.SERVICE = robot_service.RobotService(td.Mega, lambda: "made up").start()
+    n_ = [0]
+
+    def behind():
+        n_[0] += 1
+        return n_[0], cv2.cvtColor(td.room.picture(W.x, W.y, W.h, mount=simulator.mount(True)), cv2.COLOR_GRAY2BGR)
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: W.frame, behind=behind if part == "two" else None)
+    m.told = lambda s: (time.monotonic(), []) if s is None else svc.told_since(s)
+    drive_to.start(lambda: svc, lambda: awareness.MAP)
+    said = []
+    a = around.start(lambda: svc, lambda: awareness.MAP, said.append)
+    td.wait(lambda: svc.status()["fresh"] and W.frame[1] is not None, 3)
+    svc.arm()
+    svc.set_dial(5)
+    # Where the photos of a snap were really taken
+    true, snap, keep, now = {}, m.snap, stitch.Stitch.keep, [None]
+
+    def snapped():
+        at = W.x, W.y, W.h
+        got = snap()
+        if got:
+            got["true"] = at
+        return got
+
+    def kept(self, v, *k, **kw):
+        got = keep(self, v, *k, **kw)
+        s = (m.survey or {}).get("snap")
+        true[v.n] = s["true"] if s else (W.x, W.y, W.h)
+        return got
+    m.snap, stitch.Stitch.keep = snapped, kept
+    dials = set()
+
+    def watch():
+        while True:
+            if a.busy() and W.told[1]:
+                dials.add(W.told[2])
+            time.sleep(0.01)
+    w = threading.Thread(target=watch)
+    w.daemon = True
+    w.start()
+    KNOWN = {"ultra": {"stick": .24, "rate": 2.3}, "creep": {"stick": .44, "rate": 6.2}, "clear": True}
+
+    if part in ("find", "dim"):
+        EXPOSURE[0] = 0.25 if part == "dim" else EXPOSURE[0]
+        gears = [list(g) for g in m.motion.gears["turn"]]
+        check("he begins", a.start("creep") is None, a.note)
+        check("he finishes", td.wait(lambda: not a.busy(), 170), a.note)
+        got = creep.known()
+        print("     " + a.note, W.h)
+        check("ultra creep is the least that moves him", got and .24 <= got["ultra"]["stick"] <= .26, got)
+        check("always at speed setting 0, and the usual one comes back", dials == {0} and svc.dial == 5 and svc.status()["dial"] in (0, 5), dials)
+        check("he learned nothing wrong about his usual speeds", [list(g) for g in m.motion.gears["turn"]] == gears)
+        check("no photo was put on his map meanwhile", len(m.stitch.views) <= 1, len(m.stitch.views))
+        if part == "find":
+            px = math.radians(got["creep"]["rate"]) * EXPOSURE[0] * 554 + 1
+            check("creep is the fastest with clear pictures", got["clear"] and got["why"] == "blur" and 2.0 < px < 4.0, (px, got))
+            check("and he knows how long the camera exposes", 0.5 < got["exposure"] / EXPOSURE[0] < 1.7, got["exposure"])
+        else:
+            check("too dim: he knows", not got["clear"] and "too dim" in a.note, got)
+            creep._save(dict(got))
+            check("then he goes around in steps", a.start() is None and td.wait(lambda: "in steps" in a.note, 40), a.note)
+            a.stop()
+    if part in ("round", "two", "floor"):
+        creep._save(KNOWN)
+        if part == "floor":
+            STICKS[0] = 50                      # another floor than the one he learned on
+        h0, t0 = W.h, time.time()
+        check("he begins", a.start() is None, a.note)
+        td.wait(lambda: W.told[1] > 0, 20)
+        first = closed[0]
+        ok = td.wait(lambda: not a.busy(), 170)
+        turned = math.degrees(W.h - h0)
+        print("     %s %.0f degrees, %d photos, %.0f s, stick up to there" % (a.note, turned, len(true), time.time() - t0))
+        check("he sees again what he saw at first", ok and a.closed and 350 < turned < 440, (turned, a.note, said))
+        check("his brake never closed on the way", closed[0] - first <= 1, closed[0] - first)          # once at the end
+        check("at speed setting 0", dials == {0} and svc.dial == 5, dials)
+        views = [v for v in m.stitch.views if v.n in true]
+        base = views[0]
+        turn = [abs(math.degrees(stitch.turned((v.pose[2] - base.pose[2]) - (true[v.n][2] - true[base.n][2]) - (math.pi if v.back else 0)))) for v in views]
+        way = [math.hypot(v.pose[0] - base.pose[0], v.pose[1] - base.pose[1]) for v in views]
+        check("a photo every few degrees", len([v for v in views if not v.back]) >= 34 and (part != "two" or len([v for v in views if v.back]) >= 30), (len(views), sum(v.back for v in views)))
+        check("each lies in the right direction", max(turn) < 3, [round(t, 1) for t in turn])
+        check("and he stayed on his spot", max(way) < 0.15, max(way))
+        p = stitch.sub(base.pose, m._pose())
+        check("he knows where he looks now", abs(math.degrees(stitch.turned(p[2] - (W.h - true[base.n][2])))) < 5, p)
+        check("then all is as before", m.survey is None and m.motion.creep is None and svc._trip_dial is None)
+    if part == "care":
+        creep._save(KNOWN)
+        check("he begins", a.start() is None)
+        check("he creeps", td.wait(lambda: a.stops >= 3 and W.w > 0.02, 40), a.note)
+        svc.stop_all()
+        check("a stop ends it", td.wait(lambda: not a.busy(), 3) and m.survey is None and m.motion.creep is None, a.note)
+        h = W.h
+        time.sleep(1.0)
+        check("and he stands", abs(W.h - h) < 0.05 and "Stopped after" in a.note, (W.h - h, a.note))
+        W.stuck = True
+        a.start()
+        check("wheels that don't turn", td.wait(lambda: not a.busy(), 60) and "hardly move" in a.note, a.note)
+        W.stuck = False
+        a.start()
+        td.wait(lambda: a.stops >= 3, 40)
+        x, y, _ = m._pose()
+        with m._lock:
+            m.m["things"].append({"id": 99, "name": "bench", "x": x - 0.75, "y": y, "z": 0.0, "w": 0.3, "l": 0.3, "h": 0.8, "turn": 0.0, "err": 0.1, "sure": 0.9, "told": ["place"], "by": "person", "count": 3, "missed": 0, "seen": time.time()})
+        check("something comes too close on the way", td.wait(lambda: not a.busy(), 30) and "too close" in a.note, a.note)
+        with m._lock:
+            m.m["things"] = []
+        slow, take = [True], m._take_in
+
+        def lazy(*k):
+            while slow[0]:
+                time.sleep(0.05)
+            return take(*k)
+        around.WAITING = 6
+        a.start()
+        td.wait(lambda: a.stops >= 2, 30)
+        m._take_in = lazy                       # the map can't keep up
+        check("he waits for his map", td.wait(lambda: "caught up" in a.note, 40) and td.wait(lambda: W.w < 0.005, 3), a.note)
+        slow[0] = False
+        check("and goes on", td.wait(lambda: W.w > 0.02, 30), a.note)
+        a.stop()
+    print("RESULT %d passed, %d failed" % (good, bad))
+    sys.stdout.flush()
+    os._exit(1 if bad else 0)
