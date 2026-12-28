@@ -457,11 +457,11 @@ body.help-open .wrap { display: none; }
       <div class="stick" id="robotStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
       <div id="robotArms" title="Same directions as the Xbox right stick">
         <span class="small">Left arm</span>
-        <button class="hold" data-arm="left" data-v="-1" title="Right stick left">&#9664;</button>
-        <button class="hold" data-arm="left" data-v="1" title="Right stick right">&#9654;</button>
+        <button class="hold" data-arm="left" data-v="-1" title="Up (right stick left)">&#9650;</button>
+        <button class="hold" data-arm="left" data-v="1" title="Down (right stick right)">&#9660;</button>
         <span class="small">Right arm</span>
-        <button class="hold" data-arm="right" data-v="1" title="Right stick up">&#9650;</button>
-        <button class="hold" data-arm="right" data-v="-1" title="Right stick down">&#9660;</button>
+        <button class="hold" data-arm="right" data-v="1" title="Up (right stick up)">&#9650;</button>
+        <button class="hold" data-arm="right" data-v="-1" title="Down (right stick down)">&#9660;</button>
         <button class="stop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button>
       </div>
       <div class="robotSlide" title="Like the speed dial on his own joystick: how fast he goes with the stick all the way out. For this stick and when he drives himself.">
@@ -615,8 +615,8 @@ body.help-open .wrap { display: none; }
         <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
           <button class="mini bad" id="mapDriveStop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button></div>
         <div id="mapDriveArms">
-          <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="-1" aria-label="Left arm, right stick left">&#9664;</button><button class="hold" data-arm="left" data-v="1" aria-label="Left arm, right stick right">&#9654;</button>
-          <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="1" aria-label="Right arm, right stick up">&#9650;</button><button class="hold" data-arm="right" data-v="-1" aria-label="Right arm, right stick down">&#9660;</button>
+          <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="-1" aria-label="Left arm up">&#9650;</button><button class="hold" data-arm="left" data-v="1" aria-label="Left arm down">&#9660;</button>
+          <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="1" aria-label="Right arm up">&#9650;</button><button class="hold" data-arm="right" data-v="-1" aria-label="Right arm down">&#9660;</button>
         </div>
         <div class="small" id="mapDriveMsg"></div>
       </div>
