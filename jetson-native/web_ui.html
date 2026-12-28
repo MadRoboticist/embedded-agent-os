@@ -736,7 +736,7 @@ body.help-open .wrap { display: none; }
     <div class="setcard">
       <strong>His measurements</strong>
       <div class="small">Estimates come from your photo. Measure him and type the real numbers. Empty a field to go back to the estimate.</div>
-      <div class="setrow"><label for="simTow">Tow post with the TX1 tray is on him<span class="small">He keeps room for it behind him and when he turns</span></label><input type="checkbox" id="simTow" onchange="simPost({action: 'attach', on: this.checked})"></div>
+      <div class="setrow"><label for="simTow">Tow post is on him<span class="small">He keeps room for it behind him and when he turns</span></label><input type="checkbox" id="simTow" onchange="simPost({action: 'attach', on: this.checked})"></div>
       <div class="setrow"><label>Cameras and sensors<span class="small">Where they sit on him and where they point</span></label><button class="mini good" onclick="placeOpen(true)">Place them</button></div>
       <div id="simFields"></div>
     </div>
@@ -4780,35 +4780,37 @@ function simBuildRobot(size) {
   function fit(v, sy) { for (var i = 0; i < v.length; i += 11) { v[i] *= sx; v[i + 1] *= sy || (v[i + 1] > 0 ? front : back); v[i + 2] *= sz; } return v; }
   // The arms turn, so they are stretched the same way in both directions, or they would bend.
   function part(m) { return fit(m.v, sz); }
-  return {body: fit(body.v).concat(size.tow ? simTowPost(size) : simShelf(size)), head: fit(head.v), left: part(arm.left), right: part(arm.right), leftbar: part(bar.left), rightbar: part(bar.right), leftlink: part(link.left), rightlink: part(link.right), wheel: wheel.v,
+  return {body: fit(body.v).concat(simMount(size), size.tow ? simTowPost(size) : []), head: fit(head.v), left: part(arm.left), right: part(arm.right), leftbar: part(bar.left), rightbar: part(bar.right), leftlink: part(link.left), rightlink: part(link.right), wheel: wheel.v,
           top: [SIM_ARM.top[0] * front, SIM_ARM.top[1] * sz], bar: SIM_ARM.bar * sz, gap: SIM_ARM.gap * sz, side: size.width / 2 - 0.045};
 }
-// Without the post the TX1 lies on a shelf above the seat post, its camera at the rear edge.
-function simShelf(size) {
-  var m = new SimMesh(), y = -size.back_off + 0.09, z = size.back_camera - 0.03;
-  m.box(0, y + 0.02, z - 0.02, 0.24, 0.2, 0.02, SIM_BLACK);
-  m.box(0, y, z, 0.17, 0.17, 0.006, [0.10, 0.13, 0.12]);
-  m.box(0.01, y + 0.03, z + 0.006, 0.08, 0.06, 0.03, [0.72, 0.73, 0.74]);
-  m.box(0, y + 0.1, z, 0.07, 0.008, 0.1, [0.75, 0.76, 0.78]);
-  [0.05, 0.02].forEach(function(d) { m.tube([[0.09, y - d, z + 0.01], [0.10, y - d * 1.6, z + 0.18]], 0.006, SIM_BLACK); });
+// The mount for the TX1: a bracket from the seat post to the back, a short tube up, and a metal tray on it. The camera sits at the
+// rear edge of the board. In real measures and placed by that camera, not stretched with him.
+function simMount(size) {
+  var m = new SimMesh(), y = 0.085 - size.back_off, z = size.back_camera - 0.03, x = size.back_side, tube = y - 0.05, low = z - 0.2, seat = -0.1;
+  [-1, 1].forEach(function(s) {                                                     // the slotted plates on both sides of the seat post
+    m.box(s * 0.045, (seat + tube) / 2, low, 0.008, Math.max(0.05, seat - tube) + 0.06, 0.05, SIM_STEEL);
+  });
+  m.box(0, (seat + tube) / 2, low, 0.045, Math.max(0.05, seat - tube) + 0.05, 0.04, SIM_BLACK);
+  m.box(x, tube, low - 0.02, 0.045, 0.045, z - 0.045 - low + 0.02, SIM_BLACK);        // the upright tube, with cables around it
+  [0.05, 0.075, 0.1].forEach(function(h) { m.box(x, tube, low + h, 0.075, 0.075, 0.014, [0.13, 0.13, 0.14]); });
+  m.box(x, y, z - 0.045, 0.24, 0.2, 0.008, SIM_BLACK);                              // the tray and its rims
+  [-1, 1].forEach(function(s) { m.box(x, y + s * 0.096, z - 0.045, 0.24, 0.008, 0.035, SIM_BLACK); });
+  m.box(x, y, z - 0.008, 0.17, 0.17, 0.006, [0.10, 0.13, 0.12]);                    // the board
+  m.box(x + 0.02, y + 0.03, z - 0.002, 0.08, 0.06, 0.03, [0.72, 0.73, 0.74]);         // heat sink and fan
+  m.box(x + 0.02, y + 0.03, z + 0.028, 0.04, 0.04, 0.01, SIM_BLACK);
+  m.box(x - 0.108, y, z - 0.008, 0.04, 0.19, 0.024, [0.62, 0.64, 0.62]);            // the USB hub on his left
+  [0.02, 0.05].forEach(function(d) { m.tube([[x + 0.09, y - d, z + 0.01], [x + 0.095, y - d * 1.2, z + 0.18]], 0.006, SIM_BLACK); });
+  m.box(x - 0.01, y - 0.08, z - 0.002, 0.012, 0.01, 0.036, [0.02, 0.02, 0.02]);      // the camera, looking back
+  m.box(x - 0.04, y - 0.01, z - 0.001, 0.006, 0.006, 0.004, [1, 0.15, 0.15]);
   return m.v;
 }
-// The tow post pinned to his back, with the tray for the TX1. In real measures, not stretched with him.
+// The tow post pinned to his back. In real measures, not stretched with him.
 function simTowPost(size) {
-  var m = new SimMesh(), b = size.axle - size.length, up = size.tow_up, out = b - size.tow_out, tray = Math.max(out, b - 0.18), front = tray + 0.24, y;
+  var m = new SimMesh(), b = size.axle - size.length, up = size.tow_up, out = b - size.tow_out;
   m.box(0, b + 0.13, 0.1, 0.03, 0.2, 0.03, SIM_STEEL);                            // from the hitch
-  m.slab([[-0.016, b + 0.03, 0.1], [0.016, b + 0.03, 0.1], [0.016, b + 0.062, 0.1], [-0.016, b + 0.062, 0.1]], [0, tray + 0.1 - b, up - 0.13], [0.30, 0.28, 0.27]);
+  m.slab([[-0.016, b + 0.03, 0.1], [0.016, b + 0.03, 0.1], [0.016, b + 0.062, 0.1], [-0.016, b + 0.062, 0.1]], [0, out + 0.1 - b, up - 0.13], [0.30, 0.28, 0.27]);
   m.box(0.04, b + 0.01, up * 0.4, 0.05, 0.05, 0.035, SIM_STEEL);                   // the clevis on it
-  m.box(0, (tray + front) / 2, up - 0.03, 0.26, front - tray, 0.02, SIM_BLACK);
-  m.box(0.13, (out + front) / 2, up - 0.05, 0.035, front - out, 0.035, SIM_BLACK);   // the tube that reaches out farthest
-  y = tray + 0.09;
-  m.box(-0.01, y, up, 0.17, 0.17, 0.006, [0.10, 0.13, 0.12]);                       // the TX1, its drive, antennas and camera
-  m.box(0.01, y + 0.03, up + 0.006, 0.08, 0.06, 0.03, [0.72, 0.73, 0.74]);
-  m.box(0.01, y + 0.03, up + 0.036, 0.04, 0.04, 0.01, SIM_BLACK);
-  m.box(-0.04, y + 0.1, up, 0.07, 0.008, 0.1, [0.75, 0.76, 0.78]);
-  [-0.05, -0.02].forEach(function(d) { m.tube([[0.09, y + d, up + 0.01], [0.10, y + d * 1.6, up + 0.18]], 0.006, SIM_BLACK); });
-  m.box(-0.01, tray + 0.012, up + 0.006, 0.012, 0.006, 0.02, [0.02, 0.02, 0.02]);
-  m.box(-0.03, y - 0.03, up + 0.007, 0.006, 0.006, 0.004, [1, 0.15, 0.15]);
+  m.box(0, out + 0.06, up - 0.04, 0.035, 0.12, 0.035, SIM_BLACK);
   return m.v;
 }
 // What stands around, the same way for the made-up room and for his map.

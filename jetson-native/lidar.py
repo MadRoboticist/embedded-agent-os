@@ -26,7 +26,7 @@ PWM = 660               # Slamtec's normal speed, about 10 turns a second
 NEAR_M, FAR_M = 0.15, 12.0
 STALE_S = 1.5
 RETRY_S = 3.0
-DEFAULTS = {"on": False, "turn": 0.0, "ahead": 0.0, "right": 0.0, "height": 0.6, "flip": False}
+DEFAULTS = {"on": False, "turn": 0.0, "ahead": -16 * simulator.INCH, "right": 0.0, "height": 18 * simulator.INCH, "flip": False}      # on his blue cover, read off a photo
 STOP, SCAN, INFO, HEALTH, SET_PWM, BOARD = 0x25, 0x20, 0x50, 0x52, 0xF0, 0xFF
 
 
@@ -123,7 +123,10 @@ class Lidar(object):
         self.set = dict(DEFAULTS)
         try:
             with open(PATH, encoding="utf-8") as f:
-                self.set.update((k, v) for k, v in json.load(f).items() if k in DEFAULTS)
+                saved = json.load(f)
+            if saved.get("ahead") == 0.0 and saved.get("height") == 0.6:        # never placed: that was the default before he had one
+                saved = dict((k, v) for k, v in saved.items() if k not in ("ahead", "height"))
+            self.set.update((k, v) for k, v in saved.items() if k in DEFAULTS)
         except (OSError, ValueError, AttributeError):
             pass
 

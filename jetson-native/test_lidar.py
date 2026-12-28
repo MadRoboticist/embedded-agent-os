@@ -107,6 +107,8 @@ check("no echo gives no point", all(d > 0 for t in lidar.Points().feed((point(Tr
 
 port = ["/dev/x"]
 l = lidar.Lidar(Fake, lambda: port[0])
+check("it starts out where it sits on him, on the cover behind the wheels", abs(l.set["ahead"] + 0.406) < 0.01 and abs(l.set["height"] - 0.457) < 0.01)
+l.change({"ahead": 0.0})
 l.start()
 time.sleep(0.2)
 check("off until switched on", not MADE and l.state()["on"] is False and l.state()["dots"] == [])
@@ -144,6 +146,14 @@ l.change({})
 wait(lambda: l.state()["ok"])
 l.stop()
 check("ends cleanly", not MADE[-1].open and MADE[-1].pwm == 0 and not l._thread.is_alive())
+import json
+for old, at in (({"on": True, "ahead": 0.0, "height": 0.6}, -0.406), ({"on": True, "ahead": 0.1, "height": 0.6}, 0.1)):
+    kept = open(lidar.PATH).read()
+    with open(lidar.PATH, "w") as f:
+        json.dump(old, f)
+    check("a place that was only the old default gives way, a chosen one doesn't", abs(lidar.Lidar(Fake, lambda: None).set["ahead"] - at) < 0.01)
+    with open(lidar.PATH, "w") as f:
+        f.write(kept)
 l = lidar.Lidar(Fake, lambda: None)
 check("settings are kept", l.set["on"] and l.set["ahead"] == 0.4)
 glob_was, lidar.glob.glob = lidar.glob.glob, lambda p: ["/dev/b", "/dev/a"]

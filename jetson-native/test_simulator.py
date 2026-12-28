@@ -106,8 +106,10 @@ import planner
 simulator = sm
 INCH = sm.INCH
 sm2 = sm._get()
+check("it is not on him at first: the TX1 has its own mount within his outline", not sm2.tow and sm2.shape()[1] > sm2.size("back_off"))
+sm2.attach(True)
 whole = sm2.shape()[1]
-check("it is on him at first, and makes him longer", sm2.tow and abs(whole - (sm2.size("length") - sm2.size("axle") + 13 * INCH)) < 1e-6)
+check("on him it makes him longer", sm2.tow and abs(whole - (sm2.size("length") - sm2.size("axle") + 13 * INCH)) < 1e-6)
 m = aw.Awareness()
 said = m.chat("Twisty, what is attached to you?")
 check("he knows about it", "tow post" in said and "13 inches" in said, said)
@@ -117,6 +119,7 @@ spot = (0.0, -(whole - 0.05), 0.3, 0.01)
 n.add([spot] * 4, (0.05, 1.1))
 check("he doesn't take it for an obstacle", not n.things())
 las = lidar.Lidar()
+las.change({"ahead": 0.0})
 las._turn, las._at = [(180.0, whole - 0.05), (180.0, whole + 0.2)], __import__("time").monotonic()
 check("nor does the laser", len(las.dots()) == 1, las.dots())
 wall = [{"name": "a wall", "x": 0.0, "y": -(whole - 0.1) - 0.3, "w": 3.0, "l": 0.6, "h": 1.0}]
@@ -131,6 +134,17 @@ check("remembered after a restart", not simulator.Simulator().tow)
 sm2.request({"action": "set", "values": {"width": 24}})
 check("a new measurement keeps that", not simulator.Simulator().tow)
 check("put on again", "is on" in m.chat("the tow bar is back on") and simulator.Simulator().tow and sm2.request()["size"]["back"] > 1.0 * whole - 0.01)
+# the TX1 moved from the tow post to its own mount
+import json
+with open(sm.PATH, "w") as f:
+    json.dump({"set": {"width": 24, "back_camera": 31, "back_off": 28, "back_tilt": 9, "back_fov": 71, "camera": 44}, "tow": True}, f)
+sm3 = sm.Simulator()
+check("from before that: the post is off, the back camera is at the new place, the rest is kept", not sm3.tow and sm3.size("back_camera") == 25 * INCH
+      and sm3.size("back_off") == 12 * INCH and sm3.size("back_tilt") == 0 and sm3._set == {"width": 24, "back_fov": 71, "camera": 44}, sm3._set)
+sm3.attach(True)
+sm3.request({"action": "set", "values": {"back_off": 14}})
+sm4 = sm.Simulator()
+check("only once", sm4.tow and sm4._set["back_off"] == 14)
 
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

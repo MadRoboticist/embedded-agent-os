@@ -51,8 +51,8 @@ FIELDS = [
     ("yaw", "Camera points to its right by", "degrees", 1, 0, -60, 60),
     ("lean", "Camera leans to its right by", "degrees", 1, 0, -30, 30),
     ("bend", "Its lens bends the picture by", "%", 0.01, 0, -80, 80),
-    ("tow_out", "Tow post: how far it and its tray reach past the back wheels", "in", INCH, 13, 0, 60),
-    ("tow_up", "Tow post: height of the tray", "in", INCH, 27, 6, 60),
+    ("tow_out", "Tow post: how far it reaches past the back wheels", "in", INCH, 13, 0, 60),
+    ("tow_up", "Tow post: its height", "in", INCH, 27, 6, 60),
     ("back_camera", "Back camera height", "in", INCH, 25, 4, 90),
     ("back_tilt", "Back camera points down by", "degrees", 1, 0, -45, 80),
     ("back_fov", "Back camera sees, side to side", "degrees", 1, 60, 20, 150),
@@ -66,6 +66,11 @@ FIELDS = [
     ("room_w", "Made-up room, side to side", "ft", FOOT, 16, 10, 60),
     ("room_l", "Made-up room, front to back", "ft", FOOT, 14, 10, 60),
 ]
+
+# The TX1 moved from a tray on the tow post to its own mount on the seat post. What was measured or learned about the
+# camera on its board before that is about the old place.
+MOUNT = "seat post"
+WITH_TX1 = ("back_camera", "back_tilt", "back_off", "back_side", "back_yaw", "back_lean")
 
 # name, width, depth, height, and the place in the room: 0 is the left or front wall, 1 the opposite one
 THINGS = [
@@ -87,14 +92,15 @@ class Simulator(object):
         self.world = "room"            # or "known", with the id of a map in self.which, or None for the one he uses
         self.which, self.maps = None, lambda: []
         self._map = []
-        self.tow = True                 # the tow post with the tray for the TX1 is on him
+        self.tow = False                # the tow post is on him
         try:
             with open(PATH, encoding="utf-8") as f:
                 saved = json.load(f)
-            self.tow = saved.get("tow") is not False
+            moved = saved.get("mount") != MOUNT
+            self.tow = saved.get("tow") is True and not moved
             for key, _, _, _, _, lo, hi in FIELDS:
                 v = saved.get("set", {}).get(key)
-                if isinstance(v, (int, float)) and lo <= v <= hi:
+                if isinstance(v, (int, float)) and lo <= v <= hi and not (moved and key in WITH_TX1):
                     self._set[key] = v
         except (OSError, ValueError, AttributeError):
             pass
@@ -126,7 +132,7 @@ class Simulator(object):
 
     def _save(self):
         with open(PATH + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"set": self._set, "tow": self.tow}, f, indent=1, sort_keys=True)
+            json.dump({"set": self._set, "tow": self.tow, "mount": MOUNT}, f, indent=1, sort_keys=True)
         os.replace(PATH + ".tmp", PATH)
 
     def things(self):
@@ -429,7 +435,7 @@ def shape():
     return _get().shape()
 
 
-TOW = r"(?:tow(?:ing)?[ -]?(?:post|bar|hitch|attachment|mount|arm)|attachment|(?:tx1|jetson) (?:tray|post|mount)|tray)"
+TOW = r"(?:tow(?:ing)?[ -]?(?:post|bar|hitch|attachment|mount|arm)|attachment)"
 
 
 def attachment_chat(s):
@@ -438,7 +444,7 @@ def attachment_chat(s):
             re.search(r"attach|hitch", s) or re.match(r"^(?:do you have|is|are) (?:your |the |a )?%s(?: on| attached| connected)*$" % TOW, s):
         if not _get().tow:
             return "Nothing is attached to me."
-        return "My tow post, with the tray that carries the TX1. It reaches about %d inches past my back wheels, so I need more room behind me and when I turn." % round(size("tow_out") / INCH)
+        return "My tow post. It reaches about %d inches past my back wheels, so I need more room behind me and when I turn." % round(size("tow_out") / INCH)
     m = re.match(r"^(?:(?:i|we) (?:have |just )*(?P<off>took|removed|detached|unhooked)(?: off)? (?:your |the )?%s(?: off)?|(?:your|the) %s is (?:now )?(?P<gone>off|gone|removed|detached))(?: now)?$" % (TOW, TOW), s)
     if m:
         _get().attach(False)
