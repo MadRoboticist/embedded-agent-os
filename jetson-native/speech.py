@@ -107,6 +107,16 @@ def tidy(text):
     return _COUNT.sub(_digits, " ".join(text.split()))
 
 
+def card_name(root, num, else_):
+    """What a sound card is called by its maker. Linux calls the sound of every USB device "USB Audio", which tells nothing."""
+    try:
+        with open(os.path.join(root, "cards"), errors="replace") as f:
+            m = re.search(r"^ *%d \[[^\]]*\]: *\S+ - (.+)$" % num, f.read(), re.M)
+    except (OSError, IOError):
+        m = None
+    return m.group(1).strip() if m else else_
+
+
 def find_mic(root="/proc/asound"):
     """(ALSA device, name) of a USB capture device, or None. Cameras with a microphone come last."""
     if os.environ.get("AGENT_MIC"):
@@ -127,8 +137,8 @@ def find_mic(root="/proc/asound"):
         except (OSError, IOError):
             continue            # unplugged just now
         m = re.search(r"^name: *(.+)$", info, re.M)
-        name = m.group(1).strip() if m else name
         num = int(re.search(r"(\d+)$", card).group(1))
+        name = card_name(root, num, m.group(1).strip() if m else name)
         dev = int(re.search(r"pcm(\d+)c$", pcms[0]).group(1))
         found.append((bool(re.search(r"cam|video", name, re.I)), num, "plughw:%d,%d" % (num, dev), name))
     return min(found)[2:] if found else None

@@ -127,10 +127,8 @@ def spoken(text, wake):
 
 # ------------------------------------------------------------- the speaker
 
-def find_speaker(root="/proc/asound"):
-    """(ALSA device, name) of a USB sound card that can play, or None. One with a microphone too, a speakerphone, comes first."""
-    if os.environ.get("AGENT_SPEAKER"):
-        return os.environ["AGENT_SPEAKER"], os.environ["AGENT_SPEAKER"]
+def speakers(root="/proc/asound"):
+    """[(ALSA device, name)] of the USB sound cards that can play, the likeliest first: a speakerphone, then one with a microphone too."""
     found = []
     for card in glob.glob(os.path.join(root, "card[0-9]*")):
         pcms = sorted(glob.glob(os.path.join(card, "pcm*p")))
@@ -144,17 +142,43 @@ def find_speaker(root="/proc/asound"):
         m = re.search(r"^name: *(.+)$", info, re.M)
         num = int(re.search(r"(\d+)$", card).group(1))
         dev = int(re.search(r"pcm(\d+)p$", pcms[0]).group(1))
-        found.append((not glob.glob(os.path.join(card, "pcm*c")), num, "plughw:%d,%d" % (num, dev), m.group(1).strip() if m else "USB speaker"))
-    return min(found)[2:] if found else None
+        name = speech.card_name(root, num, m.group(1).strip() if m else "USB speaker")
+        found.append((not re.search(r"speaker ?phone|conference", name, re.I), not glob.glob(os.path.join(card, "pcm*c")), num, "plughw:%d,%d" % (num, dev), name))
+    return [f[3:] for f in sorted(found)]
+
+
+def find_speaker(root="/proc/asound", wish=""):
+    """(ALSA device, name) of the one he speaks through, or None. wish: the name of the one that a person chose, if it is there."""
+    if os.environ.get("AGENT_SPEAKER"):
+        return os.environ["AGENT_SPEAKER"], os.environ["AGENT_SPEAKER"]
+    all_ = speakers(root)
+    return next((s for s in all_ if s[1] == wish), all_[0] if all_ else None)
+
+
+def _controls(device):
+    """[(name, percent or None, whether it lets sound through)] of what the sound card can play louder, softer or not at all."""
+    found = []
+    for block in ("\n" + speech._out(["amixer", "-c", speech._card(device)])[1]).split("\nSimple mixer control ")[1:]:
+        m = re.match(r"'([^']+)'", block)
+        line = re.search(r"^ .*Playback (?:\d+ )?((?:\[[^\]]+\] ?)+)", block, re.M)
+        if m and line and not re.search(r"mic|sidetone|capture|gain", m.group(1), re.I):
+            percent = re.search(r"\[(\d+)%\]", line.group(1))
+            found.append((m.group(1), int(percent.group(1)) if percent else None, "[off]" not in line.group(1)))
+    return found
 
 
 def open_up(device):
     """The sound card's own volume all the way up and not muted. How loud he is, he does himself."""
-    card = speech._card(device)
-    for block in ("\n" + speech._out(["amixer", "-c", card])[1]).split("\nSimple mixer control ")[1:]:
-        m = re.match(r"'([^']+)'", block)
-        if m and re.search(r"^ .*Playback \d+ \[\d+%\]", block, re.M) and not re.search(r"mic|sidetone|capture", m.group(1), re.I):
-            speech._out(["amixer", "-c", card, "sset", m.group(1), "playback", "100%", "unmute"])
+    for name, percent, _ in _controls(device):
+        speech._out(["amixer", "-c", speech._card(device), "sset", name, "playback"] + (["100%"] if percent is not None else []) + ["unmute"])
+
+
+def played(speaker, others):
+    """After he has let himself be heard: what to look at if nobody heard it."""
+    low = [c for c in _controls(speaker[0]) if not c[2] or c[1] is not None and c[1] < 50]
+    return "Played through %s without an error.%s Heard nothing? %s" % (
+        speaker[1], " But its %s is %s." % (low[0][0], "muted" if not low[0][2] else "at %d%%" % low[0][1]) if low else "",
+        "Choose the other one under \"Speaks through\"." if others else "Then turn up the volume on the speaker itself, or look whether it is muted or takes its sound from Bluetooth.")
 
 
 def play(device, rate):
@@ -400,9 +424,10 @@ class Maker(object):
 # ------------------------------------------------------------- he speaks
 
 class Voice(object):
-    def __init__(self, wake=lambda: speech.WAKE, maker=Maker, player=play, find=find_speaker, ready=installed, moving=lambda: False):
+    def __init__(self, wake=lambda: speech.WAKE, maker=Maker, player=play, find=find_speaker, ready=installed, moving=lambda: False, all_=speakers):
         self._wake, self._make, self._player, self._find, self._ready = wake, maker, player, find, ready
-        self._moving = moving
+        self._moving, self._all = moving, all_
+        self.speakers, self._test = [], None     # all that are there; the round in which he lets himself be heard for a person at the page
         self._lock = threading.Lock()
         self._todo = queue.Queue(6)
         self._quit = threading.Event()
@@ -413,7 +438,7 @@ class Voice(object):
         self.words = ""                 # what he is saying, in small letters
         self.speaker, self.note, self.getting = None, "", ""
         self._thread = None
-        self.set = {"on": True, "volume": 70, "voice": FIRST, "typed": False}
+        self.set = {"on": True, "volume": 70, "voice": FIRST, "typed": False, "speaker": ""}
         self.set.update(MANNERS["happy"])
         try:
             with open(SETTINGS) as f:
@@ -422,6 +447,8 @@ class Voice(object):
             if got.get("voice") in VOICES:
                 self.set["voice"] = got["voice"]
             self.set.update((k, got[k]) for k, (lo, hi) in TUNING.items() if type(got.get(k)) is int and lo <= got[k] <= hi)
+            if isinstance(got.get("speaker"), str):
+                self.set["speaker"] = got["speaker"]
             if type(got.get("volume")) is int and 0 < got["volume"] <= 100:
                 self.set["volume"] = got["volume"]
         except (OSError, IOError, ValueError, AttributeError):
@@ -487,7 +514,7 @@ class Voice(object):
             pass
 
     def state(self):
-        return dict(self.set, speaker=self.speaker[1] if self.speaker else None, ready=self._ready(self.set["voice"]), speaking=self._busy,
+        return dict(self.set, speaker=self.speaker[1] if self.speaker else None, speakers=[s[1] for s in self.speakers], ready=self._ready(self.set["voice"]), speaking=self._busy,
                     note=self.note, getting=self.getting, manner=next((m for m in MANNERS if all(self.set[k] == v for k, v in MANNERS[m].items())), ""),
                     voices=[{"id": k, "name": VOICES[k][0], "note": VOICES[k][1], "here": self._ready(k)} for k in ORDER])
 
@@ -502,6 +529,10 @@ class Voice(object):
             if type(v) is not int or not 0 < v <= 100:
                 return {"ok": False, "error": "The volume must be from 1 to 100."}
             new["volume"] = v
+        if "speaker" in data:
+            if data["speaker"] not in [s[1] for s in self.speakers]:
+                return {"ok": False, "error": "That speaker isn't connected any more."}
+            new["speaker"] = data["speaker"]
         if "voice" in data:
             if data["voice"] not in VOICES:
                 return {"ok": False, "error": "There is no such voice."}
@@ -516,9 +547,10 @@ class Voice(object):
                     return {"ok": False, "error": "That must be from %d to %d." % (lo, hi)}
                 new[k] = data[k]
         if new != self.set:
-            if not new["on"] or new["voice"] != self.set["voice"]:
+            if any(new[k] != self.set[k] for k in ("on", "voice", "speaker")):
                 self.hush()
             self.set = new
+            self._look()
             try:
                 with open(SETTINGS + ".tmp", "w") as f:
                     json.dump(new, f)
@@ -535,7 +567,9 @@ class Voice(object):
             t.start()
         if data.get("test") is True:
             self.hush()
+            self._test, self.note = self._round, "Speaking"
             if not self.say("Good day. %s at your service." % self._wake().title(), anyway=True):
+                self.note = ""
                 return {"ok": False, "error": "He can't speak now: " + ("switch \"Speak\" on first." if not new["on"] else "there is no USB speaker." if self.speaker is None
                                                                        else "this voice is not on him yet.")}
         return {"ok": True}
@@ -562,12 +596,18 @@ class Voice(object):
             self._maker.close()
             self._maker = None
 
+    def _look(self):
+        found = self._find()
+        self.speakers = self._all() or ([found] if found else [])
+        self.speaker = next((s for s in self.speakers if s[1] == self.set["speaker"]), found) if found else None
+
     def _run(self):
         used, looked, known = 0.0, -99.0, None
         while not self._quit.is_set():
             now = time.monotonic()
             if now - looked > speech.SCAN_S:
-                looked, self.speaker = now, self._find()
+                looked = now
+                self._look()
                 if self.speaker and self.speaker != known and self.set["on"]:
                     open_up(self.speaker[0])
                     known = self.speaker
@@ -587,8 +627,11 @@ class Voice(object):
                 if self._maker is None:
                     self._maker = self._make(self.set["voice"], self.set["pace"])
                 if item[1]:
+                    if item[0] == self._test:
+                        open_up(self.speaker[0])        # something may have turned it down since
                     self._speak(*item)
-                    self.note = ""
+                    self.note = played(self.speaker, len(self.speakers) > 1) if item[0] == self._test == self._round and self.speaker else ""
+                    self._test = None
             except Problem as e:
                 self.note = str(e)
                 print("[voice] %s" % e)

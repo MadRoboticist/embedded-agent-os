@@ -772,6 +772,7 @@ body.help-open .wrap { display: none; }
       </div>
       <div id="sayRow" style="display:none">
         <div class="setrow"><label for="sayOn">Speak<span class="small" id="sayWhere"></span></label><input type="checkbox" id="sayOn" onchange="saySet({on: this.checked})"></div>
+        <div class="setrow" id="sayThrough" style="display:none"><label for="saySpeaker">Speaks through<span class="small">More than one is connected</span></label><select id="saySpeaker" onchange="saySet({speaker: this.value, test: sayReady})"></select></div>
         <div class="setrow"><label for="sayVoice">His voice<span class="small" id="sayNote"></span></label><select id="sayVoice" onchange="saySet({voice: this.value, test: sayHere(this.value)})"></select></div>
         <div class="setrow"><label for="sayManner">Manner</label><select id="sayManner" onchange="saySet({manner: this.value, test: sayReady})"><option value="calm">calm</option><option value="upbeat">upbeat</option><option value="happy">happy</option><option value="" disabled>my own mix</option></select></div>
         <div class="setrow"><label for="sayPitch">Pitch<span class="small">Deeper to higher</span></label><input type="range" id="sayPitch" min="-4" max="8" step="1" onchange="saySet({pitch: +this.value, test: sayReady})"></div>
@@ -4483,6 +4484,14 @@ function sayShow(v) {
     sel.setAttribute('data-sig', sig);
   }
   if (document.activeElement !== sel) sel.value = v.voice;
+  var thr = document.getElementById('saySpeaker'), all = v.speakers || [], names = all.join('\n');
+  if (thr.getAttribute('data-sig') !== names) {
+    thr.innerHTML = '';
+    all.forEach(function(n) { thr.appendChild(new Option(n, n)); });
+    thr.setAttribute('data-sig', names);
+  }
+  if (document.activeElement !== thr) thr.value = v.speaker;
+  document.getElementById('sayThrough').style.display = all.length > 1 ? '' : 'none';
   sayCan = v.on && !!v.speaker;
   sayReady = sayCan && v.ready;
   sayVoices = v.voices;

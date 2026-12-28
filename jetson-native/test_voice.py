@@ -119,6 +119,45 @@ class Player(object):
         pass
 
 
+real = tempfile.mkdtemp()
+for n, name, plays, cam in ((1, "HD Pro Webcam C920", False, True), (2, "USB PnP Sound Device", True, False), (3, "Office Speakerphone", True, False)):
+    for way in "pc":
+        if way == "c" or plays:
+            os.makedirs("%s/card%d/pcm0%s" % (real, n, way))
+            with open("%s/card%d/pcm0%s/info" % (real, n, way), "w") as f:
+                f.write("id: USB Audio\nname: USB Audio\n")
+    for file, text in (("usbid", ""), ("id", "Device")):
+        with open("%s/card%d/%s" % (real, n, file), "w") as f:
+            f.write(text)
+with open(real + "/cards", "w") as f:
+    f.write(" 0 [tegrahda ]: tegra-hda - tegra-hda\n 1 [C920   ]: USB-Audio - HD Pro Webcam C920\n                      HD Pro Webcam at usb\n 2 [Device  ]: USB-Audio - USB PnP Sound Device\n 3 [Phone  ]: USB-Audio - Office Speakerphone\n")
+check("they are called by their own names, not all USB Audio", voice.speakers(real) == [("plughw:3,0", "Office Speakerphone"), ("plughw:2,0", "USB PnP Sound Device")], voice.speakers(real))
+check("he speaks through the speakerphone, unless told otherwise", voice.find_speaker(real)[1] == "Office Speakerphone" and voice.find_speaker(real, "USB PnP Sound Device")[0] == "plughw:2,0")
+check("and doesn't listen by the camera, although it comes first", speech.find_mic(real)[1] != "HD Pro Webcam C920", speech.find_mic(real))
+MIXER = """Simple mixer control 'Speaker',0
+  Capabilities: pvolume pswitch pswitch-joined
+  Playback channels: Front Left - Front Right
+  Limits: Playback 0 - 37
+  Mono:
+  Front Left: Playback 8 [22%%] [-29.00dB] [%s]
+  Front Right: Playback 8 [22%%] [-29.00dB] [%s]
+Simple mixer control 'Master',0
+  Capabilities: pswitch
+  Playback channels: Mono
+  Mono: Playback [off]
+Simple mixer control 'Mic',0
+  Capabilities: pvolume cvolume pswitch cswitch
+  Limits: Playback 0 - 32 Capture 0 - 35
+  Mono: Playback 23 [72%%] [0.00dB] [off] Capture 30 [86%%] [20.00dB] [on]
+""" % ("on", "on")
+ran, out = [], speech._out
+speech._out = lambda cmd: ran.append(cmd) or (0, MIXER)
+check("its own volume and mute", voice._controls("plughw:3,0") == [("Speaker", 22, True), ("Master", None, False)], voice._controls("plughw:3,0"))
+ran[:] = []
+voice.open_up("plughw:3,0")
+check("are both opened, the microphone is left alone", [c[4:] for c in ran[1:]] == [["Speaker", "playback", "100%", "unmute"], ["Master", "playback", "unmute"]], ran)
+check("afterwards he says what to look at", "Speaker is at 22%" in voice.played(("plughw:3,0", "Phone"), False) and "Speaks through" in voice.played(("plughw:3,0", "Phone"), True))
+speech._out = out
 voice.open_up = lambda device: None
 speech.SCAN_S = 0.1
 there, ready = [("plughw:3,0", "Speakerphone")], [True]
@@ -206,8 +245,14 @@ check("a crash of the program is told and it starts anew", wait(lambda: "stopped
 Maker.fail, n = None, len(Maker.made)
 v.say("Nine.")
 check("a new one", wait(lambda: len(Maker.made) == n + 1 and v.note == ""), v.note)
+v._all = lambda: [there[0], ("plughw:4,0", "Dongle")] if there[0] else []
+time.sleep(0.8)
+check("one of several can be chosen", v.configure({"speaker": "Dongle", "test": True})["ok"] and wait(lambda: Player.all[-1].device == "plughw:4,0") and wait(lambda: "Played through Dongle" in v.note), v.note)
+check("but only one that is there", not v.configure({"speaker": "Gone"})["ok"] and v.configure({"speaker": "Speakerphone"})["ok"] and v.speaker[1] == "Speakerphone")
+v._all = lambda: []
+time.sleep(0.8)
 check("wrong settings are refused", not v.configure({"volume": 0})["ok"] and not v.configure({"volume": "9"})["ok"] and not v.configure({"voice": "../x"})["ok"])
-check("settings are kept", v.configure({"volume": 40, "voice": "alan", "manner": "upbeat"})["ok"] and make().set == {"on": True, "volume": 40, "voice": "alan", "typed": True, "pace": 120, "pitch": 1, "swing": 130})
+check("settings are kept", v.configure({"volume": 40, "voice": "alan", "manner": "upbeat"})["ok"] and make().set == {"on": True, "volume": 40, "voice": "alan", "typed": True, "pace": 120, "pitch": 1, "swing": 130, "speaker": "Speakerphone"})
 check("off is off", v.configure({"on": False})["ok"] and not v.say("Ten.") and not v.configure({"test": True})["ok"])
 v.configure({"on": True})
 v.say("Good day.")
