@@ -51,6 +51,7 @@ WAKE_FIRMWARE = 12
 HOLD_GAIN = 1.0             # stick for each radian off course while a plan drives straight, at the highest speed setting
 HOLD_MOST = 0.3             # and at most, also of what is added against his pull
 STEER_S = 0.4             # a steering command of drive_to lives this long
+CREEP_S = 2.5             # and one to creep. So slowly he doesn't get far in that time, but each time the stick goes to rest his brake closes: looking takes long on a busy TX1
 WAKE_S = 12.0              # waking the wheelbase takes about 3 s
 ASLEEP = "The wheelbase was asleep. I'm waking it, so try again in a few seconds."
 TAKEN_OVER = "You took over, so I'm waiting. Press Resume or say \"resume\" when I may move again."
@@ -122,6 +123,8 @@ class RobotService(object):
         self._trip = None           # token of a drive to a place, see drive_to
         self._trip_says = ""
         self._let_go, self._zero_since = 0.0, None      # see _arriving()
+        self._sent_at = None        # when he last told the wheels to move
+        self.slips = 0              # how often a push ended because this program was late
         self._trip_dial = None      # the speed setting that a drive asks for, instead of the usual one
         self._paused = False       # a person interrupted the agent and has not resumed it
         self.planning = False      # the language model is working out a motion
@@ -235,6 +238,8 @@ class RobotService(object):
             if self._motion is not None:
                 if now >= self._motion[2]:
                     self._motion = None
+                    if self._plan_step is None:         # whoever lets go says so. This one just stopped coming
+                        self._slip("no new command came in time from %s" % ("his own program" if self._trip else "the page or Robolink"))
                 else:
                     x, y = self._motion[:2]
             for side in list(self._arms):
@@ -250,6 +255,9 @@ class RobotService(object):
                 dial = self._trip_dial
             x, y = self._steady(x, y, dial)
             x, y = self._arriving(now, stat, x, y)
+            if (x or y) and self._sent_at is not None and now - self._sent_at > 0.35:
+                self._slip("nothing was sent for %.1f s" % (now - self._sent_at))        # the Mega lets go after 0.4 s
+            self._sent_at = now if x or y else None
             waking = now < self._wake_until
             if waking:
                 x = y = 0                   # the Mega ignores the request while anything is commanded
@@ -260,6 +268,11 @@ class RobotService(object):
                 args["wake"] = True
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
+
+    def _slip(self, why):
+        self.slips += 1
+        if self.slips <= 5 or self.slips % 50 == 0:
+            self._log("the stick went back to rest while he drove, %s (%d times since the start) | %s" % (why, self.slips, self._now()))
 
     def _arriving(self, now, stat, x, y):
         """The wheelbase dropped out for a moment while he was driving: then the Mega holds back every push until the stick was at rest once. A
@@ -852,14 +865,14 @@ class RobotService(object):
         motion_priority.note_motion()
         return {"ok": True, "token": token}
 
-    def steer(self, token, forward, turn, dial=None):
-        """Go on like this for STEER_S at most. dial: with this speed setting, whatever the usual one is. False when the drive has been ended: by a stop, a person, or a problem."""
+    def steer(self, token, forward, turn, dial=None, life=STEER_S):
+        """Go on like this for so many seconds at most, if nothing else is said. dial: with this speed setting, whatever the usual one is. False when the drive has been ended: by a stop, a person, or a problem."""
         with self._lock:
             if token is None or self._trip != token or self._drive_blocked(time.monotonic()):
                 return False
             forward, turn = [min(1.0, max(-1.0, float(v))) for v in (forward, turn)]
             self._trip_dial = dial
-            self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), time.monotonic() + STEER_S) if forward or turn else None
+            self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), time.monotonic() + life) if forward or turn else None
         self._wake.set()
         return True
 

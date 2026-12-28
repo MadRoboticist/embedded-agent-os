@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Creeping around for photos. The wheels stick until they are pushed enough, his brake closes at a stop, and the camera smears what moves.
-Everything else is real, see test_drive_to.py. Parts: rules, find, drop, round, two, floor, dim, care."""
+Everything else is real, see test_drive_to.py. Parts: rules, find, slow, drop, round, two, floor, dim, care."""
 import math
 import os
 import sys
@@ -173,7 +173,7 @@ if __name__ == "__main__":
         EXPOSURE[0] = 0.25 if part == "dim" else EXPOSURE[0]
         gears = [list(g) for g in m.motion.gears["turn"]]
         check("he begins", a.start("creep") is None, a.note)
-        check("he finishes", td.wait(lambda: not a.busy(), 170), a.note)
+        check("he finishes", td.wait(lambda: not a.busy(), 280), a.note)
         got = creep.known()
         print("     " + a.note, W.h)
         check("ultra creep is the least that moves him", got and .24 <= got["ultra"]["stick"] <= .26, got)
@@ -199,6 +199,32 @@ if __name__ == "__main__":
             creep._save(dict(got))
             check("then he goes around in steps", a.start() is None and td.wait(lambda: "in steps" in a.note, 40), a.note)
             a.stop()
+    if part == "slow":
+        # On the TX1 looking and checking take long. The stick must not go back to rest meanwhile, or his brake closes again and again
+        look, room_, steps, zeros = m.front, a.obstacles, [], []
+
+        def slowly(f):
+            def g(*k):
+                time.sleep(0.7)
+                return f(*k)
+            return g
+        m.front, a.obstacles = slowly(look), slowly(room_)
+        STICKS[0] = 9
+        a.start("creep")
+        td.wait(lambda: W.told[1] > 0, 20)
+        shut = closed[0]
+
+        def ramp():
+            now = W.told[1]
+            zeros.append(now) if not now and "tries" not in a.note else None
+            steps.append(now) if now and (not steps or steps[-1] != now) else None
+            return zeros or not a.busy() or "He turns" in a.note and len(steps) > 12
+        ok = td.wait(ramp, 90)
+        check("the stick goes up step by step and never back to rest", ok and not zeros and steps == sorted(steps) and len(steps) > 9, (steps, zeros, a.note))
+        check("so his brake stays open", closed[0] == shut, closed[0] - shut)
+        svc.stop_all()
+        check("and a stop still stops at once", td.wait(lambda: not W.told[1], 0.3), W.told)
+        a.stop()
     if part == "drop":
         # He found ultra creep. Then the wheelbase dropped out for a moment, and the stick only went up and up while he stood
         STICKS[0] = 16

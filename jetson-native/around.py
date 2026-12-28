@@ -18,6 +18,7 @@ import time
 import creep
 import drive_to
 import planner
+import robot_service
 import simulator
 import stitch
 
@@ -199,7 +200,7 @@ class Around(object):
     # ------------------------------------------------------------- creeping
 
     def _push(self, svc, token, stick):
-        return self._token == token and svc.steer(token, 0.0, stick, 0)
+        return self._token == token and svc.steer(token, 0.0, stick, 0, robot_service.CREEP_S)
 
     def _find(self, svc, w, token):
         """Find out how slowly he can turn. What came of it, in words; creep.Ended if nothing did."""
@@ -227,7 +228,7 @@ class Around(object):
                 room, free = drive_to.DRIVE._room(stick < 0)
                 if room < ROOM_M or stick < 0 and free < 0.2 and not w.watches_back():
                     return "there is no room %s him." % ("behind" if stick < 0 else "in front of") if room < ROOM_M else "he can't see behind him."
-            return None if self._token == token and svc.steer(token, stick, 0.0, 0) else ""
+            return None if self._token == token and svc.steer(token, stick, 0.0, 0, robot_service.CREEP_S) else ""
         w.survey = {"seen": {}, "done": True, "round": []}         # no photos for the map meanwhile
         w.motion.creep = 0.0
         try:

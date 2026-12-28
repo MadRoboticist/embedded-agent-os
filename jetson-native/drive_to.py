@@ -256,7 +256,7 @@ class DriveTo(object):
                 return "He stopped, because he was told to drive and doesn't move. Is something blocking his wheels?"
             if now - moved_at > 1.2:
                 boost = min(2.5, boost + 0.1)
-            if not svc.steer(token, *self._stick(forward, side, boost, gear["least"]["forward" if forward > 0 else "backward" if forward else "turn"]), dial=0):
+            if not svc.steer(token, *self._stick(forward, side, boost, gear["least"]["forward" if forward > 0 else "backward" if forward else "turn"]), dial=0, life=1.0 if forward else robot_service.CREEP_S):
                 return self._ended(svc)
             time.sleep(STEP_S)
 

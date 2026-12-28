@@ -5,7 +5,7 @@
 What he looks with is the object detector (trt_detector.py): the 80 kinds of things it knows and the ones he was taught.
 Guesses of the language model don't stop or start anything here. How he stays careful:
   - he looks first: a detector that doesn't work, or a thing he can't recognize, and he doesn't move at all
-  - every command to the wheels lives 0.4 s and is only given after a new look. If looking stalls, he stands still
+  - every command to the wheels lives 0.4 s, 1 s when he creeps, and is only given after a new look. If looking stalls, he stands still
   - one look is not enough: he stops, and it must be there again while he stands (CONFIRM of LOOKS). If not, he goes on
   - turning ends after one full turn, driving after DRIVE_S or where something is ahead, as in drive_to.py
   - anything that ends a plan ends this: "stop", E-stop, a button, the joystick, the Xbox
@@ -16,6 +16,7 @@ import threading
 import time
 
 import creep
+import robot_service
 import simulator
 
 SURE, MAYBE = 0.5, 0.4      # how sure the detector must be while he stands, and to stop for a closer look
@@ -178,7 +179,7 @@ class Seek(object):
                     return "I turned all the way around and didn't see %s%s." % (name, ". %d times I thought so, but it wasn't there when I looked again" % tried if tried > 1 else "") \
                         if (really or 0) >= 330 or really is None and turned >= TURN_ALL else "I turned for a while and didn't see %s, so I stopped." % name
             # Only right after a look that worked
-            if not svc.steer(token, *(push if ok else (0.0, 0.0)), dial=0 if gear else None):
+            if not svc.steer(token, *(push if ok else (0.0, 0.0)), dial=0 if gear else None, life=1.0 if gear else robot_service.STEER_S):
                 return self._ended(svc)
             moved = moved or ok
             ok, hit = self._best(match, MAYBE)
@@ -207,7 +208,7 @@ class Seek(object):
                 break
             full = max(1.0, simulator.pace(svc.dial) * simulator.size("turn"))
             push = max(0.18, min(1.0, min(15.0, abs(x) * 0.5) / full))
-            if not svc.steer(token, 0.0, math.copysign(gear["turn"] if gear else push, x), dial=0 if gear else None):
+            if not svc.steer(token, 0.0, math.copysign(gear["turn"] if gear else push, x), dial=0 if gear else None, life=1.0 if gear else robot_service.STEER_S):
                 break
             ok, new = self._best(match, MAYBE)
             if new:

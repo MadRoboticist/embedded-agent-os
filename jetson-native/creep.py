@@ -1,7 +1,8 @@
 """How slowly he can turn, at speed setting 0:
     ultra creep   the least stick that gets him moving
     creep         the most at which the pictures are still clear
-He uses creep for whatever he is told without a speed or stick, and to drive somewhere by himself: gears(). Found by trying (find()): the stick is pushed a little, and if the picture hasn't changed after two seconds, a little more. Once he moves
+He uses creep for whatever he is told without a speed or stick, and to drive somewhere by himself: gears(). Found by trying (find()): the stick is pushed a little, and if the picture hasn't changed after two seconds, a little more, without ever
+letting go in between: at a stop his brake would close, and it takes time to open. Once he moves
 it goes on growing. Then he lets go, and the last picture from the turn is compared with one of the same view from standing: how far it is
 smeared at that speed tells how long the camera exposes, and so how fast he may turn. Straight on may need another stick than a turn, so he
 also finds the least that moves him forward and back, a few centimetres each; creep is as far above it as for a turn. around.py takes its photos at creep, without
@@ -349,15 +350,11 @@ def _straight(sign, name, turn, straight, frame, say, clock):
             time.sleep(LOOP_S)
         return False
     hold(0.0, 1.0)
-    first = stick = max(FINE, round(turn / 2, 2))       # to save time. If that already moves him, from the beginning
+    stick = FINE
     while stick <= min(1.0, 2 * turn + 0.2):
         say("Looking for his slowest way %s: stick at %d%%." % (name, round(100 * stick)))
         see.begin()
         if hold(stick, WAIT_S, lambda: see.way == sign):
-            if stick == first and first > FINE:
-                hold(0.0, 1.5)
-                first = stick = FINE
-                continue
             see.begin()
             if hold(stick, WAIT_S, lambda: see.way == sign):    # not just a jerk
                 hold(0.0, 1.0)
@@ -408,27 +405,23 @@ def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate
             hold(stick, WAIT_S)
             if drift.total - begin > MOVED:             # not just a jerk
                 ultra = stick, max(0.05, drift.rate(1.5))
-    levels = [ultra]
+    levels, stood = [ultra], 0
 
     # Faster, until it is no creeping any more
     while levels[-1][1] < TOP and stick + STEP <= 1.0 and abs(drift.total) < MOST - 180:
         stick = round(stick + STEP, 3)
         say("He turns. Looking for the fastest clear speed: stick at %d%%, %.1f\u00b0 a second." % (round(100 * stick), levels[-1][1]))
-        # He must still be turning. Raising the stick further while he stands would tell nothing, and end in a jump
-        least = max(0.15, 0.25 * ultra[1] * LEVEL_S)
-        for again in range(3):
-            begin = drift.total
-            hold(stick, LEVEL_S)
-            if drift.total - begin > least or hold(stick, WAIT_S, lambda: drift.total - begin > least):
-                break
+        begin, least = drift.total, max(0.15, 0.25 * ultra[1] * LEVEL_S)
+        hold(stick, LEVEL_S)
+        if drift.total - begin <= least and not hold(stick, WAIT_S, lambda: drift.total - begin > least):
+            # He stopped. A little more may get him going again, but not on and on: that would end in a jump
+            stood += 1
             note("looking for creep: he stopped turning at %d%% stick, after %s" % (round(100 * stick), ", ".join("%d%%: %.1f" % (round(100 * s), r) for s, r in levels[-4:])))
-            say("He stopped turning at %d%% stick. He lets go and tries that again." % round(100 * stick))
-            if again == 2:
-                raise Ended("I found ultra creep, %d%% stick, but then I stopped turning at %d%%, and letting go and trying again didn't help. %s The wheelbase log on the Controls page may tell more." % (
+            if stood >= 5:
+                raise Ended("I found ultra creep, %d%% stick, but then I stopped turning, and up to %d%% didn't get me going again. %s The wheelbase log on the Controls page may tell more." % (
                     round(100 * ultra[0]), round(100 * stick), "There is also too little to see here for me to be sure." if drift.blind else "I didn't push any harder."))
-            hold(0.0, 1.0)
-        if again:
-            hold(stick, LEVEL_S)
+            continue
+        stood = 0
         levels.append((stick, max(levels[-1][1], drift.rate(0.6))))
 
     # How clear are the pictures? Let go, and look at the same again
@@ -464,6 +457,7 @@ def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate
         try:
             for name, sign in (("forward", 1), ("backward", -1)):
                 out[name] = _straight(sign, name, ultra[0], straight, frame, say, clock)
+                _save(out)
         except Refused as e:
             out["straight"] = str(e)
     _save(out)
