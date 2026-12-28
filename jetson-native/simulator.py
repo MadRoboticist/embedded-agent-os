@@ -191,6 +191,10 @@ class Simulator(object):
                 want = {"forward": go[0], "turn": go[1]}
         if want is not None and want.get("dial") is not None:
             dial = pace(want["dial"])
+        elif want is not None and want.get("creep"):
+            import creep
+            g = creep.gears(want["creep"] == "ultra")
+            dial = pace(0) * g["forward" if want["forward"] > 0 else "backward" if want["forward"] else "turn"]
         want = want or {}
         self._drive((want.get("forward") or 0.0) * dial * self.size("speed"),
                     (want.get("turn") or 0.0) * dial * math.radians(self.size("turn")))

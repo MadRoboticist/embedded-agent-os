@@ -243,6 +243,8 @@ class RobotService(object):
             dial = self.dial
             if self._plan_step is not None and self._plan_step.get("dial") is not None:
                 dial = self._plan_step["dial"]
+            elif self._plan_step is not None and self._plan_step.get("creep"):
+                dial = 0
             elif self._trip and self._trip_dial is not None:
                 dial = self._trip_dial
             x, y = self._steady(x, y, dial)
@@ -423,7 +425,12 @@ class RobotService(object):
         self._motion = None
         self._arms.clear()
         if s["forward"] or s["turn"]:
-            x, y = [int(math.copysign(max(1, round(abs(v) * self.max_speed)), v)) if v else 0 for v in (s["forward"], s["turn"])]
+            push = self.max_speed
+            if s.get("creep"):
+                import creep            # not above: it needs the cameras' modules
+                g = creep.gears(s["creep"] == "ultra")
+                push = 100 * g["forward" if s["forward"] > 0 else "backward" if s["forward"] else "turn"]
+            x, y = [int(math.copysign(max(1, round(abs(v) * push)), v)) if v else 0 for v in (s["forward"], s["turn"])]
             self._motion = (x, y, end)
         self._set_arms(s["left"], s["right"], end)
 
@@ -940,10 +947,12 @@ def run_command(service, cmd, spoken=False):
     else:
         res = service.run_plan(cmd["steps"])
         if res["ok"]:
-            return "%s." % robot_language.describe(cmd["steps"])
+            import creep
+            return "%s.%s" % (robot_language.describe(cmd["steps"]), "" if not any(s.get("creep") for s in cmd["steps"]) or creep.known() else GUESSED)
     return res.get("message") or res.get("error")
 
 
+GUESSED = " I don't know my creep speeds yet, so how slowly is a guess. Say \"find your creep speeds\" where I have room to turn."
 SERVICE = None
 
 

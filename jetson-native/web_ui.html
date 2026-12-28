@@ -4845,7 +4845,7 @@ function mapTake(st) {
   document.getElementById('mapTrip').innerText = tripWords(st);
   note.innerText = st.error || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
   document.getElementById('mapGo').disabled = st.busy;
-  document.getElementById('mapCreepNote').innerText = st.creep || 'He does not know his creep speeds yet: the slowest turn that moves him, and the fastest with clear pictures. He finds them out before his first turn.';
+  document.getElementById('mapCreepNote').innerText = st.creep || 'He does not know his creep speeds yet: the slowest turn that moves him, and the fastest with clear pictures. Until then he guesses. Finding them takes a few minutes and room to turn; he also drives a little forward and back.';
   document.getElementById('mapRestitch').disabled = !!(st.stitch && st.stitch.asking);
   document.getElementById('mapPutBack').disabled = !!(st.stitch && (st.stitch.asking || st.stitch.building));
   mapRebuildTake(st.stitch || {});

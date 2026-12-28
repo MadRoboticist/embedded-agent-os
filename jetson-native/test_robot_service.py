@@ -280,7 +280,7 @@ for t, want in (
         ("Please turn right for a second.", [R + (1,)]), ("Twisty, move your wheels", [F + (1,)]),
         ("Can you move your wheels?", [F + (1,)]), ("spin your wheels backwards", [B + (1,)]),
         ("hey twisty can you please drive forward for half a second", [F + (0.5,)]),
-        ("drive forward slowly for 2 seconds, then turn left", [(.35, 0, 2), L + (1,)]),
+        ("drive forward slowly for 2 seconds, then turn left", [F + (2,), L + (1,)]),
         ("slowly drive forward at 20% for three seconds", None),
         ("drive forward at 20 percent for three seconds", [(.2, 0, 3)]),
         ("back up at half speed and then wait 2 seconds and turn right a little", [(-.5, 0, 1), (0, 0, 2), R + (0.5,)]),
@@ -306,10 +306,16 @@ rl.ARM_POWER[0] = 0.5
 check("arm power is limited", svc.set_arm_power(500)["arm_power"] == 100 and svc.set_arm_power(50)["arm_power"] == 50
       and not svc.set_arm_power("x")["ok"])
 for t, want in (("move forward 2 seconds at full speed", 1.0), ("move forward for 2 seconds at half speed", 0.5),
-                ("slowly drive forward", 0.35), ("back up very slowly", 0.2), ("turn left at quarter speed", 0.25),
-                ("go forward as fast as you can for 1 second", 1.0), ("drive forward", 1.0), ("test your wheels slowly", 0.35)):
+                ("turn left at quarter speed", 0.25),
+                ("go forward as fast as you can for 1 second", 1.0), ("go back fast", 1.0)):
     c = P(t) or {}
-    check("speed: %s" % t, [max(abs(s["forward"]), abs(s["turn"])) for s in c.get("steps", [{"forward": 9, "turn": 9}])][0] == want and c["steps"][0]["dial"] is None, c)
+    check("speed: %s" % t, [max(abs(s["forward"]), abs(s["turn"])) for s in c.get("steps", [{"forward": 9, "turn": 9}])][0] == want and c["steps"][0]["dial"] is None and c["steps"][0]["creep"] is None, c)
+for t, want in (("slowly drive forward", "creep"), ("back up very slowly", "ultra"), ("drive forward", "creep"), ("test your wheels slowly", "creep"), ("move forward 2 seconds", "creep"), ("turn left at ultra creep for 3 seconds", "ultra"),
+                ("drive forward in creep mode", "creep"), ("creep back", "creep"), ("drive forward bearing left", "creep"), ("turn right at speed 3", None), ("turn right with half stick", None)):
+    check("without a speed or stick he creeps: %s" % t, ((P(t) or {}).get("steps") or [{"creep": "?"}])[0]["creep"] == want, P(t))
+check("two answers to how fast are none", all((P(t) or {}).get("cmd") != "plan" for t in ("turn right at 20% in creep mode", "turn right in creep mode at speed 3", "raise your arms in creep mode")))
+import creep
+creep._save({"ultra": {"stick": .2, "rate": 2}, "creep": {"stick": .4, "rate": 6}, "clear": True, "forward": .15, "backward": .3})
 for t, want in (("slowly lower your arms", (.35, -.35)), ("Twisty, slowly lower his arms", (.35, -.35)),
                 ("raise your left arm at full speed", (-1.0, None)), ("lower your arms slowly for 2 seconds", (.35, -.35)),
                 ("lift both arms at half power", (-.5, .5))):
@@ -322,9 +328,10 @@ for t, want in (("set your speed to 8", 8), ("set speed to 50%", 7), ("go faster
     check("dial by chat: %s" % t, svc.dial == want, svc.dial)
 check("bad speed refused", P("set your speed to 50")["cmd"] == "refuse" and P("speed limit") is None and P("faster internet") is None)
 svc.arm()
-svc.run_plan(P("drive forward for half a second at 60% at speed 14, then turn left for half a second")["steps"])
+svc.run_plan(P("drive forward for half a second at 60% at speed 14, then turn left for half a second, then back up very slowly for half a second")["steps"])
 check("named speed sets the dial", wait(lambda: mega.dial == 14 and mega.sent[-1] == (60, 0), 0.4), mega.dial)
-check("the next step uses the slider again", wait(lambda: mega.dial == 3 and mega.sent[-1] == (0, -100), 1), mega.dial)
+check("the next step creeps, whatever the slider says", wait(lambda: mega.dial == 0 and mega.sent[-1] == (0, -40), 1), (mega.dial, mega.sent[-1]))
+check("and very slowly is ultra creep", wait(lambda: mega.dial == 0 and mega.sent[-1] == (-30, 0), 1), (mega.dial, mega.sent[-1]))
 check("and so does everything after", wait(lambda: not svc.agent_moving(), 1.5) and mega.dial == 3 and svc.dial == 3)
 # A percentage is the stick, the speed setting is another thing: "turn right at 1%" once was the stick all the way over
 for t, want in (("turn right at 1% for half a second", (3, (0, 1))), ("turn right at one percent for half a second", (3, (0, 1))), ("back up at 10% for half a second", (3, (-10, 0))),
@@ -336,7 +343,7 @@ check("then the speed setting is as before", svc.dial == 3 and wait(lambda: mega
 for t, want in (("turn right at twenty-five percent for two seconds", .25), ("turn right at ninety nine percent", .99), ("turn right at one hundred percent", 1.0), ("turn right at six per cent", .06)):
     check("percent in words: %s" % t, ((P(t) or {}).get("steps") or [{"turn": "?"}])[0]["turn"] == want, P(t))
 check("no speed setting 15", (P("turn right at speed 15") or {}).get("cmd") == "refuse", P("turn right at speed 15"))
-check("a slow search is slow", P("turn right at 5% until you see a chair")["speed"] == .05 and P("turn right until you see a chair")["speed"] is None and P("turn right at speed 2 until you see a chair")["cmd"] == "refuse")
+check("a slow search is slow", P("turn right at 5% until you see a chair")["speed"] == .05 and P("turn right until you see a chair")["speed"] == "creep" and P("turn right very slowly until you see a chair")["speed"] == "ultra" and P("turn right at speed 2 until you see a chair")["cmd"] == "refuse")
 check("the model may not change a percentage", rl.translate("swing to the right at 1% a bit", lambda m, g: "turn right at 100% for 5 seconds") is None)
 svc.disarm()
 time.sleep(0.5)
@@ -440,7 +447,7 @@ t0 = time.time()
 code, res = post("/api/chat", {"message": "stop"})
 check("chat stop bypasses the model", res.get("route_method") == "direct command" and res["reply"] == "Stopped."
       and time.time() - t0 < 1.0, res)
-check("chat drive", post("/api/chat", {"message": "drive forward"})[1]["reply"] == "Drive forward for 1 s.")
+check("chat drive", post("/api/chat", {"message": "drive forward"})[1]["reply"] == "Drive forward at creep for 1 s.")
 check("chat E-stop", post("/api/chat", {"message": "e-stop"})[1]["reply"] == "E-stop is active.")
 check("E-stop accepts any content type", post("/api/robot/estop", {}, "text/plain")[1]["ok"])
 check("unknown action", post("/api/robot/nope", {})[0] == 404)
@@ -482,7 +489,7 @@ speak = lambda text: say(text, heard=text)["reply"]
 off()
 check("a typed command still needs Take control", "Take control" in say("drive forward")["reply"] and not mega.st["autonomy"])
 check("a question takes no control", say("stop", heard="stop")["reply"] == "Stopped." and not mega.st["autonomy"])
-check("a spoken command takes control and runs", speak("drive forward") == "Drive forward for 1 s." and wait(lambda: mega.sent[-1] != (0, 0)), svc.status())
+check("a spoken command takes control and runs", speak("drive forward") == "Drive forward at creep for 1 s." and wait(lambda: mega.sent[-1] != (0, 0)), svc.status())
 check("and it says so", "spoken" in svc.status()["note"], svc.status()["note"])
 off()
 agent_server._robot_model = lambda m, g: "drive forward for 0.5 seconds"
@@ -544,7 +551,7 @@ check("the arm motors are something else", [cmd(t) for t in ("raise your arm", "
 svc.arm()
 add = lambda s, d: post("/api/commands", {"say": s, "do": d})[1]
 check("add a command", add("Do a dance!", "turn left, then turn right, then wave your left arm") == {"ok": True, "error": None, "say": "do a dance"})
-check("it runs like the commands it stands for", say("Twisty, do a dance please")["reply"].startswith("Turn left for 1 s, then turn right") and svc.agent_moving())
+check("it runs like the commands it stands for", say("Twisty, do a dance please")["reply"].startswith("Turn left at creep for 1 s, then turn right") and svc.agent_moving())
 svc.halt()
 check("a phrase that would need the model can be one", add("spin around", "turn left for 5 seconds")["ok"] and cmd("spin around") == "plan")
 bad = [("stop now", "turn left"), ("emergency", "turn left"), ("turn left", "turn right"), ("take control", "turn left"), ("all clear", "turn left"), ("go ahead", "turn left"),
@@ -821,8 +828,8 @@ class Free(object):
 seek.SEEK, was = Asked(), agent_server.trt_detector.available
 agent_server.trt_detector.available = lambda: True
 say = lambda t: agent_server.robot_chat_reply(Free(), t, spoken=True)[0]
-check("until he sees it", say("turn right until you see a motorcycle") == "going" and seek.SEEK.got == ("right", "a motorcycle", ["motorcycle"], None), seek.SEEK.got)
-check("until he sees the person who asks", say("drive forward slowly until you see me") == "going" and seek.SEEK.got == ("forward", "you", ["person"], 0.35), seek.SEEK.got)
+check("until he sees it", say("turn right until you see a motorcycle") == "going" and seek.SEEK.got == ("right", "a motorcycle", ["motorcycle"], "creep"), seek.SEEK.got)
+check("until he sees the person who asks", say("drive forward slowly until you see me") == "going" and seek.SEEK.got == ("forward", "you", ["person"], "creep"), seek.SEEK.got)
 seek.SEEK.got = None
 check("a thing that he can't recognize: he says so and stays", "doesn't know what a welder looks like" in say("turn left until you see a welder") and seek.SEEK.got is None)
 agent_server.trt_detector.available = lambda: False

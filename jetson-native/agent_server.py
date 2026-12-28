@@ -2246,7 +2246,7 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
         if for_api or around.AROUND is None:
             return None, None
         return ((svc.arm_by_voice() if spoken else None) or around.AROUND.start(cmd["cmd"])
-                or ("I find out how slowly I can turn. That takes about two minutes, and I may turn around twice." if cmd["cmd"] == "creep" else
+                or ("I find out how slowly I can turn. That takes a few minutes. I may turn around twice, and I drive a little forward and back." if cmd["cmd"] == "creep" else
                     "I turn slowly once around and take photos for my map. That takes a few minutes.") + " Say \"Twisty stop\" to stop me."), "his map"
     where = planner.destination(text) if not for_api and (cmd is None or cmd["cmd"] == "ask") else None
     if where and awareness.MAP is not None and drive_to.DRIVE is not None:

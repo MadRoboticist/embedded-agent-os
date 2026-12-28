@@ -41,7 +41,7 @@ out = subprocess.check_output([sys.executable, "-c", "import sys, simulator; pri
 check("it loads nothing that can reach the robot", out.strip() == "['robot_language']", out)
 a = s.request()
 check("he starts free of obstacles", s._hits(s.x, s.y, s.heading) is None)
-r = run(3, {"action": "say", "text": "drive forward for 1 second"})
+r = run(3, {"action": "say", "text": "drive forward for 1 second at full speed"})
 want = 5.9 * sm.FOOT * sm.pace(5)
 check("forward moves him the right distance", near(r["y"] - a["y"], want, 0.05) and near(r["x"], a["x"], 1e-6) and not r["busy"], (r["y"] - a["y"], want))
 check("and he says how far", "feet forward" in r["note"], r["note"])

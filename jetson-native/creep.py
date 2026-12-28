@@ -1,9 +1,10 @@
 """How slowly he can turn, at speed setting 0:
     ultra creep   the least stick that gets him moving
     creep         the most at which the pictures are still clear
-Found by trying (find()): the stick is pushed a little, and if the picture hasn't changed after two seconds, a little more. Once he moves
+He uses creep for whatever he is told without a speed or stick, and to drive somewhere by himself: gears(). Found by trying (find()): the stick is pushed a little, and if the picture hasn't changed after two seconds, a little more. Once he moves
 it goes on growing. Then he lets go, and the last picture from the turn is compared with one of the same view from standing: how far it is
-smeared at that speed tells how long the camera exposes, and so how fast he may turn. around.py takes its photos at creep, without
+smeared at that speed tells how long the camera exposes, and so how fast he may turn. Straight on may need another stick than a turn, so he
+also finds the least that moves him forward and back, a few centimetres each; creep is as far above it as for a turn. around.py takes its photos at creep, without
 stopping, so his brake doesn't close between them. Test: test_creep.py. Python 3.6
 """
 import json
@@ -30,6 +31,8 @@ SMEAR = 3.0                     # pixels of a picture 640 wide: his landmarks ar
 MOST = 720.0                    # degrees in all
 LOOP_S = 0.05
 WIDE, CELL = 320, 40
+GUESS = 0.5                     # of the stick, as long as he hasn't found out
+FAR_M = 0.6                     # forward or back, while he finds out
 
 
 def _gray(img, wide=None):
@@ -109,6 +112,37 @@ class Drift(object):
         return d / s if s > 0.2 else 0.0
 
 
+class Approach(object):
+    """Whether he moves forward or back: what he sees grows or shrinks, everywhere in the picture."""
+
+    def __init__(self):
+        self.way, self._number, self._drift = 0, None, Drift(fov=60)        # 1 forward, -1 back, since begin()
+
+    def begin(self):
+        self.way, self._drift._last = 0, None
+
+    def feed(self, shot):
+        if not shot or shot[0] == self._number or shot[1] is None:
+            return
+        d, self._number, g = self._drift, shot[0], _gray(shot[1], WIDE)
+        if d._last is None or d._last.shape != g.shape:
+            d._begin(g)
+            return
+        if len(d._pts) < 25:
+            return
+        q, ok, _ = cv2.calcOpticalFlowPyrLK(d._last, g, d._key, d._pts.copy(), winSize=(21, 21), maxLevel=2, flags=cv2.OPTFLOW_USE_INITIAL_FLOW)
+        ok = ok.ravel() > 0
+        d._pts, d._key = q[ok], d._key[ok]
+        if len(d._pts) < 25:
+            return
+        go, at = (d._pts - d._key)[:, 0], d._key[:, 0] - np.array([WIDE / 2.0, g.shape[0] / 2.0], np.float32)
+        moved = np.hypot(go[:, 0], go[:, 1]) > 0.6
+        out = (go * at).sum(1) > 0
+        if moved.mean() > 0.3 and moved[at[:, 0] < 0].mean() > 0.15 and moved[at[:, 0] > 0].mean() > 0.15:
+            share = float(out[moved].mean())
+            self.way = 1 if share > 0.8 else -1 if share < 0.2 else 0
+
+
 def _fine(g):
     """How much fine detail there is sideways, compared with up and down. A turn smears only the first."""
     g = cv2.GaussianBlur(g.astype(np.float32), (3, 3), 0)
@@ -175,6 +209,20 @@ def known():
         return None
 
 
+def gears(ultra=False):
+    """How far to push the stick at speed setting 0 to creep: {"turn", "forward", "backward", "least": the same for ultra creep, "rate": degrees a second
+    in a turn, "known"}. ultra: ultra creep in place of creep."""
+    got = known()
+    if got is None:
+        out = dict((k, GUESS) for k in ("turn", "forward", "backward"))
+        return dict(out, least=dict((k, 0.18) for k in out), rate=GUESS * simulator.pace(0) * simulator.size("turn"), known=False)
+    least, out = {"turn": got["ultra"]["stick"]}, {"turn": got["creep"]["stick"]}
+    for k in ("forward", "backward"):
+        least[k] = got.get(k) or least["turn"]
+        out[k] = min(1.0, least[k] + out["turn"] - least["turn"])
+    return dict(least if ultra else out, least=least, rate=got["ultra" if ultra else "creep"]["rate"], known=True)
+
+
 def _save(got):
     with open(PATH + ".tmp", "w") as f:
         json.dump(got, f)
@@ -184,6 +232,11 @@ def _save(got):
 def words(got):
     out = "Ultra creep: %d%% stick, %.1f\u00b0 a second. Creep: %d%% stick, %.1f\u00b0 a second, once around in %d seconds." % (
         round(100 * got["ultra"]["stick"]), got["ultra"]["rate"], round(100 * got["creep"]["stick"]), got["creep"]["rate"], round(360 / got["creep"]["rate"]))
+    g = gears()
+    if got.get("forward") and got.get("backward"):
+        out += " Straight on: %d%% to %d%% stick forward, %d%% to %d%% back." % tuple(round(100 * v) for v in (g["least"]["forward"], g["forward"], g["least"]["backward"], g["backward"]))
+    elif got.get("straight"):
+        out += " Straight on he uses the same: %s" % got["straight"]
     return out + ("" if got["clear"] else " Even that smears the pictures: it is too dim here to take photos while he turns.")
 
 
@@ -191,9 +244,46 @@ class Ended(Exception):
     """Somebody stopped him, or he can't go on. With what to say, if anything."""
 
 
-def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate: None, clock=time.monotonic):
+class Refused(Exception):
+    """He can't try it straight on. Why."""
+
+
+def _straight(sign, name, turn, straight, frame, say, clock):
+    """The least stick that moves him forward or back."""
+    see = Approach()
+
+    def hold(stick, seconds, until=lambda: False):
+        end = clock() + seconds
+        while clock() < end:
+            why = straight(sign * stick)
+            if why is not None:
+                raise Refused(why) if why else Ended("")
+            see.feed(frame())
+            if until():
+                return True
+            time.sleep(LOOP_S)
+        return False
+    hold(0.0, 1.0)
+    first = stick = max(FINE, round(turn / 2, 2))       # to save time. If that already moves him, from the beginning
+    while stick <= min(1.0, 2 * turn + 0.2):
+        say("Looking for his slowest way %s: stick at %d%%." % (name, round(100 * stick)))
+        see.begin()
+        if hold(stick, WAIT_S, lambda: see.way == sign):
+            if stick == first and first > FINE:
+                hold(0.0, 1.5)
+                first = stick = FINE
+                continue
+            see.begin()
+            if hold(stick, WAIT_S, lambda: see.way == sign):    # not just a jerk
+                hold(0.0, 1.0)
+                return stick
+        stick = round(stick + FINE, 3)
+    raise Refused("he could not see himself move %s." % name)
+
+
+def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate: None, clock=time.monotonic, straight=None):
     """Find both speeds, turning to the right. steer(stick) -> False when he was stopped; it must be called all the time. frame() -> (number, picture)
-    or None. may() -> why he can't turn on, or None. feel(degrees a second) is told how fast he turns. Returns known(), or raises Ended."""
+    or None. straight(forward) steers him forward (or back, below 0), and returns why he can't go on, or None: without it only the turn is tried. may() -> why he can't turn on, or None. feel(degrees a second) is told how fast he turns. Returns known(), or raises Ended."""
     drift = Drift(clock=clock)
 
     def hold(stick, seconds, until=lambda: False):
@@ -269,6 +359,13 @@ def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate
         exposure = (got - 1) / px(rate)
     out = {"ultra": {"stick": ultra[0], "rate": round(ultra[1], 2)}, "creep": {"stick": creep[0], "rate": round(creep[1], 2)}, "clear": got <= SMEAR + 0.5, "smear": round(got, 1),
            "exposure": round(exposure, 4) if exposure else None, "why": why, "levels": [[s, round(r, 2)] for s, r in levels], "when": time.time()}
+    _save(out)              # the turn is worth keeping, whatever comes now
+    if straight:
+        try:
+            for name, sign in (("forward", 1), ("backward", -1)):
+                out[name] = _straight(sign, name, ultra[0], straight, frame, say, clock)
+        except Refused as e:
+            out["straight"] = str(e)
     _save(out)
     print("[creep] %s" % json.dumps(out))
     return out

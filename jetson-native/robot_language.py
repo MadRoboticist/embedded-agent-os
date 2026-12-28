@@ -9,9 +9,10 @@ translate() handles other wording that looks like a motion request. The local la
 model may only answer with phrases parse() accepts. Small models misread things, so the
 operator has to confirm the result before anything moves.
 
-A plan is a list of steps: {"forward", "turn", "left", "right": -1..1, "seconds", "say", "dial"}.
+A plan is a list of steps: {"forward", "turn", "left", "right": -1..1, "seconds", "say", "dial", "creep"}.
 Two things decide how fast he goes, as on his joystick. A percentage ("at 25%", "with 25% stick", "slowly") is how far the stick is pushed: that part of
 the top speed which the speed setting allows. dial is the speed setting, 0 to 14 ("at speed 3"), or None to use the operator's.
+creep is "creep" when neither is named or for "slowly", "ultra" for "very slowly", else None: then the wheels get what creep.py found, at speed setting 0.
 
 Python 3.6 compatible.
 """
@@ -55,6 +56,7 @@ _DUR = re.compile(r"(?:\bfor )?(?:about )?(?<![\w.])%s(?:(?<=\d) ?| )(?:s|secs?|
 _BRIEF = re.compile(r"\b(?:for )?(?:just )?a (?:little(?: bit)?|bit|moment|tiny bit)\b|\b(?:briefly|slightly)\b")
 _STICK = re.compile(r"\b(?:(?:with|at) )?(?:(\d+) ?(?:%|percent)|(half)|(full)) (?:of the )?stick\b")       # how far it is pushed; the speed setting stays
 _DIAL = re.compile(r"\b(?:(?:at|on|in|with|using) )?(?:the )?speed(?: setting| dial| level)? (?:of )?(\d+|%s)(?! ?(?:%%|percent))\b" % "|".join("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen".split()[::-1]))
+_CREEPING = re.compile(r"\b(?:at|in|on|using) (?:your )?(ultra[- ]?)?creep(?: mode| speed)?\b|\b(ultra[- ]?)?creep mode\b")
 _PCT = re.compile(r"\b(?:at )?(\d+) ?(?:%|percent)(?: (?:speed|power))?(?!\w)")
 _SPEEDS = (
     (re.compile(r"\b(?:at )?(?:full (?:speed|power)|(?:top|max(?:imum)?) speed)\b|\bas fast as you can\b|\b(?:fast|quickly)\b"), 1.0),
@@ -132,7 +134,7 @@ def _until(core):
         return {"cmd": "refuse", "why": "I only look for things ahead of me, so I didn't back up. I can turn or drive forward until I see something."}
     if s["forward"] and s["turn"]:
         return None
-    return {"cmd": "until", "do": "forward" if s["forward"] else "left" if s["turn"] < 0 else "right", "see": thing, "speed": None if max(abs(s["forward"]), abs(s["turn"])) == 1.0 else max(abs(s["forward"]), abs(s["turn"])), "asked": move != "turn right" or not _LOOK_FOR.match(core)}
+    return {"cmd": "until", "do": "forward" if s["forward"] else "left" if s["turn"] < 0 else "right", "see": thing, "speed": s["creep"] or max(abs(s["forward"]), abs(s["turn"])), "asked": move != "turn right" or not _LOOK_FOR.match(core)}
 EXAMPLE = "Try something like \"drive forward slowly for 2 seconds, then turn left\"."
 
 
@@ -177,8 +179,8 @@ def _number(word):
     return float(_NUM[word]) if word in _NUM else float(word)
 
 
-def _step(say, seconds, forward=0.0, turn=0.0, left=None, right=None, dial=None):
-    return {"say": say, "seconds": seconds, "dial": dial, "forward": forward, "turn": turn, "left": left, "right": right}
+def _step(say, seconds, forward=0.0, turn=0.0, left=None, right=None, dial=None, creep=None):
+    return {"say": say, "seconds": seconds, "dial": dial, "creep": creep, "forward": forward, "turn": turn, "left": left, "right": right}
 
 
 def _take(regex, text):
@@ -196,7 +198,10 @@ def _clause(text):
     if seconds is None:
         m, text = _take(_BRIEF, text)
         seconds = 0.5 if m else None
-    speed, stick, dial = None, None, None
+    speed, stick, dial, creep = None, None, None, None
+    m, text = _take(_CREEPING, text)
+    if m:
+        creep = "ultra" if m.group(1) or m.group(2) else "creep"
     m, text = _take(_DIAL, text)
     if m:
         dial = _ONES.index(m.group(1)) if m.group(1) in _ONES else int(m.group(1))
@@ -206,23 +211,34 @@ def _clause(text):
     m, text = _take(_PCT, text)
     if m:
         speed = int(m.group(1)) / 100.0
+        if creep:
+            return None                 # two different answers to how fast
     else:
         for regex, value in _SPEEDS:
             m, text = _take(regex, text)
             if m:
                 speed = value
+                creep = creep or {0.2: "ultra", 0.35: "creep"}.get(value)          # slowly. For the arms it is a part of their power
                 break
     text = text.strip(" ,")
     if _END.match(text):
-        return [] if seconds is None and speed is None and dial is None else None
+        return [] if seconds is None and speed is None and dial is None and creep is None else None
     if seconds is None:
         seconds = DEFAULT_S
     if _WAIT.match(text):
         return [_step("wait", seconds)] if speed is None and stick is None and dial is None else None
-    if stick is not None and speed is not None:
+    asked = creep
+    if creep:
+        if stick is not None or dial is not None or speed not in (None, 0.2, 0.35):
+            return None                 # two different answers to how fast
+        push, how = 1.0, " at ultra creep" if creep == "ultra" else " at creep"
+    elif stick is not None and speed is not None:
         return None                     # both say how far to push it
-    push = stick if stick is not None else speed if speed is not None else 1.0
-    how = ("" if stick is None and speed is None else " with %d%% stick" % round(push * 100)) + ("" if dial is None else " at speed %d" % dial)
+    else:
+        push = stick if stick is not None else speed if speed is not None else 1.0
+        how = ("" if stick is None and speed is None else " with %d%% stick" % round(push * 100)) + ("" if dial is None else " at speed %d" % dial)
+        if not how:
+            creep, how = "creep", " at creep"
     m = _CURVE.match(text)
     if m:
         text = "drive forward bearing " + m.group(1)
@@ -230,24 +246,24 @@ def _clause(text):
     side = 0.0 if not m else -BEARING * push if m.group(1) == "left" else BEARING * push
     bearing = " bearing " + m.group(1) if m else ""
     if _FWD.match(text) or _WHEELS_ONLY.match(text) and not bearing:
-        return [_step("drive forward" + bearing + how, seconds, forward=push, turn=side, dial=dial)]
+        return [_step("drive forward" + bearing + how, seconds, forward=push, turn=side, dial=dial, creep=creep)]
     if _BACK.match(text):
-        return [_step("back up" + bearing + how, seconds, forward=-push, turn=side, dial=dial)]
+        return [_step("back up" + bearing + how, seconds, forward=-push, turn=side, dial=dial, creep=creep)]
     if bearing:
         return None
     m = _TURN.match(text)
     if m:
         return [_step("turn %s%s" % (m.group(1), how), seconds, turn=-push if m.group(1) == "left" else push,
-                      dial=dial)]
+                      dial=dial, creep=creep)]
     if stick is not None:
         return None                     # of the wheels, not of the arms
     if _TEST.match(text):
         out = []
         for say, f, t in (("drive forward", 1.0, 0.0), ("back up", -1.0, 0.0), ("turn left", 0.0, -1.0),
                           ("turn right", 0.0, 1.0)):
-            out += [_step(say + how, seconds, f * push, t * push, dial=dial), _step("wait", 0.5)]
+            out += [_step(say + how, seconds, f * push, t * push, dial=dial, creep=creep), _step("wait", 0.5)]
         return out[:-1]
-    if dial is not None:
+    if dial is not None or asked and speed is None:
         return None
     a = ARM_POWER[0] if speed is None else speed
     for regex in (_ARM_GO, _ARM_RAISE, _ARM_LOWER):
@@ -341,7 +357,7 @@ HELP = [
         ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button"]]},
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
-        ["drive forward at 50%, then turn right", "A percentage is how far the stick is pushed: that part of the top speed at his speed setting"], ["turn right at 25% at speed 0 for 3 seconds", "With another speed setting, 0 to 14, for this move only"], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
+        ["drive forward for 2 seconds", "Without a speed he creeps: as fast as his cameras still see clearly. \"Very slowly\" is the slowest that moves him"], ["drive forward at 50%, then turn right", "A percentage is how far the stick is pushed: that part of the top speed at his speed setting"], ["turn right at 25% at speed 0 for 3 seconds", "With another speed setting, 0 to 14, for this move only"], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
         ["look around", "Turns once around very slowly and takes photos, for his map. Also: \"map this room\""], ["find your creep speeds", "How slowly he can turn, and how fast with clear pictures"], ["test your wheels", "Each direction for a second"]]},
     {"title": "Until he sees something", "note": "Things his object detector knows, such as a person, chair, car, motorcycle or dog, and what you taught it. He stops, looks again to be sure, and tells you. At most once around, or 20 seconds ahead.", "rows": [
         ["turn right until you see a motorcycle", ""], ["drive forward until you see a person", "Also stops where something is in the way"],
@@ -519,7 +535,7 @@ _SYSTEM = ("Rewrite the user's request as robot commands. Use only these: drive 
 _SHOTS = (
     ("scoot ahead a touch and swing left", "drive forward for 0.5 seconds, then turn left for 1 seconds"),
     ("roll toward the couch", "none"),
-    ("creep backwards real slow", "drive backward at 25% for 1 seconds"),
+    ("creep backwards real slow", "drive backward for 1 seconds"),
     ("move the chair", "none"),
     ("rotate a bit to your right then back off", "turn right for 0.5 seconds, then drive backward for 1 seconds"),
 )

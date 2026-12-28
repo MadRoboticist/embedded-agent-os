@@ -15,6 +15,7 @@ import math
 import threading
 import time
 
+import creep
 import simulator
 
 SURE, MAYBE = 0.5, 0.4      # how sure the detector must be while he stands, and to stop for a closer look
@@ -43,8 +44,9 @@ class Seek(object):
     def busy(self):
         return self._token is not None
 
-    def start(self, do, name, match, speed=1.0):
-        """do: "left", "right" or "forward". match(detections) -> those that are it. Returns what to say."""
+    def start(self, do, name, match, speed="creep"):
+        """do: "left", "right" or "forward". match(detections) -> those that are it. speed: how far to push the stick, or "creep" or "ultra", see
+        creep.py. Returns what to say."""
         svc = self.service()
         way = "Turning %s" % do if do != "forward" else "Driving forward"
         res = svc.begin_way("%s until he sees %s" % (way, name))
@@ -52,7 +54,7 @@ class Seek(object):
             return res["error"]
         with self._lock:
             self._token, self.found, self.note = res["token"], None, ""
-        t = threading.Thread(target=self._run, args=(res["token"], do, name, match, max(0.01, min(1.0, speed or 1.0))), name="seek")
+        t = threading.Thread(target=self._run, args=(res["token"], do, name, match, speed if speed in ("creep", "ultra") else max(0.01, min(1.0, speed))), name="seek")
         t.daemon = True
         t.start()
         return "%s until I see %s. Say \"Twisty stop\" to stop me." % (way, name)
@@ -105,6 +107,7 @@ class Seek(object):
 
     def _go(self, svc, token, do, name, match, speed):
         began = self._clock()
+        gear, more = creep.gears(speed == "ultra") if speed in ("creep", "ultra") else None, 0.0       # more: when that doesn't move him
         ok, hit = self._best(match, MAYBE)
         while not ok:                                   # training makes room and the detector starts
             if not svc.steer(token, 0.0, 0.0):
@@ -120,6 +123,7 @@ class Seek(object):
         body = getattr(w, "motion", None)               # wheels and cameras together: without the gaps that the cameras have
         seen_turn, straight, blind = body.path_both[2] if body else 0.0, feel.turned() if feel else None, 0.0
         way0 = feel.way if feel else 0.0
+        gone, gone_at = (feel.way, feel.turn) if feel else None, began
         while True:
             now = self._clock()
             dt, last = min(0.5, now - last), now
@@ -128,7 +132,7 @@ class Seek(object):
                 if sure is False:
                     return self._ended(svc)
                 if sure:
-                    self.found = self._face(svc, token, match, sure) if do != "forward" else sure
+                    self.found = self._face(svc, token, match, sure, gear) if do != "forward" else sure
                     if not svc.steer(token, 0.0, 0.0):
                         return self._ended(svc)
                     return "%s %s%s, I'm %d%% sure." % ("I see" if moved else "I already see", name, self._where(self.found["box"]), round(100 * self.found["conf"]))
@@ -137,13 +141,18 @@ class Seek(object):
                 began += last - now                     # standing does not count
                 moved_at += last - now
                 hit = None
-            dial = simulator.pace(svc.dial)
+            dial = simulator.pace(0 if gear else svc.dial)
+            if gear and gone is not None:
+                if abs(feel.way - gone[0]) > 0.01 or abs(feel.turn - gone[1]) > 0.01 or not moved:
+                    gone, gone_at = (feel.way, feel.turn), now
+                elif now - gone_at > creep.WAIT_S:
+                    more, gone_at = min(0.3, more + creep.STEP), now
             if ok:
                 last_ok = now
             elif now - last_ok > 10:
                 return "I stopped, because I can't see well enough to look for %s." % name
             if do == "forward":
-                got = self._ahead(dial, speed, feel, straight)
+                got = self._ahead(dial, min(1.0, gear["forward"] + more) if gear else speed, feel, straight)
                 if not isinstance(got, tuple):
                     return "I stopped without seeing %s: %s" % (name, got)
                 push = got
@@ -156,20 +165,20 @@ class Seek(object):
                             return "I stopped without seeing %s, because my cameras can't tell how I move here." % name
                     if now - moved_at > STUCK_S and moved:
                         return "I stopped: I'm told to drive and don't move. Is something blocking my wheels?"
-                if now - began > DRIVE_S:
-                    return "I drove for %d seconds and didn't see %s, so I stopped." % (DRIVE_S, name)
+                if now - began > (2 * DRIVE_S if gear else DRIVE_S):
+                    return "I drove for %d seconds and didn't see %s, so I stopped." % (now - began, name)
             else:
                 side = 1.0 if do == "right" else -1.0
                 full = dial * simulator.size("turn")
-                push = (0.0, side * max(min(0.18, speed), min(1.0, speed, TURN_RATE / full)))
+                push = (0.0, side * (min(1.0, gear["turn"] + more) if gear else max(min(0.18, speed), min(1.0, speed, TURN_RATE / full))))
                 turned += abs(push[1]) * full * dt if moved else 0.0
                 really = math.degrees(abs(body.path_both[2] - seen_turn)) if body and feel and feel.turned() is not None else None
                 # What the wheels were told counts too, more generously: the camera may lose track for a while
-                if really is not None and really >= TURN_ALL or turned >= TURN_ALL * 1.5 or now - began > TURN_S:
+                if really is not None and really >= TURN_ALL or turned >= TURN_ALL * 1.5 or now - began > max(TURN_S, 1.5 * TURN_ALL / gear["rate"] if gear else 0.0):
                     return "I turned all the way around and didn't see %s%s." % (name, ". %d times I thought so, but it wasn't there when I looked again" % tried if tried > 1 else "") \
                         if (really or 0) >= 330 or really is None and turned >= TURN_ALL else "I turned for a while and didn't see %s, so I stopped." % name
             # Only right after a look that worked
-            if not svc.steer(token, *(push if ok else (0.0, 0.0))):
+            if not svc.steer(token, *(push if ok else (0.0, 0.0)), dial=0 if gear else None):
                 return self._ended(svc)
             moved = moved or ok
             ok, hit = self._best(match, MAYBE)
@@ -189,7 +198,7 @@ class Seek(object):
             side = max(-0.25, min(0.25, -(turned - straight) / max(0.4, dial)))
         return forward, max(-0.6 * forward, min(0.6 * forward, side))
 
-    def _face(self, svc, token, match, hit):
+    def _face(self, svc, token, match, hit, gear):
         """Turn toward it a little, so that it isn't at the edge of the view. Gives up quickly: he has seen it, and that was the task."""
         end, lost = self._clock() + 6.0, 0
         while self._clock() < end and lost < 3:
@@ -198,7 +207,7 @@ class Seek(object):
                 break
             full = max(1.0, simulator.pace(svc.dial) * simulator.size("turn"))
             push = max(0.18, min(1.0, min(15.0, abs(x) * 0.5) / full))
-            if not svc.steer(token, 0.0, math.copysign(push, x)):
+            if not svc.steer(token, 0.0, math.copysign(gear["turn"] if gear else push, x), dial=0 if gear else None):
                 break
             ok, new = self._best(match, MAYBE)
             if new:

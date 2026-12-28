@@ -33,6 +33,7 @@ NEAR = 4.0                  # degrees: that is the direction he began with
 WORLD_S = 0.05
 LOST = "I turned all the way around, but didn't recognize where I began. The photos are on my map, only less certain how they belong together."
 DEBUG = False
+ROOM_M = 0.4                # ahead of him, to find out how slowly he can drive
 GAP = 8.0                   # degrees from one photo to the next while he creeps
 WAITING = 40                # photos that may wait for the map; then he stands until it has caught up
 MAP_S = 60.0                # so long one may take
@@ -207,10 +208,23 @@ class Around(object):
 
         def say(text):
             self.note = text
+        begin = []
+
+        def straight(stick):
+            w.motion.creep = None
+            x, y, _ = w._pose()
+            begin[:] = begin or [x, y]
+            if math.hypot(x - begin[0], y - begin[1]) > creep.FAR_M:
+                return "he had gone far enough and hadn't seen it."
+            if stick and drive_to.DRIVE is not None:
+                room, free = drive_to.DRIVE._room(stick < 0)
+                if room < ROOM_M or stick < 0 and free < 0.2 and not w.watches_back():
+                    return "there is no room %s him." % ("behind" if stick < 0 else "in front of") if room < ROOM_M else "he can't see behind him."
+            return None if self._token == token and svc.steer(token, stick, 0.0, 0) else ""
         w.survey = {"seen": {}, "done": True, "round": []}         # no photos for the map meanwhile
         w.motion.creep = 0.0
         try:
-            return "Done. " + creep.words(creep.find(lambda stick: self._push(svc, token, stick), w.front, say, lambda: self._too_close(15.0), feel, self._clock))
+            return "Done. " + creep.words(creep.find(lambda stick: self._push(svc, token, stick), w.front, say, lambda: self._too_close(15.0), feel, self._clock, straight))
         finally:
             w.motion.creep = None
 

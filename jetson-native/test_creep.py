@@ -21,6 +21,7 @@ import stitch
 around.DEBUG = bool(os.environ.get("DEBUG"))
 around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
 STICKS, ROLLS = [24], 16            # percent: where he begins to turn, and where he stops again
+STRAIGHT = {1: 18, -1: 31}          # where he begins to drive forward and back
 EXPOSURE = [1 / 30.0]
 closed = [0]                        # how often his brake closed
 
@@ -42,6 +43,10 @@ def go():
         push = abs(side)
         push = max(0.0, push - 12) if push >= (ROLLS if abs(W.w) > 0.01 else STICKS[0]) else 0.0
         W.told = 0, math.copysign(max(push, 6.01) if push else 0.0, side), dial
+    else:
+        way = 1 if ahead > 0 else -1
+        push = max(0.0, abs(ahead) - 8) if abs(ahead) >= (12 if abs(W.v) > 0.005 else STRAIGHT[way]) else 0.0
+        W.told = way * push if push > 6 else way * 6.01 if push else 0.0, side if push else 0, dial
     rested = W.rest
     real_go()
     closed[0] += rested < 0.5 <= W.rest
@@ -132,7 +137,7 @@ if __name__ == "__main__":
 
     def watch():
         while True:
-            if a.busy() and W.told[1]:
+            if a.busy() and (W.told[0] or W.told[1]):
                 dials.add(W.told[2])
             time.sleep(0.01)
     w = threading.Thread(target=watch)
@@ -141,6 +146,7 @@ if __name__ == "__main__":
     KNOWN = {"ultra": {"stick": .24, "rate": 2.3}, "creep": {"stick": .44, "rate": 6.2}, "clear": True}
 
     if part in ("find", "dim"):
+        x0, y0 = W.x, W.y
         EXPOSURE[0] = 0.25 if part == "dim" else EXPOSURE[0]
         gears = [list(g) for g in m.motion.gears["turn"]]
         check("he begins", a.start("creep") is None, a.note)
@@ -151,7 +157,17 @@ if __name__ == "__main__":
         check("always at speed setting 0, and the usual one comes back", dials == {0} and svc.dial == 5 and svc.status()["dial"] in (0, 5), dials)
         check("he learned nothing wrong about his usual speeds", [list(g) for g in m.motion.gears["turn"]] == gears)
         check("no photo was put on his map meanwhile", len(m.stitch.views) <= 1, len(m.stitch.views))
+        check("the least that moves him forward and back too", got.get("forward") and .18 <= got["forward"] <= .22 and .31 <= got["backward"] <= .35, (got.get("forward"), got.get("backward"), got.get("straight")))
+        check("he hardly left his place for that", math.hypot(W.x - x0, W.y - y0) < 0.25, (W.x - x0, W.y - y0))
         if part == "find":
+            g = creep.gears()
+            check("creep is as far above that as for a turn", abs(g["forward"] - got["forward"] - g["turn"] + got["ultra"]["stick"]) < 1e-6 and g["known"], g)
+            robot_service.run_command(svc, robot_service.robot_language.parse("move forward 2 seconds"))
+            want = int(round(100 * g["forward"]))
+            check("without a speed he creeps", td.wait(lambda: W.told[0] == want and W.told[2] == 0, 1), (W.told, want))
+            y = W.y
+            td.wait(lambda: not svc.agent_moving(), 4)
+            check("and that moves him", math.hypot(W.x - x0, W.y - y0) > 0.05, (W.x - x0, W.y - y0))
             px = math.radians(got["creep"]["rate"]) * EXPOSURE[0] * 554 + 1
             check("creep is the fastest with clear pictures", got["clear"] and got["why"] == "blur" and 2.0 < px < 4.0, (px, got))
             check("and he knows how long the camera exposes", 0.5 < got["exposure"] / EXPOSURE[0] < 1.7, got["exposure"])

@@ -19,6 +19,7 @@ import threading
 import time
 
 import awareness
+import creep
 import near
 import planner
 import robot_service
@@ -29,7 +30,6 @@ STOP_S = 0.6                # how long he goes on after a command to stop, with 
 ROOM_M = 0.15               # kept free ahead of him
 SLOW = 0.3                  # metres a second where he doesn't know the floor
 BLIND_M = 0.8
-TURN_RATE = 25.0               # degrees a second at most while he drives by himself
 STUCK_S = 5.0
 LEAST = 0.18                # of full stick: less may not turn the wheels
 WAYS = 4
@@ -218,7 +218,7 @@ class DriveTo(object):
                     self.note = "Something was in the way, so he takes another one to %s." % self.name
                     moved_at = self._clock()
                     continue
-            dial = simulator.pace(svc.dial)
+            gear, dial = creep.gears(), simulator.pace(0)        # he creeps, whatever the speed setting: his cameras must see clearly
             top, turn = dial * simulator.size("speed"), dial * math.radians(simulator.size("turn"))
             with self._lock:
                 want = planner.follow(way, pose, top, turn)
@@ -246,7 +246,9 @@ class DriveTo(object):
                     return "He stopped: he would have to back up where he can't see."
                 most = min((room - ROOM_M) / STOP_S, max(SLOW, free / STOP_S / 1.5))
                 forward = max(-most / top, min(most / top, forward))
-            most = math.radians(TURN_RATE) / turn        # no faster than his cameras can follow, and slowly when they lost it
+                most = gear["forward" if forward > 0 else "backward"]
+                forward = max(-most, min(most, forward))
+            most = gear["turn"]
             if w.steering.turned() is None and now - moved_at > 0.7:
                 most /= 2.0
             side = max(-most, min(most, side))
@@ -254,7 +256,7 @@ class DriveTo(object):
                 return "He stopped, because he was told to drive and doesn't move. Is something blocking his wheels?"
             if now - moved_at > 1.2:
                 boost = min(2.5, boost + 0.1)
-            if not svc.steer(token, *self._stick(forward, side, boost)):
+            if not svc.steer(token, *self._stick(forward, side, boost, gear["least"]["forward" if forward > 0 else "backward" if forward else "turn"]), dial=0):
                 return self._ended(svc)
             time.sleep(STEP_S)
 
@@ -269,14 +271,14 @@ class DriveTo(object):
         return None
 
     @staticmethod
-    def _stick(forward, side, boost):
-        """How far to push the stick. Too little doesn't turn the wheels at all, so the bigger of both is at least LEAST.
+    def _stick(forward, side, boost, least=LEAST):
+        """How far to push the stick. Too little doesn't turn the wheels at all, so the bigger of both is at least least.
         A small correction while he rolls stays small."""
         most = max(abs(forward), abs(side))
         if most < 0.005:
             return 0.0, 0.0
-        if most * boost < LEAST:
-            boost = LEAST / most
+        if most * boost < least:
+            boost = least / most
         return [max(-1.0, min(1.0, v * boost)) for v in (forward, side)]
 
     def _clear(self, things, pose, way):

@@ -142,16 +142,16 @@ if __name__ == "__main__":
 
     if part in ("", "go"):
         ask(do="plan", x=0.3, y=1.4)
-        check("he sets off", ask(do="go") is None and wait(lambda: off(0, 0) > 0.1, 5) and svc.agent_moving(), svc.status()["step"])
+        check("he sets off", ask(do="go") is None and wait(lambda: off(0, 0) > 0.1, 9) and svc.agent_moving(), svc.status()["step"])
         check("training makes room while he drives", robot_service.motion_priority.held() or svc.agent_moving())
-        done = wait(lambda: d.state == "", 40)
+        done = wait(lambda: d.state == "", 80)
         p = m.m["pose"]
         check("he arrives at the spot", done and "Done" in d.note and off(0.3, 1.4) < 0.2, "%s, really %.2f %.2f, he thinks %.2f %.2f" % (d.note, WORLD.x, WORLD.y, p["x"], p["y"]))
         check("and stands", wait(lambda: abs(WORLD.v) < 0.01, 2) and not svc.agent_moving())
         check("the map grew on the way", len(m.stitch.views) >= 3, len(m.stitch.views))
         ask(do="plan", x=0.0, y=0.4)
         ask(do="go")
-        done = wait(lambda: d.state == "", 40)
+        done = wait(lambda: d.state == "", 80)
         check("and back", done and off(0.0, 0.4) < 0.25, "%s %.2f %.2f, he thinks %.2f %.2f" % (d.note, WORLD.x, WORLD.y, p["x"], p["y"]))
 
     if part in ("", "stops"):
@@ -185,10 +185,10 @@ if __name__ == "__main__":
         WORLD.stuck = False
         ask(do="plan", x=0.0, y=1.6)
         ask(do="go")
-        wait(lambda: off(0, 0) > 0.2, 8)
+        wait(lambda: off(0, 0) > 0.2, 15)
         WORLD.dark = True
         at = WORLD.y
-        ended = wait(lambda: d.state == "", 20)
+        ended = wait(lambda: d.state == "", 30)
         check("he sees nothing: he stops soon", ended and "cameras" in d.note and WORLD.y - at < 1.1, (d.note, round(WORLD.y - at, 2)))
         WORLD.dark = False
         m.m["lost"] = True
@@ -204,7 +204,7 @@ if __name__ == "__main__":
         WORLD.person = (-0.35, 0.35, 2.0, 2.4, 1.2)
         ask(do="plan", x=0.0, y=1.75)               # his front would be in it
         ask(do="go")
-        hit = wait(lambda: WORLD.inside(), 25) if d.state == "going" else None
+        hit = wait(lambda: WORLD.inside(), 60) if d.state == "going" else None
         check("he doesn't run into what is not on the map", not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
     WORLD.quit = True
     drive_to.stop()

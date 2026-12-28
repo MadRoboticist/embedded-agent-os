@@ -54,7 +54,7 @@ s = seek.start(lambda: svc, look, told.append, lambda: room[0], lambda: awarenes
 bike = lambda seen: trt_detector.match_detections(seen, "motorcycle")
 
 
-def go(do, dial=6, wait_s=30, speed=None):
+def go(do, dial=6, wait_s=30, speed=1.0):
     del told[:]
     svc.set_dial(dial)
     said = s.start(do, "a motorcycle", bike, speed)
@@ -84,6 +84,19 @@ if part in ("", "turn"):
         off = math.degrees(W.h) - bearing
         check("he turns %s, stops and faces it, at speed %d" % (side, dial), "until I see a motorcycle" in said and end and end.startswith("I see a motorcycle") and "80% sure" in end and abs(off) < 14, (said, end, off))
         check("and stands", td.wait(lambda: abs(W.w) < 0.01, 2) and not svc.agent_moving())
+    # Without a speed he creeps, whatever the speed setting is
+    place()
+    THINGS[:] = [("motorcycle", 3.0 * math.sin(1.0), 3.0 * math.cos(1.0), 0.8)]
+    fast = [0.0]
+    import threading
+    def watch():
+        while fast is not None and not fast[1:]:
+            fast[0] = max(fast[0], abs(W.w))
+            time.sleep(0.02)
+    threading.Thread(target=watch).start()
+    said, end = go("right", 14, 30, "creep")
+    fast.append(1)
+    check("he creeps when nobody says how fast", end and end.startswith("I see a motorcycle") and 0.05 < fast[0] < 0.2, (end, fast))
     said, end = go("right")
     check("it is there already: he doesn't go looking", end and end.startswith("I already see"), end)
 
