@@ -121,6 +121,7 @@ class RobotService(object):
         self._plan_until = 0.0
         self._trip = None           # token of a drive to a place, see drive_to
         self._trip_says = ""
+        self._let_go, self._zero_since = 0.0, None      # see _arriving()
         self._trip_dial = None      # the speed setting that a drive asks for, instead of the usual one
         self._paused = False       # a person interrupted the agent and has not resumed it
         self.planning = False      # the language model is working out a motion
@@ -248,6 +249,7 @@ class RobotService(object):
             elif self._trip and self._trip_dial is not None:
                 dial = self._trip_dial
             x, y = self._steady(x, y, dial)
+            x, y = self._arriving(now, stat, x, y)
             waking = now < self._wake_until
             if waking:
                 x = y = 0                   # the Mega ignores the request while anything is commanded
@@ -258,6 +260,36 @@ class RobotService(object):
                 args["wake"] = True
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
+
+    def _arriving(self, now, stat, x, y):
+        """The wheelbase dropped out for a moment while he was driving: then the Mega holds back every push until the stick was at rest once. A
+        person lets go by himself. The agent, who pushes on, must be made to."""
+        if not (x or y) or not stat:
+            self._zero_since = None
+            return x, y
+        if stat.get("x") or stat.get("y"):
+            self._zero_since = None
+        elif self._zero_since is None:
+            self._zero_since = now
+        if stat.get("hold") and self.agent_moving() and now - self._let_go > 1.5:
+            self._let_go = now
+            self._log("he lets go of the stick, because the Mega holds it back after a new connection | " + self._now())
+        return (0, 0) if now - self._let_go < 0.4 else (x, y)
+
+    def note(self, text):
+        """For the wheelbase log."""
+        with self._lock:
+            self._log("%s | %s" % (text, self._now()))
+
+    def not_arriving(self):
+        """Why what he tells the wheels hasn't reached them for three seconds, or None."""
+        with self._lock:
+            st = self._stat or {}
+            if self._zero_since is None or time.monotonic() - self._zero_since < 3.0:
+                return None
+            self._log("told to drive, but the Mega passes on nothing | " + self._now())
+            return "the wheelbase is not connected" if not st.get("connected") else "the Mega holds my commands back" if st.get("hold") else \
+                "the %s has control" % st["source"] if st.get("source") not in (None, "usb", "idle") else "the Mega passes none of my commands on"
 
     def _follow_arms(self, now, stat):
         dt, self._armed_at = 0.0 if self._armed_at is None else min(0.3, max(0.0, now - self._armed_at)), now
@@ -938,6 +970,10 @@ def run_command(service, cmd, spoken=False):
         res = service.resume() if service.paused() else service.arm("The agent was told to take control")
     elif cmd["cmd"] == "release":
         res = service.disarm()
+    elif cmd["cmd"] == "creepset":
+        import creep
+        why = creep.set_by_hand(cmd["kind"], cmd["which"], cmd["percent"])
+        return why or "%s is now %d%% stick%s." % ("Ultra creep" if cmd["which"] == "ultra" else "Creep", cmd["percent"], {None: "", "turn": " for turns"}.get(cmd["kind"], " " + (cmd["kind"] or "")))
     elif cmd["cmd"] == "speed":
         if "to" in cmd:
             dial = round(cmd["to"] * robot_base.MAX_DIAL)
@@ -947,12 +983,10 @@ def run_command(service, cmd, spoken=False):
     else:
         res = service.run_plan(cmd["steps"])
         if res["ok"]:
-            import creep
-            return "%s.%s" % (robot_language.describe(cmd["steps"]), "" if not any(s.get("creep") for s in cmd["steps"]) or creep.known() else GUESSED)
+            return "%s." % robot_language.describe(cmd["steps"])
     return res.get("message") or res.get("error")
 
 
-GUESSED = " I don't know my creep speeds yet, so how slowly is a guess. Say \"find your creep speeds\" where I have room to turn."
 SERVICE = None
 
 

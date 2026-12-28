@@ -358,7 +358,7 @@ HELP = [
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
         ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
         ["drive forward for 2 seconds", "Without a speed he creeps: as fast as his cameras still see clearly. \"Very slowly\" is the slowest that moves him"], ["drive forward at 50%, then turn right", "A percentage is how far the stick is pushed: that part of the top speed at his speed setting"], ["turn right at 25% at speed 0 for 3 seconds", "With another speed setting, 0 to 14, for this move only"], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
-        ["look around", "Turns once around very slowly and takes photos, for his map. Also: \"map this room\""], ["find your creep speeds", "How slowly he can turn, and how fast with clear pictures"], ["test your wheels", "Each direction for a second"]]},
+        ["look around", "Turns once around very slowly and takes photos, for his map. Also: \"map this room\""], ["find your creep speeds", "How slowly he can turn, and how fast with clear pictures"], ["set your creep speed to 30%", "By hand. Also \"ultra creep\", and \"creep speed for turning\", \"forward\" or \"backward\" alone"], ["test your wheels", "Each direction for a second"]]},
     {"title": "Until he sees something", "note": "Things his object detector knows, such as a person, chair, car, motorcycle or dog, and what you taught it. He stops, looks again to be sure, and tells you. At most once around, or 20 seconds ahead.", "rows": [
         ["turn right until you see a motorcycle", ""], ["drive forward until you see a person", "Also stops where something is in the way"],
         ["drive forward and stop when you see a chair", ""], ["look for a dog", "Turns right until he sees one"]]},
@@ -452,6 +452,7 @@ _POWER = (          # the whole sentence must be one of these. "The robot" and "
     ("wake", re.compile(r"^(?:wake|wake up|wake yourself up)$")),
 )
 
+_SET_CREEP = re.compile(r"^(?:set|change|make) (?:your |the )?(?:(ultra)[- ]?)?creep(?:ing)?(?: (?:mode|speed))?((?: (?:for |when |to )?(?:the )?(?:turns?|turning|forwards?|backwards?|back))?) to (\d+) ?(?:%|percent)?(?: stick)?$")
 _CREEP = re.compile(r"^(?:find|learn|test|measure|check)(?: out)? (?:your|the) (?:ultra )?creep(?:ing)?(?: speeds?| modes?)?$|^learn (?:how )?to creep$|^(?:find|test)(?: out)? how slow(?:ly)? you can (?:turn|go)$")
 _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slowly)*(?: the way)? around(?: slowly)?(?: here)? (?:and|to) (?:look|map|take (?:photos|pictures))(?: around)?(?: (?:it|this|here|(?:this|the) (?:place|room|spot|area|garage|shop)))?$"
                      r"|^(?:take a )?look (?:all )?around(?: you| yourself| here)?$|^(?:map|scan) (?:here|this|your surroundings|(?:this|the) (?:place|room|spot|area|garage|shop|house|yard))$"
@@ -460,7 +461,7 @@ _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slo
 
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "creep" (find out how slowly he can turn), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
+    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "creep" (find out how slowly he can turn), "creepset" (set such a speed by hand), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
     "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -496,6 +497,11 @@ def parse(text, custom=True):
     for what, words in _POWER:
         if words.match(core):
             return {"cmd": "power", "what": what}
+    m = _SET_CREEP.match(core)
+    if m:
+        kind = re.sub(r"^(?:for |when |to )?(?:the )?", "", (m.group(2) or "").strip())
+        return {"cmd": "creepset", "which": "ultra" if m.group(1) else "creep", "percent": int(m.group(3)),
+                "kind": "forward" if kind.startswith("forward") else "backward" if kind.startswith("back") else "turn" if kind else None}
     if _CREEP.match(core):
         return {"cmd": "creep"}
     if _ONCE_AROUND.match(core):

@@ -22,6 +22,8 @@ except ImportError:
     cv2 = np = None
 
 PATH = os.path.join(simulator.ROOT, "creep.json")
+HAND = os.path.join(simulator.ROOT, "creep_hand.json")          # what a person set in its place
+KINDS = ("turn", "forward", "backward")
 STEP, FINE = 0.02, 0.01         # of the stick, and until he moves
 WAIT_S = 2.0                    # the picture must change in that time, else the stick is pushed further
 MOVED = 0.4                     # degrees in that time are a move
@@ -31,7 +33,7 @@ SMEAR = 3.0                     # pixels of a picture 640 wide: his landmarks ar
 MOST = 720.0                    # degrees in all
 LOOP_S = 0.05
 WIDE, CELL = 320, 40
-GUESS = 0.5                     # of the stick, as long as he hasn't found out
+CREEP, ULTRA = 0.35, 0.25       # of the stick, unless he found or a person set something else
 FAR_M = 0.6                     # forward or back, while he finds out
 
 
@@ -196,47 +198,130 @@ def _smear(a, b):
     return 16.0
 
 
-def known():
-    """What was found: {"ultra": {"stick", "rate"}, "creep": {"stick", "rate"}, "clear", "exposure", "why", "when"}, or None."""
+def _read(path):
     try:
-        with open(PATH) as f:
+        with open(path) as f:
             got = json.load(f)
-        for k in ("ultra", "creep"):
-            if not (0 < float(got[k]["stick"]) <= 1 and 0 < float(got[k]["rate"]) < 90):
-                return None
+        return got if isinstance(got, dict) else {}
+    except (OSError, IOError, ValueError):
+        return {}
+
+
+def found():
+    """What he found out: {"ultra": {"stick", "rate"}, "creep": {"stick", "rate"}, "clear", "exposure", "why", "when", "forward", "backward"}, or None."""
+    got = _read(PATH)
+    try:
+        ok = all(0 < float(got[k]["stick"]) <= 1 and 0 < float(got[k]["rate"]) < 90 for k in ("ultra", "creep"))
+    except (KeyError, TypeError, ValueError):
+        ok = False
+    return got if ok else None
+
+
+def by_hand():
+    """What a person set: {"turn": {"ultra": 0.2, "creep": 0.4}, "forward": .., "backward": ..}, only what was set. It counts more than what he finds."""
+    got, out = _read(HAND), {}
+    for kind in KINDS:
+        row = got.get(kind) if isinstance(got.get(kind), dict) else {}
+        out[kind] = dict((w, float(row[w])) for w in ("ultra", "creep") if isinstance(row.get(w), (int, float)) and 0 < row[w] <= 1)
+    return out
+
+
+def set_by_hand(kind, which, percent):
+    """kind: "turn", "forward", "backward", or None for all. which: "ultra" or "creep". percent of the stick at speed setting 0, None: use what
+    he finds again. Returns what is wrong, or None."""
+    if kind not in KINDS + (None,) or which not in ("ultra", "creep"):
+        return "That is no creep speed."
+    if percent is not None:
+        try:
+            percent = float(percent)
+        except (TypeError, ValueError):
+            percent = 0.0
+        if not 1 <= percent <= 100:
+            return "The stick goes from 1 to 100%."
+    hand = by_hand()
+    for k in (kind,) if kind else KINDS:
+        hand[k].pop(which, None)
+        if percent is not None:
+            hand[k][which] = round(percent / 100.0, 3)
+        row = hand[k]
+        if len(row) == 2 and row["ultra"] > row["creep"]:
+            return "Ultra creep can't be faster than creep. Set %s first." % ("creep" if which == "ultra" else "ultra creep")
+    _save(hand, HAND)
+    return None
+
+
+def forget_hand():
+    _save({}, HAND)
+
+
+def _rate(stick, got):
+    """Degrees a second in a turn with so much stick, as far as he knows."""
+    levels = [l for l in (got or {}).get("levels") or [] if len(l) == 2]
+    if not levels and got:
+        levels = [[got[k]["stick"], got[k]["rate"]] for k in ("ultra", "creep")]
+    if not levels:
+        return stick * simulator.pace(0) * simulator.size("turn")
+    if stick <= levels[0][0]:
+        return max(0.1, levels[0][1] * stick / levels[0][0])
+    if stick >= levels[-1][0]:
+        return min(89.0, levels[-1][1] * stick / levels[-1][0])
+    return float(np.interp(stick, [l[0] for l in levels], [l[1] for l in levels]))
+
+
+def table():
+    """{"turn": {"ultra": stick, "creep": stick}, "forward": .., "backward": ..}, what he uses now: set by hand, else found, else the usual."""
+    got, hand, out = found(), by_hand(), {}
+    turn = {"ultra": got["ultra"]["stick"], "creep": got["creep"]["stick"]} if got else {"ultra": ULTRA, "creep": CREEP}
+    for kind in KINDS:
+        row = dict(turn)
+        if got and kind != "turn" and got.get(kind):
+            row = {"ultra": got[kind], "creep": min(1.0, got[kind] + turn["creep"] - turn["ultra"])}
+        row.update(hand[kind])
+        if row["ultra"] > row["creep"]:         # one of them was set beyond the other, which wasn't
+            row = dict.fromkeys(row, hand[kind].get("creep", row["ultra"]))
+        out[kind] = row
+    return out
+
+
+def known():
+    """As found(), with what was set by hand in its place, and the usual where nothing was found. "set": not measured, so the rate is only about that."""
+    got, hand = found(), by_hand()["turn"]
+    if got and not hand:
         return got
-    except (OSError, IOError, ValueError, KeyError, TypeError):
-        return None
+    row, out = table()["turn"], dict(got or {})
+    for w in ("ultra", "creep"):
+        out[w] = {"stick": row[w], "rate": round(_rate(row[w], got), 2)}
+    if not got or "creep" in hand:
+        out.update(clear=True, set=True)        # the person knows best
+    return out
 
 
 def gears(ultra=False):
     """How far to push the stick at speed setting 0 to creep: {"turn", "forward", "backward", "least": the same for ultra creep, "rate": degrees a second
-    in a turn, "known"}. ultra: ultra creep in place of creep."""
-    got = known()
-    if got is None:
-        out = dict((k, GUESS) for k in ("turn", "forward", "backward"))
-        return dict(out, least=dict((k, 0.18) for k in out), rate=GUESS * simulator.pace(0) * simulator.size("turn"), known=False)
-    least, out = {"turn": got["ultra"]["stick"]}, {"turn": got["creep"]["stick"]}
-    for k in ("forward", "backward"):
-        least[k] = got.get(k) or least["turn"]
-        out[k] = min(1.0, least[k] + out["turn"] - least["turn"])
-    return dict(least if ultra else out, least=least, rate=got["ultra" if ultra else "creep"]["rate"], known=True)
+    in a turn}. ultra: ultra creep in place of creep."""
+    rows = table()
+    least = dict((k, rows[k]["ultra"]) for k in KINDS)
+    out = dict((k, rows[k]["ultra" if ultra else "creep"]) for k in KINDS)
+    return dict(out, least=least, rate=_rate(out["turn"], found()))
 
 
-def _save(got):
-    with open(PATH + ".tmp", "w") as f:
+def _save(got, path=PATH):
+    with open(path + ".tmp", "w") as f:
         json.dump(got, f)
-    os.replace(PATH + ".tmp", PATH)
+    os.replace(path + ".tmp", path)
 
 
 def words(got):
-    out = "Ultra creep: %d%% stick, %.1f\u00b0 a second. Creep: %d%% stick, %.1f\u00b0 a second, once around in %d seconds." % (
+    out = "" if found() else "He hasn't measured his creep speeds yet, so these are the usual ones. "
+    out += "Ultra creep: %d%% stick, %.1f\u00b0 a second. Creep: %d%% stick, %.1f\u00b0 a second, once around in %d seconds." % (
         round(100 * got["ultra"]["stick"]), got["ultra"]["rate"], round(100 * got["creep"]["stick"]), got["creep"]["rate"], round(360 / got["creep"]["rate"]))
-    g = gears()
-    if got.get("forward") and got.get("backward"):
-        out += " Straight on: %d%% to %d%% stick forward, %d%% to %d%% back." % tuple(round(100 * v) for v in (g["least"]["forward"], g["forward"], g["least"]["backward"], g["backward"]))
+    rows, hand = table(), by_hand()
+    if got.get("forward") and got.get("backward") or hand["forward"] or hand["backward"]:
+        out += " Straight on: %d%% to %d%% stick forward, %d%% to %d%% back." % tuple(round(100 * rows[k][w]) for k in ("forward", "backward") for w in ("ultra", "creep"))
     elif got.get("straight"):
         out += " Straight on he uses the same: %s" % got["straight"]
+    if any(hand.values()):
+        out += " Set by hand: %s." % ", ".join("%s for %s" % (" and ".join(w for w in (("ultra", "creep")) if w in hand[k]).replace("ultra", "ultra creep"), {"turn": "turns"}.get(k, k)) for k in KINDS if hand[k])
     return out + ("" if got["clear"] else " Even that smears the pictures: it is too dim here to take photos while he turns.")
 
 
@@ -281,9 +366,10 @@ def _straight(sign, name, turn, straight, frame, say, clock):
     raise Refused("he could not see himself move %s." % name)
 
 
-def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate: None, clock=time.monotonic, straight=None):
+def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate: None, clock=time.monotonic, straight=None, note=lambda text: None):
     """Find both speeds, turning to the right. steer(stick) -> False when he was stopped; it must be called all the time. frame() -> (number, picture)
-    or None. straight(forward) steers him forward (or back, below 0), and returns why he can't go on, or None: without it only the turn is tried. may() -> why he can't turn on, or None. feel(degrees a second) is told how fast he turns. Returns known(), or raises Ended."""
+    or None. straight(forward) steers him forward (or back, below 0), and returns why he can't go on, or None: without it only the turn is tried. may() -> why he can't turn on, or None. feel(degrees a second) is told how fast he turns. note(text) is for
+    the log. Returns known(), or raises Ended."""
     drift = Drift(clock=clock)
 
     def hold(stick, seconds, until=lambda: False):
@@ -328,7 +414,21 @@ def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate
     while levels[-1][1] < TOP and stick + STEP <= 1.0 and abs(drift.total) < MOST - 180:
         stick = round(stick + STEP, 3)
         say("He turns. Looking for the fastest clear speed: stick at %d%%, %.1f\u00b0 a second." % (round(100 * stick), levels[-1][1]))
-        hold(stick, LEVEL_S)
+        # He must still be turning. Raising the stick further while he stands would tell nothing, and end in a jump
+        least = max(0.15, 0.25 * ultra[1] * LEVEL_S)
+        for again in range(3):
+            begin = drift.total
+            hold(stick, LEVEL_S)
+            if drift.total - begin > least or hold(stick, WAIT_S, lambda: drift.total - begin > least):
+                break
+            note("looking for creep: he stopped turning at %d%% stick, after %s" % (round(100 * stick), ", ".join("%d%%: %.1f" % (round(100 * s), r) for s, r in levels[-4:])))
+            say("He stopped turning at %d%% stick. He lets go and tries that again." % round(100 * stick))
+            if again == 2:
+                raise Ended("I found ultra creep, %d%% stick, but then I stopped turning at %d%%, and letting go and trying again didn't help. %s The wheelbase log on the Controls page may tell more." % (
+                    round(100 * ultra[0]), round(100 * stick), "There is also too little to see here for me to be sure." if drift.blind else "I didn't push any harder."))
+            hold(0.0, 1.0)
+        if again:
+            hold(stick, LEVEL_S)
         levels.append((stick, max(levels[-1][1], drift.rate(0.6))))
 
     # How clear are the pictures? Let go, and look at the same again

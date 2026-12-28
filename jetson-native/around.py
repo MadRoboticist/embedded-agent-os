@@ -210,10 +210,17 @@ class Around(object):
             self.note = text
         begin = []
 
+        def may():
+            why = svc.not_arriving()
+            return "I stopped, because %s." % why if why else self._too_close(15.0)
+
         def straight(stick):
             w.motion.creep = None
             x, y, _ = w._pose()
             begin[:] = begin or [x, y]
+            why = svc.not_arriving()
+            if why:
+                return why + "."
             if math.hypot(x - begin[0], y - begin[1]) > creep.FAR_M:
                 return "he had gone far enough and hadn't seen it."
             if stick and drive_to.DRIVE is not None:
@@ -224,7 +231,7 @@ class Around(object):
         w.survey = {"seen": {}, "done": True, "round": []}         # no photos for the map meanwhile
         w.motion.creep = 0.0
         try:
-            return "Done. " + creep.words(creep.find(lambda stick: self._push(svc, token, stick), w.front, say, lambda: self._too_close(15.0), feel, self._clock, straight))
+            return "Done. " + creep.words(creep.find(lambda stick: self._push(svc, token, stick), w.front, say, may, feel, self._clock, straight, svc.note))
         finally:
             w.motion.creep = None
 
@@ -313,8 +320,10 @@ class Around(object):
                 feeling.creep = math.radians(abs(drift.rate())) if not drift.blind else math.radians(gears["creep"]["rate"])
                 if not still:
                     if now - looked > 0.5:
-                        looked, why = now, self._too_close(15.0)
+                        looked, why = now, svc.not_arriving()
                         if why:
+                            return "I stopped after %d photos, because %s." % (self.stops, why)
+                        if self._too_close(15.0):
                             return "I stopped after %d photos: something is too close for me to turn any further." % self.stops
                     if drift.total - snapped >= GAP:
                         snap = w.snap()
@@ -329,7 +338,7 @@ class Around(object):
                                 return {}
                             return "I stopped: I'm told to turn and hardly move. Is something blocking my wheels?"
                         stick, pushed = min(most, stick + creep.STEP), now
-                    if stick > least and drift.over(1.0)[1] > 0.8 and drift.rate(1.0) > 1.4 * gears["creep"]["rate"] + 1.0:
+                    if not gears.get("set") and stick > least and drift.over(1.0)[1] > 0.8 and drift.rate(1.0) > 1.4 * gears["creep"]["rate"] + 1.0:
                         stick = max(least, stick - creep.STEP / 4)       # another floor, or a fuller battery
                 time.sleep(WORLD_S)
         finally:
@@ -350,13 +359,6 @@ class Around(object):
 
     def _go(self, svc, w, token):
         where, how = w.m["map"], ""
-        if not creep.known():                   # the first time
-            try:
-                self._find(svc, w, token)
-            except creep.Ended as e:
-                if not str(e) or not self._push(svc, token, 0.0):
-                    raise
-                how = str(e)
         self._round = []
         w.survey = {"seen": {}, "done": True, "round": self._round}        # until he stands he takes no photos
         had = set(v.n for v in w.stitch.views)
@@ -369,7 +371,7 @@ class Around(object):
             return "I didn't turn, because I got no photo to begin with. %s" % self.blind
         self.stops = 1
         gears = creep.known()
-        if gears and gears["clear"] and w.front() is not None:
+        if gears["clear"] and w.front() is not None:
             got = self._creep(svc, w, token, where, had, first)
             if got is None:
                 return self._ended(svc)
@@ -380,7 +382,7 @@ class Around(object):
             first = self._look(svc, w, token)
             if not first:
                 return self._ended(svc) if first is None else "I stopped, because I got no photo. %s" % self.blind
-        elif gears:
+        elif not gears["clear"]:
             how = "It is too dim for clear pictures while he turns."
         if how:
             print("[around] in steps: %s" % how)

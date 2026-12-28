@@ -2468,6 +2468,11 @@ def his_map(data=None):
         out = awareness.request()
         if why:
             out.update(ok=False, error=why)
+    elif data.get("action") == "creep":
+        why = creep.forget_hand() if data.get("reset") else creep.set_by_hand(data.get("kind"), data.get("which"), data.get("percent"))
+        out = awareness.request()
+        if why:
+            out.update(ok=False, error=why)
     elif data.get("action") == "share":     # "where" is the button that sends a photo to the app, see map_share.py
         why = map_share.SHARE.act(data, lambda: VISION.get_latest_raw_jpeg(800, 82) if VISION else None) if map_share.SHARE else "It is not running."
         out = awareness.request()
@@ -2485,8 +2490,8 @@ def his_map(data=None):
             out["go"] = turn.show()
     if robot_service.SERVICE is not None:
         out["arms"] = dict(robot_service.SERVICE.arms_at)
-    got = creep.known()
-    out["creep"] = creep.words(got) if got else ""
+    out["creep"] = creep.words(creep.known())
+    out["creep_set"] = {"now": creep.table(), "hand": creep.by_hand(), "found": creep.found() is not None}
     if map_share.SHARE is not None:
         out["share"] = map_share.SHARE.state()
     second = VISION.second if VISION else None

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Creeping around for photos. The wheels stick until they are pushed enough, his brake closes at a stop, and the camera smears what moves.
-Everything else is real, see test_drive_to.py. Parts: rules, find, round, two, floor, dim, care."""
+Everything else is real, see test_drive_to.py. Parts: rules, find, drop, round, two, floor, dim, care."""
 import math
 import os
 import sys
@@ -23,6 +23,7 @@ around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
 STICKS, ROLLS = [24], 16            # percent: where he begins to turn, and where he stops again
 STRAIGHT = {1: 18, -1: 31}          # where he begins to drive forward and back
 EXPOSURE = [1 / 30.0]
+held = [None]                       # the Mega after a new connection: nothing gets through until the stick was at rest. "dead": never
 closed = [0]                        # how often his brake closed
 
 
@@ -38,7 +39,11 @@ real_go, real_picture = W.go, td.room.picture
 
 def go():
     was = W.told
-    ahead, side, dial = was
+    if held[0] == "yes" and not was[0] and not was[1]:
+        held[0] = None
+    ahead, side, dial = was if not held[0] else (0, 0, was[2])
+    if held[0]:
+        W.told = ahead, side, dial
     if not ahead:
         push = abs(side)
         push = max(0.0, push - 12) if push >= (ROLLS if abs(W.w) > 0.01 else STICKS[0]) else 0.0
@@ -97,12 +102,30 @@ if __name__ == "__main__":
         check("a first picture from elsewhere is soon forgotten", abs(d.total - 15.8) < 1.5, d.total)
         for text in ("find your creep speed", "find your creep speeds", "learn to creep", "test how slowly you can turn"):
             check("he understands: %s" % text, (td.robot_service.robot_language.parse(text) or {}).get("cmd") == "creep", td.robot_service.robot_language.parse(text))
-        check("nothing known yet", creep.known() is None)
+        check("the usual: 25% and 35% stick, at speed setting 0", creep.found() is None and [creep.gears()[k] for k in creep.KINDS] == [.35] * 3 and [creep.gears(True)[k] for k in creep.KINDS] == [.25] * 3 and creep.known()["clear"] and "usual" in creep.words(creep.known()), creep.table())
+        # By hand
+        say = lambda t: robot_service.run_command(None, robot_service.robot_language.parse(t))
+        check("set by hand, before he found anything", "30%" in say("set your creep speed to 30%") and [creep.gears()[k] for k in creep.KINDS] == [.3] * 3 and creep.known()["creep"]["stick"] == .3 and creep.known()["clear"], creep.table())
+        creep._save({"ultra": {"stick": .2, "rate": 2.0}, "creep": {"stick": .4, "rate": 6.0}, "clear": False, "forward": .15, "backward": .3, "levels": [[.2, 2.0], [.3, 4.0], [.4, 6.0]]})
+        g = creep.gears()
+        check("it stays when he finds something, and the rest is what he found", g["turn"] == .3 and g["least"] == {"turn": .2, "forward": .15, "backward": .3} and abs(g["rate"] - 4) < 1e-6 and "Set by hand: creep for turns" in creep.words(creep.known()), (g, creep.words(creep.known())))
+        check("one direction alone", say("set ultra creep forward to twelve percent") == "Ultra creep is now 12% stick forward." and creep.gears(True)["forward"] == .12 and creep.gears(True)["turn"] == .2, creep.table())
+        check("no nonsense", creep.set_by_hand("turn", "ultra", 35) and creep.set_by_hand("turn", "creep", 0) and creep.set_by_hand("turn", "creep", "x") and creep.set_by_hand("up", "creep", 5) and creep.gears()["turn"] == .3)
+        creep.set_by_hand("turn", "creep", None)
+        check("an empty field is what he found again", creep.gears()["turn"] == .4 and creep.gears()["forward"] == .3 and not creep.known()["clear"], creep.table())
+        creep.forget_hand()
+        check("and all of it", creep.known() == creep.found() and creep.gears()["least"]["forward"] == .15 and abs(creep.gears()["forward"] - .35) < 1e-6, creep.table())
         print("RESULT %d passed, %d failed" % (good, bad))
         sys.exit(1 if bad else 0)
 
     W.go, td.room.picture = go, picture
     W.x, W.y, W.h = 0.0, -.3, .4
+    poll = td.Mega.poll_status
+
+    def poll_status(self):
+        st = poll(self)
+        return dict(st, x=0, y=0, hold=int(bool(st["x"] or st["y"]) and held[0] == "yes")) if held[0] in ("yes", "none") else st
+    td.Mega.poll_status = poll_status
     svc = robot_service.SERVICE = robot_service.RobotService(td.Mega, lambda: "made up").start()
     n_ = [0]
 
@@ -161,7 +184,7 @@ if __name__ == "__main__":
         check("he hardly left his place for that", math.hypot(W.x - x0, W.y - y0) < 0.25, (W.x - x0, W.y - y0))
         if part == "find":
             g = creep.gears()
-            check("creep is as far above that as for a turn", abs(g["forward"] - got["forward"] - g["turn"] + got["ultra"]["stick"]) < 1e-6 and g["known"], g)
+            check("creep is as far above that as for a turn", abs(g["forward"] - got["forward"] - g["turn"] + got["ultra"]["stick"]) < 1e-6, g)
             robot_service.run_command(svc, robot_service.robot_language.parse("move forward 2 seconds"))
             want = int(round(100 * g["forward"]))
             check("without a speed he creeps", td.wait(lambda: W.told[0] == want and W.told[2] == 0, 1), (W.told, want))
@@ -176,8 +199,30 @@ if __name__ == "__main__":
             creep._save(dict(got))
             check("then he goes around in steps", a.start() is None and td.wait(lambda: "in steps" in a.note, 40), a.note)
             a.stop()
+    if part == "drop":
+        # He found ultra creep. Then the wheelbase dropped out for a moment, and the stick only went up and up while he stood
+        STICKS[0] = 16
+        creep.TOP = 4.0
+        a.start("creep")
+        check("he turns", td.wait(lambda: "He turns" in a.note, 50), a.note)
+        held[0], h = "yes", W.h
+        check("he lets go once, and what he says gets through again", td.wait(lambda: held[0] is None, 4), a.note)
+        check("and he turns on", td.wait(lambda: W.h - h > math.radians(3), 8) and a.busy(), a.note)
+        for how, word in (("dead", "didn't push any harder"), ("none", "passes none of my commands on")):
+            held[0] = None
+            if not a.busy() or "He turns" not in a.note:
+                a.stop()
+                time.sleep(1.5)
+                a.start("creep")
+                td.wait(lambda: "He turns" in a.note, 50)
+            held[0], most = how, W.told[1]
+            ended = td.wait(lambda: not a.busy(), 25)
+            check("wheels that answer no more (%s): he says so and pushes no harder" % how, ended and word in a.note, (a.note, most))
+        log = open(os.path.join(robot_service.weight_index.INDEX_ROOT, "wheelbase.log")).read()
+        check("the log tells", "he stopped turning at" in log and "lets go of the stick" in log and "passes on nothing" in log)
     if part in ("round", "two", "floor"):
-        creep._save(KNOWN)
+        if part != "round":                     # there with the usual ones, nothing measured
+            creep._save(KNOWN)
         if part == "floor":
             STICKS[0] = 50                      # another floor than the one he learned on
         h0, t0 = W.h, time.time()
