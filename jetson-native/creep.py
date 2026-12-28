@@ -123,17 +123,18 @@ class Drift(object):
 
 
 class Senses(Drift):
-    """The same by all that he has: the laser scanner while it follows him, else the first of his cameras that can tell. One that has no
+    """The same by all that he has: the laser scanner while it follows him, else the motion sensor, else the first of his cameras that can tell. One that has no
     picture for a moment doesn't leave him blind that way, and what the cameras show is never mixed up. All of them count all the time: who
     takes over goes on from where the other one left off."""
 
     FRESH_S = 0.5
 
-    def __init__(self, looks, rider=None, clock=time.monotonic):
-        """looks: [(name, frame(), mount)], see awareness.py. rider: scans.Rider"""
+    def __init__(self, looks, rider=None, clock=time.monotonic, felt=None):
+        """looks: [(name, frame(), mount)], see awareness.py. rider: scans.Rider, felt: gyro.Gyro"""
         Drift.__init__(self, clock=clock)
         self.eyes = [[name, frame, Drift(mount["fov"], clock), 0.0, clock(), 0] for name, frame, mount in looks]       # total when he was last sure, when it had a new picture, how many
-        self.rider, self._rode, self._breaks, self.by, self._sure = rider, None, None, "", clock()
+        self.riders = [[name, r, None, None] for name, r in (("laser", rider), ("gyro", felt)) if r is not None]        # total when he was last sure, and how often it had lost him
+        self.by, self._sure = "", clock()
 
     def feed(self, shot=None):
         now, told, new = self._clock(), None, False
@@ -144,19 +145,22 @@ class Senses(Drift):
                 e[4], e[5], new = now, e[5] + 1, True
         fresh = [e for e in self.eyes if e[5] and not e[2].blind and now - e[4] < self.FRESH_S]
         fresh.sort(key=lambda e: e[0] != self.by)       # who has told so far goes on, else the first one
-        ride = self.rider is not None and self.rider.live()
+        now_at = [(r, math.degrees(r[1].total), r[1].breaks) if r[1].live() else None for r in self.riders]
+        ride = next((x for x in now_at if x), None)
         if ride:
-            total, breaks = math.degrees(self.rider.total), self.rider.breaks
-            if self._rode is None or breaks != self._breaks:    # it has lost him in between: what happened then the cameras may know
-                self._rode, self._breaks = total - (fresh[0][2].total - fresh[0][3] if fresh else 0.0), breaks
-            told, self.by, new = total - self._rode, "laser", True
-        else:
-            self._rode = None
-            if fresh:
-                told, self.by = fresh[0][2].total - fresh[0][3], fresh[0][0]
+            r, total, breaks = ride
+            if r[2] is not None and breaks == r[3]:
+                told = total - r[2]
+            else:                               # it has just begun, or lost him in between: what happened then the cameras may know
+                told = fresh[0][2].total - fresh[0][3] if fresh else 0.0
+            self.by, new = r[0], True
+        elif fresh:
+            told, self.by = fresh[0][2].total - fresh[0][3], fresh[0][0]
         if told is not None and (ride or now == fresh[0][4]):
             self.total += told
-            self._rode, self._sure = total if ride else None, now
+            self._sure = now
+            for r, x in zip(self.riders, now_at):
+                r[2:] = x[1:] if x else (None, None)
             for e in self.eyes:
                 e[3] = e[2].total
         self.blind = told is None and now - self._sure > self.FRESH_S
@@ -169,7 +173,7 @@ class Senses(Drift):
         return self._clock() - max([e[4] for e in self.eyes] or [-1e9])
 
     def plain(self):
-        return all(e[2].plain() for e in self.eyes) and self.by != "laser"
+        return all(e[2].plain() for e in self.eyes) and self.by not in ("laser", "gyro")
 
     def ready(self):
         return bool(self.by) or any(e[5] for e in self.eyes)

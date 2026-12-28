@@ -61,6 +61,19 @@ class Scanner(object):
         pass
 
 
+def feel():
+    """The motion sensor on the Mega, 1.5% wrong and off its zero, for gyro.py."""
+    import gyro
+    total, last, t0, zero = 0.0, W.h, time.monotonic(), 1.7
+    before = t0
+    while True:
+        time.sleep(0.05)
+        now, h = time.monotonic(), W.h
+        total, last = total - math.degrees(h - last) * 1.015 * gyro.DEGREE * 1000 + zero * gyro.DEGREE * (now - before) * 1000, h
+        before = now
+        gyro.GYRO.feed({"ok": True, "ms": int(1000 * (now - t0)) + 1, "cut": 0, "g": [0, 0, int(total)], "a": [0, 0, 8192]}, now, bool(W.told[0] or W.told[1]))
+
+
 def check(name, ok, detail=""):
     global good, bad
     good, bad = good + bool(ok), bad + (not ok)
@@ -92,9 +105,11 @@ if __name__ == "__main__":
         img = cv2.cvtColor(td.room.picture(*at, mount=dict(simulator.mount(True), **({"tilt": LEAN} if LEAN is not None else {}))), cv2.COLOR_GRAY2BGR)
         W.note(img, at)
         return count[0], img
-    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=ahead, behind=behind if part in ("two", "tilt", "laser", "gaps", "silent") else None)
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=ahead, behind=behind if part in ("two", "tilt", "laser", "gaps", "silent", "felt") else None)
     if part == "laser":
         lidar.SCANNER = Scanner(float(os.environ.get("OFF", 0)))
+    if part in ("felt", "laser"):
+        threading.Thread(target=feel, daemon=True).start()
     m.told = lambda s: (time.monotonic(), []) if s is None else svc.told_since(s)
     drive_to.start(lambda: svc, lambda: awareness.MAP)
     said = []
@@ -140,7 +155,7 @@ if __name__ == "__main__":
             true[v.n] = was[v.back] + (0.0,)
             return got
         s = (m.survey or {}).get("snap")
-        true[v.n] = (s["true"] if s else (W.x, W.y, W.h)) + (0.0,)
+        true[v.n] = (s["true"] if s else (W.x, W.y, W.h)) + (1.0 if s else 0.0,)       # those are not exactly known
         return got
     stitch.Stitch.keep = kept
     if part == "dim":                       # and grainy
@@ -207,6 +222,19 @@ if __name__ == "__main__":
                 if o > 2:
                     print("OFF", v.n, "back" if v.back else "front", round(o, 1), "number", views.index(v), "pose", [round(p, 2) for p in v.pose], "true", [round(p, 2) for p in true[v.n]],
                           [(l[0], l[1], l[4], [round(p, 2) for p in l[2]]) for l in m.stitch.links if v.n in l[:2]])
+    if part == "felt":                      # no laser scanner, and most of the time no picture
+        import gyro
+        td.wait(gyro.GYRO.live, 10)
+        check("a round begins", not a.start(), a.note)
+        td.wait(lambda: a.stops >= 2, 60)
+        lost["front"] = lost["back"] = lambda: time.monotonic() % 4 < 2.5
+        begun = math.degrees(W.h), gyro.GYRO.total
+        ok = td.wait(lambda: not a.busy(), 280)
+        real = math.degrees(W.h) - begun[0]
+        check("with the motion sensor he gets around while the cameras come and go", ok and a.closed, a.note)
+        check("and he knows how far he turned", abs(math.degrees(W.h - .4) - 360) < 15 and abs(math.degrees(gyro.GYRO.total - begun[1]) / real - 1.015) < 0.01, (math.degrees(W.h - .4), real, gyro.GYRO.total))
+        off = [abs(math.degrees(stitch.turned(stitch.sub(m.stitch.views[0].pose, v.pose)[2] - (true[v.n][2] + (math.pi if v.back else 0.0) - true[m.stitch.views[0].n][2])))) for v in m.stitch.views if v.n in true and m.stitch.views[0].n in true and true[v.n][3] < 0.02]
+        check("the photos lie in the right direction", len(off) > 10 and max(off) < 5, [len(m.stitch.views)] + [round(o, 1) for o in off])
     if part in ("gaps", "silent"):
         check("a round begins", not a.start(), a.note)
         td.wait(lambda: a.stops >= 2, 60)
@@ -249,6 +277,8 @@ if __name__ == "__main__":
             check("and so is his place", math.hypot(p[0] - real[0], p[1] - real[1]) < 0.05 and abs(stitch.turned(p[2] - real[2])) < 0.02, (p, real))
             m.stitch.save(True)
             again = stitch.Stitch(folder=m.stitch.folder)
+            import gyro
+            check("the motion sensor has learned from it", gyro.GYRO.lessons >= 2 and abs(gyro.GYRO.scale * 1.015 - 1) < 0.004, gyro.GYRO.state())
             check("the scans are kept with the photos", sum(v.scan is not None for v in again.views) >= len(again.views) - 2 and len([l for l in again.links if l[4] == "laser"]) == len(links))
         check("two rounds make one map", len(views) >= 24 and max(d for d, _ in off) < 0.15 and max(t for _, t in off) < 4, (max(off), math.hypot(true[views[-1].n][0] - at[0], true[views[-1].n][1] - at[1])))
         check("and he knows where he is on it", math.hypot(p[0] - real[0], p[1] - real[1]) < 0.15, (p, real))

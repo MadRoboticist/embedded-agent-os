@@ -34,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "external", "overlay", "opt", "agent", "hardware"))
 
 import drive_recorder
+import gyro
 import motion_priority
 import robot_base
 import robot_language
@@ -231,6 +232,12 @@ class RobotService(object):
             self._stat, self._stat_at = stat, base.status_time
             self._watch_wheels(stat)
             self._watch_button(base)
+            imu = getattr(base, "imu", None)
+            if imu:
+                base.imu = []
+                driven = not stat or bool(stat.get("x") or stat.get("y"))
+                for at, line in imu:
+                    gyro.GYRO.feed(line, at, driven)
             self._follow_arms(now, stat)
             self._update(now)
             self._advance(now)

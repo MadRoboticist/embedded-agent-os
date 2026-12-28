@@ -29,6 +29,7 @@ CAP = 2.5                       # pixels; what is farther off doesn't agree
 NEAR_M, FLOOR_M = 0.5, 6.0      # nothing above the floor is taken to be nearer; floor farther away says too little
 BELOW = 0.05                    # radians that his camera may lean more than he knows
 CELL = 24
+STALE_S = 0.2                   # at 15 pictures a second the next one should long be there
 GAP_S = 0.5                     # a longer pause between pictures and it starts afresh
 
 
@@ -338,6 +339,7 @@ class Eyes(object):
         self._new, self._breaks = False, 0      # whether a picture was measured since the last take(), and the breaks until then
         self._shot = None       # the newest picture, and where it was taken
         self._plain = None      # the same and when, whether or not it told how he moved
+        self._seen = None, 0.0  # the number of the last picture that was looked at, and when it was new
         self.busy_ms = 0.0
         self.level = level.Level()      # measures how far down this camera points, as long as somebody wants to know
         self.measure_level = True
@@ -373,7 +375,7 @@ class Eyes(object):
                     continue
                 if got[0] == seen:
                     continue
-                seen = got[0]
+                seen, self._seen = got[0], (got[0], now)
                 self.see(got[1], now - last > GAP_S)
                 last = now
                 self._stop.wait(min(0.1, self.busy_ms / 1000.0))        # at most half of a core
@@ -424,6 +426,11 @@ class Eyes(object):
             x0, y0, h0 = self._taken
             dx, dy, side = x - x0, y - y0, -1 if self.back else 1
             return img, (side * (dx * math.cos(h0) - dy * math.sin(h0)), side * (dx * math.sin(h0) + dy * math.cos(h0)), h - h0), self.m.stuck
+
+    def stale(self, number):
+        """Whether that picture is one from a while ago: its camera has stopped for a moment, and he may have moved since."""
+        seen, when = self._seen
+        return number == seen and time.monotonic() - when > STALE_S
 
     def newest(self):
         """(picture, when, parts of it that show himself) of the newest one that was looked at, or None. For who knows his moves otherwise."""

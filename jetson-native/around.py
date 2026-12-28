@@ -206,7 +206,7 @@ class Around(object):
             w.motion.creep = None
 
     def _senses(self, w):
-        return creep.Senses(w.looks() if w.looks else [("camera", w.front, simulator.mount())], w.rider, self._clock)
+        return creep.Senses(w.looks() if w.looks else [("camera", w.front, simulator.mount())], w.rider, self._clock, w.felt)
 
     def _why_blind(self, drift):
         """What to say when he turns and can't tell whether he does. That it is too dark only if it is."""

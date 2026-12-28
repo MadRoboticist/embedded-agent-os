@@ -306,8 +306,10 @@ class Heading(object):
 class Rider(object):
     """Follows him by the scanner. turn() -> (number, when it was complete, [(degrees, metres)]) of the newest turn, or None."""
 
-    def __init__(self, turn, setting, told=lambda: None, clock=time.monotonic, changed=None):
+    def __init__(self, turn, setting, told=lambda: None, clock=time.monotonic, changed=None, gyro=None):
+        """gyro: gyro.Gyro. It says how far he turned since the last scan, and learns from this how large its degrees are."""
         self._turn, self._setting, self._told, self._clock = turn, setting, told, clock
+        self.gyro = gyro
         self.changed = changed or (lambda new, text: None)      # the scanner sits otherwise than was said
         self._lock, self._stop = threading.RLock(), threading.Event()
         self._number, self._when = None, 0.0
@@ -361,6 +363,8 @@ class Rider(object):
         with self._lock:
             self._key, self.good, self.speed = None, False, (0.0, 0.0, 0.0)
             self.breaks += 1
+        if self.gyro is not None:
+            self.gyro.compare(0.0, None)
 
     def step(self):
         got = self._turn()
@@ -383,6 +387,9 @@ class Rider(object):
             self._sits, self.own = sits, Own()
             self.heading.clear()
             self._lose()
+        felt = self.gyro.turned(self.at, got[1]) if self.gyro is not None and self.at > 0 and 0 < got[1] - self.at < 1.0 else None
+        if felt is not None:                                    # so he may also turn quickly or start with a jerk
+            self.speed = self.speed[:2] + (felt / (got[1] - self.at),)
         whole = self._take_scan(got[2], min(0.25, period), s)
         scan = self.own.without(whole)
         if len(scan.pts) < LEAST:
@@ -395,7 +402,7 @@ class Rider(object):
             self._begin(scan, got[1])
             return False
         k = min(since, 0.5)
-        guess = add(sub(base, self.pose), tuple(v * k for v in self.speed))
+        guess = add(sub(base, self.pose), tuple(v * k for v in self.speed[:2]) + (self.speed[2] * k if felt is None else felt,))
         res = match(key, scan, guess, 0.12, 0.1) or match(key, scan, guess, 0.45, 0.5)
         if res is None and self._last_key is not None:          # what he sees has changed a lot since the key
             old, at = self._last_key
@@ -419,6 +426,8 @@ class Rider(object):
             self._log.append((got[1], pose))
             self._last = scan, pose
         self.own.feed(whole, pose[2])
+        if self.gyro is not None:
+            self.gyro.compare(got[1], self.total)
         d = sub(self._mark[1], pose)
         still = told and self._mark[0] and all(a * b >= 0 for a, b in zip(told[:2], self._mark[0]))
         if not still:

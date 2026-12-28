@@ -25,6 +25,7 @@ import time
 import numpy as np
 
 import eyes
+import gyro
 import lidar
 import maps
 import near
@@ -186,6 +187,7 @@ class Awareness(object):
         self.front = lambda: None       # (number, picture) of the first camera that gives one
         self.looks = None               # () -> [(name, frame() of a camera, its mount)]
         self.rider = None               # scans.Rider, which follows him by the laser scanner
+        self.felt = None                # gyro.Gyro, the motion sensor
         self._lined = 0.0               # when he last lined himself up with the map by it
         self.raw = None                 # () -> [(picture, parts of him in it, back)] of the cameras now, whether or not they can tell how he moves
         self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
@@ -254,7 +256,7 @@ class Awareness(object):
                 add = (wheeled[0], wheeled[1], abs(got[1]) if got else 0.0, abs(got[2]) if got else 0.0, 1, got is not None or waiting)
                 self.trip = [a + b for a, b in zip(self.trip, add)]
             if told or self.motion.v or self.motion.w or abs(way) + abs(side) + abs(turn) > 0.002:
-                self.by = self.by if waiting and self.by else "laser" if got and len(got) > 4 else "camera" if saw else "wheels"
+                self.by = self.by if waiting and self.by else "laser" if got and len(got) > 4 and got[4][0] is not None else "gyro" if got and len(got) > 4 else "camera" if saw else "wheels"
                 p, self.odo = self.m["pose"], motion.add(self.odo, (side, way, turn))
                 x, y, h = stitch.add(self._pose(), (side, way, turn))
                 self.odo_off = [self.odo_off[0] + off, self.odo_off[1] + hoff]
@@ -446,6 +448,7 @@ class Awareness(object):
         st = self.stitch
         moved = None                            # in a round: what the first camera has put right goes for the other one too
         for img, pose, stuck, back in shots:
+            by_moves = self._odo(moment, stitch.add(pose, (0, 0, math.pi)) if back else pose)       # what a photo has put right is no move of his
             if moved is not None:
                 pose = stitch.add(moved[1], stitch.sub(moved[0], pose))
             cam = stitch.add(pose, (0, 0, math.pi)) if back else pose
@@ -471,7 +474,7 @@ class Awareness(object):
                 job["seen"][back] = v
                 # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice
                 last = next((o for o in reversed(st.views) if o.n in job["round"] and o.back == back), None)
-                v.odo = self._odo(moment, cam)
+                v.odo = by_moves
                 got = st.spun(last, v, None, st.told(last, v)) if last is not None else None
                 turn = got[0] if got is not None else st.told(last, v)[0] if last is not None and v.scan is not None and last.odo else 9.0
                 known = [last] if abs(turn) < 0.05 else []
@@ -505,7 +508,7 @@ class Awareness(object):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
                 before = st.poses()
                 beside = [a for a in st.near_views(cam, 0.6, 0.35) if a.n not in self._odd][:3]
-                at = st.keep(v, cam, img, err, herr, self._odo(moment, cam), job["round"] if job is not None else (), moved is not None)
+                at = st.keep(v, cam, img, err, herr, by_moves, job["round"] if job is not None else (), moved is not None)
                 if job is not None:
                     job["round"].append(v.n)
                 self._linked(v, beside, cam)
@@ -1863,12 +1866,22 @@ def one_move(front, back):
     return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
 
 
-def by_all(rider, eyes_):
-    """() -> how he moved, and () -> whether the next answer comes soon, for Awareness: by the laser scanner while it follows him, else by the cameras."""
+def by_all(rider, eyes_, felt=None, clock=time.monotonic):
+    """() -> how he moved, and () -> whether the next answer comes soon, for Awareness: by the laser scanner while it follows him, else by
+    the cameras. felt: the motion sensor, gyro.Gyro. It knows the turn better than they do, and also when they see nothing."""
     def seen():
         got = one_move(eyes_[0].take(), eyes_[1].take() if len(eyes_) > 1 else None) if eyes_ else None         # always, so that they go on from here
         laser = rider.take()
-        return laser if laser is not None else got
+        if felt is None:
+            return laser if laser is not None else got
+        if laser is not None:
+            felt.mark(rider.at)
+            return laser
+        news = [e.newest() for e in eyes_] if got is not None else []
+        turn = felt.take(max([n[1] for n in news if n] or [clock()]))       # to the moment of that picture
+        if turn is None:
+            return got
+        return (got[:2] + (turn, got[3]) if got is not None else (0.0, 0.0, turn, False)) + ((None, felt.exact()),)
 
     def waits():
         return rider.waiting() if rider.live() else any(e.waiting() for e in eyes_)
@@ -1910,8 +1923,8 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     EYES = eyes.Eyes(frame, moving) if frame else None
     BACK_EYES = eyes.Eyes(behind, moving, True) if behind else None
     both = [e for e in (EYES, BACK_EYES) if e]
-    RIDER = scans.Rider(scans.of_scanner, lambda: lidar.SCANNER.set, wheels or (lambda: None), changed=scanner_sits)
-    seen, waits = by_all(RIDER, both)
+    RIDER = scans.Rider(scans.of_scanner, lambda: lidar.SCANNER.set, wheels or (lambda: None), changed=scanner_sits, gyro=gyro.GYRO)
+    seen, waits = by_all(RIDER, both, gyro.GYRO)
     MAP = Awareness(grab, wheels, tracks, ask, seen=seen,
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
@@ -1924,6 +1937,10 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
             got = e.newest() if follows else None
             rel = RIDER.rel(got[1]) if got else None
             got = (got[0], rel, got[2]) if rel else e.shot() if not follows else None
+            new = e.newest() if got and not rel else None
+            turn = gyro.GYRO.rel(new[1]) if new else None
+            if turn is not None:                # his place now counts by the motion sensor, also after the last picture came
+                got = got[0], got[1][:2] + (turn,), got[2]
             if got is None and MAP._clock() - MAP._still_since > 1.0:
                 f = e.frame()
                 got = (f[1], (0.0, 0.0, 0.0), e.m.stuck) if f and e.m else None
@@ -1931,10 +1948,11 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                 out.append(got + (e.back,))
         return out
     MAP.shots = shots
-    MAP.raw = lambda: [(f[1], e.m.stuck if e.m else None, e.back) for e, f in [(e, e.frame()) for e in both] if f and f[1] is not None]
+    MAP.raw = lambda: [(f[1], e.m.stuck if e.m else None, e.back) for e, f in [(e, e.frame()) for e in both]
+                       if f and f[1] is not None and (MAP._clock() - MAP._still_since > 1.0 or not e.stale(f[0]))]
     MAP.front = lambda: next((f for f in (e.frame() for e in both) if f and f[1] is not None), None)
     forget_angles()
-    MAP.waits, MAP.rider = waits, RIDER
+    MAP.waits, MAP.rider, MAP.felt = waits, RIDER, gyro.GYRO
     MAP.looks = lambda: [("back camera" if e.back else "front camera", e.frame, simulator.mount(e.back)) for e in both]
     for e in both:
         e.start()
@@ -2003,6 +2021,7 @@ def request(data=None):
     out = MAP.state()
     if lidar.SCANNER:
         out["laser"] = dict(lidar.SCANNER.state(), **(RIDER.state() if RIDER is not None else {}))
+    out["gyro"] = gyro.GYRO.state()
     if error:
         out.update(ok=False, error=error)
     return out

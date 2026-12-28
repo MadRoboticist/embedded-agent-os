@@ -689,6 +689,7 @@ body.help-open .wrap { display: none; }
       <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
       <div class="small" id="mapClose"></div>
       <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Measures all around him. By it he knows how he moves and lines up his map</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
+      <div class="setrow"><label>Motion sensor<span class="small" id="gyroNote"></span></label></div>
       <div id="laserSet" style="display:none;">
         <div class="setrow"><label>Where it sits on him</label><button class="mini" onclick="placeOpen(true, 'lidar')">Place it</button></div>
       </div>
@@ -4992,12 +4993,15 @@ function mapTake(st) {
   mapCreepTake(st.creep_set);
   mapRebuildTake(st.stitch || {});
   document.getElementById('mapPutBack').style.display = st.stitch && st.stitch.undo ? '' : 'none';
-  laserTake(st.laser);
+  laserTake(st.laser); gyroTake(st.gyro);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;
-  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'laser' ? 'Last move: by the laser scanner' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
+  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'laser' ? 'Last move: by the laser scanner' : st.by === 'gyro' ? 'Last move: the turn by the motion sensor' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
   var sig = JSON.stringify([mapSel, st.things.map(function(t) { return [t.id, t.name, t.words, t.told, t.sure > 0.6]; })]);
   if (sig !== mapSig) { mapSig = sig; mapRows(st); mapCard(); }
+}
+function gyroTake(g) {
+  if (g) document.getElementById('gyroNote').innerText = g.note + (g.live && g.rate ? ' \u00b7 turning ' + Math.abs(g.rate) + '\u00b0 a second to the ' + (g.rate > 0 ? 'right' : 'left') : '');
 }
 function laserTake(l) {
   if (!l) return;

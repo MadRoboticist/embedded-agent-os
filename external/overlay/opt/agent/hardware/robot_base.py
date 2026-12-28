@@ -26,6 +26,9 @@ Mega -> TX1 status, about 5 Hz and on changes:
 From firmware 10 on also, about the Xbox controllers that the ESP32 is mated with:
   PAD {"heard":1,"on":"4416225EB2D4","battery":80,"saved":["4416225EB2D4"]}
 
+From firmware 13 on also, 20 times a second, from the motion sensor (see its README):
+  IMU {"ok":1,"ms":61234,"cut":0,"g":[1200,-340,90211],"a":[12,-80,8190]}
+
 This only frames packets. jetson-native/robot_service.py keeps them flowing: the
 Mega stops the base when no packet arrives for 400 ms.
 
@@ -151,6 +154,22 @@ def parse_pad_line(line):
         return None
 
 
+def parse_imu_line(line):
+    """What the motion sensor on the Mega says (firmware 13), or None. {"ok", "other"}, and if ok "ms", "cut", "g", "a"."""
+    if isinstance(line, bytes):
+        line = line.decode("utf-8", "replace")
+    if not line.startswith("IMU "):
+        return None
+    try:
+        d = json.loads(line[4:])
+        if not d["ok"]:
+            return {"ok": False, "other": bool(d["other"])}
+        out = {"ok": True, "ms": int(d["ms"]), "cut": int(d["cut"]), "g": [int(v) for v in d["g"]], "a": [int(v) for v in d["a"]]}
+        return out if len(out["g"]) == len(out["a"]) == 3 else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def keep_running(ser):
     """Closing the port must not drop DTR: the next open would then reset the Mega, and that ends
     its session with the wheelbase. Only the first open after the TX1 starts still resets it."""
@@ -193,6 +212,7 @@ class RobotBase:
         self.status_time = 0.0  # time.monotonic() of the newest STAT
         self.wake = None        # the newest WAKE line, until someone takes it
         self.pad = None         # the newest PAD line
+        self.imu = []           # (time.monotonic(), IMU line), until someone takes them
         self._dial = 0
         self._l_arm = ARM_STOP
         self._r_arm = ARM_STOP
@@ -291,6 +311,9 @@ class RobotBase:
             line, self._rx = self._rx.split(b"\n", 1)
             self.wake = parse_wake_line(line) or self.wake
             self.pad = parse_pad_line(line) or self.pad
+            imu = parse_imu_line(line)
+            if imu is not None:
+                self.imu = self.imu[-50:] + [(time.monotonic(), imu)]
             parsed = parse_stat_line(line)
             if parsed is not None:
                 self._status = parsed
