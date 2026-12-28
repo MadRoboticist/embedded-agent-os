@@ -84,15 +84,23 @@ class Lens(object):
         self.f = w / 2.0 / math.tan(math.radians(mount["fov"]) / 2)
         t = math.radians(mount["tilt"])
         self.ct, self.st, self.high, self.ahead, self.w, self.h = math.cos(t), math.sin(t), mount["camera"], mount["ahead"], w, h
-        self.key = (round(mount["fov"], 3), round(mount["tilt"], 3), round(mount["camera"], 3), round(mount["ahead"], 3), w, h)
+        yaw = math.radians(mount.get("yaw") or 0.0)     # it looks this much to the right of where it should
+        self.cy, self.sy, self.yaw = math.cos(yaw), math.sin(yaw), yaw
+        self.key = (round(yaw, 4), round(mount["fov"], 3), round(mount["tilt"], 3), round(mount["camera"], 3), round(mount["ahead"], 3), w, h)
 
     def rays(self, p):
         a, b = (p[:, 0] - self.w / 2.0) / self.f, (p[:, 1] - self.h / 2.0) / self.f
-        return np.stack([a, self.ct - b * self.st, -self.st - b * self.ct], 1)
+        f = self.ct - b * self.st
+        return np.stack([a * self.cy + f * self.sy, f * self.cy - a * self.sy, -self.st - b * self.ct], 1)
+
+    def depth(self, q):
+        """How far places are from the camera, along the way it looks."""
+        return (q[:, 0] * self.sy + (q[:, 1] - self.ahead) * self.cy) * self.ct - (q[:, 2] - self.high) * self.st
 
     def pixels(self, q):
         """(places in the picture, whether they are in front of the camera)"""
         r, f, u = q[:, 0], q[:, 1] - self.ahead, q[:, 2] - self.high
+        r, f = r * self.cy - f * self.sy, r * self.sy + f * self.cy
         z = f * self.ct - u * self.st
         d = np.maximum(z, 0.05)
         return np.stack([r / d * self.f + self.w / 2.0, (-f * self.st - u * self.ct) / d * self.f + self.h / 2.0], 1), z > 0.1
@@ -303,6 +311,7 @@ class Stitch(object):
             self.version, self.points_version = getattr(self, "version", 0) + 1, getattr(self, "points_version", 0) + 1
             self._canvas, self._jpeg, self._dots, self._drawn = None, (None, None, None), (None, None), {}
             self.key, self.tones, self.wrong, self._early = object(), {}, {}, 0     # another one for each map; brightness of the views; how many were drawn before their depth was known
+            self._unplaced = None, set()
             self.misfit = None              # how far the links are off on the whole, metres
             self.last = {}                  # camera -> its newest view
             if files and os.path.isdir(self.folder):
@@ -418,7 +427,7 @@ class Stitch(object):
             q = np.concatenate([v.spot[known], v.cloud[:, :3]]).astype(float)
             p, front = lens.pixels(q)
             ok = front & (p[:, 0] > 0) & (p[:, 1] > 0) & (p[:, 0] < lens.w) & (p[:, 1] < lens.h)
-            z = (q[:, 1] - lens.ahead) * lens.ct - (q[:, 2] - lens.high) * lens.st
+            z = lens.depth(q)
             v.shape = made, relief.fit(v.deep, lens, np.concatenate([p, z[:, None]], 1)[ok], v.stuck)
         return v.shape[1]
 
@@ -443,6 +452,33 @@ class Stitch(object):
             if off > 0.05:
                 self.tones, self._canvas = tones, None
                 self.version += 1
+
+    def unplaced(self):
+        """Numbers of the views that aren't shown: nobody knows yet how they belong to the others, so drawn together they would only lie across
+        each other. Shown is the group in which he took the newest ones, or if that is hardly begun, the largest."""
+        import spots
+        with self.lock:
+            views, links = list(self.views), list(self.links)
+        key = len(views), len(links), views[-1].n if views else 0, self.version
+        if self._unplaced[0] == key:
+            return self._unplaced[1]
+        of = spots.groups(views, links)
+        many = {}
+        for v in views:
+            many[of[v.n]] = many.get(of[v.n], 0) + 1
+        out = set()
+        if len(many) > 1:
+            newest = of[views[-1].n]
+            pick = newest if many[newest] >= 4 else max(many, key=lambda g: many[g])
+            if many[pick] >= 4:
+                out = set(v.n for v in views if of[v.n] != pick and not (v is views[-1] or of[v.n] == newest))
+        if out != self._unplaced[1]:
+            with self.lock:
+                self._canvas = None
+                self.version += 1
+                self.points_version += 1
+        self._unplaced = (len(views), len(links), views[-1].n if views else 0, self.version), out
+        return out
 
     def redraw(self):
         """The floor anew, if some of it was drawn before it was known what of it is floor."""
@@ -632,7 +668,7 @@ class Stitch(object):
             return []
         r = cv2.Rodrigues(r)[0]
         eye, ahead = -r.T.dot(t).ravel(), r[2]
-        h = math.atan2(ahead[0], ahead[1])
+        h = math.atan2(ahead[0], ahead[1]) - lens.yaw
         if not np.isfinite(eye).all() or abs(eye[2] - lens.high) > 1.0:
             return []
         return [(eye[0] - lens.ahead * math.sin(h), eye[1] - lens.ahead * math.cos(h), h)]
@@ -946,14 +982,18 @@ class Stitch(object):
         return (one[0], off) if off < 2.0 and abs(one[0]) < 50 else None
 
     @staticmethod
-    def _tilt_from(sets, mount, w, h):
-        """(tilt, how many pixels the better half is off) for pairs of pictures: [(places in one, places in the other, turn between them)]"""
+    def _tilt_from(sets, mount, w, h, full=False, known=False):
+        """(tilt, how many pixels the better half is off) for pairs of pictures: [(places in one, places in the other, turn between them)].
+        full: and the turns, put right. Things are taken to be a few metres away then unless the pictures say otherwise. known: the turns are right already."""
         f, ahead = w / 2.0 / math.tan(math.radians(mount["fov"]) / 2), mount["ahead"]
+        yaw = math.radians(mount.get("yaw") or 0.0)
+        cy, sy = math.cos(yaw), math.sin(yaw)
 
         def rays(p, tilt, lean):
             x, y = (p[:, 0] - w / 2.0) / f, (p[:, 1] - h / 2.0) / f
             x, y = x * math.cos(lean) - y * math.sin(lean), x * math.sin(lean) + y * math.cos(lean)
-            return np.stack([x, math.cos(tilt) - y * math.sin(tilt), -math.sin(tilt) - y * math.cos(tilt)], 1)
+            r = math.cos(tilt) - y * math.sin(tilt)
+            return np.stack([x * cy + r * sy, r * cy - x * sy, -math.sin(tilt) - y * math.cos(tilt)], 1)
 
         def off(k, tilt, lean, turn):
             """What remains between the places in the second picture and those that the first one lets him expect."""
@@ -962,6 +1002,7 @@ class Stitch(object):
             seen = lambda r: np.stack([r[:, 0] * c - r[:, 1] * s, r[:, 0] * s + r[:, 1] * c, r[:, 2]], 1)      # as he sees it after the turn
 
             def place(r):
+                r = np.stack([r[:, 0] * cy - r[:, 1] * sy, r[:, 0] * sy + r[:, 1] * cy, r[:, 2]], 1)
                 z = r[:, 1] * math.cos(tilt) - r[:, 2] * math.sin(tilt)
                 x, y = r[:, 0] / z, (-r[:, 1] * math.sin(tilt) - r[:, 2] * math.cos(tilt)) / z
                 return np.stack([x * math.cos(lean) + y * math.sin(lean), -x * math.sin(lean) + y * math.cos(lean)], 1) * f + (w / 2.0, h / 2.0)
@@ -970,7 +1011,7 @@ class Stitch(object):
             step = np.array([[ahead * s, ahead * (c - 1), 0.0]])               # the camera swings around his axle
             far = place(seen(ray))
             by = (place(seen(ray - 0.05 * step)) - far) / 0.05                  # for each 1 / distance
-            near = np.clip((by * (b - far)).sum(1) / np.maximum((by ** 2).sum(1), 1e-6), 0, 2.5)
+            near = np.clip(((by * (b - far)).sum(1) + (4.0 if full else 0.0)) / np.maximum((by ** 2).sum(1) + (10.0 if full else 0.0), 1e-6), 0, 2.5)
             return b - far - near[:, None] * by
         best = None
         for begin in (0.0, 0.35, -0.2):
@@ -982,19 +1023,22 @@ class Stitch(object):
                     at = (0, 1, 2 + k)
                     e = off(k, *p[list(at)])
                     n = np.hypot(e[:, 0], e[:, 1])
-                    cost.append(np.median(n))
+                    cost.append(np.minimum(n, 6.0).mean() if known else np.median(n))
                     m = 1.0 / (1.0 + (n / (cap / 2)) ** 2) ** 2
                     j = np.stack([(off(k, *(p[list(at)] + d)) - e) / 1e-4 for d in np.eye(3) * 1e-4], 2)
                     hh[np.ix_(at, at)] += np.einsum("n,nij,nik->jk", m, j, j)
                     g[list(at)] -= np.einsum("n,nij,ni->j", m, j, e)
+                if known:
+                    hh[2:], hh[:, 2:], g[2:] = 0, 0, 0
+                    hh[range(2, len(p)), range(2, len(p))] = 1
                 step = np.clip(np.linalg.solve(hh, g), -0.2, 0.2)
                 p = p + step
                 if abs(p[0]) > 1.0 or abs(p[1]) > 0.4 or not np.isfinite(p).all():
                     break
             else:
-                c = float(np.median(cost))
+                c = float(np.mean(np.minimum(cost, 6.0)) if known else np.median(cost))
                 if best is None or c < best[1]:
-                    best = math.degrees(p[0]), c
+                    best = (math.degrees(p[0]), c) + ((p[2:].tolist(),) if full else ())
         return best
 
     def misfits(self, mount, pairs):
@@ -1141,6 +1185,8 @@ class Stitch(object):
 
     def _paint(self, v):
         """Lay the floor of a view on the canvas. Where several saw the same spot, the one who was closest is shown."""
+        if v.n in self.unplaced():
+            return
         with self.lock:
             canvas = self._canvas
         if canvas is None:
@@ -1228,10 +1274,11 @@ class Stitch(object):
 
     def cloud(self):
         """(version, [x, y, z in cm, color, ...]) of all measured points."""
+        unplaced = self.unplaced()
         with self.lock:
             if self._dots[0] == self.points_version:
                 return self._dots
-            version, views = self.points_version, [(v.pose, v.cloud) for v in self.views if len(v.cloud)]
+            version, views = self.points_version, [(v.pose, v.cloud) for v in self.views if len(v.cloud) and v.n not in unplaced]
         out = []
         if views:
             all_ = np.concatenate([np.concatenate([where(p, c[:, :2].astype(float)), c[:, 2:]], 1) for p, c in views])

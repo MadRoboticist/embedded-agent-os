@@ -301,7 +301,7 @@ def put_back(st):
                 v.pose = tuple(float(x) for x in stitch.add(was[n], stitch.sub(now[n], now[v.n])))
         here = set(now)
         st.links = [(a, b, tuple(p), np.array(i), k) for a, b, p, i, k in old["links"] if a in here and b in here] + [l for l in st.links if l[0] not in was or l[1] not in was]
-    keep(st, undo=None)
+    keep(st, undo=None, spots=dict(kept(st).get("spots") or {}, tried=[]))
     _redrawn(st)
     return True
 

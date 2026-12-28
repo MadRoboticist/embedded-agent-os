@@ -33,6 +33,7 @@ import relief
 import restitch
 import rest
 import simulator
+import spots
 import steering
 import stitch
 import trt_detector
@@ -190,6 +191,7 @@ class Awareness(object):
         self.seen_as, self.better = "", None        # how he last found his place; {"tilt", "fov", ...} that would fit his pictures better
         self._refit = False
         self._undo_is = None, False
+        self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
         self._leveled, self.told_level = {}, []     # how many photos of a round had been taken when the tilt was last looked at; what came of it
 
@@ -812,6 +814,96 @@ class Awareness(object):
             self._follow_views(before)
             self.told_level.append("My %s camera points %s by %g\u00b0. I thought it was %g\u00b0 down. I use that now." % ("back" if back else "front", "down" if tilt >= 0 else "up", abs(tilt), was))
 
+    def _straighten(self):
+        """After he has turned around somewhere: learn from that how his cameras sit, and compare all that he saw from there with all that
+        he saw from every other spot, see spots.py. One step at a time, while he stands. True if there was something to do."""
+        st = self.stitch
+        busy = lambda: self._stop.is_set() or self.stitch is not st or rest.asleep() or self.survey is not None or self.m["lost"] or self._clock() - self._still_since < 2.0
+        if st is None or busy() or self.busy or self._restitched or self._clock() < self._straight:
+            return False
+        rings = spots.rings(list(st.views), list(st.links))
+        if not rings:
+            self._straight = self._clock() + 5.0
+            return False
+        done = restitch.kept(st).get("spots") or {}
+        learned, tried = done.get("learned") or [], done.get("tried") or []
+        names, before = [r[0].n for r in rings], st.poses()
+
+        def save(**new):
+            done.update(new)
+            restitch.keep(st, spots=done)
+        if names[-1] not in learned:
+            self.note = "He works out from the full turn how his cameras sit..."
+            got = spots.learn(st, rings[-1], busy)
+            if busy():
+                return True
+            was = dict((k, simulator.size(k)) for k in got)
+            new = dict((k, round(v, 1)) for k, v in got.items() if abs(v - was[k]) >= 0.6)
+            said = ["%s %g\u00b0, not %g\u00b0" % ({"tilt": "front camera points down by", "fov": "front camera sees", "back_tilt": "back camera points down by",
+                                                "back_fov": "back camera sees", "back_yaw": "back camera points to its right by"}[k], new[k], was[k]) for k in sorted(new)]
+            if new and simulator.request({"action": "set", "values": new}).get("error"):
+                new = {}
+            if new:
+                print("[awareness] a full turn showed: %s" % "; ".join(said))
+                for e in (EYES, BACK_EYES):
+                    if e is not None:
+                        e.level.clear()
+                self.better = None
+                self.near.clear()
+            self._learned = said if new else []
+            save(learned=names)                 # the older ones say nothing better
+            return True
+        sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw")] for b in (False, True)]
+        if done.get("sits") != sits:
+            self.note = "He puts his map together again with what he learned about his cameras..."
+            for r in rings:
+                spots.square(st, r)
+            st.refit()
+            restitch._settle(st)
+            self._go_with_views(before)
+            st.save()
+            save(sits=sits, tried=[])
+            return True
+        order = sorted(((i, k) for i in range(len(rings)) for k in range(i)), key=lambda p: -p[0])
+        todo = [(rings[k], rings[i]) for i, k in order if [names[k], names[i], len(rings[k]), len(rings[i])] not in tried]
+        if todo:
+            A, B = todo[0]
+            self.note = "He compares what he saw from %d places where he turned around. %d pairs to go." % (len(rings), len(todo))
+            got = spots.tie(st, A, B, busy)
+            if busy():
+                return True
+            here = set(v.n for v in st.views)
+            if got is not None and got[0] in here and got[1] in here:
+                gone = spots.bind(st, A, B, got)
+                restitch._settle(st)
+                after = st.poses()
+                far = max(math.hypot(after[n][0] - before[n][0], after[n][1] - before[n][1]) for n in after)
+                self._go_with_views(before)
+                restitch._redrawn(st)
+                self._tied = self._tied[0] + 1, max(self._tied[1], far)
+                print("[awareness] two places tied: %d things fit, %d by chance; %d older links dropped; photos moved by up to %.2f m" % (st.tied[0], st.tied[1], gone, far))
+            save(tried=tried + [[A[0].n, B[0].n, len(A), len(B)]])
+            if len(todo) == 1:
+                self._say_straight(rings)
+            return True
+        if self._learned:
+            self._say_straight(rings)
+        self._straight = self._clock() + 5.0
+        return False
+
+    def _say_straight(self, rings):
+        of = spots.groups(list(self.stitch.views), list(self.stitch.links))
+        apart = len(set(of[r[0].n] for r in rings))
+        words = ["He learned from the full turn: %s." % "; ".join(self._learned)] if self._learned else []
+        if self._tied[0]:
+            words.append("He tied places together, and photos moved by up to %.0f inches." % (self._tied[1] / 0.0254))
+        if apart > 1:
+            words.append("%d places where he turned around don't hang together yet, so only one of them is shown. Let him turn around once between them, or ask the API to re-stitch." % apart)
+        elif len(rings) > 1:
+            words.append("All %d places where he turned around hang together." % len(rings))
+        self.note = " ".join(words) or self.note
+        self._learned, self._tied = [], (0, 0.0)
+
     def _check_camera(self):
         """Now and then, while he stands: would another tilt or angle of view fit better to what he saw?"""
         st = self.stitch
@@ -838,6 +930,8 @@ class Awareness(object):
                 self._restitch_now()
                 self.stitch_now()
                 self._level_of_round()
+                if self._straighten():
+                    continue
                 if self._clock() - self._still_since > 1.0:
                     self.check_level((EYES, BACK_EYES))
                     if self._refit:
@@ -893,7 +987,8 @@ class Awareness(object):
         k = 2 * math.tan(math.radians(self.view["fov"]) / 2)
         tilt = math.radians(self.view["tilt"])
         right, down = (x / 100.0 - 0.5) * k, (y / 100.0 - 0.5) * k * shape
-        return right, math.cos(tilt) - down * math.sin(tilt), -math.sin(tilt) - down * math.cos(tilt)
+        ahead, yaw = math.cos(tilt) - down * math.sin(tilt), math.radians(self.view.get("yaw") or 0.0)
+        return right * math.cos(yaw) + ahead * math.sin(yaw), ahead * math.cos(yaw) - right * math.sin(yaw), -math.sin(tilt) - down * math.cos(tilt)
 
     def _floor(self, x, y, shape):
         """(right, forward) from the camera to where that point meets the floor, or None."""
@@ -1586,7 +1681,7 @@ class Awareness(object):
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "asking": self.asking or bool(self._restitched), "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "asking": self.asking or bool(self._restitched), "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,

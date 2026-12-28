@@ -4884,7 +4884,7 @@ function mapMapsTake(s) {
   if (document.activeElement !== pick) pick.value = s.id;
   document.getElementById('mapMapping').checked = s.mapping;
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
-    s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' front camera, ' + (s.back_views || 0) + ' back camera)' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
+    s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' front camera, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he can\u2019t tell yet where they belong' : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
   mapAskTake(s);
   mapGoneTake(s);
   var b = document.getElementById('mapBetter');

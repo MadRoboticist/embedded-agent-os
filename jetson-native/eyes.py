@@ -58,10 +58,13 @@ class Moves(object):
         self.f = w / 2.0 / math.tan(math.radians(s["fov"]) / 2)
         t = s["tilt"] * math.pi / 180
         self.ct, self.st, self.high, self.c, self.w, self.hh = math.cos(t), math.sin(t), s["camera"], s["ahead"], w, h
+        yaw = math.radians(s.get("yaw") or 0.0)         # it looks this much to the right of where it should
+        self.cy, self.sy = math.cos(yaw), math.sin(yaw)
 
     def _rays(self, p):
         a, b = (p[:, 0] - self.w / 2.0) / self.f, (p[:, 1] - self.hh / 2.0) / self.f
-        return np.stack([a, self.ct - b * self.st, -self.st - b * self.ct], 1)
+        f = self.ct - b * self.st
+        return np.stack([a * self.cy + f * self.sy, f * self.cy - a * self.sy, -self.st - b * self.ct], 1)
 
     def _floor(self, d):
         """Place on the floor (right, forward) seen from the wheel axle, and which rays reach it near enough."""
@@ -70,6 +73,7 @@ class Moves(object):
         return np.stack([d[:, 0] * k, d[:, 1] * k + self.c], 1), ok
 
     def _pixels(self, r, f, u):
+        r, f = r * self.cy - f * self.sy, r * self.sy + f * self.cy
         z = np.maximum(f * self.ct - u * self.st, 0.05)
         return np.stack([r / z * self.f + self.w / 2.0, (-f * self.st - u * self.ct) / z * self.f + self.hh / 2.0], 1)
 

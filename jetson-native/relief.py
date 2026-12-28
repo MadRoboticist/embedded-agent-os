@@ -231,8 +231,9 @@ class Pack(object):
     """What build() needs of a map, to be sent to the other process."""
 
     def __init__(self, st, only=None, beside=()):
+        unplaced = st.unplaced() if hasattr(st, "unplaced") else ()
         with st.lock:
-            views = [v for v in st.views if v.deep is not None and v.jpeg and (only is None or v.n in only or v.n in beside)]
+            views = [v for v in st.views if v.deep is not None and v.jpeg and v.n not in unplaced and (only is None or v.n in only or v.n in beside)]
             self.links = [(l[0], l[1], None, None, l[4]) for l in st.links]
         self.views = [Packed(v, st._lens(v), st.shape_of(v)) for v in views]
 
@@ -477,7 +478,7 @@ def _compare(a, b, sure):
     if ok.sum() < 20:
         return None, None
     i = np.nonzero(ok)[0]
-    z = (q[i, 1] - a.lens.ahead) * a.lens.ct - (q[i, 2] - a.lens.high) * a.lens.st
+    z = a.lens.depth(q[i])
     there, fine = _pick(a.deep, p[i], a.lens), a.whole[(p[i, 1] * TALL / a.lens.h).astype(int) * WIDE + (p[i, 0] * WIDE / a.lens.w).astype(int)]
     with np.errstate(invalid="ignore"):
         before = z < there * 1.12 + 0.1
@@ -518,7 +519,7 @@ def _agree(pieces, near, stop, rounds=4):
                     continue
                 x, y = x[ok], y[ok]
                 i = y * WIDE + x
-                z = (q[ok, 1] - p.lens.ahead) * p.lens.ct - (q[ok, 2] - p.lens.high) * p.lens.st
+                z = p.lens.depth(q[ok])
                 r = np.log(np.maximum(z, 0.05) / np.where(p.use[i], p.z[i], 1.0))
                 good = p.use[i] & p.whole[i] & (np.abs(r) < 0.3)
                 w = np.where(o.stands[k][ok], 1.0, 0.5) / np.maximum(o.cost[k][ok], 0.3) * (1 - np.abs(r) / 0.3)
@@ -542,7 +543,7 @@ def _denied(a, b):
     ok = front & (p[:, 0] > 0) & (p[:, 1] > 0) & (p[:, 0] < b.lens.w) & (p[:, 1] < b.lens.h)
     if ok.sum() < 20:
         return None
-    z = (q[ok, 1] - b.lens.ahead) * b.lens.ct - (q[ok, 2] - b.lens.high) * b.lens.st
+    z = b.lens.depth(q[ok])
     p = p[ok]
     with np.errstate(invalid="ignore"):
         hit = (z < 0.8 * _pick(b.deep, p, b.lens) - 0.1) & (a.cost[pick][ok] < 0.9 * _pick(b.cost.reshape(TALL, WIDE).repeat(KEPT // WIDE, 1)[(np.arange(KEPT) * TALL) // KEPT], p, b.lens))
@@ -584,8 +585,9 @@ def _cast(photos, tones):
 def build(st, stop=lambda: False, only=None, beside=()):
     """All surfaces of a map, or only those of some views, with others beside them to compare with: {"tones": {view: (b, g, r)}, "wrong": {view: what in its picture another one denies}, "mesh": bytes, "sheet": JPEG, "corners": how many} or None if there is none or it was stopped.
     mesh: number of corners, number of triangles (uint32); corners x, y, z in cm and place in the sheet in 1/16384 (int16 x 5, then one of padding if odd); triangles (uint32 x 3)."""
+    unplaced = st.unplaced() if hasattr(st, "unplaced") else ()
     with st.lock:
-        views = [v for v in st.views if v.deep is not None and v.jpeg and (only is None or v.n in only or v.n in beside)]
+        views = [v for v in st.views if v.deep is not None and v.jpeg and v.n not in unplaced and (only is None or v.n in only or v.n in beside)]
         firm = set(n for l in st.links if l[4] != "moves" for n in l[:2])
     pieces, photos, sure = [], [], []
     for v in views:

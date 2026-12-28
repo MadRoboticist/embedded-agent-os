@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Tying together the spots where he turned once around (around.py), and learning from a full circle what his cameras see.
+
+While he drives, a new photo is compared with the few that lie near where he believes he is. If that is wrong, the right ones
+are never looked at. So when he has turned around somewhere, everything seen from there is compared with everything seen from each
+other spot, wherever he believed that to be. From two places the same things are seen in other directions, and only one way from
+one place to the other explains all of these directions at once. No distances are needed for that. How far it was, the floor tells.
+
+  circle   a full turn has 360 degrees: how wide a camera sees and how far down it points follow from that
+  tie      the way from one group of photos to another, or None if not much more fits than by chance
+  groups   which photos hold together by what they show. relief.py and stitch.py only draw those that he can put in their place
+
+Python 3.6, OpenCV 4.1.1. Test: test_spots.py"""
+import math
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = np = None
+
+import stitch
+
+EXACT = 0.010                   # radians: so well the directions of one thing must fit
+LEAST, CLEAR = 40, 2.0          # so many things must fit, and so many times more than by chance
+WIDE, SHARE = 5, 0.3            # in so many directions (of 20 degrees each), and so much of all that looks alike
+FULL = 24                       # photos of each group that are compared
+SURE_M, SURE_H = 0.10, 0.05     # a way by wheels and cameras that is known like this holds two photos together as well
+
+
+def groups(views, links):
+    """{number of a view: number of its group}. A group holds together by what the photos show, or by moves that were measured well."""
+    at = dict((v.n, v.n) for v in views)
+
+    def top(n):
+        while at[n] != n:
+            at[n] = at[at[n]]
+            n = at[n]
+        return n
+    for a, b, _, info, how in links:
+        if a in at and b in at:
+            if how == "moves":
+                i = np.asarray(info)
+                if i[0][0] < SURE_M ** -2 or i[1][1] < SURE_M ** -2 or i[2][2] < SURE_H ** -2:
+                    continue
+            at[top(a)] = top(b)
+    return dict((n, top(n)) for n in at)
+
+
+def rings(views, links):
+    """The spots where he turned: [[views in the order in which they were taken]], those with a few photos only."""
+    import restitch
+    spot, out = restitch._spots(links), {}
+    for v in views:
+        if v.n in spot:
+            out.setdefault(spot[v.n], []).append(v)
+    # The photos of each camera hang together among themselves. Those that were taken in turns are of the same place
+    order = dict((v.n, i) for i, v in enumerate(views))
+    front = [r for r in out.values() if not r[0].back and len(r) >= 4]
+    for r in [r for r in out.values() if r[0].back]:
+        a, b = order[r[0].n], order[r[-1].n]
+        both = [(min(b, order[f[-1].n]) - max(a, order[f[0].n]), k) for k, f in enumerate(front)]
+        if both and max(both)[0] > 0.5 * (b - a):
+            front[max(both)[1]] += r
+    # Photos with too little in them to be sure of are from there too, if they were taken in between
+    front = [sorted(r, key=lambda v: order[v.n]) for r in front]
+    taken = set(v.n for r in front for v in r)
+    front = [r + [v for v in views[order[r[0].n]:order[r[-1].n]] if v.n not in taken and v.cam is None] for r in front if len(r) >= 8]
+    front = [sorted(r, key=lambda v: order[v.n]) for r in front]
+    return sorted([r for r in front if len(r) >= 8], key=lambda r: order[r[0].n])
+
+
+# ------------------------------------------------------------- a full circle
+
+def circle(st, ring, back, stop=lambda: False):
+    """(tilt, angle of view) in degrees of a camera, from the photos of one full turn, or None if it isn't closed or not clear.
+    The camera in front sits above his axle, so its turns add up to a full one. The back one swings around him, and what is near moves
+    by more: it is measured by the turns that the front one saw."""
+    front = [v for v in ring if not v.back and v.jpeg and v.cam is None]
+    got = _front(st, front, stop)
+    if got is None or not back:
+        return got and got[:2]
+    turned, at, now = got[2], {}, None              # {number of a front view: how far he had turned}
+    for v in ring:
+        if v.back and now in turned:
+            at[v.n] = turned[now]
+        elif not v.back:
+            now = v.n
+    views, sets = [v for v in ring if v.n in at and v.jpeg and v.cam is None], []
+    for a, b in list(zip(views, views[2:])) + list(zip(views, views[3:])):
+        got = _pair(st, a, b, 15)
+        if stop():
+            return None
+        if got is not None and 0.08 < abs(at[b.n] - at[a.n]) < 0.6:
+            sets.append(got[:2] + (at[b.n] - at[a.n],))
+    if len(sets) < 10:
+        return None
+    sets = [sets[k] for k in np.linspace(0, len(sets) - 1, min(len(sets), 36)).astype(int)]
+    mount, (h, w) = dict(st.mount(True)), views[0].size
+    seen = {}
+
+    def cost(fov):
+        fov = round(fov, 2)
+        if fov not in seen:
+            seen[fov] = None if stop() or not 25 < fov < 130 else st._tilt_from(sets, dict(mount, fov=fov), w, h, True, True)
+        return seen[fov][1] if seen[fov] else 99.0
+    best, step = min(np.arange(36.0, 112.0, 6.0), key=cost), 3.0
+    while step > 0.4:
+        best = min((best, best - step, best + step), key=cost)
+        step /= 2.0
+    got = seen[round(best, 2)]
+    if stop() or got is None or got[1] > 3.5 or abs(got[0]) > 50:
+        return None
+    return round(got[0], 2), round(float(best), 2)
+
+
+def learn(st, ring, stop=lambda: False):
+    """What a full turn says about how his cameras sit: {"tilt", "fov", "back_tilt", "back_fov", "back_yaw"}, or those of them that are
+    clear. The map isn't changed."""
+    out, keep = {}, st.mount
+    try:
+        now = {False: dict(keep(False)), True: dict(keep(True))}
+        st.mount = lambda back=False: now[bool(back)]
+        got = circle(st, ring, False, stop)
+        if got is None:
+            return {}
+        now[False].update(tilt=got[0], fov=got[1])
+        out.update(tilt=got[0], fov=got[1])
+        for last in (False, True):              # which way the back camera points, and how wide it sees, depend on each other
+            got = circle(st, ring, True, stop)
+            if got is None:
+                break
+            now[True].update(tilt=got[0], fov=got[1])
+            side = yaw(st, ring, stop)
+            if side is None:
+                break
+            now[True]["yaw"] = side
+            if last:
+                got = circle(st, ring, True, stop) or got
+                out.update(back_tilt=got[0], back_fov=got[1], back_yaw=side)
+        return {} if stop() else out
+    finally:
+        st.mount = keep
+
+
+def _front(st, views, stop):
+    """(tilt, angle of view, {number of a view: how far he had turned})"""
+    if len(views) < 12:
+        return None
+    mount, (h, w) = dict(st.mount(False)), views[0].size
+    chain, total, close = [], 0.0, None
+    path, k = [views[0]], 0
+    while k < len(views) - 1:
+        for n in range(k + 1, min(k + 4, len(views))):          # a photo that is too dark or blurred is passed over
+            got = _pair(st, views[k], views[n])
+            if stop():
+                return None
+            if got is not None:
+                break
+        else:
+            if k > 0.7 * len(views):
+                break
+            return None                         # a gap: how far he turned there is not known
+        chain.append(got)
+        path.append(views[n])
+        k = n
+    views = path
+    for j in range(1, len(views)):              # the first photos that were seen again
+        total += chain[j - 1][2]
+        for i in range(0, 4) if abs(total) > 4.2 else ():
+            got = _pair(st, views[i], views[j], 40) if i < j - 8 else None
+            if stop():
+                return None
+            if got is not None and (close is None or len(got[0]) > len(close[2][0])):
+                close = i, j, got
+    if close is None:
+        return None
+    i, j, last = close
+    way, fov = 1.0 if total > 0 else -1.0, float(mount["fov"])
+    for _ in range(6):
+        k = math.tan(math.radians(fov) / 2) / math.tan(math.radians(mount["fov"]) / 2)
+        got = None if stop() else st._tilt_from([(a, b, t * k) for a, b, t in chain + [last]], dict(mount, fov=fov), w, h, True)
+        if got is None:
+            return None
+        over = way * (sum(got[2][i:j]) - got[2][-1]) - 2 * math.pi        # more than a full turn, with such a lens
+        if abs(over) < 0.01:
+            break
+        fov = math.degrees(2 * math.atan(math.tan(math.radians(fov) / 2) * 2 * math.pi / (2 * math.pi + over)))
+        if not 25 < fov < 130:
+            return None
+    if abs(over) > 0.03 or got[1] > 2.2 or abs(got[0]) > 50:
+        return None
+    sums = np.concatenate([[0.0], np.cumsum(got[2][:-1])])
+    return round(got[0], 2), round(fov, 2), dict((v.n, float(s)) for v, s in zip(views, sums))
+
+
+def _pair(st, a, b, least=25):
+    """Details of two photos between which he turned: (places in a, places in b, about how far), or None."""
+    got = st.spun(a, b)
+    if got is None:
+        return None
+    m = stitch.same(a.what, b.what)
+    p, q = a.at[m[:, 0]].astype(float), b.at[m[:, 1]].astype(float)
+    ra, rb = st._lens(a).rays(p), st._lens(b).rays(q)
+    turn = np.arctan2(ra[:, 0], ra[:, 1]) - np.arctan2(rb[:, 0], rb[:, 1])
+    on = (np.abs(p - q).max(1) > 3.0) & (np.abs(turn - got[0]) < 0.12)
+    if on.sum() < least:
+        return None
+    k = np.nonzero(on)[0]
+    k = k[np.linspace(0, len(k) - 1, min(len(k), 100)).astype(int)]
+    return p[k], q[k], got[0]
+
+
+def yaw(st, ring, stop=lambda: False):
+    """How many degrees the back camera points too far to its right, or None: what it saw of a full turn, beside what the front one saw of it."""
+    got = _front(st, [v for v in ring if not v.back and v.jpeg and v.cam is None], stop)
+    if got is None:
+        return None
+    turned, now, A, B = got[2], None, [], []
+    for v in ring:
+        if not v.back:
+            now = v.n
+            if now in turned:
+                A.append((v, (0.0, 0.0, turned[now])))
+        elif now in turned:
+            B.append((v, (0.0, 0.0, turned[now] + math.pi)))
+    if len(B) < 10:
+        return None
+    m = _matches(st, A, B, (0, 0, 0), (0, 0, 0), stop)
+    if m is None or stop():
+        return None
+    weight = np.clip(np.abs(m[1][:, 2]) / 0.12, 0.15, 1.0)
+    h = np.radians(np.arange(-40, 40.1, 0.25))
+
+    def eyes(t):
+        """The camera turns on its post: its place stays, only what it sees turns."""
+        c, s, d = np.cos(t), np.sin(t), m[3]
+        return m[0], m[1], m[2], np.stack([d[:, 0] * c + d[:, 1] * s, -d[:, 0] * s + d[:, 1] * c, d[:, 2]], 1)
+    zero = np.zeros(1)
+    many = np.array([_score(eyes(t), zero, zero, zero, 0.02, weight)[0] for t in h])
+    many = np.convolve(many, np.ones(5) / 5, "same")
+    k = int(np.argmax(many))
+    other = many[np.abs(h - h[k]) > math.radians(8)].max()
+    st.turned_by = float(math.degrees(h[k])), float(many[k]), float(other), len(m[0])
+    if many[k] < 25 or many[k] < 1.35 * other or k in (0, len(h) - 1):
+        return None
+    near = np.abs(h - h[k]) < math.radians(3)
+    part = many[near] - many[near].min()
+    return round(st.mount(True).get("yaw", 0.0) + math.degrees(float((h[near] * part ** 3).sum() / (part ** 3).sum())), 1)
+
+
+# ------------------------------------------------------------- one spot and another
+
+def _some(views):
+    """Not more of them than needed, in all directions. views: [(view, its place)]"""
+    if len(views) <= FULL:
+        return views
+    at = np.array([[p[0], p[1], math.sin(p[2]), math.cos(p[2]), 2.0 * v.back] for v, p in views])
+    out, far = [0], ((at - at[0]) ** 2).sum(1)
+    while len(out) < FULL:
+        i = int(np.argmax(far))
+        out.append(i)
+        far = np.minimum(far, ((at - at[i]) ** 2).sum(1))
+    return [views[i] for i in sorted(out)]
+
+
+def _rays(st, v, at, k, pose):
+    """From where and in which direction details of a view were seen that was taken at a place, in the frame of pose."""
+    lens, (x, y, h) = st._lens(v), stitch.sub(pose, at)
+    r = lens.rays(v.at[k].astype(float))
+    r = r / np.linalg.norm(r, axis=1)[:, None]
+    c, s = math.cos(h), math.sin(h)
+    eye = np.array([x + lens.ahead * s, y + lens.ahead * c, lens.high])
+    return np.tile(eye, (len(r), 1)), np.stack([r[:, 0] * c + r[:, 1] * s, -r[:, 0] * s + r[:, 1] * c, r[:, 2]], 1)
+
+
+def _matches(st, A, B, pa, pb, stop):
+    """What looks alike in the photos of both groups: (eyes a, directions a, eyes b, directions b, which pair of photos)."""
+    out, n = [], 0
+    for a, at_a in _some(A):
+        for b, at_b in _some(B):
+            if stop():
+                return None
+            m = stitch.same(a.what, b.what, 0.75, 56)
+            if len(m) < 8:
+                continue
+            ea, da = _rays(st, a, at_a, m[:, 0], pa)
+            eb, db = _rays(st, b, at_b, m[:, 1], pb)
+            out.append((ea, da, eb, db, np.full(len(m), n)))
+            n += 1
+    return [np.concatenate(c) for c in zip(*out)] if out else None
+
+
+def _fit(m, x, y, h):
+    """For places of b seen from a: how far off, in radians, each direction is, and how far away the thing would be (from a, from b).
+    x, y, h: arrays of guesses. Rows are guesses, columns are things."""
+    ea, da, eb, db = m[:4]
+    x, y, c, s = x[:, None], y[:, None], np.cos(h)[:, None], np.sin(h)[:, None]
+    ex, ey, ez = x + eb[:, 0] * c + eb[:, 1] * s - ea[:, 0], y - eb[:, 0] * s + eb[:, 1] * c - ea[:, 1], eb[:, 2] - ea[:, 2]
+    bx, by, bz = db[:, 0] * c + db[:, 1] * s, -db[:, 0] * s + db[:, 1] * c, db[:, 2]
+    ax, ay, az = da[:, 0], da[:, 1], da[:, 2]
+    nx, ny, nz = ey * az - ez * ay, ez * ax - ex * az, ex * ay - ey * ax              # across the plane of the way and the ray of a
+    size = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-9
+    e = (nx * bx + ny * by + nz * bz) / size
+    # Where both rays come closest
+    ab = ax * bx + ay * by + az * bz
+    ea_, eb_ = ax * ex + ay * ey + az * ez, bx * ex + by * ey + bz * ez
+    d = np.maximum(1 - ab * ab, 1e-5)
+    return e, (ea_ - ab * eb_) / d, (ab * ea_ - eb_) / d
+
+
+def _good(e, ra, rb, exact):
+    return (np.abs(e) < exact) & (ra > 0.25) & (rb > 0.25) & (ra < 25) & (rb < 25)
+
+
+def _score(m, x, y, h, exact, weight):
+    """How much fits, for each guess. What is seen level fits nearly any guess, so it counts little."""
+    out = np.zeros(len(x))
+    for k in range(0, len(x), 400):
+        e, ra, rb = _fit(m, x[k:k + 400], y[k:k + 400], h[k:k + 400])
+        out[k:k + 400] = (_good(e, ra, rb, exact) * weight).sum(1)
+    return out
+
+
+def _search(m, stop, seed=1):
+    """(x, y, h) that explains most, and how many things it explains."""
+    n, rnd = len(m[0]), np.random.RandomState(seed)
+    weight = np.clip(np.abs(m[1][:, 2]) / 0.12, 0.15, 1.0)
+    pick = rnd.permutation(n)[:700]
+    few = [c[pick].astype(np.float32) for c in m[:4]]
+    d, p, h = [g.ravel().astype(np.float32) for g in np.meshgrid([0.5, 1.2, 2.8], np.radians(np.arange(0, 360, 12.0)), np.radians(np.arange(0, 360, 5.0)))]
+    x, y = d * np.sin(p), d * np.cos(p)
+    s = _score(few, x, y, h, 0.035, weight[pick])
+    best = None
+    for i in np.argsort(-s)[:24]:
+        if stop():
+            return None
+        at, exact = np.array([x[i], y[i], h[i]], float), 0.035
+        step, now = np.array([0.35, 0.35, 0.07]), None
+        for _ in range(7):                      # look around the place, closer and closer
+            t = at + np.concatenate([np.zeros((1, 3)), rnd.normal(0, 1, (70, 3)) * step])
+            v = _score(few, t[:, 0], t[:, 1], t[:, 2], exact, weight[pick])
+            at, now = t[int(np.argmax(v))], v.max()
+            step, exact = step * 0.62, max(EXACT * 1.3, exact * 0.8)
+        if best is None or now > best[1]:
+            best = at, now
+    return best[0]
+
+
+def _refine(m, at, free=False):
+    """Exactly, from all that fits: ((x, y, h), what fits, how far away it is, how far off the length of the way may be). free: the length
+    is looked for as well. Directions alone don't tell it, but his two cameras sit apart from each other, and so they do."""
+    at = np.array(at, float)
+    for r in range(12):
+        exact = max(EXACT, 0.03 * 0.75 ** r)
+        e, ra, rb = [c[0] for c in _fit(m, *[np.array([t]) for t in at])]
+        on = _good(e, ra, rb, exact)
+        if on.sum() < 12:
+            return None
+        some = [c[on] for c in m[:4]]
+        j = np.stack([(_fit(some, *[np.array([t]) for t in at + d])[0][0] - e[on]) / 1e-4 for d in np.eye(3) * 1e-4], 1)
+        w = 1 / (1 + (e[on] / (exact / 2)) ** 2)
+        hh, g = (j * w[:, None]).T.dot(j), (j * w[:, None]).T.dot(e[on])
+        far = max(0.3, math.hypot(at[0], at[1]))
+        along = np.array([at[0], at[1], 0.0]) / far         # how far is hardly known from directions: it stays as it is
+        hh += np.outer(along, along) * (0.0 if free else hh.trace()) + np.eye(3) * 1e-3
+        at = at - np.clip(np.linalg.solve(hh, g), -0.2, 0.2)
+    e, ra, rb = [c[0] for c in _fit(m, *[np.array([t]) for t in at])]
+    on = _good(e, ra, rb, EXACT)
+    return at, on, ra, EXACT * math.sqrt(20 * float(along.dot(np.linalg.inv(hh)).dot(along)))
+
+
+def _length(m, at, on, ra):
+    """(how much longer or shorter the way is than guessed, how far off that may be) by the floor: nothing is below it, and much is on it."""
+    down = on & (m[1][:, 2] < -0.12)
+    if down.sum() < 8:
+        return None
+    k = np.log(m[0][down, 2] / np.maximum(-m[1][down, 2] * ra[down], 1e-3))      # this much longer, and it lies on the floor
+    k = np.sort(k[np.abs(k) < 1.6])
+    if len(k) < 8:
+        return None
+    for c in k:                                 # the lowest that much lies on
+        if (np.abs(k - c) < 0.06).sum() >= max(8, 0.2 * len(k)):
+            break
+    else:
+        return None
+    if (k < c - 0.12).sum() > 0.1 * len(k):
+        return None
+    mid = float(np.median(k[np.abs(k - c) < 0.06]))
+    return math.exp(mid), 0.05
+
+
+def tie(st, A, B, stop=lambda: False):
+    """The link between two groups of photos: (number of a view of A, one of B, pose, information, "landmarks"), or None."""
+    a0, b0 = A[0], B[0]
+    m = _matches(st, [(v, v.pose) for v in A], [(v, v.pose) for v in B], a0.pose, b0.pose, stop)
+    if m is None or len(m[0]) < LEAST:
+        return None
+    at = _search(m, stop)
+    if at is None:
+        return None
+    got = _refine(m, at)
+    if got is None:
+        return None
+    at, on, ra, _ = got
+    # The same search in things that were mixed up shows what fits by chance
+    rnd = np.random.RandomState(5)
+    lots = list(m)
+    k = rnd.permutation(len(m[0]))
+    lots[2], lots[3] = m[2][k], m[3][k]
+    luck = _search(lots, stop, 2)
+    if luck is None:
+        return None
+    luck = _refine(lots, luck)
+    tell = np.abs(m[1][:, 2]) > 0.06            # what is seen level says nothing
+    n, by_chance = int((on & tell).sum()), int((luck[1] & (np.abs(lots[1][:, 2]) > 0.06)).sum()) if luck else 0
+    wide = np.unique((np.arctan2(m[1][on & tell, 0], m[1][on & tell, 1]) / math.radians(20)).astype(int))
+    st.tied = n, by_chance, len(wide), len(m[0])
+    if n < LEAST or n < CLEAR * by_chance + 10 or len(wide) < WIDE or n < SHARE * tell.sum():
+        return None
+    # How far it was: from both cameras together, or else from the floor, as long as everything goes on fitting
+    count = lambda got: int((got[1] & tell).sum()) if got else 0
+    free = _refine(m, at, True)
+    if count(free) >= 0.97 * n and free[3] < 0.05 + 0.15 * math.hypot(free[0][0], free[0][1]):
+        at, off = free[0], free[3]
+    else:
+        off, size = 0.2 + 0.5 * math.hypot(at[0], at[1]), _length(m, at, on, ra)
+        if size is not None:
+            new = _refine(m, at * (size[0], size[0], 1.0))
+            if count(new) >= 0.9 * n:
+                at, off = new[0], 0.08 + 0.15 * math.hypot(new[0][0], new[0][1])
+    way = math.hypot(at[0], at[1])
+    if way > 12:
+        return None
+    u = np.array([at[0], at[1]]) / max(way, 1e-6)
+    along, across = max(0.03, off), 0.03 + 0.02 * way
+    cov = np.zeros((3, 3))
+    cov[:2, :2] = np.outer(u, u) * along ** 2 + (np.eye(2) - np.outer(u, u)) * across ** 2
+    cov[2, 2] = 0.012 ** 2
+    return a0.n, b0.n, (float(at[0]), float(at[1]), stitch.turned(float(at[2]))), np.linalg.inv(cov), "landmarks"
+
+
+def square(st, ring):
+    """The camera in front and the one behind take their photos while he stands, one after the other, so one looks exactly away from the
+    other. And how far he turned in between, the photos tell. What was measured on the way, when he knew less about his cameras, no
+    longer counts."""
+    pairs = [(a, b) for a, b in zip(ring, ring[1:]) if not a.back and b.back]
+    turns = [[st.spun(p[k], q[k]) for k in (0, 1)] for p, q in zip(pairs, pairs[1:])]
+    fits = [None if None in t else abs(stitch.turned(t[0][0] - t[1][0])) < 0.09 for t in turns]        # else a photo is missing there
+    sure = {}
+    for k, (a, b) in enumerate(pairs):
+        near = [f for f in ([fits[k - 1]] if k else []) + fits[k:k + 1] if f is not None]
+        sure[b.n] = a.n, any(near), near and not any(near)
+    here = dict((v.n, v) for v in ring)
+    linked = set(n for l in st.links if l[4] == "landmarks" and l[0] in here and l[1] in here for n in l[:2])
+    with st.lock:
+        out = [l for l in st.links if not (l[4] == "moves" and l[0] in here and l[1] in here and l[0] in linked and l[1] in linked)]
+        for n, (a, good, bad) in sure.items():
+            if not bad:
+                out.append((a, n, (0.0, 0.0, math.pi), np.diag([0.02 ** -2, 0.02 ** -2, (0.006 if good else 0.03) ** -2]), "moves"))
+        st.links = out
+
+
+def _agrees(link, A, B, new):
+    """Whether an older link between a photo of A and one of B says about the same as the new one between the groups."""
+    a, b, p = link[:3]
+    if a in B:
+        a, b, p = b, a, stitch.sub(tuple(p), (0.0, 0.0, 0.0))
+    there = stitch.add(stitch.add(A[new[0]].pose, new[2]), stitch.sub(B[new[1]].pose, B[b].pose))
+    x, y, h = stitch.sub(A[a].pose, there)
+    return math.hypot(x - p[0], y - p[1]) < 0.3 and abs(stitch.turned(h - p[2])) < 0.12
+
+
+def bind(st, A, B, new):
+    """Put the way between two groups on the map. What was believed before and says something else goes: how many links that were."""
+    A, B = dict((v.n, v) for v in A), dict((v.n, v) for v in B)
+    with st.lock:
+        between = [l for l in st.links if l[0] in A and l[1] in B or l[0] in B and l[1] in A]
+        out = [l for l in between if not _agrees(l, A, B, new)]
+        st.links = [l for l in st.links if not any(l is o for o in out)] + [new]
+    return len(out)
