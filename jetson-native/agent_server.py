@@ -2311,10 +2311,10 @@ def robot_chat_reply(svc, text, for_api=False, spoken=False):
             if not res["ok"]:
                 return res["error"], "his map"
             ROBOT_PENDING[0] = ("way", time.monotonic() + 60)
-            return "I know a way to the %s, it is on my map on the Sim tab. Say \"go\" and I drive there, or \"cancel\"." % where, "his map"
+            return "I know a way to the %s, it is on my map on the Map tab. Say \"go\" and I drive there, or \"cancel\"." % where, "his map"
     if where:
         # A guess at the driving steps would send him blindly.
-        return "I don't know where the %s is. Add it to my map on the Sim tab, or tap the spot there. You can also tell me the steps, like \"drive forward for 2 seconds, then turn left\"." % where, "his map"
+        return "I don't know where the %s is. Add it to my map on the Map tab, or tap the spot there. You can also tell me the steps, like \"drive forward for 2 seconds, then turn left\"." % where, "his map"
     if cmd is None or (cmd["cmd"] in ("ask", "refuse") and for_api) or (cmd["cmd"] == "resume" and not svc.paused()):
         return None, None
     why = svc.arm_by_voice() if spoken and cmd["cmd"] in ("plan", "ask") else None

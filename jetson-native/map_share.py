@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sharing maps with other robots through the catalog of the tele-op app (robolink-control, function robotMaps).
 
-Off until somebody turns it on under Sim, His map. Then, while he stands: maps that the catalog doesn't have are sent, what
+Off until somebody turns it on under Map, His map. Then, while he stands: maps that the catalog doesn't have are sent, what
 other robots added is put to his copy, and maps of other places are fetched, so that he knows those places when he comes there.
 A map holds landmarks, points and the floor from above. Photos stay here. No AI is involved, with one exception: where() asks
 the model behind the app which place a photo shows. That happens only when a person presses the button, each answer is kept, and

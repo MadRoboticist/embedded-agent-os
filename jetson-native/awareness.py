@@ -1746,7 +1746,7 @@ class Awareness(object):
         with self._lock:
             if re.match(r"^(?:what(?:'s| is| things are| do you know (?:is|that is|that's)?) ?(?:all )?(?:around|near) you|what do you know about (?:the|this) room|describe (?:your surroundings|the room from memory|your map))$", s):
                 got, by = self.summary(), self.close_words()
-                return "%s%s" % ("From my map: %s. " % got if got else "", "Close to me: " + by if by else "") if got or by else "My map is empty. Use Look around on the Sim tab, or tell me, like \"there is a couch 6 feet ahead\"."
+                return "%s%s" % ("From my map: %s. " % got if got else "", "Close to me: " + by if by else "") if got or by else "My map is empty. Use Look around on the Map tab, or tell me, like \"there is a couch 6 feet ahead\"."
             m = re.match(r"^(?:is there (?:anything|something|someone|anybody|anyone)|what(?:'s| is)|is it (?:clear|free|safe)|is the (?:way|path|floor) (?:clear|free)|is (?:anything|something|someone)|how much (?:room|space) (?:is there|do you have))"
                          r" ?(?:right )?(?:(behind|in back of|in front of|ahead(?: of)?|(?:to|on) (?:your |the )?(left|right)(?: of| side)?)(?: you)?)?$", s)
             if m and (m.group(1) or "way" in s or "path" in s):

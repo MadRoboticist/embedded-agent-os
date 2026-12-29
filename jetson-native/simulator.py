@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A pretend Twisty in a pretend room, for the Sim tab.
+"""A pretend Twisty in a pretend room, for the Map tab.
 
 This never talks to the robot: it imports nothing that can reach the Mega. It understands the same
 commands as he does (robot_language.py) and moves a model of him, which the web page draws in 3D.

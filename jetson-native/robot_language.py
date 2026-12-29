@@ -380,7 +380,7 @@ HELP = [
         ["set your arm down speed to 30%", "Down has a speed of its own, because the weight of the arm helps. \"Arm up speed\" is the other one"]]},
     {"title": "Speed", "rows": [
         ["set your speed to 8", "0 to 14, or a percentage"], ["faster", "3 steps up"], ["slower", "3 steps down"]]},
-    {"title": "His map", "note": "The Sim tab shows it. What you tell him counts more than what he sees.", "rows": [
+    {"title": "His map", "note": "The Map tab shows it. What you tell him counts more than what he sees.", "rows": [
         ["what's around you", "Tells what is on his map"],
         ["where is the couch", "Tells where he believes it is"],
         ["the couch is 6 feet away on your left", "Corrects the place. \"There is a box 3 feet ahead\" adds one"],
