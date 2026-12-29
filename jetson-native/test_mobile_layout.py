@@ -138,5 +138,14 @@ check("old Exit removed from chat header row", 'exitBtn' not in _talk)
 check("no tab rule hides the top bar or Exit", not re.search(r'(phone|desk)-tab-[a-z]+[^{]*(#topBar|#exitBtn)[^{]*\{[^}]*display:\s*none', style))
 check("top bar is compact on phones", '#topBar { padding: 3px 6px; min-height: 30px; }' in style)
 
+# Driving over the whole screen, from any tab
+_view = srv.split('id="view">', 1)[1].split('id="phoneTabs"', 1)[0]
+_map = _view.split('id="simView">', 1)[1].split('id="mapDriveBtn"', 1)[0]
+check("the Drive button belongs to the picture, not to the map alone", 'id="mapDrive"' in _view and _map.count("<div") + 1 == _map.count("</div>"), (_map.count("<div"), _map.count("</div>")))
+check("no tab hides the Drive button", not re.search(r'#mapDriveBtn[^{]*\{[^}]*display:\s*none', style))
+check("full screen keeps E-stop", not re.search(r'body\.(full|driving)[^{]*(#estopBtn|#topBar)\s*[,{][^}]*display:\s*none', style) and "body.full #topBar { position: relative; z-index: 51; }" in style)
+check("opening, closing and turning it let go of the stick", "robotStopHold();" in srv.split("function mapDriveShow(on) {", 1)[1].split("\n}", 1)[0] and "addListener(function() { robotStopHold();" in srv)
+check("the wait for an answer counts seconds", "waitTxt + ' ' + Math.round(" in srv)
+
 print("\n%d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

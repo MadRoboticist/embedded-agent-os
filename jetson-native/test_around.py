@@ -106,7 +106,18 @@ if __name__ == "__main__":
         img = cv2.cvtColor(td.room.picture(*at, mount=dict(simulator.mount(True), **({"tilt": LEAN} if LEAN is not None else {}))), cv2.COLOR_GRAY2BGR)
         W.note(img, at)
         return count[0], img
-    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=ahead, behind=behind if part in ("two", "tilt", "laser", "gaps", "silent", "felt") else None)
+    m = awareness.start(None, lambda: svc.wheels(), None, None, frame=ahead, behind=behind if part in ("two", "tilt", "laser", "gaps", "silent", "felt", "three") else None)
+    if part == "three":                     # his face camera takes photos, too
+        FACE = {"camera": 1.19, "tilt": -5.0, "fov": 55.0, "ahead": 0.08, "side": 0.0, "yaw": 0.0, "lean": 0.0, "bend": 0.0, "back": False}
+        above = [None]
+
+        def film():
+            while True:
+                when = time.monotonic() + awareness.UP_LATE_S     # the picture shows this moment, and it takes a while to draw it
+                above[0] = cv2.cvtColor(td.room.picture(W.x, W.y, W.h, arm=False, mount=FACE), cv2.COLOR_GRAY2BGR), when, dict(FACE, own="up")
+                time.sleep(0.45)        # to draw it takes this test more time than a camera does
+        threading.Thread(target=film, daemon=True).start()
+        m.up = lambda: above[0]
     if part == "laser":
         lidar.SCANNER = Scanner(float(os.environ.get("OFF", 0)))
     if part in ("felt", "laser"):
@@ -172,7 +183,7 @@ if __name__ == "__main__":
             real()
             W.told = was
         W.go = go
-    if part in ("", "go", "dim", "wild"):
+    if part in ("", "go", "dim", "wild", "three"):
         h0, t0 = W.h, time.time()
         check("he begins", a.start() is None and a.busy(), a.note)
         check("only once", a.start() is not None)
@@ -189,19 +200,31 @@ if __name__ == "__main__":
         turned = math.degrees(W.h - h0)
         check("he goes on until he sees again what he saw at first", ended and a.closed and 350 < turned < 385, (round(turned), a.stops, round(time.time() - t0), said))
         check("he says so", len(said) == 1 and "once around" in said[0] and a.show()["state"] == "", said)
-        views = [v for v in m.stitch.views if v.n in true]
+        views = [v for v in m.stitch.views if v.n in true and not v.back and (part != "three" or stitch.which(v) == stitch.UP)]
         check("he never paused on the way", len(halts) <= 5, (len(halts), halts[:2]))
         check("a photo in every direction", len(views) >= 28, len(views))
         base, facing = views[0], [math.degrees(true[v.n][2]) for v in views]
         steps = [abs(b - k) for k, b in zip(facing, facing[1:])]
-        check("he turns only a little between two photos", max(steps) < 18, [round(d) for d in steps])
+        wide = 25 if part == "three" else 18            # the face camera of this test has only two pictures a second, each 55 degrees wide
+        check("he turns only a little between two photos", max(steps) < wide, [round(d) for d in steps])
         gaps = sorted(d % 360 for d in facing)
-        check("and leaves no gap", max(b - k for k, b in zip(gaps, gaps[1:] + [gaps[0] + 360])) < 20)
+        check("and leaves no gap", max(b - k for k, b in zip(gaps, gaps[1:] + [gaps[0] + 360])) < wide + 2)
         off = [math.degrees(stitch.turned((v.pose[2] - base.pose[2]) - (true[v.n][2] - true[base.n][2]))) for v in views]
         way = [math.hypot(*[(v.pose[k] - base.pose[k]) - 0 for k in (0, 1)]) for v in views]
         check("each lies in the right direction", max(abs(o) for o in off) < 4, [round(o, 1) for o in off])
         check("and he stayed on his spot", max(way) < 0.15, round(max(way), 2))
         links = [l for l in m.stitch.links if l[4] == "landmarks"]
+        if part == "three":
+            many = dict((c, [v for v in m.stitch.views if stitch.which(v) == c]) for c in (False, True, stitch.UP))
+            check("all three cameras took part", min(len(v) for v in many.values()) >= 25, [len(v) for v in many.values()])
+            ups = set(v.n for v in many[stitch.UP])
+            check("the photos of the face camera are tied to each other", sum(l[4] == "landmarks" and l[0] in ups and l[1] in ups for l in m.stitch.links) >= 25)
+            m.stitch.save(True)
+            again = stitch.Stitch(folder=m.stitch.folder)
+            check("and are known as such after a restart", len([v for v in again.views if stitch.which(v) == stitch.UP]) == len(ups))
+            import spots
+            rings = spots.rings(list(m.stitch.views), list(m.stitch.links))
+            check("one round, one spot", len(rings) == 1 and len(spots.beside(m.stitch, rings[0])) >= 25, len(rings))
         check("they are fitted together all around", len(links) >= len(views), (len(links), len(views)))
         check("then he keeps photos while driving as before", m.survey is None)
     if part == "tilt":                      # the back camera points further down than he thinks
@@ -326,9 +349,12 @@ if __name__ == "__main__":
         with m._lock:
             m.m["things"][:] = [t for t in m.m["things"] if t["id"] != 99]
         real = m.solid_things
-        m.solid_things = lambda: [{"name": "something", "x": x - 0.75, "y": y, "z": 0.0, "w": 0.1, "l": 0.1, "h": 1.0, "turn": 0.0, "dot": True}]
+        m.solid_things = lambda: [{"name": "something", "x": x - 0.62, "y": y, "z": 0.0, "w": 0.1, "l": 0.1, "h": 1.0, "turn": 0.0, "dot": True}]
         why = a.start()
         check("something without a name: he says where, and who says so", why and "something is too close" in why and "earlier" in why and "his " not in why.split("close")[1][:14], why)
+        m.solid_things = lambda: [{"name": "something", "x": x + k, "y": y, "z": 0.0, "w": 0.1, "l": 0.1, "h": 0.6, "turn": 0.0, "dot": True} for k in (-0.1, 0.0, 0.1)]
+        why = a._in_the_way(360.0)
+        check("he doesn't take himself for something in the way", why is None, why)
         m.solid_things = real
         said[:] = []
         check("he begins once more", a.start() is None, a.note)

@@ -569,7 +569,7 @@ class RobotService(object):
         if not self._flag("autonomy"):
             if self._flag("xbox"):
                 return "The Xbox has control. Press Share on it, or say \"%s\"." % robot_language.TAKE[0]
-            return "I don't have control of the base. Press Take control in the Robot panel, or say \"%s\"." % robot_language.TAKE[0]
+            return "I don't have control of the base. Press Take control, or say \"%s\"." % robot_language.TAKE[0]
         return None
 
     def _drive_blocked(self, now):
@@ -795,7 +795,7 @@ class RobotService(object):
         with self._lock:
             if self._flag("estop") and self._flag("xbox"):
                 return {"ok": False, "error": "An Xbox is connected, so I can't clear the E-stop by voice. "
-                                              "Press Guide on it, or Clear E-stop in the Robot panel."}
+                                              "Press Guide on it, or Clear E-stop."}
         return self.clear_estop()
 
     def estopped(self):

@@ -52,6 +52,7 @@ def groups(views, links):
 def rings(views, links):
     """The spots where he turned: [[views in the order in which they were taken]], those with a few photos only."""
     import restitch
+    views = [v for v in views if stitch.which(v) != stitch.UP]          # those only help to tie two spots, see beside()
     spot, out = restitch._spots(links), {}
     for v in views:
         if v.n in spot:
@@ -70,6 +71,15 @@ def rings(views, links):
     front = [r + [v for v in views[order[r[0].n]:order[r[-1].n]] if v.n not in taken and v.cam is None] for r in front if len(r) >= 8]
     front = [sorted(r, key=lambda v: order[v.n]) for r in front]
     return sorted([r for r in front if len(r) >= 8], key=lambda r: order[r[0].n])
+
+
+def beside(st, ring):
+    """What the face camera took during such a turn. It looks ahead, where the one in front may only see floor."""
+    order = dict((v.n, i) for i, v in enumerate(st.views))
+    if any(v.n not in order for v in ring):
+        return []
+    x, y = np.median([v.pose[:2] for v in ring], 0)
+    return [v for v in st.views[order[ring[0].n]:order[ring[-1].n] + 3] if stitch.which(v) == stitch.UP and math.hypot(v.pose[0] - x, v.pose[1] - y) < 0.2]
 
 
 # ------------------------------------------------------------- a full circle
@@ -352,7 +362,7 @@ def _some(views):
     """Not more of them than needed, in all directions. views: [(view, its place)]"""
     if len(views) <= FULL:
         return views
-    at = np.array([[p[0], p[1], math.sin(p[2]), math.cos(p[2]), 2.0 * v.back] for v, p in views])
+    at = np.array([[p[0], p[1], math.sin(p[2]), math.cos(p[2]), 2.0 * v.back, 2.0 * (stitch.which(v) == stitch.UP)] for v, p in views])
     out, far = [0], ((at - at[0]) ** 2).sum(1)
     while len(out) < FULL:
         i = int(np.argmax(far))
@@ -490,6 +500,7 @@ def _length(m, at, on, ra):
 def tie(st, A, B, stop=lambda: False):
     """The link between two groups of photos: (number of a view of A, one of B, pose, information, "landmarks"), or None."""
     a0, b0 = A[0], B[0]
+    A, B = A + beside(st, A), B + beside(st, B)
     m = _matches(st, [(v, v.pose) for v in A], [(v, v.pose) for v in B], a0.pose, b0.pose, stop)
     if m is None or len(m[0]) < LEAST:
         return None

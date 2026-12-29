@@ -596,6 +596,8 @@ def start(folder):
             continue
         if any(was in (c["id"], c["old"]) for c in found):
             deep = where
+    if deep == "up":                        # it sees as wide as the real one
+        mounts["up"]["fov"] = sensors.color_fov(mounts["up"]["fov"], "RealSense D435", (480, 640))
     depth.find_camera = lambda: (deep, "RealSense D435", "virtual", False) if deep else None
     depth.Stream = lambda device, usb2=False: Deep(mounts[deep])
     vision_detector.usb_cameras = lambda: [{"id": i, "name": name, "device": n} for n, (i, name, _) in enumerate(cams)]

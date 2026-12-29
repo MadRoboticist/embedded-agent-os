@@ -37,7 +37,7 @@ WIDTH = 480
 CELL = 0.025                    # metres for each point of the stitched floor
 FAR, SIDE = 4.4, 2.2            # floor farther away than this, or more to the side, is not used
 APART_M, APART_H = 0.35, 0.45   # so much from every other view: worth a new one
-MOST = 400                      # views
+MOST = 550                      # views
 DETAILS = 700
 SMEARED = 150                   # fewer landmarks while he moves: the photo is smeared, and he takes another one
 PLENTY, ALIKE = 120, 32         # landmarks in a view: enough that he would know the place again; so many in common: the same place
@@ -261,8 +261,17 @@ def fit_floors(a, b, guess):
     return out
 
 
+UP = "up"                       # the camera that looks ahead at faces, beside the one in front
+
+
+def which(v):
+    """Which of his cameras took a view: False the one in front, True the one behind, UP the face camera."""
+    return UP if v.cam and v.cam.get("own") == UP else v.back
+
+
 class View(object):
-    """cam: how the camera sits, for a view that another robot gave. None: it is his own, and simulator.mount() tells.
+    """cam: how the camera sits, for a view that another robot gave, and for one of his face camera ("own": UP), as it was measured then.
+    None: it is of one of the two others, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
     __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood")
 
@@ -477,10 +486,11 @@ class Stitch(object):
     def _lens(self, v):
         return Lens(v.cam or self.mount(v.back), v.size[1], v.size[0])
 
-    def look(self, img, back, hidden=None, stuck=None, quick=False):
-        """What a picture gives, as a View that is not on the map yet. quick: only to compare it with another one."""
+    def look(self, img, back, hidden=None, stuck=None, quick=False, cam=None):
+        """What a picture gives, as a View that is not on the map yet. quick: only to compare it with another one. cam: as in View."""
         img = small(img)
         v = View()
+        v.cam = cam
         v.n, v.pose, v.back, v.size = 0, None, bool(back), img.shape[:2]
         v.hidden = np.full(BINS, 99.0, np.float32) if hidden is None else hidden
         v.stuck = (stuck > 6) if stuck is not None and (stuck > 6).any() else None
@@ -676,9 +686,9 @@ class Stitch(object):
             return None
         far = np.abs(a.at[pairs[:, 0]].astype(float) - v.at[pairs[:, 1]]).max(1) > 3.0
         moved = about is not None and (abs(about[0]) > 0.02 or about[1] > 0.1)
-        if a.back == v.back and (far.sum() >= AGREE or moved):
+        if which(a) == which(v) and (far.sum() >= AGREE or moved):
             pairs = pairs[far]                  # what stays where it is while the rest moves is a part of himself
-        elif a.back == v.back and np.ptp(v.at[pairs[:, 1], 0]) < 0.7 * v.size[1]:
+        elif which(a) == which(v) and np.ptp(v.at[pairs[:, 1], 0]) < 0.7 * v.size[1]:
             return None                         # and if nothing else can be told, that says nothing
         p, q = [self._lens(o).rays(o.at[pairs[:, k]].astype(float)) for k, o in enumerate((a, v))]
         d = np.arctan2(p[:, 0], p[:, 1]) - np.arctan2(q[:, 0], q[:, 1])
@@ -903,10 +913,10 @@ class Stitch(object):
         have become by now, so that the way between two views is known apart from the landmarks. spot: numbers of views from the
         very same spot, where he has only turned since (around.py); sure: the other camera has already told how far. Returns where it was, after everything was fitted together."""
         lens = self._lens(v)
-        links, spins, before = [], [], self.last.get(v.back)
+        links, spins, before = [], [], self.last.get(which(v))
         if spot:
             v.odo = odo
-            for a in [a for a in self.views if a.n in spot and a.back == v.back and abs(turned(a.pose[2] - pose[2])) < 0.8]:
+            for a in [a for a in self.views if a.n in spot and which(a) == which(v) and abs(turned(a.pose[2] - pose[2])) < 0.8]:
                 got = self.spun(a, v, None, self.told(a, v))
                 if got and got[1] >= ALIKE and abs(turned(a.pose[2] + got[0] - pose[2])) < (0.15 if sure else 0.5 + 4 * herr):
                     spins.append((a, ((0.0, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2]), "landmarks"), got[1]))
@@ -936,7 +946,7 @@ class Stitch(object):
                     links.append((a, got))
         links += [s[:2] for s in spins]
         if spot:                                # what one camera sees now the other one may have seen before
-            other = [a for a in self.views if a.n in spot and a.back != v.back and abs(turned(a.pose[2] - pose[2])) < 0.6]
+            other = [a for a in self.views if a.n in spot and which(a) != which(v) and abs(turned(a.pose[2] - pose[2])) < 0.6]
             for a in sorted(other, key=lambda a: abs(turned(a.pose[2] - pose[2])))[:3]:
                 got = self.across(a, v)
                 if got:
@@ -965,7 +975,7 @@ class Stitch(object):
                 self.links.append((newest.n, v.n, d, np.diag([sw ** -2, sw ** -2, sh ** -2]), "moves"))
             v.odo = odo
             self.views.append(v)
-            self.last[v.back] = v
+            self.last[which(v)] = v
             v.jpeg = cv2.imencode(".jpg", small(img), [cv2.IMWRITE_JPEG_QUALITY, 82])[1].tobytes()
         self.solve()
         for a, _ in links[:3]:
@@ -1032,7 +1042,7 @@ class Stitch(object):
         """Too many: the one that has others closest to it goes."""
         with self.lock:
             old = self.views[:max(2, len(self.views) - 20)]
-            p, back = np.array([v.pose for v in old]), np.array([v.back for v in old])
+            p, back = np.array([v.pose for v in old]), np.array([{False: 0, True: 1, UP: 2}[which(v)] for v in old])
             d = np.hypot(p[:, None, 0] - p[None, :, 0], p[:, None, 1] - p[None, :, 1]) + 0.8 * np.abs((p[:, None, 2] - p[None, :, 2] + math.pi) % (2 * math.pi) - math.pi)
             d[back[:, None] != back[None, :]] = 99
             np.fill_diagonal(d, 99)

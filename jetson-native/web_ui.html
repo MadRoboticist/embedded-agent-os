@@ -203,7 +203,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   .left { flex: 0 0 auto; position: sticky; top: 0; z-index: 6; background: #0d0f12; }
   /* Fixed-height video pane so it keeps its size before the stream arrives or if the camera drops. */
   .video { height: 28vh; max-height: 28vh; flex: 0 0 auto; }
-  .video.big { height: 60vh; max-height: 60vh; }
   .video.map .video-stage { display: none; }
   .video-stage { height: 100%; max-width: 100%; display: inline-flex; align-items: center; justify-content: center; }
   .video-stage img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
@@ -235,7 +234,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls .left > * { flex: 0 0 auto; }
   body.phone-tab-controls .video { position: sticky; top: 0; z-index: 7; border-radius: 0; }
   body.phone-tab-controls .phonetabs { position: sticky; top: 28vh; z-index: 7; margin: 0; }
-  body.phone-tab-controls .video.big + .phonetabs { top: 60vh; }
   body.phone-tab-controls #voiceLine { display: none !important; }
   body.phone-tab-controls #robotPanel { margin: 0; }
   body.phone-tab-controls #trainMonitor { display: none !important; }
@@ -286,7 +284,6 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
   .wrap { height: auto; }
   .video.map { height: 60vh; }
   .video.map .video-stage { position: absolute; z-index: 3; left: 8px; bottom: 44px; width: 26%; min-width: 150px; border: 1px solid #5b6875; border-radius: 6px; overflow: hidden; cursor: pointer; }
-  #viewBig { display: none; }
 }
 @media (max-width: 719px) { #topBar { padding: 3px 6px; min-height: 30px; } #topBar .topTitle { font-size: 13px; } #topBar .exit { padding: 3px 12px; font-size: 13px; } }
 /* Robot base: E-stop is in the top bar on every tab; the panel is under the status pills. */
@@ -333,15 +330,23 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #placeNote.err { color: #ff9b9b; }
 #simCanvas { display: block; width: 100%; height: 100%; background: #0d1014; touch-action: none; cursor: grab; }
 #mapWay { position: absolute; z-index: 4; left: 8px; right: 8px; bottom: 44px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
-#mapDrive, #mapDriveBtn { display: none !important; }
-@media (max-width: 719px) {
-  body.phone-tab-sim #mapDriveBtn { display: block !important; }
-  body.phone-tab-sim .drive #mapDrive { display: flex !important; }
-  body.phone-tab-sim .drive #mapWay { bottom: 212px; }
+/* The picture over the whole page (body.full), with the controls over it (body.driving). E-stop stays above it, and the tabs below it.
+   Held sideways, the stick is on the left of the picture and the arms are on the right. */
+#mapDrive { display: none; }
+body.driving #mapDrive { display: flex; }
+body.full #view { position: fixed; left: 0; right: 0; top: 34px; bottom: 0; height: auto; max-height: none; border-radius: 0; z-index: 50; margin: 0; }
+body.full #topBar { position: relative; z-index: 51; }
+body.full #view:not(.map) .video-stage img { max-height: none; }
+body.full #topBar .topTitle, body.full #helpBtn, body.full #simBtn, body.full #exitBtn { display: none; }
+@media (max-width: 719px) and (orientation: portrait) {
+  body.full #phoneTabs { position: fixed; left: 0; right: 0; top: auto; bottom: 0; z-index: 51; margin: 0; border-radius: 0; }
 }
-#mapDriveBtn { position: absolute; left: 8px; top: 44px; padding: 6px 14px; }
+body.driving #mapWay { bottom: 226px; }
+@media (orientation: portrait) { body.driving #view:not(.map) .video-stage { align-self: flex-start; margin-top: 44px; } }
+#mapDriveBtn { position: absolute; left: 8px; top: 8px; z-index: 5; padding: 6px 14px; background: rgba(18,22,27,.82); }
+.video.map #mapDriveBtn { top: 44px; }
 #mapDriveBtn.on { background: #2b4a6b; }
-#mapDrive { position: absolute; left: 0; right: 0; bottom: 38px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 10px 8px; pointer-events: none; background: linear-gradient(rgba(13,16,20,0), rgba(13,16,20,.8) 30%); border-radius: 0 0 10px 10px; }
+#mapDrive { position: absolute; left: 0; right: 0; bottom: 42px; z-index: 4; line-height: 1.3; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 10px 8px; pointer-events: none; background: linear-gradient(rgba(13,16,20,0), rgba(13,16,20,.8) 30%); border-radius: 0 0 10px 10px; }
 #mapDrive > * { pointer-events: auto; }
 #mapDrive .stick { width: 132px; height: 132px; margin: 0; flex: 0 0 auto; opacity: .92; }
 #mapDrive .stick.off { opacity: .45; }
@@ -354,6 +359,32 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #mapDrive .small.err { color: #ff9b9b; }
 #mapDriveArms button { height: 44px; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #mapDriveMsg { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
+#mapDriveGet { flex: 1 0 100%; display: flex; justify-content: center; gap: 8px; }
+#mapDriveGet:empty { display: none; }
+@media (orientation: landscape) {
+  body.full #phoneTabs { display: none; }
+  body.driving #view.map #simView, body.driving #view:not(.map) .video-stage { position: absolute; left: 196px; right: 196px; top: 0; bottom: 0; }
+  body.driving #view.map .video-stage { left: 204px; width: 18%; }
+  body.driving #view:not(.map) .video-stage { display: flex; align-items: center; justify-content: center; }
+  body.driving #mapDriveBtn, body.driving .video.map #mapDriveBtn { left: 8px; top: 8px; }
+  body.driving #viewPick { left: 196px; right: 240px; }
+  body.driving #viewBig { right: 202px; }
+  body.driving #marksOff { right: 202px; }
+  body.driving #mapWay { bottom: 44px; }
+  body.driving #mapDrive { left: 0; right: 0; top: 0; bottom: 0; display: block; padding: 0; background: none; border-radius: 0; }
+  body.driving #mapDrive > * { position: absolute; }
+  body.driving #mapDrive .stick { left: 13px; bottom: 10px; width: 170px; height: 170px; }
+  body.driving #mapDriveSpeed { right: 8px; width: 180px; bottom: 8px; }
+  body.driving #mapDriveSpeed > div { display: inline-block; }
+  body.driving #mapDriveArms { right: 8px; width: 180px; top: 6px; grid-template-columns: 1fr 1fr; }
+  body.driving #mapDriveMsg { left: 200px; right: 200px; bottom: 44px; }
+  body.driving #view.map #mapDriveMsg { left: calc(212px + 18%); }
+  body.driving #mapDriveGet { left: 8px; width: 180px; top: 46px; }
+}
+@media (orientation: landscape) and (max-height: 330px) {
+  body.driving #mapDrive .stick { width: 140px; height: 140px; left: 28px; }
+  body.driving #mapDriveArms button { height: 36px; }
+}
 #mapWay span { flex: 1; font-size: 13px; }
 #mapWay button { min-width: 72px; padding: 10px 12px; }
     #mapCreepGrid { display: grid; grid-template-columns: 1fr 84px 84px; gap: 6px 8px; align-items: center; margin: 6px 0; }
@@ -480,31 +511,32 @@ body.help-open .wrap { display: none; }
       <div id="mapTags"></div>
       <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">From above</button><button class="mini" data-v="eyes">His camera</button></div>
       <span class="small" id="simEyes">His camera</span>
-      <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
-      <div id="mapDrive" style="display:none;">
-        <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
-        <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
-          <button class="mini bad" id="mapDriveStop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button></div>
-        <div id="mapDriveArms">
-          <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="up" aria-label="Left arm up">&#9650;</button><button class="hold" data-arm="left" data-v="down" aria-label="Left arm down">&#9660;</button>
-          <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="up" aria-label="Right arm up">&#9650;</button><button class="hold" data-arm="right" data-v="down" aria-label="Right arm down">&#9660;</button>
-        </div>
-        <div class="small" id="mapDriveMsg"></div>
-      </div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
+    </div>
+    <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
+    <div id="mapDrive">
+      <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
+      <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
+        <button class="mini bad" id="mapDriveStop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button></div>
+      <div id="mapDriveArms">
+        <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="up" aria-label="Left arm up">&#9650;</button><button class="hold" data-arm="left" data-v="down" aria-label="Left arm down">&#9660;</button>
+        <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="up" aria-label="Right arm up">&#9650;</button><button class="hold" data-arm="right" data-v="down" aria-label="Right arm down">&#9660;</button>
+      </div>
+      <div id="mapDriveGet"></div>
+      <div class="small" id="mapDriveMsg"></div>
     </div>
     <button class="mini" id="marksOff" style="display:none;" onclick="clearOverlay()">Clear marks</button>
     <span id="simBadge">Simulator</span>
-    <button class="mini" id="viewBig" onclick="viewGrow()" aria-label="Larger picture" title="Larger or smaller">&#x2922;</button>
+    <button class="mini" id="viewBig" onclick="viewGrow()" aria-label="Full screen" title="Full screen, or back">&#x2922;</button>
     <div id="viewPick" role="group" aria-label="What is shown here"></div>
   </div>
   <div class="phonetabs" id="phoneTabs" role="tablist">
-    <button type="button" class="phonetab" id="tabChat" role="tab" onclick="setPhoneTab('chat')">Chat</button>
-    <button type="button" class="phonetab" id="tabControls" role="tab" onclick="setPhoneTab('controls')">Controls</button>
-    <button type="button" class="phonetab" id="tabSim" role="tab" onclick="setPhoneTab('sim')">Map</button>
-    <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="setPhoneTab('training')">Training</button>
-    <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="setPhoneTab('people')">People</button>
-    <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="setPhoneTab('settings')">Settings</button>
+    <button type="button" class="phonetab" id="tabChat" role="tab" onclick="viewGrow(false); setPhoneTab('chat')">Chat</button>
+    <button type="button" class="phonetab" id="tabControls" role="tab" onclick="viewGrow(false); setPhoneTab('controls')">Controls</button>
+    <button type="button" class="phonetab" id="tabSim" role="tab" onclick="viewGrow(false); setPhoneTab('sim')">Map</button>
+    <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="viewGrow(false); setPhoneTab('training')">Training</button>
+    <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="viewGrow(false); setPhoneTab('people')">People</button>
+    <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="viewGrow(false); setPhoneTab('settings')">Settings</button>
   </div>
   <div id="robotPanel">
     <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
@@ -697,10 +729,10 @@ body.help-open .wrap { display: none; }
         <label><input type="checkbox" data-l="cone"> Camera view</label><input type="range" id="mapSolid" min="10" max="100" value="90" title="How solid the camera view is" aria-label="How solid the camera view is">
         <label><input type="checkbox" data-l="shape"> Photos in 3D</label>
         <label><input type="checkbox" data-l="floor"> Floor</label>
-        <label><input type="checkbox" data-l="boxes"> Boxes</label>
-        <label><input type="checkbox" data-l="dots"> Points</label>
-        <label><input type="checkbox" data-l="stands"> What stands in the way</label><button type="button" class="q" aria-label="What is this?" data-h="Orange is what his laser scanner and cameras measured to stand there, anywhere on this map. It needs no names and no API. This is what he drives around. A named box only counts as an obstacle where nothing measured speaks against it.">?</button>
-        <label><input type="checkbox" data-l="near"> Close to him</label>
+        <label><input type="checkbox" data-l="boxes"> Named things</label><button type="button" class="q" aria-label="What is this?" data-h="A box around each thing on the map that has a name, like a bench or a couch: as big as he thinks it is, where he thinks it stands. The list is under Things on this map.">?</button>
+        <label><input type="checkbox" data-l="dots"> Landmarks</label><button type="button" class="q" aria-label="What is this?" data-h="Single spots he recognizes in several photos, like the corner of a sign, and whose place he has worked out from that. He finds his place by them. Good for checking the map, otherwise not needed.">?</button>
+        <label><input type="checkbox" data-l="stands"> What stands in the way</label><button type="button" class="q" aria-label="What is this?" data-h="Orange cubes are what his laser scanner and cameras measured to stand there, anywhere on this map. Red is what the laser scanner hits now, and a moment ago. It needs no names and no API. This is what he drives around. A named box only counts as an obstacle where nothing measured speaks against it.">?</button>
+        <label><input type="checkbox" data-l="near"> Close to him</label><button type="button" class="q" aria-label="What is this?" data-h="Right around him, this moment: green is floor his cameras see as free, orange is what stands there.">?</button>
       </div>
 </div></details>
 <details class="fold" id="mapVirtual"><summary><strong>The simulated world</strong><button type="button" class="q" aria-label="What is this?" data-h="This Twisty has made-up cameras, laser scanner, motion sensor and wheels, and has to find his way as the real one does. He has a map and chats of his own. The real robot is not affected.">?</button><span class="sum"></span></summary><div class="in">
@@ -973,6 +1005,7 @@ function listCut(box, first) {
 function shown(id) { var el = document.getElementById(id); return !!el && el.offsetParent !== null && !document.hidden && !agentStopped; }
 // Goes to a part of the settings and opens it.
 function openSet(id) {
+  viewGrow(false);
   if (trainPaneIsPhone()) setPhoneTab('settings'); else setDesktopTab('settings');
   var f = document.getElementById(id), box = document.getElementById('settings');
   f.open = true;
@@ -983,26 +1016,58 @@ function openSet(id) {
 var VIEW_KEY = 'view', viewKept = '', viewTab = 'map', viewCam = '', viewReady = false, viewStream = null, viewWasMapTab = false;
 try { viewKept = localStorage.getItem(VIEW_KEY) || ''; } catch (e) {}
 function onMapTab() { return trainPaneIsPhone() ? phoneTabCurrent === 'sim' : / desk-tab-sim /.test(' ' + document.body.className + ' '); }
-function viewIs() { var v = onMapTab() ? viewTab : viewKept; return v === 'map' || camExtra.indexOf(v) >= 0 ? v : ''; }
+function viewIs() { var v = viewFull !== null ? viewFull : onMapTab() ? viewTab : viewKept; return v === 'map' || camExtra.indexOf(v) >= 0 ? v : ''; }
 function viewSet(v) {
+  if (viewFull !== null) viewFull = v;
   if (onMapTab()) viewTab = v; else { viewKept = v; try { localStorage.setItem(VIEW_KEY, v); } catch (e) {} }
   if (v !== 'map') viewCam = v;
   viewShow();
 }
 function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
+// Over the whole page: what it shows then, or null. It stays the same when the phone is turned.
+var viewFull = null, viewAsked = false;
 function viewGrow(on) {
-  var box = document.getElementById('view'), big = on === undefined ? !box.classList.contains('big') : on;
-  box.classList.toggle('big', big);
+  var d = document.documentElement, body = document.body, big = on === undefined ? viewFull === null : on;
+  if (big === (viewFull !== null)) return;
+  if (!big) mapDriveShow(false);
+  viewFull = big ? viewIs() : null;
+  body.classList.toggle('full', big);
   document.getElementById('viewBig').innerHTML = big ? '&#x2921;' : '&#x2922;';
-  document.getElementById('viewBig').setAttribute('aria-label', big ? 'Smaller picture' : 'Larger picture');
+  document.getElementById('viewBig').setAttribute('aria-label', big ? 'Back to the page' : 'Full screen');
+  var ask = big ? d.requestFullscreen || d.webkitRequestFullscreen : document.exitFullscreen || document.webkitExitFullscreen;
+  try {       // an iPhone can't, and the picture covers the page all the same
+    var p = ask && (big || viewWhole()) && ask.call(big ? d : document);
+    if (p && p.catch) p.catch(function() {});
+  } catch (e) {}
+  viewShow();
+  viewFit();
 }
+function viewWhole() { return document.fullscreenElement || document.webkitFullscreenElement; }
+['fullscreenchange', 'webkitfullscreenchange'].forEach(function(n) {
+  document.addEventListener(n, function() { if (viewWhole()) viewAsked = true; else if (viewAsked) { viewAsked = false; viewGrow(false); } });       // the phone's own way back
+});
+// Between the bar with the E-stop and the tabs, and a camera picture as large as fits there.
+function viewFit() {
+  var box = document.getElementById('view'), stage = document.getElementById('camStage'), img = document.getElementById('cam'), big = viewFull !== null;
+  var tabs = document.getElementById('phoneTabs');
+  box.style.top = big ? document.getElementById('topBar').getBoundingClientRect().bottom + 'px' : '';
+  box.style.bottom = big && getComputedStyle(tabs).position === 'fixed' ? tabs.offsetHeight + 'px' : '';
+  img.style.width = '';
+  if (big && viewFull !== 'map') {
+    var side = getComputedStyle(stage).position === 'absolute' ? 392 : 0, rate = img.naturalWidth > 1 ? img.naturalWidth / img.naturalHeight : 4 / 3;
+    var wide = Math.floor(Math.min(box.clientWidth - side, box.clientHeight * rate));
+    img.style.width = wide + 'px';
+  }
+}
+window.addEventListener('resize', viewFit);
+setInterval(function() { if (viewFull !== null) viewFit(); }, 1000);
+if (window.matchMedia) { var turnedOver = window.matchMedia('(orientation: landscape)'); if (turnedOver.addListener) turnedOver.addListener(function() { robotStopHold(); viewFit(); }); }       // the stick moves away from under the finger
 function viewShow() {
   if (!viewReady) return;
   var here = onMapTab();
   if (here !== viewWasMapTab) {
     viewWasMapTab = here;
     if (here) viewTab = 'map';
-    else viewGrow(false);
   }
   var v = viewIs(), box = document.getElementById('viewPick'), names = [['', camExtra.length ? 'Front' : 'Camera']], phone = trainPaneIsPhone();
   if (camExtra.indexOf('third') >= 0) names.push(['third', 'Face']);
@@ -1022,6 +1087,7 @@ function viewShow() {
   camSecond = v !== 'map' ? v : camExtra.indexOf(viewCam) >= 0 ? viewCam : '';
   document.getElementById('overlay').style.display = camSecond ? 'none' : '';     // the marks belong to the main picture
   marksShow();
+  viewFit();
   var want = v === 'map' && phone ? 'none' : camSecond || 'main';
   if (want !== viewStream) { viewStream = want; camShow(); }
 }
@@ -1718,7 +1784,10 @@ function send(target, voiceWhat) {
   var mine = addMsg('you', t);
   var waitProv = slashProv ? (slashProv === 'api' ? apiSel.provider : slashProv) : (askApi ? apiSel.provider : '');
   var waitTxt = waitProv ? ('Asking ' + providerLabel(waitProv) + '...') : 'Thinking locally...';
-  var pending = addMsg('bot', waitTxt);
+  var pending = addMsg('bot', waitTxt), began = Date.now(), count = setInterval(function() {
+    if (over || !pending.parentNode) { clearInterval(count); return; }
+    pending.childNodes[0].nodeValue = waitTxt + ' ' + Math.round((Date.now() - began) / 1000) + ' s';
+  }, 1000);
   var takeBack = function() {
     if (over) return;
     over = true;
@@ -4086,17 +4155,30 @@ function robotMsg(text, isErr) {
   el.className = 'small' + (isErr ? ' err' : '');
 }
 var ROBOT_HOLDS = '#robotPanel button.hold, #mapDrive button.hold';
-// The same controls as on the Controls tab, over his map.
+// The same controls as on the Controls tab, over the picture, from any tab.
 function mapDriveShow(on) {
-  var box = document.getElementById('mapDrive'), btn = document.getElementById('mapDriveBtn');
-  var byHand = on === undefined;
-  if (byHand) on = box.style.display === 'none';
+  var btn = document.getElementById('mapDriveBtn'), is = document.body.classList.contains('driving');
+  if (on === undefined) on = !is;
+  if (on === is) return;
   robotStopHold();
-  box.style.display = on ? '' : 'none';
+  document.body.classList.toggle('driving', on);
   btn.className = on ? 'mini on' : 'mini'; btn.innerText = on ? 'Hide controls' : 'Drive'; btn.setAttribute('aria-expanded', on ? 'true' : 'false');
-  document.getElementById('simView').className = on ? 'drive' : '';
-  if (byHand && on) viewGrow(true);
-  try { localStorage.setItem('mapDrive', on ? '1' : ''); } catch (e) {}
+  if (on) viewGrow(true);
+  viewFit();
+}
+// Taking control and the like, as on the Controls tab: only what can be done now.
+function mapDriveGet() {
+  var box = document.getElementById('mapDriveGet'), now = ['robotFindBtn', 'robotArmBtn', 'robotResumeBtn', 'robotClearBtn'].filter(function(id) {
+    var b = document.getElementById(id);
+    return !b.disabled && b.style.display !== 'none';
+  });
+  if (box.getAttribute('data-is') === now.join()) return;
+  box.setAttribute('data-is', now.join()); box.innerHTML = '';
+  now.forEach(function(id) {
+    var of = document.getElementById(id), b = document.createElement('button');
+    b.type = 'button'; b.className = of.className; b.innerText = of.innerText || of.textContent; b.onclick = function() { of.click(); };
+    box.appendChild(b);
+  });
 }
 function robotPost(action, body) {
   return postJSON('/api/robot/' + action, body || {}).then(function(res) {
@@ -4172,6 +4254,7 @@ function robotStale() {
   document.getElementById('robotPads').innerText = '';
   robotStickOff(true);
   [].forEach.call(document.querySelectorAll(ROBOT_HOLDS + ', #robotArmBtn, #robotReleaseBtn, #wheelWake'), function(b) { b.disabled = true; });
+  mapDriveGet();
   robotErrUntil = 0;
   robotMsg('Nothing heard from him for ' + s + ' s, so this is not how he is now. This page keeps trying. If it stays like this, check the Wi-Fi and close other tabs of this page.', true);
 }
@@ -4200,6 +4283,7 @@ function renderRobot(s) {
   document.getElementById('wheelWake').disabled = !s.fresh || !(st.fw >= 12);
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
+  mapDriveGet();
   var rec = s.record;
   document.getElementById('robotRecRow').style.display = document.getElementById('robotSugRow').style.display = rec ? '' : 'none';
   if (rec) {
@@ -4412,7 +4496,6 @@ function stickHint(el, aim) {
   ['robotStick', 'mapStick'].forEach(function(name) { stickMake(document.getElementById(name), function(id, el) {
     robotStartHold(el, id);
   }, robotStopHold); });
-  try { if (localStorage.getItem('mapDrive')) mapDriveShow(true); } catch (e) {}
   var pad = document.querySelectorAll(ROBOT_HOLDS);
   for (var i = 0; i < pad.length; i++) {
     pad[i].addEventListener('pointerdown', function(e) { e.preventDefault(); robotStartHold(this, e.pointerId); });
@@ -5061,6 +5144,35 @@ function laserTake(l) {
   document.getElementById('laserNote').innerText = !l.on ? 'Measures all around him. By it he knows how he moves and lines up his map' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach') + (l.tilt || l.lean ? ' \u00b7 tipped ' + Math.round(Math.sqrt(l.tilt * l.tilt + l.lean * l.lean)) + '\u00b0, which he allows for' : '') + (l.follows ? ' \u00b7 he goes by it' : l.doubted ? ' \u00b7 not used for now: it says that he stands while his cameras see him move' : ' \u00b7 not used yet: too little that he can go by'));
 }
 // ---- Going there, the maps he keeps, and what his sensors see.
+// What the laser scanner hits, as cubes of a grid that lies on the map: a cube stays where something was measured, so that they grow together
+// while he moves. It goes when a later beam passes through it, or as soon as it is on the map for good (orange). While he doesn't know where he
+// is, only those of this moment show.
+var simCubes = {}, simKept = {}, simCubesOf = '', SIM_CUBE = 0.1;
+function simKeep(st) { return !!st.stitch && !st.stitch.lost && !st.stitch.unsure; }
+function simCube(m, i, j, k, wide, color) { m.box((i + 0.5) * wide, (j + 0.5) * wide, k * wide + 0.003, wide * 0.94, wide * 0.94, wide * 0.94, color); }
+function simLaserCubes(st, dots) {
+  var m = new SimMesh(), now = {}, c = Math.cos(st.heading), s = Math.sin(st.heading), far = {}, key, of = st.stitch ? st.stitch.id : '';
+  if (of !== simCubesOf || !simKeep(st)) simCubes = {};
+  simCubesOf = of;
+  dots.forEach(function(d) {
+    var x = st.x + d[0] * c + d[1] * s, y = st.y - d[0] * s + d[1] * c, up = d[2] === undefined ? 0.16 : Math.max(0, d[2]);
+    now[[Math.floor(x / SIM_CUBE), Math.floor(y / SIM_CUBE), Math.floor(up / SIM_CUBE)].join()] = 1;
+    var a = Math.round(Math.atan2(d[0], d[1]) * 90 / Math.PI), r = Math.sqrt(d[0] * d[0] + d[1] * d[1]);
+    far[a] = Math.min(far[a] || 99, r);
+  });
+  var all = Object.keys(simCubes);
+  all.forEach(function(k) {
+    var q = k.split(','), x = (+q[0] + 0.5) * SIM_CUBE - st.x, y = (+q[1] + 0.5) * SIM_CUBE - st.y, r = x * c - y * s, f = x * s + y * c;
+    var a = Math.round(Math.atan2(r, f) * 90 / Math.PI), clear = Math.min(far[a - 1] || 0, far[a] || 0, far[a + 1] || 0);
+    if (now[k] || simKept[k] || clear > Math.sqrt(r * r + f * f) + 0.3) delete simCubes[k];
+    else simCube(m, +q[0], +q[1], +q[2], SIM_CUBE, [0.8, 0.32, 0.22]);
+  });
+  for (key in now) {
+    if (all.length < 4000) simCubes[key] = 1;
+    simCube(m, +key.split(',')[0], +key.split(',')[1], +key.split(',')[2], SIM_CUBE, [1, 0.25, 0.2]);
+  }
+  return m.v;
+}
 function mapTravel(go) {
   var on = go && go.state;
   if (on) mapSaidGo = 'going';
@@ -5499,7 +5611,9 @@ function senseUpdate(st) {
     o.v.solidAt = now;
     fetch('/api/map/solid').then(function(r) { return r.json(); }).then(function(d) {
       var m = new SimMesh();
-      for (var i = 0; i < d.at.length; i += 3) m.box(d.at[i] / 100, d.at[i + 1] / 100, 0, d.cell * 0.9, d.cell * 0.9, Math.max(0.05, d.at[i + 2] / 100), [1, 0.55, 0.1]);
+      simKept = {};
+      for (var i = 0; i < d.cubes.length; i += 3) { simCube(m, d.cubes[i], d.cubes[i + 1], d.cubes[i + 2], d.cell, [1, 0.55, 0.1]); simKept[d.cubes.slice(i, i + 3).join()] = 1; }
+      simLaser = '';
       o.v.solid = d.v; simPut('solid', m.v); simDrawn = '';
     }).catch(function() {});
   }
@@ -5741,7 +5855,7 @@ function simPicture(mode, x, y, w, h) {
   simLimbs(me, s, size);
   gl.depthMask(false);        // see-through last
   if (mapLayer('stands')) simDrawMesh('solid', id, 0.4);
-  if (mode !== 'eyes') { simDrawMesh('laser', me, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
+  if (mode !== 'eyes') { simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
   if (mode !== 'eyes' && mapLayer('cone')) ['front', 'back'].forEach(function(k) {
     var solid = (mapLayers.solid || 90) / 100;
     if (!simGl.sense || !simGl.sense.tex[k]) return;
@@ -5806,16 +5920,14 @@ function simFrame() {
     };
     if (close) {
       close.free.forEach(function(p) { tile(p, 0.004, 0.004, 0.92, [0.15, 0.62, 0.36]); });
-      close.stands.forEach(function(p) { tile(p, 0.01, Math.max(0.05, p[2]), 0.8, [1, 0.6, 0.15]); });
+      close.stands.forEach(function(p) { var up = Math.max(0, Math.ceil(p[2] / close.cell - 0.01) - 1) * close.cell; tile(p, up + 0.004, close.cell * 0.94, 0.94, [1, 0.6, 0.15]); });
     }
     simPut('near', tiles.v);
   }
-  var laser = st.laser ? st.laser.dots : [], seen = JSON.stringify(laser);
+  var laser = st.laser ? st.laser.dots : [], seen = JSON.stringify([laser, simKeep(st) && [st.x.toFixed(2), st.y.toFixed(2), st.heading.toFixed(2)]]);
   if (seen !== simLaser) {
     simLaser = seen; simDrawn = '';
-    var posts = new SimMesh();
-    laser.forEach(function(d) { posts.box(d[0], d[1], Math.max(0.01, (d[2] || 0.16) - 0.15), 0.04, 0.04, 0.3, [1, 0.25, 0.2]); });
-    simPut('laser', posts.v);
+    simPut('laser', simLaserCubes(st, laser));
   }
   var way = JSON.stringify(st.way || []);
   if (way !== simWay) {

@@ -484,6 +484,25 @@ post("/api/robot/halt", {})
 check("Stop button pauses the agent in chat too", "Resume" in say("drive forward")["reply"] and not svc.agent_moving())
 check("chat resume", say("Twisty, resume")["reply"].startswith("Ready") and "Drive" in say("drive forward")["reply"])
 svc.halt()
+class NoControl(object):
+    why, ran = "I don't have control of the base.", []
+
+    def why_blocked(self):
+        return self.why
+
+
+held, run_was = NoControl(), robot_service.run_command
+robot_service.run_command = lambda s, cmd, spoken=False: s.why or s.ran.append(cmd["cmd"]) or "Done."
+check("without control he says so", agent_server.robot_chat_reply(held, "turn left")[0] == held.why)
+held.why = None
+check("okay, do it now: that turn", agent_server.robot_chat_reply(held, "Okay, do it now")[0] == "Done." and held.ran == ["plan"], held.ran)
+check("only once", agent_server.robot_chat_reply(held, "do it now") == (None, None), held.ran)
+held.why = "No."
+agent_server.robot_chat_reply(held, "turn left")
+held.why = None
+agent_server.robot_chat_reply(held, "stop")
+check("not after a stop", agent_server.robot_chat_reply(held, "do it now") == (None, None))
+robot_service.run_command = run_was
 check("resume means nothing when not paused", agent_server.robot_chat_reply(svc, "continue") == (None, None))
 agent_server._robot_model = lambda m, g: svc.halt(by_controls=True) and "drive forward for 1 seconds"
 check("taking over while it is planning", "Resume" in say("scoot ahead a touch")["reply"] and svc.paused()

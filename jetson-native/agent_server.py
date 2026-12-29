@@ -2294,8 +2294,23 @@ def robot_plan_waiting():
     return p is not None and time.monotonic() < p[1]
 
 
+HELD_BACK, HELD_BACK_S = [None], 120.0          # (what he was told to do and couldn't without control, until when "do it now" means that)
+
+
 def robot_chat_reply(svc, text, for_api=False, spoken=False):
     """Returns (reply, how), or (None, None) if the message is not for the robot."""
+    held, pending = HELD_BACK[0], ROBOT_PENDING[0]
+    if held is not None and time.monotonic() < held[1] and (pending is None or time.monotonic() >= pending[1]) and robot_language.again(text):
+        text, HELD_BACK[0] = held[0], None
+    elif (robot_language.parse(text) or {}).get("cmd") in ("halt", "estop"):
+        HELD_BACK[0] = None
+    reply, how = _robot_chat_reply(svc, text, for_api, spoken)
+    if how == "direct command" and reply and hasattr(svc, "why_blocked") and reply == svc.why_blocked():
+        HELD_BACK[0] = text, time.monotonic() + HELD_BACK_S
+    return reply, how
+
+
+def _robot_chat_reply(svc, text, for_api=False, spoken=False):
     pending, ROBOT_PENDING[0] = ROBOT_PENDING[0], None
     if pending is not None and time.monotonic() < pending[1]:
         yes = robot_language.answer(text)
@@ -2987,6 +3002,7 @@ def main_virtual():
     start_senses(record=False)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
+    awareness.MAP.up = sensors.SENSORS.face_photo
     start_perception_loop()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     SERVER.serve_forever()
@@ -3021,6 +3037,7 @@ def main():
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
+    awareness.MAP.up = sensors.SENSORS.face_photo
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
         idle_learning.undo_untested()

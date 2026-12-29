@@ -183,5 +183,30 @@ if __name__ == "__main__":
     s3 = made(m3)
     check("without a laser the cameras' points are used", found(s3, box) < 0.1 and s3.rest_of(ghost) != [])
 
+    m4 = Map()
+    m4.round(room, 0.0, 0.0)
+    s4 = made(m4)
+    cubes, on = s4.cubes.tolist(), set((int(math.floor(x / solid.CELL)), int(math.floor(y / solid.CELL))) for x, y, _ in s4.cells)
+    check("the cubes: each once, only where something stands, and there everywhere", len(cubes) == len(set(map(tuple, cubes))) and set((i, j) for i, j, _ in cubes) == on and min(c[2] for c in cubes) >= 0, (len(cubes), len(on)))
+    m4.round(room, 0.05, 0.0)
+    more = made(m4)
+    check("measured again they fall together", len(more.cubes) < 1.6 * len(cubes), (len(cubes), len(more.cubes)))
+
+    # His own arms in the pictures, and what is on the map where he stands now
+    m5 = Map()
+    m5.round(room, 0.0, 0.0)
+    clean = len(made(m5).cells)
+    front, back, side = simulator.shape()
+    for v in m5.views[-3:]:
+        own = np.array([[r, f, z] for r in (-0.15, 0.0, 0.1) for f in (-0.2, -0.1, 0.1) for z in (0.4, 0.5, 0.6)]) * (100, 100, 100)
+        v.stood = own if v.stood is None else np.concatenate([v.stood, own])
+    s5 = made(m5)
+    on_him = [c for c in s5.cells if abs(c[0]) < side - 0.1 and abs(c[1]) < min(front, back) - 0.1]
+    check("what he measured on himself is not on the map", not on_him and len(s5.cells) >= clean, (len(on_him), clean, len(s5.cells)))
+    later = m5.views[-1]
+    m5.photo(room, (0.0, -1.5, 0.0), [])
+    m5.views[-1].stood = np.array([[r, 150 + f, 50] for r in (-5, 5, 15) for f in (-5, 5, 15)], float)
+    check("but what came there after he left is", len([c for c in made(m5).cells if abs(c[0]) < 0.2 and abs(c[1]) < 0.2]) > 0)
+
     print("\n%d passed, %d failed" % (passed[0], len(fails)))
     sys.exit(1 if fails else 0)

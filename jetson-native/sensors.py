@@ -32,6 +32,14 @@ GUESS = {"up": {"right": 0.0, "ahead": 3.0, "height": 47.0, "yaw": 0.0, "tilt": 
 USB = {"up": "face", "front": "front", "back": "back"}
 
 
+def color_fov(typed, name, shape):
+    """How wide the color picture of a RealSense D435 sees, as long as nobody has typed that: by the data sheet 69.4 degrees at 16:9, of
+    which a picture of 4:3 is the middle."""
+    if typed != GUESS["up"]["fov"] or "435" not in name:
+        return typed
+    return round(2 * math.degrees(math.atan(math.tan(math.radians(34.7)) * min(1.0, shape[1] / float(shape[0]) * 9 / 16))), 1)
+
+
 class Sensors(object):
     def __init__(self, vision=None, moved=None, photos=None):
         """vision() -> VisionSystem or None. moved(which): one that his map is made with sits elsewhere now. photos() -> how many are on the map."""
@@ -85,6 +93,24 @@ class Sensors(object):
             return None
         v = self.own[which]
         return {"camera": v["height"] * simulator.INCH, "tilt": v["tilt"], "fov": v["fov"], "ahead": v["ahead"] * simulator.INCH, "side": v["right"] * simulator.INCH, "yaw": v["yaw"], "lean": v["lean"], "bend": 0.0, "back": False}
+
+    def face_photo(self):
+        """(picture, when it came, how the camera sat) of the face camera for his map, or None. A photo from a camera whose place is only
+        guessed would lie wrong on it: so either he has measured by the floor how it sits, as a RealSense does, or somebody has set it."""
+        c = self._extra("up")
+        got = c.frame() if c is not None and self.is_on("up") else None
+        cam = self.sits(c.camera) if got else None
+        if not cam:
+            return None
+        d = depth.DEPTH
+        if d is not None and d.id == c.camera:
+            if not d.live or d.floor is None:
+                return None
+            cam.update(camera=round(d.floor[0], 3), tilt=round(d.floor[1], 1), lean=round(d.floor[2], 1))
+            cam["fov"] = color_fov(cam["fov"], d.name, got[1].shape)
+        elif all(self.own["up"][k] == v for k, v in GUESS["up"].items()):
+            return None
+        return got[1], c.at, dict(cam, own="up")
 
     def is_on(self, which):
         if which == "front":

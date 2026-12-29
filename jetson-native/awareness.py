@@ -57,6 +57,7 @@ except (OSError, IOError):
 FOOT = simulator.FOOT
 MAX_THINGS = 80
 MAX_WALLS = 24
+UP_LATE_S = 0.08                # a picture of the face camera is about so old when it comes
 REACH_M = 9.0                   # nothing is believed to be farther away
 MOVERS = ("person", "man", "woman", "child", "dog", "cat")
 MOVER_S = 45.0                  # they are forgotten after this
@@ -197,7 +198,8 @@ class Awareness(object):
         self.rider = None               # scans.Rider, which follows him by the laser scanner
         self.felt = None                # gyro.Gyro, the motion sensor
         self._lined = 0.0               # when he last lined himself up with the map by it
-        self.raw = None                 # () -> [(picture, parts of him in it, back)] of the cameras now, whether or not they can tell how he moves
+        self.up = None                  # () -> (picture, when, how the camera sits) of his face camera, or None: see sensors.face_photo()
+        self.raw = None                 # () -> [(picture, parts of him in it, back, how it sits if it is the face camera)] of the cameras now, whether or not they can tell how he moves
         self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
                                         # "round": numbers of the views that he kept on this spot, "snap": photos from before, see snap()}
         self.stitch = stitch.Stitch(folder=maps.folder(self.m["map"])) if stitch.on() else None
@@ -360,26 +362,31 @@ class Awareness(object):
             deep = self._deep
             deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2]) if deep and self._clock() - deep[3] < 1.0 else None
             self._moment = now, self.odo, list(self.odo_off), self.motion.paths(), laser, deep     # what belongs to these pictures
-            return [(img, stitch.add(base, rel), stuck, back) for img, rel, stuck, back in (self.shots() if self.shots else [])]
+            return [(s[0], stitch.add(base, s[1])) + tuple(s[2:]) for s in (self.shots() if self.shots else [])]
 
     def snap(self):
         """The photos of this moment, to be put on the map later: he turns on meanwhile. Goes into survey as "snap". None without a picture."""
         with self._lock:
             got = self._views_now()
             now, odo, off, paths, laser, deep = self._moment
-        have = [s[3] for s in got]
-        got = got + [(img, now, stuck, back) for img, stuck, back in (self.raw() if self.raw else []) if back not in have]
+        have = [self._which(s) for s in got]
+        got = got + [(r[0], now) + tuple(r[1:]) for r in (self.raw() if self.raw else []) if self._which((None,) + tuple(r)) not in have]
         if not got:
             return None
         # As files: dozens of them may be waiting
-        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "deep": (deep[0], stitch.sub(now, deep[1]), deep[2]) if deep else None, "shots": [(stitch.cv2.imencode(".jpg", img, [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, pose), stuck, back)
-                                                                  for img, pose, stuck, back in sorted(got, key=lambda s: s[3])]}
+        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "deep": (deep[0], stitch.sub(now, deep[1]), deep[2]) if deep else None, "shots": [(stitch.cv2.imencode(".jpg", s[0], [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, s[1])) + tuple(s[2:])
+                                                                  for s in sorted(got, key=lambda s: (s[3], self._which(s) == stitch.UP))]}
+
+    @staticmethod
+    def _which(shot):
+        """The camera of a shot (picture, place, parts of him in it, back, how it sits if it is his face camera), as stitch.which()."""
+        return stitch.UP if len(shot) > 4 and shot[4] else shot[3]
 
     def _unsnap(self, snap):
         """As _views_now(), and the moment: where by today's knowledge he was then."""
         with self._lock:
             then = stitch.add(self._pose(), stitch.sub(self.odo, snap["odo"]))
-        return [(stitch.cv2.imdecode(jpg, 1), stitch.add(then, rel), stuck, back) for jpg, rel, stuck, back in snap["shots"]], (then, snap["odo"], snap["off"], snap["paths"],
+        return [(stitch.cv2.imdecode(s[0], 1), stitch.add(then, s[1])) + tuple(s[2:]) for s in snap["shots"]], (then, snap["odo"], snap["off"], snap["paths"],
                                                                                                                                       (snap["laser"][0], stitch.add(then, snap["laser"][1])) if snap.get("laser") else None,
                                                                                                                                       (snap["deep"][0], stitch.add(then, snap["deep"][1]), snap["deep"][2]) if snap.get("deep") else None)
 
@@ -509,36 +516,39 @@ class Awareness(object):
     def _take_in(self, shots, moment, measured, now, still, wanted, job):
         st = self.stitch
         moved = None                            # in a round: what the first camera has put right goes for the other one too
-        for img, pose, stuck, back in shots:
+        for shot in shots:
+            (img, pose, stuck, back), own = shot[:4], shot[4] if len(shot) > 4 else None
+            key = self._which(shot)
+            mine = lambda views: [a for a in views if (stitch.which(a) == stitch.UP) == (key == stitch.UP)]      # what the face camera has seen, the one in front may not have
             by_moves = self._odo(moment, stitch.add(pose, (0, 0, math.pi)) if back else pose)       # what a photo has put right is no move of his
             if moved is not None:
                 pose = stitch.add(moved[1], stitch.sub(moved[0], pose))
             cam = stitch.add(pose, (0, 0, math.pi)) if back else pose
             for at, spots, b in measured:
-                if b == back:
+                if b == back and not own:
                     st.points(at, spots, img, back)
             err, herr = self.m["pose"]["err"], self.m["pose"]["herr"]
             if self.m["lost"]:
                 if wanted:
-                    v = self._find_myself(img, cam, pose, stuck, back)
+                    v = self._find_myself(img, cam, pose, stuck, back, own)
                     if job is not None:
-                        job["seen"][back] = v
+                        job["seen"][key] = v
                 continue
-            known = st.near_views(cam) if job is None else []
+            known = mine(st.near_views(cam)) if job is None else []
             if job is None and (known and not wanted or not known and not self.m["mapping"]):
                 continue
             things = [(-r, -f) if back else (r, f) for r, f, _ in self.near.things(self.laser())]
-            v = st.look(img, back, stitch.shadows(things), stuck)
+            v = st.look(img, back, stitch.shadows(things), stuck, cam=own)
             if moment[4]:
                 was = moment[4][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[4][1]))
                 v.scan = moment[4][0].seen_from(stitch.sub(was, cam))
-            if moment[5] and moment[5][2] == back:
+            if moment[5] and moment[5][2] == back and not own:
                 was = moment[5][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[5][1]))
                 v.stood = depth.seen_from(moment[5][0], stitch.sub(cam, was))
             if job is not None:
-                job["seen"][back] = v
+                job["seen"][key] = v
                 # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice
-                last = next((o for o in reversed(st.views) if o.n in job["round"] and o.back == back), None)
+                last = next((o for o in reversed(st.views) if o.n in job["round"] and stitch.which(o) == key), None)
                 v.odo = by_moves
                 got = st.spun(last, v, None, st.told(last, v)) if last is not None else None
                 turn = got[0] if got is not None else st.told(last, v)[0] if last is not None and v.scan is not None and last.odo else 9.0
@@ -569,10 +579,10 @@ class Awareness(object):
                 at = stitch.add(cam, (d[0] * k, d[1] * k, d[2] * kh))
                 err, herr, self.seen_as = err * math.sqrt(1 - k), herr * math.sqrt(1 - kh), "views"
             else:
-                if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and st.near_views(cam, 0.7, 0.8)):
+                if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and mine(st.near_views(cam, 0.7, 0.8))):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
                 before = st.poses()
-                beside = [a for a in st.near_views(cam, 0.6, 0.35) if a.n not in self._odd][:3]
+                beside = [a for a in mine(st.near_views(cam, 0.6, 0.35)) if a.n not in self._odd][:3]
                 at = st.keep(v, cam, img, err, herr, by_moves, job["round"] if job is not None else (), moved is not None)
                 if job is not None:
                     job["round"].append(v.n)
@@ -671,9 +681,9 @@ class Awareness(object):
         self.strange, self._calm, self._blindly = True, self._clock() + 60.0, 0.0
         self.note = "Little here looks like his map so far, so he goes on adding to it. Only if you took him to another place, press New map."
 
-    def _find_myself(self, img, cam, pose, stuck, back):
+    def _find_myself(self, img, cam, pose, stuck, back, own=None):
         """He is somewhere on this map and doesn't know where."""
-        v = self.stitch.look(img, back, None, stuck)
+        v = self.stitch.look(img, back, None, stuck, cam=own)
         got = self.stitch.find(v)
         if got is None:
             self.note = "He is looking for his place on this map. Drive or turn him a little, or drag his name to where he is."
@@ -2168,9 +2178,18 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                 got = (f[1], (0.0, 0.0, 0.0), e.m.stuck) if f and e.m else None
             if got:
                 out.append(got + (e.back,))
+        got = MAP.up() if MAP.up else None
+        if got:
+            still = MAP._clock() - MAP._still_since > 1.0
+            rel = (0.0, 0.0, 0.0) if still else RIDER.rel(got[1] - UP_LATE_S) if follows else None       # while he moves only if it is known where that was
+            if rel:
+                out.insert(1 if out and not out[0][3] else 0, (got[0], rel, None, False, got[2]))
         return out
     MAP.shots = shots
-    MAP.raw = lambda: [(f[1], e.m.stuck if e.m else None, e.back) for e, f in [(e, e.frame()) for e in both]
+    def above():
+        got = MAP.up() if MAP.up else None
+        return [(got[0], None, False, got[2])] if got and time.monotonic() - got[1] < 0.5 else []
+    MAP.raw = lambda: above() + [(f[1], e.m.stuck if e.m else None, e.back, None) for e, f in [(e, e.frame()) for e in both]
                        if f and f[1] is not None and (MAP._clock() - MAP._still_since > 1.0 or not e.stale(f[0]))]
     MAP.front = lambda: next((f for f in (e.frame() for e in both) if f and f[1] is not None), None)
     forget_angles()

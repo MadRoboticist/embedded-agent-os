@@ -445,7 +445,7 @@ def apply(st, got):
         for v in st.views:
             if v.n in new:
                 v.pose = tuple(float(k) for k in new[v.n])
-            elif v.cam is None:             # goes along with its neighbour
+            elif v.cam is None or stitch.which(v) == stitch.UP:     # goes along with its neighbour
                 n = min(new, key=lambda n: math.hypot(old[n][0] - old[v.n][0], old[n][1] - old[v.n][1]) + 0.5 * abs(stitch.turned(old[n][2] - old[v.n][2])))
                 v.pose = tuple(float(k) for k in stitch.add(new[n], stitch.sub(old[n], old[v.n])))
         ns, exact = [v.n for v in st.views if v.n in new], np.diag([0.01 ** -2, 0.01 ** -2, 0.004 ** -2])

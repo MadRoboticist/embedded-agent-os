@@ -592,6 +592,14 @@ _YES = re.compile(r"^(?:go|go ahead|yes|yep|yeah|do it|confirm|run it)$")
 _NO = re.compile(r"^(?:no|nope|cancel|never ?mind|don'?t)$")
 
 
+_AGAIN = re.compile(r"^(?:ok(?:ay)?,? |alright,? |now,? |so,? )*(?:(?:please )?(?:do (?:it|that)|try(?: it| that)?|go ahead|go)(?: again| now)*(?: please)?|again)$")
+
+
+def again(text):
+    """Whether that asks him to do now what he couldn't do a moment ago: "okay, do it now"."""
+    return bool(_AGAIN.match(_clean(text).rstrip(".! ").strip()))
+
+
 def answer(text):
     """True for "go", False for "cancel", None for anything else."""
     core = _TAIL.sub("", _clean(text).rstrip(".! ")).strip()

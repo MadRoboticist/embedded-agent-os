@@ -5,7 +5,8 @@ near.py knows what is close to him now, and forgets it after some minutes. This 
 It is worked out anew when photos come or the map is put right, so it always lies where the photos lie. No names, no API, no trained model.
 
 What stands somewhere can go again. A place counts as empty when later scans went through it more often than any hit it. A scan tells that only
-for the height of its beam, so a low box under the beam stays until his cameras see the floor there.
+for the height of its beam, so a low box under the beam stays until his cameras see the floor there. And where he stood himself, nothing stood:
+what was measured there before, or from that very spot, was himself, was placed wrong, or is gone.
 Python 3.6 compatible. Metres, on his map. Test: test_solid.py
 """
 import math
@@ -50,6 +51,7 @@ class Solid(object):
     def clear(self):
         self._map, self._key, self._at = None, None, -99.0
         self.cells = np.zeros((0, 3)) if np is not None else []     # x, y and how high it is at least
+        self.cubes = np.zeros((0, 3), int) if np is not None else []        # the same for looking at, see _stack()
         self._rays, self._floor = [], set()
         self.version = 0
 
@@ -102,6 +104,11 @@ class Solid(object):
                 tall = (c[:, 2] > LOW_M) & (c[:, 2] < top)
                 seen.append(np.column_stack([q[tall], c[tall, 2], np.full(int(tall.sum()), order), np.hypot(c[tall, 0], c[tall, 1])]))
                 floor.append(q[np.abs(c[:, 2]) < 0.06])
+        under = self._under(views)
+        for some in (hits, stood, seen):
+            for i, p in enumerate(some):
+                if len(p):
+                    some[i] = p[[o > under.get(k, -1) for k, o in zip(map(tuple, np.floor(p[:, :2] / CELL).astype(int).tolist()), p[:, 3].tolist())]]
         out = {}
         floor = np.concatenate(floor) if floor else np.zeros((0, 2))
         ground = {}
@@ -148,7 +155,30 @@ class Solid(object):
                     if around >= FEW and t < 2 and sum(ground.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) < around:
                         out[k] = max(out.get(k, 0.0), float(z))
         self._floor = set(k for k in ground if k not in out)
+        self.cubes = self._stack(hits, stood, seen, out)
         self.cells = np.array([[(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL, z] for k, z in sorted(out.items())]).reshape(-1, 3)
+
+    @staticmethod
+    def _under(views):
+        """Where he stood himself when photos were taken: {cell: the last of those photos}."""
+        front, back, side = simulator.shape()
+        a, b = np.meshgrid(np.arange(-side - 0.03, side + 0.04, CELL / 3), np.arange(-back - 0.03, front + 0.04, CELL / 3))
+        p, out = np.column_stack([a.ravel(), b.ravel()]), {}
+        for order, v in enumerate(views):
+            for k in set(map(tuple, np.floor(stitch.where(v.pose, -p if v.back else p) / CELL).astype(int).tolist())):
+                out[k] = order
+        return out
+
+    @staticmethod
+    def _stack(hits, stood, seen, out):
+        """For looking at: [(i, j, k)] of the cubes, CELL wide, in which something was really measured, where out says that something stands. What
+        was measured again and again falls into the same cube, so they grow together to walls and things."""
+        if not out:
+            return np.zeros((0, 3), int)
+        q = np.concatenate([p[:, :3] for p in hits + stood + seen if len(p)] + [np.array([(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL, z]).reshape(1, 3) for k, z in out.items()])
+        q = np.floor(np.column_stack([q[:, :2], np.maximum(q[:, 2] - 0.001, 0.0)]) / CELL).astype(int)
+        cubes = np.unique(q, axis=0)
+        return cubes[[(i, j) in out for i, j in cubes[:, :2].tolist()]]
 
     def _deep(self, h, bare, out, ground):
         """What a depth camera saw stand (x, y, top, which photo), and where it saw bare floor. One place is in one photo at most once or twice."""
@@ -205,9 +235,9 @@ class Solid(object):
         return [{"name": "something", "x": float(x), "y": float(y), "z": 0.0, "w": CELL, "l": CELL, "h": float(z), "turn": 0.0, "dot": True} for x, y, z in cells]
 
     def picture(self):
-        """For the page: x, y and height in centimetres, one after the other."""
+        """For the page: x, y and height in centimetres, one after the other, and the cubes: which one along x, y and up."""
         with self._lock:
-            return {"v": self.version, "cell": CELL, "at": [int(round(100 * float(q))) for c in self.cells for q in c]}
+            return {"v": self.version, "cell": CELL, "at": [int(round(100 * float(q))) for c in self.cells for q in c], "cubes": self.cubes.ravel().tolist()}
 
     def rest_of(self, t, cell=0.2):
         """A thing whose size and place are guessed: only those parts of it that nothing measured speaks against, as things for planner.py."""

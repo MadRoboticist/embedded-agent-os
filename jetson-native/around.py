@@ -393,10 +393,14 @@ class Around(object):
         return w.rider.breaks == whole or scans.match(start[0], now[0], (0.0, 0.0, 0.0), 0.2, 0.15) is not None
 
     def _past(self, w, first):
-        """How many degrees he now looks to the right of where he began, or None if he doesn't see that."""
-        for img, stuck, back in w.raw() if w.raw else []:
-            if back in first:
-                got = w.stitch.spun(first[back], w.stitch.look(img, back, None, stuck, quick=True))
+        """How many degrees he now looks to the right of where he began, or None if he doesn't see that.
+        Never more than two pictures at a time, since he steers meanwhile: of three cameras the face camera and the one behind take turns."""
+        now = {stitch.UP if s[3] else s[2]: s for s in (w.raw() if w.raw else [])}
+        self._turn_of = turn = not getattr(self, "_turn_of", False)
+        order = [False, stitch.UP if turn else True] if len(now) > 2 else [False, stitch.UP, True]
+        for img, stuck, back, cam in [now[k] for k in order if k in now]:
+            if (stitch.UP if cam else back) in first:
+                got = w.stitch.spun(first[stitch.UP if cam else back], w.stitch.look(img, back, None, stuck, quick=True, cam=cam))
                 if got and got[1] >= stitch.ALIKE:
                     return math.degrees(got[0])
         return None
@@ -429,14 +433,16 @@ class Around(object):
     @staticmethod
     def _between(w, a, b, least=20, told=None):
         """How many degrees he turned to the right between two looks, by the photos, or None. The camera in front knows better:
-        it sits above his axle, and the other one sees more of himself.
+        it sits above his axle, and the other one sees more of himself. So does his face camera, and it sees far things where the one in front
+        may look at bare floor: of these two the one counts that finds more.
         told: how far it was by what he saw on the way. What says something else is a wrong match, or his own arm before a plain wall."""
         about = (math.radians(told), 0.05 + 0.15 * abs(math.radians(told))) if told is not None else None
-        for back in (False, True):
-            got = w.stitch.spun(a[back], b[back], None, about) if back in a and back in b else None
-            if got and got[1] >= least:
-                return math.degrees(got[0])
-        return None
+        def by(cam):
+            got = w.stitch.spun(a[cam], b[cam], None, about) if a.get(cam) is not None and b.get(cam) is not None else None
+            return got if got and got[1] >= least else None
+        ahead = [g for g in (by(False), by(stitch.UP)) if g]
+        got = max(ahead, key=lambda g: g[1]) if ahead else by(True)
+        return math.degrees(got[0]) if got else None
 
 
 AROUND = None

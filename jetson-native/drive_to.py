@@ -27,6 +27,7 @@ import planner
 import robot_service
 import simulator
 import solid
+import stitch
 
 STEP_S = 0.1
 STOP_S = 0.6                # how long he goes on after a command to stop, with what it takes to notice
@@ -73,7 +74,15 @@ class DriveTo(object):
         k = solid.CELL
         for i, j in set((int(math.floor((pose[0] + r * c + f * s) / k)), int(math.floor((pose[1] - r * s + f * c) / k))) for r, f, _ in beam):
             out.append({"name": "something", "x": (i + 0.5) * k, "y": (j + 0.5) * k, "w": k, "l": k, "h": 1.0, "turn": 0.0, "dot": True, "by": "laser"})
-        return out, pose
+        return [t for t in out if not (t.get("by") in ("map", "cameras") and self._is_him(t, pose))], pose
+
+    @staticmethod
+    def _is_him(t, pose):
+        """Whether a small measured spot lies within his own outline: nothing else can stand there."""
+        front, back, side = simulator.shape()
+        r, f = stitch.sub(pose, (t["x"], t["y"], 0.0))[:2]
+        half = max(t["w"], t["l"]) / 2
+        return half < 0.15 and abs(r) < side + half and -back - half < f < front + half
 
     def _find(self, goal):
         things, pose = self._obstacles()

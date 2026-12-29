@@ -81,7 +81,7 @@ def text(views):
     first, rows = views[0].pose, []
     for i, v in enumerate(views):
         x, y, h = stitch.sub(first, v.pose)
-        rows.append("%d: %s camera, looks %d\u00b0, from %.1f, %.1f" % (i + 1, "back" if v.back else "front", round(math.degrees(h)) % 360, x, y))
+        rows.append("%d: %s camera, looks %d\u00b0, from %.1f, %.1f" % (i + 1, "back" if v.back else "upper front" if stitch.which(v) == stitch.UP else "front", round(math.degrees(h)) % 360, x, y))
     return ("Where he believes the photos were taken (may be wrong). Direction clockwise from photo 1; place in metres to the right and ahead of photo 1. "
             "The front camera sees %d\u00b0 from side to side, the back one %d\u00b0.\n" % (round(simulator.size("fov")), round(simulator.size("back_fov"))) + "\n".join(rows))
 
@@ -132,7 +132,7 @@ def _guided(a, b, spots):
                 if j not in want or d[o[0]] < want[j][1]:
                     want[j] = i, int(d[o[0]])
     pairs = np.array([(i, j) for j, (i, _) in want.items()], int).reshape(-1, 2)
-    if len(pairs) and a.back == b.back:     # what is at the same place in both photos is a part of himself
+    if len(pairs) and stitch.which(a) == stitch.which(b):     # what is at the same place in both photos is a part of himself
         pairs = pairs[np.abs(a.at[pairs[:, 0]].astype(float) - b.at[pairs[:, 1]]).max(1) > 3.0]
     if len(pairs) < HOLDS:
         return None
@@ -167,7 +167,7 @@ def measure(st, a, b, spots, turned_only=False):
     bearing = lambda lens, p: np.arctan2(*lens.rays(p.astype(float))[:, :2].T)
     turn = float(np.median(bearing(la, a.at[pairs[:, 0]]) - bearing(lb, b.at[pairs[:, 1]])))
     rel = stitch.sub(a.pose, b.pose)
-    if turned_only and a.back == b.back:
+    if turned_only and stitch.which(a) == stitch.which(b):
         got = st.spun(a, b, pairs)
         if got is not None:
             return (0.0, 0.0, got[0]), np.diag([0.04 ** -2, 0.04 ** -2, got[2] ** -2]), "landmarks"
