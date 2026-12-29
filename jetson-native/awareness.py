@@ -459,6 +459,8 @@ class Awareness(object):
         if self.like is not None and self.like["go"]:
             self._join()
             return
+        if not st.views and not self.placed():
+            self._nothing_known()
         now = self._clock()
         still, job = now - self._still_since > 1.0, self.survey
         if job is not None:
@@ -609,6 +611,9 @@ class Awareness(object):
         from what is on the map, he isn't there."""
         if self._clock() < self._calm:
             return
+        job = self.survey
+        if job is not None and set(o.n for o in self.stitch.views) <= set(job.get("round") or ()):
+            return                              # all that is on it he has seen in this round, turning on the spot: he is nowhere else
         if fits:
             if a.n not in self._odd:            # those say nothing: they may come from the other place too
                 self._missed, self._odd = [], set()
@@ -633,6 +638,12 @@ class Awareness(object):
         elif self._clock() >= self._calm and (self._odd or self._missed or False in same):
             self._odd.add(v.n)                  # from the first odd one on, until something fits again
             self._fitting(v, v, cam, False)
+
+    def _nothing_known(self):
+        """His map is empty: there is nothing on it to recognize, so where he stands now is its beginning."""
+        self.unsure = self.carried = self.strange = self.m["lost"] = False
+        self._misses, self._missed, self._odd, self._since, self._calm = 0, [], set(), None, -99.0
+        self.note, self.like, self._known_at = "", None, None
 
     def _doubt(self, v, cam, pose, back, err, herr):
         """Is he where he believes? True once that is settled: he is, he is elsewhere on this map, or he can't find out and goes on."""
@@ -1834,6 +1845,7 @@ class Awareness(object):
                     self.stitch.clear()
                 self.near.clear()
                 self.sight.keep([])
+                self._nothing_known()
             else:
                 return "Unknown action."
             self._changed = True

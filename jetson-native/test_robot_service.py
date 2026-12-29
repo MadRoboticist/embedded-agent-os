@@ -495,13 +495,44 @@ held, run_was = NoControl(), robot_service.run_command
 robot_service.run_command = lambda s, cmd, spoken=False: s.why or s.ran.append(cmd["cmd"]) or "Done."
 check("without control he says so", agent_server.robot_chat_reply(held, "turn left")[0] == held.why)
 held.why = None
-check("okay, do it now: that turn", agent_server.robot_chat_reply(held, "Okay, do it now")[0] == "Done." and held.ran == ["plan"], held.ran)
-check("only once", agent_server.robot_chat_reply(held, "do it now") == (None, None), held.ran)
+asked, model_was = [], agent_server._robot_model
+agent_server._robot_model = lambda messages, grammar, *a, **k: (asked.append(messages[-1]["content"]), says[0])[1]
+agent_server.meaning.PATH, agent_server.meaning._known = os.path.join(tempfile.mkdtemp(), "meanings.json"), None
+says = ["no"]
+check("something else is not about that", agent_server.robot_chat_reply(held, "what a nice day") == (None, None) and len(asked) == 1 and held.ran == [], asked)
+says = ["yes"]
+got = agent_server.robot_chat_reply(held, "alright then, off you go")[0]
+check("what his model guesses is asked first, and moves nothing", "turn left" in got and "cancel" in got and held.ran == [], (got, held.ran))
+check("go: that turn", agent_server.robot_chat_reply(held, "go")[0] == "Done." and held.ran == ["plan"], held.ran)
+check("only once", agent_server.robot_chat_reply(held, "alright then, off you go") == (None, None) and len(held.ran) == 1, held.ran)
+
+
+def refused(what="turn left"):
+    held.why = "No."
+    agent_server.robot_chat_reply(held, what)
+    held.why = None
+
+
+refused()
+n = len(asked)
+check("the next time these words are enough", agent_server.robot_chat_reply(held, "Alright then, off you go!")[0] == "Done." and held.ran.count("plan") == 2 and len(asked) == n, held.ran)
+refused()
 held.why = "No."
-agent_server.robot_chat_reply(held, "turn left")
+check("still no control: he says so and it stays open", agent_server.robot_chat_reply(held, "alright then, off you go")[0] == "No." and agent_server.HELD_BACK[0][0] == "turn left", agent_server.HELD_BACK)
 held.why = None
 agent_server.robot_chat_reply(held, "stop")
-check("not after a stop", agent_server.robot_chat_reply(held, "do it now") == (None, None))
+check("not after a stop", agent_server.robot_chat_reply(held, "alright then, off you go") == (None, None) and held.ran.count("plan") == 2)
+refused()
+agent_server.robot_chat_reply(held, "the cat is asleep")
+agent_server.robot_chat_reply(held, "cancel")
+refused()
+n = len(asked)
+check("cancel: these words don't mean it, and he doesn't ask again", agent_server.robot_chat_reply(held, "the cat is asleep") == (None, None) and len(asked) == n and held.ran.count("plan") == 2)
+check("rated Bad: forgotten", agent_server.meaning.wrong("alright then, off you go") and agent_server.meaning.same("turn left", "alright then, off you go", None) is None)
+refused()
+agent_server.HELD_BACK[0] = "turn left", time.monotonic() - 1
+check("nor after two minutes", agent_server.robot_chat_reply(held, "and now go on please") == (None, None) and held.ran.count("plan") == 2)
+agent_server._robot_model = model_was
 robot_service.run_command = run_was
 check("resume means nothing when not paused", agent_server.robot_chat_reply(svc, "continue") == (None, None))
 agent_server._robot_model = lambda m, g: svc.halt(by_controls=True) and "drive forward for 1 seconds"
@@ -884,5 +915,27 @@ check("look around in the chat begins a round", got[0] and "Twisty stop" in got[
 agent_server.around.AROUND.why = "No room."
 check("or he says why not", agent_server.robot_chat_reply(svc, "map this room")[0] == "No room." and agent_server.robot_chat_reply(svc, "look around", for_api=True) == (None, None))
 agent_server.around.AROUND = None
+
+# ---- a finger on the map while he turns for it
+class Turning(object):
+    on, ended = True, 0.0
+
+    def busy(self):
+        return self.on
+
+    def stop(self):
+        self.on = False
+
+    def show(self):
+        return {}
+
+
+keep_around, agent_server.around.AROUND = agent_server.around.AROUND, Turning()
+out = agent_server.his_map({"action": "go", "do": "plan", "x": 1.0, "y": 1.0})
+check("a tap on the map doesn't end the round", agent_server.around.AROUND.on and "Stop first" in out.get("error", ""), out.get("error"))
+agent_server.his_map({"action": "go", "do": "stop"})
+check("Stop does", not agent_server.around.AROUND.on)
+agent_server.around.AROUND = keep_around
+
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))
 sys.exit(1 if FAIL else 0)

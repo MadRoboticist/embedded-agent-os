@@ -55,6 +55,7 @@ import camera_set
 import exam
 import experts
 import idle_learning
+import meaning
 import memory_use
 import methods
 import training_sets
@@ -280,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             st = awareness.MAP.stitch if awareness.MAP else None
             if path == "/api/map/eye":
                 back = "back" in self.path
-                img = VISION.second.jpeg(320, 60) if back and VISION and VISION.second else VISION.get_latest_raw_jpeg(320, 60) if VISION and not back else None
+                img = (VISION.third.jpeg(320, 60) if VISION and VISION.third else None) if "face" in self.path else VISION.second.jpeg(320, 60) if back and VISION and VISION.second else VISION.get_latest_raw_jpeg(320, 60) if VISION and not back else None
             elif path == "/api/map/solid":
                 self._json(awareness.MAP.solid.picture() if awareness.MAP else {"v": 0, "cell": 0.1, "at": []})
                 return
@@ -370,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/camera":
             second = VISION.second if VISION else None
             third = VISION.third if VISION else None
-            self._json(dict(VISION.cameras() if VISION else {"cameras": [], "camera": None}, second=second.state() if second else None, third=third.state() if third else None, unused=vision_detector.unused()))
+            self._json(dict(VISION.cameras() if VISION else {"cameras": [], "camera": None}, second=second.state() if second else None, third=dict(third.state(), why=sensors.SENSORS.face_place()[1] if sensors.SENSORS and third.frame() is not None else None) if third else None, unused=vision_detector.unused()))
             return
         if path == "/api/commands":
             lis = speech.LISTENER
@@ -1188,6 +1189,8 @@ class Handler(BaseHTTPRequestHandler):
             rec["rating"] = kind
         if kind == "bad":
             rec["bad_reply"] = rec["response"]
+            if index_id == "robot_control":
+                meaning.wrong(rec["prompt"])
         if kind == "correction":
             rec["correction"] = str(data.get("correction") or "")
             if not rec["correction"].strip():
@@ -2294,20 +2297,46 @@ def robot_plan_waiting():
     return p is not None and time.monotonic() < p[1]
 
 
-HELD_BACK, HELD_BACK_S = [None], 120.0          # (what he was told to do and couldn't without control, until when "do it now" means that)
+HELD_BACK, HELD_BACK_S = [None], 120.0          # (what he was told to do and couldn't, until when a message may be about that)
 
 
-def robot_chat_reply(svc, text, for_api=False, spoken=False):
-    """Returns (reply, how), or (None, None) if the message is not for the robot."""
-    held, pending = HELD_BACK[0], ROBOT_PENDING[0]
-    if held is not None and time.monotonic() < held[1] and (pending is None or time.monotonic() >= pending[1]) and robot_language.again(text):
-        text, HELD_BACK[0] = held[0], None
-    elif (robot_language.parse(text) or {}).get("cmd") in ("halt", "estop"):
-        HELD_BACK[0] = None
+def _told(svc, text, for_api=False, spoken=False):
+    """Do that. If he can't now, a later message may ask for it again."""
     reply, how = _robot_chat_reply(svc, text, for_api, spoken)
     if how == "direct command" and reply and hasattr(svc, "why_blocked") and reply == svc.why_blocked():
         HELD_BACK[0] = text, time.monotonic() + HELD_BACK_S
     return reply, how
+
+
+def robot_chat_reply(svc, text, for_api=False, spoken=False):
+    """Returns (reply, how), or (None, None) if the message is not for the robot."""
+    held, HELD_BACK[0] = HELD_BACK[0], None
+    now, pending = time.monotonic(), ROBOT_PENDING[0]
+    if held is None or now >= held[1] or for_api:
+        return _told(svc, text, for_api, spoken)
+    cmd = (robot_language.parse(text) or {}).get("cmd")
+    if cmd is not None and cmd != "ask" or pending is not None and now < pending[1]:
+        return _told(svc, text, for_api, spoken)            # another command, or the answer to a question of his
+    svc.planning = True                     # clears the TX1 for a moment
+    motion_priority.note_motion()
+    try:
+        meant = meaning.same(held[0], text, _robot_model if cmd is None else None)      # "ask": may be an order of its own
+    except Exception as e:
+        print("[robot] what that meant: %s" % e)
+        meant = None
+    finally:
+        svc.planning = False
+    if meant == "yes":
+        return _told(svc, held[0], False, spoken)
+    if meant is None:
+        HELD_BACK[0] = held                 # about something else. What he was told may still come up
+        return _told(svc, text, for_api, spoken)
+    why = svc.why_blocked()
+    if why and not spoken:
+        HELD_BACK[0] = held[0], now + HELD_BACK_S
+        return why, "local planner"
+    ROBOT_PENDING[0] = (("again", held[0], text), time.monotonic() + ROBOT_CONFIRM_S)
+    return "Do you mean I should do this now: \"%s\"? Say \"go\" or \"cancel\", and I remember what you meant." % held[0], "local planner"
 
 
 def _robot_chat_reply(svc, text, for_api=False, spoken=False):
@@ -2315,6 +2344,11 @@ def _robot_chat_reply(svc, text, for_api=False, spoken=False):
     if pending is not None and time.monotonic() < pending[1]:
         yes = robot_language.answer(text)
         if yes is not None:
+            again = pending[0] if isinstance(pending[0], tuple) else None
+            if again:
+                meaning.learn(again[1], again[2], yes)
+                if yes:
+                    return _told(svc, again[1], False, spoken)
             if not yes:
                 if pending[0] == "way" and drive_to.DRIVE:
                     drive_to.DRIVE.stop("")
@@ -2571,7 +2605,11 @@ def his_map(data=None):
         if data.get("do") in ("around", "creep"):
             drive_to.stop()
             why = around.AROUND.start(data["do"]) if around.AROUND else "It is not running."
+        elif data.get("do") != "stop" and around.AROUND is not None and around.AROUND.busy():
+            why = "He is turning around for his map. Press Stop first, or wait until he is done."     # a finger on the map must not end that
         else:
+            if around.AROUND is not None and around.AROUND.busy():
+                print("[around] stopped with the button on the page")
             around.stop()
             why = drive_to.request(data)
         out = awareness.request()
@@ -2590,6 +2628,8 @@ def his_map(data=None):
     else:
         if data.get("action") in ("map", "clear", "pose", "restitch") and data.get("do") != "mapping":
             drive_to.stop()                 # the way was found on the map as it was
+            if around.AROUND is not None and around.AROUND.busy():
+                print("[around] stopped by a change of the map: %s %s" % (data.get("action"), data.get("do") or ""))
             around.stop()
         out = awareness.request(data)
     if drive_to.DRIVE is not None and out.get("size"):
@@ -2605,6 +2645,8 @@ def his_map(data=None):
         out["share"] = map_share.SHARE.state()
     second = VISION.second if VISION else None
     out["eyes"] = {"front": bool(VISION and VISION.fresh_frame() is not None), "back": bool(second and second.set["points"] == "back" and second.behind() is not None)}
+    if sensors.SENSORS is not None and VISION and VISION.third and VISION.third.frame() is not None:
+        out["eyes"]["up"] = sensors.SENSORS.face_place()[0]
     return out
 
 

@@ -58,26 +58,42 @@ STREAMON, STREAMOFF, S_PARM, ENUM_SIZES, ENUM_RATES = 0x40045612, 0x40045613, 0x
 UVC_QUERY, SET_CUR, GET_CUR, GET_LEN = 0xc0107521, 0x01, 0x81, 0x85
 BUFFERS = 4
 UNIT, HWMON, EMITTER = 3, 1, 2                  # its extension unit; a command to its firmware; the projector
-GETINTCAL, TABLE = 0x15, 25
+GETINTCAL, TABLE, COLOR_TABLE = 0x15, 25, 32
 ORDER = ((1920, 1080), (1280, 720), (640, 480), (848, 480), (640, 360), (424, 240), (320, 240), (480, 270), (1280, 800), (960, 540))
 
 
 # ------------------------------------------------------------- the camera
 
-def table_command():
-    """What asks its firmware for the calibration table: length, a magic number, the command and four numbers."""
-    return struct.pack("<HHIIIII", 20, 0xcdab, GETINTCAL, TABLE, 0, 0, 0)
+def table_command(which=TABLE):
+    """What asks its firmware for a calibration table: length, a magic number, the command and four numbers."""
+    return struct.pack("<HHIIIII", 20, 0xcdab, GETINTCAL, which, 0, 0, 0)
+
+
+def _table(answer, which):
+    """The table in the answer, or None if there is anything wrong with it."""
+    if len(answer) != 1024 or struct.unpack_from("<I", answer)[0] != GETINTCAL:
+        return None
+    data = answer[4:4 + min(1016, struct.unpack_from("<I", answer, 1020)[0])]
+    if len(data) < 16:
+        return None
+    _, kind, size, _, crc = struct.unpack_from("<HHIII", data)
+    return data if kind == which and 16 + size <= len(data) and zlib.crc32(data[16:16 + size]) & 0xffffffff == crc else None
+
+
+def color_of(answer):
+    """(how wide its color picture is in units of the focal length, height by width) as it was measured in the factory, or None."""
+    data = _table(answer, COLOR_TABLE)
+    if data is None or len(data) < 148:
+        return None
+    fx = struct.unpack_from("<f", data, 16)[0]          # of half the width
+    w, h = struct.unpack_from("<HH", data, 144)
+    return (2.0 / fx, h / float(w) if w and h else 9 / 16.0) if 0.5 < fx < 4 else None
 
 
 def lens_of(answer, w, h):
     """(fx, fy, cx, cy) of the depth picture of that size from the answer, or None if there is anything wrong with it."""
-    if len(answer) != 1024 or struct.unpack_from("<I", answer)[0] != GETINTCAL:
-        return None
-    data = answer[4:4 + struct.unpack_from("<I", answer, 1020)[0]]
-    if len(data) < 512 or (w, h) not in ORDER:
-        return None
-    _, kind, size, _, crc = struct.unpack_from("<HHIII", data)
-    if kind != TABLE or 16 + size > len(data) or zlib.crc32(data[16:16 + size]) & 0xffffffff != crc:
+    data = _table(answer, TABLE)
+    if data is None or len(data) < 512 or (w, h) not in ORDER:
         return None
     got = struct.unpack_from("<4f", data, 256 + 16 * ORDER.index((w, h)))
     fx, fy, cx, cy = got
@@ -156,6 +172,7 @@ class Stream(object):
         struct.pack_into("<II", b, 12, 1, int(round(self.rate)))
         self._ask(S_PARM, b)
         self.projector = self._control(EMITTER, b"\x01")
+        self.color = self._color()
         self.lens = self._lens()
         self.known = self.lens is not None
         self.lens = self.lens or usual_lens(self.w, self.h)
@@ -199,6 +216,12 @@ class Stream(object):
     def _lens(self):
         try:
             return lens_of(self._query(HWMON, GET_CUR, b"\0" * 1024), self.w, self.h) if self._control(HWMON, table_command()) else None
+        except OSError:
+            return None
+
+    def _color(self):
+        try:
+            return color_of(self._query(HWMON, GET_CUR, b"\0" * 1024)) if self._control(HWMON, table_command(COLOR_TABLE)) else None
         except OSError:
             return None
 
@@ -383,6 +406,7 @@ class Depth(object):
         self.id, self.note, self.name, self.live, self.floor, self.size = None, "", "", False, None, ""
         self._lock, self._quit, self._thread = threading.Lock(), threading.Event(), None
         self._new, self._at = None, -99.0
+        self.color = {}                         # {id: what color_of() says about it}
         self._levels, self._typed = collections.deque(maxlen=OF), None
         try:
             with open(PATH, encoding="utf-8") as f:
@@ -432,6 +456,8 @@ class Depth(object):
             return
         s = self.make(device, usb2)
         try:
+            if getattr(s, "color", None):
+                self.color[which] = s.color
             self.size = "%dx%d, %d a second%s%s%s" % (s.w, s.h, s.rate, ", on slow USB 2" if usb2 else "", "" if s.known else ", with the usual lens", "" if s.projector else ", without its dot projector")
             print("[depth] %s: %s" % (self.name, self.size))
             last = checked = self._clock()

@@ -362,6 +362,20 @@ def answers(text, heard):
     done.append(text)
 
 
+# ---- choosing the microphone
+was, speech.mics = speech.mics, lambda: [("plughw:3,0", "Speakerphone"), ("plughw:2,0", "HD Webcam C270")]
+pick = new(lambda text, heard: None)
+check("without a choice it is left to him", pick._find_mic() is None and pick.status()["mics"] == ["Speakerphone", "HD Webcam C270"] and pick.status()["pick"] == "")
+check("the camera's microphone can be chosen", pick.configure({"mic": "HD Webcam C270"})["ok"] and pick._find_mic() == ("plughw:2,0", "HD Webcam C270") and pick._other)
+check("one that isn't there can't", not pick.configure({"mic": "Other"})["ok"] and pick.pick == "HD Webcam C270")
+pick.mic = "HD Webcam C270"
+pick.keep_volume(70)
+check("remembered after a restart, with the volume that belongs to it", (new(lambda text, heard: None).pick, new(lambda text, heard: None).volume_mic) == ("HD Webcam C270", "HD Webcam C270"))
+speech.mics = lambda: [("plughw:3,0", "Speakerphone")]
+check("unplugged: another one until it is back", pick._find_mic() is None)
+pick.configure({"mic": ""})
+speech.mics = was
+
 old_find, speech.find_mic = speech.find_mic, lambda: None
 talk = new(answers)
 talk.auto = True

@@ -82,6 +82,9 @@ THINGS = [
 ]
 
 
+LENS = {}                       # "fov" and "back_fov" of the cameras that he has now, if their lens is known, see sensors.lenses()
+
+
 class Simulator(object):
     def __init__(self, clock=time.time):
         self._clock = clock
@@ -109,7 +112,7 @@ class Simulator(object):
 
     def size(self, key):
         f = [f for f in FIELDS if f[0] == key][0]
-        return self._set.get(key, f[4]) * f[3]
+        return self._set.get(key, LENS.get(key, f[4])) * f[3]
 
     def shape(self):
         """His outline: how far he reaches to the front, to the back and to a side of the middle of his big wheels.
@@ -465,7 +468,7 @@ def mount(back=False):
     axle in the direction it looks and to the right of his middle as it looks, and whether that is backward."""
     if back:
         return {"camera": size("back_camera"), "tilt": size("back_tilt"), "fov": size("back_fov"), "ahead": size("back_off"), "side": -size("back_side"), "yaw": size("back_yaw"), "lean": size("back_lean"), "bend": size("back_bend"), "back": True,
-                "known": any(size(k) != d for k, d in (("back_tilt", 0), ("back_fov", 60), ("back_yaw", 0)))}      # else it is only assumed
+                "known": any(size(k) != d for k, d in (("back_tilt", 0), ("back_fov", LENS.get("back_fov", 60)), ("back_yaw", 0)))}      # else it is only assumed
     return {"camera": size("camera"), "tilt": size("tilt"), "fov": size("fov"), "ahead": camera_ahead(), "side": size("cam_side"), "yaw": size("yaw"), "lean": size("lean"), "bend": size("bend"), "back": False}
 
 

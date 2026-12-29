@@ -226,21 +226,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-training #sendRow, body.phone-tab-training .right > .small { display: none !important; }
   body.phone-tab-training #trainMonitor { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 
-  /* Controls tab: status, detector actions and robot panel. */
-  /* One scroller for the whole tab. display:contents lets the video and the tab bar stick
-     to the top of it while the status, robot panel and settings scroll underneath. */
-  body.phone-tab-controls .wrap { overflow-y: auto; -webkit-overflow-scrolling: touch; padding-top: 0; }
-  body.phone-tab-controls .left { display: contents; }
-  body.phone-tab-controls .left > * { flex: 0 0 auto; }
-  body.phone-tab-controls .video { position: sticky; top: 0; z-index: 7; border-radius: 0; }
-  body.phone-tab-controls .phonetabs { position: sticky; top: 28vh; z-index: 7; margin: 0; }
-  body.phone-tab-controls #voiceLine { display: none !important; }
-  body.phone-tab-controls #robotPanel { margin: 0; }
-  body.phone-tab-controls #trainMonitor { display: none !important; }
-  body.phone-tab-controls .right { flex: 0 0 auto; overflow: visible; }
-  body.phone-tab-controls #chat, body.phone-tab-controls #sendRow, body.phone-tab-controls #talkHead, body.phone-tab-controls .right > .chatdrawer { display: none !important; }
-  body.phone-tab-controls .right .chatdrawer { max-height: none; }
-
   /* Settings tab: like Training, one panel that scrolls below the video and the tabs. */
   body.phone-tab-settings #voiceLine,
   body.phone-tab-settings .right > :not(#settings) { display: none !important; }
@@ -289,9 +274,6 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 /* Robot base: E-stop is in the top bar on every tab; the panel is under the status pills. */
 #estopBtn { background: #c62828; border-color: #ff8a80; color: #fff; font-weight: 700; padding: 6px 16px; }
 #estopBtn.latched { background: #fff; color: #c62828; }
-#robotPanel { margin-top: 8px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
-#robotMsg.err { color: #ff8a80; font-weight: 600; }
-#robotCtl { display: grid; grid-template-columns: 3fr 2fr; gap: 10px 14px; max-width: 460px; margin: 8px auto 0 auto; align-items: center; }
 .stick { position: relative; width: 100%; max-width: 190px; aspect-ratio: 1; margin: 0 auto; border-radius: 50%; border: 2px solid #3b4754; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; box-sizing: border-box;
   background: linear-gradient(#2c3642, #2c3642) 50% 50% / 1px 84% no-repeat, linear-gradient(#2c3642, #2c3642) 50% 50% / 84% 1px no-repeat, #0d1014; }
 @supports not (aspect-ratio: 1) { .stick { height: 190px; width: 190px; } }
@@ -300,10 +282,7 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 .stick.on b { background: #1f6feb; }
 .stick.off { opacity: .45; cursor: default; }
 .stick .hint { width: 14%; height: 14%; margin: -7% 0 0 -7%; border: 2px solid #f0a030; box-sizing: border-box; display: none; z-index: 1; }
-button.stop { grid-column: 1 / 3; }
 button.step { flex: 0 0 auto; min-width: 40px; }
-#robotArms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
-#robotArms .small { grid-column: 1 / 3; text-align: center; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
 #settings, #sim, #peoplePane { display: none; }
@@ -341,7 +320,7 @@ body.full #topBar .topTitle, body.full #helpBtn, body.full #simBtn, body.full #e
 @media (max-width: 719px) and (orientation: portrait) {
   body.full #phoneTabs { position: fixed; left: 0; right: 0; top: auto; bottom: 0; z-index: 51; margin: 0; border-radius: 0; }
 }
-body.driving #mapWay { bottom: 226px; }
+body.driving #mapWay { bottom: 270px; }
 @media (orientation: portrait) { body.driving #view:not(.map) .video-stage { align-self: flex-start; margin-top: 44px; } }
 #mapDriveBtn { position: absolute; left: 8px; top: 8px; z-index: 5; padding: 6px 14px; background: rgba(18,22,27,.82); }
 .video.map #mapDriveBtn { top: 44px; }
@@ -358,9 +337,10 @@ body.driving #mapWay { bottom: 226px; }
 #mapDrive .small { color: #e6edf3; text-shadow: 0 0 4px #000, 0 0 2px #000; }
 #mapDrive .small.err { color: #ff9b9b; }
 #mapDriveArms button { height: 44px; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-#mapDriveMsg { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
-#mapDriveGet { flex: 1 0 100%; display: flex; justify-content: center; gap: 8px; }
-#mapDriveGet:empty { display: none; }
+#mapDriveSay { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
+#mapDriveGet { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 8px; }
+#mapDriveGet button:disabled { display: none; }
+#stickRange { padding: 4px 2px; font-size: 13px; width: 116px; margin: 2px 0; }
 @media (orientation: landscape) {
   body.full #phoneTabs { display: none; }
   body.driving #view.map #simView, body.driving #view:not(.map) .video-stage { position: absolute; left: 196px; right: 196px; top: 0; bottom: 0; }
@@ -377,8 +357,8 @@ body.driving #mapWay { bottom: 226px; }
   body.driving #mapDriveSpeed { right: 8px; width: 180px; bottom: 8px; }
   body.driving #mapDriveSpeed > div { display: inline-block; }
   body.driving #mapDriveArms { right: 8px; width: 180px; top: 6px; grid-template-columns: 1fr 1fr; }
-  body.driving #mapDriveMsg { left: 200px; right: 200px; bottom: 44px; }
-  body.driving #view.map #mapDriveMsg { left: calc(212px + 18%); }
+  body.driving #mapDriveSay { left: 200px; right: 200px; bottom: 44px; }
+  body.driving #view.map #mapDriveSay { left: calc(212px + 18%); }
   body.driving #mapDriveGet { left: 8px; width: 180px; top: 46px; }
 }
 @media (orientation: landscape) and (max-height: 330px) {
@@ -402,7 +382,9 @@ body.driving #mapWay { bottom: 226px; }
 #mapList button { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; margin-top: 4px; padding: 8px 10px; }
 #mapList button span:last-child { color: #9aa7b4; text-align: right; }
 #simViews { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; }
-#simEyes { position: absolute; right: 8px; top: 8px; padding: 1px 6px; background: rgba(13,16,20,.75); border-radius: 6px; }
+#simEyes button { position: absolute; padding: 0; margin: 0; background: none; border: 1px solid #2c3642; border-radius: 0; }
+#simEyes span { position: absolute; right: 0; top: 0; padding: 0 5px; font-size: 11px; color: #c9d1d9; background: rgba(13,16,20,.75); }
+#simEyes p { position: absolute; right: 8px; top: 8px; margin: 0; }
 #help { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; }
 body.help-open #help { display: block; }
 body.help-open .wrap { display: none; }
@@ -469,10 +451,6 @@ body.help-open .wrap { display: none; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
 #speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
-#robotArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-@media (max-width: 719px) {
-  body.phone-tab-chat #robotPanel, body.phone-tab-training #robotPanel, body.phone-tab-people #robotPanel, body.phone-tab-sim #robotPanel, body.phone-tab-settings #robotPanel { display: none; }
-}
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div id="sleepBar"><span id="sleepText"></span><button class="mini good" id="wakeBtn" onclick="sleepSet(false)">Wake up</button></div>
@@ -509,21 +487,29 @@ body.help-open .wrap { display: none; }
     <div id="simView">
       <canvas id="simCanvas"></canvas>
       <div id="mapTags"></div>
-      <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">From above</button><button class="mini" data-v="eyes">His camera</button></div>
-      <span class="small" id="simEyes">His camera</span>
+      <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">From above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">His cameras</button></div>
+      <div id="simEyes"></div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
     <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
     <div id="mapDrive">
       <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
       <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
+        <div><select id="stickRange" aria-label="How far the stick goes" title="What the wheels get with the stick pushed all the way" onchange="stickRangeSet(this.value)"><option value="100">Stick 0–100%</option><option value="50">Stick 0–50%</option><option value="25">Stick 0–25%</option></select></div>
         <button class="mini bad" id="mapDriveStop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button></div>
       <div id="mapDriveArms">
         <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="up" aria-label="Left arm up">&#9650;</button><button class="hold" data-arm="left" data-v="down" aria-label="Left arm down">&#9660;</button>
         <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="up" aria-label="Right arm up">&#9650;</button><button class="hold" data-arm="right" data-v="down" aria-label="Right arm down">&#9660;</button>
       </div>
-      <div id="mapDriveGet"></div>
-      <div class="small" id="mapDriveMsg"></div>
+      <div id="mapDriveGet">
+      <span class="pill" id="robotPill">...</span>
+      <button class="mini good" id="robotFindBtn" onclick="robotFind()" style="display:none">Reconnect</button>
+      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button>
+      <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
+      <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
+      <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
+      </div>
+      <div class="small" id="mapDriveSay"><div id="mapDriveMsg"></div><div id="robotReal" style="display:none"></div></div>
     </div>
     <button class="mini" id="marksOff" style="display:none;" onclick="clearOverlay()">Clear marks</button>
     <span id="simBadge">Simulator</span>
@@ -532,69 +518,10 @@ body.help-open .wrap { display: none; }
   </div>
   <div class="phonetabs" id="phoneTabs" role="tablist">
     <button type="button" class="phonetab" id="tabChat" role="tab" onclick="viewGrow(false); setPhoneTab('chat')">Chat</button>
-    <button type="button" class="phonetab" id="tabControls" role="tab" onclick="viewGrow(false); setPhoneTab('controls')">Controls</button>
     <button type="button" class="phonetab" id="tabSim" role="tab" onclick="viewGrow(false); setPhoneTab('sim')">Map</button>
     <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="viewGrow(false); setPhoneTab('training')">Training</button>
     <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="viewGrow(false); setPhoneTab('people')">People</button>
     <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="viewGrow(false); setPhoneTab('settings')">Settings</button>
-  </div>
-  <div id="robotPanel">
-    <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
-      
-      <span class="pill" id="robotPill">...</span>
-      <button class="mini good" id="robotFindBtn" onclick="robotFind()" style="display:none">Reconnect</button>
-      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button>
-      <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
-      <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
-      <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
-    </div>
-    <div class="small" id="robotMsg"></div>
-    
-    
-    
-    
-    <div id="robotCtl">
-      <div class="stick" id="robotStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
-      <div id="robotArms" title="Same directions as the Xbox right stick">
-        <span class="small">Left arm</span>
-        <button class="hold" data-arm="left" data-v="up" title="Up (right stick left)">&#9650;</button>
-        <button class="hold" data-arm="left" data-v="down" title="Down (right stick right)">&#9660;</button>
-        <span class="small">Right arm</span>
-        <button class="hold" data-arm="right" data-v="up" title="Up (right stick up)">&#9650;</button>
-        <button class="hold" data-arm="right" data-v="down" title="Down (right stick down)">&#9660;</button>
-        <button class="stop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button>
-      </div>
-      <div class="robotSlide" title="Like the speed dial on his own joystick: how fast he goes with the stick all the way out. For this stick and when he drives himself.">
-        <label class="small" for="robotDial">Speed <span id="robotDialNum">0 / 14</span></label>
-        <button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button>
-        <input id="robotDial" type="range" min="0" max="14" step="1" value="0" oninput="robotDialDrag()" onchange="robotDialSet()">
-        <button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button>
-      </div>
-      <div class="robotSlide small" id="robotReal" style="display:none"></div>
-      <div class="robotSlide small" id="robotPull" style="display:none"></div>
-      
-      
-      
-      <div class="robotSlide" id="robotRecRow" style="display:none">
-        <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving</label>
-        <span class="small" id="robotRecInfo"></span>
-      </div>
-      <div class="robotSlide" id="robotSugRow" style="display:none">
-        <label class="small" style="flex:1 1 auto" title="While you drive he says what he would do. He never acts on it."><input type="checkbox" id="robotSug" onchange="robotSuggest(this)" style="width:auto; height:auto; vertical-align:middle"> Show what he would do</label>
-        <span class="small" id="robotSugInfo"></span>
-      </div>
-    </div>
-    <details class="fold" id="wheelLog" ontoggle="wheelLogLoad()"><summary><strong>He doesn’t respond?</strong><span class="sum"></span></summary><div class="in">
-<div class="row" style="margin:0 0 6px;"><button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button><button type="button" class="q" aria-label="What is this?" data-h="If he is connected but doesn’t drive. Starts a new session with the wheelbase and takes about 3 seconds. Nothing else restarts.">?</button></div>
-      <div class="small" id="robotPads"></div>
-      <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
-      <div class="subhead">Wheelbase log <button type="button" class="q" aria-label="What is this?" data-h="Look here before a restart when he doesn’t respond. The first line is how it is now.">?</button></div>
-      <pre class="small" id="wheelSleep" style="white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; padding:8px; background:#0d1014; border-radius:6px; user-select:text;"></pre>
-      <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
-      <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
-      <button class="mini" type="button" id="wheelLogCopy" onclick="wheelLogCopy()">Copy all of it</button>
-</div></details>
-    <div class="links"><button class="link" onclick="openSet('setDrive')">Arm power and creep speeds</button></div>
   </div>
 </div>
 <div class="right">
@@ -793,6 +720,7 @@ body.help-open .wrap { display: none; }
 <div class="small" id="speechNone">Plug in a USB speakerphone or microphone, or a USB camera that has one, to talk to him.</div>
       <div id="speechRow" style="display:none">
         <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
+        <div class="setrow" id="speechMicRow" style="display:none"><label for="speechMic">Listens with <button type="button" class="q" aria-label="What is this?" data-h="Talk to him and watch the bar and the words below to compare them. A chosen one that is unplugged is replaced by another until it is back">?</button></label><select id="speechMic" onchange="this.blur(); speechSet({mic: this.value})"></select></div>
         <div class="setrow"><label for="speechWake">Wake word <button type="button" class="q" aria-label="What is this?" data-h="What he answers to">?</button></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
         <div class="setrow"><label for="speechTake">Control phrase <button type="button" class="q" aria-label="What is this?" data-h="Say it after the wake word to give him control of the base">?</button></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
         <div class="setrow"><label for="speechChat">Chat mode <button type="button" class="q" aria-label="What is this?" data-h="Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes">?</button></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
@@ -843,10 +771,19 @@ body.help-open .wrap { display: none; }
       </div>
 </div></details>
 <details class="fold" id="setDrive"><summary><strong>Driving and arms</strong><span class="sum"></span></summary><div class="in">
+      <div class="robotSlide" id="robotRecRow" style="display:none">
+        <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving</label>
+        <span class="small" id="robotRecInfo"></span>
+      </div>
+      <div class="robotSlide" id="robotSugRow" style="display:none">
+        <label class="small" style="flex:1 1 auto" title="While you drive he says what he would do. He never acts on it."><input type="checkbox" id="robotSug" onchange="robotSuggest(this)" style="width:auto; height:auto; vertical-align:middle"> Show what he would do</label>
+        <span class="small" id="robotSugInfo"></span>
+      </div>
+      <div class="small" id="robotPull" style="display:none"></div>
 <div class="subhead">Arms <button type="button" class="q" aria-label="What is this?" data-h="How strongly the arms move. Down is lower, because the weight of the arm helps. Used by the arm buttons, Robolink, chat commands and the Xbox stick.">?</button></div>
 <div class="robotSlide">
         <label class="small" for="robotArmPower">Arms up <span id="robotArmPct">50%</span></label>
-        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet({percent: +this.value})">
+        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet({percent: +this.value})">
       </div>
 <div class="robotSlide">
         <label class="small" for="robotArmDown">Arms down <span id="robotArmDownPct">30%</span></label>
@@ -861,11 +798,22 @@ body.help-open .wrap { display: none; }
         <div class="row" style="flex-wrap:wrap;"><button class="mini" id="mapCreep" onclick="mapPost({action: 'go', do: 'creep'})">Let him find them</button><button class="mini" id="mapCreepReset" onclick="mapPost({action: 'creep', reset: true})">Use what he found</button></div>
       <div class="small" id="mapCreepNote" style="margin:4px 0 0;"></div>
 </div></details>
+<details class="fold" id="wheelLog" ontoggle="wheelLogLoad()"><summary><strong>He doesn’t respond?</strong><span class="sum"></span></summary><div class="in">
+<div class="row" style="margin:0 0 6px;"><button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button><button type="button" class="q" aria-label="What is this?" data-h="If he is connected but doesn’t drive. Starts a new session with the wheelbase and takes about 3 seconds. Nothing else restarts.">?</button></div>
+      <div class="small" id="robotPads"></div>
+      <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
+      <div class="subhead">Wheelbase log <button type="button" class="q" aria-label="What is this?" data-h="Look here before a restart when he doesn’t respond. The first line is how it is now.">?</button></div>
+      <pre class="small" id="wheelSleep" style="white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; padding:8px; background:#0d1014; border-radius:6px; user-select:text;"></pre>
+      <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
+      <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
+      <button class="mini" type="button" id="wheelLogCopy" onclick="wheelLogCopy()">Copy all of it</button>
+</div></details>
 <details class="fold" id="setSensors"><summary><strong>Cameras and sensors</strong><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:0 0 6px;"><button class="mini good" onclick="placeOpen(true)">Place them on him</button><button type="button" class="q" aria-label="What is this?" data-h="Add a camera or sensor, or set where each one sits on him and where it points.">?</button></div>
 <div class="setrow" id="cameraRow"><label for="cameraPick">Front camera</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
+<div class="setrow" id="thirdRow" style="display:none;"><label for="thirdPick">Face camera<span class="small" id="thirdNote"></span></label><select id="thirdPick" onchange="thirdSet(this.value)"></select></div>
 <div id="secondRows" style="display:none;">
-        <div class="setrow"><label for="secondPick">Second camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
+        <div class="setrow"><label for="secondPick">Back camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
         <div class="setrow"><label for="secondBack">It looks backward <button type="button" class="q" aria-label="What is this?" data-h="Then he uses it to measure his moves and what is behind him. Untick it while it points anywhere else">?</button></label><input type="checkbox" id="secondBack" onchange="secondSet({points: this.checked ? 'back' : ''})"></div>
         <div class="setrow"><label for="secondFlip">Turn its picture upside down</label><input type="checkbox" id="secondFlip" onchange="secondSet({flip: this.checked})"></div>
       </div>
@@ -1415,7 +1363,7 @@ function cameraLoad() {
   if (agentStopped || document.hidden) return;
   fetch('/api/camera').then(function(r) { return r.json(); }).then(function(s) {
     var sig = JSON.stringify(s), pick = document.getElementById('cameraPick');
-    if (sig === cameraSig || document.activeElement === pick || document.activeElement === document.getElementById('secondPick')) return;
+    if (sig === cameraSig || document.activeElement === pick || document.activeElement === document.getElementById('secondPick') || document.activeElement === document.getElementById('thirdPick')) return;
     cameraSig = sig;
     secondShow(s);
     pick.innerHTML = '';
@@ -1441,6 +1389,7 @@ function secondShow(s) {
   var c = s.second, pick = document.getElementById('secondPick'), others = s.cameras.filter(function(x) { return x.id !== s.camera && !(s.third && s.third.camera === x.id); });
   document.getElementById('secondRows').style.display = c && (others.length || c.live) ? '' : 'none';
   simBehind = !!(c && c.points === 'back');
+  thirdShow(s);
   if (!c) return;
   pick.innerHTML = '';
   [{id: 'auto', name: 'Whichever is there'}].concat(others, [{id: 'off', name: 'Off'}]).forEach(function(x) {
@@ -1455,6 +1404,24 @@ function secondShow(s) {
   viewShow();
 }
 var simBehind = false;
+function thirdShow(s) {
+  var t = s.third, pick = document.getElementById('thirdPick'), on = t && t.camera !== 'off', some = s.cameras.filter(function(x) { return x.id !== s.camera && !(s.second && s.second.using === x.id); });
+  document.getElementById('thirdRow').style.display = t && (on || some.length) ? '' : 'none';
+  if (!t) return;
+  pick.innerHTML = '';
+  if (on && !some.some(function(x) { return x.id === t.camera; })) some.push({id: t.camera, name: 'Not connected'});
+  some.concat([{id: 'off', name: 'Off'}]).forEach(function(x) {
+    var o = document.createElement('option');
+    o.value = x.id; o.innerText = x.name; o.selected = x.id === t.camera;
+    pick.appendChild(o);
+  });
+  document.getElementById('thirdNote').innerText = !on ? 'Looks ahead, at faces' : !t.live ? t.error || 'No picture yet' : t.why || 'Working, and used for the map';
+}
+function thirdSet(v) {
+  document.getElementById('thirdPick').blur();
+  postJSON('/api/sensors', v === 'off' ? {action: 'remove', id: 'up'} : {action: 'add', id: 'up', camera: v}).then(function(res) { if (res.error) alert(res.error); }).catch(function(e) { alert('Could not change the camera: ' + e); })
+    .then(function() { cameraSig = ''; cameraLoad(); });
+}
 function secondSet(v) {
   document.getElementById('secondPick').blur();
   postJSON('/api/camera', {second: v}).then(function(res) { if (!res.ok) alert(res.error); }).catch(function(e) { alert('Could not change the camera: ' + e); })
@@ -4049,18 +4016,18 @@ var phoneTabCurrent = 'chat';
 function storedPhoneTab() {
   try {
     var v = localStorage.getItem(PHONE_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'controls' || v === 'people' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setPhoneTab(tab, save) {
-  if (tab !== 'training' && tab !== 'controls' && tab !== 'people' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   if (typeof robotHolds === 'object') robotStopHold();        // a stick that is not on the screen can't be held
   phoneTabCurrent = tab;
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-controls ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
   b.className = (cls + 'phone-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'tabChat', training: 'tabTraining', controls: 'tabControls', people: 'tabPeople', sim: 'tabSim', settings: 'tabSettings'};
+  var ids = {chat: 'tabChat', training: 'tabTraining', people: 'tabPeople', sim: 'tabSim', settings: 'tabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -4147,15 +4114,12 @@ var ROBOT_BTNS = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'View', 'Share', 'Menu', 'Guid
 function robotMsg(text, isErr) {
   if (!isErr && Date.now() < robotErrUntil) return;
   if (isErr) robotErrUntil = Date.now() + 6000;
-  var el = document.getElementById('robotMsg');
-  el.innerText = text || '';
-  el.className = 'small' + (isErr ? ' err' : '');
-  el = document.getElementById('mapDriveMsg');
+  var el = document.getElementById('mapDriveMsg');
   el.innerText = text || '';
   el.className = 'small' + (isErr ? ' err' : '');
 }
-var ROBOT_HOLDS = '#robotPanel button.hold, #mapDrive button.hold';
-// The same controls as on the Controls tab, over the picture, from any tab.
+var ROBOT_HOLDS = '#mapDrive button.hold';
+// The controls over the picture, from any tab.
 function mapDriveShow(on) {
   var btn = document.getElementById('mapDriveBtn'), is = document.body.classList.contains('driving');
   if (on === undefined) on = !is;
@@ -4166,20 +4130,6 @@ function mapDriveShow(on) {
   if (on) viewGrow(true);
   viewFit();
 }
-// Taking control and the like, as on the Controls tab: only what can be done now.
-function mapDriveGet() {
-  var box = document.getElementById('mapDriveGet'), now = ['robotFindBtn', 'robotArmBtn', 'robotResumeBtn', 'robotClearBtn'].filter(function(id) {
-    var b = document.getElementById(id);
-    return !b.disabled && b.style.display !== 'none';
-  });
-  if (box.getAttribute('data-is') === now.join()) return;
-  box.setAttribute('data-is', now.join()); box.innerHTML = '';
-  now.forEach(function(id) {
-    var of = document.getElementById(id), b = document.createElement('button');
-    b.type = 'button'; b.className = of.className; b.innerText = of.innerText || of.textContent; b.onclick = function() { of.click(); };
-    box.appendChild(b);
-  });
-}
 function robotPost(action, body) {
   return postJSON('/api/robot/' + action, body || {}).then(function(res) {
     if (!res.ok) robotMsg(res.error || 'Failed', true);
@@ -4187,11 +4137,9 @@ function robotPost(action, body) {
   });
 }
 function robotStickOff(off) {
-  ['robotStick', 'mapStick'].forEach(function(id) {
-    var el = document.getElementById(id);
-    if (off && el.letGo) el.letGo();
-    el.className = 'stick' + (off ? ' off' : / on/.test(el.className) ? ' on' : '');
-  });
+  var el = document.getElementById('mapStick');
+  if (off && el.letGo) el.letGo();
+  el.className = 'stick' + (off ? ' off' : / on/.test(el.className) ? ' on' : '');
 }
 function robotEstop() {
   robotStopHold();
@@ -4218,19 +4166,22 @@ function robotArmPowerSet(v) {
   var done = function() { robotArmPowerBusy = false; };
   robotPost('arm_power', v).then(done, function() { robotOffline(); done(); });
 }
-var robotDialBusy = false;   // the slider is being moved or saved, so polls must not reset it
-function robotDialShow(v) { document.getElementById('mapDialNum').innerText = 'Speed ' + v; document.getElementById('robotDialNum').innerText = v + ' / 14'; }
-function robotDialDrag() { robotDialBusy = true; robotDialShow(document.getElementById('robotDial').value); }
+var robotDialBusy = false, robotDial = 0;   // busy: it is being saved, so polls must not reset it
+function robotDialShow(v) { robotDial = +v || 0; document.getElementById('mapDialNum').innerText = 'Speed ' + robotDial; }
 function robotDialStep(by) {
-  var d = document.getElementById('robotDial');
-  d.value = +d.value + by;
-  robotDialShow(d.value);
-  robotDialSet();
-}
-function robotDialSet() {
   var done = function() { robotDialBusy = false; return robotPoll(); };
+  robotDialShow(Math.max(0, Math.min(14, robotDial + by)));
   robotDialBusy = true;
-  robotPost('dial', {dial: +document.getElementById('robotDial').value}).then(done, function() { robotOffline(); done(); });
+  robotPost('dial', {dial: robotDial}).then(done, function() { robotOffline(); done(); });
+}
+// How much of the stick's way the wheels get when it is pushed all the way out: 1, 0.5 or 0.25. For this phone or computer only.
+var stickRange = 1;
+function stickRangeSet(v) {
+  v = [100, 50, 25].indexOf(+v) >= 0 ? +v : 100;
+  robotStopHold();
+  stickRange = v / 100;
+  document.getElementById('stickRange').value = String(v);
+  try { localStorage.setItem('stickRange', String(v)); } catch (e) {}
 }
 function robotFind() {
   var b = document.getElementById('robotFindBtn');
@@ -4254,7 +4205,6 @@ function robotStale() {
   document.getElementById('robotPads').innerText = '';
   robotStickOff(true);
   [].forEach.call(document.querySelectorAll(ROBOT_HOLDS + ', #robotArmBtn, #robotReleaseBtn, #wheelWake'), function(b) { b.disabled = true; });
-  mapDriveGet();
   robotErrUntil = 0;
   robotMsg('Nothing heard from him for ' + s + ' s, so this is not how he is now. This page keeps trying. If it stays like this, check the Wi-Fi and close other tabs of this page.', true);
 }
@@ -4267,9 +4217,8 @@ function renderRobot(s) {
   if (robotOld) { robotOld = false; robotErrUntil = 0; }
   var st = s.stat || {};
   var pill = document.getElementById('robotPill');
-  var panel = document.getElementById('robotPanel');
   var off = s.link === 'disabled';
-  panel.style.display = off ? 'none' : '';
+  document.getElementById('mapDriveBtn').style.display = off ? 'none' : '';
   document.getElementById('estopBtn').style.display = off ? 'none' : '';
   if (off) return;
   var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? (s.agent_paused ? 'you have control' : 'agent in control')
@@ -4283,7 +4232,6 @@ function renderRobot(s) {
   document.getElementById('wheelWake').disabled = !s.fresh || !(st.fw >= 12);
   document.getElementById('robotArmBtn').disabled = !s.fresh || !!st.estop || !!st.autonomy;
   document.getElementById('robotReleaseBtn').disabled = !st.autonomy;
-  mapDriveGet();
   var rec = s.record;
   document.getElementById('robotRecRow').style.display = document.getElementById('robotSugRow').style.display = rec ? '' : 'none';
   if (rec) {
@@ -4293,7 +4241,7 @@ function renderRobot(s) {
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
       : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : sg.how === 'shock' ? ', because he bumped into something here' : ''))
       + (rec.suggest && rec.reflexes ? ' \u00b7 reflexes: ' + (rec.reflexes.in_use ? 'in use' : 'not good enough yet') + ', learned from ' + rec.reflexes.moments + ' moments' + (rec.reflexes.asked ? ', on test drives he reacted at once ' + rec.reflexes.fired + ' of ' + rec.reflexes.asked + ' times, ' + rec.reflexes.right + ' right' : '') : '');
-    document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, press Wake wheelbase above.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
+    document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }
   if (!robotArmPowerBusy && s.arm_power) {
@@ -4304,17 +4252,16 @@ function renderRobot(s) {
   }
   document.getElementById('robotArmOld').style.display = s.stat && !s.stat.arm_down ? '' : 'none';
   if (!robotDialBusy) {
-    document.getElementById('robotDial').value = s.dial;
     robotDialShow(s.dial);
   }
   var pad = document.querySelectorAll(ROBOT_HOLDS);
   for (var i = 0; i < pad.length; i++) pad[i].disabled = !!s.blocked;
   robotStickOff(!!s.drive_blocked);
-  ['robotStick', 'mapStick'].forEach(function(id) { stickHint(document.getElementById(id), rec && rec.suggest && (rec.suggestion || {}).aim); });
+  stickHint(document.getElementById('mapStick'), rec && rec.suggest && (rec.suggestion || {}).aim);
   var pull = s.steering && s.steering.forward.pull, line = document.getElementById('robotPull');
   line.style.display = pull === null || pull === undefined ? 'none' : '';
   if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
-  robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or press Wake wheelbase on the Controls tab.' : s.note)) + (s.training_hold ? ' | training on hold' : ''));
+  robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : s.note)) + (s.training_hold ? ' | training on hold' : ''));
   padShow(s.controllers);
   robotRealShow(s, st);
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
@@ -4446,7 +4393,7 @@ function stickMake(el, begin, end) {
   var held = null, keys = {}, KEYS = {ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
   var show = function(f, r) {
     var k = 0.06, one = function(v) { return Math.abs(v) < k ? 0 : (v - (v > 0 ? k : -k)) / (1 - k); };       // a finger never is quite in the middle
-    el.push = [Math.round(one(f) * 100) / 100, Math.round(one(r) * 100) / 100];
+    el.push = [Math.round(one(f) * stickRange * 100) / 100, Math.round(one(r) * stickRange * 100) / 100];
     el.querySelector('b').style.transform = 'translate(' + r * 82 + '%, ' + -f * 82 + '%)';
   };
   var at = function(e) {
@@ -4490,12 +4437,12 @@ function stickMake(el, begin, end) {
 function stickHint(el, aim) {
   var h = el.querySelector('.hint');
   h.style.display = aim ? 'block' : 'none';
-  if (aim) { h.style.left = 50 + aim[1] * 31 + '%'; h.style.top = 50 - aim[0] * 31 + '%'; }
+  var at = function(v) { return Math.max(-1, Math.min(1, v / stickRange)) * 31; };
+  if (aim) { h.style.left = 50 + at(aim[1]) + '%'; h.style.top = 50 - at(aim[0]) + '%'; }
 }
 (function() {
-  ['robotStick', 'mapStick'].forEach(function(name) { stickMake(document.getElementById(name), function(id, el) {
-    robotStartHold(el, id);
-  }, robotStopHold); });
+  stickMake(document.getElementById('mapStick'), function(id, el) { robotStartHold(el, id); }, robotStopHold);
+  try { stickRangeSet(localStorage.getItem('stickRange') || 100); } catch (e) {}
   var pad = document.querySelectorAll(ROBOT_HOLDS);
   for (var i = 0; i < pad.length; i++) {
     pad[i].addEventListener('pointerdown', function(e) { e.preventDefault(); robotStartHold(this, e.pointerId); });
@@ -4645,6 +4592,20 @@ function sayShow(v) {
   document.getElementById('sayTest').style.display = sayReady ? '' : 'none';
   document.getElementById('sayInfo').innerText = v.getting ? 'Downloading. ' + v.getting : v.tested || v.note || (v.ready ? '' : 'Not on him yet. It is a download of about 100 MB, once.');
 }
+var speechMicSig = '';
+function speechMics(s) {
+  var pick = document.getElementById('speechMic'), all = (s.mics || []).filter(function(m, n, l) { return l.indexOf(m) === n; }), sig = JSON.stringify([all, s.pick, s.mic]);
+  document.getElementById('speechMicRow').style.display = all.length > 1 || s.pick ? '' : 'none';
+  if (sig === speechMicSig || document.activeElement === pick) return;
+  speechMicSig = sig; pick.innerHTML = '';
+  if (s.pick && all.indexOf(s.pick) < 0) all.push(s.pick);
+  [''].concat(all).forEach(function(m) {
+    var o = document.createElement('option');
+    o.value = m; o.selected = m === (s.pick || '');
+    o.innerText = !m ? 'Whichever fits best' + (s.pick ? '' : ' (' + s.mic + ')') : m + (s.mics.indexOf(m) < 0 ? ' (not connected)' : '');
+    pick.appendChild(o);
+  });
+}
 function speechPoll() {
   if (agentStopped) return;
   fetch('/api/speech/status').then(function(r) { return r.json(); }).then(function(s) {
@@ -4658,6 +4619,7 @@ function speechPoll() {
     document.getElementById('speechOn').checked = s.on;
     document.getElementById('speechCheck').checked = !s.auto;
     document.getElementById('speechChat').checked = !!s.chat;
+    speechMics(s);
     var wake = document.getElementById('speechWake');
     if (document.activeElement !== wake) wake.value = s.wake;
     var take = document.getElementById('speechTake');
@@ -5551,11 +5513,12 @@ function senseImage(name, url, done) {
   img.src = url;
 }
 // The pyramid from a camera to where its picture hangs, for the size of that picture.
-function senseCone(size, back, img) {
+function senseCone(size, back, img, up) {        // up: how the face camera sits
+  if (up) size = {tilt: up.tilt, fov: up.fov, cam_side: up.side, cam_ahead: up.ahead, camera: up.camera};
   var pre = back ? 'back_' : '', t = size[pre + 'tilt'] * Math.PI / 180, half = Math.tan(size[pre + 'fov'] * Math.PI / 360), tall = half * img.height / img.width, far = 1.25, side = back ? -1 : 1;
   var eye = [back ? size.back_side : size.cam_side, side * (back ? size.back_off : size.cam_ahead), size[pre + 'camera']];
   function at(a, b) { return [eye[0] + side * a * far, eye[1] + side * (Math.cos(t) - b * Math.sin(t)) * far, eye[2] + (-Math.sin(t) - b * Math.cos(t)) * far]; }
-  var c = [at(-half, -tall), at(half, -tall), at(half, tall), at(-half, tall)], name = back ? 'back' : 'front', uv = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], pic = [], sides = [], lines = [], blue = [0.25, 0.75, 1];
+  var c = [at(-half, -tall), at(half, -tall), at(half, tall), at(-half, tall)], name = up ? 'up' : back ? 'back' : 'front', uv = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], pic = [], sides = [], lines = [], blue = [0.25, 0.75, 1];
   [0, 1, 2, 0, 2, 3].forEach(function(i) { pic = pic.concat(c[i], uv[i]); });
   for (var i = 0; i < 4; i++) {
     var j = (i + 1) % 4;
@@ -5621,6 +5584,7 @@ function senseUpdate(st) {
     o.v.eyeAt = now;
     if (st.eyes && st.eyes.front) senseImage('front', '/api/map/eye?front&t=' + now, function(img) { senseCone(st.size, false, img); }); else delete o.tex.front;
     if (st.eyes && st.eyes.back) senseImage('back', '/api/map/eye?back&t=' + now, function(img) { senseCone(st.size, true, img); }); else delete o.tex.back;
+    if (st.eyes && st.eyes.up) senseImage('up', '/api/map/eye?face&t=' + now, function(img) { senseCone(st.size, false, img, st.eyes.up); }); else delete o.tex.up;
   }
 }
 function mapRows(st) {
@@ -5811,14 +5775,36 @@ function simLimbs(me, s, size, faint) {
   });
 }
 // One picture into a part of the canvas: x, y, w, h in pixels from the lower left.
-function simPicture(mode, x, y, w, h) {
+// What each camera should see by the map, in small beside the big picture. Tap one to see it big.
+var simEye = 'front', EYE_NAMES = {front: 'Front', up: 'Face', back: 'Behind'};
+function simEyeList(st) { var e = st.eyes || {}; return ['front', 'up', 'back'].filter(function(k) { return k === 'front' || e[k]; }); }
+function simEyeSits(k, st) {
+  var z = st.size;
+  if (k === 'up') { var u = st.eyes.up; return {x: u.side, y: u.ahead, z: u.camera, tilt: u.tilt, fov: u.fov, yaw: u.yaw || 0, lean: u.lean || 0, turn: 0}; }
+  return k === 'back' ? {x: z.back_side, y: -z.back_off, z: z.back_camera, tilt: z.back_tilt, fov: z.back_fov, yaw: z.back_yaw || 0, lean: z.back_lean || 0, turn: Math.PI} :
+    {x: z.cam_side, y: z.cam_ahead, z: z.camera, tilt: z.tilt, fov: z.fov, yaw: z.yaw || 0, lean: z.lean || 0, turn: 0};
+}
+function simEyesPlace(list, w, h, m, ratio) {
+  var box = document.getElementById('simEyes'), sig = [list.join(), w, h, m, ratio].join();
+  if (box.getAttribute('data-sig') === sig) return;
+  box.setAttribute('data-sig', sig); box.innerHTML = '';
+  list.forEach(function(k, n) {
+    var b = document.createElement('button'), t = document.createElement('span');
+    b.type = 'button'; b.title = 'What this camera should see by his map'; t.innerText = EYE_NAMES[k];
+    b.style.right = m / ratio + 'px'; b.style.top = (m + n * (h + m)) / ratio + 'px'; b.style.width = w / ratio + 'px'; b.style.height = h / ratio + 'px';
+    b.onclick = function() { simEye = k; simSetMode('eyes'); };
+    b.appendChild(t); box.appendChild(b);
+  });
+}
+function simPicture(mode, x, y, w, h, look) {       // look: which camera, for a small picture
   var gl = simGl.gl, s = simShown, size = simNow().size, eye, view, lens, aspect = w / h, id = simMove(0, 0, 0);
   gl.viewport(x, y, w, h); gl.scissor(x, y, w, h); gl.enable(gl.SCISSOR_TEST);
   gl.clearColor(0.07, 0.08, 0.10, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   if (mode === 'eyes') {
-    var f = size.cam_ahead, e = size.cam_side, t = size.tilt * Math.PI / 180, half = Math.tan(size.fov * Math.PI / 360);
-    eye = [s.x + f * Math.sin(s.heading) + e * Math.cos(s.heading), s.y + f * Math.cos(s.heading) - e * Math.sin(s.heading), size.camera];
-    view = simLook(eye, [eye[0] + Math.sin(s.heading) * Math.cos(t), eye[1] + Math.cos(s.heading) * Math.cos(t), eye[2] - Math.sin(t)], [0, 0, 1]);
+    var q = simEyeSits(look || simEye, simNow()), t = q.tilt * Math.PI / 180, half = Math.tan(q.fov * Math.PI / 360), way = s.heading + q.turn + q.yaw * Math.PI / 180, sn = Math.sin(way), cs = Math.cos(way);
+    var ls = Math.sin(q.lean * Math.PI / 180), lc = Math.cos(q.lean * Math.PI / 180);
+    eye = [s.x + q.y * Math.sin(s.heading) + q.x * Math.cos(s.heading), s.y + q.y * Math.cos(s.heading) - q.x * Math.sin(s.heading), q.z];
+    view = simLook(eye, [eye[0] + sn * Math.cos(t), eye[1] + cs * Math.cos(t), eye[2] - Math.sin(t)], [cs * ls + sn * Math.sin(t) * lc, -sn * ls + cs * Math.sin(t) * lc, Math.cos(t) * lc]);
     lens = simLens(half, half / aspect);
   } else {
     var at = [s.x, s.y, size.height * 0.45], d = simOrbit.dist, pitch = simOrbit.pitch, yaw = simOrbit.yaw;
@@ -5833,7 +5819,7 @@ function simPicture(mode, x, y, w, h) {
   }
   var cam = simMul(lens, view);
   gl.uniformMatrix4fv(simGl.un.cam, false, new Float32Array(cam));
-  if (mode === simMode) simGl.eye = {cam: cam, at: eye, view: view, tan: [1 / lens[0], 1 / lens[5]]};
+  if (!look) simGl.eye = {cam: cam, at: eye, view: view, tan: [1 / lens[0], 1 / lens[5]]};
   simDrawMesh('floor', id);
   if (mapLayer('floor')) senseDraw('floor', 'TRIANGLES', cam, id, 2, 1);
   if (mapShaped()) {       // seen from behind a wall is left out, so that one can look into the room
@@ -5856,7 +5842,7 @@ function simPicture(mode, x, y, w, h) {
   gl.depthMask(false);        // see-through last
   if (mapLayer('stands')) simDrawMesh('solid', id, 0.4);
   if (mode !== 'eyes') { simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
-  if (mode !== 'eyes' && mapLayer('cone')) ['front', 'back'].forEach(function(k) {
+  if (mode !== 'eyes' && mapLayer('cone')) ['front', 'up', 'back'].forEach(function(k) {
     var solid = (mapLayers.solid || 90) / 100;
     if (!simGl.sense || !simGl.sense.tex[k]) return;
     senseDraw(k + 'sides', 'TRIANGLES', cam, me, 0, 0.16 * solid); senseDraw(k + 'lines', 'LINES', cam, me, 0, 0.9);
@@ -5873,7 +5859,7 @@ function simFrame() {
   if (!st || !simShown || simGl === false) return;
   if (!simGl) {
     simGl = simStart() || false;
-    if (!simGl) { document.getElementById('simEyes').innerText = 'This browser can\u2019t draw 3D (no WebGL).'; return; }
+    if (!simGl) { document.getElementById('simEyes').innerHTML = '<p class="small"></p>'; document.getElementById('simEyes').firstChild.innerText = 'This browser can\u2019t draw 3D (no WebGL).'; return; }
   }
   senseUpdate(st);
   var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([st.world, st.size, simThings(st), st.world === 'known' ? [Math.round(st.x / 2), Math.round(st.y / 2)] : 0]);
@@ -5943,18 +5929,23 @@ function simFrame() {
   }
   var ratio = Math.min(2, window.devicePixelRatio || 1), W = Math.round(c.clientWidth * ratio), H = Math.round(c.clientHeight * ratio);
   // Nothing new to see: leave the picture as it is.
-  var now = [W, H, simMode, simOrbit.yaw, simOrbit.pitch, simOrbit.dist, s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
+  var now = [W, H, simMode, simEye, simEyeList(st).join(), JSON.stringify((st.eyes || {}).up || 0), simOrbit.yaw, simOrbit.pitch, simOrbit.dist, s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
   if (now === simDrawn) return;
   simDrawn = now;
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
   simPicture(simMode, 0, 0, W, H);
-  if (simMode !== 'eyes') { var ew = Math.round(W * 0.3), eh = Math.round(ew * 0.75), m = Math.round(8 * ratio); simPicture('eyes', W - ew - m, H - eh - m, ew, eh); }
+  var some = simEyeList(st), m = Math.round(8 * ratio);
+  if (some.indexOf(simEye) < 0) simEye = 'front';
+  if (simMode === 'eyes') some = some.filter(function(k) { return k !== simEye; });
+  var eh = Math.round(Math.min(W * (some.length > 1 ? 0.22 : 0.3) * 0.75, (H * 0.8 - m) / Math.max(1, some.length) - m)), ew = Math.round(eh / 0.75);
+  some.forEach(function(k, n) { simPicture('eyes', W - ew - m, H - (n + 1) * (eh + m), ew, eh, k); });
+  simEyesPlace(some, ew, eh, m, ratio);
   mapTags();
 }
 function simSetMode(mode) {
   simMode = mode;
   [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.className = b.getAttribute('data-v') === mode ? 'mini on' : 'mini'; });
-  document.getElementById('simEyes').style.display = mode === 'eyes' ? 'none' : '';
+  simDrawn = '';
 }
 (function() {
   [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.onclick = function() { simSetMode(b.getAttribute('data-v')); }; });
@@ -6043,7 +6034,7 @@ function placeWords(id, v) {
 }
 function placeShow() {
   placeDraw();
-  var list = document.getElementById('placeList'), sig = JSON.stringify([placeNow.sensors.map(function(s) { return [s.id, s.on, s.camera, s.live, s.flip, s.error, s.values, s.depth && [s.depth.live, s.depth.note, Math.round(s.depth.tilt), Math.round(s.depth.height), Math.round(s.depth.lean)]]; }), placeNow.cameras, placeSel, Object.keys(placeDraft)]);
+  var list = document.getElementById('placeList'), sig = JSON.stringify([placeNow.sensors.map(function(s) { return [s.id, s.on, s.camera, s.live, s.flip, s.error, s.values, s.lens, s.map, s.depth && [s.depth.live, s.depth.note, Math.round(s.depth.tilt), Math.round(s.depth.height), Math.round(s.depth.lean)]]; }), placeNow.cameras, placeSel, Object.keys(placeDraft)]);
   if (sig === placeSig || document.getElementById('placeCard').contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
   placeSig = sig;
   list.innerHTML = '';
@@ -6105,6 +6096,18 @@ function placeCard() {
         deep.appendChild(use);
       }
       card.appendChild(deep);
+    }
+    if (s.map) { var why = document.createElement('div'); why.className = 'small'; why.innerText = s.map; card.appendChild(why); }
+    if (s.lens) {
+      var ln = document.createElement('div'), other = Math.abs(s.lens.fov - v.fov) > 0.6;
+      ln.className = 'small'; ln.id = 'placeLens'; ln.innerText = 'Its lens sees ' + s.lens.fov + '\u00b0 from side to side, ' + s.lens.from + '. ' + (other ? 'He goes by ' + Math.round(v.fov * 10) / 10 + '\u00b0, which was typed or measured from his photos. ' : '');
+      if (other) {
+        var by = document.createElement('button');
+        by.type = 'button'; by.className = 'mini'; by.innerText = 'Use ' + s.lens.fov + '\u00b0';
+        by.onclick = function() { placeSet(s.id, 'fov', s.lens.fov); placeSig = ''; placeShow(); };
+        ln.appendChild(by);
+      }
+      card.appendChild(ln);
     }
     row('Which camera it is', s.live ? 'If two are mixed up, choose the other one here and they change places' : s.error || 'No picture yet', pick);
   } else if (s.id === 'lidar') row('Measuring', s.live ? 'Yes. Red posts on his map show it' : s.error || 'Nothing yet', document.createElement('span'));

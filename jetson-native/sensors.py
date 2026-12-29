@@ -12,6 +12,7 @@ import json
 import math
 import os
 import threading
+import time
 
 import depth
 import lidar
@@ -32,12 +33,31 @@ GUESS = {"up": {"right": 0.0, "ahead": 3.0, "height": 47.0, "yaw": 0.0, "tilt": 
 USB = {"up": "face", "front": "front", "back": "back"}
 
 
-def color_fov(typed, name, shape):
-    """How wide the color picture of a RealSense D435 sees, as long as nobody has typed that: by the data sheet 69.4 degrees at 16:9, of
-    which a picture of 4:3 is the middle."""
-    if typed != GUESS["up"]["fov"] or "435" not in name:
+# How wide known cameras see at 640x480: {maker and model on USB: (name, degrees)}. Logitech gives no angle for the C270 from side to side.
+# Two people have measured it at this size: 811.6 (IRI, Barcelona) and 822.3 pixels of focal length (FTC robot controller).
+# The camera of the TX1's board (OV5693) is not here: NVIDIA says nothing about its lens, and nobody has published it.
+LENSES = {"046d:0825": ("Logitech C270", 42.8)}
+SHAPE = (480, 640)              # of all their pictures
+
+
+def color_fov(typed, name, shape, own=None):
+    """How wide the color picture of a RealSense D435 sees, as long as nobody has typed that: by its own table (see depth.color_of), or by
+    the data sheet 69.4 degrees at 16:9, of which a picture of 4:3 is the middle."""
+    if typed != GUESS["up"]["fov"] or "435" not in name and not own:
         return typed
-    return round(2 * math.degrees(math.atan(math.tan(math.radians(34.7)) * min(1.0, shape[1] / float(shape[0]) * 9 / 16))), 1)
+    wide, tall = own or (2 * math.tan(math.radians(34.7)), 9 / 16.0)
+    return round(2 * math.degrees(math.atan(wide / 2 * min(1.0, shape[1] / float(shape[0]) * tall))), 1)
+
+
+def lens(camera, name=""):
+    """(how wide that camera sees, where that is known from), or None."""
+    known = LENSES.get(":".join(str(camera or "").split("#")[0].split(":")[1:3]))
+    if known:
+        return known[1], "measured by others for the " + known[0]
+    own = depth.DEPTH.color.get(camera) if depth.DEPTH is not None else None
+    if own or "435" in name:
+        return color_fov(GUESS["up"]["fov"], name, SHAPE, own), "from the table in the camera itself" if own else "by the data sheet of the D435"
+    return None
 
 
 class Sensors(object):
@@ -84,6 +104,43 @@ class Sensors(object):
         live = c.frame() is not None
         return (c.camera if live else None) or (c.set["camera"] if c.set["camera"] != "auto" else None), live
 
+    def _name(self, camera):
+        v = self.vision()
+        return next((c["name"] for c in v.cameras()["cameras"] if c["id"] == camera), "") if v is not None and camera else ""
+
+    def lenses(self):
+        """Tells the rest of him how wide his front and back camera see, as far as that is known of them. What was typed or measured comes first."""
+        new = {}
+        for which, key in (("front", "fov"), ("back", "back_fov")):
+            camera = self._camera(which)[0] if self.is_on(which) else None
+            got = lens(camera, self._name(camera))
+            if got:
+                new[key] = got[0]
+        if new != simulator.LENS:
+            print("[sensors] how wide his cameras see, as far as known: %s" % (new or "-"))
+            simulator.LENS = new
+
+    def _watch(self):
+        while True:
+            try:
+                self.lenses()
+            except Exception as e:
+                print("[sensors] lenses: %r" % e)
+            time.sleep(5.0)
+
+    def face_place(self):
+        """(how the face camera sits, None) or (as far as known, why its photos can't go on the map yet), or (None, why)."""
+        c = self._extra("up")
+        cam = self.sits(c.camera) if c is not None and self.is_on("up") and c.camera else None
+        if not cam:
+            return None, "It gives no picture."
+        d = depth.DEPTH
+        if d is not None and d.id == c.camera and d.live and d.floor is not None:
+            cam.update(camera=round(d.floor[0], 3), tilt=round(d.floor[1], 1), lean=round(d.floor[2], 1))
+        elif all(self.own["up"][k] == v for k, v in GUESS["up"].items()):
+            return cam, "Not on the map yet: he doesn't know how it is tilted. Press Place them on him and set its height and tilt, or point it down until it sees some floor ahead."
+        return cam, None
+
     def sits(self, camera):
         """How the camera with that id sits on him, as simulator.mount() says it, or None if it has no place yet."""
         which = next((k for k in USB if self.is_on(k) and self._camera(k)[0] == camera), None)
@@ -92,25 +149,16 @@ class Sensors(object):
         if which is None:
             return None
         v = self.own[which]
-        return {"camera": v["height"] * simulator.INCH, "tilt": v["tilt"], "fov": v["fov"], "ahead": v["ahead"] * simulator.INCH, "side": v["right"] * simulator.INCH, "yaw": v["yaw"], "lean": v["lean"], "bend": 0.0, "back": False}
+        got = lens(camera, self._name(camera)) if v["fov"] == GUESS[which]["fov"] else None
+        return {"camera": v["height"] * simulator.INCH, "tilt": v["tilt"], "fov": got[0] if got else v["fov"], "ahead": v["ahead"] * simulator.INCH, "side": v["right"] * simulator.INCH, "yaw": v["yaw"], "lean": v["lean"], "bend": 0.0, "back": False}
 
     def face_photo(self):
         """(picture, when it came, how the camera sat) of the face camera for his map, or None. A photo from a camera whose place is only
         guessed would lie wrong on it: so either he has measured by the floor how it sits, as a RealSense does, or somebody has set it."""
         c = self._extra("up")
         got = c.frame() if c is not None and self.is_on("up") else None
-        cam = self.sits(c.camera) if got else None
-        if not cam:
-            return None
-        d = depth.DEPTH
-        if d is not None and d.id == c.camera:
-            if not d.live or d.floor is None:
-                return None
-            cam.update(camera=round(d.floor[0], 3), tilt=round(d.floor[1], 1), lean=round(d.floor[2], 1))
-            cam["fov"] = color_fov(cam["fov"], d.name, got[1].shape)
-        elif all(self.own["up"][k] == v for k, v in GUESS["up"].items()):
-            return None
-        return got[1], c.at, dict(cam, own="up")
+        cam, why = self.face_place() if got else (None, "")
+        return (got[1], c.at, dict(cam, own="up")) if cam and not why else None
 
     def is_on(self, which):
         if which == "front":
@@ -148,6 +196,13 @@ class Sensors(object):
                         used[d["camera"]] = which
                     if d["camera"] and depth.DEPTH is not None and depth.DEPTH.id == d["camera"]:
                         d["depth"] = depth.DEPTH.state()
+                    got = lens(d["camera"], self._name(d["camera"]))
+                    if got:
+                        d["lens"] = {"fov": got[0], "from": got[1]}
+                        if which == "up" and d["values"]["fov"] == GUESS["up"]["fov"]:
+                            d["values"]["fov"] = got[0]
+                    if which == "up" and on:
+                        d["map"] = self.face_place()[1] or ""
                     c = self._extra(which)
                     d["flip"] = bool(c and c.set["flip"])
                     d["error"] = "" if d["live"] or not on else (v.camera_error if which == "front" else c.error if c else "") if v is not None else ""
@@ -205,6 +260,9 @@ class Sensors(object):
                                                        "lean": "Leaning", "fov": "How wide it sees"}[k], lo, hi)
             new[k] = v
         was = self.values(which)
+        got = lens(self._camera(which)[0], self._name(self._camera(which)[0])) if which == "up" and was["fov"] == GUESS["up"]["fov"] else None
+        if got and abs(new.get("fov", 0) - got[0]) < 0.06:
+            del new["fov"]                      # it is only what he goes by anyway
         new = dict((k, v) for k, v in new.items() if abs(v - was[k]) > 0.004)
         if not new:
             return None
@@ -293,4 +351,11 @@ SENSORS = None
 def start(vision=None, moved=None, photos=None):
     global SENSORS
     SENSORS = Sensors(vision, moved, photos)
+    try:
+        SENSORS.lenses()
+    except Exception as e:
+        print("[sensors] lenses: %r" % e)
+    t = threading.Thread(target=SENSORS._watch, name="lenses")
+    t.daemon = True
+    t.start()
     return SENSORS

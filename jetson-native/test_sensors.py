@@ -171,5 +171,23 @@ if eyes.cv2 is not None:
     got = m._solve(a, b, (0.0, 0.0))
     check("his moves, seen from beside his middle", got and abs(got[0] - way) < 0.004 and abs(got[1] - turn) < 0.003, got and got[:2])
 
+# ---- lenses that are known
+name = {"id": "usb:046d:0825:ABC123", "name": "UVC Camera (046d:0825)"}
+check("a Logitech C270 is known by its USB number", sensors.lens(name["id"])[0] == 42.8 and sensors.lens("usb:046d:0825#2")[0] == 42.8 and sensors.lens("usb:046d:0826") is None and sensors.lens("csi") is None and sensors.lens(None) is None)
+simulator._get()._set.pop("fov", None)
+CAMS.append(name)
+keep_, v.choice = v.choice, name["id"]
+S.lenses()
+check("so he goes by that", simulator.mount()["fov"] == 42.8 and get(S.request(), "front")["lens"]["fov"] == 42.8, simulator.LENS)
+simulator.request({"action": "set", "values": {"fov": 47}})
+check("what was typed or measured comes first", simulator.mount()["fov"] == 47)
+simulator._get()._set.pop("fov", None)
+v.choice = keep_
+S.lenses()
+check("another camera: as before", simulator.mount()["fov"] == 60, simulator.LENS)
+sensors.depth.DEPTH = type("D", (), {"color": {"usb:b": (1.4, 0.75)}, "id": None})()
+check("a RealSense says it itself", abs(sensors.lens("usb:b")[0] - 70.0) < 0.1 and "itself" in sensors.lens("usb:b")[1], sensors.lens("usb:b"))
+sensors.depth.DEPTH = None
+
 print("%d checks, %d failed" % (done, failed))
 sys.exit(1 if failed else 0)

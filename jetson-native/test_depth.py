@@ -266,6 +266,25 @@ try:
 except OSError as e:
     check("no known size", "no depth picture" in str(e))
 D.fcntl, D.select = keep, ready
+
+
+def color(fx=1.4469, size=(1920, 1080)):
+    body = bytearray(240)
+    struct.pack_into("<f", body, 0, fx)
+    struct.pack_into("<HH", body, 128, *size)
+    out = bytearray(1024)
+    struct.pack_into("<I", out, 0, D.GETINTCAL)
+    out[4:260] = struct.pack("<HHIII", 1, D.COLOR_TABLE, 240, 0, zlib.crc32(bytes(body)) & 0xffffffff) + bytes(body)
+    struct.pack_into("<I", out, 1020, 256)
+    return bytes(out)
+
+
+import sensors  # noqa: E402
+got = D.color_of(color())
+check("the color picture has a table of its own", got and abs(got[0] - 2 / 1.4469) < 1e-4 and got[1] == 0.5625, got)
+check("at 16:9 that is 69.3 degrees, at 4:3 the middle of it", abs(sensors.color_fov(60.0, "RealSense D435", (1080, 1920), got) - 69.3) < 0.2 and abs(sensors.color_fov(60.0, "RealSense D435", (480, 640), got) - 54.8) < 0.3,
+      sensors.color_fov(60.0, "RealSense D435", (480, 640), got))
+check("the wrong table or a damaged one is not believed", D.color_of(answer()) is None and D.lens_of(color(), 848, 480) is None and D.color_of(color(99.0)) is None and D.color_of(b"\0" * 1024) is None)
 bad = bytearray(answer())
 bad[300] ^= 1
 check("a damaged table is not believed", D.lens_of(answer(), 848, 480) and D.lens_of(bytes(bad), 848, 480) is None and D.lens_of(answer((9.0, 9.0, 1.0, 1.0)), 848, 480) is None)

@@ -82,16 +82,17 @@ check("no 'Training: off' label", "Training: off" not in srv)
 check("no 'Training: on' label", "Training: on" not in srv)
 
 # Phone tabs
-for tid in ("phoneTabs", "tabChat", "tabTraining", "tabControls", "tabPeople", "tabSim", "tabSettings"):
+for tid in ("phoneTabs", "tabChat", "tabTraining", "tabPeople", "tabSim", "tabSettings"):
     check("phone tab bar has %s" % tid, ('id="%s"' % tid) in srv)
 check("tab bar shown only on phones", ".phonetabs { display: none; }" in style and ".phonetabs { display: flex;" in mobile)
 check("phone tab remembered in localStorage", "localStorage.setItem(PHONE_TAB_KEY, tab)" in srv and "localStorage.getItem(PHONE_TAB_KEY)" in srv)
 check("phone defaults to Chat tab", "return 'chat';" in srv.split("function storedPhoneTab()", 1)[1].split("\n}", 1)[0])
-check("the chat buttons sit above the input box", "body.phone-tab-chat #talkHead" not in mobile and "body.phone-tab-controls #talkHead" in mobile
+check("the chat buttons sit above the input box", "body.phone-tab-chat #talkHead" not in mobile
       and 0 < srv.index('id="chat"') < srv.index('id="talkHead"') < srv.index('id="sendRow"') and "reviewBtn" not in srv)
 check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
 check("the Training tab only ever reads Training", not re.search(r"abTraining'\)\.innerText|innerText = 'Training' \+", srv) and "waitingBadge" not in srv)
-check("Controls tab hides chat and input", "body.phone-tab-controls #chat, body.phone-tab-controls #sendRow, body.phone-tab-controls #talkHead, body.phone-tab-controls .right > .chatdrawer { display: none !important; }" in mobile)
+check("no Controls tab: Drive has it all, the rest is in Settings", "ontrols'" not in srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0] and "tabControls" not in srv and "robotPanel" not in srv
+      and srv.index('id="mapDrive"') < srv.index('id="robotPill"') < srv.index('id="robotArmBtn"') < srv.index('id="robotReal"') < srv.index('id="phoneTabs"') < srv.index('id="setDrive"') < srv.index('id="robotRecRow"') < srv.index('id="wheelLog"'))
 tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
 check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
 check("opening Chats on a phone goes to the Chat tab", "phoneShowChatForDrawer" in srv)

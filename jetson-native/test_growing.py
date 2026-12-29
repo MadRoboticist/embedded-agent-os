@@ -164,6 +164,24 @@ if __name__ == "__main__":
     check("after he was switched off he asks", m.unsure and m.carried and m._doubt is not None)
     m.map_action({"do": "stay"})
     check("not moved, says a person: he goes on", m.placed() and not m.carried and m.m["map"] == first)
+    m.unsure = m.carried = m.strange = True
+    m.note = "He doesn't recognize where he is"
+    m.correct({"action": "clear"})
+    check("Start over: an empty map has nothing to recognize, so he asks nothing", m.trusted() and not m.carried and not m.note and not m._stitch_state()["carried"], m.note)
+    m.unsure = m.strange = True
+    m.stitch_now()
+    check("nor however else it became empty", m.trusted(), (m.unsure, m.strange))
+    class Seen(object):
+        def __init__(self, n):
+            self.n = n
+    had, m.stitch.views = m.stitch.views, [Seen(0), Seen(1)]
+    for others in (True, False):
+        m._nothing_known()
+        m.survey = {"seen": {}, "done": True, "round": [0] if others else [0, 1]}
+        for i in range(5):
+            m._fitting(Seen(1), Seen(0), (0, 0, i * 0.5), False)
+        check("a round on a map with older photos may show that he is elsewhere" if others else "in the first round on a map he never doubts where he is", m.unsure == others, (m.unsure, m._missed))
+    m.survey, m.stitch.views = None, had
     print("RESULT %d passed, %d failed" % (good, bad))
     sys.stdout.flush()
     os._exit(1 if bad else 0)

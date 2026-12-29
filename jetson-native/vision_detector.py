@@ -1054,7 +1054,7 @@ class SecondCamera(object):
 
 
 class ThirdCamera(SecondCamera):
-    """The one that looks up in front of him, at faces. There is none until somebody adds it, see sensors.py. The map doesn't use its picture.
+    """The one that looks up in front of him, at faces. There is none until somebody adds it, see sensors.py.
     Only a RealSense beside another front camera is taken for it unasked, as long as nobody has decided anything about this one."""
     PATH, NAME, LABEL, SKIP, POINTS = THIRD_PATH, "third-camera", "Face camera", 2, ("up",)
     START = {"camera": "off", "points": "up", "flip": False}

@@ -598,7 +598,7 @@ class RobotService(object):
                 self._motion = None
                 self._wake_until = now + 0.5
         if wait and not self._wait(self._awake, WAKE_S):
-            return {"ok": False, "error": "The wheelbase does not answer. Is it switched on? The wheelbase log on the Controls page may tell more."}
+            return {"ok": False, "error": "The wheelbase does not answer. Is it switched on? The wheelbase log in Settings, He doesn't respond, may tell more."}
         return {"ok": True, "message": "The wheelbase is awake." if wait else "Waking the wheelbase. It takes a few seconds."}
 
     def _wait(self, test, timeout):

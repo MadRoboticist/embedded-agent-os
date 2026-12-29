@@ -391,6 +391,9 @@ class Listener(object):
             if isinstance(cfg.get("names"), dict) else {}       # {wake word: what it was misheard as}
         self._missed = ""               # the last ignored sentence
         self.volume = cfg["volume"] if type(cfg.get("volume")) is int and 0 < cfg["volume"] <= 100 else None
+        self.pick = str(cfg.get("mic") or "")                   # the microphone that a person chose, by name. "": the best that is there
+        self.volume_mic = str(cfg.get("volume_mic") or "")      # the one that the volume was set for
+        self._other = False                                     # another microphone was chosen
         self._use_wake(str(cfg.get("wake") or WAKE))
         self._knows = None              # asks the speech model about a word, once it is loaded
         robot_language.TAKE[0] = robot_language.take_phrase(cfg.get("take"))[0] or "take control"
@@ -418,7 +421,7 @@ class Listener(object):
         try:
             with open(SETTINGS + ".tmp", "w") as f:
                 json.dump({"on": self.on, "auto": self.auto, "wake": self.wake, "fixes": self.fixes,
-                           "volume": self.volume, "names": self.names, "take": robot_language.TAKE[0]}, f)
+                           "volume": self.volume, "volume_mic": self.volume_mic, "mic": self.pick, "names": self.names, "take": robot_language.TAKE[0]}, f)
             os.replace(SETTINGS + ".tmp", SETTINGS)
         except (OSError, IOError) as e:
             return {"ok": False, "error": "Could not save the setting: %s" % e}
@@ -682,6 +685,11 @@ class Listener(object):
             if wake != self.wake:
                 self._use_wake(wake)
                 self._reload = True
+        if "mic" in data:
+            pick = str(data["mic"] or "")
+            if pick and pick not in [m[1] for m in mics()]:
+                return {"ok": False, "error": "That microphone is not connected."}
+            self.pick, self._other = pick, True
         if "auto" in data:
             self.auto = data["auto"] is True
             if self.auto:
@@ -717,7 +725,7 @@ class Listener(object):
             item = None if self._item is None else dict(self._item)
         if item:
             item["age"] = round(time.monotonic() - item.pop("at"), 1)
-        return {"on": self.on, "mic": self.mic, "level": self.level, "heard": self.heard, "note": self.note,
+        return {"on": self.on, "mic": self.mic, "mics": [m[1] for m in mics()], "pick": self.pick, "level": self.level, "heard": self.heard, "note": self.note,
                 "state": self.state, "talking": "" if rest.asleep() else self.talking, "result": self.result, "asleep": rest.asleep(), "speaking": self.voice is not None and self.voice.speaking(),
                 "ago": round(time.monotonic() - self._result_at, 1) if self.result else None,
                 "wake": self.wake, "take": robot_language.TAKE[0], "auto": self.auto, "chat": self.chatting(), "item": item}
@@ -734,13 +742,17 @@ class Listener(object):
                 print("[speech] no answer to %r: %s" % (text, e))
                 self._did("failed", text)
 
+    def _find_mic(self):
+        """The microphone that was chosen, as long as it is there, or else the best one."""
+        return next((m for m in mics() if m[1] == self.pick), None) if self.pick and not os.environ.get("AGENT_MIC") else None
+
     def _run(self):
         recognizer = None
         while not self._quit.is_set():
             if self._must_let_go():
                 self._quit.wait(0.1)
                 continue
-            mic = find_mic()
+            mic, self._other = self._find_mic() or find_mic(), False
             self.mic = mic[1] if mic else None
             if mic is None or not self.on:
                 recognizer = None           # frees the model's memory
@@ -782,11 +794,11 @@ class Listener(object):
 
     def keep_volume(self, percent):
         """Use this microphone volume from now on. The sound card forgets it when it is unplugged."""
-        self.volume = percent
+        self.volume, self.volume_mic = percent, self.mic or ""
         return self._save()
 
     def _listen(self, device, recognizer):
-        if self.volume is not None:
+        if self.volume is not None and self.volume_mic in ("", self.mic):
             wrong = set_volume(device, self.volume)
             print("[speech] microphone volume: %s" % (wrong or "%d%%" % self.volume))
         try:
@@ -801,9 +813,9 @@ class Listener(object):
         recognizer.reset()
         looked = time.monotonic()
         try:
-            while self.on and not self._reload and not self._quit.is_set() and not self._must_let_go():
+            while self.on and not self._reload and not self._other and not self._quit.is_set() and not self._must_let_go():
                 if time.monotonic() - looked > SCAN_S:
-                    looked, better = time.monotonic(), find_mic()
+                    looked, better = time.monotonic(), self._find_mic() or find_mic()
                     if better is not None and better[0] != device:
                         return              # a speakerphone was plugged in, and this is a camera's microphone
                 data = proc.stdout.read(CHUNK)
