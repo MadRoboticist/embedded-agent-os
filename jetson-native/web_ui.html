@@ -4744,7 +4744,7 @@ function simLook(eye, at, up) {
   var f = simNorm([at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]]), s = simNorm(simCross(f, up)), u = simCross(s, f);
   return simMul([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, 0, 0, 0, 1], simMove(-eye[0], -eye[1], -eye[2]));
 }
-function simLens(tanX, tanY) { var n = 0.03, f = 60; return [1 / tanX, 0, 0, 0, 0, 1 / tanY, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]; }
+function simLens(tanX, tanY, away) { var n = Math.max(0.03, (away || 0) * 0.01), f = Math.max(60, (away || 0) * 3); return [1 / tanX, 0, 0, 0, 0, 1 / tanY, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]; }
 
 // Shapes. Each is convex, so a side faces away from the middle of the shape.
 function SimMesh() { this.v = []; }
@@ -4944,8 +4944,32 @@ function simThings(st) {
   });
   return out;
 }
+// How far his map goes: [left, near, right, far] around the floor, the photos, and what was measured. Rounded up, so that it changes seldom.
+var mapEdges = {};
+function mapEdge(name, list, step, wide) {      // list: x, y and more, one after the other
+  var a = null;
+  for (var i = 0; i + 1 < list.length; i += step) {
+    var x = list[i] * wide, y = list[i + 1] * wide;
+    if (!a) a = [x, y, x, y];
+    else { if (x < a[0]) a[0] = x; if (y < a[1]) a[1] = y; if (x > a[2]) a[2] = x; if (y > a[3]) a[3] = y; }
+  }
+  mapEdges[name] = a;
+}
+function mapSpan(st) {
+  var a = [st.x - 2, st.y - 2, st.x + 2, st.y + 2], f = st.stitch && st.stitch.floor, k;
+  function add(b) { if (b) a = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]; }
+  if (f) add([f.x, f.y, f.x + f.w, f.y + f.l]);
+  if (st.stitch && st.stitch.views) for (k in mapEdges) add(mapEdges[k]);
+  return [Math.floor(a[0]), Math.floor(a[1]), Math.ceil(a[2]), Math.ceil(a[3])];
+}
+// From how far away all of it is in the picture, whichever way it is turned
+function mapWhole(aspect) {
+  var a = simGl.area;
+  return Math.max(4, Math.sqrt(Math.pow(a[2] - a[0], 2) + Math.pow(a[3] - a[1], 2)) / 2 / (0.45 * Math.min(1, aspect)) * 1.05);
+}
+function simFarthest() { var c = simGl && simGl.canvas; return c && c.clientHeight ? Math.max(12, mapWhole(c.clientWidth / c.clientHeight)) : 12; }
 function simArea(st) {
-  var a = [st.x - 2, st.y - 2, st.x + 2, st.y + 2];
+  var a = mapSpan(st);
   simThings(st).forEach(function(t) { var r = Math.max(t.w, t.l) / 2 + 0.5; a = [Math.min(a[0], t.x - r), Math.min(a[1], t.y - r), Math.max(a[2], t.x + r), Math.max(a[3], t.y + r)]; });
   return a;
 }
@@ -5568,6 +5592,7 @@ function senseCone(size, back, img, up) {        // up: how the face camera sits
 function shapeGet(name, v, how) {
   var o = simGl.sense, now = Date.now(), here = simGl;
   if (!v) {
+    delete mapEdges[name];
     if (o.buf[name] && o.buf[name].n && (name === 'shape' || !o.v.shapeBusy)) { o.buf[name].n = 0; o.v[name] = null; simDrawn = ''; mapShow(); }
     return;
   }
@@ -5575,6 +5600,7 @@ function shapeGet(name, v, how) {
   o.v[name + 'Busy'] = now;
   fetch('/api/map/shape?v=' + v + how).then(function(r) { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(function(d) {
     var head = new Uint32Array(d, 0, 2), at = new Int16Array(d, 8, head[0] * 5), faces = new Uint32Array(d, 8 + Math.ceil(head[0] * 10 / 4) * 4, head[1] * 3), list = new Float32Array(faces.length * 6);
+    mapEdge(name, at, 5, 0.01);
     for (var i = 0; i < faces.length; i++) {
       var k = faces[i] * 5, n = i * 6;
       list[n] = at[k] / 100; list[n + 1] = at[k + 1] / 100; list[n + 2] = at[k + 2] / 100; list[n + 3] = at[k + 3] / 16384; list[n + 4] = at[k + 4] / 16384;
@@ -5611,7 +5637,7 @@ function senseUpdate(st) {
     o.v.solidAt = now;
     fetch('/api/map/solid').then(function(r) { return r.json(); }).then(function(d) {
       var m = new SimMesh();
-      simKept = {};
+      simKept = {}; mapEdge('solid', d.cubes, 3, d.cell);
       for (var i = 0; i < d.cubes.length; i += 3) { simCube(m, d.cubes[i], d.cubes[i + 1], d.cubes[i + 2], d.cell, [1, 0.55, 0.1]); simKept[d.cubes.slice(i, i + 3).join()] = 1; }
       simLaser = '';
       o.v.solid = d.v; simPut('solid', m.v); simDrawn = '';
@@ -5619,7 +5645,7 @@ function senseUpdate(st) {
   }
   if (mapLayer('laser') && st.laser && o.v.old !== st.laser.cubes && now - (o.v.oldAt || 0) > 2000) {
     o.v.oldAt = now;
-    fetch('/api/map/laser').then(function(r) { return r.json(); }).then(function(d) { o.v.old = d.v; simOld = d.cubes; simLaser = ''; }).catch(function() {});
+    fetch('/api/map/laser').then(function(r) { return r.json(); }).then(function(d) { o.v.old = d.v; simOld = d.cubes; mapEdge('old', simOld, 3, SIM_CUBE); simLaser = ''; }).catch(function() {});
   }
   if (mapLayer('cone') && now - (o.v.eyeAt || 0) > 400) {
     o.v.eyeAt = now;
@@ -5705,7 +5731,7 @@ function mapFloor(e) {
   var d = [0, 1, 2].map(function(k) { return v[k * 4] * x + v[k * 4 + 1] * y - v[k * 4 + 2]; });
   if (d[2] > -0.02) return null;
   var k = -a[2] / d[2];
-  return k > 40 ? null : [a[0] + d[0] * k, a[1] + d[1] * k];
+  return k > 40 + 3 * simOrbit.dist ? null : [a[0] + d[0] * k, a[1] + d[1] * k];
 }
 function mapTags() {
   var box = document.getElementById('mapTags');
@@ -5857,14 +5883,18 @@ function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera
     lens = simLens(half, half / aspect);
   } else {
     var at = [s.x, s.y, size.height * 0.45], d = simOrbit.dist, pitch = simOrbit.pitch, yaw = simOrbit.yaw;
+    if (mode !== 'top' && simGl.open && d > 6) {        // the farther away, the more the middle of the map is in the middle, and not he
+      var all = simGl.area, much = Math.min(1, (d - 6) / Math.max(1, mapWhole(aspect) - 6));
+      at[0] += ((all[0] + all[2]) / 2 - at[0]) * much; at[1] += ((all[1] + all[3]) / 2 - at[1]) * much;
+    }
     if (mode === 'top') {
       var a = simGl.area;
       at = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2, 0]; pitch = 1.5; yaw = Math.PI;
-      d = Math.max(a[3] - a[1], (a[2] - a[0]) / aspect) * 1.02 / (2 * 0.45) * simOrbit.dist / 3.4;
+      d = Math.max(a[3] - a[1], (a[2] - a[0]) / aspect) * 1.12 / (2 * 0.45) * simOrbit.dist / 3.4;
     }
     eye = [at[0] + d * Math.cos(pitch) * Math.sin(yaw), at[1] + d * Math.cos(pitch) * Math.cos(yaw), Math.max(0.1, at[2] + d * Math.sin(pitch))];
     view = simLook(eye, at, [0, 0, 1]);
-    lens = simLens(0.45 * aspect, 0.45);
+    lens = simLens(0.45 * aspect, 0.45, d);
   }
   var cam = simMul(lens, view);
   gl.uniformMatrix4fv(simGl.un.cam, false, new Float32Array(cam));
@@ -5915,7 +5945,7 @@ function simFrame() {
     if (!simGl) { document.getElementById('simEyes').innerHTML = '<p class="small"></p>'; document.getElementById('simEyes').firstChild.innerText = 'This browser can\u2019t draw 3D (no WebGL).'; return; }
   }
   senseUpdate(st);
-  var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([st.world, st.size, simThings(st), st.world === 'known' ? [Math.round(st.x / 2), Math.round(st.y / 2)] : 0]);
+  var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([st.world, st.size, simThings(st), st.world === 'known' ? mapSpan(st) : 0]);
   if (sig !== simBuilt) {
     simBuilt = sig; simWay = '';
     var r = simGl.robot = simBuildRobot(st.size), room = simBuildRoom(st), dark = new SimMesh(), f = st.size.axle, b = -st.size.back, w = st.size.width / 2;
@@ -5998,6 +6028,8 @@ function simFrame() {
 }
 function simSetMode(mode) {
   simMode = mode;
+  if (mode === 'top') simOrbit.dist = 3.4;       // all of the map
+  else if (mode === 'follow') simOrbit.dist = 4.6;
   [].forEach.call(document.querySelectorAll('#simViews button[data-v]'), function(b) { b.className = b.getAttribute('data-v') === mode ? 'mini on' : 'mini'; });
   simDrawn = '';
 }
@@ -6006,7 +6038,7 @@ function simSetMode(mode) {
   simSetMode('follow');
   // Drag to look around, pinch or use the wheel to come closer.
   var c = document.getElementById('simCanvas'), down = {};
-  function zoom(k) { simOrbit.dist = Math.min(12, Math.max(1.2, simOrbit.dist * k)); }
+  function zoom(k) { simOrbit.dist = Math.min(simMode === 'top' ? 12 : simFarthest(), Math.max(1.2, simOrbit.dist * k)); }
   function spread() { var k = Object.keys(down); return k.length < 2 ? 0 : Math.sqrt(Math.pow(down[k[0]][0] - down[k[1]][0], 2) + Math.pow(down[k[0]][1] - down[k[1]][1], 2)); }
   var tap = null;
   c.addEventListener('pointerdown', function(e) { tap = Object.keys(down).length ? null : [e.clientX, e.clientY]; down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
