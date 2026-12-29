@@ -121,6 +121,11 @@ def find_mic(root="/proc/asound"):
     """(ALSA device, name) of a USB capture device, or None. Cameras with a microphone come last."""
     if os.environ.get("AGENT_MIC"):
         return os.environ["AGENT_MIC"], os.environ["AGENT_MIC"]
+    return next(iter(mics(root)), None)
+
+
+def mics(root="/proc/asound"):
+    """[(ALSA device, name)] of all USB capture devices, those of cameras last."""
     found = []
     for card in glob.glob(os.path.join(root, "card[0-9]*")):
         if not os.path.exists(os.path.join(card, "usbid")):
@@ -141,7 +146,7 @@ def find_mic(root="/proc/asound"):
         name = card_name(root, num, m.group(1).strip() if m else name)
         dev = int(re.search(r"pcm(\d+)c$", pcms[0]).group(1))
         found.append((bool(re.search(r"cam|video", name, re.I)), num, "plughw:%d,%d" % (num, dev), name))
-    return min(found)[2:] if found else None
+    return [f[2:] for f in sorted(found)]
 
 
 def _out(cmd):
@@ -647,6 +652,9 @@ class Listener(object):
     def _run(self):
         recognizer = None
         while not self._quit.is_set():
+            if self._must_let_go():
+                self._quit.wait(0.1)
+                continue
             mic = find_mic()
             self.mic = mic[1] if mic else None
             if mic is None or not self.on:
@@ -665,6 +673,8 @@ class Listener(object):
                                             + [p for t in [robot_language.TAKE[0]] + sorted(robot_language.CUSTOM) for p in (t, self.wake + " " + t)])
                     self._knows = getattr(recognizer, "knows", None)
                 self._listen(mic[0], recognizer)
+                if self._must_let_go():
+                    continue
                 if self._reload:
                     recognizer = None
                     continue
@@ -680,6 +690,10 @@ class Listener(object):
                 self.state = ""
                 self.note = str(e)[:160]
             self._quit.wait(SCAN_S)
+
+    def _must_let_go(self):
+        """While his voice looks for a fault of the speaker, for some seconds (voice.py)."""
+        return getattr(self.voice, "alone", False) is True
 
     def keep_volume(self, percent):
         """Use this microphone volume from now on. The sound card forgets it when it is unplugged."""
@@ -702,7 +716,7 @@ class Listener(object):
         recognizer.reset()
         looked = time.monotonic()
         try:
-            while self.on and not self._reload and not self._quit.is_set():
+            while self.on and not self._reload and not self._quit.is_set() and not self._must_let_go():
                 if time.monotonic() - looked > SCAN_S:
                     looked, better = time.monotonic(), find_mic()
                     if better is not None and better[0] != device:

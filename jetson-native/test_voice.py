@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """voice.py with a fake program and speaker, and speech.py while he speaks."""
+import io
+import numpy as np
 import array
 import json
 import os
@@ -102,7 +104,8 @@ class Maker(object):
 class Player(object):
     all, slow, code, why = [], 0.0, 0, b""
 
-    def __init__(self, device, rate):
+    def __init__(self, device, rate, channels=1):
+        self.how = rate, channels
         self.device, self.returncode, self.data, self._gone = device, None, b"", threading.Event()
         Player.all.append(self)
 
@@ -264,6 +267,42 @@ check("and also who interrupted him", "heard \"stop\"" in v.tested, v.tested)
 Player.slow = 0.0
 time.sleep(0.5)
 check("which nothing covers up", "heard" in v.tested)
+seen_alone, old_play = [], v._player
+v._player = lambda *a: seen_alone.append(v.alone) or old_play(*a)
+check("he looks for the fault", v.configure({"fault": True})["ok"] and wait(lambda: v.tested.startswith("Done"), 20), v.tested)
+check("in four ways, the last three without the microphone", seen_alone == [False, True, True, True] and [p.how for p in Player.all[-4:]] == [(48000, 1), (48000, 1), (44100, 2), (48000, 2)], seen_alone)
+check("the microphone comes back, and he tells what he saw", not v.alone and "4. microphone let go" in v.state()["facts"] and v.state()["facts"].count("no error") == 4, v.facts)
+check("n beeps", len(voice.beeps(3, 48000, 2)) > len(voice.beeps(2, 48000, 2)) and len(voice.beeps(1, 48000, 2)) == 2 * len(voice.beeps(1, 48000, 1)))
+v._moving = lambda: True
+check("not while he moves", not v.configure({"fault": True})["ok"])
+v._moving, v._player = (lambda: False), old_play
+rs = np.random.RandomState(3)
+def room(n, loud, noise, delay=0.7, hz=16000):
+    """What the camera's microphone gets of n beeps: quieter, with an echo, in a noisy room."""
+    b = np.frombuffer(voice.beeps(n, hz, 1), "<i2") / 20000.0 if n else np.zeros(hz)
+    out = np.concatenate([np.zeros(int(delay * hz)), b, np.zeros(hz)])
+    out[800:] += 0.4 * out[:-800]
+    hum = np.cumsum(rs.normal(0, 1, len(out)))
+    hum -= np.convolve(hum, np.ones(400) / 400, "same")
+    return np.clip(out * loud + rs.normal(0, noise, len(out)) + hum / hum.std() * noise, -32000, 32000).astype("<i2").tobytes()
+check("beeps are heard, loud or faint", all(voice.heard(room(n, l, 300, d), n) for n in (1, 2, 3, 4) for l in (8000, 600) for d in (0.5, 1.3)))
+check("and not where there are none", not any(voice.heard(room(0, 0, 300, 1.0 + 0.2 * k), n) for n in (1, 2, 3, 4) for k in range(12)))
+check("the number counts", not any(voice.heard(room(m, 4000, 200), n) for n in (1, 2, 3, 4) for m in (1, 2, 3, 4) if m != n), [(m, n) for n in (1, 2, 3, 4) for m in (1, 2, 3, 4) if m != n and voice.heard(room(m, 4000, 200), n)])
+check("a dead microphone proves nothing", voice.heard(b"\0" * 64000, 2) is None)
+class Ear(object):
+    """The camera's microphone: the beeps only get to it once the speakerphone's own microphone is let go."""
+    def __init__(self, device):
+        self.data = room(len(ears) + 1, 5000 if v.alone else 0, 200)
+        ears.append(device)
+        self.stdout, self.stderr = io.BytesIO(self.data), io.BytesIO(b"")
+    def terminate(self):
+        pass
+    kill = wait = terminate
+ears, old_mics, old_open = [], speech.mics, speech.open_mic
+speech.mics, speech.open_mic = (lambda: [v.speaker, ("plughw:5,0", "HD Webcam")]), Ear
+check("the camera's microphone listens", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 25) and ears == ["plughw:5,0"] * 4, (v.tested, ears))
+check("and tells which way works", "HD Webcam heard number 2, 3, 4, but not 1" in v.tested, v.tested)
+speech.mics, speech.open_mic = old_mics, old_open
 check("but only one that is there", not v.configure({"speaker": "Gone"})["ok"] and v.configure({"speaker": "Speakerphone"})["ok"] and v.speaker[1] == "Speakerphone")
 v._all = lambda: []
 time.sleep(0.8)

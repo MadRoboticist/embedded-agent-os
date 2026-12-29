@@ -187,11 +187,104 @@ def played(speaker, others):
     low = [c for c in _controls(speaker[0]) if not c[2] or c[1] is not None and c[1] < 50]
     return "Played two tones and his voice through %s without an error.%s Heard nothing? %s" % (
         speaker[1], " But its %s is %s." % (low[0][0], "muted" if not low[0][2] else "at %d%%" % low[0][1]) if low else "",
-        "Choose the other one under \"Speaks through\"." if others else "Then turn up the volume on the speaker itself, or look whether it is muted or takes its sound from Bluetooth.")
+        "Choose the other one under \"Speaks through\"." if others else "Press \"Find the fault\".")
 
 
-def play(device, rate):
-    return subprocess.Popen(["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate)],
+def beeps(n, rate, channels):
+    """n short beeps, so that a person can tell which try was heard."""
+    t = np.arange(int(rate * 0.18)) / float(rate)
+    one = np.sin(2 * np.pi * 880 * t) * np.minimum(1.0, np.minimum(t, t[::-1]) / 0.01) * 20000
+    line = np.concatenate([np.zeros(int(rate * 0.4))] + [one, np.zeros(int(rate * 0.17))] * n + [np.zeros(int(rate * 0.2))])
+    return np.repeat(line, channels).astype("<i2").tobytes()
+
+
+def heard(data, n, rate=speech.RATE):
+    """Whether these n beeps are in what a microphone recorded: the pitch, on and off in the same rhythm. None if it recorded nothing."""
+    x = np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(float)
+    step = rate // 100
+    size = 6 * step                             # 60 ms, every 10 ms
+    if len(x) < rate or np.abs(x).max() <= speech.SILENT_PEAK:
+        return None
+    t = np.arange(size) / float(rate)
+    window = np.hanning(size)
+    rows = np.array([x[i:i + size] for i in range(0, len(x) - size, step)])
+    level = lambda hz: np.abs(rows.dot(window * np.exp(-2j * np.pi * hz * t))) / window.sum() * 2
+    tone, other = level(880.0), np.mean([level(hz) for hz in (620.0, 740.0, 1020.0, 1140.0)], axis=0)
+    loud = np.log((tone + 1.0) / (other + 1.0))
+    # one more beep's place at both ends has to be quiet, so three beeps are not taken for two
+    beat = np.array(([0.0] * 17 + [1.0] * 18) * (n + 1) + [0.0] * 17)[35:]
+    beat = np.concatenate([np.zeros(35), beat, np.zeros(18)])
+    if len(loud) < len(beat):
+        return False
+    on = beat > 0
+    best = 0.0
+    for i in range(len(loud) - len(beat) + 1):
+        part = loud[i:i + len(beat)]
+        if part.std() > 0 and np.median(part[on]) - np.median(part[~on]) > 0.9:
+            best = max(best, np.corrcoef(part, beat)[0, 1])
+    return bool(best > 0.7)
+
+
+def _record(device, into):
+    """Records with this microphone until the returned function is called."""
+    proc = speech.open_mic(device)
+
+    def read():
+        while True:
+            data = proc.stdout.read(4096)
+            if not data:
+                return
+            into.append(data)
+    t = threading.Thread(target=read, name="voice-ear")
+    t.daemon = True
+    t.start()
+
+    def stop():
+        proc.terminate()
+        t.join(2.0)
+        if t.is_alive():
+            proc.kill()
+            t.join(1.0)
+        proc.wait()
+        why = proc.stderr.read().decode("utf-8", "replace").strip()
+        proc.stdout.close()
+        proc.stderr.close()
+        return why
+    return stop
+
+
+def verdict(ways, ears, got):
+    """What the other microphones say to it. got: {microphone: [heard() for each way]}."""
+    ask = " Did you hear 1, 2, 3 or 4 beeps in a row, or none?"
+    if not ears:
+        return "Done. There is no other microphone to check it with." + ask
+    good = [n for n in range(len(ways)) if any(got[e][n] for e in got)]
+    names = " and ".join(ears)
+    if len(good) == len(ways):
+        return "The speaker works: %s heard all of the beeps." % names
+    if good:
+        return "The speaker works only at times: %s heard number %s, but not %s." % (
+            names, ", ".join(str(n + 1) for n in good), ", ".join(str(n + 1) for n in range(len(ways)) if n not in good))
+    if all(v is None for e in got for v in got[e]):
+        return "Done, but %s recorded nothing, so that proves nothing." % names + ask
+    return "%s heard the room, but none of the beeps." % names + ask
+
+
+def facts(device, root="/proc/asound"):
+    """What Linux knows of this sound device while it plays, for whoever looks for the fault."""
+    card = os.path.dirname(os.path.dirname(_pcm(device, "p", root)))
+    found = []
+    for path in sorted(glob.glob(os.path.join(card, "stream*"))):
+        found.append(_text(path).strip())
+    for way in "pc":
+        at = _pcm(device, way, root)
+        found.append("%s: %s / %s" % ("plays" if way == "p" else "records", " ".join(_text(os.path.join(at, "hw_params")).split()),
+                                      " ".join(_text(os.path.join(at, "status")).split())))
+    return "\n".join(f for f in found if f)
+
+
+def play(device, rate, channels=1):
+    return subprocess.Popen(["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-c", str(channels), "-r", str(rate)],
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
@@ -436,6 +529,8 @@ class Voice(object):
     def __init__(self, wake=lambda: speech.WAKE, maker=Maker, player=play, find=find_speaker, ready=installed, moving=lambda: False, all_=speakers):
         self._wake, self._make, self._player, self._find, self._ready = wake, maker, player, find, ready
         self._moving, self._all = moving, all_
+        self.alone = False              # the microphone has to let go of the sound card for a moment (speech.py)
+        self.facts, self._fault = "", None      # what the search for a fault found; the round it runs in
         self.tested = ""                # what came of that, until the next time
         self.speakers, self._test = [], None     # all that are there; the round in which he lets himself be heard for a person at the page
         self._lock = threading.Lock()
@@ -527,7 +622,7 @@ class Voice(object):
 
     def state(self):
         return dict(self.set, speaker=self.speaker[1] if self.speaker else None, speakers=[s[1] for s in self.speakers], ready=self._ready(self.set["voice"]), speaking=self._busy,
-                    note=self.note, tested=self.tested, getting=self.getting, manner=next((m for m in MANNERS if all(self.set[k] == v for k, v in MANNERS[m].items())), ""),
+                    note=self.note, tested=self.tested, facts=self.facts, getting=self.getting, manner=next((m for m in MANNERS if all(self.set[k] == v for k, v in MANNERS[m].items())), ""),
                     voices=[{"id": k, "name": VOICES[k][0], "note": VOICES[k][1], "here": self._ready(k)} for k in ORDER])
 
     def configure(self, data):
@@ -577,6 +672,16 @@ class Voice(object):
             t = threading.Thread(target=self._get, args=(new["voice"],), name="voice-install")
             t.daemon = True
             t.start()
+        if data.get("fault") is True:
+            if self.speaker is None or not new["on"]:
+                return {"ok": False, "error": "Switch \"Speak\" on first, with a speaker connected."}
+            if self._moving():
+                return {"ok": False, "error": "Not while he moves: he can't hear \"stop\" for some seconds of this."}
+            self.hush()
+            with self._lock:
+                self._fault, self.facts = self._round, ""
+                self.tested = "He beeps and listens with his other microphones. This takes about 20 seconds."
+            return {"ok": True}
         if data.get("test") is True:
             self.hush()
             self._test, self.tested, self.note = self._round, "Two tones, then his voice. Listen.", ""
@@ -608,6 +713,79 @@ class Voice(object):
             self._maker.close()
             self._maker = None
 
+    def _find_fault(self, turn):
+        """The same speaker in four ways: one beep for the first, two for the second and so on. The camera's microphone tells which were heard, or else a person."""
+        device, name = self.speaker
+        ears = [m for m in speech.mics() if speech._card(m[0]) != speech._card(device)]
+        got = dict((e[0], []) for e in ears)
+        log = ["Device: %s (%s)" % (name, device)]
+        ways = (("as always, while he listens", 48000, 1, False), ("microphone let go", 48000, 1, True),
+                ("microphone let go, stereo, 44100 Hz", 44100, 2, True), ("microphone let go, stereo, its own volume at 70%", 48000, 2, True))
+        try:
+            for n, (what, rate, channels, alone) in enumerate(ways, 1):
+                if turn != self._round or self._moving():
+                    self.tested = "Stopped, because he was told to be quiet or began to move."
+                    return
+                open_up(device)
+                if n == 4:
+                    for control, percent, _ in _controls(device):
+                        if percent is not None:
+                            speech._out(["amixer", "-c", speech._card(device), "sset", control, "playback", "70%"])
+                self.alone = alone
+                end = time.monotonic() + 5.0
+                while alone and mic_rate(device) and time.monotonic() < end:
+                    time.sleep(0.1)
+                sound, seen = beeps(n, rate, channels), []
+                tapes = []
+                for e in ears:
+                    tapes.append((e, []))
+                    try:
+                        tapes[-1] += (_record(e[0], tapes[-1][1]),)
+                    except OSError:
+                        pass
+                time.sleep(0.5 if ears else 0)          # a microphone takes a moment to open
+                with self._lock:
+                    if turn == self._round:
+                        self.words, self._busy = "", True
+                        proc = self._proc = self._player(device, rate, channels)
+                    else:
+                        proc = None
+                if proc is None:
+                    for tape in tapes:
+                        if len(tape) > 2:
+                            tape[2]()
+                    continue
+                look = threading.Timer(0.6, lambda: seen.append(facts(device)))
+                look.start()
+                try:
+                    why = (proc.communicate(sound, timeout=len(sound) / 2.0 / channels / rate + 6.0)[1] or b"").decode("utf-8", "replace").strip()
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    why = "it hangs"
+                finally:
+                    with self._lock:
+                        self._proc = None
+                    self._busy, self._end = False, time.monotonic()
+                look.join()
+                log.append("\n%d. %s: %s\n%s" % (n, what, why or ("no error" if not proc.returncode else "failed"), "".join(seen)))
+                time.sleep(0.6)
+                for tape in tapes:
+                    why = tape[2]() if len(tape) > 2 else "no arecord"
+                    data = b"".join(tape[1])
+                    got[tape[0][0]].append(heard(data, n))
+                    log.append("%s: %s, %.1f s, loudest %d %s" % (tape[0][1], {True: "heard it", False: "did not hear it", None: "recorded nothing"}[got[tape[0][0]][-1]],
+                                                                 len(data) / 2.0 / speech.RATE, np.abs(np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(int)).max() if len(data) > 1 else 0, why))
+                time.sleep(0.6)
+            log.append("\nVolume: %s" % (_controls(device) or "it has none of its own"))
+            log.append(speech._out(["amixer", "-c", speech._card(device)])[1].strip())
+            log.append("\nKernel:\n%s" % "\n".join([l for l in speech._out(["dmesg"])[1].splitlines() if re.search(r"usb|snd|audio|xusb", l, re.I)][-12:]))
+            self.tested = verdict(ways, [e[1] for e in ears], got) + " The details are below."
+        finally:
+            self.alone = False
+            open_up(device)
+            self.facts = "\n".join(log)
+
     def _look(self):
         found = self._find()
         self.speakers = self._all() or ([found] if found else [])
@@ -627,6 +805,14 @@ class Voice(object):
                     known = None
             if self._maker is not None and (now - used > WARM_S or not self.set["on"] or self.speaker is None or rest.asleep()):
                 self._drop()
+            if self._fault is not None:
+                turn, self._fault = self._fault, None
+                if self.speaker is not None and turn == self._round:
+                    try:
+                        self._find_fault(turn)
+                    except Exception as e:
+                        self.tested = "The search failed: %s" % str(e)[:150]
+                    self.words = ""
             try:
                 item = self._todo.get(timeout=0.5)
             except queue.Empty:

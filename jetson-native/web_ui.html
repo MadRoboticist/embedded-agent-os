@@ -781,6 +781,8 @@ body.help-open .wrap { display: none; }
         <div class="setrow"><label for="sayVolume">How loud</label><input type="range" id="sayVolume" min="5" max="100" step="5" onchange="saySet({volume: +this.value, test: sayReady})"></div>
         <div class="setrow"><label for="sayTyped">Also read out answers to typed messages</label><input type="checkbox" id="sayTyped" onchange="saySet({typed: this.checked})"></div>
         <div class="row" style="justify-content:flex-end; align-items:center;"><span class="small" id="sayInfo" style="flex:1;"></span><button class="mini good" id="sayGet" onclick="saySet({get: true})">Get this voice</button><button class="mini" id="sayTest" onclick="saySet({test: true})">Let me hear it</button></div>
+        <div class="row" id="sayFault" style="display:none; justify-content:flex-end;"><button class="mini" onclick="saySet({fault: true})">Find the fault</button></div>
+        <details id="sayFacts" style="display:none"><summary>Details of the sound device</summary><pre class="small" id="sayFactsText" style="white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;"></pre></details>
       </div>
     </div>
     <div class="setcard" id="wifiCard">
@@ -4508,6 +4510,9 @@ function sayShow(v) {
   document.getElementById('sayWhere').innerText = v.speaker ? 'Through ' + v.speaker : 'No USB speaker is connected';
   document.getElementById('sayNote').innerText = v.voices.filter(function(o) { return o.id === v.voice; }).map(function(o) { return o.note; }).join('');
   document.getElementById('sayGet').style.display = v.ready || v.getting ? 'none' : '';
+  document.getElementById('sayFault').style.display = sayCan && v.tested ? '' : 'none';
+  document.getElementById('sayFacts').style.display = v.facts ? '' : 'none';
+  if (document.getElementById('sayFactsText').textContent !== (v.facts || '')) document.getElementById('sayFactsText').textContent = v.facts || '';
   document.getElementById('sayTest').style.display = sayReady ? '' : 'none';
   document.getElementById('sayInfo').innerText = v.getting ? 'Downloading. ' + v.getting : v.tested || v.note || (v.ready ? '' : 'Not on him yet. It is a download of about 100 MB, once.');
 }
