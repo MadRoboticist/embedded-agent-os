@@ -141,6 +141,14 @@ def circle(st, ring, back, stop=lambda: False):
     return round(got[0], 2), round(float(best), 2)
 
 
+def back_alone(st, views, stop=lambda: False):
+    """(tilt, angle of view) of the back camera from its own photos of one full turn: it needs neither the camera in front nor a count of the turn.
+    None if a part of the turn is missing or they don't fit."""
+    views = [v for v in views if v.back and v.jpeg and v.cam is None]
+    got = _front(st, views, stop, True) if len(views) >= 12 else None
+    return got and got[:2]
+
+
 def learn(st, ring, stop=lambda: False):
     """What a full turn says about how his cameras sit: {"tilt", "fov", "back_tilt", "back_fov", "back_yaw"}, or those of them that are
     clear. The map isn't changed."""
@@ -152,8 +160,10 @@ def learn(st, ring, stop=lambda: False):
         if got is not None:
             now[False].update(tilt=got[0], fov=got[1])
             out.update(tilt=got[0], fov=got[1])
-        elif not by_moves(ring):
+        alone = back_alone(st, ring, stop)
+        if not alone and got is None and not by_moves(ring):
             return {}
+        st.back_alone = False
         for last in (False, True):              # which way the back camera points, and how wide it sees, depend on each other
             got = circle(st, ring, True, stop)
             if got is None:
@@ -166,6 +176,9 @@ def learn(st, ring, stop=lambda: False):
             if last:
                 got = circle(st, ring, True, stop) or got
                 out.update(back_tilt=got[0], back_fov=got[1], back_yaw=side)
+        if "back_tilt" not in out and alone:    # how far aside it points isn't clear, but the rest is
+            out.update(back_tilt=alone[0], back_fov=alone[1])
+            st.back_alone = True
         return {} if stop() else out
     finally:
         st.mount = keep
@@ -238,16 +251,16 @@ def believable(st, ring, got):
         elif min(abs(tilt - now["tilt"]), abs(tilt - USUAL[back])) > (15 if back else 5) or abs(fov - 60) > 12:
             continue
         out.update((k, v) for k, v in got.items() if k.startswith("back_") == back)
-    if "fov" in got and "fov" not in out:       # the back one was measured by what the front one saw
+    if "fov" in got and "fov" not in out and not getattr(st, "back_alone", False):       # the back one was measured by what the front one saw
         out = {}
     return out, edges
 
 
-def _front(st, views, stop):
-    """(tilt, angle of view, {number of a view: how far he had turned})"""
+def _front(st, views, stop, back=False):
+    """(tilt, angle of view, {number of a view: how far he had turned}), from what one camera saw of a full turn and nothing else."""
     if len(views) < 12:
         return None
-    mount, (h, w) = dict(st.mount(False)), views[0].size
+    mount, (h, w) = dict(st.mount(back)), views[0].size
     chain, total, close = [], 0.0, None
     path, k = [views[0]], 0
     while k < len(views) - 1:

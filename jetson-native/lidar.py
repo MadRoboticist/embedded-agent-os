@@ -20,6 +20,7 @@ except ImportError:
     serial = None
 
 import simulator
+import votes
 
 PATH = os.path.join(simulator.ROOT, "lidar.json")
 BAUD = 115200
@@ -27,6 +28,7 @@ PWM = 660               # Slamtec's normal speed, about 10 turns a second
 NEAR_M, FAR_M = 0.15, 12.0
 STALE_S = 1.5
 RETRY_S = 3.0
+AGAIN_S = 0.6           # so long ago a turn may be to tell noise in the newest one
 DEFAULTS = {"on": False, "turn": 0.0, "ahead": -16 * simulator.INCH, "right": 0.0, "height": 18 * simulator.INCH, "flip": False,
             "tilt": 0.0, "lean": 0.0}      # on his blue cover, read off a photo
 STOP, SCAN, INFO, HEALTH, SET_PWM, BOARD = 0x25, 0x20, 0x50, 0x52, 0xF0, 0xFF
@@ -190,6 +192,8 @@ class Lidar(object):
         self._thread = None
         self.port = None                # while it is open
         self.note, self.model, self._turn, self._at, self._n = "", "", [], 0.0, 0
+        self.stands = None              # () -> (x, y, heading) by his own count, to compare one turn with the next
+        self._then, self._before, self._known = None, [], (None, None)       # how he stood at the newest turn; the turns before it: (turn, when, how he stood)
         self.set = dict(DEFAULTS)
         try:
             with open(PATH, encoding="utf-8") as f:
@@ -252,18 +256,38 @@ class Lidar(object):
         return [p[:2] for p in self.places() if p[2] < top]
 
     def places(self):
-        """[(right, forward, up)], without the floor and the ceiling either."""
-        s = self.set
-        (rx, ry, rz), (_, fy, fz) = axes(s)
-        with self._lock:
-            turn = self._turn if time.monotonic() - self._at < STALE_S else []
-        (front, back, side), out = simulator.shape(), []
+        """[(right, forward, up)], without the floor and the ceiling either, and without what no turn before this one hit."""
+        return [p[:3] for p in self.beams() if p[3]]
+
+    @staticmethod
+    def _placed(turn, s):
+        """[(right, forward, up)] of a turn, all of it."""
+        ((rx, ry, rz), (_, fy, fz)), out = axes(s), []
         for angle, dist in turn:
             a = math.radians((-angle if s["flip"] else angle) + s["turn"])
             u, v = dist * math.sin(a), dist * math.cos(a)
-            x, y, z = u * rx + s["right"], u * ry + v * fy + s["ahead"], u * rz + v * fz + s["height"]
-            if FLOOR_M < z < CEILING_M and not (abs(x) <= side and -back <= y <= front):
-                out.append((x, y, z))
+            out.append((u * rx + s["right"], u * ry + v * fy + s["ahead"], u * rz + v * fz + s["height"]))
+        return out
+
+    def beams(self):
+        """[(right, forward, up, whether it is a thing)] of the newest turn. The others are the floor, the ceiling, himself, or were hit only once."""
+        s = self.set
+        with self._lock:
+            if not self._turn or time.monotonic() - self._at >= STALE_S:
+                return []
+            turn, then, before, key = self._turn, self._then, list(self._before), (self._n, id(s))
+            if self._known[0] == key:
+                return self._known[1]
+        all_, (front, back, side) = self._placed(turn, s), simulator.shape()
+        yes = [FLOOR_M < z < CEILING_M and not (abs(x) <= side and -back <= y <= front) for x, y, z in all_]
+        if votes.np is not None and before and any(yes):
+            np = votes.np
+            again = votes.twice(np.array([p[:2] for p, y in zip(all_, yes) if y]), then, [(np.array(self._placed(t, s)).reshape(-1, 3)[:, :2], h) for t, _, h in before]).tolist()
+            again.reverse()
+            yes = [y and again.pop() for y in yes]
+        out = [p + (y,) for p, y in zip(all_, yes)]
+        with self._lock:
+            self._known = key, out
         return out
 
     def state(self):
@@ -301,7 +325,7 @@ class Lidar(object):
                     self._rest(ser)
                 self.port = None
             with self._lock:
-                self._turn = []
+                self._turn, self._before = [], []
             if self.set["on"] and not self._quit:
                 self._wake.clear()
                 self._wake.wait(RETRY_S)
@@ -361,8 +385,11 @@ class Lidar(object):
         while self.set["on"] and not self._quit:
             for turn in points.feed(ser.read(256)):
                 last = time.monotonic()
+                stands = tuple(self.stands()) if self.stands is not None else (0.0, 0.0, 0.0)
                 with self._lock:
-                    self._turn, self._at, self._n = turn, last, self._n + 1
+                    if self._turn:
+                        self._before = [b for b in self._before if last - b[1] < AGAIN_S][-1:] + [(self._turn, self._at, self._then)]
+                    self._turn, self._at, self._n, self._then = turn, last, self._n + 1, stands
                 self.note = ""
             if time.monotonic() - last > STALE_S:
                 raise Problem("The laser scanner stopped sending. Its motor may not be turning: it needs a strong USB port.")

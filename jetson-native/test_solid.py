@@ -208,5 +208,15 @@ if __name__ == "__main__":
     m5.views[-1].stood = np.array([[r, 150 + f, 50] for r in (-5, 5, 15) for f in (-5, 5, 15)], float)
     check("but what came there after he left is", len([c for c in made(m5).cells if abs(c[0]) < 0.2 and abs(c[1]) < 0.2]) > 0)
 
+    m6 = Map()
+    m6.round(room, 0.0, 0.0)
+    was = m6.views[4]
+    was.stood = np.array([[r, 120 + f, 50] for r in (-5, 5, 15) for f in (-5, 5, 15)], float)
+    at = stitch.where(was.pose, np.array([[0.05, 1.25]]))[0]
+    there = lambda: len([c for c in made(m6).cells if math.hypot(c[0] - at[0], c[1] - at[1]) < 0.15])
+    check("what one sensor saw in one photo only, and none of the later ones, is noise", there() == 0, there())
+    m6.views[9].stood = np.column_stack([stitch.where(stitch.sub(m6.views[9].pose, (0.0, 0.0, 0.0)), stitch.where(was.pose, was.stood[:, :2] / 100.0)) * 100, was.stood[:, 2]])
+    check("seen a second time, it stands there", there() > 0)
+
     print("\n%d passed, %d failed" % (passed[0], len(fails)))
     sys.exit(1 if fails else 0)

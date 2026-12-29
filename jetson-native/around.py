@@ -52,6 +52,7 @@ class Around(object):
         self._token, self.note, self.stops = None, "", 0
         self.ended = -1e9
         self.blind = ""                         # why he got no photo
+        self.later = 0                          # photos of a round that has ended, which still go on the map
         self.closed = False                     # whether he saw his first view again
 
     def busy(self):
@@ -367,12 +368,36 @@ class Around(object):
             over.set()
             t.join(2.0)
             feeling.creep = None
+            if waiting and not got["why"] and w.m["map"] == where:
+                self._leave(w, list(waiting), where)
         n = sum(v.n not in had for v in w.stitch.views)
         if self.closed:
             if rider is not None and rider.tips != tips:
                 return self._closed(w, n) + " On the way I found out that my laser scanner is tipped, so the first photos lie a little wrong. Start this map over and let me turn once more: then all of them fit."
             return self._closed(w, n) + self.check
         return LOST
+
+    def _leave(self, w, waiting, where):
+        """The round has ended, or somebody took over. What he had photographed by then still goes on the map: each photo knows where it was
+        taken, so he may drive meanwhile."""
+        def put():
+            end = self._clock() + 900.0
+            while waiting and self._clock() < end and w.m["map"] == where:
+                self.later = len(waiting)
+                if self.busy() or w.survey is not None:
+                    time.sleep(0.1)
+                    continue
+                job = w.survey = {"seen": {}, "done": False, "round": round_, "snap": waiting.pop(0)[1]}
+                till = self._clock() + MAP_S
+                while not job["done"] and self._clock() < till and w.survey is job:
+                    time.sleep(0.05)
+                if w.survey is job:
+                    w.survey = None
+            self.later = 0
+        round_ = self._round
+        t = threading.Thread(target=put, name="around later")
+        t.daemon = True
+        t.start()
 
     @staticmethod
     def _left(n, done, took):

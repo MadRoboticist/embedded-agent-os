@@ -151,6 +151,27 @@ if __name__ == "__main__":
             for v in st.views:
                 v.odo = v.odo[0], (v.odo[1][0], 0.02 * v.n)
             check("not by a count that may be far off", spots.learn(st, rings[0]) == {})
+    if part in ("", "hand"):                    # a person turns him, no photo of it goes on the map
+        clock, shot, rnd, h = [1000.0], [None], np.random.RandomState(4), 0.2
+        m = awareness.Awareness(None, lambda: (0, 0), lambda: [], None, lambda: clock[0])
+        m.m["watch"], m.raw, was = True, lambda: [(shot[0], None, True, None)], simulator.request
+        sent = []
+        simulator.request = lambda d: sent.append(d) or {}
+        for i in range(44):
+            shot[0] = photo((0.3, 0.4), h, True, REAL)
+            m.odo = (0.3, 0.4, h)
+            m._watch_turn()
+            if i == 22:
+                m._learn_back(m.stitch, lambda: False)
+                check("half a turn by hand tells nothing about the back camera", not sent and "of 360" in m.back_words(), sent)
+            h += math.radians(9.2)
+        m._learn_back(m.stitch, lambda: False)
+        got = sent[-1]["values"] if sent else {}
+        check("a full turn by hand tells how it sits", abs(got.get("back_tilt", 99) - 11) < 1.5 and abs(got.get("back_fov", 99) - 54) < 2.5, got)
+        m.odo = (1.3, 0.4, h)
+        m._watch_turn()
+        check("somewhere else he begins anew", len(m._turned) == 1, len(m._turned))
+        simulator.request = was
     if part in ("", "all"):                     # as on the robot: he believes wrong things about his cameras and about where he is
         clock = [1000.0]
         m = awareness.Awareness(None, lambda: (0, 0), lambda: [], None, lambda: clock[0])

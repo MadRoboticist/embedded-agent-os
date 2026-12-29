@@ -27,6 +27,7 @@ except ImportError:
 import lidar
 import motion
 import simulator
+import votes
 
 add = motion.add
 BINS = 180                      # directions, for what is seen how far away
@@ -417,6 +418,7 @@ class Rider(object):
         self.changed = changed or (lambda new, text: None)      # the scanner sits otherwise than was said
         self._lock, self._stop = threading.RLock(), threading.Event()
         self._number, self._when = None, 0.0
+        self.clean = self._last = None                          # the newest without noise; the newest and how he stood
         self.scan, self.at = None, -99.0                        # the newest, and when
         self.pose, self.speed = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
         self._key, self._key_pose, self._way = None, self.pose, True
@@ -563,7 +565,9 @@ class Rider(object):
             self._way, self.good, self._new = off < WEAK_M, True, True
             self._slid = slid
             self._log.append((got[1], pose))
-            self._last = scan, pose
+            # For the map only what an earlier scan hit, too
+            old, self._last = self._last, (scan, pose)
+            self.clean = Scan(scan.pts[votes.twice(scan.pts, pose, [(old[0].pts, old[1])])], scan.eye, scan.sits) if old else scan
         self.own.feed(whole, pose[2])
         if self.gyro is not None:
             self.gyro.compare(got[1], self.total)
@@ -606,7 +610,7 @@ class Rider(object):
     def _begin(self, scan, at):
         with self._lock:
             self._key, self._key_pose, self._last_key = scan, self.pose, None
-            self.scan, self.at, self.good, self._way = scan, at, True, True
+            self.scan, self.at, self.good, self._way, self._last, self.clean = scan, at, True, True, None, None
             self._mark = None, self.pose
             self._log.append((at, self.pose))
 
@@ -727,7 +731,7 @@ class Rider(object):
     def view(self):
         """(the newest scan, how he stood then, from his place at the last take()), or None."""
         with self._lock:
-            return (self.scan, sub(self._begins(), self.pose)) if self.live() and self.scan is not None else None
+            return (self.clean or self.scan, sub(self._begins(), self.pose)) if self.live() and self.scan is not None else None
 
     def rate(self):
         """Degrees a second to the right."""

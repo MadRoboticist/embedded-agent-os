@@ -41,12 +41,14 @@ import restitch
 import rest
 import simulator
 import solid
+import votes
 import spots
 import steering
 import stitch
 import trt_detector
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
+TURN_SPOT_M, TURN_STEP, TURN_FULL, TURN_MOST = 0.35, math.radians(8), math.radians(385), 60     # a turn that tells how the back camera sits: from one spot, a photo each so far, all of it and a little more
 LEAP_M = 1.0                        # metres: moved by more at once on his map, that is written down
 BLINDLY_M = 6.0                 # so far he counts by what his wheels are told alone, while nothing sees how far he really goes
 try:
@@ -162,6 +164,7 @@ class Awareness(object):
         self.places = places            # () -> [(places measured by one camera, its mount)], see eyes.Eyes.places
         self.back = back                # newest JPEG of the camera that looks backward, or None
         self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
+        self.votes = votes.Votes()              # where the laser scanner hit something again and again, for looking at
         self.solid = solid.Solid()              # what was measured to stand anywhere on this map
         self.depth, self._deep, self._own = None, None, depth.Own()        # take() of depth.Depth; the newest: (packed, his moves then, back, when)
         self._beam = None                       # what the laser scanner saw when the picture at hand was taken [(right, forward, up)]. None: it sees it now
@@ -213,6 +216,7 @@ class Awareness(object):
         self._refit = False
         self._undo_is = None, False
         self._naming = None                     # what the detector is asked about a photo, see name_views()
+        self._turned, self._back_tried, self.back_why = [], [], ""      # photos of the back camera from this turn [(JPEG, his count, parts of him in it)], see _learn_back()
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
         self.all_names, self._to_name = None, (None, 0)  # see name_all(): {"done", "of", "stop"} while it asks; photos that it could ask about
@@ -275,6 +279,10 @@ class Awareness(object):
                 p.update(x=x, y=y, h=_turned(h), err=min(5.0, p["err"] + off), herr=min(1.5, p["herr"] + hoff))
                 self._still_since, self._changed = now, True
                 self.near.moved(side, way, turn)
+                try:
+                    self._watch_turn()
+                except Exception as e:
+                    print("[awareness] turn: %r" % e)
             for spots, view in self.places() if self.places and not waiting else []:
                 if spots and self.stitch is not None and self.m["mapping"]:
                     p = self.m["pose"]
@@ -294,6 +302,7 @@ class Awareness(object):
                 if len(beam):
                     s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
                     self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))])
+                self._vote()
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
                 if gone and not th["told"] and now - th["seen"] > gone:
@@ -305,6 +314,85 @@ class Awareness(object):
                 self._see([{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]],
                             "on_floor": True, "sure": b.get("conf", 0.5) * 0.5} for b in self.tracks() if b.get("box")], [], 0.75, "detector")
             self._save()
+
+    def _watch_turn(self):
+        """While nobody knows yet how his back camera sits, its photos of any turn on the spot are kept, whoever turns him: a full one tells it."""
+        a, t = self.odo, self._turned
+        if t and math.hypot(a[0] - t[0][1][0], a[1] - t[0][1][1]) > TURN_SPOT_M:
+            t[:] = []
+        if t and abs(a[2] - t[-1][1][2]) < TURN_STEP or self.raw is None or not self.m["watch"] or simulator.mount(True)["known"]:
+            return
+        got = next((s for s in self.raw() if s[2] and not (len(s) > 3 and s[3])), None)
+        if got is not None:
+            t.append((stitch.cv2.imencode(".jpg", stitch.small(got[0]), [stitch.cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes(), a, got[1]))
+            del t[:-TURN_MOST]
+
+    def _learn_back(self, st, busy):
+        """How far down his back camera points and how wide it sees, from its own photos of a full turn. True if he tried."""
+        if simulator.mount(True)["known"]:
+            self._turned[:] = []
+            return False
+        sets, t = [], list(self._turned)
+        if len(t) >= 12 and abs(t[-1][1][2] - t[0][1][2]) > TURN_FULL:
+            sets.append((("turn", len(t), t[0][1]), None))
+        backs = [v for v in st.views if v.back and v.jpeg and v.cam is None]
+        if len(backs) >= 12:                    # and those on the map from one spot: maybe he has seen enough already
+            x, y = backs[-1].pose[:2]
+            here = [v for v in backs if math.hypot(v.pose[0] - x, v.pose[1] - y) < 0.4]
+            sets.append((("map", len(here), here[0].n), here))
+        for key, views in sets:
+            if key in self._back_tried:
+                continue
+            said, self.note = self.note, "He works out from a full turn how his back camera sits..."
+            try:
+                if views is None:
+                    views = []
+                    for n, (jpeg, _, stuck) in enumerate(t):
+                        if busy():
+                            return True
+                        v = st.look(stitch.cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1), True, None, stuck, quick=True)
+                        v.n, v.jpeg, v.pose = -1 - n, jpeg, (0.0, 0.0, 0.0)
+                        views.append(v)
+                got = spots.back_alone(st, views, busy)
+                if busy():
+                    return True
+                self._back_tried.append(key)
+                new, edges = {"back_tilt": got[0], "back_fov": got[1]} if got else {}, {}
+                if new:
+                    st.back_alone = True
+                    new, edges = spots.believable(st, views, new)
+            finally:
+                self.note = said
+            print("[awareness] the back camera by its own %d photos (%s): %s; upright edges: %s; taken: %s" % (len(views), key[0], got, edges, sorted(new)))
+            self.back_why = "" if new else "The %d photos of it from one turn %s" % (len(views), "don't agree with the upright edges in them" if got else "have a gap, or don't close to a full circle")
+            if new:
+                new = dict((k, round(v, 1) or 0.1) for k, v in new.items())         # 0 would mean that nobody knows
+                if not simulator.request({"action": "set", "values": new}).get("error"):
+                    if BACK_EYES is not None:
+                        BACK_EYES.level.clear()
+                    self.near.clear()
+                    self.better, self._refit = None, bool(st.views)
+                    self.note = "A full turn showed him how his back camera sits: it points %s by %g\u00b0 and sees %g\u00b0. Its photos go on the map now." % ("down" if new["back_tilt"] > 0 else "up", abs(new["back_tilt"]), new["back_fov"])
+            return True
+        return False
+
+    def back_words(self):
+        """For the page, while its photos aren't shown: how far he is with that."""
+        t = list(self._turned)
+        far = min(360, int(round(math.degrees(abs(t[-1][1][2] - t[0][1][2]))))) if t else 0
+        return "Turn him once around on the spot, by hand or with Take photos all around. So far: %d of 360\u00b0, %d photos.%s" % (far, len(t), " " + self.back_why + "." if self.back_why else "")
+
+    def _vote(self):
+        """What the laser scanner has hit, for the page. No part in how he drives, so nothing here may cost him that."""
+        s = lidar.SCANNER
+        if s is None or not s.set["on"] or not self.placed():
+            self.votes.clear()
+            return
+        try:
+            close = self.near.picture()
+            self.votes.feed(s.beams(), s.set, self._pose(), self.m.get("map"), (self.near.x, self.near.y, self.near.h), close["free"], close["stands"])
+        except Exception as e:
+            print("[awareness] votes: %r" % e)
 
     def _distances(self, deep, now):
         """What the depth camera measured a moment ago. He has moved on meanwhile."""
@@ -967,6 +1055,8 @@ class Awareness(object):
         busy = lambda: self._stop.is_set() or self.stitch is not st or rest.asleep() or self.survey is not None or self.m["lost"] or self._clock() - self._still_since < 2.0 or st.key is not key
         if st is None or busy() or self.busy or self._restitched or self.building or self._clock() < self._straight:
             return False
+        if self._learn_back(st, busy):
+            return True
         rings = spots.rings(list(st.views), list(st.links))
         if not rings:
             self._straight = self._clock() + 5.0
@@ -2089,7 +2179,7 @@ class Awareness(object):
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "names": self._names_state(), "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "back_words": "" if simulator.mount(True)["known"] else self.back_words(), "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "names": self._names_state(), "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version, solid=self.solid.version,
@@ -2180,6 +2270,8 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
+    if lidar.SCANNER is not None:
+        lidar.SCANNER.stands = lambda: (MAP.near.x, MAP.near.y, MAP.near.h)
 
     def shots():
         """While he moves, the pictures that eyes.py has measured; while he stands, simply the newest."""
@@ -2297,7 +2389,7 @@ def request(data=None):
         error = MAP.correct(data)
     out = MAP.state()
     if lidar.SCANNER:
-        out["laser"] = dict(lidar.SCANNER.state(), **(RIDER.state() if RIDER is not None else {}))
+        out["laser"] = dict(lidar.SCANNER.state(), cubes=MAP.votes.version, **(RIDER.state() if RIDER is not None else {}))
     out["gyro"] = gyro.GYRO.state()
     if error:
         out.update(ok=False, error=error)

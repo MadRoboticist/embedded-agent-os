@@ -29,6 +29,7 @@ LOW_M = 0.15                # lower than this and it may be the floor, measured 
 FEW = 3                     # points of the cameras close together, before they are believed
 ALONE_M = 2.0               # what only one photo's points tell counts up to here
 AGAIN_S = 3.0
+LOOKS, LOOK_M = 3, 4.0      # so many later photos from this near, and what one sensor measured only once before them is not believed
 # The beam goes under or through these while he would not. But they have legs, and among many looks one of those would have been hit
 HOLLOW = ("table", "desk", "chair", "bench", "stool", "shelf", "rack", "ladder", "cycle", "bike", "cart", "trailer", "tripod")
 MANY = 4
@@ -131,8 +132,9 @@ class Solid(object):
             for k, m in zip(map(tuple, cells), n):
                 many[k] = int(m)
             for k, z, ok in zip(map(tuple, cells), high, stay):
-                if ok and sum(many.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) >= 2:
-                    out[k] = max(out.get(k, 0.0), float(z))
+                if not ok or sum(many.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) < 2:
+                    continue
+                out[k] = max(out.get(k, 0.0), float(z))
         if seen:
             q = np.concatenate(seen)
             if len(q):
@@ -154,9 +156,26 @@ class Solid(object):
                         continue
                     if around >= FEW and t < 2 and sum(ground.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) < around:
                         out[k] = max(out.get(k, 0.0), float(z))
+        self._vote(views, (hits, stood, seen), out)
         self._floor = set(k for k in ground if k not in out)
         self.cubes = self._stack(hits, stood, seen, out)
         self.cells = np.array([[(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL, z] for k, z in sorted(out.items())]).reshape(-1, 3)
+
+    @staticmethod
+    def _vote(views, sensors, out):
+        """Takes out what a single sensor measured a single time, where he had the chance to measure it again. Another sensor at the same moment is
+        a second vote, and so is the same one from another photo. What is new stays until he has looked again."""
+        by, eyes = {}, np.array([v.pose[:2] for v in views]).reshape(-1, 2)
+        for kind, some in enumerate(sensors):
+            for p in some:
+                if len(p):
+                    for k in set(map(tuple, np.column_stack([np.floor(p[:, :2] / CELL), p[:, 3]]).astype(int).tolist())):
+                        by.setdefault(k[:2], set()).add((kind, k[2]))
+        for k in list(out):
+            said = set(o for a in (-1, 0, 1) for b in (-1, 0, 1) for o in by.get((k[0] + a, k[1] + b), ()))
+            later = eyes[max(o for _, o in said) + 1:] if said else eyes
+            if len(said) < 2 and (np.hypot(later[:, 0] - (k[0] + 0.5) * CELL, later[:, 1] - (k[1] + 0.5) * CELL) < LOOK_M).sum() >= LOOKS:
+                del out[k]
 
     @staticmethod
     def _under(views):

@@ -277,13 +277,16 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, data, "application/octet-stream" if path == "/api/map/shape" else "image/jpeg")
             return
-        if path in ("/api/map/floor", "/api/map/points", "/api/map/solid", "/api/map/eye"):
+        if path in ("/api/map/floor", "/api/map/points", "/api/map/solid", "/api/map/laser", "/api/map/eye"):
             st = awareness.MAP.stitch if awareness.MAP else None
             if path == "/api/map/eye":
                 back = "back" in self.path
                 img = (VISION.third.jpeg(320, 60) if VISION and VISION.third else None) if "face" in self.path else VISION.second.jpeg(320, 60) if back and VISION and VISION.second else VISION.get_latest_raw_jpeg(320, 60) if VISION and not back else None
             elif path == "/api/map/solid":
                 self._json(awareness.MAP.solid.picture() if awareness.MAP else {"v": 0, "cell": 0.1, "at": []})
+                return
+            elif path == "/api/map/laser":
+                self._json(awareness.MAP.votes.picture() if awareness.MAP else {"v": 0, "cell": 0.1, "cubes": []})
                 return
             elif path == "/api/map/points":
                 v, dots = st.cloud() if st else (0, [])

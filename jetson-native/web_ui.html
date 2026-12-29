@@ -307,6 +307,11 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #placeFoot { position: sticky; bottom: 0; padding: 8px 0; background: #12161b; }
 @media (max-width: 760px) { #placePic { max-height: 20vh; } }
 #placeNote.err { color: #ff9b9b; }
+#view.exp .video-stage, #view.exp #simView { position: absolute !important; display: block !important; margin: 0 !important; right: auto; bottom: auto; max-width: none; }
+#view.exp .video-stage img { max-width: none; max-height: none; height: 100%; }
+#view.exp #simCanvas { pointer-events: none; }
+#view.exp #mapTags, #view.exp #simViews, #view.exp #simEyes, #view.exp #mapWay { display: none !important; }
+#view.exp #viewExpectWhy { display: block; position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; font-size: 12px; line-height: 1.3; color: #e6edf3; background: rgba(13,16,20,.75); }
 #simCanvas { display: block; width: 100%; height: 100%; background: #0d1014; touch-action: none; cursor: grab; }
 #mapWay { position: absolute; z-index: 4; left: 8px; right: 8px; bottom: 44px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
 /* The picture over the whole page (body.full), with the controls over it (body.driving). E-stop stays above it, and the tabs below it.
@@ -321,7 +326,10 @@ body.full #topBar .topTitle, body.full #helpBtn, body.full #simBtn, body.full #e
   body.full #phoneTabs { position: fixed; left: 0; right: 0; top: auto; bottom: 0; z-index: 51; margin: 0; border-radius: 0; }
 }
 body.driving #mapWay { bottom: 270px; }
-@media (orientation: portrait) { body.driving #view:not(.map) .video-stage { align-self: flex-start; margin-top: 44px; } }
+@media (orientation: portrait) { body.driving #view:not(.map) .video-stage { align-self: flex-start; margin-top: 44px; height: auto; } }
+#viewExpect { position: absolute; right: 8px; top: 8px; z-index: 5; padding: 6px 14px; background: rgba(18,22,27,.82); }
+#viewExpect.on { background: #2b4a6b; }
+#viewExpectWhy { display: none; }
 #mapDriveBtn { position: absolute; left: 8px; top: 8px; z-index: 5; padding: 6px 14px; background: rgba(18,22,27,.82); }
 .video.map #mapDriveBtn { top: 44px; }
 #mapDriveBtn.on { background: #2b4a6b; }
@@ -349,7 +357,7 @@ body.driving #mapWay { bottom: 270px; }
   body.driving #mapDriveBtn, body.driving .video.map #mapDriveBtn { left: 8px; top: 8px; }
   body.driving #viewPick { left: 196px; right: 240px; }
   body.driving #viewBig { right: 202px; }
-  body.driving #marksOff { right: 202px; }
+  body.driving #marksOff, body.driving #viewExpect { right: 202px; }
   body.driving #mapWay { bottom: 44px; }
   body.driving #mapDrive { left: 0; right: 0; top: 0; bottom: 0; display: block; padding: 0; background: none; border-radius: 0; }
   body.driving #mapDrive > * { position: absolute; }
@@ -487,10 +495,12 @@ body.help-open .wrap { display: none; }
     <div id="simView">
       <canvas id="simCanvas"></canvas>
       <div id="mapTags"></div>
+      <span id="viewExpectWhy"></span>
       <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">Cameras</button><button class="mini" id="mapCubes" title="The cubes and tiles of what he measured, over the photos">Cubes</button></div>
       <div id="simEyes"></div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
+    <button class="mini" id="viewExpect" onclick="viewExpectTurn()" style="display:none;" title="What this camera should see by his map, beside what it sees">Expected</button>
     <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
     <div id="mapDrive">
       <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
@@ -659,7 +669,7 @@ body.help-open .wrap { display: none; }
         <label><input type="checkbox" data-l="boxes"> Named things</label><button type="button" class="q" aria-label="What is this?" data-h="A box around each thing on the map that has a name, like a bench or a couch: as big as he thinks it is, where he thinks it stands. The list is under Things on this map.">?</button>
         <label><input type="checkbox" data-l="dots"> Landmarks</label><button type="button" class="q" aria-label="What is this?" data-h="Single spots he recognizes in several photos, like the corner of a sign, and whose place he has worked out from that. He finds his place by them. Good for checking the map, otherwise not needed.">?</button>
         <label><input type="checkbox" data-l="stands"> What stands in the way</label><button type="button" class="q" aria-label="What is this?" data-h="Orange cubes are what his laser scanner and cameras measured to stand there, anywhere on this map. It needs no names and no API. This is what he drives around. A named box only counts as an obstacle where nothing measured speaks against it.">?</button>
-        <label><input type="checkbox" data-l="laser"> Laser scanner</label><button type="button" class="q" aria-label="What is this?" data-h="Bright red cubes are what the laser scanner hits now, darker ones what it hit before. Those only show here: he drives by what it hits now and by the orange ones.">?</button>
+        <label><input type="checkbox" data-l="laser"> Laser scanner</label><button type="button" class="q" aria-label="What is this?" data-h="Bright red cubes are what the laser scanner hits now. A single hit doesn't count: the turn before must have hit the same spot. Darker ones were hit from at least three places he stood at, and go when beams pass through them. Those only show here: he drives by what it hits now and by the orange ones.">?</button>
         <label><input type="checkbox" data-l="near"> Close to him</label><button type="button" class="q" aria-label="What is this?" data-h="Right around him, this moment: green is floor his cameras see as free, orange is what stands there.">?</button>
       </div>
 </div></details>
@@ -972,6 +982,20 @@ function viewSet(v) {
   if (v !== 'map') viewCam = v;
   viewShow();
 }
+// Beside a camera's picture: what it should see by his map. On the Map tab and over the whole page, where there is room for it.
+var EXPECT_KEY = 'viewExpected', viewExpect = true;
+try { viewExpect = localStorage.getItem(EXPECT_KEY) !== 'off'; } catch (e) {}
+function viewEye() {       // which of his cameras the picture is from, if there is a map to look at
+  var v = viewIs(), k = {'': 'front', third: 'up', second: 'back'}[v];
+  if (!k || viewFull === null && !onMapTab() || mapState && (!mapState.stitch || !mapState.stitch.views)) return '';
+  return !mapState || simEyeList(mapState).indexOf(k) >= 0 ? k : '';
+}
+function viewExpects() { return viewExpect ? viewEye() : ''; }
+function viewExpectTurn() {
+  viewExpect = !viewExpect;
+  try { localStorage.setItem(EXPECT_KEY, viewExpect ? 'on' : 'off'); } catch (e) {}
+  viewFit();
+}
 function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
 // Over the whole page: what it shows then, or null. It stays the same when the phone is turned.
 var viewFull = null, viewAsked = false;
@@ -1001,15 +1025,29 @@ function viewFit() {
   var tabs = document.getElementById('phoneTabs');
   box.style.top = big ? document.getElementById('topBar').getBoundingClientRect().bottom + 'px' : '';
   box.style.bottom = big && getComputedStyle(tabs).position === 'fixed' ? tabs.offsetHeight + 'px' : '';
+  var sim = document.getElementById('simView'), eye = viewReady ? viewEye() : '', both = !!eye && viewExpect, btn = document.getElementById('viewExpect'), why = document.getElementById('viewExpectWhy');
   img.style.width = '';
-  if (big && viewFull !== 'map') {
+  btn.style.display = eye ? '' : 'none'; btn.className = both ? 'mini on' : 'mini'; btn.setAttribute('aria-pressed', both ? 'true' : 'false');
+  box.classList.toggle('exp', both);
+  [stage, sim].forEach(function(e) { ['left', 'top', 'width', 'height'].forEach(function(k) { e.style[k] = ''; }); });
+  if (both) {
+    // Side by side or one above the other, whatever makes them larger, in the room that the controls leave
+    var drive = document.getElementById('mapDrive'), on = getComputedStyle(drive).display !== 'none', flat = on && getComputedStyle(drive).display === 'block';
+    var l = flat ? 196 : 0, t = big && !flat ? 44 : 0, W = box.clientWidth - 2 * l, H = box.clientHeight - t - (on && !flat ? drive.offsetHeight + 44 : big ? 42 : 0);
+    var r = img.naturalWidth > 1 ? img.naturalWidth / img.naturalHeight : 4 / 3, a = Math.min(W / 2, H * r), b = Math.min(W, H / 2 * r), w = Math.floor(Math.max(a, b)), h = Math.floor(w / r);
+    var x = l + (W - (a > b ? 2 * w : w)) / 2, y = t + (a > b ? (H - h) / 2 : on ? 0 : (H - 2 * h) / 2);
+    [stage, sim].forEach(function(e, n) { e.style.left = x + (a > b ? n * w : 0) + 'px'; e.style.top = y + (a > b ? 0 : n * h) + 'px'; e.style.width = w + 'px'; e.style.height = h + 'px'; });
+    img.style.width = w + 'px';
+    why.innerText = !mapState ? 'Expected' : eye === 'back' && mapState.stitch.back_known === false ? 'Empty until a full turn has taught him how this camera sits' : simKeep(mapState) ? 'Expected by his map' : 'Expected, but he isn\u2019t sure where he is';
+    if (!simBusy) simPoll();
+  } else if (big && viewFull !== 'map') {
     var side = getComputedStyle(stage).position === 'absolute' ? 392 : 0, rate = img.naturalWidth > 1 ? img.naturalWidth / img.naturalHeight : 4 / 3;
     var wide = Math.floor(Math.min(box.clientWidth - side, box.clientHeight * rate));
     img.style.width = wide + 'px';
   }
 }
 window.addEventListener('resize', viewFit);
-setInterval(function() { if (viewFull !== null) viewFit(); }, 1000);
+setInterval(function() { if (viewFull !== null || onMapTab()) viewFit(); }, 1000);
 if (window.matchMedia) { var turnedOver = window.matchMedia('(orientation: landscape)'); if (turnedOver.addListener) turnedOver.addListener(function() { robotStopHold(); viewFit(); }); }       // the stick moves away from under the finger
 function viewShow() {
   if (!viewReady) return;
@@ -5109,35 +5147,22 @@ function laserTake(l) {
   document.getElementById('laserNote').innerText = !l.on ? 'Measures all around him. By it he knows how he moves and lines up his map' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach') + (l.tilt || l.lean ? ' \u00b7 tipped ' + Math.round(Math.sqrt(l.tilt * l.tilt + l.lean * l.lean)) + '\u00b0, which he allows for' : '') + (l.follows ? ' \u00b7 he goes by it' : l.doubted ? ' \u00b7 not used for now: it says that he stands while his cameras see him move' : ' \u00b7 not used yet: too little that he can go by'));
 }
 // ---- Going there, the maps he keeps, and what his sensors see.
-// What the laser scanner hits, as cubes of a grid that lies on the map: a cube stays where something was measured, so that they grow together
-// while he moves. It goes when a later beam passes through it, or as soon as it is on the map for good (orange). While he doesn't know where he
-// is, only those of this moment show.
-var simCubes = {}, simKept = {}, simCubesOf = '', SIM_CUBE = 0.1;
+// What the laser scanner hits, as cubes of a grid that lies on the map: bright now (what two turns of it hit), and darker what it hit from several
+// places he stood at. He counts that himself, see votes.py. What is on the map for good is orange.
+var simOld = [], simKept = {}, SIM_CUBE = 0.1;
 function simKeep(st) { return !!st.stitch && !st.stitch.lost && !st.stitch.unsure; }
 function simCube(m, i, j, k, wide, color) { m.box((i + 0.5) * wide, (j + 0.5) * wide, k * wide + 0.003, wide * 0.94, wide * 0.94, wide * 0.94, color); }
 function simLaserCubes(st, dots) {
-  var m = new SimMesh(), now = {}, c = Math.cos(st.heading), s = Math.sin(st.heading), far = {}, key, of = st.stitch ? st.stitch.id : '', z = st.size;
-  if (of !== simCubesOf || !simKeep(st)) simCubes = {};
-  simCubesOf = of;
+  var m = new SimMesh(), now = {}, c = Math.cos(st.heading), s = Math.sin(st.heading), i, key;
   dots.forEach(function(d) {
     var x = st.x + d[0] * c + d[1] * s, y = st.y - d[0] * s + d[1] * c, up = d[2] === undefined ? 0.16 : Math.max(0, d[2]);
     now[[Math.floor(x / SIM_CUBE), Math.floor(y / SIM_CUBE), Math.floor(up / SIM_CUBE)].join()] = 1;
-    var a = Math.round(Math.atan2(d[0], d[1]) * 90 / Math.PI), r = Math.sqrt(d[0] * d[0] + d[1] * d[1]);
-    far[a] = Math.min(far[a] || 99, r);
   });
-  var all = Object.keys(simCubes);
-  all.forEach(function(k) {
-    var q = k.split(','), x = (+q[0] + 0.5) * SIM_CUBE - st.x, y = (+q[1] + 0.5) * SIM_CUBE - st.y, r = x * c - y * s, f = x * s + y * c;
-    var a = Math.round(Math.atan2(r, f) * 90 / Math.PI), clear = Math.min(far[a - 1] || 0, far[a] || 0, far[a + 1] || 0);
-    // Where he stands nothing else does, and right beside him it was mostly his own arm, or somebody who has left
-    var out = Math.max(Math.abs(r) - z.width / 2, f - z.axle, z.axle - z.length - f);
-    if (now[k] || simKept[k] || out < 0.3 || clear > Math.sqrt(r * r + f * f) + 0.3) delete simCubes[k];
-    else simCube(m, +q[0], +q[1], +q[2], SIM_CUBE, [0.8, 0.32, 0.22]);
-  });
-  for (key in now) {
-    if (all.length < 4000) simCubes[key] = 1;
-    simCube(m, +key.split(',')[0], +key.split(',')[1], +key.split(',')[2], SIM_CUBE, [1, 0.25, 0.2]);
+  for (i = 0; simKeep(st) && i < simOld.length; i += 3) {
+    key = simOld[i] + ',' + simOld[i + 1] + ',' + simOld[i + 2];
+    if (!now[key] && !simKept[key]) simCube(m, simOld[i], simOld[i + 1], simOld[i + 2], SIM_CUBE, [0.8, 0.32, 0.22]);
   }
+  for (key in now) simCube(m, +key.split(',')[0], +key.split(',')[1], +key.split(',')[2], SIM_CUBE, [1, 0.25, 0.2]);
   return m.v;
 }
 function mapTravel(go) {
@@ -5175,7 +5200,7 @@ function mapMapsTake(s) {
   if (document.activeElement !== pick) pick.value = s.id;
   document.getElementById('mapMapping').checked = s.mapping;
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
-    s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' ahead, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
+    s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' ahead, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '.' + (mapState.back_words || s.back_words ? ' His back camera: ' + (mapState.back_words || s.back_words) : '') + ' His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
   sum('mapMapsSum', mapTitle(mapNow()));
   mapAskTake(s);
   mapGoneTake(s);
@@ -5592,6 +5617,10 @@ function senseUpdate(st) {
       o.v.solid = d.v; simPut('solid', m.v); simDrawn = '';
     }).catch(function() {});
   }
+  if (mapLayer('laser') && st.laser && o.v.old !== st.laser.cubes && now - (o.v.oldAt || 0) > 2000) {
+    o.v.oldAt = now;
+    fetch('/api/map/laser').then(function(r) { return r.json(); }).then(function(d) { o.v.old = d.v; simOld = d.cubes; simLaser = ''; }).catch(function() {});
+  }
   if (mapLayer('cone') && now - (o.v.eyeAt || 0) > 400) {
     o.v.eyeAt = now;
     if (st.eyes && st.eyes.front) senseImage('front', '/api/map/eye?front&t=' + now, function(img) { senseCone(st.size, false, img); }); else delete o.tex.front;
@@ -5816,7 +5845,7 @@ function simEyesPlace(list, w, h, m, ratio) {
     b.appendChild(t); box.appendChild(b);
   });
 }
-function simPicture(mode, x, y, w, h, look) {       // look: which camera, for a small picture
+function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera, for a small picture. plain: as a camera would see it, without cubes and boxes
   var gl = simGl.gl, s = simShown, size = simNow().size, eye, view, lens, aspect = w / h, id = simMove(0, 0, 0);
   gl.viewport(x, y, w, h); gl.scissor(x, y, w, h); gl.enable(gl.SCISSOR_TEST);
   gl.clearColor(0.07, 0.08, 0.10, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -5845,10 +5874,10 @@ function simPicture(mode, x, y, w, h, look) {       // look: which camera, for a
   if (mapShaped()) {       // seen from behind a wall is left out, so that one can look into the room
     gl.enable(gl.CULL_FACE); senseDraw('shape', 'TRIANGLES', cam, id, 1, 1); senseDraw('fresh', 'TRIANGLES', cam, id, 1, 1); gl.disable(gl.CULL_FACE);
   }
-  if (mapLayer('dots')) senseDraw('dots', 'POINTS', cam, id, 0, 1, h * 0.035);
+  if (mapLayer('dots') && !plain) senseDraw('dots', 'POINTS', cam, id, 0, 1, h * 0.035);
   // A wall is left out when it would stand between the viewer and the room.
   [eye[1] < size.room_l, eye[1] > 0, eye[0] > 0, eye[0] < size.room_w].forEach(function(show, n) { if (show && mode !== 'top' && !simGl.open) simDrawMesh('wall' + n, id); });
-  var boxes = mapBoxes();
+  var boxes = !plain && mapBoxes();
   if (boxes) simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
   gl.depthMask(false);
   simDrawMesh('trail', id, 0.8);
@@ -5860,15 +5889,19 @@ function simPicture(mode, x, y, w, h, look) {       // look: which camera, for a
   if (mode !== 'eyes') simDrawMesh('head', me);
   simLimbs(me, s, size);
   gl.depthMask(false);        // see-through last
-  if (mapLayer('stands')) simDrawMesh('solid', id, 0.4);
-  if (mode !== 'eyes') { if (mapLayer('laser')) simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
+  if (mode !== 'eyes') { if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
   if (mode !== 'eyes' && mapLayer('cone')) ['front', 'up', 'back'].forEach(function(k) {
     var solid = (mapLayers.solid || 90) / 100;
     if (!simGl.sense || !simGl.sense.tex[k]) return;
     senseDraw(k + 'sides', 'TRIANGLES', cam, me, 0, 0.16 * solid); senseDraw(k + 'lines', 'LINES', cam, me, 0, 0.9);
     gl.depthMask(true); senseDraw(k, 'TRIANGLES', cam, me, 1, solid); gl.depthMask(false);
   });
-  simGl.things.forEach(function(t, n) { if (!boxes) { if (mapSel !== null && n < mapState.things.length && mapState.things[n].id === mapSel) simDrawMesh(t.key, id, 0.45); return; } if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
+  // The cubes last, and each hides what is behind it: else the floor shines through them
+  gl.depthMask(true);
+  if (mapLayer('stands') && !plain) simDrawMesh('solid', id, 0.4);
+  if (mode !== 'eyes') { if (mapLayer('laser')) simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('nearup', me, 0.6); }
+  gl.depthMask(false);
+  simGl.things.forEach(function(t, n) { if (!boxes) { if (!plain && mapSel !== null && n < mapState.things.length && mapState.things[n].id === mapSel) simDrawMesh(t.key, id, 0.45); return; } if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
   gl.depthMask(true);
 }
 function simTurned(from, to, k) { var d = (to - from) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return from + d * k; }
@@ -5919,16 +5952,16 @@ function simFrame() {
   var close = st.near ? st.near : null, closeSig = JSON.stringify(close);
   if (closeSig !== simNear) {
     simNear = closeSig; simDrawn = '';
-    var tiles = new SimMesh(), cn = close ? Math.cos(close.turn) : 1, sn = close ? Math.sin(close.turn) : 0;
-    var tile = function(p, z, h, part, color) {      // the squares lie as he first stood, not as he stands now
+    var tiles = new SimMesh(), blocks = new SimMesh(), cn = close ? Math.cos(close.turn) : 1, sn = close ? Math.sin(close.turn) : 0;
+    var tile = function(tiles, p, z, h, part, color) {      // the squares lie as he first stood, not as he stands now
       var e = close.cell / 2 * part;
       tiles.slab([[-e, -e], [e, -e], [e, e], [-e, e]].map(function(q) { return [p[0] + q[0] * cn - q[1] * sn, p[1] + q[0] * sn + q[1] * cn, z]; }), [0, 0, h], color);
     };
     if (close) {
-      close.free.forEach(function(p) { tile(p, 0.004, 0.004, 0.92, [0.15, 0.62, 0.36]); });
-      close.stands.forEach(function(p) { var up = Math.max(0, Math.ceil(p[2] / close.cell - 0.01) - 1) * close.cell; tile(p, up + 0.004, close.cell * 0.94, 0.94, [1, 0.6, 0.15]); });
+      close.free.forEach(function(p) { tile(tiles, p, 0.004, 0.004, 0.92, [0.15, 0.62, 0.36]); });
+      close.stands.forEach(function(p) { var up = Math.max(0, Math.ceil(p[2] / close.cell - 0.01) - 1) * close.cell; tile(blocks, p, up + 0.004, close.cell * 0.94, 0.94, [1, 0.6, 0.15]); });
     }
-    simPut('near', tiles.v);
+    simPut('near', tiles.v); simPut('nearup', blocks.v);
   }
   var laser = st.laser ? st.laser.dots : [], seen = JSON.stringify([laser, simKeep(st) && [st.x.toFixed(2), st.y.toFixed(2), st.heading.toFixed(2)]]);
   if (seen !== simLaser) {
@@ -5949,10 +5982,11 @@ function simFrame() {
   }
   var ratio = Math.min(2, window.devicePixelRatio || 1), W = Math.round(c.clientWidth * ratio), H = Math.round(c.clientHeight * ratio);
   // Nothing new to see: leave the picture as it is.
-  var now = [W, H, simMode, simEye, simEyeList(st).join(), JSON.stringify((st.eyes || {}).up || 0), simOrbit.yaw, simOrbit.pitch, simOrbit.dist, s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
+  var as = viewExpects(), now = [as, W, H, simMode, simEye, simEyeList(st).join(), JSON.stringify((st.eyes || {}).up || 0), simOrbit.yaw, simOrbit.pitch, simOrbit.dist, s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
   if (now === simDrawn) return;
   simDrawn = now;
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  if (as) { simPicture('eyes', 0, 0, W, H, as, true); return; }
   simPicture(simMode, 0, 0, W, H);
   var some = simEyeList(st), m = Math.round(8 * ratio);
   if (some.indexOf(simEye) < 0) simEye = 'front';
