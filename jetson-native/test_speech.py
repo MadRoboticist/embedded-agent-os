@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 TMP = tempfile.mkdtemp(prefix="speech-")
@@ -246,6 +247,68 @@ lis.configure({"take": "take control"})
 while not lis._out.empty():
     lis._out.get_nowait()
 
+# ---- chat mode
+lis = new()
+lis.auto = True
+lis._attention = 0
+check("chat mode is off at first, and needs his name to begin", not lis.chat and say("chat mode") is None and say("what time is it") is None)
+check("Twisty, chat mode", say("twisty chat mode") == "chat mode" and cmd("chat mode") == "chat" and "on" in lis.chat_mode(True))
+check("then he needs no name", say("what do you see") == "what do you see" and say("tell me a joke") == "tell me a joke" and last()[0] == "sent")
+lis.final("how are you today")
+check("it is marked as said without his name", lis._out.get_nowait()[2] is True)
+lis.final("twisty how are you today")
+check("and not if his name was said", lis._out.get_nowait()[2] is False)
+for t in ("drive forward", "turn left for two seconds", "go to the couch", "raise your left arm", "take control", "all clear", "shut down", "go to sleep", "look around", "resume",
+          "set your speed to eight", "turn right until you see a motorcycle", "learn about cats", "forget the couch", "please drive forward", "chat mode"):
+    check("needs his name all the same: %s" % t, say(t) is None and last()[0] == "needs name", last())
+    check("and works with it: %s" % t, say("twisty " + t) is not None)
+check("noise is dropped", all(say(t) is None for t in ("huh", "the", "uh yeah", "oh well", "chair")) and say("hello") == "hello")
+bot.moving, bot.calls = True, []
+lis.partial("oh no stop")
+check("while he moves, stop alone stops him", bot.calls == ["halt"], bot.calls)
+say("stop")
+bot.moving, bot.calls = False, []
+class Mouth(object):
+    words, _end, said, talks = "i see a motorcycle and a red cart", 0.0, [], False
+    speaking = lambda self: self.talks
+    expects = lambda self: False
+    warm = lambda self: None
+    def say(self, text, **how):
+        self.said.append(text)
+lis.voice = Mouth()
+lis.voice._end = time.monotonic()
+check("his own echo is not an answer", say("a red cart") is None and say("what else do you see") is not None)
+lis.voice._end -= 10
+check("later the same words count", say("a red cart") == "a red cart")
+lis.voice.talks = bot.moving = True
+lis.partial("i will stop at the door")
+check("his own stop does not stop him", bot.calls == [])
+lis.voice.talks = bot.moving = False
+lis._chat_watch(time.monotonic() + speech.CHAT_S - 5)
+check("it stays on for a while", lis.chat)
+lis._chat_watch(time.monotonic() + speech.CHAT_S + 5)
+check("and ends when nobody talks to him", not lis.chat and "off" in lis.voice.said[-1] and say("what do you see") is None)
+lis.chat_mode(True)
+check("chat mode off needs no name", say("chat mode off") == "chat mode off" and lis.chat and "off" in lis.chat_mode(False) and not lis.status()["chat"])
+lis.chat_mode(True)
+check("also when only the command pass got it", say("chat mowed off", "chat mode off", "") == "chat mode off")
+speech.rest.sleep()
+check("asleep there is none", say("what do you see") is None and not lis.chat)
+speech.rest.wake()
+check("and not after he woke up", say("what do you see") is None)
+lis.configure({"chat": True})
+check("from the page too", lis.status()["chat"] and lis.configure({"chat": False})["ok"] and not lis.chat)
+sent_ = []
+lis._send = lambda text, heard, unnamed=False: sent_.append((text, unnamed))
+threading.Thread(target=lambda: lis._sender(lis._out), daemon=True).start()
+lis.chat_mode(True)
+lis.final("tell me a joke")
+end = time.monotonic() + 3
+while not sent_ and time.monotonic() < end:
+    time.sleep(0.05)
+check("the mark goes along", sent_ == [("tell me a joke", True)], sent_)
+lis.stop()
+
 # ---- plugging in and out
 class Fake(object):
     script = []
@@ -288,7 +351,6 @@ if old_path is not None:
     os.environ["PYTHONPATH"] = old_path
 
 # ---- a slow answer must not delay a robot command said after it
-import threading
 slow, done = threading.Event(), []
 
 

@@ -767,6 +767,7 @@ body.help-open .wrap { display: none; }
         <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
         <div class="setrow"><label for="speechWake">Wake word<span class="small">What he answers to</span></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
         <div class="setrow"><label for="speechTake">Control phrase<span class="small">Say it after the wake word to give him control of the base</span></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
+        <div class="setrow"><label for="speechChat">Chat mode<span class="small">Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes</span></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
         <div class="setrow"><label for="speechCheck">Check before sending<span class="small">What he hears waits in the text box until you press Send</span></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
         <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
       </div>
@@ -4457,6 +4458,9 @@ function voiceStatus(s) {
   if (s.result && s.ago < 20) {
     if (s.result === 'ignored') return 'Heard ' + q + '\u2013 ignored, it did not start with ' + name + '.';
     if (s.result === 'name') return s.ago < 8 ? 'Yes? Go on...' : 'Listening. Say \u201c' + name + ', ...\u201d';
+    if (s.result === 'needs name') return 'Heard ' + q + '\u2013 for that, say ' + name + ' first.';
+    if (s.result === 'busy') return 'Heard ' + q + '\u2013 ignored, he is still busy with what you said before.';
+    if (s.result === 'noise') return 'Chat mode: listening.';
     if (s.result === 'quiet') return 'OK, he is quiet.';
     if (s.result === 'canceled') return 'OK, canceled.';
     if (s.result === 'failed') return 'Heard ' + q + '\u2013 but no answer came back. Try again.';
@@ -4464,7 +4468,7 @@ function voiceStatus(s) {
     if (s.result === 'check') return 'Heard ' + q + '\u2013 waiting for you to press Send.';
     return 'Heard ' + q + '\u2013 ' + s.result + '.';
   }
-  return 'Listening. Say \u201c' + name + ', ...\u201d';
+  return s.chat ? 'Chat mode: just talk. End it with \u201cchat mode off\u201d.' : 'Listening. Say \u201c' + name + ', ...\u201d';
 }
 var sayReady = false, sayCan = false, sayVoices = [];
 function sayHere(id) {
@@ -4528,6 +4532,7 @@ function speechPoll() {
     if (!s.mic) return;
     document.getElementById('speechOn').checked = s.on;
     document.getElementById('speechCheck').checked = !s.auto;
+    document.getElementById('speechChat').checked = !!s.chat;
     var wake = document.getElementById('speechWake');
     if (document.activeElement !== wake) wake.value = s.wake;
     var take = document.getElementById('speechTake');

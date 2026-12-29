@@ -54,6 +54,8 @@ CHUNK = RATE // 10 * 2          # 0.1 s of 16 bit mono
 SCAN_S = 3.0
 RETRY_S = 60.0                  # after Vosk did not load
 ATTENTION_S = 8.0
+CHAT_S = 300.0                  # chat mode ends after this long without anybody talking to him
+ECHO_S = 3.0
 SILENT_S = 15.0
 SILENT_PEAK = 40                # of 32767. An open microphone is always louder than this
 MODEL = os.path.expanduser(os.environ.get("AGENT_STT_MODEL") or
@@ -78,6 +80,7 @@ W wave your right arm|and then turn left|then turn right|and then back up|then w
 for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
 W speed up|W resume|W take control|W all clear|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
 W shut down|W shut yourself down|W power off|W restart|W restart yourself|W reboot|W reboot yourself|W restart the computer|W go to sleep|W sleep|W wake up
+W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
 W shut up|W shut the door|W report|W remove it|W remember|W start|W are you asleep|W sit down|W what's up
 """
 
@@ -300,8 +303,9 @@ class Recognizer(object):
         return "final", text, said, after
 
 
-def post_chat(port, text, heard):
-    req = urllib.request.Request("http://127.0.0.1:%d/api/chat" % port, data=json.dumps({"message": text, "heard": heard}).encode("utf-8"),
+def post_chat(port, text, heard, unnamed=False):
+    """unnamed: said without his name in chat mode, so it may have been meant for somebody else."""
+    req = urllib.request.Request("http://127.0.0.1:%d/api/chat" % port, data=json.dumps({"message": text, "heard": heard, "unnamed": unnamed}).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=300) as r:
         res = json.loads(r.read().decode("utf-8", "replace"))
@@ -310,7 +314,26 @@ def post_chat(port, text, heard):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "creep", "creepset", "speed", "resume", "halt", "take", "release", "clear", "power")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "creep", "creepset", "speed", "resume", "halt", "take", "release", "clear", "power", "chat")
+
+
+# What a room is full of, and what the recognizer makes of noise.
+_NOISE = set("the a an uh um hm hmm huh mm mhm ah oh eh er and but so or i it is in of to you he she they that this there yeah yep okay ok right well like just now then".split())
+_ALONE = set("hello hi thanks why really goodbye bye".split())
+_TEACHES = re.compile(r"^(?:(?:please|can you|could you|go|now) )*(?:learn|study|research|train|teach yourself|forget|remove|delete|erase)\b")
+
+
+def _chat_off(text):
+    got = robot_language.parse(text) or {}
+    return got.get("cmd") == "chat" and not got["on"]
+
+
+def needs_name(text):
+    """Also in chat mode: what moves him, switches something or changes what he knows. Somebody else in the room, or the TV, could have said it.
+    Not to stop him."""
+    import planner
+    cmd = (robot_language.parse(text) or {}).get("cmd")
+    return cmd not in (None, "halt", "estop") and not _chat_off(text) or bool(_TEACHES.match(text)) or planner.destination(text) is not None
 
 
 def _switches(text):
@@ -334,6 +357,8 @@ class Listener(object):
         self._out = queue.Queue(4)      # answers can take long; listening goes on
         self._now = queue.Queue(4)      # robot commands do not wait behind an answer
         self._attention = 0.0
+        self.chat = False               # chat mode: his name isn't needed to talk to him. Off after a start
+        self._chat_at = 0.0             # when somebody last talked to him, or he to them
         self._acted = False             # this sentence already stopped the robot
         self._loud_at = 0.0
         self._reload = False
@@ -409,7 +434,7 @@ class Listener(object):
             self._acted = True
             self._did("emergency stop", text)
             self._robot.estop()
-        elif (self._stops(text) or (time.monotonic() < self._attention and _STOP.search(text))) \
+        elif (self._stops(text) or ((time.monotonic() < self._attention or self.chatting() and not (self.voice is not None and self.voice.speaking())) and _STOP.search(text))) \
                 and (self._robot.agent_moving() or self._robot.others_moving()):
             self._acted = True
             self._did("stopped", text)
@@ -433,6 +458,7 @@ class Listener(object):
             return None
         now = time.monotonic()
         if rest.asleep():
+            self.chat = False
             return self._wake_up(text, command)
         attentive = now < self._attention
         clean = bool(command) and "[unk]" not in command
@@ -450,6 +476,17 @@ class Listener(object):
         elif attentive or (self._waiting() and robot_language.answer(text) is not None) or \
                 (self.voice is not None and self.voice.expects() and _NAMED.match(text) and not _is_command(text)):
             said = text
+        elif self.chatting():
+            if clean and _chat_off(command):
+                text = command
+            why = self._not_for_him(text, now)
+            if why:
+                self._missed = ""
+                self._did(why, text)
+                return None
+            if self.voice is not None:
+                self.voice.warm()
+            return self._meant(text, now, unnamed=not _chat_off(text))
         else:
             self._missed = text
             self._did("ignored", text)
@@ -467,6 +504,43 @@ class Listener(object):
             self._did("name", text)
             return None
         return self._meant(said, now)
+
+    def chatting(self):
+        return self.chat and not rest.asleep()
+
+    def chat_mode(self, on):
+        """Switch chat mode. Returns what he says to it."""
+        was, self.chat, self._chat_at = self.chat, on, time.monotonic()
+        name = self.wake.title()
+        if on:
+            return "Chat mode is on. Just talk to me. Say my name first if I should move. To end it, say chat mode off."
+        return "Chat mode is off. Say %s first again." % name if was else "Chat mode was off already."
+
+    def _chat_watch(self, now):
+        """Ends chat mode when nobody talks to him any more."""
+        if not self.chat:
+            return
+        if self.voice is not None and self.voice.speaking() or chat_turns.waiting():
+            self._chat_at = max(self._chat_at, now)
+        elif now - self._chat_at > CHAT_S or rest.asleep():
+            quiet = not rest.asleep()
+            self.chat = False
+            if quiet and self.voice is not None:
+                self.voice.say("Chat mode is off, because it was quiet.")
+
+    def _not_for_him(self, text, now):
+        """Why a sentence without his name isn't taken in chat mode, or ""."""
+        words = text.split()
+        own = getattr(self.voice, "words", "") if self.voice is not None else ""
+        if all(w in _NOISE for w in words) or "[unk]" in words:
+            return "noise"
+        if own and now - getattr(self.voice, "_end", -99.0) < ECHO_S and set(words) <= set(re.findall(r"[a-z']+", own)):
+            return "noise"              # his own last words, from the other end of the room
+        if needs_name(text):
+            return "needs name"
+        if len(words) == 1 and words[0] not in _ALONE and not _STOP.search(text):
+            return "noise"
+        return "busy" if not self._out.empty() else ""
 
     def teach_name(self):
         """A person says that the last ignored sentence did start with the wake word."""
@@ -491,9 +565,9 @@ class Listener(object):
             self._meant(rest, time.monotonic())
         return saved
 
-    def _meant(self, said, now):
+    def _meant(self, said, now, unnamed=False):
         """These words are for the robot."""
-        self._attention = 0.0
+        self._attention, self._chat_at = 0.0, now
         busy = bool(chat_turns.waiting()) or not self._out.empty()
         instead = chat_turns.correction(said) if busy else None
         if instead is not None:             # "never mind", "no, I meant ..."
@@ -507,16 +581,21 @@ class Listener(object):
                 self._did("canceled", said)
                 return None
             said = instead
+            if unnamed and needs_name(said):
+                self._did("needs name", said)
+                return None
         with self._lock:
             self._ids += 1
             guess = self.fixes.get(said, said)
+            if unnamed and needs_name(guess):
+                guess = said
             self._item = None if self.auto else {"id": self._ids, "heard": said, "text": guess, "at": now}
         self._did("sent" if self.auto else "check", guess)
         if self.auto:
             self.log("sent", said, guess, guess)
             try:
                 now = _is_command(guess) or (self._waiting() and robot_language.answer(guess) is not None)
-                (self._now if now else self._out).put_nowait((guess, said))
+                (self._now if now else self._out).put_nowait((guess, said, unnamed))
             except queue.Full:
                 self.note = "Still busy with what you said before."
         return guess
@@ -607,8 +686,14 @@ class Listener(object):
             self.auto = data["auto"] is True
             if self.auto:
                 self._item = None
+        if "chat" in data:
+            said = self.chat_mode(data["chat"] is True)
+            if self.voice is not None:
+                self.voice.say(said)
+            return {"ok": True}
         if "on" in data:
             self.on = data["on"] is True
+            self.chat = self.chat and self.on
         return self._save()
 
     # ------------------------------------------------------------- threads
@@ -635,16 +720,16 @@ class Listener(object):
         return {"on": self.on, "mic": self.mic, "level": self.level, "heard": self.heard, "note": self.note,
                 "state": self.state, "talking": "" if rest.asleep() else self.talking, "result": self.result, "asleep": rest.asleep(), "speaking": self.voice is not None and self.voice.speaking(),
                 "ago": round(time.monotonic() - self._result_at, 1) if self.result else None,
-                "wake": self.wake, "take": robot_language.TAKE[0], "auto": self.auto, "item": item}
+                "wake": self.wake, "take": robot_language.TAKE[0], "auto": self.auto, "chat": self.chatting(), "item": item}
 
     def _sender(self, lane):
         while not self._quit.is_set():
             try:
-                text, heard = lane.get(timeout=0.5)
+                text, heard, unnamed = (lane.get(timeout=0.5) + (False,))[:3]
             except queue.Empty:
                 continue
             try:
-                self._send(text, heard)
+                self._send(text, heard, **({"unnamed": True} if unnamed else {}))
             except Exception as e:
                 print("[speech] no answer to %r: %s" % (text, e))
                 self._did("failed", text)
@@ -783,6 +868,7 @@ class Listener(object):
         peak = max(max(samples), -min(samples))
         self.level = min(100, int(100 * (peak / 32767.0) ** 0.5))
         now = time.monotonic()
+        self._chat_watch(now)
         if peak > SILENT_PEAK:
             self._loud_at = now
             if self.note.startswith("No sound"):
@@ -834,7 +920,7 @@ LISTENER = None
 def start(port, robot, waiting):
     global LISTENER
     if LISTENER is None:
-        LISTENER = Listener(lambda text, heard: post_chat(port, text, heard), robot, waiting).start()
+        LISTENER = Listener(lambda text, heard, **how: post_chat(port, text, heard, **how), robot, waiting).start()
     return LISTENER
 
 

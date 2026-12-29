@@ -719,6 +719,10 @@ class Handler(BaseHTTPRequestHandler):
         text = str(data.get("message") or data.get("text") or "")
         api = data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")
         reply, how = None if api else power_reply(text), "direct command"
+        cmd = {} if api or reply is not None else robot_language.parse(text) or {}
+        if cmd.get("cmd") == "chat":
+            lis = speech.LISTENER
+            reply = lis.chat_mode(cmd["on"]) if lis is not None and lis.on and lis.mic else "I have no microphone that listens now, so there is no chat mode."
         if reply is None:
             if rest.asleep() and not data.get("heard"):
                 wake_up()
@@ -739,7 +743,7 @@ class Handler(BaseHTTPRequestHandler):
             if conv is not None:
                 if conv["id"] == conversation_store.active_id():
                     _remember_turn(text, result)
-                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"))
+                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"), no_training=data.get("unnamed") is True)
                 if saved is not None:
                     result.update(conversation_id=saved["id"], conversation_version=saved["version"],
                                   user_message_id=umsg["id"], assistant_message_id=bmsg["id"],
@@ -977,7 +981,9 @@ class Handler(BaseHTTPRequestHandler):
             if is_active:
                 _remember_turn(text, result)
             try:
-                saved, umsg, bmsg = conversation_store.append_turn(conv_id, text, result, heard=data.get("heard"))
+                saved, umsg, bmsg = conversation_store.append_turn(conv_id, text, result, heard=data.get("heard"), no_training=data.get("unnamed") is True)
+                if saved is not None and umsg.get("no_training"):       # nobody said that it was meant for him
+                    threading.Thread(target=agent_router.exclude_from_training, args=(text, result["reply"], umsg["ts"] - result["seconds"] - 1)).start()
                 if saved is not None:
                     result["conversation_id"] = saved["id"]
                     result["conversation_version"] = saved["version"]

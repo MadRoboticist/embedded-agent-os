@@ -350,6 +350,9 @@ HELP = [
     {"title": "Stopping", "rows": [
         ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop"],
         ["emergency stop", "Latches the E-stop. Needs no wake word"]]},
+    {"title": "Talking", "rows": [
+        ["chat mode", "Then you can talk to him without his name. Driving, arms, control, switching off and learning still need it. Ends by itself after 5 quiet minutes"],
+        ["chat mode off", "Needs no wake word while it is on"]]},
     {"title": "Sleeping and switching off", "note": "Before he restarts or shuts down he waits 6 seconds. Say \"cancel\" or \"stop\" to keep him on.", "rows": [
         ["go to sleep", "Cameras off. He only trains and listens for \"wake up\", nothing else. Stopping always works"],
         ["wake up", "Driving him or writing to him wakes him too"],
@@ -452,6 +455,8 @@ _POWER = (          # the whole sentence must be one of these. "The robot" and "
     ("wake", re.compile(r"^(?:wake|wake up|wake yourself up)$")),
 )
 
+_CHAT = re.compile(r"^(?:(?:turn on |start |enter |go into |go to |switch to |begin )?(?:the )?(?:chat|conversation|conversational) mode(?: on)?|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode on|let's chat)$")
+_CHAT_OFF = re.compile(r"^(?:(?:the )?(?:chat|conversation|conversational) mode (?:off|over)|(?:turn off|switch off|stop|end|exit|leave|quit) (?:the )?(?:chat|conversation|conversational) mode|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode off)$")
 _SET_CREEP = re.compile(r"^(?:set|change|make) (?:your |the )?(?:(ultra)[- ]?)?creep(?:ing)?(?: (?:mode|speed))?((?: (?:for |when |to )?(?:the )?(?:turns?|turning|forwards?|backwards?|back))?) to (\d+) ?(?:%|percent)?(?: stick)?$")
 _CREEP = re.compile(r"^(?:find|learn|test|measure|check)(?: out)? (?:your|the) (?:ultra )?creep(?:ing)?(?: speeds?| modes?)?$|^learn (?:how )?to creep$|^(?:find|test)(?: out)? how slow(?:ly)? you can (?:turn|go)$")
 _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slowly)*(?: the way)? around(?: slowly)?(?: here)? (?:and|to) (?:look|map|take (?:photos|pictures))(?: around)?(?: (?:it|this|here|(?:this|the) (?:place|room|spot|area|garage|shop)))?$"
@@ -462,7 +467,7 @@ _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slo
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
     "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "creep" (find out how slowly he can turn), "creepset" (set such a speed by hand), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
-    "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
+    "chat" (talking without his name, with "on"), "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
     if not text or text.startswith("/"):
@@ -497,6 +502,8 @@ def parse(text, custom=True):
     for what, words in _POWER:
         if words.match(core):
             return {"cmd": "power", "what": what}
+    if _CHAT.match(core) or _CHAT_OFF.match(core):
+        return {"cmd": "chat", "on": bool(_CHAT.match(core))}
     m = _SET_CREEP.match(core)
     if m:
         kind = re.sub(r"^(?:for |when |to )?(?:the )?", "", (m.group(2) or "").strip())

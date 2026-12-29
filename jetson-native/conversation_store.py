@@ -331,7 +331,7 @@ def _strip_prefix(text):
     return t
 
 
-def append_turn(conv_id, user_text, result, user_index=None, heard=None):
+def append_turn(conv_id, user_text, result, user_index=None, heard=None, no_training=False):
     """Append a user message and the assistant reply. Returns (conv, user_msg, bot_msg)."""
     with LOCK:
         conv = _load(conv_id) if conv_id else ensure_active()
@@ -348,6 +348,8 @@ def append_turn(conv_id, user_text, result, user_index=None, heard=None):
         }
         if heard:
             umsg["heard"] = str(heard)[:500]      # spoken; what the microphone picked up
+        if no_training:
+            umsg["no_training"] = True
         bmsg = {
             "id": _new_msg_id(),
             "role": "assistant",
