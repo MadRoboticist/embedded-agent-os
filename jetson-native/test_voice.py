@@ -316,6 +316,12 @@ check("and tells which way works", "HD Webcam heard number 2, 3, 4, but not 1" i
 speech.mics, speech.open_mic = old_mics, old_open
 check("but only one that is there", not v.configure({"speaker": "Gone"})["ok"] and v.configure({"speaker": "Speakerphone"})["ok"] and v.speaker[1] == "Speakerphone")
 v._all = lambda: []
+v._moving = lambda: True
+n = len(Player.all)
+v.say("I am Twisty.")
+v.say("I drive now.")
+check("while he moves he doesn't say his own name", wait(lambda: len(Player.all) == n + 1) and not wait(lambda: len(Player.all) > n + 1, 1.0) and v.words == "i drive now.", (len(Player.all) - n, v.words))
+v._moving = lambda: False
 time.sleep(0.8)
 check("wrong settings are refused", not v.configure({"volume": 0})["ok"] and not v.configure({"volume": "9"})["ok"] and not v.configure({"voice": "../x"})["ok"])
 check("settings are kept", v.configure({"volume": 40, "voice": "alan", "manner": "upbeat"})["ok"] and make().set == {"on": True, "volume": 40, "voice": "alan", "typed": True, "pace": 120, "pitch": 1, "swing": 130, "speaker": "Speakerphone"})
@@ -499,6 +505,14 @@ him.on, him.words = True, "good day twisty at your service"
 hear("partial", "good day twisty")
 hear(*F("good day twisty at your service"))
 check("his own name in his own mouth does nothing", not him.hushed and sent == [])
+hear("partial", "good day twisty stop")
+check("also when it sounds like a stop to him, while nothing moves", not him.hushed and bot.calls == [])
+hear("partial", "good day twisty emergency stop")
+check("an emergency stop counts even then", him.hushed == 1 and bot.calls == ["estop"], bot.calls)
+bot, him, ears, sent, lis, hear = scene()
+him.on, him.words = True, "good day twisty at your service"
+hear("partial", "good day twisty stop")
+check("and while he moves Twisty stop always stops him", him.hushed == 1 and bot.calls == ["halt"], bot.calls)
 bot, him, ears, sent, lis, hear = scene(False)
 him.on, him.words = True, "what is your name"
 hear("partial", "what is your name")

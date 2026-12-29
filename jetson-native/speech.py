@@ -743,8 +743,10 @@ class Listener(object):
         texts = got[1:3] if got[0] == "final" else got[1:2]
         for text in texts:
             self.partial(text)
-            if self._stops(text):
-                self._quiet = True          # also when he doesn't move: then it means his talking
+            if self._stops(text) and (self.wake not in self.voice.words or _ESTOP.search(text)):
+                self._quiet = True          # also when he doesn't move: then it means his talking.
+                                            # Not if he says his own name: his ear takes "Twisty at" for "Twisty stop".
+                                            # While he moves it counts all the same, by partial().
             if self._acted or self._quiet:
                 self.voice.hush("he thought he heard \"%s\"" % text)
                 self._cut = False

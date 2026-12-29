@@ -701,7 +701,7 @@ class Voice(object):
         if data.get("test") is True:
             self.hush()
             self._test, self.tested, self.note = self._round, "Two tones, then his voice. Listen.", ""
-            if not self.say("Good day. %s at your service." % self._wake().title(), anyway=True):
+            if not self.say("Good day. At your service.", anyway=True):
                 self._test, self.tested = None, ""
                 return {"ok": False, "error": "He can't speak now: " + ("switch \"Speak\" on first." if not new["on"] else "there is no USB speaker." if self.speaker is None
                                                                        else "this voice is not on him yet.")}
@@ -720,7 +720,7 @@ class Voice(object):
             self.note = "Could not install his voice: %s" % str(e)[:120]
         self.getting = ""
         if not self.note and self.set["voice"] == which:
-            self.say("Good day. %s at your service." % self._wake().title(), anyway=True)
+            self.say("Good day. At your service.", anyway=True)
 
     # ------------------------------------------------------------- his thread
 
@@ -749,8 +749,13 @@ class Voice(object):
                         if percent is not None:
                             speech._out(["amixer", "-c", speech._card(device), "sset", control, "playback", "40%"])
                 self.alone = True               # he listens with one of them, and only one program can record from each
+                who = holder(device)
+                if who is not None:
+                    log.append("\n%s had the speaker." % who[1])
+                    if who[1].startswith("pulseaudio"):
+                        free_desktop()
                 end = time.monotonic() + 5.0
-                while any(mic_rate(m[0]) for m in ears + [self.speaker]) and time.monotonic() < end:
+                while (holder(device) or any(mic_rate(m[0]) for m in ears + [self.speaker])) and time.monotonic() < end:
                     time.sleep(0.1)
                 sound, seen = beeps(n, rate, channels), []
                 tapes = []
@@ -928,6 +933,8 @@ class Voice(object):
             for i, path in enumerate(files):
                 if turn != self._round or i and self._moving():        # he hears orders better when he is quiet
                     return              # the files are dropped by the next wait()
+                if self._moving() and self._wake() in lines[i].lower():
+                    continue            # it would sound like "Twisty stop" to himself, and he would stop. It is in the chat
                 rate, sound = self._maker.wait(path)
                 try:
                     sound = melody.shape(sound, rate, self.set["pitch"], self.set["swing"] / 100.0)
