@@ -170,7 +170,7 @@ class DriveTo(object):
         with self._lock:
             way, w = self.way, self.world()
             points = [[round(w.m["pose"]["x"], 3), round(w.m["pose"]["y"], 3)]] + [[round(p[0], 3), round(p[1], 3)] for p in way["points"]] if way and w is not None else []
-            return {"state": self.state, "note": self.note, "way": points, "name": self.name}
+            return {"state": self.state, "note": self.note, "way": points, "name": self.name, "rate": round(self.rate, 1)}
 
     # ------------------------------------------------------------- driving
 

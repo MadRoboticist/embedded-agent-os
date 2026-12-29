@@ -47,6 +47,7 @@ SLACK = 0.12, 0.1               # metres and radians: landmarks may correct him 
 ACROSS = 1e-4                   # metres: marks a link between his two cameras at one spot
 AGREE = 16                      # landmarks that must fit when he knows about where he is
 SURE = 24                       # and when he has no idea
+FAR_N = 64                      # squares of a photo, across and down, for which a depth camera's distances are kept
 POINTS = 400                    # of a view
 SHOW = 7000                     # points sent to the page
 EARLY_M = 1.8                   # floor of a view is shown this far until its depth is known
@@ -82,6 +83,11 @@ def where(pose, p):
     """Places [(right, forward)] seen from a pose, on the map."""
     c, s = math.cos(pose[2]), math.sin(pose[2])
     return np.stack([pose[0] + p[:, 0] * c + p[:, 1] * s, pose[1] - p[:, 0] * s + p[:, 1] * c], 1)
+
+
+def where3(pose, p):
+    """The same with heights: [(right, forward, up)]."""
+    return np.concatenate([where(pose, p[:, :2]), p[:, 2:3]], 1)
 
 
 class Lens(object):
@@ -273,12 +279,13 @@ class View(object):
     """cam: how the camera sits, for a view that another robot gave, and for one of his face camera ("own": UP), as it was measured then.
     None: it is of one of the two others, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
-    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood")
+    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood", "far")
 
     def __init__(self):
         self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
         self.odo = None
         self.stood = None                       # what a depth camera saw stand and free then, as depth.pack()
+        self.far = None                         # how far away the depth camera measured what is in the picture: FAR_N x FAR_N, millimetres along the way it looks, 0 = not measured
         self.scan = None                        # scans.Scan of that moment, from its place
         self.deep, self.shape = None, None      # what relief.py says about it: the bare answer, and (what it was made with, the distances)
 
@@ -402,6 +409,7 @@ class Stitch(object):
                     v.stuck = z["stuck"] if "stuck" in z.files else None
                     v.deep = z["deep"] if "deep" in z.files else None
                     v.stood = z["stood"] if "stood" in z.files else None
+                    v.far = z["far"] if "far" in z.files else None
                     if "scan" in z.files:
                         v.scan = unpack_scan(z["scan"], z["scan_at"])
                     if "floor" in z.files:
@@ -447,6 +455,8 @@ class Stitch(object):
                     z.writestr("%d.jpg" % v.n, bytes(v.jpeg))
                 if v.stood is not None:
                     z.writestr("%d.stood.json" % v.n, json.dumps(v.stood.tolist()))
+                if v.far is not None:
+                    z.writestr("%d.far.json" % v.n, json.dumps(v.far.tolist()))
                 if v.scan is not None:
                     pts, at = pack_scan(v.scan)
                     z.writestr("%d.scan.json" % v.n, json.dumps({"mm": pts.tolist(), "at": at.tolist()}))
@@ -466,6 +476,8 @@ class Stitch(object):
             out["deep"] = v.deep
         if v.stood is not None:
             out["stood"] = v.stood
+        if v.far is not None:
+            out["far"] = v.far
         if v.scan is not None:
             out["scan"], out["scan_at"] = pack_scan(v.scan)
         if v.ground is not None:
@@ -504,17 +516,140 @@ class Stitch(object):
 
     def shape_of(self, v):
         """relief.Shape of a view, or None while it isn't known."""
-        if v.deep is None:
+        if v.deep is None and v.far is None:
             return None
         lens, known = self._lens(v), v.sure > 0
-        made = (lens.key, int(known.sum()) // 12, len(v.cloud) // 60)
+        made = (lens.key, int(known.sum()) // 12, len(v.cloud) // 60, v.deep is not None)
         if v.shape is None or v.shape[0] != made:
             q = np.concatenate([v.spot[known], v.cloud[:, :3]]).astype(float)
             p, front = lens.pixels(q)
             ok = front & (p[:, 0] > 0) & (p[:, 1] > 0) & (p[:, 0] < lens.w) & (p[:, 1] < lens.h)
             z = lens.depth(q)
-            v.shape = made, relief.fit(v.deep, lens, np.concatenate([p, z[:, None]], 1)[ok], v.stuck)
+            v.shape = made, relief.fit(v.deep, lens, np.concatenate([p, z[:, None]], 1)[ok], v.stuck, v.far)
         return v.shape[1]
+
+    def measured(self, v, points, img=None):
+        """What the depth camera measured at that moment: n x 3 (right, forward, up), from the view. It says how far away each part of the photo is,
+        and so where its details are, without having to see them from a second place."""
+        lens = self._lens(v)
+        p, front = lens.pixels(points.astype(float))
+        z = lens.depth(points.astype(float))
+        x, y = [np.floor(p[:, k] * FAR_N / float(s)) for k, s in ((0, lens.w), (1, lens.h))]
+        ok = front & (z > 0.2) & (x >= 0) & (y >= 0) & (x < FAR_N) & (y < FAR_N)
+        if ok.sum() < 200:
+            return
+        cell, z = (y[ok] * FAR_N + x[ok]).astype(int), z[ok]
+        near = np.full(FAR_N * FAR_N, 99.0)
+        np.minimum.at(near, cell, z)
+        same = z < near[cell] * 1.06 + 0.02                         # what is seen past an edge doesn't count
+        n = np.bincount(cell[same], minlength=FAR_N * FAR_N)
+        g = (np.bincount(cell[same], z[same], FAR_N * FAR_N) / np.maximum(n, 1)).reshape(FAR_N, FAR_N)
+        for _ in range(2):                                          # single holes between points that agree
+            a = np.pad(g, 1, "constant")
+            some = np.stack([a[1:-1, :-2], a[1:-1, 2:], a[:-2, 1:-1], a[2:, 1:-1]])
+            low, high, n = np.where(some > 0, some, 99.0).min(0), some.max(0), (some > 0).sum(0)
+            g = np.where((g == 0) & (n >= 3) & (high < 1.06 * low), some.sum(0) / np.maximum(n, 1), g)
+        if v.stuck is not None:                                     # himself
+            g[cv2.resize(v.stuck.astype(np.uint8), (FAR_N, FAR_N), interpolation=cv2.INTER_AREA) > 0] = 0
+        v.far, v.shape = np.round(g * 1000).clip(0, 60000).astype(np.uint16), None
+        if img is not None and v.flat is not None:                  # now it is known what of it is floor
+            img = small(img)
+            v.flat = lens.key, flat(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img, lens, v.hidden, v.stuck, self._stands(v))
+        self._place_details(v)
+
+    def _place_details(self, v):
+        """The details of a photo whose distance was measured get their place."""
+        if v.far is None or not len(v.at):
+            return
+        lens, a = self._lens(v), np.pad(v.far.astype(float) / 1000.0, 1, "constant")
+        x, y = [np.clip((v.at[:, k] * FAR_N / float(s)).astype(int), 0, FAR_N - 1) + 1 for k, s in ((0, lens.w), (1, lens.h))]
+        around = np.stack([a[y + i, x + k] for i in (-1, 0, 1) for k in (-1, 0, 1)])
+        z = a[y, x]
+        ok = (z > 0) & ((around > 0).sum(0) >= 6) & (np.where(around > 0, around, 0).max(0) < 1.08 * np.where(around > 0, around, 99.0).min(0))
+        # On the edge of something it could be the thing or what is behind it: then it stays unknown
+        v.spot[ok] = lens.eye() + lens.rays(v.at[ok].astype(float)) * z[ok][:, None]
+        v.sure[ok] = np.where(z[ok] < 2.5, 4, 2)
+
+    def _solid_of(self, v):
+        """(places, which way their surfaces look, their part of the picture) of what doesn't lie flat in a photo with measured distances."""
+        lens = self._lens(v)
+        j, i = np.mgrid[0:FAR_N, 0:FAR_N]
+        rays = lens.rays(np.stack([(i.ravel() + 0.5) * lens.w / FAR_N, (j.ravel() + 0.5) * lens.h / FAR_N], 1).astype(float))
+        z, k = v.far.astype(np.float32) / 1000.0, np.ones((3, 3), np.uint8)
+        # What it measures is rough from square to square, and which way a surface looks would be all noise. On edges nothing is mixed
+        even = (z > 0) & (cv2.dilate(z, k) < 1.12 * cv2.erode(np.where(z > 0, z, 99.0).astype(np.float32), k))
+        some = cv2.GaussianBlur(even.astype(np.float32), (7, 7), 1.6)
+        z = np.where(even & (some > 0.3), 1.0 / np.maximum(cv2.GaussianBlur(np.where(even, 1.0 / np.maximum(z, 0.1), 0).astype(np.float32), (7, 7), 1.6) / np.maximum(some, 1e-3), 1e-3), 0.0).astype(float)
+        q = (lens.eye() + rays * z.ravel()[:, None]).reshape(FAR_N, FAR_N, 3)
+        a, b = np.zeros_like(q), np.zeros_like(q)
+        a[:, 3:-3], b[3:-3] = q[:, 6:] - q[:, :-6], q[6:] - q[:-6]
+        ok = z > 0
+        whole = np.zeros_like(ok)
+        s = np.stack([z[3:-3, :-6], z[3:-3, 6:], z[:-6, 3:-3], z[6:, 3:-3], z[3:-3, 3:-3]])
+        whole[3:-3, 3:-3] = (s > 0).all(0) & (s.max(0) < 1.35 * s.min(0)) & (np.abs(s[:4].mean(0) - s[4]) < 0.03 * s[4] + 0.01)
+        n = np.cross(a, b)
+        size = np.linalg.norm(n, axis=2)
+        n /= np.maximum(size, 1e-9)[..., None]
+        return q, n, whole & (size > 1e-6) & (np.abs(n[..., 2]) < 0.5) & (q[..., 2] > 0.08)
+
+    def by_shape(self, a, v, guess, way=0.15, turn=0.08):
+        """The link from view a to v by what the depth camera measured in both, laid over each other: (pose, information, "depth") or None. It needs no
+        details, so a plain wall or a door will do. Along a plain wall it knows nothing, and its information says so."""
+        if a.far is None or v.far is None:
+            return None
+        lens = self._lens(a)
+        qa, na, ok_a = self._solid_of(a)
+        za = lens.depth(qa.reshape(-1, 3)).reshape(FAR_N, FAR_N)
+        qv, _, ok_v = self._solid_of(v)
+        p = qv[ok_v]
+        if len(p) < 150 or ok_a.sum() < 150:
+            return None
+        p = p[np.linspace(0, len(p) - 1, min(len(p), 900)).astype(int)]
+        pose, first = np.array(guess, float), np.array(guess, float)
+        prior = np.diag([way ** -2, way ** -2, turn ** -2])
+
+        def pairs(pose, gate):
+            q = where3(pose, p)
+            at, front = lens.pixels(q)
+            x, y = [np.floor(at[:, k] * FAR_N / float(s)) for k, s in ((0, lens.w), (1, lens.h))]
+            ok = front & (x >= 0) & (y >= 0) & (x < FAR_N) & (y < FAR_N)
+            x, y = np.where(ok, x, 0).astype(int), np.where(ok, y, 0).astype(int)
+            seen = ok & (za[y, x] > 0.1)
+            on = seen & ok_a[y, x]
+            e = ((q - qa[y, x]) * na[y, x]).sum(1)
+            near = np.linalg.norm(q - qa[y, x], axis=1)
+            z = lens.depth(q)
+            return q, na[y, x], e, on & (np.abs(e) < gate) & (near < 3 * gate + 0.1), seen, z, za[y, x]
+        for i in range(12):
+            gate = (0.3, 0.2, 0.15)[min(i // 2, 2)]
+            q, n, e, ok, seen, z, _ = pairs(pose, gate)
+            if ok.sum() < 100:
+                return None
+            s = 0.012 + 0.008 * z[ok] ** 2
+            w = 1 / (s * s) / (1 + (e[ok] / (2 * s)) ** 2)
+            j = np.stack([n[ok, 0], n[ok, 1], n[ok, 0] * (q[ok, 1] - pose[1]) - n[ok, 1] * (q[ok, 0] - pose[0])], 1)
+            h = (j * w[:, None]).T.dot(j) / 40.0            # points beside each other are off alike
+            d = first - pose
+            d[2] = turned(d[2])
+            step = np.linalg.solve(h + prior, -(j * w[:, None]).T.dot(e[ok]) / 40.0 + prior.dot(d))
+            pose += np.clip(step, -0.2, 0.2)
+            if np.abs(step).max() < 5e-4 and i >= 5:
+                break
+        q, n, e, ok, seen, z, there = pairs(pose, 0.15)
+        solid = seen & (np.abs(z - there) < 0.04 + 0.03 * z)
+        through = seen & (z < there - 0.15 - 0.05 * z)      # v sees something where a looked through it
+        if seen.sum() < 150 or solid.sum() < 0.7 * seen.sum() or through.sum() > 0.12 * seen.sum():
+            return None
+        d = pose - first
+        if math.hypot(d[0], d[1]) > 3 * way or abs(turned(d[2])) > 3 * turn:
+            return None
+        # The surfaces' directions are a little off, too, which looks as if they held him along a wall
+        turn_, size = np.linalg.eigh(h[:2, :2])[::-1]
+        size = np.maximum(size - 0.03 * size.sum(), 0.05)
+        h[:2, :2] = (turn_ * size).dot(turn_.T)
+        k = np.linalg.eigvalsh(h)[0]
+        cov = np.linalg.inv(h + np.eye(3) * (0.5 + max(0.0, -k))) + np.diag([0.015 ** 2, 0.015 ** 2, 0.006 ** 2])
+        return (float(pose[0]), float(pose[1]), turned(float(pose[2]))), np.linalg.inv(cov), "depth"
 
     def _stands(self, v):
         got = self.shape_of(v)
@@ -878,6 +1013,11 @@ class Stitch(object):
         got = self.place_scan(v.scan, pose, err, herr) if laser else None
         if got is not None:
             return got
+        for a in [a for a in self.near_views(pose, 1.0, 0.6) if a.far is not None][:2] if v.far is not None else []:
+            got = self.by_shape(a, v, sub(a.pose, pose), 0.05 + err, 0.03 + herr)
+            if got is not None and scans.held(got[1])[0] < 0.08:     # in a corner, say: not only along a wall
+                off = scans.held(got[1])
+                return add(a.pose, got[0]), off[0] + 0.02, off[1] + 0.005
         for a in self.near_views(pose, 1.2, 0.7)[:3]:
             got = self.fit(a, v, sub(a.pose, pose), err < 0.35)
             if got is None:
@@ -945,6 +1085,12 @@ class Stitch(object):
                 if math.hypot(off[0], off[1]) < SLACK[0] + 4 * err and abs(off[2]) < SLACK[1] + 4 * herr:
                     links.append((a, got))
         links += [s[:2] for s in spins]
+        shapes = []
+        if v.far is not None:
+            for a in [a for a in self.near_views(pose, 1.5, 0.8) if a.far is not None][:4]:
+                got = self.by_shape(a, v, sub(a.pose, pose), 0.05 + min(err, 0.3), 0.03 + min(herr, 0.1))
+                if got is not None:
+                    shapes.append((a, got))
         if spot:                                # what one camera sees now the other one may have seen before
             other = [a for a in self.views if a.n in spot and which(a) != which(v) and abs(turned(a.pose[2] - pose[2])) < 0.6]
             for a in sorted(other, key=lambda a: abs(turned(a.pose[2] - pose[2])))[:3]:
@@ -956,9 +1102,10 @@ class Stitch(object):
                 d = sub(pose, add(a.pose, got[0]))
                 return math.hypot(d[0], d[1]) > 0.2 or abs(d[2]) > 0.08
             links = [l for l in links if not off(*l)]
+            shapes = [l for l in shapes if not off(*l)]
         with self.lock:
             v.n, v.pose = new_id(), tuple(pose)
-            for a, got in lasers:
+            for a, got in lasers + shapes:
                 self.links.append((a.n, v.n) + got)
             for a, got in links:
                 self.links.append((a.n, v.n, got[0], got[1], got[2]))
@@ -1279,11 +1426,11 @@ class Stitch(object):
             links = [l for l in self.links if l[0] in by and l[1] in by]
         gone = lambda: stop() or self.key is not key
         out = []
-        real = set(l[:2] for l in links if l[4] not in ("moves", "laser"))
+        real = set(l[:2] for l in links if l[4] not in ("moves", "laser", "depth"))
         for a, b, p, info, how in links:
             if gone():
                 return False
-            if how == "laser":                  # the cameras have nothing to do with it
+            if how in ("laser", "depth"):       # the cameras have nothing to do with it
                 out.append((a, b, p, info, how))
                 continue
             if how == "moves" and (a, b) not in real:       # perhaps the pictures tell more now
@@ -1312,6 +1459,7 @@ class Stitch(object):
             for v in views:
                 if v.cam is None:
                     v.sure[:] = 0
+                    self._place_details(v)
                     v.cloud = v.cloud[:0]
             old = set((l[0], l[1]) for l in links)
             self.links = out + [l for l in self.links if (l[0], l[1]) not in old]

@@ -338,10 +338,47 @@ def _pick(grid, p, lens):
 
 class Shape(object):
     """z: distance along the camera's axis, nan where nothing is known. floor: which part is floor."""
-    __slots__ = ("z", "floor", "firm")
+    __slots__ = ("z", "floor", "firm", "real")      # real: which part was measured by the depth camera, or None
+
+    def __init__(self):
+        self.real = None
 
 
-def fit(deep, lens, marks, stuck=None):
+def fit(deep, lens, marks, stuck=None, far=None):
+    """The Shape of a photo. far: what the depth camera measured in it, see stitch.View. That is taken as it is, and the network's answer, scaled to it,
+    fills in what it couldn't measure: what shines, what is black, and what is far away."""
+    if far is None:
+        return _fit(deep, lens, marks, stuck)
+    got, real = None, cv2.resize(far, (KEPT, KEPT), interpolation=cv2.INTER_NEAREST).astype(np.float32) / 1000.0
+    known = real > 0
+    if deep is not None:
+        j, i = np.nonzero(far)
+        some = np.linspace(0, len(i) - 1, min(len(i), 300)).astype(int) if len(i) else np.zeros(0, int)
+        i, j, n = i[some], j[some], float(len(far))
+        more = np.stack([(i + 0.5) * lens.w / n, (j + 0.5) * lens.h / n, far[j, i] / 1000.0], 1)
+        got = _fit(deep, lens, np.concatenate([np.asarray(marks, np.float32).reshape(-1, 3)[:100], more]), stuck)
+    if known.mean() < 0.05:
+        return got
+    rays = lens.rays(_centers(lens)).reshape(KEPT, KEPT, 3)
+    s = Shape()
+    if got is None:
+        s.z, s.floor = np.full((KEPT, KEPT), np.nan, np.float32), np.zeros((KEPT, KEPT), bool)
+    else:
+        # Where the two meet there must be no step
+        both = known & np.isfinite(got.z)
+        r = np.where(both, np.log(real / np.where(both, got.z, 1.0) + 1e-9), 0).clip(-0.5, 0.5).astype(np.float32)
+        up, down = cv2.GaussianBlur(r, (0, 0), 5.0), cv2.GaussianBlur(both.astype(np.float32), (0, 0), 5.0)
+        s.z, s.floor = np.where(got.floor, got.z, got.z * np.exp(up / (down + 0.05))).astype(np.float32), got.floor.copy()
+    high = lens.high + rays[..., 2] * real
+    s.z = np.where(known, real, s.z)
+    s.floor = np.where(known, high < 0.04 + 0.01 * real ** 2, s.floor)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s.z = np.where(known & s.floor & (rays[..., 2] < -0.05), -lens.high / rays[..., 2], s.z).astype(np.float32)       # flat is flat
+    s.firm, s.real = True, known
+    return s
+
+
+def _fit(deep, lens, marks, stuck=None):
     """Distances for the network's answer. marks: [(x, y, distance along the axis)] that were measured. A Shape, or None if too little agrees."""
     d = np.asarray(deep, np.float32)
     if not np.isfinite(d).all() or d.std() < 1.0:
@@ -432,7 +469,7 @@ def fit(deep, lens, marks, stuck=None):
     z = np.where(s.floor, 1 / np.maximum(q, 1e-3), z)   # nothing is below the floor
     z[(z > FAR_M * 1.6) | ~seen] = np.nan
     s.z = z.astype(np.float32)
-    s.firm = bool(good.sum() >= 12)
+    s.firm, s.real = bool(good.sum() >= 12), None
     return s
 
 
@@ -440,7 +477,7 @@ def fit(deep, lens, marks, stuck=None):
 
 class Piece(object):
     """The corners of a view's surface on the map, and which are worth drawing."""
-    __slots__ = ("n", "pose", "lens", "shape", "at", "place", "z", "cost", "use", "stands", "color", "whole", "rays", "deep")
+    __slots__ = ("n", "pose", "lens", "shape", "at", "place", "z", "cost", "use", "stands", "color", "whole", "rays", "deep", "held")
 
     def lay(self):
         """Put the corners where their distances say."""
@@ -465,6 +502,7 @@ def _piece(v, lens, shape, color, sure):
     p.use = np.isfinite(p.z) & (p.z < FAR_M) & (p.rays[:, 2] * np.nan_to_num(p.z) + lens.high < HIGH_M) & (edge > 0.025)      # the network is wrong along the edges
     p.lay()
     p.cost = np.nan_to_num(p.z) * sure
+    p.held = _pick(shape.real, p.at, lens) if shape.real is not None else np.zeros(WIDE * TALL, bool)
     y, x = np.clip((p.at[:, 1] * TILE_H / lens.h).astype(int), 0, TILE_H - 1), np.clip((p.at[:, 0] * TILE_W / lens.w).astype(int), 0, TILE_W - 1)
     p.color = cv2.blur(color, (5, 5))[y, x].astype(np.float32)
     return p
@@ -530,13 +568,13 @@ def _sizes(pieces, near, stop):
             if np.median(np.abs(r - m)) < 0.2:          # else one looks past what the other sees
                 pairs.append((a, b, m, min(1.0, len(z) / 400.0)))
     n = len(pieces)
-    s = np.zeros(n)
+    s, held = np.zeros(n), np.array([p.held.mean() > 0.2 for p in pieces])
     if not pairs:
         return np.ones(n)
     a, b, r, w = [np.array(k) for k in zip(*pairs)]
     for _ in range(25):                                 # least sum of what is off, not of its square: a wrong one can't pull the others along
         k = w / np.maximum(np.abs(s[b] - s[a] - r), 0.03)
-        own = 0.5 / np.maximum(np.abs(s), 0.03)
+        own = np.where(held, 50.0, 0.5) / np.maximum(np.abs(s), 0.03)          # what was measured has the right size
         h, g = np.diag(own), np.zeros(n)
         np.add.at(h, (a, a), k)
         np.add.at(h, (b, b), k)
@@ -606,7 +644,7 @@ def _agree(pieces, near, stop, rounds=4):
                 np.add.at(up[b], (y[good], x[good]), (w * r)[good])
                 np.add.at(down[b], (y[good], x[good]), w[good])
         for p, u, d in zip(pieces, up, down):
-            own = (1 / np.maximum(p.cost, 0.3)).reshape(size) * np.where(p.stands, 0.7, 6.0).reshape(size)
+            own = (1 / np.maximum(p.cost, 0.3)).reshape(size) * np.where(p.held, 30.0, np.where(p.stands, 0.7, 6.0)).reshape(size)
             u, d = cv2.GaussianBlur(u, (0, 0), 2.5), cv2.GaussianBlur(d + own.astype(np.float32), (0, 0), 2.5)
             f = np.exp(np.where(p.stands, (u / np.maximum(d, 1e-6)).ravel(), 0.0))
             p.z = (p.z * f).astype(np.float32)
@@ -677,7 +715,7 @@ def build(st, stop=lambda: False, only=None, beside=()):
         if shape is None:
             continue
         img = cv2.resize(st._picture(v), (TILE_W, TILE_H), interpolation=cv2.INTER_AREA)
-        sure.append((1.0 if v.n in firm else 1.6) * (1.0 if shape.firm else 1.15))
+        sure.append((1.0 if v.n in firm else 1.6) * (1.0 if shape.firm else 1.15) * (0.7 if shape.real is not None else 1.0))
         pieces.append(_piece(v, st._lens(v), shape, img, sure[-1]))
         photos.append(img)
         of.append(v)

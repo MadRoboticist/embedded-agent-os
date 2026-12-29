@@ -166,6 +166,7 @@ class Awareness(object):
         self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
         self.votes = votes.Votes()              # where the laser scanner hit something again and again, for looking at
         self.solid = solid.Solid()              # what was measured to stand anywhere on this map
+        self.shape = None                       # shape() of it
         self.depth, self._deep, self._own = None, None, depth.Own()        # take() of depth.Depth; the newest: (packed, his moves then, back, when)
         self._beam = None                       # what the laser scanner saw when the picture at hand was taken [(right, forward, up)]. None: it sees it now
         self.near, self._swept = near.Near(clock), 0.0
@@ -402,7 +403,9 @@ class Awareness(object):
         at = stitch.where(rel, np.concatenate([stand[:, :2], free, [eye[:2]]]))
         stand, free, eye = np.column_stack([at[:len(stand)], stand[:, 2]]), at[len(stand):-1], (at[-1][1], eye[2], at[-1][0])
         stand = self._own.without(stand, self.odo)
-        self._deep = depth.pack(stand, free), self.odo, back, now
+        # All of it, for the photo of this moment. Whoever keeps it moves it to where the photo was taken
+        whole = self.shape() if self.shape else None
+        self._deep = depth.pack(stand, free), self.odo, back, now, (lambda: stitch.where3(rel, whole())) if whole is not None else None
         if self.m["watch"]:
             self.near.add([(r, f, up, 0.0) for r, f, up in stand.tolist()] + [(r, f, 0.0, 0.0) for r, f in free.tolist()], eye, through=True)
 
@@ -448,7 +451,7 @@ class Awareness(object):
             laser = self.rider.view() if self.rider is not None else None
             laser = (laser[0], stitch.add(base, laser[1])) if laser else None
             deep = self._deep
-            deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2]) if deep and self._clock() - deep[3] < 1.0 else None
+            deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2], deep[4]) if deep and self._clock() - deep[3] < 1.0 else None
             self._moment = now, self.odo, list(self.odo_off), self.motion.paths(), laser, deep     # what belongs to these pictures
             return [(s[0], stitch.add(base, s[1])) + tuple(s[2:]) for s in (self.shots() if self.shots else [])]
 
@@ -458,11 +461,13 @@ class Awareness(object):
             got = self._views_now()
             now, odo, off, paths, laser, deep = self._moment
         have = [self._which(s) for s in got]
+        held = deep[3]() if deep and deep[3] is not None else None
+        held = (lambda q=held: q) if held is not None else None
         got = got + [(r[0], now) + tuple(r[1:]) for r in (self.raw() if self.raw else []) if self._which((None,) + tuple(r)) not in have]
         if not got:
             return None
         # As files: dozens of them may be waiting
-        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "deep": (deep[0], stitch.sub(now, deep[1]), deep[2]) if deep else None, "shots": [(stitch.cv2.imencode(".jpg", s[0], [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, s[1])) + tuple(s[2:])
+        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "deep": (deep[0], stitch.sub(now, deep[1]), deep[2], held) if deep else None, "shots": [(stitch.cv2.imencode(".jpg", s[0], [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, s[1])) + tuple(s[2:])
                                                                   for s in sorted(got, key=lambda s: (s[3], self._which(s) == stitch.UP))]}
 
     @staticmethod
@@ -476,7 +481,7 @@ class Awareness(object):
             then = stitch.add(self._pose(), stitch.sub(self.odo, snap["odo"]))
         return [(stitch.cv2.imdecode(s[0], 1), stitch.add(then, s[1])) + tuple(s[2:]) for s in snap["shots"]], (then, snap["odo"], snap["off"], snap["paths"],
                                                                                                                                       (snap["laser"][0], stitch.add(then, snap["laser"][1])) if snap.get("laser") else None,
-                                                                                                                                      (snap["deep"][0], stitch.add(then, snap["deep"][1]), snap["deep"][2]) if snap.get("deep") else None)
+                                                                                                                                      (snap["deep"][0], stitch.add(then, snap["deep"][1])) + tuple(snap["deep"][2:]) if snap.get("deep") else None)
 
     @staticmethod
     def _odo(moment, cam):
@@ -635,6 +640,9 @@ class Awareness(object):
             if moment[5] and moment[5][2] == back and not own:
                 was = moment[5][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[5][1]))
                 v.stood = depth.seen_from(moment[5][0], stitch.sub(cam, was))
+            if moment[5] and moment[5][2] == back and moment[5][3] is not None:
+                was = moment[5][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[5][1]))
+                st.measured(v, stitch.where3(stitch.sub(cam, was), moment[5][3]()), img)
             if job is not None:
                 job["seen"][key] = v
                 # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice
@@ -719,7 +727,7 @@ class Awareness(object):
     def _linked(self, v, beside, cam):
         """The same for a view that was just kept: does anything that he saw from close by show the same?"""
         st = self.stitch
-        to = set(n for l in list(st.links) if l[4] in ("landmarks", "laser") and v.n in l[:2] for n in l[:2]) - {v.n}
+        to = set(n for l in list(st.links) if l[4] in ("landmarks", "laser", "depth") and v.n in l[:2] for n in l[:2]) - {v.n}
         same = [st.alike(a, v) for a in beside]
         if to - self._odd or True in same:
             self._missed, self._odd = [], set()

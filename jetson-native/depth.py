@@ -43,6 +43,7 @@ SIZES, SLOW_SIZES = ((848, 480), (640, 480), (480, 270), (424, 240)), ((480, 270
 RATE = 15                       # pictures a second at most
 EVERY_S = 0.2                   # and how often one is used
 NEAR_M, FAR_M = 0.25, 4.0       # nearer it sees nothing; farther it is too rough
+PHOTO_M = 5.5                   # for the shape of a photo it may be a little rougher
 STEP = 6                        # every so many rows and columns
 CELL = 0.1
 LOW_M = 0.08                    # as in near.py: lower is floor
@@ -297,16 +298,21 @@ def eye(mount):
     return sign * (mount.get("side") or 0.0) - 0.0175 * x, sign * mount["ahead"] - 0.0175 * y, mount["camera"]
 
 
-def points(raw, lens):
+def fine(w):
+    """The step for the shape of a photo: about 140 places across, whatever the size of the picture."""
+    return max(2, int(round(w / 140.0)))
+
+
+def points(raw, lens, far=FAR_M, step=STEP):
     """n x 3: right, down and ahead of the camera in metres. Where two pixels beside each other don't agree, it is the edge of something, or a mistake."""
     fx, fy, cx, cy = lens
-    a, b = [raw[STEP // 2::STEP, STEP // 2 + k::STEP].astype(np.float32) / 1000.0 for k in (0, 2)]
+    a, b = [raw[step // 2::step, step // 2 + k::step].astype(np.float32) / 1000.0 for k in (0, 2)]
     n = min(a.shape[1], b.shape[1])
     a, b = a[:, :n], b[:, :n]
-    ok = (a > NEAR_M) & (a < FAR_M) & (np.abs(a - b) < 0.03 * a)
+    ok = (a > NEAR_M) & (a < far) & (np.abs(a - b) < 0.03 * a)
     v, u = np.nonzero(ok)
     z = a[ok]
-    return np.column_stack([(u * STEP + STEP // 2 - cx) / fx * z, (v * STEP + STEP // 2 - cy) / fy * z, z])
+    return np.column_stack([(u * step + step // 2 - cx) / fx * z, (v * step + step // 2 - cy) / fy * z, z])
 
 
 def floor(p, mount, rnd=None):
@@ -414,7 +420,7 @@ class Depth(object):
         self.find, self.sits, self.make, self._clock = find, sits, make or Stream, clock
         self.id, self.note, self.name, self.live, self.floor, self.size = None, "", "", False, None, ""
         self._lock, self._quit, self._thread = threading.Lock(), threading.Event(), None
-        self._new, self._at = None, -99.0
+        self._new, self._at, self._whole = None, -99.0, None
         self.color = {}                         # {id: what color_of() says about it}
         self._levels, self._typed = collections.deque(maxlen=OF), None
         try:
@@ -448,7 +454,7 @@ class Depth(object):
     def _off(self):
         self.live = False
         with self._lock:
-            self._new = None
+            self._new = self._whole = None
 
     def _watch(self):
         got = self.find()
@@ -502,6 +508,7 @@ class Depth(object):
         stand, free = sort(p, mount, simulator.size("height") + 0.15)
         self.live, self.note = True, ""
         with self._lock:
+            self._whole = raw, lens, mount
             self._new, self._at = (stand, free, eye(mount), mount["back"]), self._clock() if at is None else at
 
     def _level(self, got):
@@ -528,6 +535,16 @@ class Depth(object):
             got, self._new = self._new, None
             age = self._clock() - self._at
             return got + (age,) if got is not None and age < STALE_S else None
+
+    def shape(self):
+        """() -> all that it measured in the newest picture: n x 3 (right, forward, up) from his axle, in metres. Only a photo that is kept needs that,
+        and it takes a while to work out. None without a picture."""
+        with self._lock:
+            got = self._whole
+        if got is None:
+            return None
+        raw, lens, mount = got
+        return lambda: (points(raw, lens, PHOTO_M, fine(raw.shape[1])).dot(axes(mount)) + np.array(eye(mount))).astype(np.float32)
 
     def state(self):
         """For the page."""

@@ -304,6 +304,7 @@ def put_back(st):
         for v in st.views if old.get("sizes") else []:      # rebuild.py: measured with another lens
             if v.cam is None:
                 v.sure[:], v.cloud, v.shape = 0, v.cloud[:0], None
+                st._place_details(v)
     if old.get("sizes"):
         import simulator
         simulator.request({"action": "set", "values": old["sizes"]})

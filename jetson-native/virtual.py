@@ -414,8 +414,12 @@ class Deep(object):
     def __init__(self, mount):
         import depth
         self.mount, self.w, self.h, self.rate, self.lens, self._rnd = mount, 424, 240, 6, depth.usual_lens(424, 240), np.random.RandomState(5)
-        s = depth.STEP
-        self.v, self.u = [a.ravel() for a in np.meshgrid(np.arange(s // 2, self.h, s), np.sort(np.concatenate([np.arange(s // 2, self.w - 2, s), np.arange(s // 2 + 2, self.w, s)])), indexing="ij")]
+        # and those for the shape of a photo
+        need = np.zeros((self.h, self.w), bool)
+        for s in (depth.STEP, depth.fine(self.w)):
+            for k in (0, 2):
+                need[s // 2::s, s // 2 + k::s] = True
+        self.v, self.u = np.nonzero(need)
         self._next = time.monotonic()
 
     def read(self, use=True, wait=2.0):

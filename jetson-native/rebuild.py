@@ -456,11 +456,12 @@ def apply(st, got):
             for k in set(list(np.argsort(d)[1:4]) + ([i - 1] if i else [])):
                 links.append((ns[int(k)], n, stitch.sub(new[ns[int(k)]], new[n]), exact, "landmarks"))
         # What was measured with wrong numbers ties nothing together any more: those photos only go along
-        laser = [l for l in st.links if l[4] == "laser"]
+        laser = [l for l in st.links if l[4] in ("laser", "depth")]
         st.links = links + laser + [(a, b, stitch.sub(by_pose[a], by_pose[b]), np.diag([25.0, 25.0, 100.0]), "moves") for a, b in set((l[0], l[1]) for l in st.links) if a not in new or b not in new]
         for n, v in by.items():
             q = got["points"][got["sees"][n]].reshape(-1, 3)
             v.sure[:], v.cloud, v.shape = 0, v.cloud[:0], None
+            st._place_details(v)
             if len(q):
                 flat = [stitch.sub(new[n], stitch.add(frame, (a, b, 0.0)))[:2] for a, b in q[:, :2]]
                 q = np.concatenate([np.array(flat), q[:, 2:3]], 1)
@@ -474,6 +475,7 @@ def apply(st, got):
         for v in st.views:
             if v.n not in by and v.cam is None:
                 v.sure[:], v.cloud, v.shape = 0, v.cloud[:0], None
+            st._place_details(v)
         st._canvas = None
         st.version += 1
         st.points_version += 1

@@ -5195,7 +5195,7 @@ function mapTravel(go) {
   else if (mapSaidGo) { mapSaidGo = ''; if (go && go.note) mapSay(go.note); }
   if (mapSaidAt && Date.now() - mapSaidAt > 300000) mapSay('');
   document.getElementById('mapWay').style.display = on ? '' : 'none';
-  if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note;
+  if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note + (go.rate ? ' He corrected his steering ' + go.rate + ' times a second on the way.' : '');
   document.getElementById('mapAround').disabled = document.getElementById('mapCreep').disabled = !!on && go.state === 'going';
   if (!on) return;
   mapWent = '';

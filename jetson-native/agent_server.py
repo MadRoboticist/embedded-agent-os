@@ -3048,6 +3048,7 @@ def main_virtual():
     start_senses(record=False)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
+    awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
     start_perception_loop()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
@@ -3083,6 +3084,7 @@ def main():
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
+    awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
