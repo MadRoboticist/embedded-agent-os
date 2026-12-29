@@ -27,6 +27,7 @@ import shutil
 import signal
 import threading
 import subprocess
+import uuid
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -249,6 +250,7 @@ def rebuild_if_changed(job=None):
         os.makedirs(TRAIN_DIR, exist_ok=True)
         with open(log, "wb") as f:
             code = subprocess.call(["nice", "-n", "19", "bash", os.path.join(HERE, "setup_lora_trainer.sh")], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=1800)
+        _TRAINER_FLAG_CACHE.clear()
         print("[train] building ended with %s, see %s" % (code, log))
     except (OSError, IOError, subprocess.SubprocessError) as e:
         print("[train] the trainer could not be built: %s" % e)
@@ -946,7 +948,7 @@ def new_job(index_id, kind, source=None):
             "loss": None,
             "loss_start": None,
             "started": _now(),
-            "started_ts": time.time(),
+            "started_ts": None,         # when work on it began, not when it was queued
             "cancel_requested": False,
             "pause_requested": False,
             "priority": "high" if kind == "fix_model" else ("low" if kind != "web_learn" else "medium"),
@@ -1411,6 +1413,12 @@ def _trainer_supports_flag(binary, flag):
     return ok
 
 
+def several_endings():
+    """Whether the trainer can look at a prompt once and weigh all the answers to it."""
+    binary = trainer_binary()
+    return bool(binary) and _trainer_supports_flag(binary, "several-endings")
+
+
 def _loaded_paths():
     return [a.get("path", "") for a in weight_index.get_lora_adapters()]
 
@@ -1567,12 +1575,93 @@ def measure_exact(index_id, pairs, adapter, job=None):
 def evaluate(index_id, samples, adapter, job=None):
     """What the trainer says about samples without training on them, or None if the job was stopped."""
     os.makedirs(TRAIN_DIR, exist_ok=True)
+    doing, began, new = str((job or {}).get("message") or "Testing...").rstrip("."), time.time(), 0
+    keys, known = _measure_keys(samples, adapter), _measured()
+    for i in range(0, len(samples), MEASURE_AT_ONCE):
+        todo = [k for k in range(i, min(len(samples), i + MEASURE_AT_ONCE)) if keys[k] not in known]
+        if not todo:
+            continue
+        if job:
+            left = sum(1 for k in keys[i:] if k not in known)
+            update_job(job, message="%s: %d of %d%s" % (doing, len(samples) - left, len(samples), ", about %d min left" % math.ceil((time.time() - began) / new * left / 60.0) if new else ""),
+                       tested=len(samples) - left, to_test=len(samples))
+        said = _evaluate(index_id, [samples[k] for k in todo], adapter, job)
+        if said is None:
+            return None
+        for n, k in enumerate(todo):
+            known[keys[k]] = [said.get(x)[n] if said.get(x) and len(said[x]) == len(todo) else None for x in ("losses", "exact", "asked")]
+        new += len(todo)
+        _save_measured(known, keys)
+    if job:
+        update_job(job, message=doing + "...", tested=None, to_test=None)
+    got = [known[k] for k in keys]
+    out = {"losses": [g[0] for g in got]}
+    for n, name in ((1, "exact"), (2, "asked")):
+        if all(g[n] is not None for g in got):
+            out[name] = [g[n] for g in got]
+    return out
+
+
+MEASURE_AT_ONCE = 4             # after so many he says how far he is, and a movement of his costs no more than these
+_MEASURE_LOCK = threading.Lock()
+
+
+def _file_print(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for part in iter(lambda: f.read(1 << 20), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+def _measure_keys(samples, adapter):
+    """The same lesson with the same weights gives the same answer: it is worked out once."""
+    model, prints = base_model_path(), {}
+    try:
+        st = os.stat(model)
+        base = [_file_print(adapter) if adapter else "", st.st_size, int(st.st_mtime)]
+    except (OSError, IOError, TypeError):
+        base = [uuid.uuid4().hex]           # nothing to recognize the weights by: worked out anew, and the trainer says what is wrong
+    keys = []
+    for s in samples:
+        for p in str(s.get("image_emb") or "").split("\n"):
+            if p and p not in prints:
+                prints[p] = _file_print(p) if os.path.isfile(p) else uuid.uuid4().hex
+        what = [base, sorted((k, v) for k, v in s.items() if k != "image_emb"), [prints[p] for p in str(s.get("image_emb") or "").split("\n") if p]]
+        keys.append(hashlib.sha1(json.dumps(what, sort_keys=True).encode("utf-8")).hexdigest())
+    return keys
+
+
+def _measured():
+    try:
+        with open(os.path.join(TRAIN_DIR, "measured.json")) as f:
+            got = json.load(f)
+        return dict((k, v) for k, v in got if isinstance(v, list) and len(v) == 3)
+    except (OSError, IOError, ValueError, TypeError):
+        return {}
+
+
+def _save_measured(known, now):
+    """The last ones stay, those of this test first of all."""
+    with _MEASURE_LOCK:
+        now = set(now)
+        rows = [[k, v] for k, v in known.items() if k not in now][-3000:] + [[k, v] for k, v in known.items() if k in now]
+        path = os.path.join(TRAIN_DIR, "measured.json")
+        try:
+            with open(path + ".tmp", "w") as f:
+                json.dump(rows, f)
+            os.replace(path + ".tmp", path)
+        except (OSError, IOError) as e:
+            print("[train] what was measured could not be saved: %s" % e)
+
+
+def _evaluate(index_id, samples, adapter, job=None):
     path = os.path.join(TRAIN_DIR, "%s_measure.json" % index_id)
     with open(path, "w") as f:
         json.dump({"samples": samples}, f)
     threads, nice_level, _mode = train_resource_settings()
     cmd = ["nice", "-n", str(nice_level or 5), trainer_binary(), "--model", base_model_path(), "--samples", path, "--eval-only",
-           "--threads", str(threads), "--max-tokens", str(train_max_tokens(index_id))] + (["--init", adapter] if adapter else ["--lora-layers", str(max(0, _env_int("AGENT_LORA_LAYERS", 8)))] if _trainer_supports_flag(trainer_binary(), "--lora-layers") else []) + frozen_flags(trainer_binary())
+           "--threads", str(threads), "--max-tokens", str(train_max_tokens(index_id) + max(len(s.get("after") or ()) for s in samples))] + (["--init", adapter] if adapter else ["--lora-layers", str(max(0, _env_int("AGENT_LORA_LAYERS", 8)))] if _trainer_supports_flag(trainer_binary(), "--lora-layers") else []) + frozen_flags(trainer_binary())
     while True:
         wait_for_motion(job)
         if stop_requested(job):
@@ -2270,6 +2359,7 @@ def _scheduler_loop():
                     break
                 _SCHED_CV.wait(1.0)
             job["state"] = "running"
+            job["started"], job["started_ts"] = _now(), time.time() - float(job.get("worked_s") or 0)
             job["pause_requested"] = False
             if job.get("resumes"):
                 job["message"] = "Resuming..."
@@ -2304,6 +2394,7 @@ def _scheduler_loop():
                 job["pause_reason"] = None
                 job["finished"] = job["error"] = None
                 job.pop("finished_ts", None)
+                job["worked_s"], job["started_ts"] = time.time() - float(job.get("started_ts") or time.time()), None
                 places = [j["place"] for j in _order_locked() if j.get("place") is not None]
                 if places and job.get("place") is None and not self_started(job):
                     job["place"] = min(places) - 1

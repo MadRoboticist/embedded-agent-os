@@ -72,6 +72,7 @@ def runs():
 lora_trainer.trainer_binary = lambda: BIN
 lora_trainer.base_model_path = lambda: "/model"
 lora_trainer.rebuild_if_changed = lambda job: None
+lora_trainer.MEASURE_AT_ONCE = 1000         # each measuring is one run here
 lora_trainer.build_samples = lambda i, pairs, **k: [{"q": p["prompt"]} for p in pairs]
 lora_trainer.training_data_info = lambda s: {}
 lora_trainer.ensure_lora_loaded = lambda d: {"ok": True}

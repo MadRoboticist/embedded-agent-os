@@ -1223,10 +1223,12 @@ class DriveRecorder(object):
         import judge
         lora_trainer.rebuild_if_changed(job)
         tests = [t for t in self._judged(tests, lessons) if all(os.path.isfile(e) for e in t["image_embs"])]
-        lora_trainer.update_job(job, message="Testing how he drives now, on drives he never trained on...")
         plan = judge.plan(INDEX, tests)
         had = lora_trainer.current_lora(INDEX)
+        lora_trainer.update_job(job, message="Before the training, a test on drives he never trained on%s..." % (", part 1 of 2 (with nothing learned)" if had else ""))
         plain = judge.odds(plan, None, job)
+        if had and plain is not None:
+            lora_trainer.update_job(job, message="Before the training, a test on drives he never trained on, part 2 of 2 (as he drives now)...")
         now = judge.odds(plan, had, job) if had and plain is not None else plain
         if now is None:
             raise Stopped()
@@ -1247,7 +1249,7 @@ class DriveRecorder(object):
         import judge
 
         def check(adapter):
-            lora_trainer.update_job(job, message="Testing what he learned, on drives he never trained on...")
+            lora_trainer.update_job(job, message="After the training, the same test again...")
             got = judge.odds(exam[0], adapter, job)
             if got is None:
                 return "stopped"

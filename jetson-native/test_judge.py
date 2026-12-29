@@ -75,8 +75,17 @@ lora_trainer.tokenize = lambda t, *a, **k: [sum(map(ord, w)) % 500 + 5 for w in 
 C = {"drive forward": "drive forward at 50%", "drive backward": "drive backward at 50%", "turn left": "turn left at 50%", "turn right": "turn right at 50%", "wait": "wait for 1", "left up": "move left arm up at 1"}
 ts = [{"group": "moves", "right": "wait", "choices": C, "block": i, "prompt": q} for i, q in enumerate(["what now", "and then"])]
 p = judge.plan("general", ts)
-check("few looks for many answers", len(p["samples"]) == 4, len(p["samples"]))
+check("one look for all answers to a question", len(p["samples"]) == 2 and lora_trainer.several_endings(), len(p["samples"]))
+ran, real_look = [], lora_trainer._evaluate
+lora_trainer._evaluate = lambda i, s, *a: (ran.append(len(s)), real_look(i, s, *a))[1]
 o = judge.odds(p, None)
+can, lora_trainer.several_endings = lora_trainer.several_endings, lambda: False
+old_plan = judge.plan("general", ts)
+one_by_one = judge.odds(old_plan, None)
+lora_trainer.several_endings = can
+check("an old trainer needs more looks and says the same", len(old_plan["samples"]) == 4 and all(abs(x[n] - y[n]) < 1e-4 for x, y in zip(o, one_by_one) for n in x), (o, one_by_one))
+del ran[:]
+check("what was asked before is not worked out again", judge.odds(p, None) == o and not ran, ran)
 check("odds of every answer", all(abs(sum(x.values()) - 1) < 1e-6 and set(x) == set(C) for x in o), o)
 # The same the long way: each answer on its own, up to the word that tells it apart
 long_way = []
@@ -92,7 +101,43 @@ for name, words in (("drive forward", 2), ("drive backward", 2), ("turn left", 2
 top = max(v for _, v in long_way)
 total = sum(math.exp(v - top) for _, v in long_way)
 check("the same as asking for each on its own", all(abs(o[0][n] - math.exp(v - top) / total) < 2e-3 for n, v in long_way), (o[0], long_way))
-real, lora_trainer.evaluate = lora_trainer.evaluate, lambda *a: {"losses": [1.0] * 4}
+two = [{"group": "moves", "right": "wait", "choices": C if n % 2 else dict((k, C[k]) for k in ("wait", "turn left")), "block": n, "prompt": "now %d" % n} for n in range(10)]
+# The same with a picture in front of the question
+import random
+import array
+E = int(re.search(r"embd=(\d+)", subprocess.run([BIN, "--model", MODEL, "--samples", os.path.join(lora_trainer.TRAIN_DIR, "general_measure.json"), "--eval-only"], stdout=subprocess.PIPE, stderr=subprocess.PIPE).stderr.decode()).group(1))
+random.seed(1)
+with open(T + "/pic.emb", "wb") as f:
+    array.array("f", [random.gauss(0, .1) for _ in range(5 * E)]).tofile(f)
+plans = [judge.plan("general", two[:3])]
+lora_trainer.several_endings = lambda: False
+plans.append(judge.plan("general", two[:3]))
+lora_trainer.several_endings = can
+bare = judge.odds(plans[0], None)
+for q in plans:
+    for s in q["samples"]:
+        s.update(image_emb=T + "/pic.emb", image_pos=1)
+x, y = [judge.odds(q, None) for q in plans]
+check("and with a picture", x != bare and all(abs(a[n] - b[n]) < 1e-4 for a, b in zip(x, y) for n in a), (x, y))
+os.remove(os.path.join(lora_trainer.TRAIN_DIR, "measured.json"))
+job = lora_trainer.new_job("general", "drive_learn")
+check("the clock stands still while it waits in the queue", job["started_ts"] is None and lora_trainer.job_status(job["job_id"])["elapsed_s"] == 0)
+job["message"] = "Testing..."
+said_, up = [], lora_trainer.update_job
+lora_trainer.update_job = lambda j, **k: (said_.append((k.get("message"), k.get("tested"), k.get("to_test"))), up(j, **k))[1]
+del ran[:]
+got = judge.odds(judge.plan("general", two), None, job)
+check("he says how far he is", [x[1] for x in said_] == [0, 4, 8, None] and "4 of 10, about" in said_[1][0] and job["message"] == "Testing..." and ran == [4, 4, 2], (said_, ran))
+os.remove(os.path.join(lora_trainer.TRAIN_DIR, "measured.json"))
+stop, n_ = lora_trainer.stop_requested, []
+lora_trainer.stop_requested = lambda j: j is job and len(ran) > 4
+check("stopped in the middle", judge.odds(judge.plan("general", two), None, job) is None)
+lora_trainer.stop_requested = stop
+del ran[:]
+again = judge.odds(judge.plan("general", two), None, job)
+check("it goes on where it was", again == got and sum(ran) < 10, ran)
+lora_trainer.update_job = up
+real, lora_trainer.evaluate = lora_trainer.evaluate, lambda *a: {"losses": [1.0] * 2}
 try:
     judge.odds(p, None)
     check("an old trainer is noticed", False)

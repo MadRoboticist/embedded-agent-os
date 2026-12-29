@@ -817,7 +817,7 @@ static void frozen_put(uint64_t key, const std::vector<float> & x) {
 }
 
 static void forward(Model & m, const std::vector<int> & toks, Run & run,
-                    const float * img_emb = NULL, int n_img = 0, int img_pos = 0) {
+                    const float * img_emb = NULL, int n_img = 0, int img_pos = 0, const std::vector<int> * after = NULL) {
     int NT = (int)toks.size();
     int V = (img_emb && n_img > 0) ? n_img : 0;
     int ipos = V > 0 ? img_pos : 0;
@@ -847,6 +847,18 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run,
         if (id < 0 || id >= m.n_vocab) die("token id out of range");
         dequant_row(m.tok_embd->type, m.tok_embd->data + erb * id, &run.x[(size_t)(t + V) * E], E);
     }
+    // Several endings of one text: each of the last tokens says which token it follows, and sees only that one's past.
+    int tail = after ? (int)after->size() : 0, trunk = T - tail;
+    std::vector<int> place(T);
+    std::vector<char> sees((size_t)tail * tail, 0);
+    for (int t = 0; t < T; t++) place[t] = t;
+    for (int i = 0; i < tail; i++) {
+        int p = (*after)[i] + V;
+        if (p < trunk - 1 || p >= trunk + i) die("a token must follow the end of the text or an earlier ending");
+        place[trunk + i] = place[p] + 1;
+        if (p >= trunk) for (int j = 0; j < i; j++) sees[(size_t)i * tail + j] = sees[(size_t)(p - trunk) * tail + j];
+        sees[(size_t)i * tail + i] = 1;
+    }
     int HD = m.head_dim;
     int NH = m.n_head, NKV = m.n_head_kv;
     int QD = NH * HD, KVD = NKV * HD;
@@ -857,6 +869,7 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run,
     int first_layer = 0;
     if (frozen) {
         fkey = words_hash(g_frozen.salt ^ (uint64_t)T, &run.x[0], run.x.size());
+        if (tail) fkey = fnv(fkey, &(*after)[0], tail * sizeof(int));
         if (frozen_get(fkey, run.x)) { first_layer = m.min_lora_layer; g_frozen.hits++; frozen_ram(fkey, run.x); }
         else g_frozen.misses++;
     }
@@ -885,8 +898,8 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run,
         linear_fwd(L.k, LP(m, L.lk), m.lora_scale, &xn[0], &kh[0], T);
         linear_fwd(L.v, LP(m, L.lv), m.lora_scale, &xn[0], &vh[0], T);
         for (int t = 0; t < T; t++) {
-            for (int h = 0; h < NH; h++) rope_apply(m, &qh[((size_t)t * QD) + h * HD], t, false);
-            for (int h = 0; h < NKV; h++) rope_apply(m, &kh[((size_t)t * KVD) + h * HD], t, false);
+            for (int h = 0; h < NH; h++) rope_apply(m, &qh[((size_t)t * QD) + h * HD], place[t], false);
+            for (int h = 0; h < NKV; h++) rope_apply(m, &kh[((size_t)t * KVD) + h * HD], place[t], false);
         }
         att.assign((size_t)NH * T * T, 0.f);
         ao.assign((size_t)T * QD, 0.f);
@@ -900,10 +913,13 @@ static void forward(Model & m, const std::vector<int> & toks, Run & run,
                 for (int s = 0; s <= t; s++) {
                     float sc = dot(qv, &kh[(size_t)s * KVD + kvh * HD], HD) * ascale;
                     p[s] = sc;
-                    if (sc > mx) mx = sc;
+                    if (sc > mx && (s < trunk || sees[(size_t)(t - trunk) * tail + s - trunk])) mx = sc;
                 }
                 float sum = 0;
-                for (int s = 0; s <= t; s++) { p[s] = expf(p[s] - mx); sum += p[s]; }
+                for (int s = 0; s <= t; s++) {
+                    p[s] = s < trunk || sees[(size_t)(t - trunk) * tail + s - trunk] ? expf(p[s] - mx) : 0.f;
+                    sum += p[s];
+                }
                 for (int s = 0; s <= t; s++) p[s] /= sum;
                 for (int s = t + 1; s < T; s++) p[s] = 0;
                 float * o = &ao[(size_t)t * QD + h * HD];
@@ -1324,6 +1340,7 @@ struct Sample {
     int n_img;
     int img_pos;
     std::vector<int> ask_at, ask_tok;   // how likely is this token at this place?
+    std::vector<int> after;             // the token that each of the last ones follows, if the text has several endings
     Sample() : loss_from(0), n_img(0), img_pos(0) {}
 };
 
@@ -1434,6 +1451,8 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
         }
         sm.ask_at = int_list(s, "\"ask_at\"", obj, objend);
         sm.ask_tok = int_list(s, "\"ask_tok\"", obj, objend);
+        sm.after = int_list(s, "\"after\"", obj, objend);
+        if (sm.after.size() >= sm.toks.size()) die("more endings than text");
         if (sm.ask_at.size() != sm.ask_tok.size()) die("ask_at and ask_tok differ in length");
         if (lp != std::string::npos && lp < objend) {
             size_t c = s.find(':', lp);
@@ -1478,6 +1497,7 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
         if (total_len > max_tokens) {
             sm.ask_at.clear();          // the places are no longer right
             sm.ask_tok.clear();
+            sm.after.clear();
             int excess = total_len - max_tokens;
             int protect_end = sys_len > sm.img_pos ? sys_len : sm.img_pos;
             // Keep at least 4 boundary tokens before loss_from (e.g. <end_of_utterance>\nAssistant:)
@@ -1564,10 +1584,29 @@ static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<do
     for (size_t i = 0; i < samples.size(); i++) {
         Run run;
         const Sample & sm = samples[i];
-        forward(m, sm.toks, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos);
+        forward(m, sm.toks, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos, sm.after.empty() ? NULL : &sm.after);
         int T = run.T;
         int eff_lf = sm.loss_from + sm.n_img;
         std::vector<float> lg(m.n_vocab);
+        if (!sm.after.empty()) {            // only what is asked: the endings together are no text
+            std::vector<double> odds(sm.ask_at.size(), -1e9);
+            for (int t = eff_lf - 1; t < T; t++) {
+                bool any = false;
+                for (size_t k = 0; k < odds.size(); k++) if (sm.ask_at[k] == t + 1 - sm.n_img) any = true;
+                if (!any || t < 0) continue;
+                logits_at(m, &run.xf[(size_t)t * m.n_embd], &lg[0]);
+                float mx = lg[0];
+                for (int v = 1; v < m.n_vocab; v++) if (lg[v] > mx) mx = lg[v];
+                double sum = 0;
+                for (int v = 0; v < m.n_vocab; v++) sum += exp((double)lg[v] - mx);
+                for (size_t k = 0; k < odds.size(); k++)
+                    if (sm.ask_at[k] == t + 1 - sm.n_img && sm.ask_tok[k] >= 0 && sm.ask_tok[k] < m.n_vocab) odds[k] = ((double)lg[sm.ask_tok[k]] - mx) - log(sum);
+            }
+            if (asked) asked->push_back(odds);
+            each.push_back(0);
+            if (exact) exact->push_back(0);
+            continue;
+        }
         double tot0 = tot;
         int n0 = n;
         bool all = true;
@@ -1607,6 +1646,7 @@ static void usage() {
     fprintf(stderr,
         "usage: tx1-lora-train --model BASE.gguf --samples samples.json --out LORA.gguf [options]\n"
         "  samples may have ask_at and ask_tok: with --eval-only, how likely each token is at that place\n"
+        "  and several-endings: after lists, for each of the last tokens, which token it follows\n"
         "  --init LORA.gguf     resume from existing LoRA (current weights)\n"
         "  --rank N             LoRA rank for a fresh adapter (default 8)\n"
         "  --alpha F            LoRA alpha (default = rank)\n"

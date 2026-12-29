@@ -38,6 +38,7 @@ class Broken(str):
 def plan(index_id, tests):
     """The fewest looks that show how likely every answer is. A test that does not fit in his memory gets None."""
     samples, out = [], []
+    together = lora_trainer.several_endings()
     for t in tests:
         made = {}
         for name, reply in t["choices"].items():
@@ -56,6 +57,23 @@ def plan(index_id, tests):
         ends = dict((n, r[start:]) for n, r in rows.items())
         need = dict((n, _path_of(e, [o for m, o in ends.items() if m != n])) for n, e in ends.items())
         steps = dict((n, [tuple(e[:k]) for k in range(need[n])]) for n, e in ends.items())     # after these words, how likely is the next?
+        if together:                # one look: the prompt and its pictures once, then every way it can go on
+            nodes = sorted(set(x for s in steps.values() for x in s), key=lambda x: (len(x), x))
+            at = dict((node, start - 1 + i) for i, node in enumerate(nodes))        # the first is the prompt itself
+            sample = dict(list(made.values())[0], tokens=first[:start] + [node[-1] for node in nodes[1:]], loss_from=start,
+                          after=[at[node[:-1]] for node in nodes[1:]], ask_at=[], ask_tok=[])
+            if len(nodes) == 1:     # the first word tells them all apart
+                sample["tokens"] = first[:start + 1]
+                del sample["after"]
+            where = {}
+            for node in nodes:
+                for word in sorted(set(ends[n][len(node)] for n in ends if len(steps[n]) > len(node) and tuple(ends[n][:len(node)]) == node)):
+                    where[node, word] = (len(samples), len(sample["ask_at"]))
+                    sample["ask_at"].append(at[node] + 1)
+                    sample["ask_tok"].append(word)
+            samples.append(sample)
+            out.append(dict((n, [where[node, ends[n][len(node)]] for node in steps[n]]) for n in ends))
+            continue
         todo, where = set(x for s in steps.values() for x in s), {}
         while todo:
             best = max(sorted(steps), key=lambda n: len(todo.intersection(steps[n])))

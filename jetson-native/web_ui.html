@@ -1404,6 +1404,11 @@ function tmDataLabel(j) {
   if (mode === 'mixed') return 'Images + text (' + (vis != null ? vis : '?') + '/' + (tot != null ? tot : '?') + ')';
   return '\u2014';
 }
+function tmTime(s) {
+  s = Math.round(Number(s) || 0);
+  if (s < 60) return s + ' s';
+  return s < 3600 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
+}
 function tmAvgStep(j) {
   if (!j) return '\u2014';
   var a = (j.avg_step_s != null) ? Number(j.avg_step_s) : null;
@@ -1457,12 +1462,17 @@ function renderTrainingMonitor(t) {
     var sample = (j.sample_idx != null) ? ('#' + j.sample_idx + (j.num_samples ? '/' + j.num_samples : '') + ' \u00b7 ' + tmNum(j.loss)) : tmNum(j.loss);
     var lr = (j.lr != null) ? Number(j.lr).toExponential(1) : '-';
     var ra = lr + ' / ' + (j.rank != null ? j.rank : '-') + (j.alpha != null ? (', \u03b1 ' + j.alpha) : '');
-    var el = (j.elapsed_s != null) ? (j.elapsed_s + 's') : '-';
-    grid.innerHTML =
+    var el = (j.elapsed_s != null) ? tmTime(j.elapsed_s) : '-';
+    var early = act && !j.step;      // no training step yet: nothing to say about loss and so on
+    var ex = j.exam ? tmCell('Test on drives he never saw', tmExam(j.exam)) : '';
+    grid.innerHTML = early ?
+      tmCell('Now', j.to_test ? 'Testing, not training yet' : 'Getting ready') +
+      (j.to_test ? tmCell('Tested', j.tested + ' of ' + j.to_test) : '') + ex +
+      tmCell('Working on this for', el) :
       tmCell('Step', (j.step || 0) + '/' + (j.steps || '?') + passTxt + accumTxt) +
+      (j.to_test ? tmCell('Tested', j.tested + ' of ' + j.to_test) : '') +
       tmCell('Pass avg loss', passAvg) +
-      tmCell('Sample loss', sample) +
-      (j.exam ? tmCell('Test on drives he never saw', tmExam(j.exam)) : '') +
+      tmCell('Sample loss', sample) + ex +
       tmCell('Grad norm', tmNum(j.grad_norm)) +
       tmCell('LR / Rank', ra) +
       tmCell('Elapsed', el) +
@@ -1505,7 +1515,7 @@ function updateTrainStrip(t) {
   if (j) {
     var step = '';
     if (j.steps) step = ', step ' + (j.step || 0) + '/' + j.steps;
-    var el = (j.elapsed_s != null && act) ? (', ' + j.elapsed_s + 's') : '';
+    var el = (j.elapsed_s != null && act) ? (', ' + tmTime(j.elapsed_s)) : '';
     line = 'Training ' + (j.state || '') + ': ' + (j.kind || 'training') + ' on index ' + (j.index || '-') + step + el;
     if (j.message) line += ' | ' + j.message;
   }
