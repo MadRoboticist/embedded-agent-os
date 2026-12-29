@@ -251,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
             if st is None or not st.views:
                 self._json({"ok": False, "error": "There are no photos on this map yet."}, 404)
                 return
-            body = st.raw()
+            body = awareness.MAP.raw_file()
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Disposition", 'attachment; filename="twisty-map-%s.zip"' % time.strftime("%Y%m%d-%H%M"))

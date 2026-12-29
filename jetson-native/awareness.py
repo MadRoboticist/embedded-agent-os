@@ -1823,6 +1823,21 @@ class Awareness(object):
             p = m["pose"]
             return out, (p["x"], p["y"], p["h"])
 
+    def raw_file(self):
+        """The file with his whole map, and how he and his sensors stand just now. For finding out why a map isn't right."""
+        import update
+        about, s = {"version": update.START, "when": int(time.time())}, lidar.SCANNER
+        parts = {"map": lambda: dict((k, self.m.get(k)) for k in ("pose", "leaps", "lost", "mapping", "watch")),
+                 "by": lambda: [self.by, self.note, self.trip], "motion": self.motion.status, "sizes": simulator.sizes,
+                 "scanner": lambda: s and dict(s.set), "turn": lambda: s and s.newest(), "rider": lambda: self.rider and dict(self.rider.state(), leaps=self.rider.leaps),
+                 "gyro": lambda: self.felt and self.felt.state()}
+        for k, get in parts.items():
+            try:
+                about[k] = get()
+            except Exception as e:              # the photos are worth having without it, too
+                about[k] = "%r" % e
+        return self.stitch.raw(about)
+
     def state(self):
         with self._lock:
             p, r3 = self.m["pose"], lambda v: round(v, 3)

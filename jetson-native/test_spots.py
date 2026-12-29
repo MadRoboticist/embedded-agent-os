@@ -156,6 +156,13 @@ if __name__ == "__main__":
         import zipfile
         with zipfile.ZipFile(io.BytesIO(st.raw())) as z:
             check("the photos can be taken along as a file", len([n for n in z.namelist() if n.endswith(".jpg")]) == len(st.views) and len(json.loads(z.read("views.json").decode())["links"]) == len(st.links))
+        import scans
+        st.views[0].scan = scans.Scan(np.array([[1.0, 2.0], [-1.5, 0.25]]), (0.0, -0.4), (0.0, False))
+        with zipfile.ZipFile(io.BytesIO(m.raw_file())) as z:
+            now_, scan = json.loads(z.read("now.json").decode()), json.loads(z.read("%d.scan.json" % st.views[0].n).decode())
+            check("with what the scanner saw, and how he is now", scan["mm"] == [[1000, 2000], [-1500, 250]] and set(now_["map"]["pose"]) >= set("xyh") and "speed" in now_["motion"] and len(now_["version"]) > 6
+                  and not any("Error" in str(v) for v in now_.values()), now_)
+        st.views[0].scan = None
         links, poses = list(st.links), st.poses()
         m.survey = {"done": True, "round": []}
         t = time.time()

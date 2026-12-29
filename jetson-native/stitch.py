@@ -419,8 +419,9 @@ class Stitch(object):
             json.dump(data, f)
         os.replace(path + ".tmp", path)
 
-    def raw(self):
-        """All of this map in one file for whoever works on the stitching: the photos, where they lie, and how the cameras sit."""
+    def raw(self, about=None):
+        """All of this map in one file for whoever works on the stitching: the photos, where they lie, how the cameras sit, and what the
+        laser scanner saw from there. about: what else there is to know, as it is now."""
         import io
         import zipfile
         with self.lock:
@@ -433,6 +434,11 @@ class Stitch(object):
             for v in views:
                 if v.jpeg:
                     z.writestr("%d.jpg" % v.n, bytes(v.jpeg))
+                if v.scan is not None:
+                    pts, at = pack_scan(v.scan)
+                    z.writestr("%d.scan.json" % v.n, json.dumps({"mm": pts.tolist(), "at": at.tolist()}))
+            if about is not None:
+                z.writestr("now.json", json.dumps(about, default=str))
             path = os.path.join(folder, "restitch.json")
             if os.path.exists(path):
                 z.write(path, "restitch.json")
