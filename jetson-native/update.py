@@ -593,6 +593,19 @@ def tail(n=6000):
     return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", re.sub(r"[^\n]*\r(?!\n)", "", text))
 
 
+def last_error(path=None):
+    """What the agent said when it broke off, from its own log (run.sh), or nothing."""
+    try:
+        with open(path or os.path.join(os.path.dirname(DIR), "agent.log"), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 20000))
+            text = f.read().decode("utf-8", "replace")
+    except (OSError, IOError):
+        return ""
+    at = text.rfind("Traceback (most recent call last)")
+    return "\n== Why it stopped\n" + text[at:at + 2500].strip() + "\n" if at >= 0 else ""
+
+
 def loads(progress):
     """Does this version of the agent load at all?"""
     return progress.run([sys.executable, "-c", "import agent_server"], limit=180)
@@ -677,7 +690,7 @@ def rollback():
     ok, text = go_back(REPO, trial.get("branch") or git("rev-parse", "--abbrev-ref", "HEAD")[1], trial["old"])
     print("[update] The new version stopped with an error. %s" %
           ("The previous version was put back." if ok else "Could not go back: " + text))
-    write_json(LAST, {"ok": False, "time": time.strftime("%Y-%m-%d %H:%M"), "log": tail(3000),
+    write_json(LAST, {"ok": False, "time": time.strftime("%Y-%m-%d %H:%M"), "log": tail(3000) + last_error(),
                       "text": "The new version stopped with an error in its first minute, so the previous one was put back."})
     return ok
 

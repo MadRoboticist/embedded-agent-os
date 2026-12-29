@@ -3015,6 +3015,7 @@ def main():
     wifi.WIFI.changed.append(robolink.moved)
     wifi.WIFI.name = lambda: map_share.settings()["robot_id"]
     wifi.WIFI.start()
+    second, third = vision_detector.get_second(), vision_detector.get_third()
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
