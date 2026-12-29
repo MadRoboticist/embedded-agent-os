@@ -25,6 +25,8 @@ def scan(pose, walls, s, own=(), noise=0.008, n=400, rnd=np.random.RandomState(3
         a, level = math.atan2(r_, f_), math.hypot(r_, f_)
         eye = scans.where(at, np.array([[s["right"], s["ahead"]]]))[0]
         best = 99.0 if abs(z_) < 1e-6 else (s["height"] / -z_ if z_ < 0 else (ceiling - s["height"]) / z_) * level     # what stands there may be nearer
+        if z_ < -1e-6:
+            best *= 1 + s.get("bend", 0) * max(0.0, r_)     # a floor that slopes away on his right
         for lines, e, h in ((seg, eye, at[2] + a), (his, (s["right"], s["ahead"]), a)):
             if not len(lines):
                 continue

@@ -309,7 +309,7 @@ class Floor(object):
         got = self._line((k + 0.5) * 2 * math.pi / BINS, np.median(r, 0)[k], s)
         # Beside the end of a trailer he sees farther, but through a floor nowhere
         if got is not None:
-            there, beyond = self._beyond(r, s, *got)
+            there, beyond = self._beyond(r, s, *got, more=1.6)      # a garage floor slopes a little, too
             if beyond > 0.1 * there:
                 got = None
         was = np.array(s.get("tilt", 0.0)), np.array(s.get("lean", 0.0))
@@ -322,14 +322,14 @@ class Floor(object):
         return (0.0, 0.0) if self.free >= self.WORDS else None
 
     @staticmethod
-    def _beyond(rows, s, tilt, lean):
+    def _beyond(rows, s, tilt, lean, more=1.25):
         """(in how many directions the floor would be near, if it were tipped like that, in how many of them it sees farther)."""
         (_, _, rz), (_, _, fz) = lidar.axes({"tilt": float(tilt), "lean": float(lean)})
         a = (np.arange(BINS) + 0.5) * 2 * math.pi / BINS
         down = -(np.sin(a) * rz + np.cos(a) * fz)
         ends = np.where(down > 0.02, s.get("height", 0.45) / np.maximum(down, 0.02), 99.0)
         there = (rows > 0) & (ends < 6.0)
-        return int(there.sum()), int((there & (rows > 1.25 * ends)).sum())
+        return int(there.sum()), int((there & (rows > more * ends)).sum())
 
     @staticmethod
     def _line(a, r, s):
