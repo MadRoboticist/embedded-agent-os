@@ -33,6 +33,7 @@ try:
 except ImportError:
     fcntl = np = None
 
+import near
 import rest
 import simulator
 
@@ -355,7 +356,8 @@ def floor(p, mount, rnd=None):
 
 
 def sort(p, mount, tall):
-    """(what stands: right, forward, top; free floor: right, forward), one row for each square of 10 cm around him."""
+    """(what stands: right, forward, top; free floor: right, forward) in squares of 10 cm around him. What stands has a row for each LAYER in
+    which something was measured: under a shelf stands a box, and who looks over the box has not looked through it."""
     e = np.array(eye(mount))
     q = p.dot(axes(mount)) + e
     err = NOISE * p[:, 2] ** 2 * np.minimum(1.0, np.maximum(0.0, e[2] - q[:, 2]) / np.maximum(0.3, np.linalg.norm(p, axis=1))) + 0.01
@@ -367,12 +369,19 @@ def sort(p, mount, tall):
     cells, which = np.unique(np.floor(q[:, :2] / CELL).astype(int), axis=0, return_inverse=True)
     which, n = which.ravel(), len(cells)
     up = q[:, 2] > LOW_M + 2 * err
-    many, flat, top, far = np.bincount(which[up], minlength=n), np.bincount(which[np.abs(q[:, 2]) < FLAT_M], minlength=n), np.zeros(n), np.zeros(n)
-    np.maximum.at(top, which[up], q[up, 2])
+    many, flat, far = np.bincount(which[up], minlength=n), np.bincount(which[np.abs(q[:, 2]) < FLAT_M], minlength=n), np.zeros(n)
+    layers = int(tall / near.LAYER) + 1
+    level = which[up] * layers + np.clip((q[up, 2] / near.LAYER).astype(int), 0, layers - 1)
+    top, some = np.zeros(n * layers), np.bincount(level, minlength=n * layers)
+    np.maximum.at(top, level, q[up, 2])
     np.maximum.at(far, which, z)
     stands = many >= np.where(far > 2.0, 3, 5)
     at = (cells + 0.5) * CELL
-    return np.column_stack([at, top])[stands], at[(flat >= 2) & (many == 0)]
+    # The lowest one counts even with a single point
+    some, top = some.reshape(n, layers), top.reshape(n, layers)
+    lowest = np.arange(layers)[None] == (some > 0).argmax(1)[:, None]
+    i, k = np.nonzero(stands[:, None] & ((some >= 2) | (some > 0) & lowest))
+    return np.column_stack([at[i], top[i, k]]), at[(flat >= 2) & (many == 0)]
 
 
 class Own(object):
@@ -529,7 +538,7 @@ class Depth(object):
 
 # ------------------------------------------------------------- kept with a photo
 
-def pack(stand, free, limit=700):
+def pack(stand, free, limit=1200):
     """Whole centimetres, n x 3 (right, forward, top), top 0 for free floor. The nearest of them."""
     q = np.concatenate([stand, np.column_stack([free, np.zeros(len(free))])]) if len(free) else np.asarray(stand).reshape(-1, 3)
     q = q[np.argsort(np.hypot(q[:, 0], q[:, 1]))][:limit]

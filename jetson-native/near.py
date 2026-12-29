@@ -17,6 +17,7 @@ REACH_M = 4.0               # what is farther away is not kept
 LOW_M, HIGH_M = 0.08, 0.15  # lower than the first is floor; he fits under what hangs this much above his cap
 STANDS_S, FREE_S = 300.0, 600.0     # then it may have changed and he doesn't know any more
 BEAM_M = 0.85               # a beam of the laser this low or lower tells whether something stands there
+LAYER = 0.3                 # a sight that passes at one height says nothing about what stands lower or higher in the same square
 SIDES = ("ahead", "ahead to the right", "on the right", "behind me to the right", "behind me", "behind me to the left", "on the left", "ahead to the left")
 
 
@@ -29,6 +30,7 @@ class Near(object):
     def clear(self):
         with self._lock:
             self.x = self.y = self.h = 0.0
+            self._levels = {}                   # cell -> {which LAYER: [how sure, height of its top]}
             self.stands, self.free = {}, {}     # cell -> [how sure, height of its top, when], cell -> when
             self.looked, self._viewed = {}, {}  # cell -> when a camera or the laser last looked there, and what stood there would have been noticed
 
@@ -82,7 +84,16 @@ class Near(object):
                 for k in range(m + 1):
                     c = self._cell(*self._at(-half + 2 * half * i / n, -back + (front + back) * k / m))
                     self.free[c] = now
-                    self.stands.pop(c, None)
+                    self._drop(c)
+
+    def _drop(self, c):
+        self.stands.pop(c, None)
+        self._levels.pop(c, None)
+
+    def _sum(self, c, now):
+        """All layers of a square together."""
+        some = self._levels[c].values()
+        self.stands[c] = [min(6.0, sum(v[0] for v in some)), max(v[1] for v in some), now]
 
     def add(self, places, eye, tall=None, through=False):
         """places: [(right, forward, up, error of up)], eye: (forward, up, right) of the camera that measured them.
@@ -97,8 +108,9 @@ class Near(object):
                 at = self._at(r, f)
                 c = self._cell(*at)
                 if up > LOW_M + 2 * err:
-                    old = self.stands.get(c) or [0.0, 0.0, 0.0]
-                    self.stands[c] = [min(6.0, old[0] + 1.0), max(old[1], up), now]
+                    level = self._levels.setdefault(c, {}).setdefault(int(up / LAYER), [0.0, 0.0])
+                    level[0], level[1] = min(6.0, level[0] + 1.0), max(level[1], up)
+                    self._sum(c, now)
                     if through:
                         sights.append((at[0], at[1], up))
                 elif abs(up) < LOW_M and err < 0.05:
@@ -111,10 +123,18 @@ class Near(object):
                     k = 1 - i * CELL / 2 / max(far, 0.01)
                     q = self._cell(here[0] + (x - here[0]) * k, here[1] + (y - here[1]) * k)
                     s = self.stands.get(q)
-                    if s and s[2] < now and eye[1] * (1 - k) + up * k < s[1] - 0.15:
-                        s[0] -= 0.5
-                        if s[0] <= 0:
-                            del self.stands[q]
+                    z = eye[1] * (1 - k) + up * k
+                    if s and s[2] < now and z < s[1] - 0.15:
+                        levels = self._levels[q]
+                        for n in [n for n, v in sorted(levels.items(), reverse=True) if min(n * LAYER, v[1] - 0.22) <= z < ((n + 1) * LAYER if n + 1 in levels else v[1] - 0.15)]:
+                            levels[n][0] -= 0.5
+                            if levels[n][0] <= 0:       # gone, and with it what stood on it
+                                while levels.pop(n, None):
+                                    n += 1
+                        if levels:
+                            self._sum(q, s[2])
+                        else:
+                            self._drop(q)
 
     @staticmethod
     def _down(view):
@@ -182,6 +202,8 @@ class Near(object):
         for what, keep, when in ((self.stands, STANDS_S, lambda v: v[2]), (self.free, FREE_S, lambda v: v), (self.looked, FREE_S, lambda v: v)):
             for c in [c for c, v in what.items() if now - when(v) > keep or math.hypot((c[0] + 0.5) * CELL - self.x, (c[1] + 0.5) * CELL - self.y) > REACH_M + 1.5]:
                 del what[c]
+                if what is self.stands:
+                    self._levels.pop(c, None)
 
     # ------------------------------------------------------------- what he makes of it
 

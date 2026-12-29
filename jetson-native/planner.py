@@ -15,6 +15,7 @@ import time
 
 CELL = 0.12
 MARGIN = 0.05          # kept free on all sides
+LEAST = 0.02           # and of that at least so much from what he stands close to already
 MAX_S = 4.0            # then he gives up looking
 NEAR, FAR = 0.12, 0.45     # how far from a thing his front should end up
 SLACK = 2.0            # how far outside of everything known a way may lead
@@ -60,19 +61,34 @@ class Space(object):
         self.reach = math.hypot(max(self.shape[0], self.shape[1]), self.shape[2])
         self.things = things
         self._rects = [corners(t["x"], t["y"], t.get("turn", 0), t["l"] / 2, t["l"] / 2, t["w"] / 2) for t in things]
-        # What he already touches, or nearly, must not keep him from leaving.
+        # What he already touches, or nearly, must not keep him from leaving. But he may only go away from it, never closer.
         here = corners(start[0], start[1], start[2], *self.shape)
         self._start = start
+        self._bare = shape
+        body = corners(start[0], start[1], start[2], *shape)
         self._touching = set(i for i, r in enumerate(self._rects) if overlap(here, r))
+        self._inside = set(i for i in self._touching if overlap(body, self._rects[i]))       # that can't be: it was measured or placed wrong
         self._near = {}
         # Of small measured pieces there may be hundreds: they count as round, and are looked up by the square they are in
         self._dots, self._large, self._known, self._some = {}, [], {}, {}
         for i, t in enumerate(things):
             if t.get("dot"):
-                self._dots.setdefault((int(t["x"] // SQUARE), int(t["y"] // SQUARE)), []).append((t["x"], t["y"], t["w"] / 2.0, i in self._touching))
+                self._dots.setdefault((int(t["x"] // SQUARE), int(t["y"] // SQUARE)), []).append((t["x"], t["y"], t["w"] / 2.0, self._may(t) if i in self._touching else 0.0))
             else:
                 self._large.append(i)
         self._wide = int(math.ceil((self.reach + 0.12) / SQUARE))
+
+    def _deep(self, x, y, h, a, b, r):
+        """How far a round spot reaches into the room that he needs, 0 or less if it doesn't."""
+        s, c, (front, back, half) = math.sin(h), math.cos(h), self.shape
+        a, b = a - x, b - y
+        f = a * s + b * c
+        return min(front + r - f, back + r + f, half + r - abs(a * c - b * s))
+
+    def _may(self, t):
+        """How far it may reach in while he leaves: a little farther than now if there is room, else no farther."""
+        now = self._deep(self._start[0], self._start[1], self._start[2], t["x"], t["y"], t["w"] / 2.0)
+        return max(now + 0.003, min(now + 0.02, MARGIN - LEAST))
 
     def _close(self, x, y):
         a, b, n = int(x // SQUARE), int(y // SQUARE), self._wide
@@ -90,8 +106,7 @@ class Space(object):
             got = [i for i in self._large if away(x, y, self.things[i]) < self.reach + 0.02]
             dots = self._close(x, y) if self._dots else []
             if math.hypot(x - self._start[0], y - self._start[1]) < 0.4:
-                got = [i for i in got if i not in self._touching]
-                dots = [d for d in dots if not d[3]]
+                got = [i for i in got if i not in self._inside]
             got = (got, dots) if got or dots else None
             self._near[key] = got
         return got
@@ -107,10 +122,11 @@ class Space(object):
             if ok is None:
                 s, c, (front, back, half) = math.sin(h), math.cos(h), self.shape
                 ok = True
-                for a, b, r, _ in dots:
+                for a, b, r, may in dots:
                     a, b = a - x, b - y
                     f = a * s + b * c
-                    if -back - r < f < front + r and -half - r < a * c - b * s < half + r:
+                    if -back - r < f < front + r and -half - r < a * c - b * s < half + r and (
+                            not may or min(front + r - f, back + r + f, half + r - abs(a * c - b * s)) > may):
                         ok = False
                         break
                 self._known[key] = ok
@@ -119,7 +135,11 @@ class Space(object):
         if not rects:
             return True
         me = corners(x, y, h, *self.shape)
-        return not any(overlap(me, self._rects[i]) for i in rects)
+        hit = [i for i in rects if overlap(me, self._rects[i])]
+        if hit and all(i in self._touching for i in hit):
+            me = corners(x, y, h, *[v + LEAST / 2 for v in self._bare])
+            return not any(overlap(me, self._rects[i]) for i in hit)
+        return not hit
 
     def turns(self, x, y, a, b):
         """Whether he can turn there from facing a to facing b, the short way."""

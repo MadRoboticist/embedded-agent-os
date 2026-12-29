@@ -218,5 +218,18 @@ if __name__ == "__main__":
     m6.views[9].stood = np.column_stack([stitch.where(stitch.sub(m6.views[9].pose, (0.0, 0.0, 0.0)), stitch.where(was.pose, was.stood[:, :2] / 100.0)) * 100, was.stood[:, 2]])
     check("seen a second time, it stands there", there() > 0)
 
+    def seen_once(others):
+        """A compressor in one photo of the depth camera, then photos to these sides."""
+        m = Map()
+        for h in [0.0] + others:
+            v = stitch.View()
+            v.n, v.back, v.pose, v.cloud = len(m.views), False, (0.0, 0.0, h), np.zeros((0, 6))
+            v.stood = np.array([[200, 200, 0], [210, 200, 0]], float)       # some floor somewhere
+            m.views.append(v)
+        m.views[0].stood = np.array([[r, 200 + f, 50] for r in (-5, 5, 15) for f in (-5, 5, 15)], float)
+        return len(made(m).cells)
+    check("seen once, then he looked elsewhere: it still stands there", seen_once([1.5, 2.5, 3.5, 4.5]) > 0)
+    check("seen once, then he looked there again and again without seeing it: it was noise", seen_once([0.0, 0.1, -0.1, 0.05]) == 0)
+
     print("\n%d passed, %d failed" % (passed[0], len(fails)))
     sys.exit(1 if fails else 0)

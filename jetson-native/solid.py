@@ -161,21 +161,48 @@ class Solid(object):
         self.cubes = self._stack(hits, stood, seen, out)
         self.cells = np.array([[(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL, z] for k, z in sorted(out.items())]).reshape(-1, 3)
 
-    @staticmethod
-    def _vote(views, sensors, out):
+    def _vote(self, views, sensors, out):
         """Takes out what a single sensor measured a single time, where he had the chance to measure it again. Another sensor at the same moment is
-        a second vote, and so is the same one from another photo. What is new stays until he has looked again."""
-        by, eyes = {}, np.array([v.pose[:2] for v in views]).reshape(-1, 2)
+        a second vote, and so is the same one from another photo. What is new stays until he has looked there again: a photo of the other side of
+        the room says nothing about it."""
+        by, high = {}, {}
         for kind, some in enumerate(sensors):
             for p in some:
                 if len(p):
                     for k in set(map(tuple, np.column_stack([np.floor(p[:, :2] / CELL), p[:, 3]]).astype(int).tolist())):
                         by.setdefault(k[:2], set()).add((kind, k[2]))
+                    if kind == 0:
+                        high.update(zip(map(tuple, np.floor(p[:, :2] / CELL).astype(int).tolist()), p[:, 2].tolist()))
         for k in list(out):
             said = set(o for a in (-1, 0, 1) for b in (-1, 0, 1) for o in by.get((k[0] + a, k[1] + b), ()))
-            later = eyes[max(o for _, o in said) + 1:] if said else eyes
-            if len(said) < 2 and (np.hypot(later[:, 0] - (k[0] + 0.5) * CELL, later[:, 1] - (k[1] + 0.5) * CELL) < LOOK_M).sum() >= LOOKS:
-                del out[k]
+            if len(said) == 1:
+                (kind, order), = said
+                p = np.array([[(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL]])
+                if (self._passed(p, high.get(k, 0.3), order) if kind == 0 else sum(self._looks(v, p[0], kind) for v in views[order + 1:])) >= LOOKS:
+                    del out[k]
+
+    @staticmethod
+    def _looks(v, p, kind):
+        """Whether the camera of this photo looked at a place, by the same sensor as before (1: the depth camera)."""
+        x, y = p[0] - v.pose[0], p[1] - v.pose[1]
+        if kind == 1 and v.stood is None or not 1.0 < math.hypot(x, y) < LOOK_M:
+            return False                                    # right in front of him he looks over it
+        cam = v.cam or simulator.mount(v.back)
+        off = math.atan2(x, y) - v.pose[2] - math.radians(cam.get("yaw") or 0.0)
+        return abs((off + math.pi) % (2 * math.pi) - math.pi) < 0.4 * math.radians(cam["fov"])
+
+    def _passed(self, p, high, after):
+        """How many later scans reached as far as this place, at about this height."""
+        n = 0
+        for eye, pose, r, sign, (z, rz, fz, rx, ry, fy), order, scan in self._rays:
+            if order <= after:
+                continue
+            q = stitch.where(stitch.sub(pose, (0.0, 0.0, 0.0)), p)
+            b, d = scan.bins(q)
+            u = (q[0, 0] - scan.eye[0]) * sign / rx
+            up = z + u * rz + ((q[0, 1] - scan.eye[1]) * sign - u * ry) / fy * fz
+            n += bool(d[0] < LOOK_M and (r[b[0]] == 0 or r[b[0]] > d[0] - 0.25) and abs(up - high) < 0.3)
+        return n
 
     @staticmethod
     def _under(views):
@@ -208,11 +235,12 @@ class Solid(object):
         if not len(h):
             return
         cells, which = np.unique(np.floor(h[:, :2] / CELL).astype(int), axis=0, return_inverse=True)
-        which, high, last = which.ravel(), np.zeros(len(cells)), np.zeros(len(cells))
+        which, high, last, low = which.ravel(), np.zeros(len(cells)), np.zeros(len(cells)), np.full(len(cells), 9.0)
         np.maximum.at(high, which, h[:, 2])
+        np.minimum.at(low, which, h[:, 2])                  # of the lowest that was seen there: a beam above that says nothing about it
         np.maximum.at(last, which, h[:, 3])
         looks = np.bincount(np.unique(np.column_stack([which, h[:, 3].astype(int)]), axis=0)[:, 0], minlength=len(cells))
-        through = self._through((cells + 0.5) * CELL, np.full(len(cells), LOW_M), high, last)
+        through = self._through((cells + 0.5) * CELL, np.full(len(cells), LOW_M), low, last)
         there = set(map(tuple, cells))
         for k, z, l, n, t in zip(map(tuple, cells), high, last, looks, through):
             gone = t + sum(o > l for o in free.get(k, ()))          # later photos that show nothing there

@@ -410,14 +410,22 @@ broken.stop()
 # ---- what he makes of it
 n = near.Near(clock)
 eye = (0.1, 1.15, 0.0)
-cells = [(x / 10.0 + 0.05, 2.05, 1.2, 0.0) for x in range(-2, 3)]
+cells = [(x / 10.0 + 0.05, 2.05, z, 0.0) for x in range(-2, 3) for z in (0.25, 0.55, 0.85, 1.2)]
 for _ in range(3):
     n.add(cells, eye, through=True)
 check("it stands close to him", any(abs(f - 2.1) < 0.2 for _, f, _ in n.things()), n.things())
 clock.t += 1
 for _ in range(14):
     clock.t += 0.2
-    n.add([(x / 10.0 + 0.05, 3.05, 0.3, 0.0) for x in range(-3, 4)], eye, through=True)
+    n.add([(x / 10.0 + 0.05, 3.05, z, 0.0) for x in range(-3, 4) for z in (0.1, 0.3, 0.6, 0.9, 1.2)] + [(x / 10.0 + 0.05, 2.05, 0.0, 0.0) for x in range(-3, 4)], eye, through=True)
+low = near.Near(clock)
+for _ in range(5):
+    clock.t += 0.2
+    low.add([(0.0, 1.5, 0.5, 0.0), (0.05, 1.52, 0.2, 0.0), (0.05, 1.52, 1.1, 0.0)], eye, through=True)       # a compressor, and a hose that hangs down to it
+for _ in range(20):
+    clock.t += 0.2
+    low.add([(0.0, 3.0, z, 0.0) for z in (0.5, 0.7, 0.9)], eye, through=True)
+check("he has looked over a low thing: it still stands there", any(f < 1.8 for _, f, _ in low.things()), low.things())
 check("what stands behind it is seen: it is gone", not any(f < 2.6 for _, f, _ in n.things()) and any(f > 2.8 for _, f, _ in n.things()), n.things())
 
 own, front = D.Own(), simulator.shape()[0]

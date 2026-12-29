@@ -154,6 +154,18 @@ if __name__ == "__main__":
     m.near.viewed({"back": False, "fov": 90, "tilt": 60, "camera": 1.1, "ahead": 0.4})      # as if he had been driven there
     m.near.viewed({"back": True, "fov": 90, "tilt": 60, "camera": 1.1, "ahead": 0.4})
 
+    # something low close to his right side: 6 cm
+    front, back, half = simulator.shape()
+    laser, d.world().laser = d.world().laser, lambda: [(half + 0.06, front - 0.1), (half + 0.06, front - 0.2)]
+    here = m._pose()
+    check("his body, not only the way ahead: no turn into what stands beside him", d._close_call(0.0, 0.3, here) is not None and "right" in d._where(d._close_call(0.0, 0.3, here)))
+    check("straight on along it he may", d._close_call(0.2, 0.0, here) is None and d._close_call(-0.2, 0.0, here) is None)
+    d.world().laser = lambda: [(0.0, front + 0.12)]
+    check("not ahead into something, but away from it", d._close_call(0.3, 0.0, here) is not None and d._close_call(-0.3, 0.0, here) is None)
+    d.world().laser = lambda: [(-half - 0.06, -back + 0.1)]
+    check("nor his tail into something in a turn to the right", d._close_call(0.0, 0.3, here) is not None and d._close_call(0.0, -0.3, here) is None)
+    d.world().laser = laser
+
     if part in ("", "go"):
         ask(do="plan", x=0.3, y=1.4)
         check("he sets off", ask(do="go") is None and wait(lambda: off(0, 0) > 0.1, 9) and svc.agent_moving(), svc.status()["step"])

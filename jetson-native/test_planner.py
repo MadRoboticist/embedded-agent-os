@@ -142,5 +142,14 @@ for t in ("go to the couch", "drive over to the table"):
     reply, how = agent_server.robot_chat_reply(Svc(), t)
     check("chat doesn't send him blindly to what isn't on his map: %s" % t, "don't know where" in reply and "map" in reply, reply)
 print("slowest plan here %.2f s" % slowest[0])
+# Something is right beside him: he may leave, but not turn into it
+f, b, s = sm.shape()
+beside = [{"name": "something", "x": s + 0.09, "y": k / 10.0, "w": 0.1, "l": 0.1, "h": 0.6, "turn": 0, "dot": True} for k in range(0, 5)]
+sp = pl.Space(sm.shape(), beside, (0, 0, 0))
+check("what stands 4 cm beside him is there, too: he doesn't turn into it", not sp.turns(0, 0, 0, 1.0) and not sp.drives(0, 0, 0.3, 0.0, 0))
+check("but he can drive on along it, and away from it", sp.drives(0, 0, 0, 0.6, 0) and sp.drives(0, 0, 0, -0.6, 0) and sp.drives(0, 0, -0.3, 0.0, 0))
+big = [{"name": "compressor", "x": s + 0.24, "y": 0.3, "w": 0.4, "l": 0.5, "h": 0.7, "turn": 0}]
+sp = pl.Space(sm.shape(), big, (0, 0, 0))
+check("the same with a thing somebody has put on the map", not sp.turns(0, 0, 0, 1.0) and sp.drives(0, 0, 0, 0.6, 0))
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

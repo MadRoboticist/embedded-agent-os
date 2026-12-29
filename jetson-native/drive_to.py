@@ -9,16 +9,16 @@ his map as far as no measurement speaks against them.
 He is careful in these ways:
   - he goes only as fast as he can stop within the room that he knows to be ahead, and slowly where he hasn't seen the floor
   - when something is in the way he stops, looks for another way, and gives up after a few
+  - ten times a second he looks whether any part of him, also his tail in a turn, would come too close to something with the next bit of his way
   - when neither cameras nor laser can tell how he moves he stops after BLIND_M: the wheels alone are not good enough
   - he doesn't drive onto floor right in front of him that nothing has looked at: he backs up a little until his floor camera sees it, or
     turns aside to look with the laser, or stops
-  - how far he pushes the stick follows from how fast he really moves: a rough floor needs more
+  - he keeps to a speed, not to a stick: pid.py pushes more on a rough floor, and less where he gets too fast
   - when he is told to move and doesn't, he stops
   - a command lives for a moment only (robot_service.steer), so if this program hangs he stands still
 Every way of stopping or taking over that ends a plan ends this too. A camera can't see everything: a plain wall, glass
 or somebody who steps in front of him from the side may not be noticed. Test: test_drive_to.py
 """
-import collections
 import math
 import threading
 import time
@@ -26,6 +26,7 @@ import time
 import awareness
 import creep
 import near
+import pid
 import planner
 import robot_service
 import simulator
@@ -38,8 +39,8 @@ ROOM_M = 0.15               # kept free ahead of him
 SLOW = 0.3                  # metres a second where he doesn't know the floor
 BLIND_M = 0.8
 STUCK_S = 5.0
-PACE_S = 0.8                # over so long he looks how fast he is
-LEAST = 0.18                # of full stick: less may not turn the wheels
+TOUCH_M = 0.03              # closer than this to anything he doesn't go
+SWING = 0.12                # radians that he turns on at least after a command to stop
 WAYS = 4                    # so many without getting anywhere
 SPARE_M = 0.08
 BACK_M = 0.1               # and so far beyond what his floor camera can't see he backs up, to look at the floor right in front of him
@@ -53,6 +54,7 @@ class DriveTo(object):
         self._lock = threading.RLock()
         self.goal, self.way, self.name, self.note, self.state = None, None, "", "", ""         # state: "" | "ready" | "going"
         self._thread, self._token = None, None
+        self.rate, self._map = 0.0, []          # how often a second he steered on the last drive; what his map has near him
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
 
     # ------------------------------------------------------------- the way
@@ -172,13 +174,13 @@ class DriveTo(object):
 
     # ------------------------------------------------------------- driving
 
-    def _room(self, back):
+    def _room(self, back, some=None):
         """(how far he can go straight on before something stands there, how far the floor there is known to be free)"""
         w = self.world()
         half, front, behind = w.near._box()
         sign, end = (-1, behind) if back else (1, front)
         with w._lock:
-            stands = [f * sign - end for r, f, _ in w.near.things(w.laser()) if abs(r) < half + 0.08 and f * sign > end - 0.1]
+            stands = [f * sign - end for r, f, _ in (w.near.things(w.laser()) if some is None else some) if abs(r) < half + 0.08 and f * sign > end - 0.1]
             free = 0.0
             while free < near.REACH_M:
                 f = sign * (end + free + near.CELL / 2)
@@ -187,6 +189,41 @@ class DriveTo(object):
                     break
                 free += near.CELL
         return max(0.0, min(stands) - near.CELL / 2) if stands else 99.0, free
+
+    def _around(self):
+        """What stands close to him now, for one look: [(right, forward, half its size)]."""
+        w = self.world()
+        with w._lock:
+            return [(r, f, 0.0 if top is None else near.CELL / 2) for r, f, top in w.near.things(w.laser())]
+
+    def _close_call(self, ahead, turning, pose, some=None):
+        """What he would come too close to if he went on so for as long as he needs to stop: (right, forward), or None. ahead, turning: metres and
+        radians a second. What he is close to already stops him only from getting closer."""
+        np, (front, back, half) = stitch.np, simulator.shape()
+        some = np.array(self._around() if some is None else some, float).reshape(-1, 3)
+        if len(self._map):
+            q = np.array(self._map, float)
+            some = np.concatenate([some, np.column_stack([stitch.where(stitch.sub(pose, (0.0, 0.0, 0.0)), q[:, :2]), q[:, 2]])])
+        way, spin = ahead * STOP_S, turning * STOP_S
+        some = some[np.hypot(some[:, 0], some[:, 1]) < math.hypot(max(front, back), half) + 0.4 + abs(way)]
+        if not len(some):
+            return None
+        if turning:
+            spin = math.copysign(max(SWING, abs(spin)), spin)
+
+        def gap(p):
+            """From his outline, less than 0: so far inside of it."""
+            a, b = np.abs(p[:, 0]) - half, np.maximum(p[:, 1] - front, -back - p[:, 1])
+            return np.where((a > 0) | (b > 0), np.hypot(np.maximum(a, 0), np.maximum(b, 0)), np.maximum(a, b)) - some[:, 2]
+        now, bad = gap(some), np.zeros(len(some), bool)
+        for k in (0.25, 0.5, 0.75, 1.0):
+            step = way * k * math.sin(spin * k / 2), way * k * math.cos(spin * k / 2), spin * k
+            then = gap(stitch.where(stitch.sub(step, (0.0, 0.0, 0.0)), some[:, :2]))
+            bad |= (then < TOUCH_M) & (then < now - 0.01)
+        if not bad.any():
+            return None
+        i = np.nonzero(bad)[0][now[bad].argmin()]
+        return float(some[i, 0]), float(some[i, 1])
 
     def _run(self, token):
         note = "Stopped."
@@ -199,7 +236,7 @@ class DriveTo(object):
             with self._lock:
                 mine = self._token == token
             if mine:
-                print("[drive_to] %s" % note)
+                print("[drive_to] %s He steered %.1f times a second." % (note, self.rate))
                 self.stop(note)
 
     def _drive(self, token):
@@ -207,8 +244,9 @@ class DriveTo(object):
         ways, checked, near_enough, since = 1, 0.0, 0, w._pose()
         x, y, h = w._pose()
         looking, looked_at, looks, backing, backed = None, 0.0, [], None, False
-        pace, kind = collections.deque(), None          # (when, way, turn) measured lately, while he was told the same
-        moved_at, last, blind, boost = self._clock(), (x, y, h), 0.0, 1.0
+        going, turning, kind = pid.Speed(), pid.Speed(), None
+        moved_at, last, blind, held = self._clock(), (x, y, h), 0.0, None
+        began, rounds, due = self._clock(), 0, self._clock()
         seen = w.steering.way, w.steering.turn          # what was measured. His place on the map also moves a little with what the wheels were told
 
         def near_back(far=0.1):
@@ -217,7 +255,9 @@ class DriveTo(object):
             return bool(room > far + ROOM_M and w.near.knows(True, far + 0.1) and (len(w.laser()) or w.watches_back()))
 
         while True:
-            now = self._clock()
+            due = max(due + STEP_S, self._clock())          # what a round costs is not added to the pause
+            now, rounds = self._clock(), rounds + 1
+            self.rate = rounds / max(1.0, now - began)
             with self._lock:
                 if self._token != token:
                     return "Stopped."
@@ -232,7 +272,7 @@ class DriveTo(object):
                 went, spun = abs(w.steering.way - seen[0]) > 0.01, abs(w.steering.turn - seen[1]) > 0.01
                 if by != "wheels" and (went or spun):
                     seen = w.steering.way if went else seen[0], w.steering.turn if spun else seen[1]
-                    moved_at, boost = now, max(1.0, boost - 0.05)
+                    moved_at = now
                 blind = 0.0 if by != "wheels" and went else blind + step
                 last = pose
             if blind > BLIND_M:
@@ -240,6 +280,7 @@ class DriveTo(object):
             if now - checked > 0.5:
                 checked = now
                 things, _ = self._obstacles()
+                self._map = [(t["x"], t["y"], t["w"] / 2) for t in things if t.get("by") == "map" and math.hypot(t["x"] - pose[0], t["y"] - pose[1]) < 2.5]
                 if not self._clear(things, pose, way):
                     if not svc.steer(token, 0.0, 0.0):
                         return self._ended(svc, token)
@@ -316,14 +357,16 @@ class DriveTo(object):
                 looking, looked_at, moved_at = to, now, now
                 self.note = "He looks at what is right in front of him first."
                 continue
+            some = self._around()
             if forward:
-                room, free = self._room(forward < 0)
+                room, free = self._room(forward < 0, some)
                 if room <= ROOM_M:
                     if not svc.steer(token, 0.0, 0.0):
                         return self._ended(svc, token)
                     checked = 0.0
                     if now - moved_at > STUCK_S:
                         return "He stopped: something is right in front of him."
+                    going.rest(), turning.rest()
                     time.sleep(STEP_S)
                     continue
                 if forward < 0 and free < 0.2 and not w.watches_back():
@@ -338,24 +381,41 @@ class DriveTo(object):
             side = max(-most, min(most, side))
             if now - moved_at > STUCK_S:
                 return "He stopped, because he was told to drive and doesn't move, as far as he can tell. Is something blocking his wheels?"
-            if now - moved_at > 1.2:
-                boost = min(2.5, boost + 0.1)
-            # On a rough floor the same push hardly moves him. What counts is how fast he is, not how far the stick is
+            going.saw(now, w.steering.way)
+            turning.saw(now, w.steering.turn)
+            hit = self._close_call(forward * top, side * turn, pose, some)
+            if hit is not None and forward and abs(side) < 0.05:
+                hit = self._close_call(forward * top / 2.0, side * turn, pose, some)       # slower he needs less room to stop
+                forward /= 2.0
+            if hit is not None:
+                if not svc.steer(token, 0.0, 0.0):
+                    return self._ended(svc, token)
+                going.rest(), turning.rest()
+                if held is None:
+                    held, checked = now, 0.0            # is there another way?
+                    print("[drive_to] too close for this move: something %.2f m to his right, %.2f m ahead" % hit)
+                elif now - held > STUCK_S:
+                    return "He stopped: he would touch something %s." % self._where(hit)
+                moved_at = max(moved_at, now - STUCK_S / 2)
+                time.sleep(max(0.0, due + STEP_S - self._clock()))
+                continue
+            held = None
             doing = (forward > 0) - (forward < 0), 0 if forward else (side > 0) - (side < 0)
             if doing != kind:
-                kind, boost = doing, 1.0
-                pace.clear()
-            pace.append((now, w.steering.way, w.steering.turn))
-            while now - pace[0][0] > PACE_S * 1.5:
-                pace.popleft()
-            took = now - pace[0][0]
-            if took >= PACE_S and by != "wheels" and w.steering.turned() is not None:
-                fast = abs(pace[-1][1] - pace[0][1]) / took if forward else abs(pace[-1][2] - pace[0][2]) / took
-                should = abs(forward) * top if forward else abs(side) * turn
-                boost = min(2.5, boost + 0.08) if fast < 0.5 * should else max(1.0, boost - 0.08) if fast > should else boost
-            if not svc.steer(token, *self._stick(forward, side, boost, gear["least"]["forward" if forward > 0 else "backward" if forward else "turn"]), dial=0, life=1.0 if forward else robot_service.CREEP_S):
+                kind = doing
+                going.rest(), turning.rest()
+            # The speed that was asked for, whatever the floor: more stick where he is held up, less where he runs away
+            ahead = going.stick(now, forward, top, by != "wheels" and not w.steering.gaps_now(), gear["least"]["forward" if forward > 0 else "backward"] if forward else 0.0)
+            across = turning.stick(now, side, turn, w.steering.turned() is not None, 0.0 if forward else gear["least"]["turn"])
+            if not svc.steer(token, ahead, across, dial=0, life=1.0 if forward else robot_service.CREEP_S):
                 return self._ended(svc, token)
-            time.sleep(STEP_S)
+            time.sleep(max(0.0, due + STEP_S - self._clock()))
+
+    def _where(self, hit):
+        front, back, half = simulator.shape()
+        end = "in front of him" if hit[1] > front else "behind him" if hit[1] < -back else ""
+        side = "on his right" if hit[0] > half else "on his left" if hit[0] < -half else ""
+        return ", ".join(p for p in (end, side) if p) or "right beside him"
 
     @staticmethod
     def _blind(near, back):
@@ -377,17 +437,6 @@ class DriveTo(object):
                 return {"points": [goal + (back,)], "face": None}
         return None
 
-    @staticmethod
-    def _stick(forward, side, boost, least=LEAST):
-        """How far to push the stick. Too little doesn't turn the wheels at all, so the bigger of both is at least least.
-        A small correction while he rolls stays small."""
-        most = max(abs(forward), abs(side))
-        if most < 0.005:
-            return 0.0, 0.0
-        if most * boost < least:
-            boost = least / most
-        return [max(-1.0, min(1.0, v * boost)) for v in (forward, side)]
-
     def _clear(self, things, pose, way):
         """Whether the next 1.5 metres of the way are still free."""
         space, at, left = planner.Space(simulator.shape(), things, pose), pose, 1.5
@@ -397,6 +446,8 @@ class DriveTo(object):
                 continue
             k = min(1.0, left / d)
             h = planner.heading(at, p)
+            if abs(planner.turned(h - at[2])) > 0.35 and not space.turns(at[0], at[1], at[2], h):       # his tail swings out
+                return False
             if not space.drives(at[0], at[1], at[0] + (p[0] - at[0]) * k, at[1] + (p[1] - at[1]) * k, h):
                 return False
             left -= d

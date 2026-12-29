@@ -35,6 +35,7 @@ class Steering(object):
         self.way = self.turn = 0.0      # all he was seen to move and turn, in metres and radians
         self.gaps = [0, 0]              # how often that could not be seen
         self.at = None                  # when the turn was last seen
+        self._way_seen = False
         self._log, self._last, self._saved = collections.deque(maxlen=60), None, 0.0
         self.ways = dict((k, {"s": [0.0] * 5, "n": 0}) for k in ("forward", "backward"))      # sums of yy, xy, xx, yw, xw
         self.slips = 0
@@ -52,8 +53,9 @@ class Steering(object):
         """told: (x, y, dial) at the wheels or None. seen: eyes.Eyes.take(). Called about ten times a second."""
         if seen is None:
             self.gaps = [self.gaps[0] + 1, self.gaps[1] + 1]
+            self._way_seen = False
         else:
-            self.turn, self.at = self.turn + seen[2], time.monotonic()
+            self.turn, self.at, self._way_seen = self.turn + seen[2], time.monotonic(), bool(seen[3])
             if seen[3]:
                 self.way += seen[1]
             else:
@@ -123,6 +125,10 @@ class Steering(object):
             return 0.0
         g, p = self._fit(self.ways["forward" if forward > 0 else "backward"])
         return max(-MOST, min(MOST, p / g))
+
+    def gaps_now(self):
+        """Whether the last thing that measured him couldn't tell how far he went."""
+        return not self._way_seen
 
     def turned(self):
         """All he was seen to turn so far, clockwise. None if the camera doesn't show it now."""
