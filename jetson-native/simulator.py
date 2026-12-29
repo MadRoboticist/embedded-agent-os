@@ -34,7 +34,7 @@ REACH_S = 0.35         # seconds from standing still to full speed, a guess
 # The upper bar holds the forearm, so it keeps its tilt and the whole arm swings forward and up instead.
 # The angle is that of the bars, 0 is hanging straight down, 90 is level to the front.
 ARM_DEG_S = 60.0       # at full power, a guess
-ARM_MIN, ARM_MAX = 14.0, 75.0      # the lowest and highest seen on two photos
+ARM_MIN, ARM_MAX = 14.0, 110.0     # hanging, on a photo; all the way up, reckoned from a picture of his face camera
 
 # key, label, unit, metres (or 1) per unit, default, least, most. The defaults are read off photos.
 FIELDS = [

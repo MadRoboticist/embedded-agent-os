@@ -4858,7 +4858,7 @@ function simBuildRobot(size) {
   // The arms turn, so they are stretched the same way in both directions, or they would bend.
   function part(m) { return fit(m.v, sz); }
   return {body: fit(body.v).concat(simMount(size), size.tow ? simTowPost(size) : []), head: fit(head.v), left: part(arm.left), right: part(arm.right), leftbar: part(bar.left), rightbar: part(bar.right), leftlink: part(link.left), rightlink: part(link.right), wheel: wheel.v,
-          top: [SIM_ARM.top[0] * front, SIM_ARM.top[1] * sz], bar: SIM_ARM.bar * sz, gap: SIM_ARM.gap * sz, side: size.width / 2 - 0.045};
+          top: [SIM_ARM.top[0] * front, SIM_ARM.top[1] * sz], bar: SIM_ARM.bar * sz, gap: SIM_ARM.gap * sz, side: size.width / 2 - 0.045, shoulder: 0.195 * sx};
 }
 // The mount for the TX1: a bracket from the seat post to the back, a short tube up, and a metal tray on it. The camera sits at the
 // rear edge of the board. In real measures and placed by that camera, not stretched with him.
@@ -5765,13 +5765,21 @@ function simDrawMesh(name, model, alpha) {
   gl.drawArrays(gl.TRIANGLES, 0, b.n);
 }
 // His arms and big wheels, as they stand.
+// His arms don't swing straight ahead: they lean in towards the top, and come together as they go forward. Reckoned from a picture of his
+// face camera with both all the way up, and from photos of him from the front.
+var SIM_ARM_IN = {lean: 12 * Math.PI / 180, toe: 10 * Math.PI / 180};
+function simArmPlane(side, r) {
+  var s = side === 'left' ? -1 : 1, a = Math.sin(SIM_ARM_IN.toe), b = Math.cos(SIM_ARM_IN.toe), c = Math.sin(SIM_ARM_IN.lean), d = Math.cos(SIM_ARM_IN.lean), x = s * r.shoulder;
+  return simMul([b * d, s * a * d, s * b * c, 0, -s * a, b, 0, 0, -s * c, 0, d, 0, x, r.top[0], r.top[1], 1], simMove(-x, -r.top[0], -r.top[1]));
+}
 function simLimbs(me, s, size, faint) {
+  var flat = me;
   ['left', 'right'].forEach(function(side) {
-    var r = simGl.robot, a = s.arms[side] * Math.PI / 180, turn = simTurnX(a);
+    var r = simGl.robot, a = s.arms[side] * Math.PI / 180, turn = simTurnX(a), me = simMul(flat, simArmPlane(side, r));
     simDrawMesh(side + 'bar', simMul(me, simMul(simMove(0, r.top[0], r.top[1]), turn)), faint);
     simDrawMesh(side + 'link', simMul(me, simMul(simMove(0, r.top[0] - r.gap * SIM_ARM.lean[0], r.top[1] - r.gap * SIM_ARM.lean[1]), turn)), faint);
     simDrawMesh(side, simMul(me, simMove(0, r.top[0] + r.bar * Math.sin(a), r.top[1] - r.bar * Math.cos(a))), faint);   // it never tips
-    simDrawMesh('wheel', simMul(me, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
+    simDrawMesh('wheel', simMul(flat, simMul(simMove((side === 'left' ? -1 : 1) * simGl.robot.side, 0, size.wheel / 2), simTurnX(-s.roll[side]))));
   });
 }
 // One picture into a part of the canvas: x, y, w, h in pixels from the lower left.
