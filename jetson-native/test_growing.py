@@ -131,7 +131,7 @@ if __name__ == "__main__":
     svc.set_dial(3)
     go(.8, 0, 2)
     time.sleep(2.5)                     # until he stands, and has kept what he sees from here
-    first, there = m.m["map"], (W.x, W.y, W.h)
+    first, there, back_at = m.m["map"], m._pose(), (W.x, W.y, W.h)
     kept = len(m.stitch.views)
     check("he has a map", kept >= 1 and not m.unsure, kept)
     W.x, W.y, W.h = 0.5, 0.6, 2.4
@@ -141,13 +141,21 @@ if __name__ == "__main__":
     td.wait(lambda: m._missed, 16)
     for f, t, s in ((.5, 0, 2), (0, .9, 9), (.5, 0, 2), (0, .9, 9)):
         go(f, t, s, asked)
-    check("nothing looks like his map: he says so", asked() and "New map" in m.note, (m._missed, m._odd, m.unsure, m.note))
+    check("nothing looks like his map: he says so", asked() and "adds nothing" in m.note, (m._missed, m._odd, m.unsure, m.note))
     check("but only a person begins a new map", m.m["map"] == first and [i["id"] for i in maps.every()] == [first], maps.every())
-    check("he goes on mapping, but doesn't drive by it", m.placed() and not m.trusted())
+    check("he doesn't drive by it, and the page asks", not m.trusted() and m._stitch_state()["carried"])
     kept = len(m.stitch.views)
     go(0, .5, 5)
     time.sleep(1.5)
-    check("and it grows", len(m.stitch.views) > kept, (kept, len(m.stitch.views)))
+    check("nothing comes onto the map at a wrong place", len(m.stitch.views) == kept, (kept, len(m.stitch.views)))
+    m.map_action({"do": "stay"})
+    go(0, .5, 5)
+    time.sleep(1.5)
+    check("he is right there, says a person: it grows", m.placed() and len(m.stitch.views) > kept, (kept, len(m.stitch.views)))
+    m.unsure = m.carried = True
+    room.picture = pic
+    W.x, W.y, W.h = back_at
+    check("he sees again what he knows: he is back on his own", td.wait(lambda: not m.unsure, 15) and m.trusted() and math.hypot(m._pose()[0] - there[0], m._pose()[1] - there[1]) < 0.4, (m.note, m._pose(), there))
     awareness.stop()
     m._save(True)
     check("a restart of the program is no reason to doubt", not awareness.Awareness().carried)

@@ -537,12 +537,16 @@ def tie(st, A, B, stop=lambda: False):
     return a0.n, b0.n, (float(at[0]), float(at[1]), stitch.turned(float(at[2]))), np.linalg.inv(cov), "landmarks"
 
 
-def square(st, ring):
+def square(st, ring, stop=lambda: False):
     """The camera in front and the one behind take their photos while he stands, one after the other, so one looks exactly away from the
     other. And how far he turned in between, the photos tell. What was measured on the way, when he knew less about his cameras, no
-    longer counts."""
+    longer counts. If stop() says so, nothing is changed."""
     pairs = [(a, b) for a, b in zip(ring, ring[1:]) if not a.back and b.back]
-    turns = [[st.spun(p[k], q[k]) for k in (0, 1)] for p, q in zip(pairs, pairs[1:])]
+    turns = []
+    for p, q in zip(pairs, pairs[1:]):
+        if stop():
+            return
+        turns.append([st.spun(p[k], q[k]) for k in (0, 1)])
     fits = [None if None in t else abs(stitch.turned(t[0][0] - t[1][0])) < 0.09 for t in turns]        # else a photo is missing there
     sure = {}
     for k, (a, b) in enumerate(pairs):

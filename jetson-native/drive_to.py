@@ -57,7 +57,8 @@ class DriveTo(object):
         things, pose = w.for_simulator()
         things = [t for t in things if t.get("z", 0) < simulator.size("height") + 0.1]
         # First what was measured. Of what somebody or a picture told, only where nothing measured speaks against it, but all that a person placed
-        out = w.solid_things()
+        # "by": who says so. What his map remembers counts only if the map is about this place, see around.py
+        out = [dict(t, by="map") for t in w.solid_things()]
         for t in things:
             out += [t] if "place" in t.get("told", ()) else w.solid.rest_of(t)
         c, s = math.cos(pose[2]), math.sin(pose[2])
@@ -67,11 +68,11 @@ class DriveTo(object):
         out += [{"name": "a " + t["name"], "x": t["x"], "y": t["y"], "w": 0.7, "l": 0.7, "h": 1.7, "turn": 0.0} for t in people]
         out += [{"name": n, "x": x, "y": y, "w": 1.0, "l": 1.0, "h": 1.2, "turn": 0.0} for n, x, y in OTHERS[0]()]
         for r, f, _ in close:
-            out.append({"name": "something", "x": pose[0] + r * c + f * s, "y": pose[1] - r * s + f * c, "w": near.CELL, "l": near.CELL, "h": 1.0, "turn": 0.0, "dot": True})
+            out.append({"name": "something", "x": pose[0] + r * c + f * s, "y": pose[1] - r * s + f * c, "w": near.CELL, "l": near.CELL, "h": 1.0, "turn": 0.0, "dot": True, "by": "cameras"})
         # One tile for many points of the laser. They lie on the map and not on him, or they would jump to and fro while he turns
         k = solid.CELL
         for i, j in set((int(math.floor((pose[0] + r * c + f * s) / k)), int(math.floor((pose[1] - r * s + f * c) / k))) for r, f, _ in beam):
-            out.append({"name": "something", "x": (i + 0.5) * k, "y": (j + 0.5) * k, "w": k, "l": k, "h": 1.0, "turn": 0.0, "dot": True})
+            out.append({"name": "something", "x": (i + 0.5) * k, "y": (j + 0.5) * k, "w": k, "l": k, "h": 1.0, "turn": 0.0, "dot": True, "by": "laser"})
         return out, pose
 
     def _find(self, goal):
@@ -219,7 +220,7 @@ class DriveTo(object):
                 things, _ = self._obstacles()
                 if not self._clear(things, pose, way):
                     if not svc.steer(token, 0.0, 0.0):
-                        return self._ended(svc)
+                        return self._ended(svc, token)
                     if ways >= WAYS and math.hypot(pose[0] - since[0], pose[1] - since[1]) < 0.3:
                         return "He stopped: something is in the way, and he found no way around it."
                     ways = ways + 1 if math.hypot(pose[0] - since[0], pose[1] - since[1]) < 0.3 else 2
@@ -258,7 +259,7 @@ class DriveTo(object):
             elif forward and not w.near.knows(forward < 0):
                 # Too close for his cameras, and his seat post stands in the way of the laser: nobody has looked there yet
                 if not svc.steer(token, 0.0, 0.0):
-                    return self._ended(svc)
+                    return self._ended(svc, token)
                 space = planner.Space(simulator.shape(), self._obstacles()[0], pose)
                 to = next((pose[2] + a for a in (LOOK, -LOOK) if space.turns(pose[0], pose[1], pose[2], pose[2] + a)), None) if len(w.laser()) else None
                 if to is None or looks and math.hypot(pose[0] - looks[-1][0], pose[1] - looks[-1][1]) < 0.3 and len(looks) > 1:
@@ -273,7 +274,7 @@ class DriveTo(object):
                 room, free = self._room(forward < 0)
                 if room <= ROOM_M:
                     if not svc.steer(token, 0.0, 0.0):
-                        return self._ended(svc)
+                        return self._ended(svc, token)
                     checked = 0.0
                     if now - moved_at > STUCK_S:
                         return "He stopped: something is right in front of him."
@@ -294,7 +295,7 @@ class DriveTo(object):
             if now - moved_at > 1.2:
                 boost = min(2.5, boost + 0.1)
             if not svc.steer(token, *self._stick(forward, side, boost, gear["least"]["forward" if forward > 0 else "backward" if forward else "turn"]), dial=0, life=1.0 if forward else robot_service.CREEP_S):
-                return self._ended(svc)
+                return self._ended(svc, token)
             time.sleep(STEP_S)
 
     @staticmethod
@@ -346,8 +347,8 @@ class DriveTo(object):
         return True
 
     @staticmethod
-    def _ended(svc):
-        why = svc.why_blocked()
+    def _ended(svc, token):
+        why = svc.why_ended(token)
         return "Stopped." if not why else "Stopped. " + why
 
 

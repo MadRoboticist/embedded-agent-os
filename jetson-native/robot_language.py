@@ -471,7 +471,11 @@ _SET_CREEP = re.compile(r"^(?:set|change|make) (?:your |the )?(?:(ultra)[- ]?)?c
 _CREEP = re.compile(r"^(?:find|learn|test|measure|check)(?: out)? (?:your|the) (?:ultra )?creep(?:ing)?(?: speeds?| modes?)?$|^learn (?:how )?to creep$|^(?:find|test)(?: out)? how slow(?:ly)? you can (?:turn|go)$")
 _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slowly)*(?: the way)? around(?: slowly)?(?: here)? (?:and|to) (?:look|map|take (?:photos|pictures))(?: around)?(?: (?:it|this|here|(?:this|the) (?:place|room|spot|area|garage|shop)))?$"
                      r"|^(?:take a )?look (?:all )?around(?: you| yourself| here)?$|^(?:map|scan) (?:here|this|your surroundings|(?:this|the) (?:place|room|spot|area|garage|shop|house|yard))$"
-                     r"|^(?:do|make|start) (?:a|the|your) (?:full |complete )?(?:circle|scan|look around)$")
+                     r"|^(?:do|make|start) (?:a|the|your) (?:full |complete )?(?:circle|scan|look around)$"
+                     # any way to say that he shall turn and take photos, as long as it names no side and no measure
+                     r"|^(?:slowly )?(?:turn|spin|rotate|go|(?:do|make) (?:a|one) (?:full |complete |slow )*(?:turn|circle|rotation|spin|once around))(?: (?:in (?:a |one )?(?:full |complete |slow )*circle|in place|on the spot|all the way|around|once|slowly|360(?: degrees)?))*"
+                     r"(?: and|,| while| to)? (?:take|taking|snap|get) (?:some |your |a few )?(?:photos|pictures|pics)(?: all)?(?: (?:around(?: you)?|slowly|for (?:your|the) map|of (?:everything|the (?:room|garage|shop|place))))*$"
+                     r"|^take (?:some |your |a few )?(?:photos|pictures|pics) (?:all )?around(?: you)?(?: for (?:your|the) map)?$|^(?:do|go) (?:a |the )?once around$")
 
 
 def parse(text, custom=True):

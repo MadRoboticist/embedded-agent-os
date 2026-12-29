@@ -18,6 +18,7 @@ import time
 
 import creep
 import drive_to
+import near
 import planner
 import robot_service
 import scans
@@ -67,6 +68,7 @@ class Around(object):
             return "He may not add to this map now. Turn that on under His map first."
         why = svc.why_blocked() or self._in_the_way(360.0)
         if why:
+            print("[around] refused: %s" % why)
             return why
         res = svc.begin_way("Turning once around, with photos" if what == "around" else "Finding out how slowly he can turn")
         if not res["ok"]:
@@ -103,17 +105,22 @@ class Around(object):
         """What his body would touch when he turns so far, in words, or None."""
         things, pose = self.obstacles()
         if not self.world().trusted():          # the map may be about another place, but not what he measured around him
-            things = [t for t in things if t["name"] == "something"]
+            things = [t for t in things if t["name"] == "something" and t.get("by") != "map"]
         n = max(1, int(math.ceil(abs(degrees) / 90.0)))
         hits = []
         for t in things:
             space = planner.Space(simulator.shape(), [t], pose)
             if not all(space.turns(pose[0], pose[1], pose[2] + math.radians(degrees) * k / n, pose[2] + math.radians(degrees) * (k + 1) / n) for k in range(n)):
-                hits.append(t["name"])
+                hits.append(t)
         if not hits:
             return None
-        name = next((h for h in hits if h != "something"), "something")
-        return "He has no room to turn here: %s is too close. Move him or it a little." % name
+        t = next((h for h in hits if h["name"] != "something"), None) or min(hits, key=lambda h: math.hypot(h["x"] - pose[0], h["y"] - pose[1]))
+        where = ""
+        if t["name"] == "something":
+            r, f = stitch.sub(pose, (t["x"], t["y"], 0.0))[:2]
+            a = int(round(math.degrees(math.atan2(r, f)) / 45.0)) % 8
+            where = " %s, by %s" % (near.SIDES[a].replace(" me", " him"), {"laser": "his laser scanner", "cameras": "his cameras", "map": "what he saw there earlier"}.get(t.get("by"), "his map"))
+        return "He has no room to turn here: %s is too close%s. Move him or it a little." % (t["name"], where)
 
     def _run(self, token, what):
         svc, w = self.service(), self.world()
@@ -121,7 +128,7 @@ class Around(object):
         try:
             note = self._go(svc, w, token) if what == "around" else self._find(svc, w, token)
         except creep.Ended as e:
-            note = str(e) or self._ended(svc)
+            note = str(e) or self._ended(svc, token)
         except Exception as e:
             print("[around] %r" % e)
             note = "Something went wrong, so I stopped: %s" % str(e)[:100]
@@ -133,11 +140,12 @@ class Around(object):
                 if mine:
                     self._token, self.ended = None, self._clock()
                     self.note = note or self._short()
-        if mine and note:
+        print("[around] over: %s" % (note or self.note))
+        if mine and note:                       # without one a person stopped him
             self.tell(note)
 
-    def _ended(self, svc):
-        why = svc.why_blocked()
+    def _ended(self, svc, token):
+        why = svc.why_ended(token)
         return ("I stopped after %s. %s" % (self._photos(), why) if self.stops else "I stopped. %s" % why) if why else ""
 
     def _look(self, svc, w, token):
@@ -161,6 +169,8 @@ class Around(object):
                 return {}
             if self._clock() > end:
                 return {}
+            if self._clock() > end - LOOK_S + 4.0:
+                self.note = "Before he turns he needs a first photo on his map, and that is still busy. He begins as soon as it is done, or says after two minutes that it didn't work."
             time.sleep(WORLD_S)
         if not job["seen"]:
             self.blind = "The photo could not be used (%s)." % (job.get("error") or "no reason known")
@@ -407,14 +417,14 @@ class Around(object):
         if first and w.placed() and not any(v.n not in had for v in w.stitch.views) and w.m["mapping"]:
             first = self._look(svc, w, token) or first      # he has only just found out where he is
         if first is None:
-            return self._ended(svc)
+            return self._ended(svc, token)
         if not first:
             return "I didn't turn, because I got no photo to begin with. %s" % self.blind
         self.stops = 1
         if w.front() is None:
             return "I didn't turn, because no camera gives me a picture."
         got = self._creep(svc, w, token, where, had, first)
-        return self._ended(svc) if got is None else got
+        return self._ended(svc, token) if got is None else got
 
     @staticmethod
     def _between(w, a, b, least=20, told=None):

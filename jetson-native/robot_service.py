@@ -126,6 +126,7 @@ class RobotService(object):
         self._plan_step = None     # the step running now
         self._plan_until = 0.0
         self._trip = None           # token of a drive to a place, see drive_to
+        self._trip_end = None, ""   # the last one that something ended, and what: it may be over again when somebody asks
         self._trip_says = ""
         self._let_go, self._zero_since = 0.0, None      # see _arriving()
         self._sent_at = None        # when he last told the wheels to move
@@ -469,6 +470,7 @@ class RobotService(object):
         if self._plan_step is not None or self._plan or self._trip:
             why = blocked or (drive_blocked if self._trip or self._drives(self._plan + [self._plan_step]) else None)
             if why:
+                self._trip_end = self._trip, why
                 self._motion = None
                 self._arms.clear()
                 self._drop_plan()
@@ -675,7 +677,8 @@ class RobotService(object):
             elif self._motion is not None or self._arms:
                 stopped = (robot_base.ARM_STOP, 0)
                 x, y = self._motion[:2] if self._motion else (0, 0)
-                out.update(by="web", x=x, y=y, dial=self.dial)
+                told = st.get("source") == "usb" and (st.get("x") or st.get("y"))        # what the wheels really got, as the Mega says it
+                out.update(by="web", x=x, y=y, dial=(st.get("dial") or 0) if told else self.dial)
                 arms = (self._arms.get("left", stopped)[0], self._arms.get("right", stopped)[0])
             else:
                 return None
@@ -718,7 +721,7 @@ class RobotService(object):
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial, "button": self._button,
                 "arm_power": int(round(robot_language.ARM_POWER[0] * 100)), "arm_down": int(round(robot_language.ARM_DOWN[0] * 100)),
-                "steering": self.steering.status() if self.steering else None,
+                "steering": self.steering.status() if self.steering else None, "turning": gyro.GYRO.state().get("rate") if gyro.GYRO.live() else None,
                 "record": drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None,
                 "stat": dict(self._stat) if fresh else None,
                 "pad": getattr(self._base, "pad", None) if fresh else None,
@@ -893,7 +896,10 @@ class RobotService(object):
     def steer(self, token, forward, turn, dial=None, life=STEER_S):
         """Go on like this for so many seconds at most, if nothing else is said. dial: with this speed setting, whatever the usual one is. False when the drive has been ended: by a stop, a person, or a problem."""
         with self._lock:
-            if token is None or self._trip != token or self._drive_blocked(time.monotonic()):
+            why = self._drive_blocked(time.monotonic()) if token is not None and self._trip == token else None
+            if why:
+                self._trip_end = token, why
+            if token is None or self._trip != token or why:
                 return False
             forward, turn = [min(1.0, max(-1.0, float(v))) for v in (forward, turn)]
             self._trip_dial = dial
@@ -906,6 +912,11 @@ class RobotService(object):
             if self._trip == token:
                 self._trip = self._motion = self._trip_dial = None
         self._wake.set()
+
+    def why_ended(self, token):
+        """What ended this drive, even if it lasted only for a moment. "" if somebody stopped him."""
+        with self._lock:
+            return (self._trip_end[1] if token is not None and self._trip_end[0] == token else "") or self._blocked(time.monotonic()) or (TAKEN_OVER if self._paused else "")
 
     def why_blocked(self):
         with self._lock:

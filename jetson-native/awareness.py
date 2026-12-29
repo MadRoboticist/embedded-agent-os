@@ -655,14 +655,17 @@ class Awareness(object):
         if (self._misses < 6 or not moved and waited < 20) and waited < 45:
             self.note = "He checks whether he is still where his map says."
             return False
-        if self.carried:                        # he was switched off, and what happened then he can't know
-            self.note = "He was switched off and doesn't recognize where he is. Drive or turn him a little, or tell him below."
-            return False
-        self.stay()
-        return True
+        # What he sees now would come onto the map at a wrong place, as a second garage beside the real one. So nothing is added until he
+        # has found himself, which he goes on trying with all that he sees, or a person says where he is.
+        if not self.carried:                    # else he was switched off, and what happened then he can't know
+            self.carried = self.strange = True
+            print("[awareness] nothing here looks like the map: he adds nothing until he knows his place again")
+        self.note = "He %s, so he adds nothing to his map for now. Drive or turn him a little until he sees something he knows, or tell him below." % (
+            "doesn't recognize where he is" if self.strange else "was switched off and doesn't recognize where he is")
+        return False
 
     def stay(self):
-        """He finds nothing that he knows, but nobody said that this is another place: he goes on with his map where he believes he is.
+        """He finds nothing that he knows, but a person says that he is where he believes: he goes on with his map from there.
         A new map is begun by a person only."""
         self.unsure, self._misses, self._missed, self._odd, self._since, self.carried = False, 0, [], set(), None, False
         self.strange, self._calm, self._blindly = True, self._clock() + 60.0, 0.0
@@ -986,15 +989,15 @@ class Awareness(object):
             return True
         sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw", "side")] for b in (False, True)]
         if done.get("sits") != sits:
-            self.note = "He puts his map together again with what he learned about his cameras..."
+            said_before, self.note = self.note, "He puts his map together again with what he learned about his cameras..."
             for r in rings:
-                if busy():
-                    return True
-                spots.square(st, r)
-            if not st.refit(busy) or st.key is not key:
-                return True                     # he is wanted for something else. Later again
+                spots.square(st, r, busy)
+            if busy() or not st.refit(busy) or st.key is not key:
+                self.note = said_before         # he is wanted for something else. Later again
+                return True
             restitch._settle(st)
             self._go_with_views(before)
+            self.note = "His map is put together again with what he learned about his cameras."
             st.save()
             save(sits=sits, tried=[])
             return True

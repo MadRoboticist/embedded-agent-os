@@ -538,6 +538,7 @@ body.help-open .wrap { display: none; }
         <input id="robotDial" type="range" min="0" max="14" step="1" value="0" oninput="robotDialDrag()" onchange="robotDialSet()">
         <button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button>
       </div>
+      <div class="robotSlide small" id="robotReal" style="display:none"></div>
       <div class="robotSlide small" id="robotPull" style="display:none"></div>
       
       
@@ -666,6 +667,7 @@ body.help-open .wrap { display: none; }
   </div>
   <div id="sim">
     <div id="mapPanel">
+      <div id="mapSaid" role="status" style="display:none; margin:6px 2px; padding:8px 10px; border:1px solid #b7791f; border-radius:10px;"></div>
       <div class="row" style="margin:6px 2px;"><div id="mapNote"></div><button type="button" class="q" aria-label="What is this?" data-h="Tap a free spot on the floor and he shows the way there. He drives it when you press Go. Things that are faint he isn’t sure about, a green edge means you told him. Drag a name to move it, tap it to correct it.">?</button></div>
       <div id="mapAsk" style="display:none; margin:0 0 8px;"></div>
       <div class="small" id="mapBetter" style="display:none;"></div>
@@ -4230,11 +4232,27 @@ function renderRobot(s) {
   if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
   robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or press Wake wheelbase on the Controls tab.' : s.note)) + (s.training_hold ? ' | training on hold' : ''));
   padShow(s.controllers);
+  robotRealShow(s, st);
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });
   document.getElementById('robotButton').innerText = s.button ? 'Joystick power button sent: ' + s.button : '';
   document.getElementById('robotPads').innerText = !s.fresh ? '' :
     'Wheelbase ' + (st.asleep ? 'asleep, wakes when you drive' : st.connected ? (st.ctl_ok === 0 && st.ctl_bad ? 'unclear: its replies are not valid' : st.hold ? 'on, waiting for the stick to be released once' : 'on') : st.tries ? 'off, trying to wake it (' + st.tries + ')' : 'off') + ' | drive ' + (st.x || 0) + ', ' + (st.y || 0) + ' | dial ' + st.dial +
     (st.xbox ? ' | sticks ' + [st.lh, st.lv, st.rh, st.rv].join(' ') + ' | LT ' + st.lt + ' RT ' + st.rt + (held.length ? ' | ' + held.join(' ') : '') : '');
+}
+// What the Mega really tells the wheels, whoever drives, and how fast he turns by the motion sensor. It stays for a moment to be read.
+var robotReal = null;
+function robotRealShow(s, st) {
+  var box = document.getElementById('robotReal'), now = Date.now(), turn = Math.abs(s.turning || 0);
+  if (st.x || st.y) {
+    if (!robotReal || now - robotReal.at > 1500 || robotReal.dial !== st.dial || robotReal.by !== st.source) robotReal = {turn: 0};
+    robotReal.at = now; robotReal.dial = st.dial; robotReal.by = st.source; robotReal.x = st.x || 0; robotReal.y = st.y || 0;
+  }
+  var r = robotReal, on = r && now - r.at < 15000;
+  box.style.display = on ? '' : 'none';
+  if (!on) return;
+  if (now - r.at < 1500) r.turn = Math.max(r.turn, turn);
+  box.innerText = 'The wheels ' + (now - r.at < 1500 ? 'are' : 'were') + ' told: speed ' + r.dial + ', stick ' + Math.round(Math.max(Math.abs(r.x), Math.abs(r.y))) + '%'
+    + (r.by === 'xbox' ? ', by the Xbox' : r.by === 'joy' ? ', by the joystick' : '') + (s.turning === null || s.turning === undefined ? '' : ' \u00b7 turned up to ' + Math.round(r.turn) + '\u00b0 a second');
 }
 // The page has no https, so the browser's newer way to copy is not there.
 function wheelLogCopy() {
@@ -4938,7 +4956,17 @@ function vPoll() {
 }
 if (simOn()) { document.getElementById('simBtn').innerText = 'Leave sim'; document.title = 'Simulator'; setTimeout(vPoll, 500); }
 function mapOffline() { document.getElementById('mapNote').innerText = 'Could not reach the robot\u2019s computer.'; }
-function mapPost(o) { return postJSON('/api/awareness', o).then(function(st) { mapSig = ''; mapTake(st); return st; }).catch(mapOffline); }
+// What he answered to a button, or how a drive ended. It has its own line and stays, because the line below soon tells something else.
+var mapSaidAt = 0, mapSaidGo = '';
+function mapSay(text) {
+  var box = document.getElementById('mapSaid');
+  mapSaidAt = text ? Date.now() : 0;
+  box.innerText = text || ''; box.style.display = text ? '' : 'none';
+}
+function mapPost(o) {
+  mapSay('');
+  return postJSON('/api/awareness', o).then(function(st) { mapSig = ''; mapTake(st); if (st && st.error) mapSay(st.error); return st; }).catch(mapOffline);
+}
 function mapCreepSet(kind, which, el) {
   var v = el.value.trim();
   el.blur();
@@ -5035,6 +5063,9 @@ function laserTake(l) {
 // ---- Going there, the maps he keeps, and what his sensors see.
 function mapTravel(go) {
   var on = go && go.state;
+  if (on) mapSaidGo = 'going';
+  else if (mapSaidGo) { mapSaidGo = ''; if (go && go.note) mapSay(go.note); }
+  if (mapSaidAt && Date.now() - mapSaidAt > 300000) mapSay('');
   document.getElementById('mapWay').style.display = on ? '' : 'none';
   if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note;
   document.getElementById('mapAround').disabled = document.getElementById('mapCreep').disabled = !!on && go.state === 'going';
@@ -5081,7 +5112,7 @@ function mapMapsTake(s) {
 }
 // What only a person can tell him: is this the same place as another map, and was he moved while he was off?
 function mapAskTake(s) {
-  var box = document.getElementById('mapAsk'), l = s.like, sig = JSON.stringify([l && l.id, l && l.busy, s.carried]);
+  var box = document.getElementById('mapAsk'), l = s.like, sig = JSON.stringify([l && l.id, l && l.busy, s.carried, s.strange]);
   if (box.getAttribute('data-is') === sig) return;
   box.setAttribute('data-is', sig);
   box.innerText = '';
@@ -5092,8 +5123,8 @@ function mapAskTake(s) {
   };
   row.className = 'row'; row.style.flexWrap = 'wrap'; row.style.marginTop = '6px';
   if (s.carried) {
-    box.appendChild(document.createTextNode('He was switched off and doesn\u2019t recognize this. Where is he?'));
-    add('Same spot as before', function() { mapPost({action: 'map', do: 'stay'}); });
+    box.appendChild(document.createTextNode((s.strange ? 'Nothing here looks like his map, so he adds nothing to it. Is he where the map shows him?' : 'He was switched off and doesn\u2019t recognize this. Is he where the map shows him?')));
+    add('Yes, right there', function() { mapPost({action: 'map', do: 'stay'}); });
     add('Same map, other spot', function() { mapPost({action: 'map', do: 'find'}); });
     add('Another place: new map', mapNew);
   } else if (l) {

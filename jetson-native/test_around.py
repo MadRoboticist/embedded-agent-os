@@ -323,6 +323,20 @@ if __name__ == "__main__":
             m.m["things"].append({"id": 99, "name": "bench", "x": x - 0.75, "y": y, "z": 0.0, "w": 0.3, "l": 0.3, "h": 0.8, "turn": 0.0, "err": 0.1, "sure": 0.9, "told": ["place"], "by": "person", "count": 3, "missed": 0, "seen": time.time()})
         why = a.start()
         check("no room to turn: he says what is too close", why and "the bench" in why and not a.busy(), why)
+        with m._lock:
+            m.m["things"][:] = [t for t in m.m["things"] if t["id"] != 99]
+        real = m.solid_things
+        m.solid_things = lambda: [{"name": "something", "x": x - 0.75, "y": y, "z": 0.0, "w": 0.1, "l": 0.1, "h": 1.0, "turn": 0.0, "dot": True}]
+        why = a.start()
+        check("something without a name: he says where, and who says so", why and "something is too close" in why and "earlier" in why and "his " not in why.split("close")[1][:14], why)
+        m.solid_things = real
+        said[:] = []
+        check("he begins once more", a.start() is None, a.note)
+        time.sleep(1.0)
+        blocked, svc._drive_blocked = svc._drive_blocked, lambda now: "The wheelbase was gone."
+        time.sleep(0.3)
+        svc._drive_blocked = blocked
+        check("something that lasted a moment ended it: he says so", td.wait(lambda: said, 5) and "The wheelbase was gone." in said[0], said)
     print("RESULT %d passed, %d failed" % (good, bad))
     sys.stdout.flush()
     os._exit(1 if bad else 0)
