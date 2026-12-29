@@ -443,7 +443,7 @@ class Visitor(http.server.BaseHTTPRequestHandler):
         g = self.gate
         if self.command == "POST":
             path = (q.get("path") or [""])[0]
-            if not re.match(r"^/api/[\w/-]{1,80}$", path) or path.startswith("/api/robot/"):
+            if not re.match(r"^(?:/sim)?/api/(?!robot/)[\w/-]{1,80}$", path):
                 return self._out(400, {"error": "Not a path of his page."})
             i = g.jobs.begin(g.page_port, path, body)
             if i is None:

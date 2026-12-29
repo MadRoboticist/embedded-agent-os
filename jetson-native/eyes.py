@@ -198,17 +198,22 @@ class Moves(object):
 
     @staticmethod
     def _corners(strong, weak):
-        out = []
-        for y in range(0, strong.shape[0] - TILE // 2, TILE):
-            for x in range(0, strong.shape[1] - TILE // 2, TILE):
-                part = strong[y:y + TILE, x:x + TILE]
-                for _ in range(2):
-                    _, best, _, at = cv2.minMaxLoc(part)
-                    if best < weak:
-                        break
-                    out.append((x + at[0], y + at[1]))
-                    part[max(0, at[1] - 9):at[1] + 10, max(0, at[0] - 9):at[0] + 10] = 0
-        return out
+        # All tiles at once. One call for each would let the other threads in hundreds of times, and each time this one waits for its turn
+        rows, cols = [len(range(0, n - TILE // 2, TILE)) for n in strong.shape]
+        whole = np.zeros((rows * TILE, cols * TILE), strong.dtype)
+        h, w = min(strong.shape[0], rows * TILE), min(strong.shape[1], cols * TILE)
+        whole[:h, :w] = strong[:h, :w]
+        tiles = whole.reshape(rows, TILE, cols, TILE).swapaxes(1, 2).reshape(rows * cols, -1)
+        n, side = np.arange(rows * cols), np.arange(TILE)
+        first = tiles.argmax(1)
+        best = tiles[n, first]
+        y, x = first // TILE, first % TILE
+        near = (np.abs(side - y[:, None]) <= 9)[:, :, None] & (np.abs(side - x[:, None]) <= 9)[:, None, :]
+        tiles[near.reshape(len(n), -1)] = 0
+        second = tiles.argmax(1)
+        good = np.stack([best >= weak, (best >= weak) & (tiles[n, second] >= weak)], 1)
+        at = np.stack([first, second], 1)
+        return np.stack([n[:, None] % cols * TILE + at % TILE, n[:, None] // cols * TILE + at // TILE], 2)[good]
 
     def _new_key(self, img):
         self.key, self.last = img, img

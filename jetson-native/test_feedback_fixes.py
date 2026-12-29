@@ -248,13 +248,16 @@ try:
     code, res = post("/api/fix", {"mode": "output", "provider": "grok", "prompt": "hi", "response": "bad", "index": "general"})
     check("provider error graceful", code == 200 and not res.get("ok") and "HTTP 500" in res.get("error", ""))
 
+    pairs = [{"prompt": "Other", "reply": "no"}, {"prompt": " What is this? ", "reply": "A cart."}]
+    check("the right answer is found among the lessons", agent_router.right_answer({"pairs": pairs}, "what is this?") == "A cart." and agent_router.right_answer({}, "x") == "")
+
     # ---- UI
     html = get("/")
     check("UI Correct removed", "'Correct'" not in html and ">Correct<" not in html and "What should it have said" not in html)
     check("UI a bad answer can be put right by typing", "Teach him" in html and "type: 'correction'" in html)
     check("UI Good/Bad present", "g.innerText = 'Good'" in html and "b.innerText = 'Bad'" in html)
-    check("UI fix buttons present", "['output', 'Fix output'], ['model', 'Fix model']" in html
-          and "Fix output (Grok)" not in html and "Fix model (Claude)" not in html)
+    check("UI one button asks the API for the right answer and teaches it", "'Or ask ' + name + ' (API)'" in html and html.count("postJSON('/api/fix'") == 1
+          and "Fix output" not in html and "Fix model" not in html)
     check("UI Saved as good", "Saved as good" in html)
     check("UI single Ask button kept", 'id="askApiBtn"' in html and "'Ask ' + api" in html
           and "Ask Claude" not in html)

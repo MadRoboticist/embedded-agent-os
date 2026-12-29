@@ -175,7 +175,7 @@ class CameraSet(object):
         if s["busy"]:
             return {"ok": False, "error": "He is already working on it."}
         if not s["installed"]:
-            return {"ok": False, "error": "The trainer or its picture encoder isn't installed. Run the trainer setup under Settings, Advanced."}
+            return {"ok": False, "error": "The trainer or its picture encoder isn't installed. Run the trainer setup under Settings, For experts."}
         if not s["ready"]:
             return {"ok": False, "error": "There is no API key for %s. Add one in Settings." % s["provider"]}
         # A round that was interrupted can go on with the pictures it had labelled.

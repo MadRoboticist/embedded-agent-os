@@ -183,6 +183,51 @@ for n, h in enumerate((0, 0, .09, .18, .18)):
     turn[0] = n + 1, now[0], scan((0, 0, h), GARAGE, SITS)
     r.step()
 check("a turn that the motion sensor didn't feel isn't believed, but counted against it", r.odd == 2 and r.gyro.heard >= 3, (r.odd, r.gyro.heard))
+# It falls behind and the motion sensor answers instead. What that told isn't told again when it is back
+class Spin(object):
+    """A motion sensor for somebody who turns 0.5 rad a second."""
+    def __init__(self):
+        self.had = 0.0
+
+    def mark(self, at):
+        self.had = at
+
+    def take(self, at):
+        got, self.had = 0.5 * (at - self.had), at
+        return got
+
+    def exact(self):
+        return 0.006
+
+
+import awareness
+clock, late = [0.0], scans.Rider(lambda: None, lambda: SITS, lambda: (0, 30, 0), lambda: clock[0])
+late.good, late.speed = True, (0.0, 0.2, 0.5)
+for felt in (Spin(), None):
+    asks, waits = awareness.by_all(late, [], felt, lambda: clock[0])
+    late._log.clear()
+    late.pose, late.at, late._until = (0.0, 0.0, 0.5 * clock[0]), clock[0], None
+    late._taken = late.pose
+    late._log.append((late.at, late.pose))
+    if felt:
+        felt.mark(clock[0])
+    start, turned_, gaps, since = clock[0], 0.0, 0, clock[0]
+    for n in range(1, 400):
+        clock[0] = start + n * 0.05
+        if n % 16 == 0:                                         # a scan now and then, and it is some time old
+            late.at = clock[0] - (0.2 if felt else 0.05)       # the wheels don't know from when on they are asked
+            late.pose = (0.0, 0.0, 0.5 * late.at)
+            late._log.append((late.at, late.pose))
+            late._new = True
+        if waits():                                             # as Awareness does: the next scan will tell
+            continue
+        told_ = asks()
+        gaps += told_ is None or len(told_[4]) > 1 and told_[4][0] is None
+        turned_ += told_[2] if told_ else 0.5 * (clock[0] - since) if felt is None else 0.0       # without either his wheels tell, about all since
+        since = clock[0]
+    check("the laser scanner and %s take turns %d times, and nothing counts twice" % ("the motion sensor" if felt else "his wheels", gaps),
+          gaps > 20 and abs(turned_ - 0.5 * (clock[0] - start)) < (0.2 if felt else 0.8), (gaps, turned_, 0.5 * (clock[0] - start)))
+
 r = scans.Rider(lambda: None, lambda: SITS, lambda: (30, 0, 0), lambda: now[0])
 r.good, r.at = True, now[0]
 before = r.live()

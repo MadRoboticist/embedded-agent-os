@@ -370,7 +370,7 @@ def checked(got):
         if not lo <= v <= hi:
             raise Failed("The photos fit together in a way that can't be right (%s: %.0f), so his map stays as it is." % (k.replace("_", " "), v))
     if got["floor"] is not None and abs(got["floor"]) > 0.3:
-        raise Failed("The floor would be %.0f inches off, so his map stays as it is. Are the heights of his cameras right in the settings of the simulator?" % (abs(got["floor"]) / 0.0254))
+        raise Failed("The floor would be %.0f inches off, so his map stays as it is. Are the heights of his cameras right under Settings, Cameras and sensors?" % (abs(got["floor"]) / 0.0254))
     if got["misfit"] > 2.5:
         raise Failed("The photos don't fit together well enough, so his map stays as it is.")
 

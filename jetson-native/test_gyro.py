@@ -138,6 +138,9 @@ class Rider(object):
     def take(self):
         return (0.0, 0.1, 0.2, True, (0.01, 0.002)) if self.on else None
 
+    def told(self, until):
+        pass
+
     def waiting(self):
         return False
 

@@ -19,7 +19,52 @@ body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-syste
 .video { flex-shrink: 0; }
 .video-stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
 .video-stage img { width: 100%; max-height: 75vh; object-fit: contain; display: block; }
-#camSwap { position: absolute; right: 8px; bottom: 8px; line-height: 1.3; background: rgba(18,22,27,0.8); }
+/* One picture area for all tabs: a camera, or his map. The row of buttons in it chooses. */
+#viewPick { position: absolute; left: 0; right: 0; bottom: 6px; z-index: 4; display: flex; justify-content: center; gap: 4px; line-height: 1.3; pointer-events: none; }
+#viewPick button, #viewBig, #marksOff { background: rgba(18,22,27,.82); pointer-events: auto; line-height: 1.3; }
+#viewPick button { padding: 6px 12px; }
+#viewPick button[aria-pressed=true] { background: #2b5c8f; border-color: #6ea8e0; }
+#viewBig { position: absolute; right: 6px; bottom: 6px; z-index: 5; padding: 6px 10px; }
+#marksOff { position: absolute; right: 6px; top: 6px; z-index: 4; }
+.video.map #marksOff { display: none !important; }
+#simBadge { display: none; position: absolute; left: 0; right: 0; bottom: 42px; z-index: 4; text-align: center; font-size: 13px; font-weight: 600; color: #ffd23f; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; }
+body[data-sim] #simBadge { display: block; }
+body[data-sim] #topBar { background: #4a3a00; box-shadow: inset 0 -3px #ffd23f; }
+body[data-sim] #simBtn { background: #ffd23f; color: #111; border-color: #ffd23f; }
+body[data-sim] #exitBtn, body[data-sim] #padCard { display: none !important; }
+#mapVirtual { display: none; }
+body[data-sim] #mapVirtual { display: block; }
+body[data-sim] .video { box-shadow: inset 0 0 0 3px #d28e05; }
+/* A question mark that explains the thing beside it, and parts that open and close. */
+.q { flex: none; position: relative; display: inline-block; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; background: #1b2531; border-color: #45586c; color: #a9c6e4; vertical-align: middle; }
+.q::after { content: ''; position: absolute; left: -10px; right: -10px; top: -11px; bottom: -11px; }
+#tip { position: fixed; z-index: 70; display: none; max-width: 330px; padding: 10px 12px; background: #263445; border: 1px solid #5a7a9c; border-radius: 10px; font-size: 14px; line-height: 1.4; color: #eef3f8; box-shadow: 0 6px 24px rgba(0,0,0,.6); white-space: pre-line; }
+.fold { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
+.fold > summary { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 6px 12px; background: #12161b; border-radius: 10px; cursor: pointer; list-style: none; -webkit-user-select: none; user-select: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before { content: ''; flex: none; width: 7px; height: 7px; margin: 0 3px 0 1px; border: solid #8b98a5; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.fold[open] > summary::before { transform: rotate(45deg); }
+.fold[open] > summary { border-bottom: 1px solid #2c3642; border-radius: 10px 10px 0 0; }
+.fold > summary strong { font-size: 15px; font-weight: 600; }
+.fold .sum { flex: 1; min-width: 0; text-align: right; font-size: 12px; color: #8b98a5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fold .n:not(:empty) { flex: none; min-width: 20px; padding: 1px 7px; border-radius: 999px; background: #263241; font-size: 12px; text-align: center; }
+.fold .n.ask:not(:empty) { background: #1d4f80; }
+.fold > .in { padding: 10px 12px 12px; }
+.group { margin: 18px 4px 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; color: #8b98a5; }
+.subhead { margin: 14px 0 6px; font-size: 14px; font-weight: 600; }
+.subhead:first-child { margin-top: 0; }
+.links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 4px; }
+button.link { background: none; border: 0; padding: 8px 0; font-size: 13px; color: #8ab4f8; }
+button.more { width: 100%; margin-top: 6px; }
+.tmcells { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px; margin-top: 8px; }
+.tmcells:empty { display: none; }
+#tmNumbers { margin-top: 8px; }
+.acts > div:not(:empty) { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.acts > div > button:first-child { flex: 1; }
+#mapLook:last-of-type { margin-bottom: 0; }
+#mapPutBack { margin-top: 10px; padding: 6px 12px; font-size: 13px; }
+#tmQueue > :first-child, #tmResults > :first-child, #drives > :first-child, #drivesDone > :first-child, #examParts > :first-child, #expertBox > :first-child, #methodBox > :first-child { border-top: 0 !important; }
+#mapNote { flex: 1; min-width: 0; min-height: 20px; font-size: 14px; }
 .video-stage svg#overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
 .pill { background: #1b2129; border: 1px solid #2c3642; border-radius: 999px; padding: 4px 10px; font-size: 13px; }
@@ -112,7 +157,6 @@ button.apiask { min-width: 96px; }
 .examPart svg text { fill: #9aa7b4; font-size: 11px; }
 .examPart table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .examPart td, .examPart th { text-align: left; vertical-align: top; padding: 4px 6px 4px 0; border-top: 1px solid #1f2731; overflow-wrap: anywhere; }
-.tmsection { margin-top: 10px; padding-top: 10px; border-top: 1px solid #2c3642; }
 .reviewhead { flex-wrap: wrap; margin: 2px 4px 6px 4px; }
 .reviewhead .grow { flex: 1; }
 .rqcard { display: flex; gap: 10px; padding: 8px 4px; border-top: 1px solid #222b35; align-items: flex-start; }
@@ -129,9 +173,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 .rqclass { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 .rqclass input[type=text] { flex: 1 1 160px; min-width: 0; font-size: 14px; padding: 6px 8px; }
 .rqclass label { font-size: 13px; color: #c7d0d9; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
-.ccsection { border-top: 1px solid #2a3542; margin-top: 8px; padding: 6px 4px 2px 4px; }
-.cchead { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; padding: 4px 0; }
-.cchead .grow { flex: 1; }
 .ccrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px solid #1c242d; }
 .ccrow .cclabel { flex: 1 1 140px; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 .ccrow .cccounts { color: #8b98a5; font-size: 12px; }
@@ -145,9 +186,6 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 }
 #talkHead { flex-wrap: wrap; margin-bottom: 6px; }
 .newidx { display: inline-block; margin-top: 6px; background: #1a2a24; border: 1px solid #2e7d4f; color: #9be7b5; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
-/* Hidden = the whole Training Monitor card goes away (display only; training itself keeps running). */
-#trainMonitor.tm-collapsed { display: none !important; }
-#trainPaneBtn.running::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f0b35a; margin-right: 5px; vertical-align: middle; }
 .phonetabs { display: none; }
 #tabTraining::before, #deskTabTraining::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3ddc84; margin-right: 5px; vertical-align: middle; }
 #tabTraining[data-dot=training]::before, #deskTabTraining[data-dot=training]::before { background: #ffd23f; }
@@ -155,46 +193,39 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 /* Only there while GitHub has something newer. */
 #tabPeople[data-dot=ask]::before, #deskTabPeople[data-dot=ask]::before, #tabSettings[data-dot=update]::before, #deskTabSettings[data-dot=update]::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #4da3ff; margin-right: 5px; vertical-align: middle; }
 #updCheck.new { background: #1d4f80; border-color: #4da3ff; }
-#tmToggleBtn { margin-left: auto; }
-#trainPaneBtn.on { outline: 2px solid #9be7b5; }
 /* Phone layout: the page itself never scrolls. The live video stays pinned at the top,
    one compact tab bar (Chat | Training | Controls | Settings) sits under it, and the selected tab
    gets the rest of the screen. Chat is the default tab. */
 @media (max-width: 719px) {
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-  .wrap { flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden; gap: 4px; padding: 6px; }
+  .wrap { flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden; gap: 4px; padding: 0 6px 6px; }
   .left { flex: 0 0 auto; position: sticky; top: 0; z-index: 6; background: #0d0f12; }
   /* Fixed-height video pane so it keeps its size before the stream arrives or if the camera drops. */
   .video { height: 28vh; max-height: 28vh; flex: 0 0 auto; }
+  .video.big { height: 60vh; max-height: 60vh; }
+  .video.map .video-stage { display: none; }
   .video-stage { height: 100%; max-width: 100%; display: inline-flex; align-items: center; justify-content: center; }
   .video-stage img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
   .phonetabs { display: flex; flex: 0 0 auto; gap: 4px; margin: 4px 0 0 0; padding: 3px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
   .phonetab { flex: 1 1 0; min-width: 0; padding: 7px 6px; font-size: 14px; border-radius: 8px; background: transparent; border-color: transparent; color: #c7d0d9; }
-  .phonetab.active { background: #263241; border-color: #3a5a80; color: #fff; font-weight: 600; }
-  #detStatus:empty { display: none; }
-  /* The yellow training banner repeats the Training tab / Training Monitor. */
-  #trainStrip { display: none !important; }
-  #trainPaneBtn { display: none !important; }
+  .phonetab.active { background: #263241; border-color: #3a5a80; color: #fff; }
   .right { flex: 1 1 auto; min-height: 0; overflow: hidden; }
   .right > .row, .right > .small { flex: 0 0 auto; }
   .right .chatdrawer { flex: 0 0 auto; max-height: 60vh; -webkit-overflow-scrolling: touch; }
   #chat { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-  .right > .small:last-child { display: none; }
 
   /* Chat tab: the scrollable chat, its own buttons and the input bar below the tabs. */
-  body.phone-tab-chat .pills, body.phone-tab-chat #detStatus, body.phone-tab-chat #trainMonitor,
-  body.phone-tab-chat #idxRow, body.phone-tab-chat #apiModelRow { display: none !important; }
+  body.phone-tab-chat #trainMonitor { display: none !important; }
 
   /* Training tab: the full Training Monitor fills the lower pane and scrolls there. */
   body.phone-tab-training .left { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-  body.phone-tab-training .pills, body.phone-tab-training #detStatus { display: none !important; }
   body.phone-tab-training .left { flex: 0 0 auto; }
   body.phone-tab-training .right { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
   body.phone-tab-training .desktabs, body.phone-tab-training #talkHead, body.phone-tab-training .right > .chatdrawer,
-  body.phone-tab-training #idxRow, body.phone-tab-training #apiModelRow, body.phone-tab-training #chat,
+  body.phone-tab-training #chat,
   body.phone-tab-training #sendRow, body.phone-tab-training .right > .small { display: none !important; }
-  body.phone-tab-training #trainMonitor, body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; margin-top: 6px !important; }
+  body.phone-tab-training #trainMonitor { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 
   /* Controls tab: status, detector actions and robot panel. */
   /* One scroller for the whole tab. display:contents lets the video and the tab bar stick
@@ -204,32 +235,31 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-controls .left > * { flex: 0 0 auto; }
   body.phone-tab-controls .video { position: sticky; top: 0; z-index: 7; border-radius: 0; }
   body.phone-tab-controls .phonetabs { position: sticky; top: 28vh; z-index: 7; margin: 0; }
+  body.phone-tab-controls .video.big + .phonetabs { top: 60vh; }
   body.phone-tab-controls #voiceLine { display: none !important; }
-  body.phone-tab-controls .pills, body.phone-tab-controls #robotPanel { margin: 0; }
+  body.phone-tab-controls #robotPanel { margin: 0; }
   body.phone-tab-controls #trainMonitor { display: none !important; }
   body.phone-tab-controls .right { flex: 0 0 auto; overflow: visible; }
   body.phone-tab-controls #chat, body.phone-tab-controls #sendRow, body.phone-tab-controls #talkHead, body.phone-tab-controls .right > .chatdrawer { display: none !important; }
   body.phone-tab-controls .right .chatdrawer { max-height: none; }
 
   /* Settings tab: like Training, one panel that scrolls below the video and the tabs. */
-  body.phone-tab-settings .pills, body.phone-tab-settings #detStatus, body.phone-tab-settings #voiceLine,
+  body.phone-tab-settings #voiceLine,
   body.phone-tab-settings .right > :not(#settings) { display: none !important; }
   body.phone-tab-settings #settings { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   body.phone-tab-settings .right .chatdrawer { max-height: none; }
-  body.phone-tab-people .pills, body.phone-tab-people #detStatus, body.phone-tab-people #voiceLine,
+  body.phone-tab-people #voiceLine,
   body.phone-tab-people .right > :not(#peoplePane) { display: none !important; }
   body.phone-tab-people #peoplePane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
-  /* Map tab: its picture takes the place of the camera's, so nobody mistakes one for the other. */
-  body.phone-tab-sim .video, body.phone-tab-sim .pills, body.phone-tab-sim #detStatus, body.phone-tab-sim #voiceLine,
+  /* Map tab: the map is in the same place as the camera on the other tabs, so the tabs never move. */
+  body.phone-tab-sim #voiceLine,
   body.phone-tab-sim .right > :not(#sim) { display: none !important; }
   body.phone-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .phonetab { padding-left: 1px; padding-right: 1px; font-size: 13px; }
 }
 @media (max-width: 420px) { .phonetab { font-size: 12px; } #phoneTabs .phonetab::before { width: 6px; height: 6px; margin-right: 3px; } }
-/* Desktop tabs: Chat | Training | Settings at the top of the right column. The left column keeps the
-   live video and status pills. The Training Monitor (with Cancel) lives in the Training tab. */
+/* Desktop tabs at the top of the right column. The left column keeps the picture and the controls. The Training Monitor (with Cancel) lives in the Training tab. */
 .desktabs { display: none; }
-#trainStrip { display: none !important; }
 @media (min-width: 720px) {
   .desktabs { display: flex; flex: 0 0 auto; gap: 4px; margin: 0 0 8px 0; padding: 3px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
   .desktab { flex: 1 1 0; min-width: 0; padding: 7px 10px; font-size: 14px; border-radius: 8px; background: transparent; border-color: transparent; color: #c7d0d9; }
@@ -241,9 +271,8 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.desk-tab-people .right > :not(#peoplePane):not(.desktabs) { display: none !important; }
   body.desk-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-sim .right > :not(#sim):not(.desktabs) { display: none !important; }
-  body.desk-tab-training #trainMonitor, body.desk-tab-training #trainMonitor.tm-collapsed { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 0 !important; }
+  body.desk-tab-training #trainMonitor { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 0 !important; }
   body.desk-tab-training #talkHead, body.desk-tab-training .right > .chatdrawer,
-  body.desk-tab-training #idxRow, body.desk-tab-training #apiModelRow,
   body.desk-tab-training #chat, body.desk-tab-training #sendRow,
   body.desk-tab-training .right > .small { display: none !important; }
 }
@@ -253,7 +282,12 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 #topBar .topTitle { font-size: 14px; font-weight: 600; color: #c7d0d9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #topBar .exit { margin-left: auto; flex: 0 0 auto; }
 .wrap { flex: 1 1 auto; min-height: 0; }
-@media (min-width: 720px) { .wrap { height: auto; } }
+@media (min-width: 720px) {
+  .wrap { height: auto; }
+  .video.map { height: 60vh; }
+  .video.map .video-stage { position: absolute; z-index: 3; left: 8px; bottom: 44px; width: 26%; min-width: 150px; border: 1px solid #5b6875; border-radius: 6px; overflow: hidden; cursor: pointer; }
+  #viewBig { display: none; }
+}
 @media (max-width: 719px) { #topBar { padding: 3px 6px; min-height: 30px; } #topBar .topTitle { font-size: 13px; } #topBar .exit { padding: 3px 12px; font-size: 13px; } }
 /* Robot base: E-stop is in the top bar on every tab; the panel is under the status pills. */
 #estopBtn { background: #c62828; border-color: #ff8a80; color: #fff; font-weight: 700; padding: 6px 16px; }
@@ -276,7 +310,8 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
 #settings, #sim, #peoplePane { display: none; }
-#simView { position: relative; }
+#simView { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+.video.map #simView { display: block; }
 #place { display: none; position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 55; background: #0d1014; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; box-sizing: border-box; }
 #place.open { display: block; }
 #placeIn { max-width: 1040px; margin: 0 auto; }
@@ -296,12 +331,17 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #placeFoot { position: sticky; bottom: 0; padding: 8px 0; background: #12161b; }
 @media (max-width: 760px) { #placePic { max-height: 20vh; } }
 #placeNote.err { color: #ff9b9b; }
-#simCanvas { display: block; width: 100%; height: 46vh; border-radius: 10px; background: #0d1014; touch-action: none; cursor: grab; }
-#mapWay { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
-#simView.drive #mapWay { bottom: 176px; }
-#mapDriveBtn { position: absolute; left: 8px; top: 46px; padding: 8px 12px; }
+#simCanvas { display: block; width: 100%; height: 100%; background: #0d1014; touch-action: none; cursor: grab; }
+#mapWay { position: absolute; z-index: 4; left: 8px; right: 8px; bottom: 44px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
+#mapDrive, #mapDriveBtn { display: none !important; }
+@media (max-width: 719px) {
+  body.phone-tab-sim #mapDriveBtn { display: block !important; }
+  body.phone-tab-sim .drive #mapDrive { display: flex !important; }
+  body.phone-tab-sim .drive #mapWay { bottom: 212px; }
+}
+#mapDriveBtn { position: absolute; left: 8px; top: 44px; padding: 6px 14px; }
 #mapDriveBtn.on { background: #2b4a6b; }
-#mapDrive { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 10px 8px; pointer-events: none; background: linear-gradient(rgba(13,16,20,0), rgba(13,16,20,.8) 30%); border-radius: 0 0 10px 10px; }
+#mapDrive { position: absolute; left: 0; right: 0; bottom: 38px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 10px 8px; pointer-events: none; background: linear-gradient(rgba(13,16,20,0), rgba(13,16,20,.8) 30%); border-radius: 0 0 10px 10px; }
 #mapDrive > * { pointer-events: auto; }
 #mapDrive .stick { width: 132px; height: 132px; margin: 0; flex: 0 0 auto; opacity: .92; }
 #mapDrive .stick.off { opacity: .45; }
@@ -316,30 +356,22 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #mapDriveMsg { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
 #mapWay span { flex: 1; font-size: 13px; }
 #mapWay button { min-width: 72px; padding: 10px 12px; }
-    #mapCreepHand { margin: 6px 0; }
     #mapCreepGrid { display: grid; grid-template-columns: 1fr 84px 84px; gap: 6px 8px; align-items: center; margin: 6px 0; }
     #mapCreepGrid input { width: 100%; box-sizing: border-box; }
 #mapShow { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 13px; }
 #mapShow label { display: flex; align-items: center; gap: 5px; }
 #mapShow input[type=range] { width: 90px; }
-#simWhich { display: flex; gap: 6px; margin-bottom: 8px; }
-#simWhich button { flex: 1; }
-#simWhich button.on, #simViews button.on { background: #2b4a6b; }
+#simViews button.on { background: #2b4a6b; }
 #mapTags { position: absolute; left: 0; top: 0; right: 0; bottom: 0; overflow: hidden; pointer-events: none; }
 #mapTags button { position: absolute; left: 0; top: 0; padding: 2px 7px; font-size: 12px; line-height: 16px; border-radius: 9px; white-space: nowrap; background: rgba(13,16,20,.8); color: #e6edf3; border: 1px solid #5b6875; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
 #mapTags button.maybe { border-style: dashed; color: #b9c3cd; }
 #mapTags button.told { border-color: #3fb950; }
 #mapTags button.sel { background: #1f6feb; color: #fff; }
 #mapTags button.him { border-color: #39c5f0; }
-#mapLook button { flex: 1 1 0; }
 #mapList button { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; margin-top: 4px; padding: 8px 10px; }
 #mapList button span:last-child { color: #9aa7b4; text-align: right; }
 #simViews { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; }
 #simEyes { position: absolute; right: 8px; top: 8px; padding: 1px 6px; background: rgba(13,16,20,.75); border-radius: 6px; }
-#simCtl { display: grid; grid-template-columns: 3fr 2fr; gap: 10px 14px; max-width: 460px; margin: 8px auto 0; align-items: center; }
-#simArms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
-#simArms .small { text-align: center; }
-#simArms button { padding: 13px 0; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #help { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; }
 body.help-open #help { display: block; }
 body.help-open .wrap { display: none; }
@@ -372,7 +404,7 @@ body.help-open .wrap { display: none; }
 .cmd:first-of-type { border-top: 0; }
 .cmd button.say { flex: 0 1 auto; text-align: left; background: #1b2430; padding: 6px 10px; font-size: 14px; }
 .cmd .small { flex: 1 1 40%; min-width: 0; overflow-wrap: anywhere; }
-.setcard, #settings #updatePanel { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
+.setcard { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
 .setcard strong { font-size: 14px; }
 .setrow { display: flex; align-items: center; gap: 12px; min-height: 40px; }
 .setrow label { flex: 1 1 50%; font-size: 14px; }
@@ -382,7 +414,6 @@ body.help-open .wrap { display: none; }
 .fb.mine input:not([type=checkbox]) { flex: 1 1 100%; }
 .fb.mine button.mini { padding: 2px 9px; font-size: 12px; opacity: .8; }
 .fb.mine input[type=checkbox] { width: auto; height: auto; vertical-align: middle; }
-#tmQueue, #drives, #drivesDone, #tmResults { max-height: 440px; overflow-y: auto; margin-top: 6px; }
 .driveParts { display: none; margin-top: 6px; }
 .driveParts .drive { flex-wrap: wrap; }
 .drive { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid #263043; }
@@ -390,7 +421,6 @@ body.help-open .wrap { display: none; }
 .drive .fb { margin-top: 6px; }
 .drive > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .drive button { flex: none; }
-#updatePanel { margin-top: 8px; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
 #updBody { margin-top: 6px; }
 #updBody label { display: block; margin: 6px 0; font-size: 13px; }
 #updBody input { width: auto; height: auto; vertical-align: middle; }
@@ -415,7 +445,7 @@ body.help-open .wrap { display: none; }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div id="sleepBar"><span id="sleepText"></span><button class="mini good" id="wakeBtn" onclick="sleepSet(false)">Wake up</button></div>
-<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
+<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini" id="simBtn" onclick="simGo()" title="A made-up Twisty in a made-up room. The real one is not affected">Sim</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
 <div id="help">
   <div class="row" style="margin:0 0 4px;"><strong style="font-size:16px; flex:1;">Commands</strong><button class="mini" onclick="helpToggle(false)">Close</button></div>
   <div class="small" id="helpIntro"></div>
@@ -440,211 +470,11 @@ body.help-open .wrap { display: none; }
 </div></div>
 <div class="wrap">
 <div class="left">
-  <div class="video">
-    <div class="video-stage">
+  <div class="video" id="view">
+    <div class="video-stage" id="camStage" onclick="viewTap()">
       <img id="cam" src="/video_feed" alt="camera">
       <svg id="overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
-      <button class="mini" id="camSwap" onclick="camSwap()" style="display:none;"></button>
     </div>
-  </div>
-  <div class="phonetabs" id="phoneTabs" role="tablist">
-    <button type="button" class="phonetab" id="tabChat" role="tab" onclick="setPhoneTab('chat')">Chat</button>
-    <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="setPhoneTab('training')">Training</button>
-    <button type="button" class="phonetab" id="tabControls" role="tab" onclick="setPhoneTab('controls')">Controls</button>
-    <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="setPhoneTab('people')">People</button>
-    <button type="button" class="phonetab" id="tabSim" role="tab" onclick="setPhoneTab('sim')">Map</button>
-    <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="setPhoneTab('settings')">Settings</button>
-  </div>
-  <div class="pills">
-    <span class="pill" id="modelPill">model: ...</span>
-    <span class="pill" id="ovPill">overlays: 0</span>
-    <span class="pill" id="idxPill">index: ...</span>
-    <button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button>
-    <span class="pill" id="trtPill" title="On-demand TensorRT YOLOv5n detector">TRT: ...</span>
-    <button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button>
-  </div>
-  <div class="small" id="detStatus"></div>
-  <div id="robotPanel">
-    <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
-      <strong style="font-size:14px;">Robot</strong>
-      <span class="pill" id="robotPill">...</span>
-      <button class="mini good" id="robotFindBtn" onclick="robotFind()" style="display:none">Reconnect</button>
-      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button>
-      <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
-      <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
-      <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
-    </div>
-    <div class="small" id="robotMsg"></div>
-    <div class="small" id="robotPads"></div>
-    <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
-    <details id="wheelLog" ontoggle="wheelLogLoad()"><summary class="small">Wheelbase log</summary>
-      <div class="small">Look here before a restart when he doesn’t respond. The first line is how it is now.</div>
-      <pre class="small" id="wheelSleep" style="white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; padding:8px; background:#0d1014; border-radius:6px; user-select:text;"></pre>
-      <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
-      <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
-      <button class="mini" type="button" id="wheelLogCopy" onclick="wheelLogCopy()">Copy all of it</button>
-    </details>
-    <div class="row" style="margin:6px 0; flex-wrap:wrap;">
-      <button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button>
-      <span class="small">If he is connected but doesn’t drive. Takes about 3 seconds.</span>
-    </div>
-    <div id="robotCtl">
-      <div class="stick" id="robotStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
-      <div id="robotArms" title="Same directions as the Xbox right stick">
-        <span class="small">Left arm</span>
-        <button class="hold" data-arm="left" data-v="up" title="Up (right stick left)">&#9650;</button>
-        <button class="hold" data-arm="left" data-v="down" title="Down (right stick right)">&#9660;</button>
-        <span class="small">Right arm</span>
-        <button class="hold" data-arm="right" data-v="up" title="Up (right stick up)">&#9650;</button>
-        <button class="hold" data-arm="right" data-v="down" title="Down (right stick down)">&#9660;</button>
-        <button class="stop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button>
-      </div>
-      <div class="robotSlide" title="Like the speed dial on his own joystick: how fast he goes with the stick all the way out. For this stick and when he drives himself.">
-        <label class="small" for="robotDial">Speed <span id="robotDialNum">0 / 14</span></label>
-        <button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button>
-        <input id="robotDial" type="range" min="0" max="14" step="1" value="0" oninput="robotDialDrag()" onchange="robotDialSet()">
-        <button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button>
-      </div>
-      <div class="robotSlide small" id="robotPull" style="display:none"></div>
-      <div class="robotSlide">
-        <label class="small" for="robotArmPower">Arms up <span id="robotArmPct">50%</span></label>
-        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet({percent: +this.value})">
-      </div>
-      <div class="robotSlide" title="Lower, because the weight of the arm helps. Used by these buttons, Robolink, chat commands and the Xbox stick">
-        <label class="small" for="robotArmDown">Arms down <span id="robotArmDownPct">30%</span></label>
-        <input id="robotArmDown" type="range" min="10" max="100" step="10" value="30" oninput="robotArmDownShow(this.value, true)" onchange="robotArmPowerSet({down: +this.value})">
-      </div>
-      <div class="small" id="robotArmOld" style="display:none">The Xbox stick still lowers the arms at full power. For that the Mega needs its newest firmware (Settings, Check for updates).</div>
-      <div class="robotSlide" id="robotRecRow" style="display:none">
-        <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving</label>
-        <span class="small" id="robotRecInfo"></span>
-      </div>
-      <div class="robotSlide" id="robotSugRow" style="display:none">
-        <label class="small" style="flex:1 1 auto" title="While you drive he says what he would do. He never acts on it."><input type="checkbox" id="robotSug" onchange="robotSuggest(this)" style="width:auto; height:auto; vertical-align:middle"> Show what he would do</label>
-        <span class="small" id="robotSugInfo"></span>
-      </div>
-    </div>
-  </div>
-</div>
-<div class="right">
-  <div class="desktabs" id="deskTabs" role="tablist">
-    <button type="button" class="desktab" id="deskTabChat" role="tab" onclick="setDesktopTab('chat')">Chat</button>
-    <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
-    <button type="button" class="desktab" id="deskTabPeople" role="tab" onclick="setDesktopTab('people')">People</button>
-    <button type="button" class="desktab" id="deskTabSim" role="tab" onclick="setDesktopTab('sim')">Simulator</button>
-    <button type="button" class="desktab" id="deskTabSettings" role="tab" onclick="setDesktopTab('settings')">Settings</button>
-  </div>
-  <div id="trainMonitor" style="margin-top:10px; background:#12161b; border:1px solid #2c3642; border-radius:10px; padding:10px 12px;">
-    <div class="row tmhead" style="margin:0 0 8px 0; flex-wrap:wrap;">
-      <strong style="font-size:14px;">Training Monitor</strong>
-      <span class="pill" id="tmState">Idle</span>
-      <span class="small" id="tmJob">No training yet</span>
-      <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel training</button>
-    </div>
-    <div id="tmBody">
-    <div id="tmGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap:6px;"></div>
-    <svg id="tmSpark" viewBox="0 0 320 90" preserveAspectRatio="none" style="width:100%; height:90px; margin-top:8px; background:#0d1014; border-radius:6px; display:none;"></svg>
-    <div class="small" id="tmLog" style="margin-top:4px; color:#c9d3dd;"></div>
-    <div class="row" id="tmLearnRow" style="margin:8px 0 0 0; flex-wrap:wrap; gap:6px; align-items:center;">
-      <button class="mini" id="idleLearnBtn" onclick="toggleIdleLearn()" title="While no one uses him he guesses what he sees, finds web pictures labeled with that name and trains on those. The picture he guessed from is not used. No tokens.">Idle learning: On</button>
-      <input id="learnTopicInput" type="text" placeholder="Learn topic..." maxlength="120" style="flex:1; min-width:120px; background:#0d1014; color:#e6edf3; border:1px solid #2c3642; border-radius:6px; padding:5px 7px;" onkeydown="if(event.key==='Enter'){learnTopic();}">
-      <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
-    </div>
-    <div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
-    </div>
-    <div class="tmsection" id="queuePanel">
-      <strong style="font-size:14px;">Training queue <span id="tmQueueN"></span></strong>
-      <span class="small" id="tmQueueNote">Everything he will train on, in this order.</span>
-      <div id="tmQueue"></div>
-    </div>
-    <div class="tmsection" id="examPanel">
-      <strong style="font-size:14px;">Is he getting better?</strong>
-      <span class="small">The same questions every time. He never trains on them. When his training has changed he takes this exam again while he is idle, at most once a day. No API is used.</span>
-      <div class="row" style="margin:6px 0 0 0;"><button class="mini" id="examBtn" onclick="examStart()">Test him now</button><span class="small" id="examNote"></span></div>
-      <div id="examParts"></div>
-    </div>
-    <div class="tmsection" id="expertPanel">
-      <strong style="font-size:14px;">His skills</strong>
-      <span class="small">Each skill has weights of its own. Until a skill has had its hours to learn, no training is thrown out: everything is kept and built on. You set the hours, 0 judges from the start. Driving is kept even longer: until he has once done better than guessing. After that, one lesson in eight counts, set aside and never one that you taught him: he keeps only weights that are not worse on those, and stops when there is nothing more to gain.</span>
-      <div id="expertBox"></div>
-    </div>
-    <div class="tmsection" id="methodPanel">
-      <strong style="font-size:14px;">Finding better ways to train him</strong>
-      <span class="small">He learns the same lessons in two or three ways, with the same amount of computing. The way that does best on lessons he has not seen wins. After at least 3 trials a clear winner is used for his real training, and the next changes are tried. If he then does worse in the exam, it is undone. No API is used.</span>
-      <div class="row" style="margin:6px 0 0 0; flex-wrap:wrap;"><button class="mini" id="methodBtn" onclick="methodAct({do: 'start'})">Compare now</button>
-        <label class="small"><input type="checkbox" id="methodOn" onchange="methodAct({do: this.checked ? 'on' : 'off'})"> Once a day while he is idle</label>
-        <a class="small" href="/api/train/report" download style="color:#8ab4f8;">Download all results</a></div>
-      <div id="methodBox"></div>
-    </div>
-    <div class="tmsection" id="studyPanel">
-      <strong style="font-size:14px;">Time spent learning</strong>
-      <span class="small" id="studyNote"></span>
-      <div><span class="pick" id="studyLevel" role="group" aria-label="How fine"><button data-v="1">Category</button><button data-v="2">Subject</button><button data-v="3">Topic</button></span><span class="pick" id="studyDays" role="group" aria-label="Which time"><button data-v="7">7 days</button><button data-v="30">30 days</button><button data-v="0">All</button></span></div>
-      <div id="studyWhere" class="small" style="margin-top:6px;"></div>
-      <div id="studyPies">
-        <figure><svg id="studyPie" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of the time spent learning. The list below has the same numbers."></svg><figcaption>What he trained</figcaption></figure>
-        <figure id="studyFate"><svg id="studyKept" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of training kept and thrown out. The text below it has the same numbers."></svg>
-          <figcaption>Kept or thrown out</figcaption>
-          <div><i class="kept"></i><span id="studyKeptText"></span></div><div><i class="thrown"></i><span id="studyThrownText"></span></div></figure>
-      </div>
-      <div class="small" id="studyFateNote"></div>
-      <div id="studyBars"></div>
-    </div>
-    <div class="tmsection" id="resultPanel">
-      <strong style="font-size:14px;">Results</strong>
-      <span class="small">What came of everything that left the queue, newest first.</span>
-      <div id="tmResults"><div class="small">Nothing yet.</div></div>
-    </div>
-    <div class="tmsection" id="lessonsPanel">
-      <strong style="font-size:14px;">What you taught him</strong>
-      <span class="small">Every answer rated Good, corrected or fixed, every label and every API answer is kept on his SSD. When he is idle he practices each one until he knows it, and throws a round away if it made him worse at others.</span>
-      <div id="lessonsSum" style="margin-top:4px; font-size:13px;"></div>
-      <details><summary class="small">For each skill</summary><div id="lessonsList"></div></details>
-      <details id="lessonsBadBox" style="display:none;"><summary class="small">Rated Bad, waiting for the right answer <span id="lessonsBadN"></span></summary><div id="lessonsBad" style="max-height:440px; overflow-y:auto;"></div></details>
-    </div>
-    <div class="tmsection" id="cameraSet">
-      <strong style="font-size:14px;">Camera training set</strong>
-      <div class="small" id="csNote"></div>
-      <div class="small" id="csResult" style="margin-top:4px;"></div>
-      <div class="row" style="margin:6px 0 0; flex-wrap:wrap;">
-        <button class="mini" id="csCollect" onclick="csCollect()">Take pictures</button>
-        <button class="mini good" id="csTrain" onclick="csTrain()">Label (API) and train</button>
-        <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
-      </div>
-    </div>
-    <div class="tmsection" id="drivesPanel">
-      <strong style="font-size:14px;">New drives <span id="drivesN"></span></strong>
-      <span class="small">Tap a picture to play it. Only drives you queue are trained on. A pause of more than 5 minutes begins a new one. One in four is kept to test him.</span>
-      <div class="small" id="drivesTest"></div>
-      <div class="small" id="drivesGoals" style="margin-top:6px;"></div>
-      <div id="drives"></div>
-    </div>
-    <details class="tmsection" id="drivesDonePanel">
-      <summary style="cursor:pointer; font-size:14px;"><strong>Trained on, or kept for tests <span id="drivesDoneN"></span></strong></summary>
-      <div id="drivesDone"></div>
-    </details>
-    <div class="tmsection" id="reviewPanel">
-      <div class="row reviewhead">
-        <strong style="font-size:14px;">Photos to review</strong>
-        <span class="small grow" id="reviewStats">0 / 20</span>
-        <button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button>
-      </div>
-      <div class="small" id="reviewNote" style="margin:0 4px 4px 4px;"></div>
-      <div id="reviewList"></div>
-      <div class="ccsection" id="customClassesSection">
-        <div class="cchead" id="customClassesHead" onclick="toggleCustomClasses()" title="Detector classes learned from your review crops">
-          <strong class="grow" id="customClassesTitle">Custom detector classes (0)</strong>
-          <span class="small" id="customClassesToggle">Hide</span>
-        </div>
-        <div id="customClassesBody">
-          <div class="small" id="customClassesNote" style="margin:2px 0 4px 0;">Save &amp; Train on a crop to teach the on-demand detector a new class. Custom boxes are drawn in amber with a &#9733;.</div>
-          <div id="customClassesList"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-  <div id="sim">
-    <div id="simWhich"><button data-w="map">His map</button><button data-w="sim">Simulator</button></div>
     <div id="simView">
       <canvas id="simCanvas"></canvas>
       <div id="mapTags"></div>
@@ -663,8 +493,204 @@ body.help-open .wrap { display: none; }
       </div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
+    <button class="mini" id="marksOff" style="display:none;" onclick="clearOverlay()">Clear marks</button>
+    <span id="simBadge">Simulator</span>
+    <button class="mini" id="viewBig" onclick="viewGrow()" aria-label="Larger picture" title="Larger or smaller">&#x2922;</button>
+    <div id="viewPick" role="group" aria-label="What is shown here"></div>
+  </div>
+  <div class="phonetabs" id="phoneTabs" role="tablist">
+    <button type="button" class="phonetab" id="tabChat" role="tab" onclick="setPhoneTab('chat')">Chat</button>
+    <button type="button" class="phonetab" id="tabControls" role="tab" onclick="setPhoneTab('controls')">Controls</button>
+    <button type="button" class="phonetab" id="tabSim" role="tab" onclick="setPhoneTab('sim')">Map</button>
+    <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="setPhoneTab('training')">Training</button>
+    <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="setPhoneTab('people')">People</button>
+    <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="setPhoneTab('settings')">Settings</button>
+  </div>
+  <div id="robotPanel">
+    <div class="row" style="margin:0 0 6px 0; flex-wrap:wrap;">
+      
+      <span class="pill" id="robotPill">...</span>
+      <button class="mini good" id="robotFindBtn" onclick="robotFind()" style="display:none">Reconnect</button>
+      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button>
+      <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
+      <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
+      <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
+    </div>
+    <div class="small" id="robotMsg"></div>
+    
+    
+    
+    
+    <div id="robotCtl">
+      <div class="stick" id="robotStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
+      <div id="robotArms" title="Same directions as the Xbox right stick">
+        <span class="small">Left arm</span>
+        <button class="hold" data-arm="left" data-v="up" title="Up (right stick left)">&#9650;</button>
+        <button class="hold" data-arm="left" data-v="down" title="Down (right stick right)">&#9660;</button>
+        <span class="small">Right arm</span>
+        <button class="hold" data-arm="right" data-v="up" title="Up (right stick up)">&#9650;</button>
+        <button class="hold" data-arm="right" data-v="down" title="Down (right stick down)">&#9660;</button>
+        <button class="stop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button>
+      </div>
+      <div class="robotSlide" title="Like the speed dial on his own joystick: how fast he goes with the stick all the way out. For this stick and when he drives himself.">
+        <label class="small" for="robotDial">Speed <span id="robotDialNum">0 / 14</span></label>
+        <button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button>
+        <input id="robotDial" type="range" min="0" max="14" step="1" value="0" oninput="robotDialDrag()" onchange="robotDialSet()">
+        <button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button>
+      </div>
+      <div class="robotSlide small" id="robotPull" style="display:none"></div>
+      
+      
+      
+      <div class="robotSlide" id="robotRecRow" style="display:none">
+        <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving</label>
+        <span class="small" id="robotRecInfo"></span>
+      </div>
+      <div class="robotSlide" id="robotSugRow" style="display:none">
+        <label class="small" style="flex:1 1 auto" title="While you drive he says what he would do. He never acts on it."><input type="checkbox" id="robotSug" onchange="robotSuggest(this)" style="width:auto; height:auto; vertical-align:middle"> Show what he would do</label>
+        <span class="small" id="robotSugInfo"></span>
+      </div>
+    </div>
+    <details class="fold" id="wheelLog" ontoggle="wheelLogLoad()"><summary><strong>He doesn’t respond?</strong><span class="sum"></span></summary><div class="in">
+<div class="row" style="margin:0 0 6px;"><button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button><button type="button" class="q" aria-label="What is this?" data-h="If he is connected but doesn’t drive. Starts a new session with the wheelbase and takes about 3 seconds. Nothing else restarts.">?</button></div>
+      <div class="small" id="robotPads"></div>
+      <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
+      <div class="subhead">Wheelbase log <button type="button" class="q" aria-label="What is this?" data-h="Look here before a restart when he doesn’t respond. The first line is how it is now.">?</button></div>
+      <pre class="small" id="wheelSleep" style="white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; padding:8px; background:#0d1014; border-radius:6px; user-select:text;"></pre>
+      <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
+      <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
+      <button class="mini" type="button" id="wheelLogCopy" onclick="wheelLogCopy()">Copy all of it</button>
+</div></details>
+    <div class="links"><button class="link" onclick="openSet('setDrive')">Arm power and creep speeds</button></div>
+  </div>
+</div>
+<div class="right">
+  <div class="desktabs" id="deskTabs" role="tablist">
+    <button type="button" class="desktab" id="deskTabChat" role="tab" onclick="setDesktopTab('chat')">Chat</button>
+    <button type="button" class="desktab" id="deskTabSim" role="tab" onclick="setDesktopTab('sim')">Map</button>
+    <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
+    <button type="button" class="desktab" id="deskTabPeople" role="tab" onclick="setDesktopTab('people')">People</button>
+    <button type="button" class="desktab" id="deskTabSettings" role="tab" onclick="setDesktopTab('settings')">Settings</button>
+  </div>
+  <div id="trainMonitor">
+    <div class="setcard">
+    <div class="row tmhead" style="margin:0; flex-wrap:wrap;">
+      <span class="pill" id="tmState">Idle</span>
+      <span id="tmJob" style="flex:1; min-width:120px; font-size:14px;">No training yet</span>
+      <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel training</button>
+    </div>
+    <div id="tmBody">
+    <div class="small" id="tmLog" style="margin-top:6px; color:#c9d3dd;"></div>
+    <div id="tmMain" class="tmcells"></div>
+    <details id="tmNumbers"><summary class="small">All numbers</summary>
+      <div id="tmGrid" class="tmcells"></div>
+      <svg id="tmSpark" viewBox="0 0 320 90" preserveAspectRatio="none" style="width:100%; height:90px; margin-top:8px; background:#0d1014; border-radius:6px; display:none;"></svg>
+    </details>
+    </div>
+    </div>
+<details class="fold" id="queuePanel" open><summary><strong>Training queue</strong> <span class="n" id="tmQueueN"></span><button type="button" class="q" aria-label="What is this?" data-h="Everything he will train on, in this order. The one he is working on can’t be moved.">?</button><span class="sum"></span></summary><div class="in">
+<div id="tmQueue"></div>
+</div></details>
+<div class="group">Waiting for you</div>
+<details class="fold" id="drivesPanel"><summary><strong>New drives</strong> <span class="n" id="drivesN"></span><button type="button" class="q" aria-label="What is this?" data-h="Tap a picture to play it. He trains only on the drives you queue. A pause of more than 5 minutes begins a new one. One in four is kept to test him.">?</button><span class="sum"></span></summary><div class="in">
+<div id="drives"></div>
+<div class="small" id="drivesTest"></div>
+<div class="small" id="drivesGoals" style="margin-top:6px;"></div>
+</div></details>
+<details class="fold" id="reviewPanel"><summary><strong>Photos to review</strong> <span class="n" id="reviewN"></span><button type="button" class="q" aria-label="What is this?" data-h="Things he wasn’t sure about. Say what it is, and he learns it. Nothing is sent anywhere unless you press the button with the name of an API.">?</button><span class="sum" id="reviewStats"></span></summary><div class="in">
+<div class="small" id="reviewNote"></div>
+<div id="reviewList"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button></div>
+</div></details>
+<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it.">?</button><span class="sum"></span></summary><div class="in">
+<div id="lessonsBad"></div>
+</div></details>
+<div class="group">How he is doing</div>
+<details class="fold" id="resultPanel"><summary><strong>Results</strong><button type="button" class="q" aria-label="What is this?" data-h="What came of everything that left the queue, newest first.">?</button><span class="sum" id="resultSum"></span></summary><div class="in">
+<div id="tmResults"><div class="small">Nothing yet.</div></div>
+</div></details>
+<details class="fold" id="examPanel"><summary><strong>Is he getting better?</strong><button type="button" class="q" aria-label="What is this?" data-h="The same questions every time, and he never trains on them. He takes this exam again while he is idle when his training has changed, at most once a day. No API is used.">?</button><span class="sum" id="examSum"></span></summary><div class="in">
+<div class="row" style="margin:0;"><button class="mini" id="examBtn" onclick="examStart()">Test him now</button><span class="small" id="examNote"></span></div>
+<div id="examParts"></div>
+</div></details>
+<details class="fold" id="expertPanel"><summary><strong>His skills</strong><button type="button" class="q" aria-label="What is this?" data-h="Each skill has weights of its own. Until a skill has had its hours to learn, no training is thrown out. You set the hours, 0 judges from the start. Driving is kept even longer: until he has once done better than guessing. After that he keeps only weights that are not worse on lessons he never trained on, one in eight, and stops when there is nothing more to gain. What you taught him is never set aside.">?</button><span class="sum" id="expertSum"></span></summary><div class="in">
+<div id="expertBox"></div>
+</div></details>
+<details class="fold" id="studyPanel"><summary><strong>Time spent learning</strong><button type="button" class="q" aria-label="What is this?" data-h="How long the TX1 computed on it. Getting ready and testing are not counted. Trainings from before this list was kept are included with their whole time.">?</button><span class="sum" id="studySum"></span></summary><div class="in">
+<div><span class="pick" id="studyLevel" role="group" aria-label="How fine"><button data-v="1">Category</button><button data-v="2">Subject</button><button data-v="3">Topic</button></span><span class="pick" id="studyDays" role="group" aria-label="Which time"><button data-v="7">7 days</button><button data-v="30">30 days</button><button data-v="0">All</button></span></div>
+      <div id="studyWhere" class="small" style="margin-top:6px;"></div>
+      <div id="studyPies">
+        <figure><svg id="studyPie" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of the time spent learning. The list below has the same numbers."></svg><figcaption>What he trained</figcaption></figure>
+        <figure id="studyFate"><svg id="studyKept" viewBox="-100 -100 200 200" role="img" aria-label="Pie chart of training kept and thrown out. The text below it has the same numbers."></svg>
+          <figcaption>Kept or thrown out</figcaption>
+          <div><i class="kept"></i><span id="studyKeptText"></span></div><div><i class="thrown"></i><span id="studyThrownText"></span></div></figure>
+      </div>
+      <div class="small" id="studyFateNote"></div>
+      <div id="studyBars"></div>
+</div></details>
+<details class="fold" id="lessonsPanel"><summary><strong>What you taught him</strong><button type="button" class="q" aria-label="What is this?" data-h="Every answer rated Good, corrected or fixed, every label and every API answer is kept on his SSD. When he is idle he practices each one until he knows it, and throws a round away if it made him worse at others.">?</button><span class="sum" id="lessonsShort"></span></summary><div class="in">
+<div id="lessonsSum" style="margin-top:4px; font-size:13px;"></div>
+<div id="lessonsList"></div>
+</div></details>
+<div class="group">More ways to learn</div>
+<details class="fold" id="idlePanel"><summary><strong>On his own</strong><button type="button" class="q" aria-label="What is this?" data-h="Idle learning: while no one uses him he guesses what he sees, finds web pictures labeled with that name and trains on those. His own picture is not sent or trained on. Or name a topic for him to learn from the web. No API is used.">?</button><span class="sum" id="idleSum"></span></summary><div class="in">
+<div class="row" id="tmLearnRow" style="margin:0; flex-wrap:wrap;">
+      <button class="mini" id="idleLearnBtn" onclick="toggleIdleLearn()" title="While no one uses him he guesses what he sees, finds web pictures labeled with that name and trains on those. The picture he guessed from is not used. No tokens.">Idle learning: On</button>
+      <input id="learnTopicInput" type="text" placeholder="Learn topic..." maxlength="120" style="flex:1; min-width:120px; background:#0d1014; color:#e6edf3; border:1px solid #2c3642; border-radius:6px; padding:5px 7px;" onkeydown="if(event.key==='Enter'){learnTopic();}">
+      <button class="mini" id="learnTopicBtn" onclick="learnTopic()">Learn</button>
+    </div>
+<div class="small" id="learnTopicNote" style="margin-top:4px;"></div>
+</div></details>
+<details class="fold" id="cameraSet"><summary><strong>Pictures from his camera</strong><button type="button" class="q" aria-label="What is this?" data-h="He takes pictures while you move him around, the API you chose describes them, and he learns from them. Before it starts it says how many requests that takes.">?</button><span class="sum" id="csSum"></span></summary><div class="in">
+<div class="small" id="csNote"></div>
+      <div class="small" id="csResult" style="margin-top:4px;"></div>
+      <div class="row" style="margin:6px 0 0; flex-wrap:wrap;">
+        <button class="mini" id="csCollect" onclick="csCollect()">Take pictures</button>
+        <button class="mini good" id="csTrain" onclick="csTrain()">Label (API) and train</button>
+        <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
+      </div>
+</div></details>
+<details class="fold" id="methodPanel"><summary><strong>Better ways to train him</strong><button type="button" class="q" aria-label="What is this?" data-h="He learns the same lessons in two or three ways, with the same amount of computing. The way that does best on lessons he has not seen wins. After at least 3 trials a clear winner is used for his real training. If he then does worse in the exam, it is undone. No API is used.">?</button><span class="sum"></span></summary><div class="in">
+<div class="row" style="margin:6px 0 0 0; flex-wrap:wrap;"><button class="mini" id="methodBtn" onclick="methodAct({do: 'start'})">Compare now</button>
+        <label class="small"><input type="checkbox" id="methodOn" onchange="methodAct({do: this.checked ? 'on' : 'off'})"> Once a day while he is idle</label>
+        <a class="small" href="/api/train/report" download style="color:#8ab4f8;">Download all results</a></div>
+      <div id="methodBox"></div>
+</div></details>
+<details class="fold" id="customClassesSection"><summary><strong>Things he learned to spot</strong> <span class="n" id="customClassesN"></span><button type="button" class="q" aria-label="What is this?" data-h="Classes for his detector, made from photos you reviewed. Their boxes are amber with a star.">?</button><span class="sum"></span></summary><div class="in">
+<div class="small" id="customClassesNote"></div>
+<div id="customClassesList"></div>
+</div></details>
+<details class="fold" id="drivesDonePanel"><summary><strong>Older drives</strong> <span class="n" id="drivesDoneN"></span><button type="button" class="q" aria-label="What is this?" data-h="Trained on, or kept to test him.">?</button><span class="sum"></span></summary><div class="in">
+<div id="drivesDone"></div>
+</div></details>
+  </div>
+  <div id="sim">
     <div id="mapPanel">
-      <div id="mapShow">
+      <div class="row" style="margin:6px 2px;"><div id="mapNote"></div><button type="button" class="q" aria-label="What is this?" data-h="Tap a free spot on the floor and he shows the way there. He drives it when you press Go. Things that are faint he isn’t sure about, a green edge means you told him. Drag a name to move it, tap it to correct it.">?</button></div>
+      <div id="mapAsk" style="display:none; margin:0 0 8px;"></div>
+      <div class="small" id="mapBetter" style="display:none;"></div>
+      <div class="setcard" id="mapCard" style="display:none;"></div>
+      <div class="setcard acts">
+        <div><button id="mapAround" onclick="mapPost({action: 'go', do: 'around'})">Take photos all around</button><button type="button" class="q" aria-label="What is this?" data-h="He turns very slowly without stopping, takes photos with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say “Twisty, look around”.">?</button></div>
+        <div><button id="mapRebuild" onclick="mapPost({action: 'rebuild', do: mapState && mapState.stitch && mapState.stitch.building ? 'stop' : 'start'})">Put the photos together</button><button type="button" class="q" aria-label="What is this?" data-h="Works out from the pictures alone where each one was taken and how his cameras see, and lays his map out by that. He does it himself, nothing is sent to an API. Best after he turned around once with both cameras. It takes a while. The first time he fetches the program for it (310 MB).">?</button></div>
+        <div class="small" id="mapRebuildNote"></div>
+        <div id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button><button type="button" class="q" id="mapGoHelp" aria-label="What is this?" data-h="">?</button></div>
+        <button id="mapPutBack" style="display:none;" onclick="mapPost({action: 'restitch', do: 'back'})">Put it back as it was</button>
+      </div>
+<details class="fold" id="mapThings"><summary><strong>Things on this map</strong> <span class="n" id="mapThingsN"></span><span class="sum"></span></summary><div class="in">
+<div class="small" id="mapNone" style="display:none;">None yet. He names things when he stands, or you add them.</div>
+<div id="mapList"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini" onclick="mapAdd()">Add a thing</button></div>
+</div></details>
+<details class="fold" id="mapMaps"><summary><strong>His maps</strong><span class="sum" id="mapMapsSum"></span></summary><div class="in">
+<div class="setrow"><label for="mapPickMap">Map he uses</label><select id="mapPickMap" onchange="mapOpen(this.value)"></select></div>
+<div class="setrow"><label for="mapMapping">Mapping <button type="button" class="q" aria-label="What is this?" data-h="He adds what he sees while he moves, and names things when he stands. Only you begin a new map. Off: he only looks where he is">?</button></label><input type="checkbox" id="mapMapping" onchange="mapPost({action: 'map', do: 'mapping', on: this.checked})"></div>
+<div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="if (confirm('Forget everything on the map he uses now and start it over from where he stands?')) mapPost({action: 'clear'})">Start over</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
+<div id="mapGone" style="display:none; margin-top:10px;"></div>
+<div class="row"><a class="small" href="/api/map/raw" download style="color:#8ab4f8;">Save the photos of this map as a file</a><button type="button" class="q" aria-label="What is this?" data-h="It holds all photos he took here, with whoever is on them, and what his sensors say right now. It goes only to this phone or computer.">?</button></div>
+</div></details>
+<details class="fold" id="mapLayers"><summary><strong>What the map shows</strong><span class="sum"></span></summary><div class="in">
+<div id="mapShow">
         <label><input type="checkbox" data-l="cone"> Camera view</label><input type="range" id="mapSolid" min="10" max="100" value="90" title="How solid the camera view is" aria-label="How solid the camera view is">
         <label><input type="checkbox" data-l="shape"> Photos in 3D</label>
         <label><input type="checkbox" data-l="floor"> Floor</label>
@@ -672,80 +698,24 @@ body.help-open .wrap { display: none; }
         <label><input type="checkbox" data-l="dots"> Points</label>
         <label><input type="checkbox" data-l="near"> Close to him</label>
       </div>
-      <div class="small" style="margin-top:6px;">Tap a free spot on the floor and he shows the way there. He drives it when you press Go. What he believes is around him. Faint means he isn't sure, a green edge means you told him. Drag a name to move it, tap it to correct it.</div>
-      <div class="small" id="mapTrip"></div>
-      <div class="small" id="mapGrow"></div>
-      <div id="mapNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
-      <div class="row"><button id="mapAround" onclick="mapPost({action: 'go', do: 'around'})">Turn once around and take photos</button></div>
-      <div class="row"><button id="mapCreep" onclick="mapPost({action: 'go', do: 'creep'})">Find his creep speeds</button></div>
-      <div class="small" id="mapCreepNote" style="margin:4px 0 0;"></div>
-      <details id="mapCreepHand"><summary class="small">Set his creep speeds by hand</summary>
-        <div id="mapCreepGrid"><span class="small">% of the stick, at speed 0</span><span class="small">Ultra creep</span><span class="small">Creep</span><span>Turning</span><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_turn_ultra" aria-label="Turning, ultra creep, percent of the stick" onchange="mapCreepSet('turn', 'ultra', this)"><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_turn_creep" aria-label="Turning, creep, percent of the stick" onchange="mapCreepSet('turn', 'creep', this)"><span>Forward</span><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_forward_ultra" aria-label="Forward, ultra creep, percent of the stick" onchange="mapCreepSet('forward', 'ultra', this)"><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_forward_creep" aria-label="Forward, creep, percent of the stick" onchange="mapCreepSet('forward', 'creep', this)"><span>Backward</span><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_backward_ultra" aria-label="Backward, ultra creep, percent of the stick" onchange="mapCreepSet('backward', 'ultra', this)"><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_backward_creep" aria-label="Backward, creep, percent of the stick" onchange="mapCreepSet('backward', 'creep', this)"></div>
-        <div class="small" id="mapCreepErr" style="color:var(--bad, #ef4444);"></div>
-        <div class="small">Bold is set by hand, and stays until you empty the field. The rest is what he found, or the usual 25 and 35. To try one, say "turn right for 3 seconds" or "drive forward very slowly".</div>
-        <div class="row"><button class="mini" id="mapCreepReset" onclick="mapPost({action: 'creep', reset: true})">Use what he found</button></div>
-      </details>
-      <div class="small" style="margin:4px 0 8px;">For a good map: he turns very slowly without stopping, takes photos with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say "Twisty, look around".</div>
-      <div class="row" id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button></div>
-      <div class="small" id="mapGoNote" style="margin:4px 0 8px;"></div>
-      <div class="row"><button id="mapRebuild" onclick="mapPost({action: 'rebuild', do: mapState && mapState.stitch && mapState.stitch.building ? 'stop' : 'start'})">Put the photos together</button></div>
-      <div class="small" id="mapRebuildNote" style="margin:4px 0 8px;"></div>
-      <div class="row"><button id="mapRestitch" onclick="mapPost({action: 'restitch'})">Ask API to re-stitch</button><button id="mapPutBack" style="display:none;" onclick="mapPost({action: 'restitch', do: 'back'})">Put it back as it was</button></div>
-      <div class="small" id="mapRestitchNote" style="margin:4px 0 8px;"></div>
-      <div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
-      <div class="small" id="mapClose"></div>
-      <div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Measures all around him. By it he knows how he moves and lines up his map</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
-      <div class="setrow"><label>Motion sensor<span class="small" id="gyroNote"></span></label></div>
-      <div id="laserSet" style="display:none;">
-        <div class="setrow"><label>Where it sits on him</label><button class="mini" onclick="placeOpen(true, 'lidar')">Place it</button></div>
-      </div>
-      <div class="setcard" id="mapCard" style="display:none;"></div>
-      <div class="setcard" id="mapThings">
-        <div class="row" style="margin:0;"><strong style="flex:1;">Things on this map</strong><button class="mini" onclick="mapAdd()">Add a thing</button></div>
-        <div class="small" id="mapNone" style="display:none;">None yet. He names things when he stands, or you add them.</div>
-        <div id="mapList"></div>
-      </div>
-      <div class="setcard" id="mapMaps">
-        <div class="setrow"><label for="mapPickMap">Map he uses<span class="small" id="mapAbout"></span></label><select id="mapPickMap" onchange="mapOpen(this.value)"></select></div>
-        <div class="setrow"><label for="mapMapping">Mapping<span class="small">He adds what he sees while he moves, and names things when he stands. Only you begin a new map. Off: he only looks where he is</span></label><input type="checkbox" id="mapMapping" onchange="mapPost({action: 'map', do: 'mapping', on: this.checked})"></div>
-        <div id="mapAsk" style="display:none; margin-top:8px;"></div>
-        <div class="small" id="mapBetter" style="display:none;"></div>
-        <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="if (confirm('Forget everything on the map he uses now and start it over from where he stands?')) mapPost({action: 'clear'})">Start over</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
-        <div class="small" style="margin-top:8px;"><a href="/api/map/raw" download style="color:#8ab4f8;">Save the photos of this map as a file</a>. It holds all photos he took here, with whoever is on them, and what his sensors say right now. It goes only to this phone or computer.</div>
-        <div id="mapGone" style="display:none; margin-top:10px;"></div>
-      </div>
-      <div class="setcard" id="mapShare" style="display:none;">
-        <div class="setrow"><label for="mapShareOn">Share maps with your other robots<span class="small" id="mapShareNote"></span></label><input type="checkbox" id="mapShareOn" onchange="mapShareSet({on: this.checked})"></div>
-        <div class="small">Maps go to Robolink: landmarks, points, names of things and the floor from above. Photos stay on him, and no AI is asked. His name and password there are in the settings, under Robolink.</div>
-        <div id="mapWhere" style="display:none; margin-top:8px;"><button class="mini" id="mapWhereGo" onclick="mapPost({action: 'share', do: 'where'})">Ask the app&rsquo;s AI where he is</button>
-          <div class="small">Each press sends one photo and the names on your maps to the AI of your Base44 app, and uses its credits. He keeps the answer and doesn&rsquo;t ask about the same view again.</div>
-          <div id="mapGuess"></div></div>
-      </div>
-    </div>
-    <div id="simPanel">
-    <div class="small" style="margin-top:6px;">This is a simulator. Nothing here moves the real Twisty. Tap the floor or say where to go, and he finds his way around things.</div>
-    <div id="simNote" style="min-height:20px; margin-top:4px; font-size:14px;"></div>
-    <div class="row"><input id="simSay" maxlength="300" placeholder="go to the couch" autocomplete="off" onkeydown="if (event.key === 'Enter') simSay()"><button onclick="simSay()">Go</button></div>
-    <div id="simCtl">
-      <div class="stick" id="simStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
-      <div id="simArms">
-        <span class="small">Left arm</span><span class="small">Right arm</span>
-        <button class="hold" data-left="-1">&#9650;</button><button class="hold" data-right="1">&#9650;</button>
-        <button class="hold" data-left="1">&#9660;</button><button class="hold" data-right="-1">&#9660;</button>
-        <button class="stop" onclick="simPost({action: 'halt'})">Stop</button>
-      </div>
-      <div class="robotSlide"><label class="small" for="simDial">Speed <span id="simDialVal">5</span> of 14</label><input id="simDial" type="range" min="0" max="14" step="1" value="5" oninput="document.getElementById('simDialVal').innerText = this.value" onchange="simPost({action: 'dial', dial: +this.value})"></div>
-    </div>
-    <div class="setrow"><label for="simWorld">He practices in</label><select id="simWorld" onchange="simTrail = []; simPost(this.value.length > 20 ? {action: 'world', to: 'map', id: this.value} : {action: 'world', to: this.value})"><option value="room">a made-up room</option><option value="known">the map he uses</option></select></div>
-    <div id="simRoom"></div>
-    <div class="row" style="justify-content:flex-end;"><button class="mini" onclick="simTrail = []; simPost({action: 'reset'})">Back to the start</button></div>
-    </div>
-    <div class="setcard">
-      <strong>His measurements</strong>
-      <div class="small">Estimates come from your photo. Measure him and type the real numbers. Empty a field to go back to the estimate.</div>
-      <div class="setrow"><label for="simTow">Tow post is on him<span class="small">He keeps room for it behind him and when he turns</span></label><input type="checkbox" id="simTow" onchange="simPost({action: 'attach', on: this.checked})"></div>
-      <div class="setrow"><label>Cameras and sensors<span class="small">Where they sit on him and where they point</span></label><button class="mini good" onclick="placeOpen(true)">Place them</button></div>
-      <div id="simFields"></div>
+</div></details>
+<details class="fold" id="mapVirtual"><summary><strong>The simulated world</strong><button type="button" class="q" aria-label="What is this?" data-h="This Twisty has made-up cameras, laser scanner, motion sensor and wheels, and has to find his way as the real one does. He has a map and chats of his own. The real robot is not affected.">?</button><span class="sum"></span></summary><div class="in">
+<div class="setrow"><label for="vWorld">He is in</label><select id="vWorld" onchange="vPost({to: this.value})"></select></div>
+<div id="vRoom" style="display:none;"><div class="setrow"><label for="vW">Room, wide and long<span class="small">feet</span></label><input id="vW" type="number" step="any" style="flex:0 0 70px;" onchange="vSize()"><input id="vL" type="number" step="any" style="flex:0 0 70px;" onchange="vSize()"></div></div>
+<div class="small" id="vTruth"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini" onclick="vPost({action: 'reset'})">Back to the start</button></div>
+</div></details>
+<details class="fold" id="mapExact"><summary><strong>How exact it is</strong><span class="sum"></span></summary><div class="in">
+<div class="small" id="mapAbout"></div>
+<div class="small" id="mapTrip"></div>
+<div class="small" id="mapGrow"></div>
+<div class="small" id="mapClose"></div>
+</div></details>
+<details class="fold" id="mapWrong"><summary><strong>If it still looks crooked</strong><span class="sum"></span></summary><div class="in">
+<div class="row" style="margin:0;"><button id="mapRestitch" onclick="mapPost({action: 'restitch'})">Ask API to re-stitch</button><button type="button" class="q" id="mapRestitchHelp" aria-label="What is this?" data-h="">?</button></div>
+<div class="small">Try “Put the photos together” first. It costs nothing and is more exact.</div>
+</div></details>
+      <div class="links"><button class="link" onclick="openSet('setSensors')">Cameras and sensors</button></div>
     </div>
   </div>
   <div id="peoplePane">
@@ -759,114 +729,13 @@ body.help-open .wrap { display: none; }
       <input type="file" id="peopleFile" accept="image/*" multiple style="display:none;">
       <datalist id="peopleNames"></datalist>
     </div>
-    <div class="setcard">
-      <div class="setrow"><label for="peopleOn">Recognize faces<span class="small">Pictures and names stay on the robot</span></label><input type="checkbox" id="peopleOn" onchange="peopleDo({action: 'set', on: this.checked})"></div>
-      <div class="setrow"><label for="peopleAsk">Ask people he doesn't know for their name<span class="small">The question comes in the chat, with a picture. When this is off, they still show up here</span></label><input type="checkbox" id="peopleAsk" onchange="peopleDo({action: 'set', ask: this.checked})"></div>
-      <div class="small">He learns a face only from what you tell him here or in the chat, never from his own guesses.</div>
-    </div>
+    <div class="links"><button class="link" onclick="openSet('peopleSet')">Recognizing faces: settings</button></div>
   </div>
   <div id="settings">
-    <div class="setcard">
-      <strong>Voice</strong>
-      <div class="small" id="speechNone">Plug in a USB speakerphone or microphone, or a USB camera that has one, to talk to him.</div>
-      <div id="speechRow" style="display:none">
-        <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
-        <div class="setrow"><label for="speechWake">Wake word<span class="small">What he answers to</span></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
-        <div class="setrow"><label for="speechTake">Control phrase<span class="small">Say it after the wake word to give him control of the base</span></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
-        <div class="setrow"><label for="speechChat">Chat mode<span class="small">Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes</span></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
-        <div class="setrow"><label for="speechCheck">Check before sending<span class="small">What he hears waits in the text box until you press Send</span></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
-        <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
-      </div>
-      <div id="sayRow" style="display:none">
-        <div class="setrow"><label for="sayOn">Speak<span class="small" id="sayWhere"></span></label><input type="checkbox" id="sayOn" onchange="saySet({on: this.checked})"></div>
-        <div class="setrow" id="sayThrough" style="display:none"><label for="saySpeaker">Speaks through<span class="small">More than one is connected</span></label><select id="saySpeaker" onchange="saySet({speaker: this.value, test: sayReady})"></select></div>
-        <div class="setrow"><label for="sayVoice">His voice<span class="small" id="sayNote"></span></label><select id="sayVoice" onchange="saySet({voice: this.value, test: sayHere(this.value)})"></select></div>
-        <div class="setrow"><label for="sayManner">Manner</label><select id="sayManner" onchange="saySet({manner: this.value, test: sayReady})"><option value="calm">calm</option><option value="upbeat">upbeat</option><option value="happy">happy</option><option value="" disabled>my own mix</option></select></div>
-        <div class="setrow"><label for="sayPitch">Pitch<span class="small">Deeper to higher</span></label><input type="range" id="sayPitch" min="-4" max="8" step="1" onchange="saySet({pitch: +this.value, test: sayReady})"></div>
-        <div class="setrow"><label for="saySwing">Rise and fall<span class="small">Even to exaggerated</span></label><input type="range" id="saySwing" min="40" max="260" step="10" onchange="saySet({swing: +this.value, test: sayReady})"></div>
-        <div class="setrow"><label for="sayPace">Pace<span class="small">Slower to faster</span></label><input type="range" id="sayPace" min="60" max="160" step="1" onchange="saySet({pace: +this.value, test: sayReady})"></div>
-        <div class="setrow"><label for="sayVolume">How loud</label><input type="range" id="sayVolume" min="5" max="100" step="5" onchange="saySet({volume: +this.value, test: sayReady})"></div>
-        <div class="setrow"><label for="sayTyped">Also read out answers to typed messages</label><input type="checkbox" id="sayTyped" onchange="saySet({typed: this.checked})"></div>
-        <div class="row" style="justify-content:flex-end; align-items:center;"><span class="small" id="sayInfo" style="flex:1;"></span><button class="mini good" id="sayGet" onclick="saySet({get: true})">Get this voice</button><button class="mini" id="sayTest" onclick="saySet({test: true})">Let me hear it</button></div>
-        <div class="row" id="sayFault" style="display:none; justify-content:flex-end;"><button class="mini" onclick="saySet({fault: true})">Find the fault</button></div>
-        <details id="sayFacts" style="display:none"><summary>Details of the sound device</summary><pre class="small" id="sayFactsText" style="white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;"></pre></details>
-      </div>
-    </div>
-    <div class="setcard" id="wifiCard">
-      <strong>Wi-Fi</strong>
-      <div class="small" id="wifiNow" role="status"></div>
-      <div class="small" id="wifiName2" style="overflow-wrap:anywhere; margin-top:4px; user-select:text; -webkit-user-select:text;"></div>
-      <button class="mini good" id="wifiRestart" style="display:none; margin-top:6px;" onclick="reboot()">Restart TX1 now</button>
-      <div id="wifiList"></div>
-      <div style="margin-top:10px; font-size:13px; font-weight:600;">Add a network</div>
-      <div class="setrow"><label for="wifiName">Name<span class="small">Choose one in reach, or type one that he is to know for later</span></label><input id="wifiName" type="text" maxlength="32" list="wifiNear" autocomplete="off" autocapitalize="none" spellcheck="false"><datalist id="wifiNear"></datalist></div>
-      <div class="setrow"><label for="wifiKey">Key<span class="small">Leave it empty for an open network</span></label><input id="wifiKey" type="password" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
-      <div class="setrow"><label for="wifiShow">Show the key while I type</label><input type="checkbox" id="wifiShow" onchange="document.getElementById('wifiKey').type = this.checked ? 'text' : 'password'"></div>
-      <div class="setrow"><label for="wifiHidden">It hides its name</label><input type="checkbox" id="wifiHidden"></div>
-      <button class="mini good" id="wifiSave" onclick="wifiSave()">Save</button> <button class="mini" id="wifiLook" onclick="wifiAct({do: 'look'}, this)">Look for networks</button>
-      <div class="small" style="margin-top:8px;">Saving doesn't disconnect him. He joins a known network by himself when he has none. Saved keys are never shown again.</div>
-    </div>
-    <div class="setcard">
-      <div class="row" style="margin:0;"><strong style="flex:1;">When something went wrong</strong><a class="mini" href="/api/log" download style="color:#58a6ff;">Download his log</a></div>
-      <div class="small" id="aliveNote" style="overflow-wrap:anywhere; margin-top:4px;"></div>
-    </div>
-    <div class="setcard" id="linkCard">
-      <strong>Robolink</strong>
-      <div class="small" id="linkNow" role="status"></div>
-      <div class="setrow"><label for="linkOn">Reachable from Robolink<span class="small">He connects by himself every time he starts</span></label><input type="checkbox" id="linkOn" onchange="linkSet({on: this.checked})"></div>
-      <div class="setrow"><label for="linkApp">Address of the app</label><input id="linkApp" type="url" placeholder="https://..." autocomplete="off"></div>
-      <div class="setrow"><label for="linkId">His name<span class="small">Robolink lists him under it</span></label><input id="linkId" type="text" maxlength="40" autocomplete="off"></div>
-      <div class="setrow"><label for="linkPw">His password<span class="small">At least 8 characters. Whoever is signed in to Robolink and knows it can drive him</span></label><input id="linkPw" type="password" autocomplete="new-password"></div>
-      <button class="mini good" onclick="linkSave()">Save</button>
-      <div class="small" style="margin-top:8px;">Video, driving and this page reach Robolink through an encrypted tunnel of Cloudflare, which needs no account. Its program (38 MB) is fetched once. Nobody gets in without a pass from Robolink.</div>
-    </div>
-    <div class="setcard" id="padCard" style="display:none;">
-      <strong>Xbox controller</strong>
-      <div class="small" id="padNow"></div>
-      <div id="padList"></div>
-      <button class="mini" id="padMate" style="display:none;"></button>
-    </div>
-    <div class="setcard">
-      <strong>Camera</strong>
-      <div class="setrow"><label>Cameras and sensors<span class="small">Add one, or set where they sit on him</span></label><button class="mini good" onclick="placeOpen(true)">Place them</button></div>
-      <div class="setrow" id="cameraRow"><label for="cameraPick">Use</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
-      <div id="secondRows" style="display:none;">
-        <div class="setrow"><label for="secondPick">Second camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
-        <div class="setrow"><label for="secondBack">It looks backward<span class="small">Then he uses it to measure his moves and what is behind him. Untick it while it points anywhere else</span></label><input type="checkbox" id="secondBack" onchange="secondSet({points: this.checked ? 'back' : ''})"></div>
-        <div class="setrow"><label for="secondFlip">Turn its picture upside down</label><input type="checkbox" id="secondFlip" onchange="secondSet({flip: this.checked})"></div>
-      </div>
-    </div>
-    <div class="setcard">
-      <div class="row" style="margin:0; flex-wrap:wrap;"><strong style="flex:1;">Models</strong>
-        <button class="mini" id="apiKeysBtn" onclick="toggleKeys()">API keys</button></div>
-  <div class="chatdrawer keydrawer" id="keysPanel">
-    <div class="row" style="margin:2px 4px 6px 4px;">
-      <strong style="font-size:14px;">API keys</strong>
-      <span class="small" style="flex:1;">Saved on the TX1 (owner-only files). Keys are never shown again, only masked.</span>
-      <button class="mini" onclick="toggleKeys(false)">Close</button>
-    </div>
-    <div id="keysList"></div>
-  </div>
-  <div class="row" id="idxRow">
-    <label class="small" for="idx">Weight index</label>
-    <select id="idx" onchange="switchIndex()"></select>
-  </div>
-  <div class="row modelsel" id="apiModelRow">
-    <label class="small" for="apiModelSel">API model</label>
-    <select id="apiModelSel" onchange="onApiModelPick()"></select>
-    <input id="apiModelCustom" placeholder="custom model id" style="display:none" autocomplete="off">
-    <button class="mini" id="apiModelUse" style="display:none" onclick="saveCustomApiModel()">Use</button>
-    <span class="small" id="modelSelStatus"></span>
-  </div>
-  <details id="apiUse" ontoggle="if (this.open) apiUseLoad()"><summary class="small">When an API is asked, and what was sent</summary>
-    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Fix output, Fix model, Auto-fill in the review list, Label and train for the camera training set (it says how many requests first), or Ask to look around on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
-    <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
-    <div id="apiUseList"></div>
-  </details>
-    </div>
-  <div id="updatePanel">
-    <div class="row" style="margin:0; flex-wrap:wrap;">
-      <strong style="font-size:14px;">Software</strong>
+<div class="setcard" id="powerCard"><div class="row" style="margin:0; flex-wrap:wrap;"><button class="mini" id="sleepBtn" onclick="sleepSet(true)" title="Cameras off. He only trains and listens for the wake-up phrase.">Sleep</button><button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button><button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button><button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button><button type="button" class="q" aria-label="What is this?" data-h="Sleep: cameras off, he only trains and listens for the wake-up phrase. Restart robot: his software and the base controller, the TX1 stays on. Shut the TX1 down before you switch its power off.">?</button></div></div>
+<details class="fold" id="updatePanel"><summary><strong>Software</strong><span class="sum" id="updSum"></span></summary><div class="in">
+<div class="row" style="margin:0; flex-wrap:wrap;">
+      
       <button class="mini" id="updCheck" onclick="updateCheck()">Check for updates</button>
       <span class="small" id="updVersion"></span>
       <span class="small" id="updNew" style="color:#8cc4ff;"></span>
@@ -883,26 +752,146 @@ body.help-open .wrap { display: none; }
       <select id="baseBranch" onchange="updateBase()" style="flex:0 1 auto; min-width:0; max-width:100%;"></select>
       <span class="small" id="baseBranchNote"></span>
     </div>
-    <div class="row" style="margin:12px 0 0; flex-wrap:wrap;">
-      <button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button>
-      <button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button>
-      <button class="mini" id="sleepBtn" onclick="sleepSet(true)" title="Cameras off. He only trains and listens for the wake-up phrase.">Sleep</button>
-      <button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button>
-      <span class="small">Shut it down before you switch its power off.</span>
+</div></details>
+<details class="fold" id="setVoice"><summary><strong>Voice</strong><span class="sum" id="voiceSum"></span></summary><div class="in">
+<div class="small" id="speechNone">Plug in a USB speakerphone or microphone, or a USB camera that has one, to talk to him.</div>
+      <div id="speechRow" style="display:none">
+        <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
+        <div class="setrow"><label for="speechWake">Wake word <button type="button" class="q" aria-label="What is this?" data-h="What he answers to">?</button></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
+        <div class="setrow"><label for="speechTake">Control phrase <button type="button" class="q" aria-label="What is this?" data-h="Say it after the wake word to give him control of the base">?</button></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
+        <div class="setrow"><label for="speechChat">Chat mode <button type="button" class="q" aria-label="What is this?" data-h="Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes">?</button></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
+        <div class="setrow"><label for="speechCheck">Check before sending <button type="button" class="q" aria-label="What is this?" data-h="What he hears waits in the text box until you press Send">?</button></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
+        <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
+      </div>
+      <div id="sayRow" style="display:none">
+        <div class="setrow"><label for="sayOn">Speak<span class="small" id="sayWhere"></span></label><input type="checkbox" id="sayOn" onchange="saySet({on: this.checked})"></div>
+        <div class="setrow" id="sayThrough" style="display:none"><label for="saySpeaker">Speaks through <button type="button" class="q" aria-label="What is this?" data-h="More than one is connected">?</button></label><select id="saySpeaker" onchange="saySet({speaker: this.value, test: sayReady})"></select></div>
+        <div class="setrow"><label for="sayVoice">His voice<span class="small" id="sayNote"></span></label><select id="sayVoice" onchange="saySet({voice: this.value, test: sayHere(this.value)})"></select></div>
+        <div class="setrow"><label for="sayManner">Manner</label><select id="sayManner" onchange="saySet({manner: this.value, test: sayReady})"><option value="calm">calm</option><option value="upbeat">upbeat</option><option value="happy">happy</option><option value="" disabled>my own mix</option></select></div>
+        <div class="setrow"><label for="sayPitch">Pitch <button type="button" class="q" aria-label="What is this?" data-h="Deeper to higher">?</button></label><input type="range" id="sayPitch" min="-4" max="8" step="1" onchange="saySet({pitch: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="saySwing">Rise and fall <button type="button" class="q" aria-label="What is this?" data-h="Even to exaggerated">?</button></label><input type="range" id="saySwing" min="40" max="260" step="10" onchange="saySet({swing: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="sayPace">Pace <button type="button" class="q" aria-label="What is this?" data-h="Slower to faster">?</button></label><input type="range" id="sayPace" min="60" max="160" step="1" onchange="saySet({pace: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="sayVolume">How loud</label><input type="range" id="sayVolume" min="5" max="100" step="5" onchange="saySet({volume: +this.value, test: sayReady})"></div>
+        <div class="setrow"><label for="sayTyped">Also read out answers to typed messages</label><input type="checkbox" id="sayTyped" onchange="saySet({typed: this.checked})"></div>
+        <div class="row" style="justify-content:flex-end; align-items:center;"><span class="small" id="sayInfo" style="flex:1;"></span><button class="mini good" id="sayGet" onclick="saySet({get: true})">Get this voice</button><button class="mini" id="sayTest" onclick="saySet({test: true})">Let me hear it</button></div>
+        <div class="row" id="sayFault" style="display:none; justify-content:flex-end;"><button class="mini" onclick="saySet({fault: true})">Find the fault</button></div>
+        <details id="sayFacts" style="display:none"><summary>Details of the sound device</summary><pre class="small" id="sayFactsText" style="white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;"></pre></details>
+      </div>
+</div></details>
+<details class="fold" id="wifiCard"><summary><strong>Wi-Fi</strong><span class="sum" id="wifiSum"></span></summary><div class="in">
+<div class="small" id="wifiNow" role="status"></div>
+      <div class="small" id="wifiName2" style="overflow-wrap:anywhere; margin-top:4px; user-select:text; -webkit-user-select:text;"></div>
+      <button class="mini good" id="wifiRestart" style="display:none; margin-top:6px;" onclick="reboot()">Restart TX1 now</button>
+      <div id="wifiList"></div>
+      <div class="subhead">Add a network <button type="button" class="q" aria-label="What is this?" data-h="Saving doesn’t disconnect him. He joins a known network by himself when he has none. Saved keys are never shown again.">?</button></div>
+      <div class="setrow"><label for="wifiName">Name <button type="button" class="q" aria-label="What is this?" data-h="Choose one in reach, or type one that he is to know for later">?</button></label><input id="wifiName" type="text" maxlength="32" list="wifiNear" autocomplete="off" autocapitalize="none" spellcheck="false"><datalist id="wifiNear"></datalist></div>
+      <div class="setrow"><label for="wifiKey">Key <button type="button" class="q" aria-label="What is this?" data-h="Leave it empty for an open network">?</button></label><input id="wifiKey" type="password" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <div class="setrow"><label for="wifiShow">Show the key while I type</label><input type="checkbox" id="wifiShow" onchange="document.getElementById('wifiKey').type = this.checked ? 'text' : 'password'"></div>
+      <div class="setrow"><label for="wifiHidden">It hides its name</label><input type="checkbox" id="wifiHidden"></div>
+      <button class="mini good" id="wifiSave" onclick="wifiSave()">Save</button> <button class="mini" id="wifiLook" onclick="wifiAct({do: 'look'}, this)">Look for networks</button>
+</div></details>
+<details class="fold" id="linkCard"><summary><strong>Robolink</strong><button type="button" class="q" aria-label="What is this?" data-h="Video, driving and this page reach Robolink through an encrypted tunnel of Cloudflare, which needs no account. Its program (38 MB) is fetched once. Nobody gets in without a pass from Robolink.">?</button><span class="sum" id="linkSum"></span></summary><div class="in">
+<div class="small" id="linkNow" role="status"></div>
+      <div class="setrow"><label for="linkOn">Reachable from Robolink <button type="button" class="q" aria-label="What is this?" data-h="He connects by himself every time he starts">?</button></label><input type="checkbox" id="linkOn" onchange="linkSet({on: this.checked})"></div>
+      <div class="setrow"><label for="linkApp">Address of the app</label><input id="linkApp" type="url" placeholder="https://..." autocomplete="off"></div>
+      <div class="setrow"><label for="linkId">His name <button type="button" class="q" aria-label="What is this?" data-h="Robolink lists him under it">?</button></label><input id="linkId" type="text" maxlength="40" autocomplete="off"></div>
+      <div class="setrow"><label for="linkPw">His password <button type="button" class="q" aria-label="What is this?" data-h="At least 8 characters. Whoever is signed in to Robolink and knows it can drive him">?</button></label><input id="linkPw" type="password" autocomplete="new-password"></div>
+      <button class="mini good" onclick="linkSave()">Save</button>
+      
+    
+<div id="mapShare" style="display:none;">
+        <div class="setrow"><label for="mapShareOn">Share maps with your other robots <button type="button" class="q" aria-label="What is this?" data-h="Maps go to Robolink: landmarks, points, names of things and the floor from above. Photos stay on him, and no AI is asked.">?</button><span class="small" id="mapShareNote"></span></label><input type="checkbox" id="mapShareOn" onchange="mapShareSet({on: this.checked})"></div>
+        
+        <div id="mapWhere" style="display:none; margin-top:8px;"><button class="mini" id="mapWhereGo" onclick="mapPost({action: 'share', do: 'where'})">Ask the app&rsquo;s AI where he is</button><button type="button" class="q" aria-label="What is this?" data-h="Each press sends one photo and the names on your maps to the AI of your Base44 app, and uses its credits. He keeps the answer and doesn’t ask about the same view again.">?</button>
+          <div id="mapGuess"></div></div>
+      </div>
+</div></details>
+<details class="fold" id="setDrive"><summary><strong>Driving and arms</strong><span class="sum"></span></summary><div class="in">
+<div class="subhead">Arms <button type="button" class="q" aria-label="What is this?" data-h="How strongly the arms move. Down is lower, because the weight of the arm helps. Used by the arm buttons, Robolink, chat commands and the Xbox stick.">?</button></div>
+<div class="robotSlide">
+        <label class="small" for="robotArmPower">Arms up <span id="robotArmPct">50%</span></label>
+        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet({percent: +this.value})">
+      </div>
+<div class="robotSlide">
+        <label class="small" for="robotArmDown">Arms down <span id="robotArmDownPct">30%</span></label>
+        <input id="robotArmDown" type="range" min="10" max="100" step="10" value="30" oninput="robotArmDownShow(this.value, true)" onchange="robotArmPowerSet({down: +this.value})">
+      </div>
+<div class="small" id="robotArmOld" style="display:none">The Xbox stick still lowers the arms at full power. For that the Mega needs its newest firmware (Settings, Check for updates).</div>
+<div class="subhead">Creep speeds <button type="button" class="q" aria-label="What is this?" data-h="How far the stick is pushed at speed 0 when he goes very slowly. Bold is set by hand, and stays until you empty the field. The rest is what he found, or the usual 25 and 35. To try one, say “turn right for 3 seconds” or “drive forward very slowly”.">?</button></div>
+
+        <div id="mapCreepGrid"><span class="small">% of the stick, at speed 0</span><span class="small">Ultra creep</span><span class="small">Creep</span><span>Turning</span><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_turn_ultra" aria-label="Turning, ultra creep, percent of the stick" onchange="mapCreepSet('turn', 'ultra', this)"><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_turn_creep" aria-label="Turning, creep, percent of the stick" onchange="mapCreepSet('turn', 'creep', this)"><span>Forward</span><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_forward_ultra" aria-label="Forward, ultra creep, percent of the stick" onchange="mapCreepSet('forward', 'ultra', this)"><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_forward_creep" aria-label="Forward, creep, percent of the stick" onchange="mapCreepSet('forward', 'creep', this)"><span>Backward</span><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_backward_ultra" aria-label="Backward, ultra creep, percent of the stick" onchange="mapCreepSet('backward', 'ultra', this)"><input type="number" inputmode="numeric" min="1" max="100" step="1" id="creep_backward_creep" aria-label="Backward, creep, percent of the stick" onchange="mapCreepSet('backward', 'creep', this)"></div>
+        <div class="small" id="mapCreepErr" style="color:var(--bad, #ef4444);"></div>
+        
+        <div class="row" style="flex-wrap:wrap;"><button class="mini" id="mapCreep" onclick="mapPost({action: 'go', do: 'creep'})">Let him find them</button><button class="mini" id="mapCreepReset" onclick="mapPost({action: 'creep', reset: true})">Use what he found</button></div>
+      <div class="small" id="mapCreepNote" style="margin:4px 0 0;"></div>
+</div></details>
+<details class="fold" id="setSensors"><summary><strong>Cameras and sensors</strong><span class="sum"></span></summary><div class="in">
+<div class="row" style="margin:0 0 6px;"><button class="mini good" onclick="placeOpen(true)">Place them on him</button><button type="button" class="q" aria-label="What is this?" data-h="Add a camera or sensor, or set where each one sits on him and where it points.">?</button></div>
+<div class="setrow" id="cameraRow"><label for="cameraPick">Front camera</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
+<div id="secondRows" style="display:none;">
+        <div class="setrow"><label for="secondPick">Second camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
+        <div class="setrow"><label for="secondBack">It looks backward <button type="button" class="q" aria-label="What is this?" data-h="Then he uses it to measure his moves and what is behind him. Untick it while it points anywhere else">?</button></label><input type="checkbox" id="secondBack" onchange="secondSet({points: this.checked ? 'back' : ''})"></div>
+        <div class="setrow"><label for="secondFlip">Turn its picture upside down</label><input type="checkbox" id="secondFlip" onchange="secondSet({flip: this.checked})"></div>
+      </div>
+<div class="setrow"><label for="mapWatch">Measure his moves with the camera<span class="small" id="mapBy"></span></label><input type="checkbox" id="mapWatch" onchange="mapPost({action: 'watch', on: this.checked})"></div>
+<div class="setrow"><label for="laserOn">Laser scanner<span class="small" id="laserNote">Measures all around him. By it he knows how he moves and lines up his map</span></label><input type="checkbox" id="laserOn" onchange="mapPost({action: 'laser', on: this.checked})"></div>
+<div class="setrow"><label>Motion sensor<span class="small" id="gyroNote"></span></label></div>
+<div class="subhead">His measurements <button type="button" class="q" aria-label="What is this?" data-h="Measure him and type the real numbers. Empty a field to go back to the estimate.">?</button></div>
+<div class="setrow"><label for="simTow">Tow post is on him <button type="button" class="q" aria-label="What is this?" data-h="He keeps room for it behind him and when he turns">?</button></label><input type="checkbox" id="simTow" onchange="simPost({action: 'attach', on: this.checked})"></div>
+<div id="simFields"></div>
+</div></details>
+<details class="fold" id="padCard" style="display:none;"><summary><strong>Xbox controller</strong><span class="sum" id="padSum"></span></summary><div class="in">
+<div class="small" id="padNow"></div>
+      <div id="padList"></div>
+      <button class="mini" id="padMate" style="display:none;"></button>
+</div></details>
+<details class="fold" id="peopleSet"><summary><strong>Recognizing faces</strong><button type="button" class="q" aria-label="What is this?" data-h="He learns a face only from what you tell him, never from his own guesses.">?</button><span class="sum"></span></summary><div class="in">
+<div class="setrow"><label for="peopleOn">Recognize faces <button type="button" class="q" aria-label="What is this?" data-h="Pictures and names stay on the robot">?</button></label><input type="checkbox" id="peopleOn" onchange="peopleDo({action: 'set', on: this.checked})"></div>
+<div class="setrow"><label for="peopleAsk">Ask people he doesn't know for their name <button type="button" class="q" aria-label="What is this?" data-h="The question comes in the chat, with a picture. When this is off, they still show up here">?</button></label><input type="checkbox" id="peopleAsk" onchange="peopleDo({action: 'set', ask: this.checked})"></div>
+</div></details>
+<details class="fold" id="setApi"><summary><strong>AI and API keys</strong><span class="sum" id="apiSum"></span></summary><div class="in">
+<div class="row modelsel" id="apiModelRow">
+    <label class="small" for="apiModelSel">API model</label>
+    <select id="apiModelSel" onchange="onApiModelPick()"></select>
+    <input id="apiModelCustom" placeholder="custom model id" style="display:none" autocomplete="off">
+    <button class="mini" id="apiModelUse" style="display:none" onclick="saveCustomApiModel()">Use</button>
+    <span class="small" id="modelSelStatus"></span>
+  </div>
+<div class="row"><button class="mini" id="apiKeysBtn" onclick="toggleKeys()">API keys</button><button type="button" class="q" aria-label="What is this?" data-h="Keys are saved on the TX1 in files only he can read, and never shown again.">?</button></div>
+<div class="chatdrawer keydrawer" id="keysPanel">
+    <div class="row" style="margin:2px 4px 6px 4px;">
+      <strong style="font-size:14px;">API keys</strong>
+      <span class="small" style="flex:1;">Saved on the TX1 (owner-only files). Keys are never shown again, only masked.</span>
+      <button class="mini" onclick="toggleKeys(false)">Close</button>
     </div>
-    <div class="tmsection" id="memPanel">
-      <strong style="font-size:14px;">Memory of the TX1</strong>
-      <button class="mini" id="memLook" onclick="memLoad()">Look</button>
+    <div id="keysList"></div>
+  </div>
+<details id="apiUse" ontoggle="if (this.open) apiUseLoad()"><summary class="small">When an API is asked, and what was sent</summary>
+    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Or ask under a bad answer, Auto-fill in the review list, Label and train for the camera training set (it says how many requests first), or Ask to look around and Ask to re-stitch on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
+    <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
+    <div id="apiUseList"></div>
+  </details>
+</div></details>
+<details class="fold" id="setWrong"><summary><strong>When something goes wrong</strong><span class="sum"></span></summary><div class="in">
+<div class="row" style="margin:0;"><a class="mini" href="/api/log" download style="color:#58a6ff;">Download his log</a></div>
+<div class="small" id="aliveNote" style="overflow-wrap:anywhere; margin-top:4px;"></div>
+</div></details>
+<details class="fold" id="memPanel"><summary><strong>Memory of the TX1</strong><span class="sum"></span></summary><div class="in">
+<button class="mini" id="memLook" onclick="memLoad()">Look</button>
       <div class="small" id="memSum">Shows which programs take up memory and which of them he doesn't need.</div>
       <div id="memItems"></div>
       <div class="row" id="memDo" style="display:none; margin:8px 0; flex-wrap:wrap;"><button class="mini" id="memBtn" onclick="memApply()">Apply and restart TX1</button><span class="small">Ticked programs are off from then on. Untick one to get it back.</span></div>
       <div id="memRest"></div>
-    </div>
+</div></details>
+<details class="fold" id="setExpert"><summary><strong>For experts</strong><button type="button" class="q" aria-label="What is this?" data-h="What runs inside him: which model and which of his skills is loaded, and his object detector. You normally don’t need any of this.">?</button><span class="sum"></span></summary><div class="in">
+<div class="row" id="idxRow">
+    <label class="small" for="idx">Weight index</label>
+    <select id="idx" onchange="switchIndex()"></select>
   </div>
-  </div>
-  <div class="row" id="trainStrip" style="display:none; flex-wrap: wrap; padding: 6px 8px; border: 1px solid #8a6d1f; border-radius: 8px; background: #2a2414;">
-    <span class="small" id="trainStripText" style="color:#f0d27a; flex: 1;"></span>
-    <button class="mini bad" id="cancelTrainBtn" onclick="cancelTraining()">Cancel training</button>
+<div class="pills"><span class="pill" id="modelPill">model: ...</span><span class="pill" id="ovPill">overlays: 0</span><span class="pill" id="idxPill">index: ...</span>
+<button class="mini" id="clearOvBtn" onclick="clearOverlay()">Clear overlay</button><span class="pill" id="trtPill" title="On-demand TensorRT YOLOv5n detector">TRT: ...</span><button class="mini" id="detectBtn" onclick="runDetect()" title="Run the on-demand TensorRT detector on the live frame">Detect</button></div>
+<div class="small" id="detStatus"></div>
+</div></details>
   </div>
   <div id="chat"></div>
   <div id="voiceLine" class="small"><span class="bar"><span></span></span><span id="voiceText"></span>
@@ -913,22 +902,132 @@ body.help-open .wrap { display: none; }
     <button class="mini bad" id="speechBad" onclick="voiceWrong()" title="Not what I said. Clears it.">Wrong</button>
     <button class="mini good" id="speechFix" onclick="voiceFix()" title="Send the corrected text, and use it whenever he hears this again">Send and remember fix</button>
   </div>
-  <div class="chatdrawer" id="chatDrawer"><div id="chatList"></div></div>
+  <div class="chatdrawer" id="chatDrawer"><div class="row" style="margin:0 4px 6px;"><span class="pill" id="ctxPill">Context: 0 msgs</span><button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button><button type="button" class="q" aria-label="What is this?" data-h="How much of this chat he keeps in mind when he answers. Clear makes him forget it, the chat stays.">?</button></div><div id="chatList"></div></div>
   <div class="row" id="talkHead">
-    <span class="pill" id="ctxPill">Context: 0 msgs</span>
+    
     <button class="mini" id="chatsBtn" onclick="toggleChats()">Chats</button>
-    <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button>
-    <button class="mini" id="clearCtxBtn" onclick="clearContext()">Clear</button>
+    <button class="mini" id="newChatBtn" onclick="newChat()">New chat</button><button type="button" class="q" aria-label="What is this?" data-h="Send stays on the TX1. The Ask button sends your message, the recent conversation and usually a camera picture to the API you chose. So does a message that begins with /api, /grok, /claude, /openai, /gemini, /openrouter or /base44. What it answers becomes a lesson for him.">?</button>
+    
   </div>
   <div class="row" id="sendRow">
     <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
     <button onclick="send('local')">Send</button>
     <button class="grok apiask" id="askApiBtn" onclick="send('api')">Ask API</button>
   </div>
-  <div class="small">Send stays on the TX1. The Ask button (or a message that begins with /api, /grok, /claude, /openai, /gemini, /openrouter or /base44) sends your message, the recent conversation and usually a camera picture to that API.</div>
 </div>
 </div>
 <script>
+// ---- Parts that open and close (which ones are open is remembered), "?" bubbles, and long lists that show a few first.
+var FOLDS_KEY = 'folds';
+(function() {
+  var was = null;
+  try { was = JSON.parse(localStorage.getItem(FOLDS_KEY)); } catch (e) {}
+  [].forEach.call(document.querySelectorAll('.fold'), function(f) { if (was && was[f.id] !== undefined) f.open = was[f.id]; });
+  document.addEventListener('toggle', function(e) {
+    if (!e.target.id || !e.target.classList.contains('fold') || e.target.byItself) { e.target.byItself = false; return; }
+    was = was || {}; was[e.target.id] = e.target.open;
+    try { localStorage.setItem(FOLDS_KEY, JSON.stringify(was)); } catch (e2) {}
+  }, true);
+  var tip = document.createElement('div'), of = null, ofTop = 0;
+  tip.id = 'tip'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip);
+  function shut() { tip.style.display = 'none'; if (of) of.setAttribute('aria-expanded', 'false'); of = null; }
+  document.addEventListener('click', function(e) {
+    var b = e.target.classList && e.target.classList.contains('q') ? e.target : null, again = b && b === of;
+    if (tip.contains(e.target)) return;
+    shut();
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();       // in a heading it doesn't open or close the part, in a label it doesn't tick the box
+    if (again) return;
+    of = b; b.setAttribute('aria-expanded', 'true');
+    tip.innerText = b.getAttribute('data-h'); tip.style.display = 'block'; tip.style.left = tip.style.top = '0';
+    var at = b.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, y = at.bottom + 8;
+    if (y + h > window.innerHeight - 8) y = Math.max(8, at.top - h - 8);
+    tip.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, at.left + 10 - w / 2)) + 'px'; tip.style.top = y + 'px'; ofTop = at.top;
+  }, true);
+  document.addEventListener('scroll', function(e) { if (of && e.target !== tip && Math.abs(of.getBoundingClientRect().top - ofTop) > 12) shut(); }, true);       // not when only something above it grew a little
+  setInterval(function() { if (of && of.offsetParent === null) shut(); }, 500);
+  document.addEventListener('keydown', function(e) { if (e.key === 'Escape') shut(); });
+})();
+function helpDot(text) {
+  var b = document.createElement('button');
+  b.type = 'button'; b.className = 'q'; b.innerText = '?'; b.setAttribute('aria-label', 'What is this?'); b.setAttribute('data-h', text);
+  return b;
+}
+function sum(id, text) { var el = document.getElementById(id); if (el.innerText !== text) el.innerText = text; }
+// How many something is, in a heading: blue when it waits for a person.
+function count(id, n, ask) { sum(id, n ? String(n) : ''); document.getElementById(id).className = 'n' + (ask ? ' ask' : ''); }
+var listShown = {};
+function listCut(box, first) {
+  var rows = [].slice.call(box.children), show = listShown[box.id] || first;
+  rows.forEach(function(d, n) { d.style.display = n < show ? '' : 'none'; });
+  if (rows.length <= show) return;
+  var b = document.createElement('button');
+  b.type = 'button'; b.className = 'more'; b.innerText = 'Show more (' + (rows.length - show) + ')';
+  b.onclick = function() { listShown[box.id] = show + 20; box.removeChild(b); listCut(box, first); };
+  box.appendChild(b);
+}
+function shown(id) { var el = document.getElementById(id); return !!el && el.offsetParent !== null && !document.hidden && !agentStopped; }
+// Goes to a part of the settings and opens it.
+function openSet(id) {
+  if (trainPaneIsPhone()) setPhoneTab('settings'); else setDesktopTab('settings');
+  var f = document.getElementById(id), box = document.getElementById('settings');
+  f.open = true;
+  box.scrollTop += f.getBoundingClientRect().top - box.getBoundingClientRect().top;
+}
+// ---- What the picture area shows: '' the main camera, 'third' the one for faces, 'second' the other one, or 'map'.
+// On the Map tab it begins with the map. On the others it stays on what was chosen last.
+var VIEW_KEY = 'view', viewKept = '', viewTab = 'map', viewCam = '', viewReady = false, viewStream = null, viewWasMapTab = false;
+try { viewKept = localStorage.getItem(VIEW_KEY) || ''; } catch (e) {}
+function onMapTab() { return trainPaneIsPhone() ? phoneTabCurrent === 'sim' : / desk-tab-sim /.test(' ' + document.body.className + ' '); }
+function viewIs() { var v = onMapTab() ? viewTab : viewKept; return v === 'map' || camExtra.indexOf(v) >= 0 ? v : ''; }
+function viewSet(v) {
+  if (onMapTab()) viewTab = v; else { viewKept = v; try { localStorage.setItem(VIEW_KEY, v); } catch (e) {} }
+  if (v !== 'map') viewCam = v;
+  viewShow();
+}
+function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
+function viewGrow(on) {
+  var box = document.getElementById('view'), big = on === undefined ? !box.classList.contains('big') : on;
+  box.classList.toggle('big', big);
+  document.getElementById('viewBig').innerHTML = big ? '&#x2921;' : '&#x2922;';
+  document.getElementById('viewBig').setAttribute('aria-label', big ? 'Smaller picture' : 'Larger picture');
+}
+function viewShow() {
+  if (!viewReady) return;
+  var here = onMapTab();
+  if (here !== viewWasMapTab) {
+    viewWasMapTab = here;
+    if (here) viewTab = 'map';
+    else viewGrow(false);
+  }
+  var v = viewIs(), box = document.getElementById('viewPick'), names = [['', camExtra.length ? 'Front' : 'Camera']], phone = trainPaneIsPhone();
+  if (camExtra.indexOf('third') >= 0) names.push(['third', 'Face']);
+  if (camExtra.indexOf('second') >= 0) names.push(['second', simBehind ? 'Behind' : 'Second']);
+  names.push(['map', 'Map']);
+  if (box.getAttribute('data-is') !== JSON.stringify(names)) {
+    box.setAttribute('data-is', JSON.stringify(names)); box.innerHTML = '';
+    names.forEach(function(n) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'mini'; b.innerText = n[1]; b.setAttribute('data-v', n[0]); b.onclick = function() { viewSet(n[0]); };
+      box.appendChild(b);
+    });
+  }
+  [].forEach.call(box.children, function(b) { b.setAttribute('aria-pressed', b.getAttribute('data-v') === v ? 'true' : 'false'); });
+  document.getElementById('view').classList.toggle('map', v === 'map');
+  camSecond = v !== 'map' ? v : camExtra.indexOf(viewCam) >= 0 ? viewCam : '';
+  document.getElementById('overlay').style.display = camSecond ? 'none' : '';     // the marks belong to the main picture
+  marksShow();
+  var want = v === 'map' && phone ? 'none' : camSecond || 'main';
+  if (want !== viewStream) { viewStream = want; camShow(); }
+}
+var CAM_BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=';
+function camShow() {
+  if (viewStream === 'none') { camFarAt++; document.getElementById('cam').src = CAM_BLANK; }       // nobody sees it: the TX1 needn't send it
+  else camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
+}
+var marksN = 0;
+function marksShow() { document.getElementById('marksOff').style.display = marksN && !camSecond ? '' : 'none'; }
+
 var last = null;
 var manualIndex = "";
 var lastOverlaySig = "";
@@ -962,7 +1061,7 @@ var agentStopped = false;
       }
       return open[url].then(function(r) { return r.clone(); });
     }
-    return /^\/api\/robot\/(estop|clear_estop|arm|disarm|move|arms|halt|resume|wake)$/.test(url) ? within(4000, url, o) : real.call(window, url, o);
+    return /^(?:\/sim)?\/api\/robot\/(estop|clear_estop|arm|disarm|move|arms|halt|resume|wake)$/.test(url) ? within(4000, url, o) : real.call(window, url, o);
   };
 })();
 var refreshTimer = null;
@@ -1016,10 +1115,11 @@ function updateApiLabels() {
   var btn = document.getElementById('askApiBtn');
   var api = providerLabel(apiSel.provider) + ' (API)';
   if (btn) btn.innerText = 'Ask ' + api;
-  document.getElementById('mapGo').innerText = 'Ask ' + api + ' to look around';
+  document.getElementById('mapGo').innerText = 'Ask ' + api + ' what is here';
   document.getElementById('mapRestitch').innerText = 'Ask ' + api + ' to re-stitch';
-  document.getElementById('mapRestitchNote').innerText = 'For a map that came out crooked. Each press sends ' + providerLabel(apiSel.provider) + ' one request with up to 24 photos of this map, and where he believes he took them. It says which photos show the same spots. He measures each of those himself and uses only what holds. He keeps the answer and doesn\u2019t ask about the same photos again.';
-  document.getElementById('mapGoNote').innerText = 'Each press sends ' + providerLabel(apiSel.provider) + ' one request: a picture from his camera, plus one from the back camera if it works. He keeps how each named thing looks, so he knows it again later by himself. Everything else on this page is worked out on the TX1.';
+  document.getElementById('mapRestitchHelp').setAttribute('data-h', 'Each press sends ' + providerLabel(apiSel.provider) + ' one request with up to 24 photos of this map, and where he believes he took them. It says which photos show the same spots. He measures each of those himself and uses only what holds. He keeps the answer and doesn\u2019t ask about the same photos again.');
+  document.getElementById('mapGoHelp').setAttribute('data-h', 'It names the things around him and he puts them on the map. Each press sends ' + providerLabel(apiSel.provider) + ' one request: a picture from his camera, plus one from the back camera if it works. He keeps how each thing looks, so he knows it again later by himself. Everything else on this page is worked out on the TX1.');
+  sum('apiSum', providerLabel(apiSel.provider));
   var autos = document.querySelectorAll('.rqauto');
   for (var a = 0; a < autos.length; a++) {
     if (!autos[a].disabled) autos[a].innerText = 'Auto-fill with ' + api;
@@ -1178,6 +1278,7 @@ function renderOverlays(items) {
       drawTag(svg, it.x, it.y, it.label || "", col);
     }
   });
+  marksN = items.length; marksShow();
   var pill = document.getElementById("ovPill");
   if (pill) {
     pill.innerText = "overlays: " + items.length;
@@ -1273,23 +1374,13 @@ function secondShow(s) {
   document.getElementById('secondBack').checked = c.points === 'back';
   document.getElementById('secondFlip').checked = c.flip;
   camExtra = (s.third && s.third.live ? ['third'] : []).concat(c.live ? ['second'] : []);
-  document.getElementById('camSwap').style.display = camExtra.length ? '' : 'none';
-  if (camSecond && camExtra.indexOf(camSecond) < 0) camSwap('');
-  camLabel();
+  viewShow();
 }
 var simBehind = false;
 function secondSet(v) {
   document.getElementById('secondPick').blur();
   postJSON('/api/camera', {second: v}).then(function(res) { if (!res.ok) alert(res.error); }).catch(function(e) { alert('Could not change the camera: ' + e); })
     .then(function() { cameraSig = ''; simFieldSig = ''; cameraLoad(); });
-}
-function camNext() { var list = [''].concat(camExtra); return list[(list.indexOf(camSecond) + 1) % list.length]; }
-function camLabel() { var n = camNext(); document.getElementById('camSwap').innerText = n === 'third' ? 'Face camera' : n === 'second' ? (simBehind ? 'Look behind' : 'Second camera') : 'Main camera'; }
-function camSwap(to) {
-  camSecond = to == null ? camNext() : to;
-  camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
-  document.getElementById('overlay').style.display = camSecond ? 'none' : '';     // the marks belong to the main picture
-  camLabel();
 }
 function cameraChoose(id) {
   document.getElementById('cameraPick').blur();
@@ -1338,7 +1429,7 @@ function setContextPill(n) {
 function tmKind(j) {
   if (!j) return '';
   var k = j.kind || 'training';
-  if (k === 'fix_model') return 'Fix model' + (j.provider ? ' (' + providerLabel(j.provider) + ')' : '');
+  if (k === 'fix_model') return 'Answer put right' + (j.provider ? ' (' + providerLabel(j.provider) + ')' : '');
   if (k === 'web_learn') {
     return 'Web training';
   }
@@ -1447,13 +1538,14 @@ function renderTrainingMonitor(t) {
   pill.innerText = label;
   var jobTxt = document.getElementById('tmJob');
   if (j) {
-    jobTxt.innerText = tmKind(j) + ' \u00b7 index ' + (j.index || '-') + (!act && !queued.length ? ' \u00b7 last run' : '');
+    jobTxt.innerText = tmKind(j) + ' \u00b7 ' + (j.index || '-') + (!act && !queued.length ? ' \u00b7 last run' : '');
   } else {
     jobTxt.innerText = 'No training yet';
   }
   var cb = document.getElementById('tmCancelBtn');
   if (cb) cb.style.display = (act || queued.length) ? '' : 'none';
-  var grid = document.getElementById('tmGrid');
+  var grid = document.getElementById('tmGrid'), main = document.getElementById('tmMain');
+  document.getElementById('tmNumbers').style.display = j && !(act && !j.step) ? '' : 'none';
   if (j) {
     var passTxt = (j.pass_num != null) ? (' (Pass ' + j.pass_num + ')') : '';
     var accumTxt = (j.accum != null && Number(j.accum) > 1) ? (' \u00b7 \u00d7' + j.accum + ' samples/step') : '';
@@ -1465,12 +1557,13 @@ function renderTrainingMonitor(t) {
     var el = (j.elapsed_s != null) ? tmTime(j.elapsed_s) : '-';
     var early = act && !j.step;      // no training step yet: nothing to say about loss and so on
     var ex = j.exam ? tmCell('Test on drives he never saw', tmExam(j.exam)) : '';
-    grid.innerHTML = early ?
+    var tested = j.to_test ? tmCell('Tested', j.tested + ' of ' + j.to_test) : '';
+    main.innerHTML = early ?
       tmCell('Now', j.to_test ? 'Testing, not training yet' : 'Getting ready') +
-      (j.to_test ? tmCell('Tested', j.tested + ' of ' + j.to_test) : '') + ex +
-      tmCell('Working on this for', el) :
-      tmCell('Step', (j.step || 0) + '/' + (j.steps || '?') + passTxt + accumTxt) +
-      (j.to_test ? tmCell('Tested', j.tested + ' of ' + j.to_test) : '') +
+      tested + ex + tmCell('Working on this for', el) :
+      !act ? '' : tmCell('Step', (j.step || 0) + ' of ' + (j.steps || '?')) + tested + tmCell('Working on this for', el);
+    grid.innerHTML = early ? '' :
+      tmCell('Step', (j.step || 0) + '/' + (j.steps || '?') + passTxt + accumTxt) + tested +
       tmCell('Pass avg loss', passAvg) +
       tmCell('Sample loss', sample) + ex +
       tmCell('Grad norm', tmNum(j.grad_norm)) +
@@ -1479,7 +1572,7 @@ function renderTrainingMonitor(t) {
       tmCell('Data', tmDataLabel(j)) +
       tmCell('Avg / step', tmAvgStep(j));
   } else {
-    grid.innerHTML = '';
+    grid.innerHTML = main.innerHTML = '';
   }
   tmSpark(j ? j.loss_history : null);
   queueShow(t);
@@ -1488,43 +1581,6 @@ function renderTrainingMonitor(t) {
   TRAIN_PANE_STATUS = t;
   updateTrainPaneLabel();
 }
-function updateTrainStrip(t) {
-  var strip = document.getElementById('trainStrip');
-  var txt = document.getElementById('trainStripText');
-  if (!strip || !txt) return;
-  var act = t && t.active ? t.active : null;
-  var qlen = (t && t.queue_len) ? t.queue_len : 0;
-  var waiting = (!act && t && t.state === 'queued') ? t : null;
-  if (!act && !waiting && qlen === 0) {
-    if (t && t.state === 'canceled' && strip.getAttribute('data-show-cancel') === '1') {
-      strip.style.display = 'flex';
-      txt.innerText = 'Training canceled: ' + (t.kind || 'training') + ' on ' + (t.index || '-');
-      var cb = document.getElementById('cancelTrainBtn');
-      if (cb) cb.style.display = 'none';
-      return;
-    }
-    strip.style.display = 'none';
-    strip.removeAttribute('data-show-cancel');
-    return;
-  }
-  strip.style.display = 'flex';
-  var cb2 = document.getElementById('cancelTrainBtn');
-  if (cb2) { cb2.style.display = ''; cb2.disabled = false; }
-  var line = '';
-  var j = act || waiting;
-  if (j) {
-    var step = '';
-    if (j.steps) step = ', step ' + (j.step || 0) + '/' + j.steps;
-    var el = (j.elapsed_s != null && act) ? (', ' + tmTime(j.elapsed_s)) : '';
-    line = 'Training ' + (j.state || '') + ': ' + (j.kind || 'training') + ' on index ' + (j.index || '-') + step + el;
-    if (j.message) line += ' | ' + j.message;
-  }
-  if (qlen > 0) {
-    var names = (t.queued || []).map(function(q){ return (q.kind || 'job') + ' ' + (q.index || ''); }).join(', ');
-    line += (line ? ' ' : '') + '· ' + qlen + ' queued' + (names ? (' (' + names + ')') : '');
-  }
-  txt.innerText = line;
-}
 var IDLE_LEARN_ON = true;
 function renderIdleLearn(s) {
   var btn = document.getElementById('idleLearnBtn');
@@ -1532,6 +1588,7 @@ function renderIdleLearn(s) {
   IDLE_LEARN_ON = !!s.idle_auto_learn;
   btn.innerText = 'Idle learning: ' + (IDLE_LEARN_ON ? 'On' : 'Off');
   btn.className = IDLE_LEARN_ON ? 'mini ok' : 'mini';
+  sum('idleSum', IDLE_LEARN_ON ? 'On' : 'Off');
 }
 function toggleIdleLearn() {
   fetch('/api/learn/idle', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: !IDLE_LEARN_ON})})
@@ -1559,15 +1616,9 @@ function learnTopic() {
 }
 
 function cancelTraining() {
-  var cb = document.getElementById('cancelTrainBtn');
-  if (cb) { cb.disabled = true; cb.innerText = 'Canceling...'; }
-  postJSON('/api/train/cancel', {}).then(function(){
-    var strip = document.getElementById('trainStrip');
-    if (strip) strip.setAttribute('data-show-cancel', '1');
-    if (cb) { cb.innerText = 'Cancel training'; }
-    refresh();
-    setTimeout(function(){ var st = document.getElementById('trainStrip'); if (st) st.removeAttribute('data-show-cancel'); refresh(); }, 4000);
-  }).catch(function(){ if (cb) { cb.disabled = false; cb.innerText = 'Cancel training'; } });
+  var cb = document.getElementById('tmCancelBtn'), done = function() { cb.disabled = false; cb.innerText = 'Cancel training'; };
+  cb.disabled = true; cb.innerText = 'Canceling...';
+  postJSON('/api/train/cancel', {}).then(function() { done(); refresh(); }).catch(done);
 }
 function clearContext() {
   postJSON('/api/context/clear', {}).then(function(res) {
@@ -1598,7 +1649,6 @@ function refresh() {
     sleepShow(s.asleep);
     updateAuto(s.updates);
     if (s.context_messages != null) setContextPill(s.context_messages);
-    updateTrainStrip(s.training);
     renderTrainingMonitor(s.training);
     renderIdleLearn(s);
     var mp = document.getElementById('modelPill');
@@ -1809,7 +1859,8 @@ function lessonsLoad() {
       box.appendChild(d);
     });
     document.getElementById('lessonsBadBox').style.display = p.bad.length ? '' : 'none';
-    document.getElementById('lessonsBadN').innerText = '(' + p.bad.length + ')';
+    count('lessonsBadN', p.bad.length, true);
+    sum('lessonsShort', all.lessons ? 'knows ' + all.known + ' of ' + all.lessons : '');
     p.bad.forEach(function(b) {
       var d = document.createElement('div'), t = document.createElement('div'), no = document.createElement('button');
       d.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
@@ -1820,6 +1871,7 @@ function lessonsLoad() {
       row.insertBefore(no, row.lastChild);
       d.appendChild(t); d.appendChild(row); bad.appendChild(d);
     });
+    listCut(bad, 3);
   }).catch(function() {});
 }
 setInterval(lessonsLoad, 7000);
@@ -1828,32 +1880,28 @@ function showFixStrip(div, item) {
   var strip = document.createElement('div');
   strip.className = 'fixstrip';
   strip.appendChild(rightAnswer(item, null));
-  var note = document.createElement('span');
+  var note = document.createElement('span'), btn = document.createElement('button'), name = providerLabel(apiSel.provider), buttons = [btn];
   note.className = 'small';
-  note.innerText = 'Or have an API fix it. This sends your message, his answer and a camera picture:';
+  btn.className = 'mini grok';
+  btn.innerText = 'Or ask ' + name + ' (API)';
+  btn.onclick = function(){ runFix(apiSel.provider, item, strip, buttons, note); };
+  strip.appendChild(btn);
+  strip.appendChild(helpDot('Sends your message, his answer and a camera picture to ' + name + ' (' + apiSel.model + '), once. It gives the right answer and 6 to 10 lessons like it. He keeps them on his SSD and trains on them.'));
   strip.appendChild(note);
-  var buttons = [];
-  [['output', 'Fix output'], ['model', 'Fix model']].forEach(function(spec) {
-    var btn = document.createElement('button');
-    btn.className = 'mini grok';
-    btn.innerText = spec[1];
-    btn.onclick = function(){ runFix(spec[0], apiSel.provider, item, strip, buttons, note); };
-    buttons.push(btn);
-    strip.appendChild(btn);
-  });
-  var using = document.createElement('span');
-  using.className = 'fixusing';
-  using.innerText = 'API: ' + providerLabel(apiSel.provider) + ' (' + apiSel.model + ')';
-  strip.appendChild(using);
   div.appendChild(strip);
   div._strip = strip;
   document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
 }
-function pollTrain(jobId, mode, label, item, strip, buttons, note) {
+function pollTrain(jobId, label, item, strip, buttons, note) {
   if (agentStopped) return;
   fetch('/api/train/status?job=' + encodeURIComponent(jobId))
     .then(function(r){ return r.json(); })
     .then(function(st) {
+      if (st.right && !strip._right) {       // what he should have said, as soon as the API has answered
+        strip._right = document.createElement('div');
+        strip._right.style.cssText = 'flex:1 1 100%;'; strip._right.innerText = label + ': ' + st.right;
+        strip.insertBefore(strip._right, note);
+      }
       if (st.state === 'done') {
         buttons.forEach(function(x){ x.disabled = false; });
         chatDone();
@@ -1894,7 +1942,7 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
       } else {
         note.innerText = st.message || 'Training...';
       }
-      setTimeout(function(){ pollTrain(jobId, mode, label, item, strip, buttons, note); }, 1500);
+      setTimeout(function(){ pollTrain(jobId, label, item, strip, buttons, note); }, 1500);
     })
     .catch(function(e){
       buttons.forEach(function(x){ x.disabled = false; });
@@ -1903,14 +1951,14 @@ function pollTrain(jobId, mode, label, item, strip, buttons, note) {
       note.innerText = 'Training status failed: ' + e;
     });
 }
-function runFix(mode, provider, item, strip, buttons, note) {
+function runFix(provider, item, strip, buttons, note) {
   provider = apiSel.provider || provider;
   var label = providerLabel(provider);
   buttons.forEach(function(x){ x.disabled = true; });
   note.className = 'small';
-  note.innerText = 'Asking ' + label + (mode === 'output' ? ' to fix the output...' : ' to fix the model...');
+  note.innerText = 'Asking ' + label + '...';
   chatBusy++;
-  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index,
+  postJSON('/api/fix', {mode: 'model', provider: provider, prompt: item.prompt, response: item.response, index: item.index,
     message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });
@@ -1921,33 +1969,14 @@ function runFix(mode, provider, item, strip, buttons, note) {
         chatDone();
         return;
       }
-      if (mode === 'model' && res.async && res.job_id) {
+      if (res.async && res.job_id) {
         if (res.queued) note.innerText = res.message || ('Queued (#' + res.queue_position + ') — will run after current training finishes');
         refresh();
-        pollTrain(res.job_id, mode, label, item, strip, buttons, note);
+        pollTrain(res.job_id, label, item, strip, buttons, note);
         return;
       }
       chatDone();
-      note.innerText = mode === 'output' ? ('Fixed output from ' + label + ' saved for ' + res.index + (res.reused ? ' before. Nothing was sent' : '')) : ('Model fix from ' + label + ' applied to ' + res.index);
-      if (mode === 'output' && res.training) note.innerText += '. ' + res.training;
-      var m;
-      if (mode === 'output') {
-        m = addMsg('bot', res.reply || '');
-        m.className += ' fixmsg';
-        var meta = document.createElement('div');
-        meta.className = 'meta';
-        meta.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-') + ((res.overlays && res.overlays.length) ? (' | ' + res.overlays.length + ' overlay' + (res.overlays.length > 1 ? 's' : '')) : '');
-        m.appendChild(meta);
-        if (res.overlays && res.overlays.length) renderOverlays(res.overlays);
-        attachFeedback(m, {prompt: item.prompt, response: res.reply || '', index: res.index || item.index});
-      } else {
-        m = addMsg('bot', res.summary || 'Model updated.');
-        m.className += ' fixmsg';
-        var meta2 = document.createElement('div');
-        meta2.className = 'meta';
-        meta2.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-');
-        m.appendChild(meta2);
-      }
+      note.innerText = res.summary || 'Done.';
       refresh();
     })
     .catch(function(e){
@@ -1958,7 +1987,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
     });
 }
 function watchJobSaved(jobId) {
-  // Background job (e.g. Fix model) saves its result into the conversation when it ends;
+  // Background job (e.g. a right answer from an API) saves its result into the conversation when it ends;
   // the status poll then redraws the chat from the saved copy.
   if (agentStopped) return;
   fetch('/api/train/status?job=' + encodeURIComponent(jobId))
@@ -2176,7 +2205,7 @@ function relTime(ts) {
 (function() {
   var cam = document.getElementById('cam'), c = document.createElement('canvas'), last = '', same = 0;
   c.width = 64; c.height = 48;
-  var again = function() { if (agentStopped) return; last = ''; same = 0; if (!camFar) cam.src = '/video_feed?t=' + Date.now(); };
+  var again = function() { if (agentStopped) return; last = ''; same = 0; if (!camFar) camShow(); };
   setInterval(function() {
     if (document.hidden || agentStopped) return;
     var now = '';
@@ -2188,13 +2217,13 @@ function relTime(ts) {
         now = c.toDataURL();
       }
     } catch (e) { now = ''; }
-    same = now === last ? same + 1 : 0;
+    same = now === last && viewStream !== 'none' ? same + 1 : 0;
     last = now;
     if (same >= 4) again();
   }, 2000);
   // A tab in the background gives its video connection back, see fetch above.
   document.addEventListener('visibilitychange', function() {
-    if (document.hidden) cam.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA='; else again();
+    if (document.hidden) cam.src = CAM_BLANK; else again();
   });
 })();
 // The people he knows, see faces.py.
@@ -2377,7 +2406,7 @@ function peopleDraw() {
     d.appendChild(r); list.appendChild(d);
   });
 }
-setInterval(function() { if (!document.hidden && !agentStopped && document.getElementById('peopleCard').offsetParent !== null) peopleLoad(); }, 2000);
+setInterval(function() { if (!document.hidden && !agentStopped && (shown('peopleCard') || shown('peopleSet'))) peopleLoad(); }, 2000);
 // Software updates, see update.py.
 function updateShow(s) {
   document.getElementById('updVersion').innerText = s.version ? s.branch + ' \u00b7 ' + s.version : '';
@@ -2416,6 +2445,8 @@ function updateDot(n) {
     if (n) { el.setAttribute('data-dot', 'update'); el.title = 'A software update is available'; }
     else { el.removeAttribute('data-dot'); el.title = ''; }
   });
+  sum('updSum', n ? 'update available' : '');
+  if (n && !updSeen) { var f = document.getElementById('updatePanel'); if (!f.open) { f.byItself = true; f.open = true; } }
   document.getElementById('updNew').innerText = n ? 'Update available: ' + n + (n === 1 ? ' new change' : ' new changes') : '';
   document.getElementById('updCheck').classList.toggle('new', !!n);
 }
@@ -2552,6 +2583,7 @@ function csDraw() {
     : 'He takes pictures while you move him around, ' + cs.provider + ' describes them, and he learns from them.';
   if (!cs.busy && cs.message) note = 'Failed: ' + cs.message + ' ' + note;
   if (el('csNote').innerText !== note) el('csNote').innerText = note;
+  sum('csSum', cs.busy ? 'working' : cs.collecting ? 'taking pictures' : cs.new ? cs.new + ' new' : '');
   el('csResult').innerText = cs.result ? cs.result.text : '';
   el('csCollect').innerText = cs.collecting ? 'Stop taking pictures' : 'Take pictures';
   el('csCollect').disabled = cs.busy || (!cs.collecting && cs.new >= cs.goal);
@@ -2595,6 +2627,8 @@ function resultsLoad() {
       what.innerText = new Date(j.at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) + ', after ' + driveTime(j.seconds) + '. ' + j.text;
       row.appendChild(head); row.appendChild(what); box.appendChild(row);
     });
+    listCut(box, 5);
+    sum('resultSum', res.jobs.length ? 'last: ' + (looks[res.jobs[0].outcome] || looks.nothing)[0].toLowerCase() : 'nothing yet');
   }).catch(function() {});
 }
 setInterval(resultsLoad, 5000);
@@ -2666,7 +2700,7 @@ function studyDraw() {
   });
   var list = studySlices(), total = 0, used = 0, pie = document.getElementById('studyPie'), bars = document.getElementById('studyBars'), where = document.getElementById('studyWhere');
   list.forEach(function(o) { total += o.s; used += o.used; });
-  document.getElementById('studyNote').innerText = 'How long the TX1 computed on it. Getting ready and testing are not counted.' + (study.about ? ' Trainings from before this list was kept are included with their whole time.' : '');
+  if (!studyIn.length) sum('studySum', total ? studyTime(total) + (studyDays ? ' in ' + studyDays + ' days' : '') : '');
   where.innerText = '';
   if (studyIn.length) {
     var back = document.createElement('button');
@@ -2741,6 +2775,9 @@ function examLoad() {
     document.getElementById('examNote').innerText = res.busy ? 'The exam is in the queue.' : res.at ? 'Last looked at ' + new Date(res.at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) : 'He has not taken it yet.';
     box.innerHTML = '';
     res.parts.forEach(function(p, n) { box.appendChild(examPart(p, STUDY_COLORS[n])); });
+    var right = 0, asked = 0;
+    res.parts.forEach(function(p) { if (p.n) { right += p.right; asked += p.n; } });
+    sum('examSum', res.busy ? 'in the queue' : asked ? right + ' of ' + asked + ' right' : 'not taken yet');
     if (res.lessons.length) {
       var l = res.lessons, last = l[l.length - 1], d = examBox('What you taught him', 'Knows ' + last[1] + ' of ' + last[2] + ' lessons', 'These he practices, so this shows what he remembers, not how he does with something new.');
       if (l.length > 1) d.appendChild(examChart(l.map(function(r) { return [r[0], 100 * r[1] / r[2], r[1] + ' of ' + r[2]]; }), null, STUDY_COLORS[6]));
@@ -2753,7 +2790,9 @@ function examBox(name, big, text) {
   d.className = 'examPart';
   a.innerHTML = '<strong style="font-size:13px;"></strong> <span style="font-size:13px;"></span>';
   a.firstChild.innerText = name; a.lastChild.innerText = big;
-  b.className = 'small'; b.innerText = text;
+  a.style.cssText = 'display:flex; align-items:center; gap:8px;'; a.lastChild.style.flex = '1';
+  b.className = 'small'; b.innerText = big ? '' : text;
+  if (big && text) a.appendChild(helpDot(text));
   d.appendChild(a); d.appendChild(b);
   return d;
 }
@@ -2814,6 +2853,9 @@ function expertLoad() {
     if (!res.ok || sig === expertSig || box.contains(document.activeElement)) return;
     expertSig = sig; box.innerHTML = '';
     var words = {'new': 'not trained yet', learning: 'learning', expert: 'expert', careful: 'learning in smaller steps', full: 'needs other lessons'};
+    var n = {};
+    res.rows.forEach(function(e) { n[e.state] = (n[e.state] || 0) + 1; });
+    sum('expertSum', [n.expert ? n.expert + ' expert' : '', (n.learning || 0) + (n.careful || 0) ? (n.learning || 0) + (n.careful || 0) + ' learning' : ''].filter(Boolean).join(', '));
     res.rows.forEach(function(e) {
       var say = [];
       if (e.grade) say.push(e.grade.by.map(function(b) { return b[0] + ' ' + b[1] + ' of ' + b[2]; }).join(', ') + '.' + (e.grade.left ? ' Still to put right: ' + e.grade.left + '.' : ''));
@@ -2929,12 +2971,12 @@ function drivesDraw(drives) {
   });
   driveStop();
   [['new', 'drives', 'No new drives.'], ['done', 'drivesDone', 'Nothing yet.']].forEach(function(l) {
-    var box = document.getElementById(l[1]), mine = order.filter(function(d) { return d.list === l[0]; }), at = box.scrollTop;
+    var box = document.getElementById(l[1]), mine = order.filter(function(d) { return d.list === l[0]; });
     mine.reverse();                                    // newest first
-    document.getElementById(l[1] + 'N').innerText = mine.length ? '(' + mine.length + ')' : '';
+    count(l[1] + 'N', mine.length, l[0] === 'new');
     box.innerHTML = mine.length ? '' : '<div class="small">' + l[2] + '</div>';
     mine.forEach(function(d) { box.appendChild(driveRow(d)); });
-    box.scrollTop = at;
+    if (mine.length) listCut(box, 4);
   });
   drivesQueued = order.filter(function(d) { return d.list === 'queue'; });
   queueSig = '';
@@ -2950,7 +2992,7 @@ function queueShow(t) {
   var sig = JSON.stringify([act && [act.job_id, act.package], jobs.map(function(j) { return [j.job_id, j.package, note(j)]; }), drivesSig]);
   if (sig === queueSig) return;
   queueSig = sig;
-  var box = document.getElementById('tmQueue'), at = box.scrollTop, left = drivesQueued.slice();
+  var box = document.getElementById('tmQueue'), left = drivesQueued.slice();
   box.innerHTML = '';
   var add = function(j, i) {
     var d = null;
@@ -2997,9 +3039,9 @@ function queueShow(t) {
   if (act) add(act, -1);
   jobs.forEach(add);
   left.slice().forEach(function(d, n) { left = [d]; add({kind: 'drive_learn', 'package': [d.parts[0].id], waits: true}, jobs.length + n); });
-  document.getElementById('tmQueueN').innerText = box.children.length ? '(' + box.children.length + ')' : '';
+  count('tmQueueN', box.children.length);
   if (!box.children.length) box.innerHTML = '<div class="small">Nothing is queued.</div>';
-  box.scrollTop = at;
+  else listCut(box, 6);
 }
 function queuePost(o) {
   postJSON('/api/train/queue', o).then(function(res) {
@@ -3608,7 +3650,6 @@ function trainingPageLoad() {
   if (shown && !trainingWasShown) { loadCustomClasses(); drivesLoad(); csLoad(); }
   trainingWasShown = shown;
 }
-function fmtMB(b) { return ((b || 0) / (1024 * 1024)).toFixed(1) + ' MB'; }
 function reviewSourceLabel(src) {
   if (src === 'chat') return 'Chat';
   if (src === 'idle_camera') return 'Idle camera';
@@ -3624,7 +3665,9 @@ function renderReviewQueue(res) {
   var stats = document.getElementById('reviewStats');
   if (!list || !res) return;
   var items = res.items || [];
-  if (stats) stats.innerText = (res.count || 0) + ' / ' + (res.max_items || 20) + ' \u00b7 ' + fmtMB(res.total_bytes) + ' of ' + fmtMB(res.max_bytes);
+  count('reviewN', res.count, true);
+  if (stats) stats.innerText = res.count >= (res.max_items || 20) ? 'full, new ones push out others' : '';
+  document.getElementById('reviewClearBtn').style.display = res.count ? '' : 'none';
   var ids = {};
   items.forEach(function(it){ ids[it.id] = true; });
   // Keep cards whose textarea is being edited; rebuild otherwise.
@@ -3733,28 +3776,19 @@ function afterReviewChange() {
   loadReviewQueue();
   refresh();
 }
-var customClassesOpen = true;
-function toggleCustomClasses() {
-  customClassesOpen = !customClassesOpen;
-  var b = document.getElementById('customClassesBody');
-  var t = document.getElementById('customClassesToggle');
-  if (b) b.style.display = customClassesOpen ? '' : 'none';
-  if (t) t.innerText = customClassesOpen ? 'Hide' : 'Show';
-}
 function loadCustomClasses() {
   fetch('/api/custom-classes').then(function(r){ return r.json(); }).then(renderCustomClasses).catch(function(){});
 }
 function renderCustomClasses(res) {
   var list = document.getElementById('customClassesList');
-  var title = document.getElementById('customClassesTitle');
   if (!list || !res) return;
   var classes = res.classes || [];
-  if (title) title.innerText = 'Custom detector classes (' + classes.length + ')';
+  count('customClassesN', classes.length);
   while (list.firstChild) list.removeChild(list.firstChild);
   if (!classes.length) {
     var e = document.createElement('div');
     e.className = 'small ccempty';
-    e.innerText = 'No custom classes yet.';
+    e.innerText = 'None yet. Press Save & Train on a photo to review.';
     list.appendChild(e);
     return;
   }
@@ -3893,57 +3927,11 @@ function clearReviewQueue() {
     afterReviewChange();
   }).catch(function(){});
 }
-var TRAIN_PANE_KEY = 'tx1TrainMonitor';
 function trainPaneIsPhone() {
   return !!(window.matchMedia && window.matchMedia('(max-width: 719px)').matches);
 }
-function storedTrainPane() {
-  try {
-    var v = localStorage.getItem(TRAIN_PANE_KEY);
-    if (v === 'open' || v === 'closed') return v;
-  } catch (e) {}
-  return null;
-}
-function applyTrainPane(open) {
-  var mon = document.getElementById('trainMonitor');
-  if (!mon) return;
-  var collapsed = (' ' + mon.className + ' ').indexOf(' tm-collapsed ') >= 0;
-  if (open && collapsed) mon.className = (' ' + mon.className + ' ').replace(' tm-collapsed ', ' ').replace(/^\s+|\s+$/g, '');
-  if (!open && !collapsed) mon.className += ' tm-collapsed';
-  updateTrainPaneLabel();
-}
 var TRAIN_PANE_STATUS = null;
-function trainPaneProgress() {
-  var t = TRAIN_PANE_STATUS;
-  if (!t) return '';
-  var act = t.active || null;
-  if (act) {
-    if (act.steps) return ' (' + (act.step || 0) + '/' + act.steps + ')';
-    return ' (running)';
-  }
-  if ((t.queued || []).length) return ' (queued)';
-  return '';
-}
-// Labels describe visibility only (Show training / Hide training). This never starts, stops,
-// pauses, or disables training or idle learning; it only changes whether the card is displayed.
 function updateTrainPaneLabel() {
-  var open = trainPaneOpen();
-  var prog = trainPaneProgress();
-  var btn = document.getElementById('tmToggleBtn');
-  if (btn) {
-    btn.innerText = 'Hide training';
-    btn.setAttribute('aria-expanded', 'true');
-  }
-  var bar = document.getElementById('trainPaneBtn');
-  if (bar) {
-    bar.innerText = open ? 'Hide training' : ('Show training' + prog);
-    bar.setAttribute('aria-pressed', open ? 'true' : 'false');
-    bar.title = (open ? 'Hide' : 'Show') + ' the Training Monitor (does not stop training)';
-    var cls = (' ' + bar.className + ' ').replace(' on ', ' ').replace(' running ', ' ');
-    if (open) cls += 'on ';
-    if (prog) cls += 'running ';
-    bar.className = cls.replace(/^\s+|\s+$/g, '');
-  }
   // The tab always reads "Training". Its dot is green when idle, yellow in training, red when stopped.
   ['tabTraining', 'deskTabTraining'].forEach(function(id) {
     var el = document.getElementById(id), d = trainDot();
@@ -3960,24 +3948,7 @@ function trainDot() {
   if (t.active || waits) return 'training';
   return t.last_done && t.last_done.state !== 'done' ? 'stopped' : 'idle';
 }
-function trainPaneOpen() {
-  var mon = document.getElementById('trainMonitor');
-  return !mon || (' ' + mon.className + ' ').indexOf(' tm-collapsed ') < 0;
-}
-function toggleTrainMonitor() {
-  var open = !trainPaneOpen();
-  applyTrainPane(open);
-  try { localStorage.setItem(TRAIN_PANE_KEY, open ? 'open' : 'closed'); } catch (e) {}
-}
-function initTrainPane() {
-  var stored = storedTrainPane();
-  // No saved choice yet: open on desktop, collapsed on phones so the video and chat fill the screen.
-  applyTrainPane(stored === null ? !trainPaneIsPhone() : stored === 'open');
-}
-initTrainPane();
-window.addEventListener('resize', function() {
-  if (storedTrainPane() === null) applyTrainPane(!trainPaneIsPhone());
-});
+window.addEventListener('resize', function() { viewShow(); });
 
 // Phone tabs (Chat | Training | Controls | Settings). Switching tabs only changes what is displayed;
 // it never starts, stops, pauses, or disables training or idle learning.
@@ -4015,6 +3986,7 @@ function setPhoneTab(tab, save) {
     var chat = document.getElementById('chat');
     if (chat) chat.scrollTop = chat.scrollHeight;
   }
+  viewShow();
 }
 // Opening Chats lands on the Chat tab on phones and API keys on the Settings tab,
 // where those drawers are shown.
@@ -4032,7 +4004,7 @@ function phoneShowChatForDrawer() {
         if (name === 'toggleChats') wasOpen = !!drawerOpen;
         if (name === 'toggleKeys') wasOpen = !!keysOpen;
         var opening = (force === undefined) ? !wasOpen : !!force;
-        if (opening && name === 'toggleKeys') { setPhoneTab('settings', trainPaneIsPhone()); setDesktopTab('settings', !trainPaneIsPhone()); }
+        if (opening && name === 'toggleKeys') { setPhoneTab('settings', trainPaneIsPhone()); setDesktopTab('settings', !trainPaneIsPhone()); document.getElementById('setApi').open = true; }
         else if (opening) phoneShowChatForDrawer();
         return orig.apply(this, arguments);
       };
@@ -4047,12 +4019,12 @@ var DESK_TAB_KEY = 'tx1DesktopTab';
 function storedDesktopTab() {
   try {
     var v = localStorage.getItem(DESK_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setDesktopTab(tab, save) {
-  if (tab !== 'training' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   var b = document.body;
   var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-people ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
   b.className = (cls + 'desk-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
@@ -4074,6 +4046,7 @@ function setDesktopTab(tab, save) {
     var chat = document.getElementById('chat');
     if (chat) chat.scrollTop = chat.scrollHeight;
   }
+  viewShow();
 }
 
 // ---- Robot base ----
@@ -4093,11 +4066,13 @@ var ROBOT_HOLDS = '#robotPanel button.hold, #mapDrive button.hold';
 // The same controls as on the Controls tab, over his map.
 function mapDriveShow(on) {
   var box = document.getElementById('mapDrive'), btn = document.getElementById('mapDriveBtn');
-  if (on === undefined) on = box.style.display === 'none';
+  var byHand = on === undefined;
+  if (byHand) on = box.style.display === 'none';
   robotStopHold();
   box.style.display = on ? '' : 'none';
   btn.className = on ? 'mini on' : 'mini'; btn.innerText = on ? 'Hide controls' : 'Drive'; btn.setAttribute('aria-expanded', on ? 'true' : 'false');
   document.getElementById('simView').className = on ? 'drive' : '';
+  if (byHand && on) viewGrow(true);
   try { localStorage.setItem('mapDrive', on ? '1' : ''); } catch (e) {}
 }
 function robotPost(action, body) {
@@ -4280,6 +4255,7 @@ function padShow(p) {
     t.appendChild(n); t.appendChild(s); d.appendChild(t);
     list.appendChild(d);
   });
+  sum('padSum', p.mating ? 'pairing' : p.on ? 'on' + (p.battery ? ', ' + p.battery + '%' : '') : p.saved.length ? 'not connected' : 'not paired');
   mate.style.display = p.plugged && p.known && p.saved.length && !p.old ? '' : 'none';
   mate.disabled = padWork; mate.innerText = p.mating ? 'Cancel' : 'Pair a different controller';
   mate.onclick = function() { padPost({do: p.mating ? 'stop' : 'mate'}); };
@@ -4534,6 +4510,7 @@ function sayShow(v) {
     if (document.activeElement !== el) el.value = v[k.toLowerCase()];
   });
   document.getElementById('sayOn').checked = v.on;
+  sum('voiceSum', 'speaks: ' + (v.on ? 'on' : 'off'));
   document.getElementById('sayTyped').checked = v.typed;
   var vol = document.getElementById('sayVolume');
   if (document.activeElement !== vol) vol.value = v.volume;
@@ -4570,6 +4547,7 @@ function speechPoll() {
     teach.innerText = 'I said ' + s.wake.charAt(0).toUpperCase() + s.wake.slice(1);
     teach.title = 'He remembers what it sounded like, and acts on what you said';
     document.getElementById('speechLevel').firstChild.style.width = (s.level || 0) + '%';
+    sum('voiceSum', 'listens: ' + (s.on ? s.chat ? 'chat mode' : 'on' : 'off'));
     document.getElementById('speechInfo').innerText = !s.on ? '' : s.note || (s.heard ? '\u201c' + s.heard + '\u201d' : s.mic);
   }).catch(function() {});
 }
@@ -4578,45 +4556,29 @@ setInterval(robotPoll, 1000);
 
 setDesktopTab(storedDesktopTab(), false);
 // ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
-var simState = null, simShown = null, simTrail = [], simHolds = {}, simMode = 'follow', simBusy = false;
-var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 3.4}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', simMap = true, mapState = null, mapSel = null, mapDrag = null, mapSig = '', mapLayers = {}, mapWent = '';
-function simVisible() {
-  var el = document.getElementById('sim');
-  return !!el && el.offsetParent !== null && !document.hidden && !agentStopped;
-}
+var simState = null, simShown = null, simTrail = [], simMode = 'follow', simBusy = false;
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 4.6}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', mapState = null, mapSel = null, mapDrag = null, mapSig = '', mapLayers = {}, mapWent = '';
+function simSeen() { return shown('simView'); }
+function simVisible() { return simSeen() || shown('sim') || shown('settings'); }        // the settings show some of it too
 function simTake(st) {
   if (!st || !st.size) return;
   simState = st;
-  if (!simShown && !simMap) simShown = JSON.parse(JSON.stringify(st));
-  var world = document.getElementById('simWorld');
-  mapOptions(world, st.maps || [], 2);
-  if (document.activeElement !== world) world.value = st.which || st.world;
-  document.getElementById('simNote').innerText = st.error || st.note || '';
-  var dial = document.getElementById('simDial');
-  if (document.activeElement !== dial) { dial.value = st.dial; document.getElementById('simDialVal').innerText = st.dial; }
   document.getElementById('simTow').checked = st.size.tow;
   simFields(st.fields, st.size.tow);
-  document.getElementById('simRoom').style.display = st.world === 'known' ? 'none' : '';
 }
 function simPost(o) {
   return postJSON('/api/sim', o).then(function(st) { simTake(st); return st; }).catch(simOffline);
 }
-function simOffline() { document.getElementById('simNote').innerText = 'Could not reach the robot\u2019s computer.'; }
-function simSay() {
-  var box = document.getElementById('simSay');
-  if (!box.value.trim()) return;
-  simPost({action: 'say', text: box.value});
-  box.select();
-}
+function simOffline() {}
 // These are set where the sensors are placed.
 var PLACE_KEYS = ['camera', 'cam_ahead', 'cam_side', 'tilt', 'fov', 'yaw', 'lean', 'back_camera', 'back_off', 'back_side', 'back_tilt', 'back_fov', 'back_yaw', 'back_lean'];
 function simFields(fields, tow) {
-  var box = document.getElementById('simFields'), made = document.getElementById('simRoom'), sig = JSON.stringify(fields) + simBehind + tow;
-  if (sig === simFieldSig || box.contains(document.activeElement) || made.contains(document.activeElement)) return;
+  var box = document.getElementById('simFields'), sig = JSON.stringify(fields) + simBehind + tow;
+  if (sig === simFieldSig || box.contains(document.activeElement)) return;
   simFieldSig = sig;
-  box.innerHTML = made.innerHTML = '';
+  box.innerHTML = '';
   fields.forEach(function(f) {
-    if (PLACE_KEYS.indexOf(f.key) >= 0 || f.key.indexOf('back_') === 0 && !simBehind || f.key.indexOf('tow_') === 0 && !tow) return;
+    if (PLACE_KEYS.indexOf(f.key) >= 0 || f.key.indexOf('room_') === 0 || f.key.indexOf('back_') === 0 && !simBehind || f.key.indexOf('tow_') === 0 && !tow) return;
     var row = document.createElement('div'), label = document.createElement('label'), hint = document.createElement('span'), input = document.createElement('input');
     row.className = 'setrow';
     label.htmlFor = input.id = 'simField_' + f.key;
@@ -4632,31 +4594,16 @@ function simFields(fields, tow) {
       postJSON('/api/sim', {action: 'set', values: v}).then(function(st) { simFieldSig = ''; if (!st.ok) alert(st.error); simTake(st); }).catch(simOffline);
     };
     label.appendChild(hint); row.appendChild(label); row.appendChild(input);
-    (f.key.indexOf('room_') === 0 ? made : box).appendChild(row);      // the room is the simulator's, not his
+    box.appendChild(row);
   });
 }
 function simPoll() {
   clearTimeout(simTimer);
   if (!simVisible()) { simTimer = setTimeout(simPoll, 400); return; }
-  var body = null;
-  Object.keys(simHolds).forEach(function(id) {
-    body = body || {action: 'drive'};
-    if (simHolds[id].push) { body.forward = simHolds[id].push[0]; body.turn = simHolds[id].push[1]; return; }
-    ['forward', 'turn', 'left', 'right'].forEach(function(k) { var v = simHolds[id].getAttribute('data-' + k); if (v) body[k] = +v; });
-  });
-  if (simMap) {
-    fetch('/api/awareness').then(function(r) { return r.json(); }).then(mapTake, mapOffline).then(function() { simTimer = setTimeout(simPoll, mapState && (mapState.go && mapState.go.state === 'going' || Object.keys(robotHolds).length || mapState.moving) ? 200 : 500); });
-    if (!simState) simPost({});
-  } else (body ? postJSON('/api/sim', body) : fetch('/api/sim').then(function(r) { return r.json(); })).then(simTake, simOffline)
-    .then(function() { simTimer = setTimeout(simPoll, 100); });
-  if (!simBusy) { simBusy = true; requestAnimationFrame(simFrame); }
+  fetch('/api/awareness').then(function(r) { return r.json(); }).then(mapTake, mapOffline).then(function() { simTimer = setTimeout(simPoll, mapState && (mapState.go && mapState.go.state === 'going' || Object.keys(robotHolds).length || mapState.moving) ? 200 : simSeen() || shown('sim') ? 500 : 2000); });
+  if (!simState) simPost({});
+  if (!simBusy && simSeen()) { simBusy = true; requestAnimationFrame(simFrame); }
 }
-function simRelease(id) {
-  var had = Object.keys(simHolds).length;
-  if (id == null) { simHolds = {}; document.getElementById('simStick').letGo(); } else delete simHolds[id];
-  if (had && !Object.keys(simHolds).length) simPost({action: 'drive'});
-}
-
 // Small 4x4 matrices, column by column as WebGL wants them.
 function simMul(a, b) {
   var o = [], c, r;
@@ -4862,11 +4809,11 @@ function simTowPost(size) {
 // What stands around, the same way for the made-up room and for his map.
 function simThings(st) {
   var out = st.things.map(function(t) {
-    if (mapDrag && simMap && t.id === mapDrag.id) t = Object.assign({}, t, {x: mapDrag.x, y: mapDrag.y});
+    if (mapDrag && t.id === mapDrag.id) t = Object.assign({}, t, {x: mapDrag.x, y: mapDrag.y});
     var sure = t.sure == null || (t.told || []).length ? 1 : t.sure;
     return {name: t.name, x: t.x, y: t.y, z: t.z || 0, w: t.w, l: t.l, h: t.h, turn: t.turn || 0, alpha: t.name === 'the wall' ? 0.45 : sure >= 0.7 ? 1 : 0.25 + sure * 0.7};
   });
-  if (simMap) (st.walls || []).forEach(function(w) {
+  (st.walls || []).forEach(function(w) {
     var dx = w.x2 - w.x1, dy = w.y2 - w.y1;
     out.push({name: 'the wall', x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2, z: 0, w: Math.sqrt(dx * dx + dy * dy), l: 0.08, h: 2.3, turn: Math.atan2(-dy, dx), alpha: w.count > 1 ? 0.5 : 0.3});
   });
@@ -4946,21 +4893,29 @@ function simBuildRoom(st) {
   return {floor: floor.v, walls: walls, things: things, area: area};
 }
 // ---- His map (awareness.py): what he believes, with names to tap and drag.
-function simNow() { return simMap ? mapState : simState; }
-function simChoose(which) {
-  simMap = which === 'map';
-  simShown = null; simTrail = []; simBuilt = simDrawn = ''; mapDrag = null; simRelease(); simOrbit.dist = simMap ? 4.6 : 3.4;
-  [].forEach.call(document.querySelectorAll('#simWhich button'), function(b) { b.className = b.getAttribute('data-w') === which ? 'on' : ''; });
-  robotStopHold();
-  document.getElementById('mapDriveBtn').style.display = simMap ? '' : 'none';
-  if (!simMap) mapDriveShow(false);
-  document.getElementById('mapPanel').style.display = simMap ? '' : 'none';
-  document.getElementById('simPanel').style.display = simMap ? 'none' : '';
-  document.getElementById('mapTags').style.display = simMap ? '' : 'none';
-  document.getElementById('simEyes').innerText = simMap ? 'He expects' : 'His camera';
-  if (simMap && mapState) mapTake(mapState);
-  if (!simMap && simState) simTake(simState);
+function simNow() { return mapState; }
+// ---- The simulator is this same page for a made-up robot, at /sim/ (sim_mode.py). Which one a command is for is in the address.
+function simOn() { return document.body.hasAttribute('data-sim'); }
+function simGo() { if (typeof robotStopHold === 'function') robotStopHold(); location.href = simOn() ? '/' : '/sim/'; }
+function vTake(w) {
+  var pick = document.getElementById('vWorld'), sig = JSON.stringify(w.worlds), t = w.truth, room = w.room;
+  if (pick._sig !== sig) {
+    pick._sig = sig; pick.innerHTML = '';
+    (w.worlds || []).forEach(function(x) { var o = document.createElement('option'); o.value = x.id; o.innerText = x.id === 'room' ? x.name : 'Map: ' + x.name; pick.appendChild(o); });
+  }
+  if (document.activeElement !== pick) pick.value = w.world;
+  document.getElementById('vRoom').style.display = room ? '' : 'none';
+  if (room) [['vW', room.w], ['vL', room.l]].forEach(function(x) { var i = document.getElementById(x[0]); if (document.activeElement !== i) i.value = x[1]; });
+  document.getElementById('vTruth').innerText = w.error || (!t ? 'He is still starting.' : 'Where he believes he is differs from where he really is by ' + (Math.round(t.off * 100 / 2.54 * 10) / 10) + ' inches and ' + t.turned_off + '\u00b0.'
+    + (t.bumps ? ' He bumped into something ' + (t.bumps === 1 ? 'once' : t.bumps + ' times') + '.' : ''));
 }
+function vPost(o) { if (o.to) document.getElementById('vTruth').innerText = 'Changing the world. This takes about half a minute.'; return postJSON('/api/world', o).then(function(w) { vTake(w); if (o.to && w.ok !== false) setTimeout(function() { location.reload(); }, 800); }).catch(function() {}); }
+function vSize() { vPost({action: 'size', w: +document.getElementById('vW').value, l: +document.getElementById('vL').value}); }
+function vPoll() {
+  if (document.hidden || !shown('mapVirtual')) { setTimeout(vPoll, 1000); return; }
+  fetch('/api/world').then(function(r) { return r.json(); }).then(vTake).catch(function() {}).then(function() { setTimeout(vPoll, 1000); });
+}
+if (simOn()) { document.getElementById('simBtn').innerText = 'Leave sim'; document.title = 'Simulator'; setTimeout(vPoll, 500); }
 function mapOffline() { document.getElementById('mapNote').innerText = 'Could not reach the robot\u2019s computer.'; }
 function mapPost(o) { return postJSON('/api/awareness', o).then(function(st) { mapSig = ''; mapTake(st); return st; }).catch(mapOffline); }
 function mapCreepSet(kind, which, el) {
@@ -4988,9 +4943,7 @@ function mapRebuildTake(s) {
   var b = s.building;
   document.getElementById('mapRebuild').innerText = b ? 'Stop putting them together' : 'Put the photos together';
   document.getElementById('mapRebuild').disabled = !!(b && b.stop) || !!s.asking;
-  document.getElementById('mapRebuildNote').innerText = b ? (b.part ? Math.round(100 * b.part) + '%: he ' : '') + b.what + '. You can close the page. He pauses it while he moves.'
-    : 'Works out from the pictures alone where each one was taken and how his cameras see, and lays his map out by that. He does it himself, nothing is sent to an API. Best after he turned around once with both cameras. It takes a while.'
-      + (s.engine ? '' : ' The first time he fetches the program for it (310 MB).');
+  document.getElementById('mapRebuildNote').innerText = b ? (b.part ? Math.round(100 * b.part) + '%: he ' : '') + b.what + '. You can close the page. He pauses it while he moves.' : '';
 }
 
 function tripWords(st) {
@@ -5029,7 +4982,6 @@ function mapTake(st) {
   st.world = 'known'; st.arms = st.arms || {left: 14, right: 14}; st.roll = mapRoll(st);
   st.way = st.go ? st.go.way : [];
   mapState = st;
-  if (!simMap) return;
   mapTravel(st.go); mapMapsTake(st.stitch); mapShareTake(st.share);
   if (!simShown) simShown = JSON.parse(JSON.stringify(st));
   document.getElementById('mapTrip').innerText = tripWords(st);
@@ -5054,7 +5006,6 @@ function gyroTake(g) {
 function laserTake(l) {
   if (!l) return;
   document.getElementById('laserOn').checked = l.on;
-  document.getElementById('laserSet').style.display = l.on ? '' : 'none';
   document.getElementById('laserNote').innerText = !l.on ? 'Measures all around him. By it he knows how he moves and lines up his map' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach') + (l.tilt || l.lean ? ' \u00b7 tipped ' + Math.round(Math.sqrt(l.tilt * l.tilt + l.lean * l.lean)) + '\u00b0, which he allows for' : '') + (l.follows ? ' \u00b7 he goes by it' : l.doubted ? ' \u00b7 not used for now: it says that he stands while his cameras see him move' : ' \u00b7 not used yet: too little that he can go by'));
 }
 // ---- Going there, the maps he keeps, and what his sensors see.
@@ -5091,6 +5042,7 @@ function mapMapsTake(s) {
   document.getElementById('mapMapping').checked = s.mapping;
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
     s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' front camera, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
+  sum('mapMapsSum', mapTitle(mapNow()));
   mapAskTake(s);
   mapGoneTake(s);
   var b = document.getElementById('mapBetter');
@@ -5189,6 +5141,7 @@ function wifiTake(s) {
   if (!s.can && (s.networks || []).length) t += ' ' + (s.why || '');
   document.getElementById('wifiRestart').style.display = s.restart ? '' : 'none';
   document.getElementById('wifiNow').innerText = t;
+  sum('wifiSum', s.busy ? 'busy' : on ? on.ssid : s.cable ? 'cable' : 'not connected');
   var n = s.by_name;      // the same whatever address he gets
   document.getElementById('wifiName2').innerText = !n ? '' : 'By name, on the same Wi-Fi, whatever his address is:\nhttp://' + n.host + ':' + (location.port || 8888) + '\nssh ' + n.user + '@' + n.host + (n.soon ? '\nAfter Restart TX1: ' + n.soon : '') + '\nIt follows his name under Robolink.';
   document.getElementById('wifiSave').disabled = document.getElementById('wifiLook').disabled = !s.can || !!s.busy || wifiBusy;
@@ -5249,12 +5202,17 @@ function linkTake(s) {
   if (s.on && !bad && s.known && s.note) t += ' ' + s.note;
   if (s.mission) t += ' Mission: ' + s.mission.name + (s.mission.task ? ', on his way to ' + s.mission.task : s.mission.why ? ', ' + s.mission.why : '') + '.';
   document.getElementById('linkNow').innerText = t;
+  sum('linkSum', !s.app || !s.robot_id || !s.has_password ? 'not set up' : !s.on ? 'off' : bad ? 'problem' : !s.known ? 'connecting' : 'connected as ' + s.robot_id);
 }
 function linkLoad() {
   if (document.hidden || agentStopped || !document.getElementById('linkCard').offsetParent) return;
   fetch('/api/robolink').then(function(r) { return r.json(); }).then(linkTake).catch(function() {});
 }
 setInterval(linkLoad, 3000);
+// What comes into view is filled at once, not with the next round. Each of these looks for itself whether it can be seen.
+function loadNow() { setTimeout(function() { [cameraLoad, lessonsLoad, csLoad, resultsLoad, studyLoad, examLoad, expertLoad, methodLoad, drivesLoad, wifiLoad, linkLoad].forEach(function(f) { f(); }); }, 30); }
+document.addEventListener('toggle', function(e) { if (e.target.open) loadNow(); }, true);
+['phoneTabs', 'deskTabs'].forEach(function(id) { document.getElementById(id).addEventListener('click', loadNow); });
 function linkSet(what) {
   return postJSON('/api/robolink', what).then(function(s) { if (s.error) alert(s.error); else linkTake(s); return s; }).catch(function(e) { alert('Could not save that: ' + e); });
 }
@@ -5268,7 +5226,7 @@ var camFar = location.protocol === 'https:', camFarAt = 0;
 if (camFar) (function() {
   var plain = window.fetch.bind(window);
   window.fetch = function(url, how) {
-    if (typeof url !== 'string' || !how || how.method !== 'POST' || typeof how.body !== 'string' || !/^\/api\/(?!robot\/)[\w\/-]+$/.test(url)) return plain(url, how);
+    if (typeof url !== 'string' || !how || how.method !== 'POST' || typeof how.body !== 'string' || !/^(?:\/sim)?\/api\/(?!robot\/)[\w\/-]+$/.test(url)) return plain(url, how);
     function next(r) {
       if (r.status !== 202) return r;
       return r.json().then(function(j) { return again(j.job, 0); });
@@ -5299,7 +5257,6 @@ function camSource(url) {
     }).catch(function() { setTimeout(next, 1500); });
   })();
 }
-if (camFar) camSource('');
 
 function mapShareTake(s) {
   document.getElementById('mapShare').style.display = s ? '' : 'none';
@@ -5479,6 +5436,7 @@ function senseUpdate(st) {
 function mapRows(st) {
   var box = document.getElementById('mapList');
   box.innerHTML = '';
+  count('mapThingsN', st.things.length);
   document.getElementById('mapNone').style.display = st.things.length ? 'none' : '';
   st.things.forEach(function(t) {
     var b = document.createElement('button'), a = document.createElement('span'), c = document.createElement('span');
@@ -5543,10 +5501,7 @@ function mapCard() {
   line('Feet wide', feet(t.w), 'number', function(v) { set({w: v * foot}); });
   line('Feet deep', feet(t.l), 'number', function(v) { set({l: v * foot}); });
   line('Feet high', feet(t.h), 'number', function(v) { set({h: v * foot}); });
-  buttons([['Go there', function() { mapPost({action: 'go', do: 'plan', id: t.id}); }], ['Practice going there', function() {
-    var there = 'go to the ' + t.name;
-    simPost({action: 'world', to: 'known'}).then(function() { simChoose('sim'); return simPost({action: 'say', text: there}); });
-  }], ['That\u2019s right', function() { mapPost({action: 'right', id: t.id}); }], ['Not there', function() { mapPost({action: 'gone', id: t.id}); }],
+  buttons([['Go there', function() { mapPost({action: 'go', do: 'plan', id: t.id}); }], ['That\u2019s right', function() { mapPost({action: 'right', id: t.id}); }], ['Not there', function() { mapPost({action: 'gone', id: t.id}); }],
     ['Turn left', function() { set({turn: mapThing(t.id).turn - step}); }], ['Turn right', function() { set({turn: mapThing(t.id).turn + step}); }], shut]);
 }
 // The floor under a point of the page.
@@ -5559,7 +5514,7 @@ function mapFloor(e) {
 }
 function mapTags() {
   var box = document.getElementById('mapTags');
-  if (!simMap || !simGl || !simGl.eye) return;
+  if (!simGl || !simGl.eye) return;
   var m = simGl.eye.cam, W = simGl.canvas.clientWidth, H = simGl.canvas.clientHeight, taken = [[0, 4, 290], [0, 25, 290]], seen = {};
   var list = mapState.things.map(function(t) { return {id: t.id, name: t.name, x: t.x, y: t.y, z: t.z + t.h + 0.08, cls: t.told.length ? 'told' : t.sure < 0.6 ? 'maybe' : ''}; });
   if (simMode !== 'eyes') list.unshift({id: 'him', name: 'Twisty', x: simShown.x, y: simShown.y, z: mapState.size.height + 0.08, cls: 'him'});
@@ -5690,18 +5645,18 @@ function simPicture(mode, x, y, w, h) {
   gl.uniformMatrix4fv(simGl.un.cam, false, new Float32Array(cam));
   if (mode === simMode) simGl.eye = {cam: cam, at: eye, view: view, tan: [1 / lens[0], 1 / lens[5]]};
   simDrawMesh('floor', id);
-  if (simMap && mapLayer('floor')) senseDraw('floor', 'TRIANGLES', cam, id, 2, 1);
-  if (simMap && mapShaped()) {       // seen from behind a wall is left out, so that one can look into the room
+  if (mapLayer('floor')) senseDraw('floor', 'TRIANGLES', cam, id, 2, 1);
+  if (mapShaped()) {       // seen from behind a wall is left out, so that one can look into the room
     gl.enable(gl.CULL_FACE); senseDraw('shape', 'TRIANGLES', cam, id, 1, 1); senseDraw('fresh', 'TRIANGLES', cam, id, 1, 1); gl.disable(gl.CULL_FACE);
   }
-  if (simMap && mapLayer('dots')) senseDraw('dots', 'POINTS', cam, id, 0, 1, h * 0.035);
+  if (mapLayer('dots')) senseDraw('dots', 'POINTS', cam, id, 0, 1, h * 0.035);
   // A wall is left out when it would stand between the viewer and the room.
   [eye[1] < size.room_l, eye[1] > 0, eye[0] > 0, eye[0] < size.room_w].forEach(function(show, n) { if (show && mode !== 'top' && !simGl.open) simDrawMesh('wall' + n, id); });
-  var boxes = !simMap || mapBoxes();
+  var boxes = mapBoxes();
   if (boxes) simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
   gl.depthMask(false);
   simDrawMesh('trail', id, 0.8);
-  if (mode !== 'eyes') { if (simMap) gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 0.9); gl.enable(gl.DEPTH_TEST); }       // on his map, also through what is before it
+  if (mode !== 'eyes') { gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 0.9); gl.enable(gl.DEPTH_TEST); }       // on his map, also through what is before it
   var me = simMul(simMove(s.x, s.y, 0), simTurnZ(s.heading));
   simDrawMesh('shadow', me, 0.35);
   gl.depthMask(true);
@@ -5709,8 +5664,8 @@ function simPicture(mode, x, y, w, h) {
   if (mode !== 'eyes') simDrawMesh('head', me);
   simLimbs(me, s, size);
   gl.depthMask(false);        // see-through last
-  if (simMap && mode !== 'eyes') { simDrawMesh('laser', me, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
-  if (simMap && mode !== 'eyes' && mapLayer('cone')) ['front', 'back'].forEach(function(k) {
+  if (mode !== 'eyes') { simDrawMesh('laser', me, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
+  if (mode !== 'eyes' && mapLayer('cone')) ['front', 'back'].forEach(function(k) {
     var solid = (mapLayers.solid || 90) / 100;
     if (!simGl.sense || !simGl.sense.tex[k]) return;
     senseDraw(k + 'sides', 'TRIANGLES', cam, me, 0, 0.16 * solid); senseDraw(k + 'lines', 'LINES', cam, me, 0, 0.9);
@@ -5721,7 +5676,7 @@ function simPicture(mode, x, y, w, h) {
 }
 function simTurned(from, to, k) { var d = (to - from) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return from + d * k; }
 function simFrame() {
-  if (!simVisible()) { simBusy = false; return; }
+  if (!simSeen()) { simBusy = false; return; }
   requestAnimationFrame(simFrame);
   var st = simNow();
   if (!st || !simShown || simGl === false) return;
@@ -5729,8 +5684,8 @@ function simFrame() {
     simGl = simStart() || false;
     if (!simGl) { document.getElementById('simEyes').innerText = 'This browser can\u2019t draw 3D (no WebGL).'; return; }
   }
-  if (simMap) senseUpdate(st);
-  var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([simMap, st.world, st.size, simThings(st), st.world === 'known' ? [Math.round(st.x / 2), Math.round(st.y / 2)] : 0]);
+  senseUpdate(st);
+  var s = simShown, gl = simGl.gl, c = simGl.canvas, sig = JSON.stringify([st.world, st.size, simThings(st), st.world === 'known' ? [Math.round(st.x / 2), Math.round(st.y / 2)] : 0]);
   if (sig !== simBuilt) {
     simBuilt = sig; simWay = '';
     var r = simGl.robot = simBuildRobot(st.size), room = simBuildRoom(st), dark = new SimMesh(), f = st.size.axle, b = -st.size.back, w = st.size.width / 2;
@@ -5745,7 +5700,6 @@ function simFrame() {
     simPut('sight', see.v);
     dark.solid([[[-w * 0.8, f, 0.004], [w * 0.8, f, 0.004], [w, 0, 0.004], [w * 0.9, b, 0.004], [-w * 0.9, b, 0.004], [-w, 0, 0.004]]], [0, 0, 0]);
     simPut('shadow', dark.v);
-    if (!simMap) simTrail = [];
   }
   // The state comes about eight times a second. Glide towards it.
   var jump = Math.abs(st.x - s.x) + Math.abs(st.y - s.y) > 1.5, k = jump ? 1 : 0.22;
@@ -5765,7 +5719,7 @@ function simFrame() {
     simPut('trail', line.v);
     simDrawn = '';
   }
-  var close = simMap && st.near ? st.near : null, closeSig = JSON.stringify(close);
+  var close = st.near ? st.near : null, closeSig = JSON.stringify(close);
   if (closeSig !== simNear) {
     simNear = closeSig; simDrawn = '';
     var tiles = new SimMesh(), cn = close ? Math.cos(close.turn) : 1, sn = close ? Math.sin(close.turn) : 0;
@@ -5779,7 +5733,7 @@ function simFrame() {
     }
     simPut('near', tiles.v);
   }
-  var laser = simMap && st.laser ? st.laser.dots : [], seen = JSON.stringify(laser);
+  var laser = st.laser ? st.laser.dots : [], seen = JSON.stringify(laser);
   if (seen !== simLaser) {
     simLaser = seen; simDrawn = '';
     var posts = new SimMesh();
@@ -5816,13 +5770,6 @@ function simSetMode(mode) {
 (function() {
   [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.onclick = function() { simSetMode(b.getAttribute('data-v')); }; });
   simSetMode('follow');
-  stickMake(document.getElementById('simStick'), function(id, el) { simHolds[id] = el; }, simRelease);
-  [].forEach.call(document.querySelectorAll('#sim button.hold'), function(b) {
-    b.addEventListener('pointerdown', function(e) { e.preventDefault(); simHolds[e.pointerId] = b; });
-    b.addEventListener('contextmenu', function(e) { e.preventDefault(); });
-  });
-  ['pointerup', 'pointercancel'].forEach(function(ev) { window.addEventListener(ev, function(e) { if (simHolds[e.pointerId]) simRelease(e.pointerId); }); });
-  window.addEventListener('blur', function() { simRelease(); });
   // Drag to look around, pinch or use the wheel to come closer.
   var c = document.getElementById('simCanvas'), down = {};
   function zoom(k) { simOrbit.dist = Math.min(12, Math.max(1.2, simOrbit.dist * k)); }
@@ -5843,14 +5790,12 @@ function simSetMode(mode) {
     if (ev !== 'pointerup' || !tap || !simGl || !simGl.eye || simMode === 'eyes' || Math.abs(e.clientX - tap[0]) + Math.abs(e.clientY - tap[1]) > 8) return;
     var p = mapFloor(e);
     if (!p) return;
-    if (simMap) { if (!(mapState.go && mapState.go.state === 'going')) mapPost({action: 'go', do: 'plan', x: p[0], y: p[1]}); }      // on his way a slip of the finger must not send him elsewhere
-    else simPost({action: 'go', x: p[0], y: p[1]});
+    if (!(mapState.go && mapState.go.state === 'going')) mapPost({action: 'go', do: 'plan', x: p[0], y: p[1]});      // on his way a slip of the finger must not send him elsewhere
   }); });
   c.addEventListener('wheel', function(e) { e.preventDefault(); zoom(e.deltaY > 0 ? 1.1 : 0.9); }, {passive: false});
   c.addEventListener('webglcontextlost', function(e) { e.preventDefault(); });
   c.addEventListener('webglcontextrestored', function() { simGl = null; simBuilt = simDrawn = ''; });
-  [].forEach.call(document.querySelectorAll('#simWhich button'), function(b) { b.onclick = function() { simChoose(b.getAttribute('data-w')); }; });
-  simChoose('map');
+  viewShow();
 })();
 // ---- Where his cameras and sensors sit: a drawing of him from three sides, with a dot for each. sensors.py keeps it.
 var placeNow = null, placeSel = 'front', placeView = 'side', placeDraft = {}, placeGl = null, placeDrag = null, placeMsg = ['', false], placeTimer = null, placePicAt = 0, placeSig = '', placeSwung = {left: 14, right: 14};
@@ -6125,5 +6070,7 @@ simPoll();
 loadConversation(null);
 refresh();
 refreshTimer = setInterval(refresh, 1500);
+viewReady = true;
+viewShow();
 </script>
 </body></html>

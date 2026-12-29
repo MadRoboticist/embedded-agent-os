@@ -71,6 +71,7 @@ import study_log
 import robot_language
 import robot_service
 import seek
+import sim_mode
 import simulator
 import awareness
 import relief
@@ -202,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj), "application/json")
 
     def do_GET(self):
+        if re.match(r"/sim(?:[/?]|$)", self.path) and sim_mode.serve(self):
+            return
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             update.page_open(True)
@@ -222,6 +225,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/sim":
             self._json(simulator.request())
+            return
+        if path == "/api/world" and "virtual" in sys.modules:       # only in the simulator, see sim_mode.py
+            self._json(sys.modules["virtual"].request())
             return
         if path == "/api/sensors":
             self._json(sensors.SENSORS.request() if sensors.SENSORS else {"ok": False, "error": "He is still starting."})
@@ -443,13 +449,18 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
+        if re.match(r"/sim(?:[/?]|$)", self.path) and sim_mode.serve(self):
+            return
         path = self.path.split("?", 1)[0]
         data = _json_body(self)
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
         if path.startswith("/api/robot/"):
             self._robot(path[len("/api/robot/"):], data)
             return
-        if path == "/api/sim":              # a drawing on the page; never moves the robot
+        if path == "/api/world" and "virtual" in sys.modules:
+            self._json(sys.modules["virtual"].request(data))
+            return
+        if path == "/api/sim":              # his measurements; never moves the robot
             self._json(simulator.request(data))
             return
         if path == "/api/awareness":        # his map; "look" and "restitch" are the only things here that ask an API
@@ -1928,6 +1939,7 @@ def stop_everything(reset_base=False, stand_still=False):
         svc.stop_all(by_controls=True)
     speech.stop()
     voice.stop()
+    sim_mode.stop()
     robot_service.stop(reset_base)
     drive_to.stop()
     around.stop()
@@ -2144,6 +2156,7 @@ def _signal_shutdown(signum, frame):
         alive.stop()
         speech.stop()
         voice.stop()
+        sim_mode.stop()
         robot_service.stop()
         drive_to.stop()
         around.stop()
@@ -2931,6 +2944,48 @@ def stop_perception_loop(wait_s=2.0):
         pass
     return not (t is not None and t.is_alive())
 
+def start_senses(record=True):
+    """All that he senses and moves with, and what drives him by it. The simulator (virtual.py) starts the same, on made-up hardware."""
+    global VISION
+    # Python lets one thread at a time run and changes over every 5 ms. What asks for many short things of OpenCV or numpy, as the laser
+    # scanner's matching does, then waits that long each time, and his map comes late.
+    sys.setswitchinterval(0.001)
+    robot_service.start()
+    VISION = vision_detector.get_vision()
+    VISION.start()
+    if robot_service.SERVICE is not None and record:
+        drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg, lambda: VISION.camera_error)
+        drive_recorder.RECORDER.sensors = _sensors_now
+    second = vision_detector.get_second()
+    second.start()
+    third = vision_detector.get_third()
+    third.start()
+    awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
+                    lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
+    awareness.MAP.told = _wheels_since
+    for user in (robot_service.SERVICE, drive_recorder.RECORDER):
+        if user is not None:
+            user.steering = awareness.MAP.steering
+    drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
+    around.start(lambda: robot_service.SERVICE, lambda: awareness.MAP, _around_told)
+    seek.start(lambda: robot_service.SERVICE, _seek_look, _seek_told, lambda: drive_to.DRIVE._room(False), lambda: awareness.MAP, lambda: SEEK_WHY[0])
+
+
+def main_virtual():
+    """The robot of the simulator. It has no part in what belongs to the TX1: training, voice, Wi-Fi, Robolink, updates, power."""
+    global SERVER
+    weight_index.ensure_index()
+    try:
+        _load_history_from_store()
+    except Exception as e:
+        print("conversation store load failed: %s" % e)
+    start_senses(record=False)
+    sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
+    start_perception_loop()
+    SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    SERVER.serve_forever()
+
+
 def main():
     global VISION, SERVER
     weight_index.ensure_index()
@@ -2950,31 +3005,12 @@ def main():
         _load_history_from_store()
     except Exception as e:
         print("conversation store load failed: %s" % e)
-    robot_service.start()
-    VISION = vision_detector.get_vision()
-    VISION.start()
-    if robot_service.SERVICE is not None:
-        drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg, lambda: VISION.camera_error)
-        drive_recorder.RECORDER.sensors = _sensors_now
-    second = vision_detector.get_second()
-    second.start()
-    third = vision_detector.get_third()
-    third.start()
-    awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
-                    lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
-    awareness.MAP.told = _wheels_since
-    for user in (robot_service.SERVICE, drive_recorder.RECORDER):
-        if user is not None:
-            user.steering = awareness.MAP.steering
-    drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
-    around.start(lambda: robot_service.SERVICE, lambda: awareness.MAP, _around_told)
-    seek.start(lambda: robot_service.SERVICE, _seek_look, _seek_told, lambda: drive_to.DRIVE._room(False), lambda: awareness.MAP, lambda: SEEK_WHY[0])
+    start_senses()
     map_share.start(lambda: awareness.MAP, lambda: bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving()))
     robolink.start(PORT, _robolink_frame)
     wifi.WIFI.changed.append(robolink.moved)
     wifi.WIFI.name = lambda: map_share.settings()["robot_id"]
     wifi.WIFI.start()
-    simulator.practice_in(awareness.MAP.for_simulator, awareness.MAP.resting)
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
@@ -2987,6 +3023,7 @@ def main():
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
                  lambda: "front camera ok" if VISION.camera_ok else "front camera: %s" % (VISION.camera_error or "no picture")])
+    sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -3006,6 +3043,7 @@ def main():
         alive.stop()
         speech.stop()
         voice.stop()
+        sim_mode.stop()
         robot_service.stop()
         drive_to.stop()
         around.stop()

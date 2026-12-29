@@ -219,8 +219,8 @@ code, s = req("/api/status")
 check("api/status carries training", "training" in s and "queue_len" in s["training"], list(s.keys()))
 
 html = agent_server.HTML
-check("UI banner present", 'id="trainStrip"' in html and "Cancel training" in html and "/api/train/cancel" in html)
-check("UI shows queued count", "queued" in html and "updateTrainStrip" in html)
+check("UI can cancel", "Cancel training" in html and "/api/train/cancel" in html)
+check("UI shows queued count", "queued" in html)
 check("UI shows queued fix message", "will run after current training finishes" in html)
 check("UI Training Monitor in right column under desktop tabs", 'id="trainMonitor"' in html and html.index('<div class="right">') < html.index('id="deskTabs"') < html.index('id="trainMonitor"') < html.index('id="talkHead"'))
 check("UI monitor has sparkline and metrics", 'id="tmSpark"' in html and "Pass avg loss" in html and "Grad norm" in html and "renderTrainingMonitor" in html)

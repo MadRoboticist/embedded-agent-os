@@ -57,15 +57,13 @@ check("phone drawers keep their height", ".right .chatdrawer { flex: 0 0 auto;" 
 check("desktop side-by-side layout unchanged", "@media (min-width: 720px)" in style and "height: 100vh; overflow: hidden;" in style)
 
 # Training Monitor toggle
+import re as _re
+script = "".join(_re.findall(r"<script>(.*?)</script>", srv, _re.S))
+check("the page keeps to ES5: no let, const, arrows", script and not _re.search(r"(?m)^\s*(let|const) \w|=>", script))
 check("old Show/Hide training pill removed", 'id="trainPaneBtn"' not in srv)
 check("old Hide training header button removed", 'id="tmToggleBtn"' not in srv)
 check("Training Monitor body wrapper exists", 'id="tmBody"' in srv)
-check("collapsed class hides the whole Training Monitor card", "#trainMonitor.tm-collapsed { display: none !important; }" in style)
 
-# JS stays ES5-ish for old browsers: no arrows / let / const in the toggle code
-toggle_js = srv.split("var TRAIN_PANE_KEY", 1)[1].split("loadConversation(null);", 1)[0] if "var TRAIN_PANE_KEY" in srv else ""
-check("toggle JS present", bool(toggle_js))
-check("toggle JS avoids let/const/arrow", not re.search(r"\b(let|const)\b|=>", toggle_js))
 
 # auto-scroll targets the chat element, not the window
 check("new messages scroll the chat box", "chat.scrollTop = chat.scrollHeight;" in srv)
@@ -89,10 +87,8 @@ for tid in ("phoneTabs", "tabChat", "tabTraining", "tabControls", "tabPeople", "
 check("tab bar shown only on phones", ".phonetabs { display: none; }" in style and ".phonetabs { display: flex;" in mobile)
 check("phone tab remembered in localStorage", "localStorage.setItem(PHONE_TAB_KEY, tab)" in srv and "localStorage.getItem(PHONE_TAB_KEY)" in srv)
 check("phone defaults to Chat tab", "return 'chat';" in srv.split("function storedPhoneTab()", 1)[1].split("\n}", 1)[0])
-check("Chat tab hides status, pickers, monitor, and has the chat buttons above the input box", "body.phone-tab-chat .pills" in mobile and "body.phone-tab-chat #talkHead" not in mobile and "body.phone-tab-controls #talkHead" in mobile
-      and 0 < srv.index('id="chat"') < srv.index('id="talkHead"') < srv.index('id="sendRow"') and "reviewBtn" not in srv and "body.phone-tab-chat #idxRow" in mobile)
-check("yellow training banner hidden everywhere (Cancel lives in the Training tab)", "#trainStrip { display: none !important; }" in style)
-check("Training tab shows full monitor even if hidden on desktop", "body.phone-tab-training #trainMonitor.tm-collapsed { display: block !important;" in mobile)
+check("the chat buttons sit above the input box", "body.phone-tab-chat #talkHead" not in mobile and "body.phone-tab-controls #talkHead" in mobile
+      and 0 < srv.index('id="chat"') < srv.index('id="talkHead"') < srv.index('id="sendRow"') and "reviewBtn" not in srv)
 check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
 check("the Training tab only ever reads Training", not re.search(r"abTraining'\)\.innerText|innerText = 'Training' \+", srv) and "waitingBadge" not in srv)
 check("Controls tab hides chat and input", "body.phone-tab-controls #chat, body.phone-tab-controls #sendRow, body.phone-tab-controls #talkHead, body.phone-tab-controls .right > .chatdrawer { display: none !important; }" in mobile)
@@ -116,7 +112,7 @@ if m2:
 check("desktop tab bar styled in desktop media query", bool(desk))
 check("desktop tab bar hidden on phones by default", ".desktabs { display: none; }" in style)
 check("desktop Chat tab hides Training Monitor", "body.desk-tab-chat #trainMonitor { display: none !important; }" in desk)
-check("desktop Training tab shows monitor even if previously collapsed", "body.desk-tab-training #trainMonitor.tm-collapsed { display: block !important;" in desk)
+check("desktop Training tab shows the monitor", "body.desk-tab-training #trainMonitor { display: block !important;" in desk)
 check("desktop Training tab hides chat, toolbar, pickers", "body.desk-tab-training #chat" in desk and "body.desk-tab-training #talkHead" in desk and "body.desk-tab-training #sendRow" in desk)
 right_html = srv.split('<div class="right">', 1)[1]
 left_html = srv.split('<div class="left">', 1)[1].split('<div class="right">', 1)[0]

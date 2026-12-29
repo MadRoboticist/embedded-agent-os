@@ -420,6 +420,7 @@ class Rider(object):
         self._key, self._key_pose, self._way = None, self.pose, True
         self._taken, self._taken_at, self._new = self.pose, -99.0, False
         self._log = collections.deque(maxlen=60)                # (when, pose)
+        self._until = None                                      # up to when the others told how he moved since the last take(), see told()
         self.breaks, self._breaks, self.good = 0, 0, False
         self.own, self.heading, self.floor, self._sits = Own(), Heading(), Floor(), None
         self._last_key = None
@@ -670,14 +671,19 @@ class Rider(object):
         """(right, forward, turn, whether the way was seen, how exact that is) since the last call, from his place then. None while it isn't known."""
         with self._lock:
             whole, live = self.breaks == self._breaks, self.live()
+            fresh = self._new
             self._breaks, self._new = self.breaks, False
+            begin, self._until = self._begins(), None
             if not whole or not live:
                 self._taken = self.pose
                 return None                     # a part of it wasn't seen
+            self._taken = begin
             told = self._told()
             d = sub(self._taken, self.pose)
             if not (told and max(abs(told[0]), abs(told[1])) > 0) and math.hypot(d[0], d[1]) < REST_M and abs(d[2]) < REST_H:
                 return 0.0, 0.0, 0.0, True, EXACT
+            if not fresh:
+                return None                     # too late with the next one. That isn't the same as that he stands
             way = self._way and not self._slid
             if told and abs(told[0]) > 6 and abs(told[0]) > 2 * abs(told[1]) and math.hypot(d[0], d[1]) > 0.01:
                 # He can't go sideways, or the other way than he is told: then it isn't known yet how the scanner sits
@@ -685,26 +691,41 @@ class Rider(object):
             self._taken = self.pose
             return d + (way, EXACT)
 
-    def rel(self, at):
-        """How he stood at that time, from his place at the last take(), or None."""
+    def told(self, until):
+        """The last take() was not used, others told how he moved until then. So the next one must not tell that again."""
         with self._lock:
-            log, taken = list(self._log), self._taken
-            if not self.live() or not log or at < log[0][0] - 0.2:
-                return None
-        for (t0, p), (t1, q) in zip(log, log[1:]):
+            self._until = until
+
+    def _begins(self):
+        """His place from which the next take() counts."""
+        at = None if self._until is None else self._where(self._until)
+        return self._taken if at is None else at
+
+    def _where(self, at):
+        """How he stood at that time, or None."""
+        log = list(self._log)
+        if not log or at < log[0][0] - 0.2:
+            return None
+        for (t0, p), (t1, q) in zip(log[-2::-1], log[:0:-1]):
             if t0 <= at <= t1:
                 k = (at - t0) / (t1 - t0) if t1 > t0 else 0.0
                 d = sub(p, q)
-                return sub(taken, add(p, (d[0] * k, d[1] * k, d[2] * k)))
+                return add(p, (d[0] * k, d[1] * k, d[2] * k))
         if at < log[0][0]:
-            return sub(taken, log[0][1])
+            return log[0][1]
         k = min(0.3, at - log[-1][0])
-        return sub(taken, add(log[-1][1], tuple(v * k for v in self.speed)))
+        return add(log[-1][1], tuple(v * k for v in self.speed))
+
+    def rel(self, at):
+        """How he stood at that time, from his place at the last take(), or None."""
+        with self._lock:
+            then = self._where(at) if self.live() else None
+            return None if then is None else sub(self._begins(), then)
 
     def view(self):
         """(the newest scan, how he stood then, from his place at the last take()), or None."""
         with self._lock:
-            return (self.scan, sub(self._taken, self.pose)) if self.live() and self.scan is not None else None
+            return (self.scan, sub(self._begins(), self.pose)) if self.live() and self.scan is not None else None
 
     def rate(self):
         """Degrees a second to the right."""

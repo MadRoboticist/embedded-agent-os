@@ -3394,6 +3394,12 @@ def train_fix(got, prompt, bad_reply, image_jpeg=None, detections=None, job=None
     return result
 
 
+def right_answer(got, prompt):
+    """What he should have said to this, out of the lessons of ask_fix() or saved_fix(), or ""."""
+    ask = (prompt or "").strip().lower()
+    return next((p["reply"] for p in got.get("pairs") or [] if p["prompt"].strip().lower() == ask), "")
+
+
 def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
     """Queue a manual Fix model job on the high-priority queue. Never rejects it.
 
@@ -3416,6 +3422,7 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
                 got.update(ask_fix(provider, prompt, bad_reply, index_id, image_jpeg, detections, model))
         except Exception as e:
             got.update(ok=False, error="Fix model failed: %s" % e)
+        lora_trainer.update_job(job, right=right_answer(got, prompt))
         if job.get("state") == "queued":
             lora_trainer.update_job(job, message="%s answered: %d lessons saved. They train after the current training." % (_provider_label(provider), len(got["pairs"]))
                                     if got.get("ok") else str(got.get("error")))
@@ -3441,6 +3448,7 @@ def start_fix_model_job(provider, prompt, bad_reply, index_id=None, image_jpeg=N
     job, queued, pos = lora_trainer.submit_job(index_id, "fix_model", worker)
     job["provider"] = provider
     if got.get("ok"):
+        lora_trainer.update_job(job, right=right_answer(got, prompt))
         ready.set()
     else:
         t = threading.Thread(target=ask, args=(job,), name="fix-model-ask")

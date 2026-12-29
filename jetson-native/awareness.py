@@ -1826,6 +1826,11 @@ class Awareness(object):
         """The maps besides the one that he uses, if there is something on them."""
         return [dict((k, m[k]) for k in ("id", "name", "views", "things", "used")) for m in maps.every() if m["id"] != self.m["map"] and (m["things"] or m["views"])]
 
+    def all_maps(self):
+        """The one that he uses first, then the others that have something on them."""
+        name = next((m["name"] for m in maps.every() if m["id"] == self.m["map"]), "")
+        return ([{"id": self.m["map"], "name": name}] if self.m["map"] and (self.m["things"] or self.m["walls"]) else []) + self.resting()
+
     def for_simulator(self, i=None):
         """(things, pose) to practice in: what stands in his way, walls as thin things. i: of a map that rests."""
         if i and i != self.m["map"]:
@@ -1919,13 +1924,16 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic):
         laser = rider.take()
         if laser is not None and rider.contradicts(laser, got):
             laser = None
+        news = [e.newest() for e in eyes_] if got is not None else []
+        until = max([n[1] for n in news if n] or [clock()])     # the moment of that picture
+        if laser is None:
+            rider.told(until)                   # else it would tell the same once more when it is back
         if felt is None:
             return laser if laser is not None else got
         if laser is not None:
             felt.mark(rider.at)
             return laser if laser[3] or got is None or not got[3] else got[:2] + (laser[2], True, (None, laser[4][1]))
-        news = [e.newest() for e in eyes_] if got is not None else []
-        turn = felt.take(max([n[1] for n in news if n] or [clock()]))       # to the moment of that picture
+        turn = felt.take(until)
         if turn is None:
             return got
         return (got[:2] + (turn, got[3]) if got is not None else (0.0, 0.0, turn, False)) + ((None, felt.exact()),)

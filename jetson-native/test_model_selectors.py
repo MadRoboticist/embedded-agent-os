@@ -329,7 +329,7 @@ try:
     check("UI sends selected provider with chat and fix", "provider: askApi ? apiSel.provider : null" in html
           and "provider: provider, prompt: item.prompt" in html)
     check("UI shows model badge", "function modelMeta" in html and html.count("modelMeta(res)") >= 3)
-    check("UI keeps layout pieces", all(x in html for x in ['id="askApiBtn"', "'Fix output'", "'Fix model'",
+    check("UI keeps layout pieces", all(x in html for x in ['id="askApiBtn"', "' (API)'",
                                                             'id="overlay"', "Good"]))
 
     # ---- Python 3.6 AST
