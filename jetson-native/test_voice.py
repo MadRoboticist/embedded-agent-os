@@ -270,12 +270,23 @@ check("which nothing covers up", "heard" in v.tested)
 seen_alone, old_play = [], v._player
 v._player = lambda *a: seen_alone.append(v.alone) or old_play(*a)
 check("he looks for the fault", v.configure({"fault": True})["ok"] and wait(lambda: v.tested.startswith("Done"), 20), v.tested)
-check("in four ways, the last three without the microphone", seen_alone == [False, True, True, True] and [p.how for p in Player.all[-4:]] == [(48000, 1), (48000, 1), (44100, 2), (48000, 2)], seen_alone)
-check("the microphone comes back, and he tells what he saw", not v.alone and "4. microphone let go" in v.state()["facts"] and v.state()["facts"].count("no error") == 4, v.facts)
+check("in four ways, with all microphones let go", seen_alone == [True] * 4 and [p.how for p in Player.all[-4:]] == [(48000, 1), (44100, 2), (48000, 2), (48000, 2)], seen_alone)
+check("the microphone comes back, and he tells what he saw", not v.alone and "4. stereo, while" in v.state()["facts"] and v.state()["facts"].count("no error") == 4, v.facts)
 check("n beeps", len(voice.beeps(3, 48000, 2)) > len(voice.beeps(2, 48000, 2)) and len(voice.beeps(1, 48000, 2)) == 2 * len(voice.beeps(1, 48000, 1)))
 v._moving = lambda: True
 check("not while he moves", not v.configure({"fault": True})["ok"])
 v._moving, v._player = (lambda: False), old_play
+usb = tempfile.mkdtemp()
+hub = usb + "/devices/1-3/1-3.1"
+os.makedirs(hub + "/1-3.1:1.0/sound/card3")
+os.makedirs(usb + "/class/card3")
+os.symlink(hub + "/1-3.1:1.0", usb + "/class/card3/device")
+for d, own in ((hub, "80"), (usb + "/devices/1-3", "e0")):
+    for file, text in (("idVendor", "1235"), ("idProduct", "0001"), ("bmAttributes", own), ("product", "Thing")):
+        with open(d + "/" + file, "w") as f:
+            f.write(text + "\n")
+way = voice.usb_way("plughw:3,0", usb + "/class").split("\n")
+check("the way to it over the hubs, and their power", len(way) == 2 and "1-3.1 1235:0001" in way[0] and "power from USB" in way[0] and "its own power" in way[1], way)
 rs = np.random.RandomState(3)
 def room(n, loud, noise, delay=0.7, hz=16000):
     """What the camera's microphone gets of n beeps: quieter, with an echo, in a noisy room."""
@@ -290,9 +301,9 @@ check("and not where there are none", not any(voice.heard(room(0, 0, 300, 1.0 + 
 check("the number counts", not any(voice.heard(room(m, 4000, 200), n) for n in (1, 2, 3, 4) for m in (1, 2, 3, 4) if m != n), [(m, n) for n in (1, 2, 3, 4) for m in (1, 2, 3, 4) if m != n and voice.heard(room(m, 4000, 200), n)])
 check("a dead microphone proves nothing", voice.heard(b"\0" * 64000, 2) is None)
 class Ear(object):
-    """The camera's microphone: the beeps only get to it once the speakerphone's own microphone is let go."""
+    """The camera's microphone: it misses the first beep."""
     def __init__(self, device):
-        self.data = room(len(ears) + 1, 5000 if v.alone else 0, 200)
+        self.data = room(min(4, len(ears) + 1), 5000 if ears else 0, 200)
         ears.append(device)
         self.stdout, self.stderr = io.BytesIO(self.data), io.BytesIO(b"")
     def terminate(self):
@@ -300,8 +311,8 @@ class Ear(object):
     kill = wait = terminate
 ears, old_mics, old_open = [], speech.mics, speech.open_mic
 speech.mics, speech.open_mic = (lambda: [v.speaker, ("plughw:5,0", "HD Webcam")]), Ear
-check("the camera's microphone listens", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 25) and ears == ["plughw:5,0"] * 4, (v.tested, ears))
-check("and tells which way works", "HD Webcam heard number 2, 3, 4, but not 1" in v.tested, v.tested)
+check("the camera's microphone listens", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 25) and ears == ["plughw:5,0"] * 4 + [v.speaker[0]], (v.tested, ears))
+check("and tells which way works", "HD Webcam heard number 2, 3, 4, but not 1" in v.tested and "own microphone heard the beeps" in v.tested, v.tested)
 speech.mics, speech.open_mic = old_mics, old_open
 check("but only one that is there", not v.configure({"speaker": "Gone"})["ok"] and v.configure({"speaker": "Speakerphone"})["ok"] and v.speaker[1] == "Speakerphone")
 v._all = lambda: []

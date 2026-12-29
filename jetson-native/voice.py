@@ -270,6 +270,22 @@ def verdict(ways, ears, got):
     return "%s heard the room, but none of the beeps." % names + ask
 
 
+def usb_way(device, sys_="/sys/class/sound"):
+    """The USB devices from this sound card up to the TX1, and how each gets its power."""
+    at, found = os.path.dirname(os.path.realpath(os.path.join(sys_, "card" + speech._card(device), "device"))), []
+    while os.path.exists(os.path.join(at, "idVendor")) and len(found) < 8:
+        get = lambda name: _text(os.path.join(at, name)).strip()
+        try:
+            power = "its own power" if int(get("bmAttributes"), 16) & 0x40 else "power from USB"
+        except ValueError:
+            power = "power unknown"
+        found.append("%s %s:%s %s %s, %s, wants %s, %s Mbit/s, suspend %s/%s" % (
+            os.path.basename(at), get("idVendor"), get("idProduct"), get("manufacturer"), get("product"), power, get("bMaxPower"), get("speed"),
+            get("power/control"), get("power/runtime_status")))
+        at = os.path.dirname(at)
+    return "\n".join(found)
+
+
 def facts(device, root="/proc/asound"):
     """What Linux knows of this sound device while it plays, for whoever looks for the fault."""
     card = os.path.dirname(os.path.dirname(_pcm(device, "p", root)))
@@ -719,25 +735,26 @@ class Voice(object):
         ears = [m for m in speech.mics() if speech._card(m[0]) != speech._card(device)]
         got = dict((e[0], []) for e in ears)
         log = ["Device: %s (%s)" % (name, device)]
-        ways = (("as always, while he listens", 48000, 1, False), ("microphone let go", 48000, 1, True),
-                ("microphone let go, stereo, 44100 Hz", 44100, 2, True), ("microphone let go, stereo, its own volume at 70%", 48000, 2, True))
+        own, own_heard = next((m for m in speech.mics() if speech._card(m[0]) == speech._card(device)), None), None
+        ways = (("as he speaks", 48000, 1), ("stereo, 44100 Hz", 44100, 2), ("stereo, its own volume at 40%", 48000, 2), ("stereo, while its own microphone records", 48000, 2))
+        log.append(usb_way(device))
         try:
-            for n, (what, rate, channels, alone) in enumerate(ways, 1):
+            for n, (what, rate, channels) in enumerate(ways, 1):
                 if turn != self._round or self._moving():
                     self.tested = "Stopped, because he was told to be quiet or began to move."
                     return
                 open_up(device)
-                if n == 4:
+                if n == 3:
                     for control, percent, _ in _controls(device):
                         if percent is not None:
-                            speech._out(["amixer", "-c", speech._card(device), "sset", control, "playback", "70%"])
-                self.alone = alone
+                            speech._out(["amixer", "-c", speech._card(device), "sset", control, "playback", "40%"])
+                self.alone = True               # he listens with one of them, and only one program can record from each
                 end = time.monotonic() + 5.0
-                while alone and mic_rate(device) and time.monotonic() < end:
+                while any(mic_rate(m[0]) for m in ears + [self.speaker]) and time.monotonic() < end:
                     time.sleep(0.1)
                 sound, seen = beeps(n, rate, channels), []
                 tapes = []
-                for e in ears:
+                for e in ears + ([own] if own and n == 4 else []):
                     tapes.append((e, []))
                     try:
                         tapes[-1] += (_record(e[0], tapes[-1][1]),)
@@ -773,14 +790,19 @@ class Voice(object):
                 for tape in tapes:
                     why = tape[2]() if len(tape) > 2 else "no arecord"
                     data = b"".join(tape[1])
-                    got[tape[0][0]].append(heard(data, n))
-                    log.append("%s: %s, %.1f s, loudest %d %s" % (tape[0][1], {True: "heard it", False: "did not hear it", None: "recorded nothing"}[got[tape[0][0]][-1]],
+                    result = heard(data, n)
+                    if tape[0] == own:
+                        own_heard = result
+                    else:
+                        got[tape[0][0]].append(result)
+                    log.append("%s: %s, %.1f s, loudest %d %s" % (tape[0][1], {True: "heard it", False: "did not hear it", None: "recorded nothing"}[result],
                                                                  len(data) / 2.0 / speech.RATE, np.abs(np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(int)).max() if len(data) > 1 else 0, why))
                 time.sleep(0.6)
             log.append("\nVolume: %s" % (_controls(device) or "it has none of its own"))
             log.append(speech._out(["amixer", "-c", speech._card(device)])[1].strip())
-            log.append("\nKernel:\n%s" % "\n".join([l for l in speech._out(["dmesg"])[1].splitlines() if re.search(r"usb|snd|audio|xusb", l, re.I)][-12:]))
-            self.tested = verdict(ways, [e[1] for e in ears], got) + " The details are below."
+            log.append("\nKernel:\n%s" % "\n".join([l for l in speech._out(["dmesg"])[1].splitlines() if re.search(r"usb|snd|audio|over-?current", l, re.I) and "usb_suspend_both" not in l][-20:]))
+            self.tested = verdict(ways, [e[1] for e in ears], got) + ("" if own is None else " The speaker's own microphone %s." % {
+                True: "heard the beeps, so sound does come out", False: "works, but heard no beeps", None: "recorded nothing"}[own_heard]) + " The details are below."
         finally:
             self.alone = False
             open_up(device)
