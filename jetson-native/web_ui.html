@@ -616,6 +616,7 @@ body.help-open .wrap { display: none; }
       <strong style="font-size:14px;">New drives <span id="drivesN"></span></strong>
       <span class="small">Tap a picture to play it. Only drives you queue are trained on. A pause of more than 5 minutes begins a new one. One in four is kept to test him.</span>
       <div class="small" id="drivesTest"></div>
+      <div class="small" id="drivesGoals" style="margin-top:6px;"></div>
       <div id="drives"></div>
     </div>
     <details class="tmsection" id="drivesDonePanel">
@@ -1386,6 +1387,10 @@ function tmSpark(hist) {
   if (line.length > 1) parts.push('<polyline points="' + line.join(' ') + '" fill="none" stroke="#f0b35a" stroke-width="1.8"></polyline>');
   svg.innerHTML = parts.join('');
 }
+function tmExam(e) {
+  function pc(v) { return Math.round(100 * v) + '%'; }
+  return pc(e.before) + (e.after != null ? ' \u2192 ' + pc(e.after) : '') + ' (guessing ' + pc(e.blind) + ')';
+}
 function tmDataLabel(j) {
   if (!j) return '\u2014';
   var mode = j.data_mode;
@@ -1457,6 +1462,7 @@ function renderTrainingMonitor(t) {
       tmCell('Step', (j.step || 0) + '/' + (j.steps || '?') + passTxt + accumTxt) +
       tmCell('Pass avg loss', passAvg) +
       tmCell('Sample loss', sample) +
+      (j.exam ? tmCell('Test on drives he never saw', tmExam(j.exam)) : '') +
       tmCell('Grad norm', tmNum(j.grad_norm)) +
       tmCell('LR / Rank', ra) +
       tmCell('Elapsed', el) +
@@ -2880,6 +2886,7 @@ function drivesLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/drives?have=' + drivesSig).then(function(r) { return r.json(); }).then(function(res) {
     document.getElementById('drivesTest').innerText = res.test || '';
+    document.getElementById('drivesGoals').innerText = res.goals ? 'Which stick gets him to a place: ' + res.goals : '';
     if (!res.drives || drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
     drivesSig = res.version;
     drivesDraw(res.drives);

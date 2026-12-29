@@ -342,6 +342,8 @@ class DriveRecorder(object):
         self._recent = collections.deque(maxlen=75)     # the last rows, with their pictures
         self._suggesting = threading.Event()
         self.reflexes, self._reflex_stamp, self._reflex_at = None, None, 0
+        self.goals, self._goals_at, self._goals_busy = None, time.monotonic() + 120.0, False      # goals.Model; when to look for something new to learn
+        self.goals_said = None
         self.suggestion = None
         self.blind = False          # driven now, but not recorded: the camera gives no picture
         self.still = False          # told to move, but the view doesn't change
@@ -473,13 +475,25 @@ class DriveRecorder(object):
 
     def status(self):
         return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note, still=self.still, blind=self.blind,
-                    suggest=self._suggesting.is_set(), suggestion=self.suggestion, reflexes=self.reflexes.status() if self.reflexes else None, test=self._settings.get("test"))
+                    suggest=self._suggesting.is_set(), suggestion=self.suggestion, reflexes=self.reflexes.status() if self.reflexes else None, test=self._settings.get("test"), goals=self._goals_words())
+
+    def _goals_words(self):
+        if self.goals_said is None:             # after a start: what the last test said
+            try:
+                import goals
+                self.goals_said = goals.words(goals.kept())
+            except ImportError:
+                self.goals_said = ""
+        return self.goals_said
 
     def _run(self):
         while not self._quit.is_set():
             t0 = time.monotonic()
             try:
                 self._tick(t0)
+                if self._path is None and t0 >= self._goals_at and not self._goals_busy:
+                    self._goals_at, self._goals_busy = t0 + 600.0, True
+                    threading.Thread(target=self._learn_goals, name="goals", daemon=True).start()
                 if self._path is None and t0 - self._checked > 2.0:
                     self._checked = t0
                     for job in self._jobs("canceled"):
@@ -849,6 +863,10 @@ class DriveRecorder(object):
         for f in os.listdir(LESSONS):
             if f.startswith(os.path.basename(path) + "_") and f.endswith(".jpg"):
                 self._remove_lesson(f)
+        try:
+            os.remove(os.path.join(weight_index.INDEX_ROOT, "driving", "reflexes", "goals", os.path.basename(path) + ".npz"))
+        except OSError:
+            pass
 
     @staticmethod
     def _teaches(path):
@@ -1212,8 +1230,10 @@ class DriveRecorder(object):
         now = judge.odds(plan, had, job) if had and plain is not None else plain
         if now is None:
             raise Stopped()
-        if judge.grade(tests, now) is None:
+        grade = judge.grade(tests, now)
+        if grade is None:
             return None
+        lora_trainer.update_job(job, exam={"before": round(grade["sure"], 3), "blind": round(grade["blind"], 3), "of": grade["of"]})
         v = judge.compare(tests, plain, now) if had else None
         import experts
         if had:
@@ -1236,6 +1256,7 @@ class DriveRecorder(object):
                 return judge.Broken("the new weights give no usable answers")
             v["danger"] = judge.danger(exam[0]["tests"], exam[1]), judge.danger(exam[0]["tests"], got)
             verdict.update(v)
+            lora_trainer.update_job(job, exam={"before": round(v["old"]["sure"], 3), "after": round(v["new"]["sure"], 3), "blind": round(v["new"]["blind"], 3), "of": v["new"]["of"]})
             why = judge.refuse(v)
             verdict["got"], verdict["odds"] = got, exam[1] if why else got
             return why
@@ -1369,6 +1390,31 @@ class DriveRecorder(object):
             self.learn_reflexes()
         except Exception as e:
             print("[reflex] %s" % e)
+
+    def _learn_goals(self):
+        """goals.py: beside everything else, and only while nobody drives. What was measured is kept, so it goes on where it stopped."""
+        try:
+            import goals
+            import motion_priority
+            with self._lock:
+                tests = [p for p in self._paths() if self._state(p) == "test"]
+                paths = [p for p in self._paths() if p not in tests and (self._learned(p) or self._state(p) == "queued")]      # those a person chose
+            stamp = goals.stamp(paths, tests)
+            had = goals.kept()
+            if self.goals is not None and had.get("stamp") == stamp:
+                return
+            model, res = goals.learn(paths, tests, lambda: self._quit.is_set() or self._path is not None or motion_priority.held(), 1.0)
+            if res is None:
+                self._goals_at = time.monotonic() + 60.0
+                return
+            self.goals = model
+            self.goals_said = goals.words(res if had.get("stamp") == stamp else goals.keep(res, stamp))
+        except ImportError:
+            pass                                # no OpenCV here
+        except Exception as e:
+            print("[goals] %r" % e)
+        finally:
+            self._goals_busy = False
 
     def learn_reflexes(self, extra=()):
         """From the drives he was trained on, and extra ones. Takes seconds to minutes the first time, nothing if no drive changed."""

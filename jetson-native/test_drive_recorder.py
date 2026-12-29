@@ -413,6 +413,7 @@ lora_trainer.run_training = training()
 job = lora_trainer.new_job(dr.INDEX, dr.KIND)
 res = rec._train(job, drives[:6])
 check("tested before and after, and kept", res["ok"] and res["kept"] and "a chance of 90%, 25% before (guessing blind: 25%)" in res["text"] and "hardly chance" in res["text"] and "in use" in res["text"], res)
+check("the page can show the test beside the loss", job["exam"]["before"] == 0.25 and job["exam"]["after"] == 0.9 and job["exam"]["blind"] == 0.25, job.get("exam"))
 check("nothing of the test drives is trained on", not [f for p in trained[-1][1] for f in p["image_embs"] if any(os.path.basename(h) + "_" in f for h in held)])
 first = [p["image_embs"] for p in trained[-1][1]]
 lora_trainer.current_lora = lambda i: "old"

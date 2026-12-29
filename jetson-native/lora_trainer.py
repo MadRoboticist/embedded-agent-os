@@ -201,7 +201,7 @@ def last_done_job():
                 "loss_start", "loss_history", "sample_idx", "num_samples", "pass_num", "pass_avg",
                 "pass1_avg", "prev_pass_avg", "grad_norm", "lr", "rank", "alpha", "started", "finished",
                 "error", "resumes", "source", "zoom_retry", "crop_box", "accum", "passes",
-                "visual_samples", "total_samples", "data_mode", "avg_step_s")
+                "visual_samples", "total_samples", "data_mode", "avg_step_s", "exam")
         out = dict((k, best.get(k)) for k in keys)
         try:
             end = best.get("finished_ts") or time.time()

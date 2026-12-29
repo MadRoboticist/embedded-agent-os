@@ -313,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
             drives = rec.list() if rec else []
-            out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None}
+            out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None, "goals": rec.status()["goals"] if rec else ""}
             if parse_qs(urlparse(self.path).query).get("have", [""])[0] != out["version"]:      # the page asks every 3 seconds
                 out["drives"] = drives
             self._json(out)
