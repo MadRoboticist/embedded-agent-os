@@ -83,6 +83,7 @@ TAIL_S = 0.5            # his last word is still in the room and in the recogniz
 WARM_S = 180.0          # the program stays loaded this long after he spoke
 MAKE_S = 40.0           # for one sentence, while he trains
 BUSY_S = 8.0            # so long he tries to get a speaker that something else has. The desktop lets go after 5 when it plays nothing
+TONE_HZ = 48000
 LEAD_S = 0.25           # many speakerphones swallow the first moment
 ANSWER_S = 10.0         # after a question of his, a name counts without the wake word
 
@@ -173,10 +174,18 @@ def open_up(device):
         speech._out(["amixer", "-c", speech._card(device), "sset", name, "playback"] + (["100%"] if percent is not None else []) + ["unmute"])
 
 
+def _tones(volume):
+    """Two tones, half a second each, as loud as his voice."""
+    t = np.arange(TONE_HZ // 2) / float(TONE_HZ)
+    edge = np.minimum(1.0, np.minimum(t, t[::-1]) / 0.02)       # without a click
+    parts = [np.sin(2 * np.pi * hz * t) * edge * 14000 * (volume / 100.0) ** 2 for hz in (660, 880)]
+    return np.concatenate([np.zeros(int(TONE_HZ * LEAD_S))] + parts + [np.zeros(TONE_HZ // 5)]).astype("<i2").tobytes()
+
+
 def played(speaker, others):
     """After he has let himself be heard: what to look at if nobody heard it."""
     low = [c for c in _controls(speaker[0]) if not c[2] or c[1] is not None and c[1] < 50]
-    return "Played through %s without an error.%s Heard nothing? %s" % (
+    return "Played two tones and his voice through %s without an error.%s Heard nothing? %s" % (
         speaker[1], " But its %s is %s." % (low[0][0], "muted" if not low[0][2] else "at %d%%" % low[0][1]) if low else "",
         "Choose the other one under \"Speaks through\"." if others else "Then turn up the volume on the speaker itself, or look whether it is muted or takes its sound from Bluetooth.")
 
@@ -427,13 +436,14 @@ class Voice(object):
     def __init__(self, wake=lambda: speech.WAKE, maker=Maker, player=play, find=find_speaker, ready=installed, moving=lambda: False, all_=speakers):
         self._wake, self._make, self._player, self._find, self._ready = wake, maker, player, find, ready
         self._moving, self._all = moving, all_
+        self.tested = ""                # what came of that, until the next time
         self.speakers, self._test = [], None     # all that are there; the round in which he lets himself be heard for a person at the page
         self._lock = threading.Lock()
         self._todo = queue.Queue(6)
         self._quit = threading.Event()
         self._maker, self._proc = None, None
         self._round = 0                 # goes up when he is silenced
-        self._busy, self._end = False, -99.0
+        self._busy, self._end, self.loudest = False, -99.0, 0
         self._asked = -99.0
         self.words = ""                 # what he is saying, in small letters
         self.speaker, self.note, self.getting = None, "", ""
@@ -483,9 +493,11 @@ class Voice(object):
             return False
         return True
 
-    def hush(self):
-        """Be quiet now, and forget what he still wanted to say."""
+    def hush(self, why=""):
+        """Be quiet now, and forget what he still wanted to say. why: for the page, if he was just letting himself be heard."""
         with self._lock:
+            if self._test == self._round and self._test is not None:
+                self._test, self.tested = None, "He stopped in the middle, because %s." % (why or "something else came up")
             self._round += 1
             proc = self._proc
         self._asked = -99.0
@@ -515,7 +527,7 @@ class Voice(object):
 
     def state(self):
         return dict(self.set, speaker=self.speaker[1] if self.speaker else None, speakers=[s[1] for s in self.speakers], ready=self._ready(self.set["voice"]), speaking=self._busy,
-                    note=self.note, getting=self.getting, manner=next((m for m in MANNERS if all(self.set[k] == v for k, v in MANNERS[m].items())), ""),
+                    note=self.note, tested=self.tested, getting=self.getting, manner=next((m for m in MANNERS if all(self.set[k] == v for k, v in MANNERS[m].items())), ""),
                     voices=[{"id": k, "name": VOICES[k][0], "note": VOICES[k][1], "here": self._ready(k)} for k in ORDER])
 
     def configure(self, data):
@@ -567,9 +579,9 @@ class Voice(object):
             t.start()
         if data.get("test") is True:
             self.hush()
-            self._test, self.note = self._round, "Speaking"
+            self._test, self.tested, self.note = self._round, "Two tones, then his voice. Listen.", ""
             if not self.say("Good day. %s at your service." % self._wake().title(), anyway=True):
-                self.note = ""
+                self._test, self.tested = None, ""
                 return {"ok": False, "error": "He can't speak now: " + ("switch \"Speak\" on first." if not new["on"] else "there is no USB speaker." if self.speaker is None
                                                                        else "this voice is not on him yet.")}
         return {"ok": True}
@@ -621,17 +633,23 @@ class Voice(object):
                 continue
             if item[0] != self._round or not self.set["on"] or self.speaker is None or not self._ready(self.set["voice"]):
                 continue
+            test = item[0] == self._test and bool(item[1])
+            tones = False
             try:
+                if test:                        # tones first: they need no voice program, so they tell which of both is silent
+                    open_up(self.speaker[0])    # something may have turned it down since
+                    tones = self._play(item[0], "", _tones(self.set["volume"]), TONE_HZ)
+                    self._busy, self._end = False, time.monotonic()
                 if self._maker is not None and (self._maker.which != (self.set["voice"], self.set["pace"]) or not self._maker.alive()):
                     self._drop()
                 if self._maker is None:
                     self._maker = self._make(self.set["voice"], self.set["pace"])
                 if item[1]:
-                    if item[0] == self._test:
-                        open_up(self.speaker[0])        # something may have turned it down since
+                    self.loudest = 0
                     self._speak(*item)
-                    self.note = played(self.speaker, len(self.speakers) > 1) if item[0] == self._test == self._round and self.speaker else ""
-                    self._test = None
+                    self.note = ""
+                    if test and item[0] == self._test and self.speaker:
+                        self.tested = played(self.speaker, len(self.speakers) > 1) if self.loudest > 1000 else "The two tones were played, but his voice came out silent. Download it again: choose another voice and then this one."
             except Problem as e:
                 self.note = str(e)
                 print("[voice] %s" % e)
@@ -640,6 +658,13 @@ class Voice(object):
                 self.note = "His voice failed: %s" % str(e)[:120]
                 print("[voice] %s" % self.note)
                 self._drop()
+            finally:
+                self._busy = False
+                if test and item[0] == self._test:
+                    self._test = None
+                    if self.note:
+                        self.tested = ("The two tones were played, but not his voice. " if tones else "") + self.note
+                        self.note = ""
             used = time.monotonic()
         self._drop()
 
@@ -701,6 +726,7 @@ class Voice(object):
                 except Exception as e:          # then he says it in the voice's own melody
                     print("[voice] melody: %s" % e)
                 sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
+                self.loudest = max(self.loudest, int(np.abs(np.frombuffer(sound, "<i2").astype(int)).max()) if len(sound) > 1 else 0)
                 if i == 0:
                     sound = b"\0\0" * int(rate * LEAD_S) + sound
                 if not self._play(turn, " ".join(lines).lower(), sound + b"\0\0" * int(rate * 0.2), rate):

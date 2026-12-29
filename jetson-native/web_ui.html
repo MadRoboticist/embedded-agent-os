@@ -4472,7 +4472,7 @@ function saySet(o) {
   postJSON('/api/voice', o).then(function(res) {
     if (!res.ok) alert(res.error);
     speechPoll();
-  }).catch(function() {});
+  }).catch(function() { document.getElementById('sayInfo').innerText = 'That did not reach him. Reload the page and try again.'; });
 }
 function sayShow(v) {
   document.getElementById('sayRow').style.display = v && (v.speaker || v.ready) ? '' : 'none';
@@ -4509,7 +4509,7 @@ function sayShow(v) {
   document.getElementById('sayNote').innerText = v.voices.filter(function(o) { return o.id === v.voice; }).map(function(o) { return o.note; }).join('');
   document.getElementById('sayGet').style.display = v.ready || v.getting ? 'none' : '';
   document.getElementById('sayTest').style.display = sayReady ? '' : 'none';
-  document.getElementById('sayInfo').innerText = v.getting ? 'Downloading. ' + v.getting : v.note || (v.ready ? '' : 'Not on him yet. It is a download of about 100 MB, once.');
+  document.getElementById('sayInfo').innerText = v.getting ? 'Downloading. ' + v.getting : v.tested || v.note || (v.ready ? '' : 'Not on him yet. It is a download of about 100 MB, once.');
 }
 function speechPoll() {
   if (agentStopped) return;

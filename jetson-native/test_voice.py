@@ -247,7 +247,23 @@ v.say("Nine.")
 check("a new one", wait(lambda: len(Maker.made) == n + 1 and v.note == ""), v.note)
 v._all = lambda: [there[0], ("plughw:4,0", "Dongle")] if there[0] else []
 time.sleep(0.8)
-check("one of several can be chosen", v.configure({"speaker": "Dongle", "test": True})["ok"] and wait(lambda: Player.all[-1].device == "plughw:4,0") and wait(lambda: "Played through Dongle" in v.note), v.note)
+check("one of several can be chosen", v.configure({"speaker": "Dongle", "test": True})["ok"] and wait(lambda: Player.all[-1].device == "plughw:4,0") and wait(lambda: "through Dongle" in v.tested), v.tested)
+check("two tones come first, that need no voice", len(Player.all[-3].data) > 90000 and 5000 < top(Player.all[-3]) < 14000, [len(p.data) for p in Player.all[-4:]])
+v.say("Something else.")
+wait(lambda: not v.busy() and v._todo.empty())
+time.sleep(0.2)
+check("what came of it stays there while he goes on talking", "through Dongle" in v.tested and v.note == "", v.tested)
+Maker.fail = "The voice program stopped."
+v.configure({"test": True})
+check("if only the voice fails, that is told", wait(lambda: "tones were played, but not" in v.tested and "stopped" in v.tested), v.tested)
+Maker.fail, Player.slow = None, 3.0
+v.configure({"test": True})
+wait(v.busy)
+v.hush('he thought he heard "stop"')
+check("and also who interrupted him", "heard \"stop\"" in v.tested, v.tested)
+Player.slow = 0.0
+time.sleep(0.5)
+check("which nothing covers up", "heard" in v.tested)
 check("but only one that is there", not v.configure({"speaker": "Gone"})["ok"] and v.configure({"speaker": "Speakerphone"})["ok"] and v.speaker[1] == "Speakerphone")
 v._all = lambda: []
 time.sleep(0.8)
@@ -337,7 +353,7 @@ class Him(object):
     def warm(self):
         pass
 
-    def hush(self):
+    def hush(self, why=""):
         self.hushed += 1
         self.on, self.tail = False, True
 

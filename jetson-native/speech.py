@@ -732,10 +732,10 @@ class Listener(object):
             if self._stops(text):
                 self._quiet = True          # also when he doesn't move: then it means his talking
             if self._acted or self._quiet:
-                self.voice.hush()
+                self.voice.hush("he thought he heard \"%s\"" % text)
                 self._cut = False
             elif not self._cut and self.wake not in self.voice.words and self._named(text):
-                self.voice.hush()
+                self.voice.hush("he thought he heard \"%s\"" % text)
                 self._cut = True
         if got[0] == "final":
             m = _TELLS.search(got[1]) if self.voice.expects() else None
