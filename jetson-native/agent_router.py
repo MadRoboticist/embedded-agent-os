@@ -3052,6 +3052,24 @@ def _saved_output(provider, prompt, bad_reply, index_id):
     return found
 
 
+def known_answer(prompt, bad_reply, index_id):
+    """What he should have said instead of this, if a person or an API has told it already, or "". The newest counts, a person's before any other."""
+    same = lambda r: (r.get("prompt") or "").strip() == (prompt or "").strip()
+    said = lambda r: (r.get("bad_reply") or r.get("response") or "").strip() == (bad_reply or "").strip()
+    mine, theirs = "", ""
+    for r in weight_index.load_examples(index_id):
+        if not same(r):
+            continue
+        text = str(r.get("corrected_reply") or r.get("correction") or "").strip()
+        if text and said(r) and r.get("type") == "teacher_correction":
+            theirs = text
+        elif text and said(r) and r.get("type") == "correction":
+            mine = text
+        elif r.get("type") == "bad" and theirs and (r.get("response") or "").strip() == theirs:
+            theirs = ""                         # that one was no good either
+    return mine or theirs
+
+
 def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detections=None, model=None):
     """Ask Grok/Claude for the corrected answer to a reply rated Bad.
 
@@ -3066,6 +3084,11 @@ def fix_output(provider, prompt, bad_reply, index_id=None, image_jpeg=None, dete
     if saved:
         return {"ok": True, "mode": "output", "provider": saved.get("provider") or provider, "source": saved.get("source"), "model": saved.get("model"), "index": index_id,
                 "reply": saved["corrected_reply"], "overlays": saved.get("overlays") or [], "saved": True, "reused": True,
+                "usable_examples": lora_trainer.usable_example_count(index_id), "auto_train_every": lora_trainer.auto_train_every()}
+    batch = _reusable_fix(provider, prompt, bad_reply, index_id)        # a training set for this answer holds the right one, too
+    if batch and right_answer(batch, prompt):
+        return {"ok": True, "mode": "output", "provider": provider, "source": batch["source"], "model": batch.get("model"), "index": index_id,
+                "reply": right_answer(batch, prompt), "overlays": [], "saved": True, "reused": True,
                 "usable_examples": lora_trainer.usable_example_count(index_id), "auto_train_every": lora_trainer.auto_train_every()}
     system = (
         "You are a teacher correcting a small local model running on a Jetson TX1 robot. "
@@ -3250,6 +3273,10 @@ def ask_fix(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detecti
     if detections is not None and _index_is_visual(entry, prompt):
         lines.append(_detections_text(detections))
     lines.append("Bad local reply: %s" % (bad_reply or "(empty)"))
+    known = known_answer(prompt, bad_reply, index_id)
+    if known:
+        lines.append("Correct reply, already checked: %s" % known)
+        lines.append("Use that reply as it is for the failed prompt, and build the other examples on what it says. Don't work it out again.")
     snap_path = save_snapshot(index_id, image_jpeg, tag="fix_model") if image_jpeg else ""      # encoded when it is trained on
     if image_jpeg:
         lines.append("The attached image is what the camera showed at the time of the request. Every example is trained together with it, "
@@ -3274,6 +3301,9 @@ def ask_fix(provider, prompt, bad_reply, index_id=None, image_jpeg=None, detecti
         err = "%s returned no usable training examples. Weights were not changed." % label
         return {"ok": False, "mode": "model", "provider": provider, "index": index_id,
                 "error": err, "raw": (raw or "")[:300]}
+    if known:                                   # what is known to be right stays right, whatever came back
+        ask = prompt.strip().lower()
+        pairs = [{"prompt": prompt.strip()[:1000], "reply": known[:1500]}] + [p for p in pairs if p["prompt"].strip().lower() != ask]
 
     source = "%s_fix_model_batch" % provider
     hp = patch.get("lora") if isinstance(patch.get("lora"), dict) else patch.get("hyperparameters")

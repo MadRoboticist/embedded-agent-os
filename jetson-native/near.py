@@ -16,6 +16,7 @@ CELL = 0.2
 REACH_M = 4.0               # what is farther away is not kept
 LOW_M, HIGH_M = 0.08, 0.15  # lower than the first is floor; he fits under what hangs this much above his cap
 STANDS_S, FREE_S = 300.0, 600.0     # then it may have changed and he doesn't know any more
+BEAM_M = 0.85               # a beam of the laser this low or lower tells whether something stands there
 SIDES = ("ahead", "ahead to the right", "on the right", "behind me to the right", "behind me", "behind me to the left", "on the left", "ahead to the left")
 
 
@@ -29,6 +30,7 @@ class Near(object):
         with self._lock:
             self.x = self.y = self.h = 0.0
             self.stands, self.free = {}, {}     # cell -> [how sure, height of its top, when], cell -> when
+            self.looked, self._viewed = {}, {}  # cell -> when a camera or the laser last looked there, and what stood there would have been noticed
 
     def _box(self):
         """His outline: (half the width, to the front, to the back)"""
@@ -112,9 +114,70 @@ class Near(object):
                         if s[0] <= 0:
                             del self.stands[q]
 
+    @staticmethod
+    def _down(view):
+        """How steeply (radians) the lowest part of its picture looks down that is good enough."""
+        return math.radians(view["tilt"]) + math.atan(0.75 * math.tan(math.radians(view["fov"]) / 2)) * 0.9
+
+    def blind(self, view):
+        """How far (m) from his outline a camera begins to see the floor, None if it doesn't."""
+        half, front, behind = self._box()
+        down = self._down(view)
+        return None if down < 0.05 else max(0.0, view["camera"] / math.tan(min(1.5, down)) + view["ahead"] - (behind if view["back"] else front))
+
+    def viewed(self, view, far=3.0):
+        """A camera that works looked at the floor: all of it that is in its picture, up to what stands there. Whether the floor was bare
+        doesn't matter here. What is too close to him for a camera to see isn't among it."""
+        with self._lock:
+            now, back = self._clock(), bool(view["back"])
+            was = self._viewed.get(back)
+            if was and now - was[3] < FREE_S / 2 and math.hypot(self.x - was[0], self.y - was[1]) < 0.05 and abs(self.h - was[2]) < 0.05:
+                return
+            self._viewed[back] = self.x, self.y, self.h, now
+            half, sign = math.radians(view["fov"]) / 2, -1 if back else 1
+            down = self._down(view)
+            if down < 0.05:
+                return
+            begin, yaw = view["camera"] / math.tan(min(1.5, down)), math.radians(view.get("yaw") or 0.0)
+            n = int(half * 0.9 / 0.06)
+            for i in range(-n, n + 1):
+                a, d = yaw + i * 0.06, begin
+                while d < far:
+                    c = self._cell(*self._at(sign * ((view.get("side") or 0.0) + d * math.sin(a)), sign * (view["ahead"] + d * math.cos(a))))
+                    if c in self.stands:
+                        break
+                    self.looked[c] = now
+                    d += CELL / 2
+
+    def swept(self, eye, points):
+        """The beam of the laser scanner went from eye (right, forward, up) to these places (right, forward, up). Where it passes higher
+        than BEAM_M it says too little about what stands on the floor."""
+        with self._lock:
+            now = self._clock()
+            for r, f, up in points[::2]:
+                far = math.hypot(r - eye[0], f - eye[1])
+                for i in range(1, int(min(far - 0.15, 3.0) / (CELL / 2))):
+                    k = i * CELL / 2 / far
+                    if eye[2] + (up - eye[2]) * k <= BEAM_M:
+                        self.looked[self._cell(*self._at(eye[0] + (r - eye[0]) * k, eye[1] + (f - eye[1]) * k))] = now
+
+    def knows(self, back=False, far=0.5):
+        """Whether anything has looked at the floor right in front of him, or behind him, that he would drive onto next. A corner may be missing."""
+        with self._lock:
+            half, front, behind = self._box()
+            sign, end = (-1, behind) if back else (1, front)
+            now, d, missing = self._clock(), CELL / 2, 0
+            while d < far:
+                for r in (-half * 0.8, 0.0, half * 0.8):
+                    c = self._cell(*self._at(r, sign * (end + d)))
+                    if now - max(self.free.get(c, -1e9), self.looked.get(c, -1e9)) > FREE_S:
+                        missing += 1
+                d += CELL / 2
+            return missing <= 2
+
     def _forget(self):
         now = self._clock()
-        for what, keep, when in ((self.stands, STANDS_S, lambda v: v[2]), (self.free, FREE_S, lambda v: v)):
+        for what, keep, when in ((self.stands, STANDS_S, lambda v: v[2]), (self.free, FREE_S, lambda v: v), (self.looked, FREE_S, lambda v: v)):
             for c in [c for c, v in what.items() if now - when(v) > keep or math.hypot((c[0] + 0.5) * CELL - self.x, (c[1] + 0.5) * CELL - self.y) > REACH_M + 1.5]:
                 del what[c]
 

@@ -35,9 +35,11 @@ import motion
 import motion_priority
 import relief
 import rebuild
+import name_map
 import restitch
 import rest
 import simulator
+import solid
 import spots
 import steering
 import stitch
@@ -158,7 +160,9 @@ class Awareness(object):
         self.places = places            # () -> [(places measured by one camera, its mount)], see eyes.Eyes.places
         self.back = back                # newest JPEG of the camera that looks backward, or None
         self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
-        self.near = near.Near(clock)
+        self.solid = solid.Solid()              # what was measured to stand anywhere on this map
+        self._beam = None                       # what the laser scanner saw when the picture at hand was taken [(right, forward, up)]. None: it sees it now
+        self.near, self._swept = near.Near(clock), 0.0
         self.steering = steering.Steering()
         self.motion = motion.Motion(self.steering)
         self.odo, self.odo_off = (0.0, 0.0, 0.0), [0.0, 0.0]    # his moves added up, whatever landmarks say; how far off that may be by now
@@ -207,6 +211,7 @@ class Awareness(object):
         self._naming = None                     # what the detector is asked about a photo, see name_views()
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
+        self.all_names, self._to_name = None, (None, 0)  # see name_all(): {"done", "of", "stop"} while it asks; photos that it could ask about
         self.building = None                    # what rebuild() is at: {"part": 0..1, "what": words, "stop": whether it should}
 
     def _empty(self):
@@ -270,8 +275,15 @@ class Awareness(object):
                 if spots and self.stitch is not None and self.m["mapping"]:
                     p = self.m["pose"]
                     self._measured = (self._measured + [((p["x"], p["y"], p["h"]), [q[:3] for q in spots], view["back"])])[-20:]
+                if spots:
+                    self.near.viewed(view)              # it gave places, so it isn't dark or covered
                 if self.m["watch"]:
                     self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
+            if now - self._swept > 0.5:
+                self._swept, beam = now, self.laser()
+                if len(beam):
+                    s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
+                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))])
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
                 if gone and not th["told"] and now - th["seen"] > gone:
@@ -865,16 +877,10 @@ class Awareness(object):
         if got is None or not any(v is k for k in st.views):
             return False
         v.named = True
-        x, y, h = stitch.add(v.pose, (0, 0, math.pi)) if v.back else v.pose
         things = [{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]], "on_floor": True, "sure": b.get("conf", 0.5) * 0.5}
                   for b in got if b.get("box") and b["label"] not in MOVERS and b.get("conf", 0) >= 0.45]
         with self._lock:
-            here = self.m["pose"]
-            self.m["pose"] = {"x": x, "y": y, "h": h, "err": 0.1, "herr": 0.05}
-            try:
-                self._see(things, [], v.size[0] / float(v.size[1]), "detector", False, simulator.mount(v.back))
-            finally:
-                self.m["pose"] = here
+            self._see_view(v, things, "detector")
         self._stitched = self._stitched or self._clock()
         return True
 
@@ -1036,6 +1042,7 @@ class Awareness(object):
             try:
                 self._restitch_now()
                 self.stitch_now()
+                self.fit_things()
                 if self._straighten():
                     continue
                 if self._clock() - self._still_since > 1.0:
@@ -1104,6 +1111,26 @@ class Awareness(object):
         k = self.view["camera"] / -u
         return (r * k, f * k) if math.hypot(r * k, f * k) <= REACH_M else None
 
+    def _laser_in(self, box, shape):
+        """How far from the camera the laser scanner measured what is in this part of the picture, or None."""
+        pts = self._beam
+        if pts is None:
+            now = self.laser()
+            pts = [(r, f, u) for (r, f), u in zip(now, lidar_heights(now))]
+        if not len(pts) or stitch.np is None:
+            return None
+        q = stitch.np.array([p[:3] for p in pts], float)
+        cam = q * [-1, -1, 1] if self.view["back"] else q
+        w, h = 100.0, 100.0 * shape
+        p, front = stitch.Lens(self.view, w, h).pixels(cam)
+        a, b = 0.12 * (box[2] - box[0]), 0.08 * (box[3] - box[1])
+        ok = front & (p[:, 0] > box[0] + a) & (p[:, 0] < box[2] - a) & (p[:, 1] > (box[1] + b) * shape) & (p[:, 1] < (box[3] - b) * shape)
+        if ok.sum() < 3:
+            return None
+        far = stitch.np.sort(stitch.np.hypot(cam[ok, 0] - (self.view.get("side") or 0.0), cam[ok, 1] - self.view["ahead"]))
+        near = far[len(far) // 5]                   # the nearest may be something thin before it
+        return float(stitch.np.median(far[(far >= near - 0.05) & (far < near + 0.5)]))
+
     def _place(self, right, forward):
         """From camera to map."""
         p = self.m["pose"]
@@ -1144,6 +1171,9 @@ class Awareness(object):
         if guess:
             d = guess * FOOT * self._scale()
             got.append((d, 0.15 + 0.4 * d))
+        by_laser = self._laser_in(box, shape)
+        if by_laser:                                # that is no guess
+            got, spot = [(by_laser, 0.06)], spot or (0.0, by_laser)
         if not got:
             return None
         weight = sum(1 / e ** 2 for _, e in got)
@@ -1193,6 +1223,8 @@ class Awareness(object):
             for th in self.m["things"]:
                 far = math.hypot(th["x"] - x, th["y"] - y)
                 room = 0.6 + s["err"] + th["err"] + p["err"] + p["herr"] * s["near"] + th["w"] * 0.25
+                if by == th["by"] == "look" and s["name"] != th["name"] and " " in s["name"] and " " in th["name"]:
+                    room = 0.4                      # a red tool cart beside a blue one: only what stands in the same place is the same
                 if th["id"] not in used and (th["id"] == s["id"] if s["id"] else _same(th["name"], s["name"])) and far < min(3.5, room) and (best is None or far < best[0]):
                     best = (far, th)
             if best:
@@ -1414,6 +1446,80 @@ class Awareness(object):
         t.daemon = True
         t.start()
         return None
+
+    def name_all(self, provider=None, stop=False):
+        """Show the API the photos of this whole map, many in each request, and put the names where he measured the things. See name_map.py.
+        Only when a person presses the button, which says how many requests that takes."""
+        with self._lock:
+            if stop:
+                if self.all_names:
+                    self.all_names["stop"] = True
+                return None
+            st = self.stitch
+            if self.asking or self._restitched or self.building or self.all_names:
+                return "He is at it already."
+            if self.survey is not None:
+                return "He is turning around and taking photos. Do this when he is done."
+            views = name_map.todo(st) if st is not None else []
+            if not views:
+                return "Everything on this map was named already, or it has no photos yet. New photos can be named later."
+            here, self.asking = self.m["map"], True
+            self.all_names = job = {"done": 0, "of": name_map.requests(len(views)), "stop": False}
+            self.note = "%d photos are on their way to the API, in %d request%s..." % (len(views), job["of"], "" if job["of"] == 1 else "s")
+
+        def ask():
+            why = ""
+            try:
+                for k in range(0, len(views), name_map.IN_ONE):
+                    if job["stop"] or self.m["map"] != here:
+                        break
+                    part = views[k:k + name_map.IN_ONE]
+                    rows = _rows(name_map.tidy(self.ask(provider, name_map.SYSTEM, name_map.text(part), name_map.sheets(part), what="names")), len(part))
+                    name_map.keep(st, dict((v.n, things) for v, (things, _) in zip(part, rows)))
+                    job["done"] += 1
+                    if self.m["map"] != here:           # it is kept with its own map
+                        break
+                    self._named(provider, [(v, things) for v, (things, _) in zip(part, rows)])
+            except Exception as e:
+                why = " Then it failed: %s. What was answered is kept, so press it again for the rest." % str(e)[:160]
+            finally:
+                with self._lock:
+                    self.asking, self.all_names = False, None
+                    if self.m["map"] == here:
+                        self.note = "%d of %d request%s answered. %d things are on this map now.%s" % (job["done"], job["of"], "" if job["of"] == 1 else "s", len(self.m["things"]), why)
+                    self._changed = True
+        t = threading.Thread(target=ask, name="awareness-names")
+        t.daemon = True
+        t.start()
+        return None
+
+    def _named(self, provider, rows):
+        """Put what the API named in photos that he kept into the map, each from where its photo was taken."""
+        n = 0
+        for v, things in rows:
+            things = [t for t in things if _name(t.get("name")) not in MOVERS]
+            img = stitch.cv2.imdecode(stitch.np.frombuffer(v.jpeg, stitch.np.uint8), stitch.cv2.IMREAD_GRAYSCALE)
+            with self._lock:
+                n += self._see_view(v, things, "look")
+                self._remember(img)
+            v.named = True
+            if self.teach:
+                self.teach(provider, bytes(v.jpeg), in_view(things))
+        self.solid.update(None)                     # so that all of them are put to where something was measured
+        self.fit_things()
+        return n
+
+    def _see_view(self, v, things, by):
+        """As _see(), for a photo that he took before, from where it was taken and with what the laser scanner measured then."""
+        x, y, h = stitch.add(v.pose, (0, 0, math.pi)) if v.back else v.pose
+        here, sign = self.m["pose"], -1.0 if v.back else 1.0
+        pts = v.scan.pts * sign if v.scan is not None else []
+        self.m["pose"] = {"x": x, "y": y, "h": h, "err": 0.1, "herr": 0.05}
+        self._beam = [(r, f, u) for (r, f), u in zip(pts, lidar_heights(pts))]
+        try:
+            return self._see(things, [], v.size[0] / float(v.size[1]), by, False, simulator.mount(v.back))
+        finally:
+            self.m["pose"], self._beam = here, None
 
     def rebuild(self, stop=False):
         """Put the photos of this map together from the pictures alone, see rebuild.py. On him, no API. Only when a person presses the button."""
@@ -1838,13 +1944,33 @@ class Awareness(object):
         else:
             m = self.m
         with self._lock:
-            out = [{"name": "the " + t["name"], "x": t["x"], "y": t["y"], "w": t["w"], "l": t["l"], "h": t["h"], "z": t["z"], "turn": t["turn"], "sure": t["sure"]}
+            out = [{"name": "the " + t["name"], "x": t["x"], "y": t["y"], "w": t["w"], "l": t["l"], "h": t["h"], "z": t["z"], "turn": t["turn"], "sure": t["sure"], "told": t.get("told") or []}
                    for t in m["things"] if t["sure"] >= 0.3 and t["name"] not in MOVERS]
             for w in m["walls"]:
-                out.append({"name": "the wall", "x": (w["x1"] + w["x2"]) / 2, "y": (w["y1"] + w["y2"]) / 2, "z": 0.0, "h": 2.3, "l": 0.08, "sure": 0.8,
+                out.append({"name": "the wall", "x": (w["x1"] + w["x2"]) / 2, "y": (w["y1"] + w["y2"]) / 2, "z": 0.0, "h": 2.3, "l": 0.08, "sure": 0.8, "told": ["place"] if w.get("told") else [],
                             "w": math.hypot(w["x2"] - w["x1"], w["y2"] - w["y1"]), "turn": math.atan2(w["x2"] - w["x1"], w["y2"] - w["y1"]) - math.pi / 2})
             p = m["pose"]
             return out, (p["x"], p["y"], p["h"])
+
+    def solid_things(self):
+        """What was measured on all of his map, for planner.py."""
+        self.solid.update(self.stitch)
+        return self.solid.things()
+
+    def fit_things(self):
+        """Move what a picture named to where something was measured. Not what a person has placed."""
+        if not self.solid.update(self.stitch):
+            return
+        with self._lock:
+            for t in self.m["things"]:
+                if "place" in t["told"] or t["name"] in MOVERS or t["z"] > 1.0:
+                    continue
+                got = self.solid.fit(t, t.get("from") or self._pose())
+                if got:
+                    t["x"], t["y"], t["err"] = got[0], got[1], min(t["err"], 0.12)
+                    if "size" not in t["told"]:
+                        t["w"], t["l"], t["turn"] = got[2:]
+                    self._changed = True
 
     def raw_file(self):
         """The file with his whole map, and how he and his sensors stand just now. For finding out why a map isn't right."""
@@ -1890,13 +2016,25 @@ class Awareness(object):
             self._undo_is = key, bool(restitch.kept(self.stitch).get("undo"))
         return self._undo_is[1]
 
+    def _names_state(self):
+        """How many photos and requests naming this whole map would take, or how far it is."""
+        st, job = self.stitch, self.all_names
+        if job:
+            return {"done": job["done"], "of": job["of"]}
+        if st is None:
+            return {"photos": 0, "requests": 0}
+        key = self.m["map"], len(st.views), st.version, os.path.getmtime(name_map.path(st)) if os.path.exists(name_map.path(st)) else 0
+        if self._to_name[0] != key:
+            self._to_name = key, len(name_map.todo(st))
+        return {"photos": self._to_name[1], "requests": name_map.requests(self._to_name[1])}
+
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "names": self._names_state(), "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
-            out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version,
+            out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version, solid=self.solid.version,
                        misfit=round(st.misfit, 3) if st.misfit is not None else None, relief=relief.RELIEF.state(st))
         return out
 
@@ -2080,6 +2218,8 @@ def request(data=None):
             error = "He is at it already."
         else:
             MAP._restitched = "back", MAP.m["map"]
+    elif data.get("action") == "names":
+        error = MAP.name_all(data.get("provider"), data.get("do") == "stop")
     elif data.get("action") == "rebuild":
         error = MAP.rebuild(data.get("do") == "stop")
     elif data.get("action") == "laser":

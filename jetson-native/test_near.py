@@ -60,7 +60,7 @@ check("asked, he says that he doesn't know", "I don't know" in m.chat("is it cle
 check("a plain question for the camera stays one", m.chat("what is in front of you?") is None and m.chat("what do you see?") is None and m.chat("where are you?") is None)
 m.near.add(grid(-0.5, 0.5, -back - 1.6, -back - 0.1), (-0.1, 0.8))
 m.near.add([(0.0, front + 0.9, 0.4, 0.01)] * 3, EYE)
-check("clear behind", "behind me for 6 feet" in m.chat("Twisty, is it clear behind you?"), m.chat("is it clear behind you?"))
+check("clear behind", "behind me for 5 feet" in m.chat("Twisty, is it clear behind you?"), m.chat("is it clear behind you?"))
 check("something ahead", "something" in m.chat("is there anything in front of you?") and "ahead" in m.chat("is the way clear?"), m.chat("is the way clear?"))
 m.correct({"action": "add", "name": "box", "x": 0.0, "y": front + 1.1})
 check("with its name from the map", "There is a box" in m.chat("is there anything ahead?"), m.chat("is there anything ahead?"))
@@ -163,6 +163,23 @@ if cv2 is not None:
     things = len(w.near.things())
     check("backward and around too", len(w.wrong()) <= 0.08 * things, (things, w.wrong()))
     check("and he still knows where he is", abs(w.near.h - math.radians(24)) < 0.05, w.near.h)
+
+# What is right in front of him, too close for a camera to see
+n = near.Near(lambda: 5.0)
+front = {"back": False, "fov": 60, "tilt": 15, "camera": 1.14, "ahead": 0.05}
+n.viewed(front)
+check("a camera that looks ahead doesn't see the floor at his feet", not n.knows() and n.looked)
+n.moved(0.0, 1.0, 0.0)
+check("after driving there he has seen it before", n.knows() and not n.knows(True))
+n = near.Near(lambda: 5.0)
+n.swept((0.0, -0.35, 0.44), [(0.02 * i - 1.0, 2.0, 0.44) for i in range(100)])
+check("a beam that went over it counts", n.knows())
+n = near.Near(lambda: 5.0)
+n.swept((0.0, -0.35, 0.44), [(0.02 * i - 1.0, 2.0, 1.4) for i in range(100)])
+check("not one that climbs over his head", not n.knows(far=1.5))
+n = near.Near(lambda: 5.0)
+n.swept((0.0, -0.35, 0.44), [(0.02 * i - 1.0, 0.7, 0.44) for i in range(100)])
+check("nor what is behind the thing that it hit", not n.knows())
 
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

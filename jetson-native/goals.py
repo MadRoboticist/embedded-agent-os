@@ -13,7 +13,8 @@ He looks at the place, the speed setting, the camera, the laser scanner and the 
 place and the setting is taken away now and then, so that he can still drive when one fails. The tests say how well he does without each.
 
 It has to do better than two others on drives that it never saw: always the same stick, and plain arithmetic, which steers to the place in
-an arc and knows of nothing in the way. Nothing here moves him. Python 3.6 compatible.
+an arc and knows of nothing in the way. Drives from made-up rooms (sim_drives.py) are offered to him as well. Real drives alone decide whether
+they count, and only real ones are the test. Nothing here moves him. Python 3.6 compatible.
 """
 import json
 import math
@@ -38,6 +39,8 @@ AWAY = 0.3              # how often each is taken away while he learns
 HIDDEN, STEPS, BATCH = 48, 700, 256
 HOLD = (1e-4, 1e-3, 1e-2)
 FOLDS = 3
+SHARES = (0.0, 0.5, 0.85)               # of what he learns from may be made up, see sim_drives.py
+MADE_UP = 60            # drives
 LEAST, LEAST_TESTS = 120, 20            # lessons, to begin; and moments of test drives
 RUN_S = 5.0             # moments of a drive this close together are one piece of evidence
 MOVES = 0.15            # of the stick: less is standing
@@ -191,9 +194,10 @@ def _where(place, dial):
 
 
 class Model(object):
-    """d: lessons as join() gives them."""
+    """d: lessons as join() gives them. made_up: the same from sim_drives.py. How much those count, or whether they do at all, is decided
+    on real drives that were left out in turn."""
 
-    def __init__(self, d, stop=lambda: False):
+    def __init__(self, d, stop=lambda: False, made_up=None):
         import numpy as np
         self.ok = False
         n, s = len(d["t"]), d.get("stick")
@@ -208,28 +212,47 @@ class Model(object):
         self.size = np.ones(SEES, np.float32)
         if len(axes):
             self.size = np.maximum(1e-3, some.dot(self.axes.T).std(0)).astype(np.float32)
-        x, on = self._inputs(d), _known(d)
+        x = self._inputs(d)
         # Every kind of move counts the same in all, or driving straight drowns out the rest
         self.names = [_name(a) for a in s]
-        kinds = sorted(set(self.names))
-        y = np.array([kinds.index(k) for k in self.names])
-        w = (1.0 / np.bincount(y))[y]
-        w *= n / w.sum()
-        w = np.minimum(w, 10.0)
+        w = self._even(self.names)
+        more = None
+        if made_up is not None and len(made_up["t"]):
+            more = self._inputs(made_up), made_up["stick"], self._even([_name(a) for a in made_up["stick"]])
         fold, best = d["of"] % min(FOLDS, len(set(d["of"].tolist()))), None
-        for hold in HOLD:                       # how strongly he is held back from learning by heart: decided on drives left out in turn
+        # How strongly he is held back from learning by heart, and how much of what he learns from is made up: decided on real drives left out in turn
+        for hold, share in [(a, b) for b in (SHARES if more else SHARES[:1]) for a in HOLD]:
             off = 0.0
             for k in sorted(set(fold.tolist())):
                 if stop():
                     return
                 a, b = fold != k, fold == k
-                net = self._fit(x[a], s[a], w[a], on[a], hold)
+                net = self._fit(*self._mixed(x[a], s[a], w[a], more, share) + (hold,))
                 off += float((w[b] * ((self._out(net, x[b]) - s[b]) ** 2).sum(1)).sum())
             if best is None or off < best[0]:
-                best = off, hold
-        self.net = self._fit(x, s, w, on, best[1])
+                best = off, hold, share
+        self.made_up = best[2]
+        self.net = self._fit(*self._mixed(x, s, w, more, best[2]) + (best[1],))
         self.same = (w[:, None] * s).sum(0) / w.sum()
         self.moments, self.ok = n, True
+
+    @staticmethod
+    def _even(names):
+        """What each moment counts, so that every kind of move counts the same in all."""
+        import numpy as np
+        kinds = sorted(set(names))
+        y = np.array([kinds.index(k) for k in names])
+        w = (1.0 / np.bincount(y))[y]
+        return np.minimum(w * len(y) / w.sum(), 10.0)
+
+    @staticmethod
+    def _mixed(x, s, w, more, share):
+        """The real moments and the made-up ones together, and how often to look at each: share of the time at one that is made up."""
+        import numpy as np
+        if not more or not share:
+            return x, s, w, None
+        often = np.concatenate([np.full(len(x), (1.0 - share) / len(x)), np.full(len(more[0]), share / len(more[0]))])
+        return np.concatenate([x, more[0]]), np.concatenate([s, more[1]]), np.concatenate([w, more[2]]), often / often.sum()
 
     def _inputs(self, d, without=()):
         """n x what goes in. without: names of KINDS that he has to do without."""
@@ -278,15 +301,16 @@ class Model(object):
         return np.clip(Model._run(net, x)[1], -1, 1)
 
     @staticmethod
-    def _fit(x, s, w, on, hold):
+    def _fit(x, s, w, often, hold):
         import numpy as np
         rnd, n = np.random.RandomState(0), len(x)
         wide = x.shape[1]
         net = [(rnd.randn(wide, HIDDEN) / math.sqrt(wide)).astype(np.float32), np.zeros(HIDDEN, np.float32), np.zeros((HIDDEN, 2), np.float32),
                np.zeros(2, np.float32), np.zeros((wide, 2), np.float32)]
         a, b = [np.zeros_like(p) for p in net], [np.zeros_like(p) for p in net]
+        sums = None if often is None else np.cumsum(often)
         for i in range(1, STEPS + 1):
-            k = rnd.randint(0, n, BATCH)
+            k = rnd.randint(0, n, BATCH) if often is None else np.minimum(np.searchsorted(sums, rnd.rand(BATCH)), n - 1)
             xb, sb, wb = x[k].copy(), s[k], w[k][:, None]
             for lo, hi in Model._spans():
                 xb[rnd.rand(BATCH) < AWAY, lo:hi] = 0.0
@@ -353,6 +377,33 @@ def test(model, d):
     return out
 
 
+def made_up(stop=lambda: False, rest=0.0):
+    """The lessons of sim_drives.py. Made once and kept. None if stopped."""
+    import numpy as np
+    import sim_drives
+    path, mark = os.path.join(DIR, "made_up.npz"), "%d %d %s" % (FORMAT, MADE_UP, simulator.shape())
+    try:
+        with np.load(path) as z:
+            if str(z["stamp"]) == mark:
+                return dict((k, z[k]) for k in z.files if k != "stamp")
+    except (OSError, IOError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        pass
+
+    def pause():
+        time.sleep(min(0.3, 0.3 * rest))        # between two drives, so that the rest of him isn't slowed down
+        return stop()
+    many = sim_drives.drives(MADE_UP, 1, pause)
+    if many is None:
+        return None
+    out = join(many)
+    if not os.path.isdir(DIR):
+        os.makedirs(DIR)
+    with open(path + ".tmp", "wb") as h:
+        np.savez(h, stamp=mark, **out)
+    os.replace(path + ".tmp", path)
+    return out
+
+
 def learn(paths, tests, stop=lambda: False, rest=0.0):
     """Learns anew from all of these drives and takes the test. The result, which is also kept with those before it, or None if stopped."""
     many = [[], []]
@@ -363,10 +414,15 @@ def learn(paths, tests, stop=lambda: False, rest=0.0):
                 return None, None
             many[k].append(got)
     a, b = join(many[0]), join(many[1])
-    m = Model(a, stop)
+    extra = made_up(stop, rest) if len(a["t"]) >= LEAST else None
+    if stop():
+        return None, None
+    m = Model(a, stop, extra)
     if stop():
         return None, None
     res = {"when": int(time.time()), "lessons": len(a["t"]), "drives": len(set(a["of"].tolist())), "tests": len(b["t"]), "need": [LEAST, LEAST_TESTS], "test": test(m, b)}
+    if extra is not None and m.ok:
+        res["made_up"] = {"lessons": len(extra["t"]), "share": m.made_up}
     res["had"] = dict((name, int(_known(a)[:, i].sum()) if len(a["t"]) else 0) for i, (name, _) in enumerate(KINDS))
     return m, res
 
@@ -417,6 +473,8 @@ def words(res):
         out += " He has learned something, but isn't clearly better than plain arithmetic yet."
     else:
         out += " That is not clearly better than guessing yet."
+    if res.get("made_up"):
+        out += " Drives in made-up rooms %s." % ("helped him on real ones, so he learns from those, too" if res["made_up"]["share"] else "were tried as well, but didn't help him on real ones, so they don't count")
     past = res.get("past") or []
     if len(past) > 1:
         out += " Tests before: %s." % ", ".join("%d%%" % round(100 * p["his"]) for p in past[-6:-1])

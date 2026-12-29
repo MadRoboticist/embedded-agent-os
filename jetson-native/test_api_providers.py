@@ -360,7 +360,7 @@ try:
           and 'id="claudeModelSel"' not in html)
     check("UI optgroups per provider", "createElement('optgroup')" in html)
     check("UI single Ask button", html.count('id="askApiBtn"') == 1 and "Ask Claude" not in html)
-    check("UI one fix button that names the API", "'Or ask ' + name + ' (API)'" in html)
+    check("UI both fix buttons say API", "'Correct this answer'" in html and "'Make a training set'" in html and "k[1] + ' (API)'" in html)
     check("UI API keys button and panel", 'id="apiKeysBtn"' in html and 'id="keysPanel"' in html
           and "type = 'password'" in html and "'/api/keys'" in html)
     check("UI keeps monitor, chats, exit", all(x in html for x in [

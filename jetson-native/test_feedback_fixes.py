@@ -213,6 +213,26 @@ try:
     check("fix model claude ok", res.get("ok") and res.get("provider") == "claude", json.dumps(res))
     check("fix model claude logged", any(r.get("source") == "claude_fix_model_batch" for r in ds("robot_control")))
 
+    # ---- One right answer first, a training set after it
+    ask = {"provider": "grok", "prompt": "how many wheels do you have", "response": "Four hundred.", "index": "robot_control"}
+    MOCK["reply"] = "I have six wheels."
+    code, res = post("/api/fix", dict(ask, mode="output"))
+    check("one right answer", res.get("ok") and res.get("reply") == "I have six wheels." and not res.get("async"), json.dumps(res))
+    MOCK["reply"] = json.dumps({"diagnosis": "", "training_examples": [{"prompt": "How many wheels do you have", "ideal_reply": "Five."}, {"prompt": "count your wheels", "ideal_reply": "Six."}]})
+    n = len(CALLS)
+    res = wait_job(post("/api/fix", dict(ask, mode="model"))[1])
+    check("the training set is asked for with that answer", len(CALLS) == n + 1 and "Correct reply, already checked: I have six wheels." in CALLS[-1]["user"])
+    pairs = TRAINED[-1]["pairs"]
+    check("and he trains on it, whatever came back", set(p["reply"] for p in pairs if p["prompt"].lower() == ask["prompt"]) == set(["I have six wheels."]) and any(p["reply"] == "Six." for p in pairs), json.dumps(pairs))
+    ask.update(prompt="what are you called", response="Bob")
+    MOCK["reply"] = json.dumps({"diagnosis": "", "training_examples": [{"prompt": "what are you called", "ideal_reply": "Twisty."}, {"prompt": "your name?", "ideal_reply": "Twisty."}]})
+    wait_job(post("/api/fix", dict(ask, mode="model"))[1])
+    n = len(CALLS)
+    code, res = post("/api/fix", dict(ask, mode="output"))
+    check("a training set holds the right answer: nothing is sent for it", len(CALLS) == n and res.get("reply") == "Twisty." and res.get("reused"), json.dumps(res))
+    post("/api/feedback", {"type": "correction", "correction": "Blue.", "prompt": "what color are you", "response": "Red", "index": "robot_control"})
+    check("what a person typed counts first", agent_router.known_answer("what color are you", "Red", "robot_control") == "Blue." and agent_router.known_answer("what color are you", "Green", "robot_control") == "")
+
     # ---- Fix model non-JSON reply changes nothing
     MOCK["reply"] = "I cannot help with that."
     ntrain = len(TRAINED)
@@ -256,8 +276,7 @@ try:
     check("UI Correct removed", "'Correct'" not in html and ">Correct<" not in html and "What should it have said" not in html)
     check("UI a bad answer can be put right by typing", "Teach him" in html and "type: 'correction'" in html)
     check("UI Good/Bad present", "g.innerText = 'Good'" in html and "b.innerText = 'Bad'" in html)
-    check("UI one button asks the API for the right answer and teaches it", "'Or ask ' + name + ' (API)'" in html and html.count("postJSON('/api/fix'") == 1
-          and "Fix output" not in html and "Fix model" not in html)
+    check("UI one button for the right answer, one for a training set", "['output', 'Correct this answer']" in html and "['model', 'Make a training set']" in html and html.count("postJSON('/api/fix'") == 1)
     check("UI Saved as good", "Saved as good" in html)
     check("UI single Ask button kept", 'id="askApiBtn"' in html and "'Ask ' + api" in html
           and "Ask Claude" not in html)

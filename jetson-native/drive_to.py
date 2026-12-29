@@ -3,12 +3,14 @@
 
 A person taps a spot on the map (or "Go there" at a thing): plan() finds the way with planner.py and the page shows it. go()
 drives it. Ten times a second he compares where he is, by the map, with where the way leads, and steers. What he believes
-to be in the way are the things and walls on his map, what near.py has measured around him, and the laser scanner.
+to be in the way is what was measured anywhere on his map (solid.py) and close to him (near.py), the laser scanner, and the named things on
+his map as far as no measurement speaks against them.
 
 He is careful in these ways:
   - he goes only as fast as he can stop within the room that he knows to be ahead, and slowly where he hasn't seen the floor
   - when something is in the way he stops, looks for another way, and gives up after a few
-  - when his cameras can't tell how he moves he stops after BLIND_M: the wheels alone are not good enough
+  - when neither cameras nor laser can tell how he moves he stops after BLIND_M: the wheels alone are not good enough
+  - he doesn't drive onto floor right in front of him that nothing has looked at: he turns aside to look with the laser, or stops
   - when he is told to move and doesn't, he stops
   - a command lives for a moment only (robot_service.steer), so if this program hangs he stands still
 Every way of stopping or taking over that ends a plan ends this too. A camera can't see everything: a plain wall, glass
@@ -24,6 +26,7 @@ import near
 import planner
 import robot_service
 import simulator
+import solid
 
 STEP_S = 0.1
 STOP_S = 0.6                # how long he goes on after a command to stop, with what it takes to notice
@@ -32,7 +35,9 @@ SLOW = 0.3                  # metres a second where he doesn't know the floor
 BLIND_M = 0.8
 STUCK_S = 5.0
 LEAST = 0.18                # of full stick: less may not turn the wheels
-WAYS = 4
+WAYS = 4                    # so many without getting anywhere
+SPARE_M = 0.08
+LOOK, LOOK_S = 1.6, 30.0  # so far he turns aside to look, radians: his seat post hides a third of a circle from the laser
 OTHERS = [lambda: []]       # the other robots on this map: [(name, x, y)], see robolink.py
 
 
@@ -50,18 +55,23 @@ class DriveTo(object):
         """Everything that may stand somewhere: the map, what was measured close to him, and the laser."""
         w = self.world()
         things, pose = w.for_simulator()
-        out = [t for t in things if t.get("z", 0) < simulator.size("height") + 0.1]
+        things = [t for t in things if t.get("z", 0) < simulator.size("height") + 0.1]
+        # First what was measured. Of what somebody or a picture told, only where nothing measured speaks against it, but all that a person placed
+        out = w.solid_things()
+        for t in things:
+            out += [t] if "place" in t.get("told", ()) else w.solid.rest_of(t)
         c, s = math.cos(pose[2]), math.sin(pose[2])
         with w._lock:
             people = [t for t in w.m["things"] if t["name"] in awareness.MOVERS and t["sure"] >= 0.3]
-            close = w.near.things(w.laser())
+            close, beam = w.near.things(), [p for p in w.near.things(w.laser()) if p[2] is None]
         out += [{"name": "a " + t["name"], "x": t["x"], "y": t["y"], "w": 0.7, "l": 0.7, "h": 1.7, "turn": 0.0} for t in people]
         out += [{"name": n, "x": x, "y": y, "w": 1.0, "l": 1.0, "h": 1.2, "turn": 0.0} for n, x, y in OTHERS[0]()]
-        # One tile for many points of the laser
-        tiles = set((int(round(r / near.CELL)), int(round(f / near.CELL))) for r, f, _ in close)
-        for i, k in tiles:
-            r, f = i * near.CELL, k * near.CELL
-            out.append({"name": "something", "x": pose[0] + r * c + f * s, "y": pose[1] - r * s + f * c, "w": near.CELL, "l": near.CELL, "h": 1.0, "turn": pose[2]})
+        for r, f, _ in close:
+            out.append({"name": "something", "x": pose[0] + r * c + f * s, "y": pose[1] - r * s + f * c, "w": near.CELL, "l": near.CELL, "h": 1.0, "turn": 0.0, "dot": True})
+        # One tile for many points of the laser. They lie on the map and not on him, or they would jump to and fro while he turns
+        k = solid.CELL
+        for i, j in set((int(math.floor((pose[0] + r * c + f * s) / k)), int(math.floor((pose[1] - r * s + f * c) / k))) for r, f, _ in beam):
+            out.append({"name": "something", "x": (i + 0.5) * k, "y": (j + 0.5) * k, "w": k, "l": k, "h": 1.0, "turn": 0.0, "dot": True})
         return out, pose
 
     def _find(self, goal):
@@ -74,8 +84,10 @@ class DriveTo(object):
                 if t is None:
                     return {"why": "That thing is gone from my map."}
                 target = dict((k, t[k]) for k in ("x", "y", "w", "l", "turn"))
-        got = planner.route(simulator.shape(), things, pose, target, None if target else (goal["x"], goal["y"]))
-        return got
+        place = None if target else (goal["x"], goal["y"])
+        # With some room to spare, or the next look would find him too close to what he passes. Without where there is none, like in a door
+        roomy = planner.route([v + SPARE_M for v in simulator.shape()], things, pose, target, place, 1.5)
+        return roomy if "why" not in roomy else planner.route(simulator.shape(), things, pose, target, place)
 
     def _why_not(self):
         w, svc = self.world(), self.service()
@@ -176,10 +188,11 @@ class DriveTo(object):
 
     def _drive(self, token):
         svc, w = self.service(), self.world()
-        ways, checked, near_enough = 1, 0.0, 0
+        ways, checked, near_enough, since = 1, 0.0, 0, w._pose()
         x, y, h = w._pose()
+        looking, looked_at, looks = None, 0.0, []
         moved_at, last, blind, boost = self._clock(), (x, y, h), 0.0, 1.0
-        seen = w.steering.way, w.steering.turn          # what the cameras saw. His place on the map also moves a little with what the wheels were told
+        seen = w.steering.way, w.steering.turn          # what was measured. His place on the map also moves a little with what the wheels were told
         while True:
             now = self._clock()
             with self._lock:
@@ -192,24 +205,25 @@ class DriveTo(object):
                 return "He stopped, because he isn't sure enough any more where he is."
             step = math.hypot(pose[0] - last[0], pose[1] - last[1])
             if step > 0.01 or abs(planner.turned(pose[2] - last[2])) > 0.01:
-                if by == "camera":
-                    if abs(w.steering.way - seen[0]) > 0.01 or abs(w.steering.turn - seen[1]) > 0.01:
-                        seen = w.steering.way, w.steering.turn
-                        moved_at, blind, boost = now, 0.0, max(1.0, boost - 0.05)
-                else:
-                    blind += step
+                # Whatever measures it, the cameras, the laser scanner or the motion sensor. The last one feels him turn, but not go
+                went, spun = abs(w.steering.way - seen[0]) > 0.01, abs(w.steering.turn - seen[1]) > 0.01
+                if by != "wheels" and (went or spun):
+                    seen = w.steering.way if went else seen[0], w.steering.turn if spun else seen[1]
+                    moved_at, boost = now, max(1.0, boost - 0.05)
+                blind = 0.0 if by != "wheels" and went else blind + step
                 last = pose
             if blind > BLIND_M:
-                return "He stopped, because his cameras can't tell how he moves here."
+                return "He stopped, because nothing can tell him how he moves here."
             if now - checked > 0.5:
                 checked = now
                 things, _ = self._obstacles()
                 if not self._clear(things, pose, way):
                     if not svc.steer(token, 0.0, 0.0):
                         return self._ended(svc)
-                    if ways >= WAYS:
+                    if ways >= WAYS and math.hypot(pose[0] - since[0], pose[1] - since[1]) < 0.3:
                         return "He stopped: something is in the way, and he found no way around it."
-                    ways += 1
+                    ways = ways + 1 if math.hypot(pose[0] - since[0], pose[1] - since[1]) < 0.3 else 2
+                    since = pose
                     got = self._find(self.goal)
                     if "why" in got:
                         return "He stopped: something is in the way. " + got["why"]
@@ -232,6 +246,29 @@ class DriveTo(object):
                         continue
                 return "Done: he is at %s." % self.name
             forward, side = want
+            if looking is not None:                 # he turns aside to see what is right in front of him, then goes on
+                left = planner.turned(looking - pose[2])
+                if abs(left) > 0.1 and now - looked_at < LOOK_S:
+                    forward, side = 0.0, planner._gently(left, turn, 0.06)
+                else:
+                    looking = None
+                    with self._lock:
+                        way.pop("rolling", None)
+                    continue
+            elif forward and not w.near.knows(forward < 0):
+                # Too close for his cameras, and his seat post stands in the way of the laser: nobody has looked there yet
+                if not svc.steer(token, 0.0, 0.0):
+                    return self._ended(svc)
+                space = planner.Space(simulator.shape(), self._obstacles()[0], pose)
+                to = next((pose[2] + a for a in (LOOK, -LOOK) if space.turns(pose[0], pose[1], pose[2], pose[2] + a)), None) if len(w.laser()) else None
+                if to is None or looks and math.hypot(pose[0] - looks[-1][0], pose[1] - looks[-1][1]) < 0.3 and len(looks) > 1:
+                    if len(w.laser()):
+                        return "He stopped: he can't see what is right %s him. Drive him a little by hand, then he knows." % ("behind" if forward < 0 else "in front of")
+                    return self._blind(w.near, forward < 0)
+                looks.append(pose)
+                looking, looked_at, moved_at = to, now, now
+                self.note = "He looks at what is right in front of him first."
+                continue
             if forward:
                 room, free = self._room(forward < 0)
                 if room <= ROOM_M:
@@ -253,12 +290,22 @@ class DriveTo(object):
                 most /= 2.0
             side = max(-most, min(most, side))
             if now - moved_at > STUCK_S:
-                return "He stopped, because he was told to drive and doesn't move. Is something blocking his wheels?"
+                return "He stopped, because he was told to drive and doesn't move, as far as he can tell. Is something blocking his wheels?"
             if now - moved_at > 1.2:
                 boost = min(2.5, boost + 0.1)
             if not svc.steer(token, *self._stick(forward, side, boost, gear["least"]["forward" if forward > 0 else "backward" if forward else "turn"]), dial=0, life=1.0 if forward else robot_service.CREEP_S):
                 return self._ended(svc)
             time.sleep(STEP_S)
+
+    @staticmethod
+    def _blind(near, back):
+        """Without the laser scanner he only knows the floor that a camera saw before he came close to it."""
+        far = near.blind(simulator.mount(back))
+        out = "He stopped: his laser scanner gives nothing, and he hasn't seen the floor right %s him. " % ("behind" if back else "in front of")
+        if far is None or far > 0.3:
+            out += "The camera %s sees it only from %s on. Pointed down more, it would show him the way without the laser. " % (
+                "behind" if back else "in front", "far away" if far is None else "%.1f feet" % (far / simulator.FOOT))
+        return out + "Drive him by hand here."
 
     def _last_bit(self, pose):
         """Straight to the spot, forward or back, whichever is the smaller turn. None if something is there."""

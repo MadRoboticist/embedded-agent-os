@@ -389,17 +389,19 @@ class Heading(object):
         elif abs(y) > 0 and abs(x) < 3:                         # on the spot: the axle stays, the scanner goes around it
             self.wrong = max(0.0, self.wrong + (-1 if went[2] * y > 0 else 1) * abs(went[2]))
             self.poses = (self.poses + [pose])[-40:]
-            r = math.hypot(*eye)
-            for p in self.poses:
-                d = sub(p, pose)
-                if r > 0.25 and 0.8 < abs(d[2]) < 2.4:
-                    c, s = math.cos(d[2]), math.sin(d[2])       # the place c = t + R c that stays
-                    at = np.linalg.solve(np.array([[1 - c, -s], [s, 1 - c]]), np.array(d[:2]))
-                    v, w = at - np.array(eye), -np.array(eye)
-                    off = turned(math.atan2(v[0], v[1]) - math.atan2(w[0], w[1]))
-                    if abs(math.hypot(*v) - r) < 0.35 * r and abs(off) > math.radians(25):
-                        return off
-                    break
+            r, p = math.hypot(*eye), np.array(self.poses[2:], float)        # not the first ones: he may still have been rolling
+            if r > 0.25 and len(p) >= 6 and np.ptp(np.unwrap(p[:, 2])) > 1.2:
+                # The place on him that stays where it is through all of this
+                c, s, one, no = np.cos(p[:, 2]), np.sin(p[:, 2]), np.ones(len(p)), np.zeros(len(p))
+                a = np.concatenate([np.stack([c, s, -one, no], 1), np.stack([-s, c, no, -one], 1)])
+                b = -np.concatenate([p[:, 0], p[:, 1]])
+                got = np.linalg.lstsq(a, b, rcond=-1)[0]
+                if math.sqrt(((a.dot(got) - b) ** 2).mean()) > 0.02:        # none does, so he slid or rolled
+                    return None
+                v, w = got[:2] - np.array(eye), -np.array(eye)
+                off = turned(math.atan2(v[0], v[1]) - math.atan2(w[0], w[1]))
+                if abs(math.hypot(*v) - r) < 0.25 * r and abs(off) > math.radians(25):
+                    return off
         else:
             self.poses = []
         return None

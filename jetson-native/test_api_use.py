@@ -147,7 +147,7 @@ check("no keys or texts in it", set(api_use.recent()[0]) == {"at", "api", "model
 found = sorted((os.path.basename(f), w) for f in glob.glob(os.path.join(HERE, "*.py")) if not os.path.basename(f).startswith("test_")
                for w in re.findall(r'api_use\.asked\("([^"]+)"\)', open(f, encoding="utf-8").read()))
 check("who may ask", found == [("agent_router.py", "Fix model"), ("agent_router.py", "Fix model"), ("agent_router.py", "Fix output"), ("agent_router.py", "Your question in the chat"),
-                               ("agent_server.py", "Describe a picture in the review list"), ("agent_server.py", "Look around, on his map"), ("agent_server.py", "Re-stitch his map"), ("camera_set.py", "Camera training set: Label and train"),
+                               ("agent_server.py", "Describe a picture in the review list"), ("agent_server.py", "Look around, on his map"), ("agent_server.py", "Name everything on his map"), ("agent_server.py", "Re-stitch his map"), ("camera_set.py", "Camera training set: Label and train"),
                                ("map_share.py", "Where is he? One photo and the names on the maps in the app")], found)
 used = [m for m in list(sys.modules.values()) if (getattr(m, "__file__", "") or "").startswith(HERE)]
 hosts = "api.x.ai|api.anthropic|api.openai|generativelanguage|openrouter.ai|base44.app"

@@ -228,6 +228,27 @@ for felt in (Spin(), None):
     check("the laser scanner and %s take turns %d times, and nothing counts twice" % ("the motion sensor" if felt else "his wheels", gaps),
           gaps > 20 and abs(turned_ - 0.5 * (clock[0] - start)) < (0.2 if felt else 0.8), (gaps, turned_, 0.5 * (clock[0] - start)))
 
+# He rolls on for a hand's breadth while he begins to turn. That must not look as if the scanner sat turned on him
+for roll, off in ((0.2, 0.0), (0.0, 0.0), (0.0, 0.7)):
+    hd, said, last = scans.Heading(), [], (0.0, 0.0, 0.0)
+    for i in range(1, 26):
+        h = 0.1 * min(i, 25 - i // 2)
+        go = roll * (1 - math.exp(-i / 3.0))
+        pose = (go * math.sin(0.0), go, h)
+        # As the scanner tells it when it really sits off to the right of what was said
+        c = lambda q: (q[0] * math.cos(off) - q[1] * math.sin(off), q[0] * math.sin(off) + q[1] * math.cos(off))
+        eye = np.array((0.0, -0.35))
+        true = np.array(c(eye))                             # where the axle's middle is by the wrong frame is turned about the scanner
+        mid = eye - true                                    # the fixed place, in the frame that is believed
+        turn_ = np.array([[math.cos(h), math.sin(h)], [-math.sin(h), math.cos(h)]])
+        t = mid - turn_.dot(mid) + np.array((0.0, go))
+        p = (t[0], t[1], h)
+        got = hd.feed(scans.sub(last, p), (0, 30), p, tuple(eye))
+        last = p
+        said.append(got)
+    said = [s for s in said if s is not None]
+    check("turning tells how the scanner sits, rolling on doesn't (%.1f, %.1f)" % (roll, off), bool(said) == bool(off) and all(abs(abs(s) - off) < 0.05 for s in said), said[:2])
+
 r = scans.Rider(lambda: None, lambda: SITS, lambda: (30, 0, 0), lambda: now[0])
 r.good, r.at = True, now[0]
 before = r.live()

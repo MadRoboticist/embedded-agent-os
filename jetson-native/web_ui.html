@@ -675,6 +675,7 @@ body.help-open .wrap { display: none; }
         <div><button id="mapRebuild" onclick="mapPost({action: 'rebuild', do: mapState && mapState.stitch && mapState.stitch.building ? 'stop' : 'start'})">Put the photos together</button><button type="button" class="q" aria-label="What is this?" data-h="Works out from the pictures alone where each one was taken and how his cameras see, and lays his map out by that. He does it himself, nothing is sent to an API. Best after he turned around once with both cameras. It takes a while. The first time he fetches the program for it (310 MB).">?</button></div>
         <div class="small" id="mapRebuildNote"></div>
         <div id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button><button type="button" class="q" id="mapGoHelp" aria-label="What is this?" data-h="">?</button></div>
+        <div id="mapNames"><button id="mapNameAll" onclick="mapNameAll()">Name everything on this map (API)</button><button type="button" class="q" id="mapNameHelp" aria-label="What is this?" data-h="">?</button></div>
         <button id="mapPutBack" style="display:none;" onclick="mapPost({action: 'restitch', do: 'back'})">Put it back as it was</button>
       </div>
 <details class="fold" id="mapThings"><summary><strong>Things on this map</strong> <span class="n" id="mapThingsN"></span><span class="sum"></span></summary><div class="in">
@@ -696,6 +697,7 @@ body.help-open .wrap { display: none; }
         <label><input type="checkbox" data-l="floor"> Floor</label>
         <label><input type="checkbox" data-l="boxes"> Boxes</label>
         <label><input type="checkbox" data-l="dots"> Points</label>
+        <label><input type="checkbox" data-l="stands"> What stands in the way</label><button type="button" class="q" aria-label="What is this?" data-h="Orange is what his laser scanner and cameras measured to stand there, anywhere on this map. It needs no names and no API. This is what he drives around. A named box only counts as an obstacle where nothing measured speaks against it.">?</button>
         <label><input type="checkbox" data-l="near"> Close to him</label>
       </div>
 </div></details>
@@ -867,7 +869,7 @@ body.help-open .wrap { display: none; }
     <div id="keysList"></div>
   </div>
 <details id="apiUse" ontoggle="if (this.open) apiUseLoad()"><summary class="small">When an API is asked, and what was sent</summary>
-    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Or ask under a bad answer, Auto-fill in the review list, Label and train for the camera training set (it says how many requests first), or Ask to look around and Ask to re-stitch on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
+    <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Correct this answer or Make a training set under a bad answer, Auto-fill in the review list, Label and train for the camera training set (it says how many requests first), or Ask to look around, Name everything on this map (it says how many requests first) and Ask to re-stitch on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
     <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
     <div id="apiUseList"></div>
   </details>
@@ -1119,6 +1121,7 @@ function updateApiLabels() {
   document.getElementById('mapRestitch').innerText = 'Ask ' + api + ' to re-stitch';
   document.getElementById('mapRestitchHelp').setAttribute('data-h', 'Each press sends ' + providerLabel(apiSel.provider) + ' one request with up to 24 photos of this map, and where he believes he took them. It says which photos show the same spots. He measures each of those himself and uses only what holds. He keeps the answer and doesn\u2019t ask about the same photos again.');
   document.getElementById('mapGoHelp').setAttribute('data-h', 'It names the things around him and he puts them on the map. Each press sends ' + providerLabel(apiSel.provider) + ' one request: a picture from his camera, plus one from the back camera if it works. He keeps how each thing looks, so he knows it again later by himself. Everything else on this page is worked out on the TX1.');
+  document.getElementById('mapNameHelp').setAttribute('data-h', 'Sends ' + providerLabel(apiSel.provider) + ' the photos of this whole map, up to 24 in each request, without those that show nearly the same. First it says how many requests that takes. The API only gives the names. Where each thing stands and how big it is, he measures himself. The answers stay on his SSD: he learns to know the things by sight, and no photo is sent for this twice.');
   sum('apiSum', providerLabel(apiSel.provider));
   var autos = document.querySelectorAll('.rqauto');
   for (var a = 0; a < autos.length; a++) {
@@ -1880,13 +1883,16 @@ function showFixStrip(div, item) {
   var strip = document.createElement('div');
   strip.className = 'fixstrip';
   strip.appendChild(rightAnswer(item, null));
-  var note = document.createElement('span'), btn = document.createElement('button'), name = providerLabel(apiSel.provider), buttons = [btn];
+  var note = document.createElement('span'), name = providerLabel(apiSel.provider), buttons = [];
   note.className = 'small';
-  btn.className = 'mini grok';
-  btn.innerText = 'Or ask ' + name + ' (API)';
-  btn.onclick = function(){ runFix(apiSel.provider, item, strip, buttons, note); };
-  strip.appendChild(btn);
-  strip.appendChild(helpDot('Sends your message, his answer and a camera picture to ' + name + ' (' + apiSel.model + '), once. It gives the right answer and 6 to 10 lessons like it. He keeps them on his SSD and trains on them.'));
+  [['output', 'Correct this answer'], ['model', 'Make a training set']].forEach(function(k) {
+    var btn = document.createElement('button');
+    btn.className = 'mini grok';
+    btn.innerText = k[1] + ' (API)';
+    btn.onclick = function(){ runFix(k[0], apiSel.provider, item, strip, buttons, note); };
+    buttons.push(btn); strip.appendChild(btn);
+  });
+  strip.appendChild(helpDot('Both send your message, his answer and a camera picture to ' + name + ' (' + apiSel.model + '), once. "Correct this answer" gets the one right answer, which he keeps as one lesson. "Make a training set" gets 6 to 10 lessons like it, and he trains on them next. If the answer was corrected before, by you or by ' + name + ', the training set is built on that. What was answered once is on his SSD and is not asked again.'));
   strip.appendChild(note);
   div.appendChild(strip);
   div._strip = strip;
@@ -1951,14 +1957,14 @@ function pollTrain(jobId, label, item, strip, buttons, note) {
       note.innerText = 'Training status failed: ' + e;
     });
 }
-function runFix(provider, item, strip, buttons, note) {
+function runFix(mode, provider, item, strip, buttons, note) {
   provider = apiSel.provider || provider;
   var label = providerLabel(provider);
   buttons.forEach(function(x){ x.disabled = true; });
   note.className = 'small';
-  note.innerText = 'Asking ' + label + '...';
+  note.innerText = 'Asking ' + label + (mode === 'output' ? ' for the right answer...' : ' for a training set...');
   chatBusy++;
-  postJSON('/api/fix', {mode: 'model', provider: provider, prompt: item.prompt, response: item.response, index: item.index,
+  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index,
     message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });
@@ -1976,7 +1982,15 @@ function runFix(provider, item, strip, buttons, note) {
         return;
       }
       chatDone();
-      note.innerText = res.summary || 'Done.';
+      if (mode === 'output') {
+        note.innerText = 'Kept as one lesson' + (res.reused ? '. It was on his SSD already, nothing was sent.' : '.') + (res.training ? ' ' + res.training : '');
+        var m = addMsg('bot', res.reply || ''), meta = document.createElement('div');
+        m.className += ' fixmsg'; meta.className = 'meta';
+        meta.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-');
+        m.appendChild(meta);
+        if (res.overlays && res.overlays.length) renderOverlays(res.overlays);
+        attachFeedback(m, {prompt: item.prompt, response: res.reply || '', index: res.index || item.index});
+      } else note.innerText = res.summary || 'Done.';
       refresh();
     })
     .catch(function(e){
@@ -4987,6 +5001,9 @@ function mapTake(st) {
   document.getElementById('mapTrip').innerText = tripWords(st);
   note.innerText = st.error || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
   document.getElementById('mapGo').disabled = st.busy;
+  var names = st.stitch && st.stitch.names || {}, all = document.getElementById('mapNameAll');
+  all.innerText = names.of ? 'Stop naming (request ' + Math.min(names.of, names.done + 1) + ' of ' + names.of + ')' : 'Name everything on this map (API)';
+  all.disabled = !names.of && !!(st.stitch && (st.stitch.asking || st.stitch.building));
   document.getElementById('mapCreepNote').innerText = st.creep || '';
   document.getElementById('mapRestitch').disabled = !!(st.stitch && st.stitch.asking);
   document.getElementById('mapPutBack').disabled = !!(st.stitch && (st.stitch.asking || st.stitch.building));
@@ -5289,6 +5306,13 @@ function mapNew() {
   mapSel = null; simShown = null; simTrail = [];
   mapPost({action: 'map', do: 'new', name: name});
 }
+function mapNameAll() {
+  var n = mapState && mapState.stitch && mapState.stitch.names;
+  if (!n) return;
+  if (n.of) { mapPost({action: 'names', do: 'stop'}); return; }
+  if (!n.photos) { alert('Everything on this map was named already, or it has no photos yet.'); return; }
+  if (confirm('This sends ' + n.photos + ' photos of this map to ' + providerLabel(apiSel.provider) + ' in ' + n.requests + (n.requests === 1 ? ' request' : ' requests') + '. Go ahead?')) mapPost({action: 'names'});
+}
 function mapNow() { return mapState.stitch.maps.filter(function(m) { return m.id === mapState.stitch.id; })[0] || {}; }
 function mapName() {
   var name = prompt('Name of this map, for example Living room', mapNow().name || '');
@@ -5425,6 +5449,14 @@ function senseUpdate(st) {
       var list = [];
       for (var i = 0; i < d.dots.length; i += 4) list.push(d.dots[i] / 100, d.dots[i + 1] / 100, d.dots[i + 2] / 100, (d.dots[i + 3] >> 16) / 255, (d.dots[i + 3] >> 8 & 255) / 255, (d.dots[i + 3] & 255) / 255);
       o.v.dots = d.v; senseBuffer('dots', list); simDrawn = '';
+    }).catch(function() {});
+  }
+  if (mapLayer('stands') && o.v.solid !== s.solid && now - (o.v.solidAt || 0) > 2000) {
+    o.v.solidAt = now;
+    fetch('/api/map/solid').then(function(r) { return r.json(); }).then(function(d) {
+      var m = new SimMesh();
+      for (var i = 0; i < d.at.length; i += 3) m.box(d.at[i] / 100, d.at[i + 1] / 100, 0, d.cell * 0.9, d.cell * 0.9, Math.max(0.05, d.at[i + 2] / 100), [1, 0.55, 0.1]);
+      o.v.solid = d.v; simPut('solid', m.v); simDrawn = '';
     }).catch(function() {});
   }
   if (mapLayer('cone') && now - (o.v.eyeAt || 0) > 400) {
@@ -5664,6 +5696,7 @@ function simPicture(mode, x, y, w, h) {
   if (mode !== 'eyes') simDrawMesh('head', me);
   simLimbs(me, s, size);
   gl.depthMask(false);        // see-through last
+  if (mapLayer('stands')) simDrawMesh('solid', id, 0.4);
   if (mode !== 'eyes') { simDrawMesh('laser', me, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
   if (mode !== 'eyes' && mapLayer('cone')) ['front', 'back'].forEach(function(k) {
     var solid = (mapLayers.solid || 90) / 100;

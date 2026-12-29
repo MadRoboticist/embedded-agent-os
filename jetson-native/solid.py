@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""What stands on his whole map, by measuring only: what the laser scanner hit and what his cameras measured when each photo was taken.
+
+near.py knows what is close to him now, and forgets it after some minutes. This is for all of the map, and for as long as the photos are kept.
+It is worked out anew when photos come or the map is put right, so it always lies where the photos lie. No names, no API, no trained model.
+
+What stands somewhere can go again. A place counts as empty when later scans went through it more often than any hit it. A scan tells that only
+for the height of its beam, so a low box under the beam stays until his cameras see the floor there.
+Python 3.6 compatible. Metres, on his map. Test: test_solid.py
+"""
+import math
+import threading
+import time
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+import lidar
+import simulator
+import stitch
+
+CELL = 0.1
+FAR_M = 6.0                 # a hit farther away than this is too rough
+SEEN_M = 3.5                # and what the cameras measured from farther than this
+LOW_M = 0.15                # lower than this and it may be the floor, measured a little wrong
+FEW = 3                     # points of the cameras close together, before they are believed
+ALONE_M = 2.0               # what only one photo's points tell counts up to here
+AGAIN_S = 3.0
+# The beam goes under or through these while he would not. But they have legs, and among many looks one of those would have been hit
+HOLLOW = ("table", "desk", "chair", "bench", "stool", "shelf", "rack", "ladder", "cycle", "bike", "cart", "trailer", "tripod")
+MANY = 4
+LASER = (60, 60, 230)       # the color that awareness.py gives points of the laser among those of a photo
+
+
+def heights(p, s):
+    """How high above the floor the scanner measured places (right, forward) from his axle."""
+    (rx, ry, rz), (_, fy, fz) = lidar.axes(s)
+    u = (p[:, 0] - s["right"]) / rx
+    return s["height"] + u * rz + (p[:, 1] - s["ahead"] - u * ry) / fy * fz
+
+
+class Solid(object):
+    def __init__(self, sits=None):
+        self._sits = sits or (lambda: lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS)
+        self._lock = threading.Lock()
+        self.clear()
+
+    def clear(self):
+        self._map, self._key, self._at = None, None, -99.0
+        self.cells = np.zeros((0, 3)) if np is not None else []     # x, y and how high it is at least
+        self._rays, self._floor = [], set()
+        self.version = 0
+
+    def update(self, st, now=None):
+        """Work it out anew if the map has changed. Returns whether it has."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if st is None:
+                if self._key is not None:
+                    self.clear()
+                return False
+            if now - self._at < AGAIN_S:
+                return False
+            with st.lock:
+                views = list(st.views)
+                map_, key = st.key, tuple((v.n, round(v.pose[0], 2), round(v.pose[1], 2), round(v.pose[2], 2), len(v.cloud)) for v in views)
+            self._at = now
+            if key == self._key and map_ is self._map:
+                return False
+            off = st.unplaced()
+            self._make([v for v in views if v.n not in off])
+            self._map, self._key, self.version = map_, key, self.version + 1
+            return True
+
+    def _make(self, views):
+        s, top = dict(self._sits()), simulator.size("height") + 0.15
+        hits, seen, floor, self._rays = [], [], [], []
+        for order, v in enumerate(views):
+            sign = -1.0 if v.back else 1.0                  # a view of the back camera faces backward
+            if v.scan is not None and len(v.scan.pts):
+                p = v.scan.pts.astype(float)
+                up = heights(p * sign, s)
+                far = np.hypot(p[:, 0] - v.scan.eye[0], p[:, 1] - v.scan.eye[1])
+                ok = (far < FAR_M) & (up > lidar.FLOOR_M) & (up < top)
+                q = stitch.where(v.pose, p)
+                hits.append(np.column_stack([q[ok], up[ok], np.full(int(ok.sum()), order)]))
+                eye = stitch.where(v.pose, np.array([v.scan.eye]))[0]
+                r, z = v.scan.polar(), s["height"]
+                # How the beam climbs, by direction in his own frame
+                (rx, ry, rz), (_, fy, fz) = lidar.axes(s)
+                self._rays.append((eye, v.pose, r, sign, (z, rz, fz, rx, ry, fy), order, v.scan))
+            c = v.cloud
+            if c is not None and len(c):
+                c = c[(np.abs(c[:, 3:] - np.array(LASER)).max(1) > 2) & (np.hypot(c[:, 0], c[:, 1]) < SEEN_M)]
+                q = stitch.where(v.pose, c[:, :2]) if len(c) else np.zeros((0, 2))
+                tall = (c[:, 2] > LOW_M) & (c[:, 2] < top)
+                seen.append(np.column_stack([q[tall], c[tall, 2], np.full(int(tall.sum()), order), np.hypot(c[tall, 0], c[tall, 1])]))
+                floor.append(q[np.abs(c[:, 2]) < 0.06])
+        out = {}
+        floor = np.concatenate(floor) if floor else np.zeros((0, 2))
+        ground = {}
+        for k in map(tuple, np.floor(floor / CELL).astype(int)):
+            ground[k] = ground.get(k, 0) + 1
+        if hits:
+            h = np.concatenate(hits)
+            cells, which, n = np.unique(np.floor(h[:, :2] / CELL).astype(int), axis=0, return_inverse=True, return_counts=True)
+            which = which.ravel()
+            high, deep, last = np.zeros(len(cells)), np.full(len(cells), 9.0), np.zeros(len(cells))
+            np.minimum.at(deep, which, h[:, 2])
+            np.maximum.at(high, which, h[:, 2])
+            np.maximum.at(last, which, h[:, 3])
+            views_ = np.bincount(np.unique(np.column_stack([which, h[:, 3].astype(int)]), axis=0)[:, 0], minlength=len(cells))
+            through = self._through((cells + 0.5) * CELL, deep - 0.12, high + 0.12, last)
+            stay = through <= views_                        # seen through afterwards more often than it was hit: it is gone
+            many = {}
+            for k, m in zip(map(tuple, cells), n):
+                many[k] = int(m)
+            for k, z, ok in zip(map(tuple, cells), high, stay):
+                if ok and sum(many.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) >= 2:
+                    out[k] = float(z)
+        if seen:
+            q = np.concatenate(seen)
+            if len(q):
+                cells, which, n = np.unique(np.floor(q[:, :2] / CELL).astype(int), axis=0, return_inverse=True, return_counts=True)
+                which = which.ravel()
+                high = np.zeros(len(cells))
+                np.maximum.at(high, which, q[:, 2])
+                many = dict(zip(map(tuple, cells), map(int, n)))
+                close = np.full(len(cells), 99.0)
+                np.minimum.at(close, which, q[:, 4])
+                close, by = dict(zip(map(tuple, cells), close)), {}
+                for i, o in set(zip(which.tolist(), q[:, 3].astype(int).tolist())):
+                    by.setdefault(tuple(cells[i]), set()).add(o)
+                through = self._through((cells + 0.5) * CELL, np.full(len(cells), LOW_M), high, np.full(len(cells), -1))
+                for k, z, t in zip(map(tuple, cells), high, through):
+                    around = sum(many.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1))
+                    # From farther away one photo's points may all be wrong together: a second one has to say so, too
+                    if close[k] > ALONE_M and len(set(o for a in (-1, 0, 1) for b in (-1, 0, 1) for o in by.get((k[0] + a, k[1] + b), ()))) < 2:
+                        continue
+                    if around >= FEW and t < 2 and sum(ground.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) < around:
+                        out[k] = max(out.get(k, 0.0), float(z))
+        self._floor = set(k for k in ground if k not in out)
+        self.cells = np.array([[(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL, z] for k, z in sorted(out.items())]).reshape(-1, 3)
+
+    def _through(self, p, low, high, after):
+        """How many scans taken later than after went through each place, with the beam between low and high."""
+        out = np.zeros(len(p))
+        for eye, pose, r, sign, (z, rz, fz, rx, ry, fy), order, scan in self._rays:
+            back = stitch.sub(pose, (0.0, 0.0, 0.0))
+            q = stitch.where(back, p)                       # from the place of that photo
+            b, d = scan.bins(q)
+            free = np.where(r[b] > 0, r[b], 0.0)
+            for k in (-1, 1):                               # beside it, too: along a wall one beam goes far and the next one doesn't
+                free = np.minimum(free, r[(b + k) % len(r)])
+            u = (q[:, 0] - scan.eye[0]) * sign / rx
+            up = z + u * rz + ((q[:, 1] - scan.eye[1]) * sign - u * ry) / fy * fz
+            out += (free > d + 0.25) & (up > low) & (up < high) & (after < order)
+        return out
+
+    def free(self, p, low, high, looks=1):
+        """For places [(x, y)]: whether it was measured that nothing between low and high above the floor stands there."""
+        p = np.asarray(p, float).reshape(-1, 2)
+        n = len(p)
+        with self._lock:
+            got = self._through(p, np.full(n, low), np.full(n, high), np.full(n, -1)) >= looks
+            keys = np.floor(p / CELL).astype(int)
+            if looks == 1:
+                got |= np.array([sum((k[0] + a, k[1] + b) in self._floor for a in (-1, 0, 1) for b in (-1, 0, 1)) >= 2 for k in keys], bool).reshape(-1)
+            if len(self.cells):
+                got &= np.hypot(p[:, None, 0] - self.cells[None, :, 0], p[:, None, 1] - self.cells[None, :, 1]).min(1) > 0.1
+        return got
+
+    def things(self):
+        """As things for planner.py."""
+        with self._lock:
+            cells = self.cells
+        return [{"name": "something", "x": float(x), "y": float(y), "z": 0.0, "w": CELL, "l": CELL, "h": float(z), "turn": 0.0, "dot": True} for x, y, z in cells]
+
+    def picture(self):
+        """For the page: x, y and height in centimetres, one after the other."""
+        with self._lock:
+            return {"v": self.version, "cell": CELL, "at": [int(round(100 * float(q))) for c in self.cells for q in c]}
+
+    def rest_of(self, t, cell=0.2):
+        """A thing whose size and place are guessed: only those parts of it that nothing measured speaks against, as things for planner.py."""
+        n, m = max(1, int(math.ceil(t["w"] / cell))), max(1, int(math.ceil(t["l"] / cell)))
+        a, b = np.meshgrid((np.arange(n) + 0.5) / n * t["w"] - t["w"] / 2, (np.arange(m) + 0.5) / m * t["l"] - t["l"] / 2)
+        p = stitch.where((t["x"], t["y"], t.get("turn", 0.0)), np.column_stack([a.ravel(), b.ravel()]))
+        z = t.get("z", 0.0)
+        if any(k in t["name"] for k in HOLLOW):
+            with self._lock:
+                c = self.cells
+            q = stitch.where(stitch.sub((t["x"], t["y"], t.get("turn", 0.0)), (0.0, 0.0, 0.0)), c[:, :2]) if len(c) else np.zeros((0, 2))
+            there = ((np.abs(q[:, 0]) < t["w"] / 2 + 0.2) & (np.abs(q[:, 1]) < t["l"] / 2 + 0.2)).any()
+            return [t] if there or self.free(p, z + 0.05, z + max(0.1, t["h"] - 0.05), MANY).mean() < 0.8 else []
+        gone = self.free(p, z + 0.05, z + max(0.1, t["h"] - 0.05))
+        if gone.mean() > 0.6:                               # most of it isn't there: then the rest was guessed wrong too
+            return []
+        return [dict(t, x=float(x), y=float(y), w=t["w"] / n, l=t["l"] / m) for (x, y), g in zip(p, gone) if not g]
+
+    def fit(self, t, eye):
+        """Where a thing really stands by what was measured close to where it was believed: (x, y, w, l, turn) or None. eye: from where it was seen."""
+        with self._lock:
+            c = self.cells
+        if len(c) < 4:
+            return None
+        grow = 0.25 + min(0.5, t.get("err", 0.3))
+        q = stitch.where(stitch.sub((t["x"], t["y"], t.get("turn", 0.0)), (0.0, 0.0, 0.0)), c[:, :2])
+        near = (np.abs(q[:, 0]) < t["w"] / 2 + grow) & (np.abs(q[:, 1]) < t["l"] / 2 + grow)
+        # What hangs together, with all that belongs to it: a wall goes on and on, and is not what was meant
+        most, p = 1.5 * max(t["w"], t["l"]) + 0.4, c[:, :2]
+        left, lumps = np.ones(len(p), bool), []
+        for i in np.nonzero(near)[0]:
+            if not left[i]:
+                continue
+            left[i], todo, lump = False, [i], [i]
+            while todo:
+                k = todo.pop()
+                more = np.nonzero(left & (np.hypot(p[:, 0] - p[k, 0], p[:, 1] - p[k, 1]) < 0.25))[0]
+                left[more] = False
+                todo += list(more)
+                lump += list(more)
+            if len(lump) >= 4 and np.ptp(p[lump], 0).max() <= most:
+                lumps.append((int(near[lump].sum()), lump))
+        if not lumps:
+            return None
+        p = p[max(lumps, key=lambda l: l[0])[1]]
+        found = None
+        for a in np.radians(np.arange(0, 90, 5)):           # the box on whose edges they lie best: only two of its sides were seen
+            r, f = np.array((math.cos(a), -math.sin(a))), np.array((math.sin(a), math.cos(a)))
+            u, v = p.dot(r), p.dot(f)
+            w, l = np.ptp(u) + CELL, np.ptp(v) + CELL
+            off = np.min([u - u.min(), u.max() - u, v - v.min(), v.max() - v], 0).mean()
+            if found is None or off < found[0]:
+                found = off, a, w, l, (u.max() + u.min()) / 2, (v.max() + v.min()) / 2, r, f
+        _, a, w, l, u, v, r, f = found
+        if max(w, l) > most:
+            return None                                     # that is a wall, or two things
+        at = u * r + v * f
+        if w < l:                                           # its broad side is the one that he saw
+            w, l, a, r, f = l, w, a + math.pi / 2, f, -r
+        deep = min(t["l"], t["w"], 1.0)
+        if l < deep:                                        # he sees its near side only: the rest is behind that
+            away = 1.0 if (at - np.array(eye[:2])).dot(f) > 0 else -1.0
+            at, l = at + f * away * (deep - l) / 2, deep
+        return float(at[0]), float(at[1]), float(w), float(l), float(math.atan2(f[0], f[1]))

@@ -275,11 +275,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, data, "application/octet-stream" if path == "/api/map/shape" else "image/jpeg")
             return
-        if path in ("/api/map/floor", "/api/map/points", "/api/map/eye"):
+        if path in ("/api/map/floor", "/api/map/points", "/api/map/solid", "/api/map/eye"):
             st = awareness.MAP.stitch if awareness.MAP else None
             if path == "/api/map/eye":
                 back = "back" in self.path
                 img = VISION.second.jpeg(320, 60) if back and VISION and VISION.second else VISION.get_latest_raw_jpeg(320, 60) if VISION and not back else None
+            elif path == "/api/map/solid":
+                self._json(awareness.MAP.solid.picture() if awareness.MAP else {"v": 0, "cell": 0.1, "at": []})
+                return
             elif path == "/api/map/points":
                 v, dots = st.cloud() if st else (0, [])
                 self._json({"v": v, "dots": dots})
@@ -463,7 +466,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sim":              # his measurements; never moves the robot
             self._json(simulator.request(data))
             return
-        if path == "/api/awareness":        # his map; "look" and "restitch" are the only things here that ask an API
+        if path == "/api/awareness":        # his map; "look", "restitch" and "names" are the only things here that ask an API
             self._json(his_map(data))
             return
         if path == "/api/robolink":
@@ -2481,7 +2484,7 @@ def _sensors_now():
 def _wheels_idle():
     """He is told to move, and neither the recorder nor the cameras of the map see anything change: he is switched off or stuck."""
     rec, m = drive_recorder.RECORDER, awareness.MAP
-    return bool(rec is not None and rec.still and (m is None or m.by != "camera"))
+    return bool(rec is not None and rec.still and (m is None or m.by in ("", "wheels")))
 
 
 def _camera_frame():
@@ -2530,13 +2533,14 @@ def _boxes_seen():
 
 
 def _map_picture(provider, system, text, jpeg, what="look"):
-    """The pictures for his map, shown to the chosen API in one request. Only the buttons Look around and Re-stitch lead here."""
+    """The pictures for his map, shown to the chosen API in one request. Only the buttons Look around, Re-stitch and Name everything lead here."""
     provider = agent_router.normalize_provider(provider) or agent_router.get_active_selection()[0]
     if not agent_router.provider_ready(provider):
         raise RuntimeError("%s has no API key yet. Add one under Settings." % agent_router.PROVIDERS[provider]["label"])
     model = agent_router.resolve_call_model(provider, with_image=True)
-    with api_use.asked("Re-stitch his map") if what == "restitch" else api_use.asked("Look around, on his map"):
-        got = agent_router._extract_json_object(agent_router.call_provider(provider, system, text, image_jpeg=jpeg, max_tokens=6000 if what == "restitch" else 2500, model=model, json_mode=True))
+    button = api_use.asked("Re-stitch his map") if what == "restitch" else api_use.asked("Name everything on his map") if what == "names" else api_use.asked("Look around, on his map")
+    with button:
+        got = agent_router._extract_json_object(agent_router.call_provider(provider, system, text, image_jpeg=jpeg, max_tokens=2500 if what == "look" else 6000, model=model, json_mode=True))
     if got is None:
         raise RuntimeError("%s did not answer with a map" % agent_router.PROVIDERS[provider]["label"])
     return got

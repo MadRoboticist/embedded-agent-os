@@ -303,7 +303,7 @@ s = sm.Simulator(lambda: clock[0])
 s.known = m.for_simulator
 r = s.request({"action": "world", "to": "known"})
 check("the simulator can use it", r["world"] == "known" and "the crate" in [t["name"] for t in r["things"]] and r["y"] == m.state()["y"], r["things"])
-s.request({"action": "say", "text": "drive forward for 5 seconds"})
+s.request({"action": "say", "text": "drive forward at speed 10 for 5 seconds"})
 for _ in range(60):
     clock[0] += 0.1
     r = s.request()

@@ -148,6 +148,12 @@ if __name__ == "__main__":
     check("nothing moves until Go", not svc.agent_moving() and off(0, 0) < 0.01)
     check("not where he doesn't fit, or nowhere", ask(do="plan", x="a") and ask(do="fly") and ask(do="plan", x=500, y=0))
 
+    ask(do="plan", x=0.3, y=1.4)
+    ask(do="go")
+    check("not onto floor right in front of him that nothing has looked at", wait(lambda: d.state == "", 5) and "hasn't seen the floor right in front of him" in d.note and "from 3.6 feet on" in d.note and off(0, 0) < 0.03, d.note)
+    m.near.viewed({"back": False, "fov": 90, "tilt": 60, "camera": 1.1, "ahead": 0.4})      # as if he had been driven there
+    m.near.viewed({"back": True, "fov": 90, "tilt": 60, "camera": 1.1, "ahead": 0.4})
+
     if part in ("", "go"):
         ask(do="plan", x=0.3, y=1.4)
         check("he sets off", ask(do="go") is None and wait(lambda: off(0, 0) > 0.1, 9) and svc.agent_moving(), svc.status()["step"])
@@ -197,7 +203,7 @@ if __name__ == "__main__":
         WORLD.dark = True
         at = WORLD.y
         ended = wait(lambda: d.state == "", 30)
-        check("he sees nothing: he stops soon", ended and "cameras" in d.note and WORLD.y - at < 1.1, (d.note, round(WORLD.y - at, 2)))
+        check("he sees nothing: he stops soon", ended and ("nothing can tell" in d.note or "doesn't move" in d.note) and WORLD.y - at < 1.1, (d.note, round(WORLD.y - at, 2)))
         WORLD.dark = False
         m.m["lost"] = True
         check("he doesn't know where he is: no", "where I am" in (ask(do="plan", x=0.0, y=1.0) or ""))

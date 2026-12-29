@@ -18,6 +18,7 @@ MARGIN = 0.05          # kept free on all sides
 MAX_S = 4.0            # then he gives up looking
 NEAR, FAR = 0.12, 0.45     # how far from a thing his front should end up
 SLACK = 2.0            # how far outside of everything known a way may lead
+SQUARE = 0.5           # side of the squares by which small things are looked up
 
 
 def corners(x, y, heading, front, back, half):
@@ -64,15 +65,34 @@ class Space(object):
         self._start = start
         self._touching = set(i for i, r in enumerate(self._rects) if overlap(here, r))
         self._near = {}
+        # Of small measured pieces there may be hundreds: they count as round, and are looked up by the square they are in
+        self._dots, self._large, self._known, self._some = {}, [], {}, {}
+        for i, t in enumerate(things):
+            if t.get("dot"):
+                self._dots.setdefault((int(t["x"] // SQUARE), int(t["y"] // SQUARE)), []).append((t["x"], t["y"], t["w"] / 2.0, i in self._touching))
+            else:
+                self._large.append(i)
+        self._wide = int(math.ceil((self.reach + 0.12) / SQUARE))
+
+    def _close(self, x, y):
+        a, b, n = int(x // SQUARE), int(y // SQUARE), self._wide
+        some = self._some.get((a, b))
+        if some is None:
+            some = self._some[(a, b)] = [d for p in range(a - n, a + n + 1) for q in range(b - n, b + n + 1) for d in self._dots.get((p, q), ())]
+        r = (self.reach + 0.12) ** 2
+        return [d for d in some if (d[0] - x) ** 2 + (d[1] - y) ** 2 < r]
 
     def _around(self, x, y):
         """The things he could touch there, facing any way."""
         key = (int(round(x * 50)), int(round(y * 50)))
         got = self._near.get(key)
         if got is None:
-            got = [i for i, t in enumerate(self.things) if away(x, y, t) < self.reach + 0.02]
+            got = [i for i in self._large if away(x, y, self.things[i]) < self.reach + 0.02]
+            dots = self._close(x, y) if self._dots else []
             if math.hypot(x - self._start[0], y - self._start[1]) < 0.4:
                 got = [i for i in got if i not in self._touching]
+                dots = [d for d in dots if not d[3]]
+            got = (got, dots) if got or dots else None
             self._near[key] = got
         return got
 
@@ -80,8 +100,26 @@ class Space(object):
         near = self._around(x, y)
         if not near:
             return True
+        rects, dots = near
+        if dots:
+            key = round(x, 3), round(y, 3), round(h % (2 * math.pi), 3)
+            ok = self._known.get(key)
+            if ok is None:
+                s, c, (front, back, half) = math.sin(h), math.cos(h), self.shape
+                ok = True
+                for a, b, r, _ in dots:
+                    a, b = a - x, b - y
+                    f = a * s + b * c
+                    if -back - r < f < front + r and -half - r < a * c - b * s < half + r:
+                        ok = False
+                        break
+                self._known[key] = ok
+            if not ok:
+                return False
+        if not rects:
+            return True
         me = corners(x, y, h, *self.shape)
-        return not any(overlap(me, self._rects[i]) for i in near)
+        return not any(overlap(me, self._rects[i]) for i in rects)
 
     def turns(self, x, y, a, b):
         """Whether he can turn there from facing a to facing b, the short way."""
@@ -135,6 +173,8 @@ def route(shape, things, start, target=None, place=None, limit=MAX_S):
     longest = max(things, key=lambda t: max(t["w"], t["l"])) if things else {}
     grid = _Grid(space, start, longest.get("turn", 0.0), (low, high), rest, there)
     for shift in (0.0, CELL / 3, CELL * 2 / 3):
+        if place and grid.shut_in(shift, place):
+            continue
         points = grid.search(shift, begun + limit)
         if points == "late":
             return {"why": "That is too complicated for me, I found no way in time."}
@@ -215,6 +255,31 @@ class _Grid(object):
                 cost[m], came[m] = g + price, (n, back)
                 heapq.heappush(queue, (g + price + self.rest(x2, y2), g + price, m))
         return None
+
+    def shut_in(self, shift, place, most=600):
+        """Whether from that place one gets hardly anywhere: then no way leads there either, and there is no need to go through the whole
+        room to find that out. Every move of his can be made the other way round, so this looks from the place."""
+        self.shift = shift
+        dx, dy, c, s = place[0] - self.start[0], place[1] - self.start[1], math.cos(self.turn), math.sin(self.turn)
+        a, b = int(round((dx * c - dy * s - shift) / CELL)), int(round((dx * s + dy * c - shift) / CELL))
+        todo = []
+        for n in ((i, j, k) for i in (a - 1, a, a + 1) for j in (b - 1, b, b + 1) for k in range(8)):
+            x, y, h = self.where(n)
+            if self.rest(x, y) <= 0 and self.space.fits(x, y, h):
+                todo.append(n)
+        seen = set(todo)
+        while todo:
+            n = todo.pop()
+            x, y, h = self.where(n)
+            if len(seen) > most or math.hypot(x - self.start[0], y - self.start[1]) < 1.0:
+                return False
+            for m, _, back, go in self._next(n):
+                if m not in seen:
+                    x2, y2, h2 = self.where(m)
+                    if self.space.turns(x, y, h, h2) if back is None else self.space.drives(x, y, x2, y2, go):
+                        seen.add(m)
+                        todo.append(m)
+        return True
 
     def _corners(self, n, came):
         points = []

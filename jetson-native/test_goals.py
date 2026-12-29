@@ -170,6 +170,25 @@ said = G.words(G.kept())
 print("     " + said)
 check("in words, and what came before is kept", "clearly better than both" in said and "Without his scanner" in said and "scanner or the motion sensor" in said and len(got["past"]) == 3, said)
 check("a new drive is something new", G.stamp([W], []) != G.stamp([], [W]) and G.stamp([W], []) == G.stamp([W], []))
+
+# ---- drives in made-up rooms
+import sim_drives as SD
+t0 = time.time()
+sim = G.join(SD.drives(20, 1))
+print("      20 made-up drives: %.1f s, %d moments" % (time.time() - t0, len(sim["t"])))
+check("made-up drives look like real ones to him", set(sim) == set(B) and all(sim[k].shape[1:] == B[k].shape[1:] for k in B) and len(sim["t"]) > 300, dict((k, v.shape) for k, v in sim.items()))
+check("without a picture, but with what the scanner sees", np.isnan(sim["look"]).all() and (sim["scan"] > 0).mean() > 0.4 and not np.isnan(sim["scan"]).any())
+check("the same again from the same number", all(np.array_equal(sim[k], G.join(SD.drives(20, 1))[k]) for k in ("place", "stick", "scan")))
+chair = {"speed": 0.8, "turn": 0.75, "late": 0.45, "pull": 0.06, "slip": 0.1}
+few, unseen = G.join(SD.drives(4, 7, his=chair)), G.join(SD.drives(10, 8, his=chair))
+alone, both = G.Model(few), G.Model(few, made_up=sim)
+off = [G.test(q, unseen)["his"][1] for q in (alone, both)]
+check("with few real drives they help, on drives of a chair that he never saw", both.made_up > 0 and off[1] < off[0] - 0.02, (both.made_up, off))
+wrong = dict(sim, stick=-sim["stick"])
+none = G.Model(few, made_up=wrong)
+check("made-up drives that teach something wrong are left out, for the real ones decide", none.made_up == 0 and np.allclose(none.stick(unseen), alone.stick(unseen)), none.made_up)
+check("said in words", "helped him on real ones" in G.words(dict(res, made_up={"share": 0.5})) and "didn't help" in G.words(dict(res, made_up={"share": 0.0})))
+check("stopped in the middle", SD.drives(5, 1, lambda: True) is None and G.made_up(lambda: True) is None)
 check("nothing here can move him", not any(w in open(G.__file__).read() for w in ("robot_service", "base_controller", "serial")))
 shutil.rmtree(W, ignore_errors=True)
 print("RESULT %d passed, %d failed" % (good, bad))
