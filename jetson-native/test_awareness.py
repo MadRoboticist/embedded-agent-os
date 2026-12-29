@@ -312,5 +312,20 @@ check("and back to the room", s.request({"action": "world", "to": "room"})["worl
 json.dumps(m.state())
 size = len(json.dumps(m.m["things"][0]))
 check("a full map stays small", size * aw.MAX_THINGS < 60000, size)
+# An empty battery: he is told to drive, stands, and no camera sees how far he goes
+class Known(object):
+    views = [1]
+
+
+b = aw.Awareness(lambda: jpg, lambda: (0, 0, 0), lambda: [], ask, lambda: now[0])
+b.seen, b.stitch = (lambda: None), Known()
+b.unsure = False
+gone = sum(b._believed(0.0, 0.18, False)[1] for _ in range(160))
+check("told to drive 28 m while nothing sees it, he doesn't go off his map", 5.5 < gone <= 6.0, gone)
+check("he looks for his place then, and keeps why", b.unsure and "stopped counting" in b.m["leaps"][-1]["how"], b.m.get("leaps"))
+check("what is seen counts", b._believed(0.0, 0.2, True) == (0.0, 0.2) and b._believed(0.0, 0.2, False) == (0.0, 0.2))
+b.seen = None
+check("without cameras the wheels are all there is", sum(b._believed(0.0, 0.18, False)[1] for _ in range(160)) > 28)
+
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

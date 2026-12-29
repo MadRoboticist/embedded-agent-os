@@ -45,6 +45,7 @@ import trt_detector
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
 LEAP_M = 1.0                        # metres: moved by more at once on his map, that is written down
+BLINDLY_M = 6.0                 # so far he counts by what his wheels are told alone, while nothing sees how far he really goes
 try:
     with open("/proc/sys/kernel/random/boot_id") as _f:
         BOOT = _f.read().strip()        # another one each time that the computer starts
@@ -161,7 +162,7 @@ class Awareness(object):
         self.steering = steering.Steering()
         self.motion = motion.Motion(self.steering)
         self.odo, self.odo_off = (0.0, 0.0, 0.0), [0.0, 0.0]    # his moves added up, whatever landmarks say; how far off that may be by now
-        self._moment, self._known_at = None, None
+        self._moment, self._known_at, self._blindly = None, None, 0.0
         self.view = simulator.mount()   # the camera that the picture at hand is from
         self.by = ""                    # what his last move was measured with: "camera" (and the wheels) or "wheels" alone
         self.ask = ask                  # ask(provider, system, text, jpeg) -> dict
@@ -253,6 +254,7 @@ class Awareness(object):
                 went = motion.add(went, (side, way, turn))
                 wheeled = [wheeled[0] + abs(self.motion.v) * dt, wheeled[1] + abs(self.motion.w) * dt]
             side, way, turn = went
+            side, way = self._believed(side, way, saw or not use and not waiting and not self.m["watch"])
             if now - self._told_at < 1.0:
                 add = (wheeled[0], wheeled[1], abs(got[1]) if got else 0.0, abs(got[2]) if got else 0.0, 1, got is not None or waiting)
                 self.trip = [a + b for a, b in zip(self.trip, add)]
@@ -367,6 +369,21 @@ class Awareness(object):
                 self.m["leaps"] = (self.m.get("leaps") or [])[-9:] + [{"when": int(time.time()), "far": round(far, 1), "how": how}]
                 self._changed = True
 
+    def _believed(self, side, way, saw):
+        """(side, way) to count. With an empty battery or a caught wheel he is told to drive and doesn't: while nothing sees how far he
+        goes, that must not carry him off his map. Then he looks for his place."""
+        far = math.hypot(side, way)
+        if saw or not self.seen:
+            self._blindly = 0.0
+            return side, way
+        if self._blindly + far <= BLINDLY_M:
+            self._blindly += far
+            return side, way
+        if self.stitch is not None and self.stitch.views and not self.unsure and not self.m["lost"]:
+            self._leap(BLINDLY_M, "he was told to drive on, but nothing saw how far he went, so he stopped counting")
+            self.woken()
+        return 0.0, 0.0
+
     def _corrected(self, was, is_, err, herr, how="a photo looked like another place on his map"):
         """He was not at was, but at is_, some moments ago."""
         self._leap(math.hypot(was[0] - is_[0], was[1] - is_[1]), how)
@@ -374,7 +391,7 @@ class Awareness(object):
             p = self.m["pose"]
             x, y, h = stitch.add(is_, stitch.sub(was, self._pose()))
             p.update(x=x, y=y, h=h, err=max(0.03, err), herr=max(0.015, herr))
-            self._changed = True
+            self._changed, self._blindly = True, 0.0
 
     def _follow_views(self, before):
         """The views have been fitted together anew: what stands near one goes along with it."""
@@ -610,7 +627,7 @@ class Awareness(object):
         """He finds nothing that he knows, but nobody said that this is another place: he goes on with his map where he believes he is.
         A new map is begun by a person only."""
         self.unsure, self._misses, self._missed, self._odd, self._since, self.carried = False, 0, [], set(), None, False
-        self.strange, self._calm = True, self._clock() + 60.0
+        self.strange, self._calm, self._blindly = True, self._clock() + 60.0, 0.0
         self.note = "Little here looks like his map so far, so he goes on adding to it. Only if you took him to another place, press New map."
 
     def _find_myself(self, img, cam, pose, stuck, back):
@@ -1477,6 +1494,7 @@ class Awareness(object):
         hidden, took = len(st.unplaced()), max(1, int(round(got["seconds"] / 60.0)))
         self.note = ("He put %d of %d photos together from the pictures alone, in %d minute%s. His front camera sees %.0f\u00b0 and points down by %.0f\u00b0, the one behind %.0f\u00b0 and %.0f\u00b0."
                      % (len(placed), got["asked"], took, "" if took == 1 else "s", new["fov"], new["tilt"], new["back_fov"], new["back_tilt"])
+                     + (" That one sits %.0f inches high, %.0f behind the middle of his big wheels and %.0f to the %s of his middle." % (new["back_camera"], new["back_off"], abs(new["back_side"]), "right" if new["back_side"] > 0 else "left") if "back_camera" in new else "")
                      + (" %d photo%s left out of the picture, because nothing shows where they belong." % (hidden, " is" if hidden == 1 else "s are") if hidden else ""))
 
     def _go_with_views(self, before):

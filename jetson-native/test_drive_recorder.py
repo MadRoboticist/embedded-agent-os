@@ -772,6 +772,15 @@ weight_index.rewrite_examples(dr.INDEX, was)
 class Feel(object):
     way, turn, gaps = 0.0, 0.0, [0, 0]
     pull = staticmethod(lambda x: 0.1 if x > 0 else 0.0)
+rec.sensors = lambda: {"scan": dr.around([(0.0, 1.0), (0.02, 0.8), (2.0, 0.0), (0.0, -3.0)]), "spin": 4.0}
+a = row()
+rec._feel(a)
+check("a drive keeps what the laser scanner and the motion sensor say", a["spin"] == 4.0 and len(a["scan"]) == 36 and [a["scan"][k] for k in (0, 1, 9, 18)] == [80, 0, 200, 300], a)
+rec.sensors = lambda: 1 / 0
+a = row()
+rec._feel(a)
+check("and is kept when they fail", "scan" not in a and "x" in a, a)
+rec.sensors = None
 rec.steering, a, b = Feel(), row(x=50), row(x=50)
 rec._feel(a)
 Feel.way, Feel.turn = 0.12, -0.02

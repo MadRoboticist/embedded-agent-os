@@ -140,6 +140,16 @@ def near(a, b):
     return a == b or a in WAYS and b in WAYS and (WAYS.index(a) - WAYS.index(b)) % len(WAYS) in (1, len(WAYS) - 1)
 
 
+def around(dots, every=10):
+    """[(right, forward)] in meters -> how far away the nearest is in each direction, in cm: straight ahead first, then to the right all
+    the way around, 0 where nothing came back."""
+    out = [0] * (360 // every)
+    for x, y in dots:
+        k, d = int(((math.degrees(math.atan2(x, y)) + every / 2.0) % 360) // every), int(round(100 * math.hypot(x, y)))
+        out[k] = d if not out[k] else min(out[k], d)
+    return out
+
+
 def read_log(path):
     rows = []
     try:
@@ -313,6 +323,7 @@ class DriveRecorder(object):
         """control() returns what a person is commanding now, or None. grab_frame() returns a JPEG or None, why_dark() then says why."""
         self._why_dark = why_dark or (lambda: "")
         self.steering = None        # steering.Steering, once the cameras run
+        self.sensors = None         # sensors(): what the laser scanner and the motion sensor say, or None
         self._went = None           # what it had seen at the last row
         self._control = control
         self._grab = grab_frame
@@ -522,6 +533,12 @@ class DriveRecorder(object):
 
     def _feel(self, row):
         """Add how he pulls to one side by himself, and how far the cameras saw him move and turn since the last row."""
+        try:
+            more = self.sensors() if self.sensors is not None else None
+        except Exception as e:              # a drive is worth more than what a sensor adds to it
+            print("[record] sensors: %r" % e)
+            more = None
+        row.update(more or {})
         feel = self.steering
         if feel is None:
             return

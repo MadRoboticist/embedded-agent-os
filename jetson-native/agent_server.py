@@ -25,6 +25,7 @@ TX1 local agent web UI + API on port 8888.
 
 Python 3.6 compatible (no ThreadingHTTPServer).
 """
+import math
 import os
 import re
 import sys
@@ -80,6 +81,7 @@ import map_share
 import robolink
 import wifi
 import faces
+import gyro
 import lidar
 import sensors
 import alive
@@ -2451,6 +2453,18 @@ def _wheels_since(since):
     return now, [(dt, None) for dt, _ in parts] if _wheels_idle() else parts
 
 
+def _sensors_now():
+    """For the drives that are recorded: what is around him by the laser scanner, how fast he turns by the motion sensor. What isn't there is left out."""
+    out, s = {}, lidar.SCANNER
+    if s is not None and s.set["on"]:
+        dots = s.dots()
+        if dots:
+            out["scan"] = drive_recorder.around(dots)
+    if gyro.GYRO.live():
+        out["spin"] = round(math.degrees(gyro.GYRO.rate), 1)
+    return out
+
+
 def _wheels_idle():
     """He is told to move, and neither the recorder nor the cameras of the map see anything change: he is switched off or stuck."""
     rec, m = drive_recorder.RECORDER, awareness.MAP
@@ -2941,6 +2955,7 @@ def main():
     VISION.start()
     if robot_service.SERVICE is not None:
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg, lambda: VISION.camera_error)
+        drive_recorder.RECORDER.sensors = _sensors_now
     second = vision_detector.get_second()
     second.start()
     third = vision_detector.get_third()

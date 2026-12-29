@@ -117,6 +117,30 @@ if __name__ == "__main__":
         got = rebuild.upright({"photos": P, "points": [], "cameras": {"front": cam, "back": cam}, "misfit": 0.5}, pairs, *m)
         check("photos that contradict how his cameras are mounted are left out", len(got["photos"]) == 44 and not any(n.endswith(("05.jpg", "11.jpg")) for n in got["photos"]), len(got["photos"]))
         check("size and up come from how far his cameras are apart", all(abs(p[2] - m[n.startswith("back")]["camera"]) < 0.01 and abs(p[4] - math.radians(12)) < 0.01 and abs(p[5]) < 0.01 for n, p in got["photos"].items()), got["photos"])
+        # As in a real garage: how far the front camera is off is vague, and the one behind was moved without telling him
+        real = dict(m[1], camera=0.89, ahead=0.20, side=-0.15)
+        Q, rnd = {}, np.random.RandomState(5)
+        for i in range(24):
+            h = i * 2 * math.pi / 24
+            for back, b in ((False, m[0]), (True, real)):
+                look_ = h + (math.pi + math.radians(-6.0) if back else 0.0)
+                t = math.radians(-2.0 if back else 13.0)
+                look = np.array([math.sin(look_) * math.cos(t), math.cos(look_) * math.cos(t), -math.sin(t)])
+                right = np.array([math.cos(look_), -math.sin(look_), 0.0])
+                d = h + (math.pi if back else 0.0)
+                eye = b["ahead"] * np.array([math.sin(d), math.cos(d), 0.0]) + (b.get("side") or 0.0) * np.array([math.cos(d), -math.sin(d), 0.0]) + (0, 0, b["camera"])
+                eye = eye + (rnd.normal(0, 0.012, 3) if back else rnd.normal(0, 0.04, 3) + (0.06, -0.05, 0.0))
+                Q["%s/%05d.jpg" % ("back" if back else "front", i)] = {"turn": np.stack([right, np.cross(look, right), look]).dot(tilt).tolist(), "at": (3.0 * eye.dot(tilt)).tolist(), "sees": []}
+        floor = np.concatenate([np.c_[rnd.uniform(-4, 4, (400, 2)), rnd.normal(0, 0.02, 400)], rnd.uniform((-5, -5, 0), (5, 5, 3), (900, 3))])
+        got = rebuild.upright({"photos": Q, "points": (3.0 * floor.dot(tilt)).tolist(), "cameras": {"front": cam, "back": cam}, "misfit": 0.5}, pairs, m[0], m[1], [sorted(Q)])
+        s = got["sizes"]
+        check("a camera that was moved shows where it is by the circle it makes", abs(s["back_camera"] - 35) < 1.2 and abs(s["back_off"] - 7.9) < 1.5 and abs(s["back_side"] - 5.9) < 1.5 and abs(s["back_yaw"] + 6) < 0.5 and abs(s["back_tilt"] + 2) < 0.5 and abs(s["tilt"] - 13) < 0.5, s)
+        check("and the floor is the floor", abs(got["floor"]) < 0.04 and len(got["photos"]) >= 44, (got["floor"], len(got["photos"])))
+        try:
+            rebuild.checked(rebuild.upright({"photos": Q, "points": (3.0 * floor.dot(tilt)).tolist(), "cameras": {"front": cam, "back": cam}, "misfit": 0.5}, pairs, *m))
+            check("without a full turn a wrong size isn't believed", False)
+        except rebuild.Failed as e:
+            check("without a full turn a wrong size isn't believed", "floor" in str(e), e)
         # The button on the page. What the program finds is made up here: where the photos really were taken
         st, where, clock = stitch.Stitch(folder=tempfile.mkdtemp()), {}, [1000.0]
         turn(st, (0.0, 0.0, 0.2), (0.4, 0.2, 0.5), where, 0, 10)

@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(simulator.ROOT, "rebuild_engine")
 FETCH = "https://conda.anaconda.org/conda-forge/linux-aarch64/micromamba-2.10.0-1.tar.bz2"
 SHA = "e36cb66243374ea21d98a635e5ed697f270e0b0d4007972512bab2a10bad2174"
-MOST = 180                      # photos: every one is compared with every other
+MOST = 240                      # photos: every one is compared with every other
 LEAST = 12
 FREE_MB, SPACE_MB = 600, 2500
 LONGEST_S = 3 * 3600.0
@@ -167,9 +167,10 @@ def _axle(x, y, h, mount):
     return x - d * math.sin(h) - e * math.cos(h), y - d * math.cos(h) + e * math.sin(h)
 
 
-def _strays(photos, sizes, pairs, rounds, front, back):
+def _strays(photos, sizes, pairs, rounds, front, back, most=0.12):
     """Leave out what contradicts how he is built: his cameras are bolted together, and in one full turn his axle stays about where it is.
-    What repeats, like the boards of a wall, can put a photo in a wrong place without anything else giving it away."""
+    What repeats, like the boards of a wall, can put a photo in a wrong place without anything else giving it away. most: metres that the places
+    of two photos from the same moment may be apart."""
     at = {}
     for n, p in photos.items():
         b = n.startswith("back")
@@ -181,23 +182,17 @@ def _strays(photos, sizes, pairs, rounds, front, back):
         if len(r) >= 6:
             q = np.array([at[n][0] for n in r])
             off = np.hypot(*(q - np.median(q, 0)).T)
-            far.update(n for n, o in zip(r, off) if o > max(0.15, 3 * np.median(off)))
+            far.update(n for n, o in zip(r, off) if o > max(1.25 * most, 3 * np.median(off)))
     gone = set(far)
     for a, b in pairs:
-        if a in at and b in at and not (a in far or b in far) and (np.hypot(*(at[a][0] - at[b][0])) > 0.12 or abs(stitch.turned(at[b][1] - at[a][1] - math.pi)) > 0.07):
+        if a in at and b in at and not (a in far or b in far) and (np.hypot(*(at[a][0] - at[b][0])) > most or abs(stitch.turned(at[b][1] - at[a][1] - math.pi)) > 0.07):
             gone.update((a, b))
     for n in gone:
         del photos[n]
 
 
-def upright(model, pairs, front, back, rounds=()):
-    """The model in metres, with up where up is, or Failed. pairs: names of photos (of the camera in front, of the one behind) that were taken
-    from the same place. rounds: names of those of each full turn. front, back: as simulator.mount(); only where they sit is used: how high, and how far from the axle.
-    {"photos": {name: (x, y, z, heading of the camera, tilt, lean)}, "sizes": {...}, "points": n x 3, "sees": {name: [numbers of points]}}"""
-    P = model["photos"]
-    pairs = [(a, b) for a, b in pairs if a in P and b in P]
-    if len(pairs) < 6:
-        raise Failed("Too few photos of both cameras fit together. Let him turn once around where there is more to see.")
+def _by_both(P, pairs, front, back):
+    """(which way is up, metres for each unit of the model), by how far his two cameras are from each other."""
     way = np.array([np.subtract(P[b]["at"], P[a]["at"]) for a, b in pairs])         # from the one in front to the one behind
     far = np.linalg.norm(way, axis=1)
     ok = np.abs(far / np.median(far) - 1) < 0.15
@@ -215,6 +210,109 @@ def upright(model, pairs, front, back, rounds=()):
     up = v[2]
     if np.mean([np.dot(up, P[n]["turn"][1]) for n in P]) > 0:       # the second row is down in the picture
         up = -up
+    return up, scale
+
+
+def _circle(p):
+    """(middle, radius, how far the places are off) of the circle that most of the places lie on, n x 2."""
+    a, y, w = np.hstack([2 * p, np.ones((len(p), 1))]), (p ** 2).sum(1), np.ones(len(p))
+    for _ in range(20):
+        c = np.linalg.lstsq(a * w[:, None], y * w, rcond=-1)[0]
+        far = math.sqrt(max(1e-12, c[2] + c[:2].dot(c[:2])))
+        off = np.abs(np.hypot(*(p - c[:2]).T) - far)
+        w = 1.0 / (1.0 + (off / (0.1 * far)) ** 2)
+    return c[:2], far, float(np.median(off))
+
+
+def _by_turns(P, points, pairs, rounds, front, back):
+    """(up, scale, {how the camera behind sits, by the names of simulator.size()}), or None.
+    How far the camera in front is off comes out badly: it sits above his axle and hardly moves while he turns. But the one behind swings
+    around him in a circle, all turns are around the same upright line, and much of what he sees lies on the floor."""
+    rounds, axes = [[n for n in r if n in P] for r in rounds], []
+    for r in rounds:
+        for side in ("front", "back"):
+            f = [np.array(P[n]["turn"]) for n in r if n.startswith(side)]
+            for a, b in zip(f, f[4:]):
+                q = b.T.dot(a)
+                v = np.array([q[2, 1] - q[1, 2], q[0, 2] - q[2, 0], q[1, 0] - q[0, 1]])
+                if np.linalg.norm(v) > 0.4:                     # turned by more than 12 degrees
+                    v = v / np.linalg.norm(v)
+                    axes.append(v if v.dot(a[1]) < 0 else -v)   # the second row is down in the picture
+    if len(axes) < 8:
+        return None
+    up = np.median(axes, axis=0)
+    up /= np.linalg.norm(up)
+    if np.percentile(np.degrees(np.arccos(np.clip(np.array(axes).dot(up), -1, 1))), 80) > 5:
+        return None                             # they don't agree on it
+    x = np.cross([0.0, 1.0, 0.0] if abs(up[1]) < 0.9 else [1.0, 0.0, 0.0], up)
+    x /= np.linalg.norm(x)
+    flat, radii = np.stack([x, np.cross(up, x)]), []
+    for r in rounds:
+        b = [n for n in r if n.startswith("back")]
+        if len(b) >= 10:
+            c, far, off = _circle(np.array([flat.dot(P[n]["at"]) for n in b]))
+            if off < 0.2 * far:
+                radii.append((far, len(b), set(b)))
+    if not radii or max(k[0] for k in radii) > 1.35 * min(k[0] for k in radii):
+        return None
+    far = float(np.average([k[0] for k in radii], weights=[k[1] for k in radii]))
+    scale, both = math.hypot(back["ahead"], back.get("side") or 0.0) / far, [(a, b) for a, b in pairs if any(b in k[2] for k in radii)]
+    if len(both) < 6:
+        return None
+    high = float(np.median([up.dot(P[a]["at"]) for a, _ in both]))
+    # The floor: as deep below him as his camera in front is high. By that the size is surer than by the small circle
+    below = (high - np.asarray(points, float).reshape(-1, 3).dot(up)) * scale / front["camera"]
+    many = np.convolve(np.histogram(below, np.arange(0.4, 2.0, 0.04))[0], np.ones(3) / 3.0, "same")
+    k = int(np.argmax(many))
+    if not 0.5 < 0.42 + 0.04 * k < 1.8 or many[k] < max(20, 1.5 * np.median(many)):
+        return None
+    scale /= float(np.median(below[np.abs(below - 0.42 - 0.04 * k) < 0.06]))
+    drop = float(np.median([up.dot(np.subtract(P[a]["at"], P[b]["at"])) for a, b in both])) * scale
+    # Where the one behind sits, beside the one in front. What he turned around is the same for both, wherever that was
+    head = dict((a, math.atan2(*flat.dot(P[a]["turn"][2])) - math.radians(front.get("yaw") or 0.0)) for a, _ in both)
+    sits = []
+    for _, _, those in radii:
+        some = [p for p in both if p[1] in those]
+        if len(some) >= 8:
+            f, b = [_sits(np.array([flat.dot(P[p[k]]["at"]) for p in some]) * scale, [head[p[0]] for p in some]) for k in (0, 1)]
+            sits.append(np.append(b - f, len(some)))
+    if not sits:
+        return None
+    d = np.average(np.array(sits)[:, :2], axis=0, weights=np.array(sits)[:, 2])
+    yaw = math.degrees(stitch.turned(_middle([math.atan2(*flat.dot(P[b]["turn"][2])) - head[a] - math.pi for a, b in both])))
+    return up, scale, {"back_camera": (front["camera"] - drop) / INCH, "back_side": (d[0] + (front.get("side") or 0.0)) / INCH,
+                       "back_off": -(d[1] + front["ahead"]) / INCH, "back_yaw": yaw, "yaw": front.get("yaw") or 0.0}
+
+
+def _sits(at, heads):
+    """(right, ahead) of what he turned around, of a camera that was at these places when he faced that way."""
+    s, c, o = np.sin(heads), np.cos(heads), np.zeros(len(at))
+    a = np.concatenate([np.stack([o + 1, o, c, s], 1), np.stack([o, o + 1, -s, c], 1)])
+    y, w = at.T.ravel(), np.ones(len(at))
+    for _ in range(20):
+        ww = np.concatenate([w, w])
+        got = np.linalg.lstsq(a * ww[:, None], y * ww, rcond=-1)[0]
+        w = 1.0 / (1.0 + (np.hypot(*(y - a.dot(got)).reshape(2, -1)) / 0.03) ** 2)
+    return got[2:]
+
+
+def upright(model, pairs, front, back, rounds=()):
+    """The model in metres, with up where up is, or Failed. pairs: names of photos (of the camera in front, of the one behind) that were taken
+    from the same place. rounds: names of those of each full turn. front, back: as simulator.mount(); only where they sit is used: how high, and how far from the axle.
+    {"photos": {name: (x, y, z, heading of the camera, tilt, lean)}, "sizes": {...}, "points": n x 3, "sees": {name: [numbers of points]}}"""
+    P = model["photos"]
+    pairs = [(a, b) for a, b in pairs if a in P and b in P]
+    if len(pairs) < 6:
+        raise Failed("Too few photos of both cameras fit together. Let him turn once around where there is more to see.")
+    front, back, more = dict(front), dict(back), {}
+    got = _by_turns(P, model["points"], pairs, rounds, front, back)
+    if got is not None and max(abs(got[2]["back_camera"] * INCH - back["camera"]), abs(got[2]["back_off"] * INCH - back["ahead"]), abs(got[2]["back_side"] * INCH + (back.get("side") or 0.0))) < 0.07:
+        got = None                              # it sits where he was told: then how far they are apart is the more exact measure
+    if got is None:
+        up, scale = _by_both(P, pairs, front, back)
+    else:
+        up, scale, more = got
+        back.update(camera=more["back_camera"] * INCH, ahead=more["back_off"] * INCH, side=-more["back_side"] * INCH)
     # Turn it so that up is z
     x = np.cross([0.0, 1.0, 0.0] if abs(up[1]) < 0.9 else [1.0, 0.0, 0.0], up)
     x /= np.linalg.norm(x)
@@ -235,12 +333,13 @@ def upright(model, pairs, front, back, rounds=()):
         sizes[pre + "tilt"] = math.degrees(float(np.median([p[4] for p in mine])))
         sizes[pre + "lean"] = math.degrees(float(np.median([p[5] for p in mine])))
         sizes[pre + "yaw"] = math.degrees(stitch.turned(_middle([h[k][3] - h[0] - (math.pi if k == 2 else 0) for h in heads])))
+    sizes.update((k, float(v)) for k, v in more.items())
     # A photo that points somewhere else than its camera can was put in the wrong place
     for n in list(photos):
         pre = "back_" if n.startswith("back") else ""
         if abs(photos[n][4] - math.radians(sizes[pre + "tilt"])) > 0.07 or abs(photos[n][5] - math.radians(sizes[pre + "lean"])) > 0.07:
             del photos[n]
-    _strays(photos, sizes, pairs, rounds, front, back)
+    _strays(photos, sizes, pairs, rounds, front, back, 0.3 if more else 0.12)      # that they are off by some is why it took the turns
     q = scale * np.asarray(model["points"], float).reshape(-1, 3).dot(turn.T)
     high = float(np.median([p[2] for n, p in photos.items() if n.startswith("front")])) - front["camera"]
     q = q - (0, 0, high)
@@ -260,13 +359,14 @@ def _floor(q):
     return float(np.median(near))
 
 
-LIMITS = {"tilt": (-20, 55), "fov": (30, 125), "bend": (-60, 60), "lean": (-20, 20), "yaw": (-40, 40)}
+INCH = 0.0254
+LIMITS = {"back_camera": (4, 90), "back_off": (-10, 40), "back_side": (-20, 20), "tilt": (-20, 55), "fov": (30, 125), "bend": (-60, 60), "lean": (-20, 20), "yaw": (-40, 40)}
 
 
 def checked(got):
     """Failed, if it can't be true."""
     for k, v in got["sizes"].items():
-        lo, hi = LIMITS[k.replace("back_", "")]
+        lo, hi = LIMITS[k if k in LIMITS else k.replace("back_", "")]
         if not lo <= v <= hi:
             raise Failed("The photos fit together in a way that can't be right (%s: %.0f), so his map stays as it is." % (k.replace("_", " "), v))
     if got["floor"] is not None and abs(got["floor"]) > 0.3:

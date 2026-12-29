@@ -53,7 +53,8 @@ def main(folder):
         for im in ims.values():
             c = m.cameras[im.camera_id]
             cams[im.name.split("/")[0]] = {"f": float(c.params[0]), "k": float(c.params[3]), "w": int(c.width), "h": int(c.height)}
-        places = dict((im.name, {"turn": np.asarray(im.cam_from_world.rotation.matrix()).tolist(), "at": np.asarray(im.projection_center()).tolist(), "sees": []}) for im in ims.values())
+        at = lambda im: im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world       # newer versions want it called
+        places = dict((im.name, {"turn": np.asarray(at(im).rotation.matrix()).tolist(), "at": np.asarray(im.projection_center()).tolist(), "sees": []}) for im in ims.values())
         points = []
         for p in m.points3D.values():
             if p.error > 1.5 or p.track.length() < 3:
