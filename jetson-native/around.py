@@ -282,6 +282,7 @@ class Around(object):
         t.start()
         stick, pushed, looked, compared, taken, window, best = least, self._clock(), 0.0, 0.0, 0.0, 0.0, None
         begin, unseen, dark, last, turned, filmed = 0.0, 0.0, None, self._clock(), 0.0, False
+        since = before = 0
         feeling = w.motion
         feeling.creep = 0.0
         rider = w.rider
@@ -302,7 +303,7 @@ class Around(object):
                     if not waiting:
                         self.closed = got["closed"]
                         break
-                    self.note = "He has turned once around. %d photos are still to be put on the map." % len(waiting)
+                    self.note = self._left(len(waiting), self.stops - before, now - since)
                     time.sleep(WORLD_S)
                     continue
                 if now - last > LATE_S and not got["wait"]:
@@ -348,6 +349,7 @@ class Around(object):
                     if snap is not None:
                         waiting.append((turned, snap))
                     got["wait"] = False
+                    since, before = self._clock(), self.stops
                     feeling.creep = None
                     continue
                 if drift.total - begin > creep.MOVED or drift.blind:
@@ -371,6 +373,15 @@ class Around(object):
                 return self._closed(w, n) + " On the way I found out that my laser scanner is tipped, so the first photos lie a little wrong. Start this map over and let me turn once more: then all of them fit."
             return self._closed(w, n) + self.check
         return LOST
+
+    @staticmethod
+    def _left(n, done, took):
+        """What he says while he stands and puts on the map what he took."""
+        out = "He has turned once around. Now he puts the photos on the map by himself: %d to go" % n
+        if done < 2:
+            return out + "."
+        left = took / done * n
+        return out + (", about %d minute%s." % (round(left / 60), "" if round(left / 60) == 1 else "s") if left > 50 else ", less than a minute.")
 
     def _compare(self, really, counts, counted):
         """What he sees again of the first photo tells how far he has really turned. That is a test for all who only count along."""

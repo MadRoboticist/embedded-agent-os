@@ -130,6 +130,27 @@ if __name__ == "__main__":
         room.FLOOR, room.BOX = old
         lie = spots.tie(st, R[0], spots.rings(other.views, other.links)[0])
         check("another room is not tied to this one", lie is None, (lie, st.tied))
+    if part in ("", "floor"):                   # the camera in front looks at bare floor, the face camera ahead, and a motion sensor counts
+        for n in (38, 21):
+            st = stitch.Stitch(folder=tempfile.mkdtemp())
+            up, rnd, h, spot = dict(REAL[False], camera=1.15, tilt=3.0, fov=60.0, own="up"), np.random.RandomState(4), 0.2, []
+            for i in range(n):
+                for back, cam_ in ((False, None), (False, up), (True, None)):
+                    img = photo((0.3, 0.4), h, back, {False: up, True: REAL[True]}) if back or cam_ else np.full((480, 640, 3), 120, np.uint8)
+                    v = st.look(img, back, cam=cam_)
+                    cam = 0.3, 0.4, h + (math.pi if back else 0.0)
+                    st.keep(v, cam, img, 0.05, 0.03, (cam, (0.01, 0.002 * i)), spot, back)
+                    spot.append(v.n)
+                h += math.radians(rnd.uniform(0.9, 1.1) * 380 / n)
+            rings = spots.rings(st.views, st.links)
+            got = spots.learn(st, rings[0]) if rings else None
+            check("a camera that only sees floor: the back one is learned by the motion sensor and the face camera, with %d photos" % n, got and "tilt" not in got and abs(got.get("back_yaw", 99) - 8) < 1.5
+                  and abs(got["back_tilt"] - 11) < 1 and abs(got["back_fov"] - 54) < 2, (len(rings), got))
+            ok, _ = spots.believable(st, rings[0], got or {}) if rings else ({}, 0)
+            check("and believed", sorted(ok) == ["back_fov", "back_tilt", "back_yaw"], ok)
+            for v in st.views:
+                v.odo = v.odo[0], (v.odo[1][0], 0.02 * v.n)
+            check("not by a count that may be far off", spots.learn(st, rings[0]) == {})
     if part in ("", "all"):                     # as on the robot: he believes wrong things about his cameras and about where he is
         clock = [1000.0]
         m = awareness.Awareness(None, lambda: (0, 0), lambda: [], None, lambda: clock[0])

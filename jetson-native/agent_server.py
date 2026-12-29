@@ -2491,11 +2491,12 @@ def _sensors():
     out = []
     if VISION:
         s = VISION.second.state() if VISION.second else {}
-        out.append("the main camera" if VISION.camera_ok else "the main camera (no picture now)")
+        main = "the floor camera, looking down in front of me" if simulator.TWO_AHEAD else "the main camera"
+        out.append(main if VISION.camera_ok else main + " (no picture now)")
         if s.get("live"):
             out.append("the %s, %s" % (s["name"].lower() or "second camera", "looking backward" if s["points"] == "back" else "which nobody has told me the direction of"))
     if VISION and VISION.third and VISION.third.frame() is not None:
-        out.append("the face camera, looking up in front of me")
+        out.append("the front camera, looking ahead")
     if lidar.SCANNER and lidar.SCANNER.set["on"]:
         out.append("the laser scanner" + ("" if lidar.SCANNER.dots() else " (it measures nothing now)"))
     if speech.LISTENER is not None and speech.LISTENER.mic:
@@ -3089,7 +3090,7 @@ def main():
     start_idle_watcher()
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
-                 lambda: "front camera ok" if VISION.camera_ok else "front camera: %s" % (VISION.camera_error or "no picture")])
+                 lambda: simulator.called("front") + (" ok" if VISION.camera_ok else ": %s" % (VISION.camera_error or "no picture"))])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server

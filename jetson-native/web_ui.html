@@ -487,7 +487,7 @@ body.help-open .wrap { display: none; }
     <div id="simView">
       <canvas id="simCanvas"></canvas>
       <div id="mapTags"></div>
-      <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">From above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">His cameras</button></div>
+      <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">Cameras</button><button class="mini" id="mapCubes" title="The cubes and tiles of what he measured, over the photos">Cubes</button></div>
       <div id="simEyes"></div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
@@ -658,7 +658,8 @@ body.help-open .wrap { display: none; }
         <label><input type="checkbox" data-l="floor"> Floor</label>
         <label><input type="checkbox" data-l="boxes"> Named things</label><button type="button" class="q" aria-label="What is this?" data-h="A box around each thing on the map that has a name, like a bench or a couch: as big as he thinks it is, where he thinks it stands. The list is under Things on this map.">?</button>
         <label><input type="checkbox" data-l="dots"> Landmarks</label><button type="button" class="q" aria-label="What is this?" data-h="Single spots he recognizes in several photos, like the corner of a sign, and whose place he has worked out from that. He finds his place by them. Good for checking the map, otherwise not needed.">?</button>
-        <label><input type="checkbox" data-l="stands"> What stands in the way</label><button type="button" class="q" aria-label="What is this?" data-h="Orange cubes are what his laser scanner and cameras measured to stand there, anywhere on this map. Red is what the laser scanner hits now, and a moment ago. It needs no names and no API. This is what he drives around. A named box only counts as an obstacle where nothing measured speaks against it.">?</button>
+        <label><input type="checkbox" data-l="stands"> What stands in the way</label><button type="button" class="q" aria-label="What is this?" data-h="Orange cubes are what his laser scanner and cameras measured to stand there, anywhere on this map. It needs no names and no API. This is what he drives around. A named box only counts as an obstacle where nothing measured speaks against it.">?</button>
+        <label><input type="checkbox" data-l="laser"> Laser scanner</label><button type="button" class="q" aria-label="What is this?" data-h="Bright red cubes are what the laser scanner hits now, darker ones what it hit before. Those only show here: he drives by what it hits now and by the orange ones.">?</button>
         <label><input type="checkbox" data-l="near"> Close to him</label><button type="button" class="q" aria-label="What is this?" data-h="Right around him, this moment: green is floor his cameras see as free, orange is what stands there.">?</button>
       </div>
 </div></details>
@@ -810,8 +811,8 @@ body.help-open .wrap { display: none; }
 </div></details>
 <details class="fold" id="setSensors"><summary><strong>Cameras and sensors</strong><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:0 0 6px;"><button class="mini good" onclick="placeOpen(true)">Place them on him</button><button type="button" class="q" aria-label="What is this?" data-h="Add a camera or sensor, or set where each one sits on him and where it points.">?</button></div>
-<div class="setrow" id="cameraRow"><label for="cameraPick">Front camera</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
-<div class="setrow" id="thirdRow" style="display:none;"><label for="thirdPick">Face camera<span class="small" id="thirdNote"></span></label><select id="thirdPick" onchange="thirdSet(this.value)"></select></div>
+<div class="setrow" id="cameraRow"><label for="cameraPick" id="cameraName">Front camera</label><select id="cameraPick" onchange="cameraChoose(this.value)"></select></div>
+<div class="setrow" id="thirdRow" style="display:none;"><label for="thirdPick"><span id="thirdName">Second front camera</span><span class="small" id="thirdNote"></span></label><select id="thirdPick" onchange="thirdSet(this.value)"></select></div>
 <div id="secondRows" style="display:none;">
         <div class="setrow"><label for="secondPick">Back camera<span class="small" id="secondNote"></span></label><select id="secondPick" onchange="secondSet({camera: this.value})"></select></div>
         <div class="setrow"><label for="secondBack">It looks backward <button type="button" class="q" aria-label="What is this?" data-h="Then he uses it to measure his moves and what is behind him. Untick it while it points anywhere else">?</button></label><input type="checkbox" id="secondBack" onchange="secondSet({points: this.checked ? 'back' : ''})"></div>
@@ -1017,9 +1018,9 @@ function viewShow() {
     viewWasMapTab = here;
     if (here) viewTab = 'map';
   }
-  var v = viewIs(), box = document.getElementById('viewPick'), names = [['', camExtra.length ? 'Front' : 'Camera']], phone = trainPaneIsPhone();
-  if (camExtra.indexOf('third') >= 0) names.push(['third', 'Face']);
-  if (camExtra.indexOf('second') >= 0) names.push(['second', simBehind ? 'Behind' : 'Second']);
+  var v = viewIs(), box = document.getElementById('viewPick'), names = [['', camExtra.indexOf('third') >= 0 ? 'Floor' : camExtra.length ? 'Front' : 'Camera']], phone = trainPaneIsPhone();
+  if (camExtra.indexOf('third') >= 0) names.unshift(['third', 'Front']);
+  if (camExtra.indexOf('second') >= 0) names.push(['second', simBehind ? 'Back' : 'Second']);
   names.push(['map', 'Map']);
   if (camNew.length) names.push(['add', '+ Cam']);
   if (box.getAttribute('data-is') !== JSON.stringify(names)) {
@@ -1407,6 +1408,8 @@ var simBehind = false;
 function thirdShow(s) {
   var t = s.third, pick = document.getElementById('thirdPick'), on = t && t.camera !== 'off', some = s.cameras.filter(function(x) { return x.id !== s.camera && !(s.second && s.second.using === x.id); });
   document.getElementById('thirdRow').style.display = t && (on || some.length) ? '' : 'none';
+  document.getElementById('cameraName').innerText = on ? 'Floor camera' : 'Front camera';
+  document.getElementById('thirdName').innerText = on ? 'Front camera' : 'Second front camera';
   if (!t) return;
   pick.innerHTML = '';
   if (on && !some.some(function(x) { return x.id === t.camera; })) some.push({id: t.camera, name: 'Not connected'});
@@ -1415,7 +1418,7 @@ function thirdShow(s) {
     o.value = x.id; o.innerText = x.name; o.selected = x.id === t.camera;
     pick.appendChild(o);
   });
-  document.getElementById('thirdNote').innerText = !on ? 'Looks ahead, at faces' : !t.live ? t.error || 'No picture yet' : t.why || 'Working, and used for the map';
+  document.getElementById('thirdNote').innerText = !on ? 'Looks ahead, while the other one looks at the floor' : !t.live ? t.error || 'No picture yet' : t.why || 'Working, and used for the map';
 }
 function thirdSet(v) {
   document.getElementById('thirdPick').blur();
@@ -5113,7 +5116,7 @@ var simCubes = {}, simKept = {}, simCubesOf = '', SIM_CUBE = 0.1;
 function simKeep(st) { return !!st.stitch && !st.stitch.lost && !st.stitch.unsure; }
 function simCube(m, i, j, k, wide, color) { m.box((i + 0.5) * wide, (j + 0.5) * wide, k * wide + 0.003, wide * 0.94, wide * 0.94, wide * 0.94, color); }
 function simLaserCubes(st, dots) {
-  var m = new SimMesh(), now = {}, c = Math.cos(st.heading), s = Math.sin(st.heading), far = {}, key, of = st.stitch ? st.stitch.id : '';
+  var m = new SimMesh(), now = {}, c = Math.cos(st.heading), s = Math.sin(st.heading), far = {}, key, of = st.stitch ? st.stitch.id : '', z = st.size;
   if (of !== simCubesOf || !simKeep(st)) simCubes = {};
   simCubesOf = of;
   dots.forEach(function(d) {
@@ -5126,7 +5129,9 @@ function simLaserCubes(st, dots) {
   all.forEach(function(k) {
     var q = k.split(','), x = (+q[0] + 0.5) * SIM_CUBE - st.x, y = (+q[1] + 0.5) * SIM_CUBE - st.y, r = x * c - y * s, f = x * s + y * c;
     var a = Math.round(Math.atan2(r, f) * 90 / Math.PI), clear = Math.min(far[a - 1] || 0, far[a] || 0, far[a + 1] || 0);
-    if (now[k] || simKept[k] || clear > Math.sqrt(r * r + f * f) + 0.3) delete simCubes[k];
+    // Where he stands nothing else does, and right beside him it was mostly his own arm, or somebody who has left
+    var out = Math.max(Math.abs(r) - z.width / 2, f - z.axle, z.axle - z.length - f);
+    if (now[k] || simKept[k] || out < 0.3 || clear > Math.sqrt(r * r + f * f) + 0.3) delete simCubes[k];
     else simCube(m, +q[0], +q[1], +q[2], SIM_CUBE, [0.8, 0.32, 0.22]);
   });
   for (key in now) {
@@ -5170,7 +5175,7 @@ function mapMapsTake(s) {
   if (document.activeElement !== pick) pick.value = s.id;
   document.getElementById('mapMapping').checked = s.mapping;
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
-    s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' front camera, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
+    s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' ahead, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '. His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
   sum('mapMapsSum', mapTitle(mapNow()));
   mapAskTake(s);
   mapGoneTake(s);
@@ -5450,14 +5455,21 @@ function mapShaped() {
   return !!o && mapLayers.shape !== false && ['shape', 'fresh'].some(function(k) { return o.buf[k] && o.buf[k].n && o.tex[k]; });
 }
 function mapBoxes() { return mapLayer('boxes') || !mapShaped(); }
-function mapShow() { [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) { i.checked = mapLayer(i.getAttribute('data-l')); }); }
+var MAP_CUBES = ['stands', 'laser', 'near'];
+function mapCubesOn() { return MAP_CUBES.some(mapLayer); }
+function mapShow() { document.getElementById('mapCubes').className = mapCubesOn() ? 'mini on' : 'mini'; [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) { i.checked = mapLayer(i.getAttribute('data-l')); }); }
 (function() {
   try { mapLayers = JSON.parse(localStorage.getItem('mapLayers')) || {}; } catch (e) {}
   function keep() { simDrawn = ''; try { localStorage.setItem('mapLayers', JSON.stringify(mapLayers)); } catch (e) {} }
   mapShow();
   [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) {
-    i.onchange = function() { mapLayers[i.getAttribute('data-l')] = i.checked; keep(); };
+    i.onchange = function() { mapLayers[i.getAttribute('data-l')] = i.checked; keep(); mapShow(); };
   });
+  document.getElementById('mapCubes').onclick = function() {
+    var on = !mapCubesOn();
+    MAP_CUBES.forEach(function(k) { mapLayers[k] = on; });
+    keep(); mapShow();
+  };
   var solid = document.getElementById('mapSolid');
   solid.value = mapLayers.solid || 90;
   solid.oninput = function() { mapLayers.solid = +solid.value; keep(); };
@@ -5784,8 +5796,8 @@ function simLimbs(me, s, size, faint) {
 }
 // One picture into a part of the canvas: x, y, w, h in pixels from the lower left.
 // What each camera should see by the map, in small beside the big picture. Tap one to see it big.
-var simEye = 'front', EYE_NAMES = {front: 'Front', up: 'Face', back: 'Behind'};
-function simEyeList(st) { var e = st.eyes || {}; return ['front', 'up', 'back'].filter(function(k) { return k === 'front' || e[k]; }); }
+var simEye = 'front', EYE_NAMES = {front: 'Front', up: 'Front', back: 'Back'};      // by where they look from him
+function simEyeList(st) { var e = st.eyes || {}; EYE_NAMES.front = e.up ? 'Floor' : 'Front'; return ['up', 'front', 'back'].filter(function(k) { return k === 'front' || e[k]; }); }
 function simEyeSits(k, st) {
   var z = st.size;
   if (k === 'up') { var u = st.eyes.up; return {x: u.side, y: u.ahead, z: u.camera, tilt: u.tilt, fov: u.fov, yaw: u.yaw || 0, lean: u.lean || 0, turn: 0}; }
@@ -5849,7 +5861,7 @@ function simPicture(mode, x, y, w, h, look) {       // look: which camera, for a
   simLimbs(me, s, size);
   gl.depthMask(false);        // see-through last
   if (mapLayer('stands')) simDrawMesh('solid', id, 0.4);
-  if (mode !== 'eyes') { simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
+  if (mode !== 'eyes') { if (mapLayer('laser')) simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('near', me, 0.6); if (!mapLayer('cone')) simDrawMesh('sight', me, 0.13); }
   if (mode !== 'eyes' && mapLayer('cone')) ['front', 'up', 'back'].forEach(function(k) {
     var solid = (mapLayers.solid || 90) / 100;
     if (!simGl.sense || !simGl.sense.tex[k]) return;
@@ -5952,11 +5964,11 @@ function simFrame() {
 }
 function simSetMode(mode) {
   simMode = mode;
-  [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.className = b.getAttribute('data-v') === mode ? 'mini on' : 'mini'; });
+  [].forEach.call(document.querySelectorAll('#simViews button[data-v]'), function(b) { b.className = b.getAttribute('data-v') === mode ? 'mini on' : 'mini'; });
   simDrawn = '';
 }
 (function() {
-  [].forEach.call(document.querySelectorAll('#simViews button'), function(b) { b.onclick = function() { simSetMode(b.getAttribute('data-v')); }; });
+  [].forEach.call(document.querySelectorAll('#simViews button[data-v]'), function(b) { b.onclick = function() { simSetMode(b.getAttribute('data-v')); }; });
   simSetMode('follow');
   // Drag to look around, pinch or use the wheel to come closer.
   var c = document.getElementById('simCanvas'), down = {};

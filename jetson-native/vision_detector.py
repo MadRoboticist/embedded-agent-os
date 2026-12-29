@@ -623,7 +623,7 @@ class VisionSystem(object):
         if choice is None and self.last and any(c.get("model") and c["id"] != self.last for c in found):
             found = [c for c in found if not c.get("model") or c["id"] == self.last]      # that one sits elsewhere on him and looks elsewhere
             if not found:
-                self.camera_error = "The front camera is not connected"
+                self.camera_error = "The %s is not connected" % __import__("simulator").called("front")
         if choice in (None, "csi"):
             got = self._try_camera("csi", "CSI")
             if got[0] is not None:
@@ -1056,7 +1056,7 @@ class SecondCamera(object):
 class ThirdCamera(SecondCamera):
     """The one that looks up in front of him, at faces. There is none until somebody adds it, see sensors.py.
     Only a RealSense beside another front camera is taken for it unasked, as long as nobody has decided anything about this one."""
-    PATH, NAME, LABEL, SKIP, POINTS = THIRD_PATH, "third-camera", "Face camera", 2, ("up",)
+    PATH, NAME, LABEL, SKIP, POINTS = THIRD_PATH, "third-camera", "Front camera", 2, ("up",)
     START = {"camera": "off", "points": "up", "flip": False}
 
     def _others(self):

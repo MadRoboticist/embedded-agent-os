@@ -585,7 +585,7 @@ def start(folder):
     real_lidar = lidar.Lidar
     lidar.Lidar = lambda: real_lidar(lambda port: Laser(sits), lambda: "virtual")
 
-    cams = [("front", "Front camera", 12.0), ("back", "Back camera", 8.0), ("up", "Face camera", 6.0)]
+    cams = [("front", "Floor camera", 12.0), ("back", "Back camera", 8.0), ("up", "Front camera", 6.0)]
     # The real one's depth camera, on whichever place it has there
     deep, found = None, [c for c in vision_detector.usb_cameras() if c.get("model") in depth.MODELS]
     for where, path, key in (("front", vision_detector.CHOICE_PATH, "id"), ("back", vision_detector.SECOND_PATH, "camera"), ("up", vision_detector.THIRD_PATH, "camera")):

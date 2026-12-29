@@ -350,7 +350,7 @@ class Awareness(object):
 
     def watches_back(self):
         """Whether a camera looks behind him now."""
-        return any(back for _, _, _, back in self._views_now())
+        return any(s[3] for s in self._views_now())
 
     def _views_now(self):
         """[(picture, where he stood, parts of him in it, back)] of the cameras now."""
@@ -994,7 +994,7 @@ class Awareness(object):
             was = dict((k, simulator.size(k)) for k in got)
             first = not simulator.mount(True)["known"]
             new = dict((k, round(v, 1)) for k, v in got.items() if abs(v - was[k]) >= (0.05 if first and k.startswith("back_") else 0.6))
-            said = ["%s %g\u00b0, not %g\u00b0" % ({"tilt": "front camera points down by", "fov": "front camera sees", "back_tilt": "back camera points down by",
+            said = ["%s %g\u00b0, not %g\u00b0" % ({"tilt": simulator.called("front") + " points down by", "fov": simulator.called("front") + " sees", "back_tilt": "back camera points down by",
                                                 "back_fov": "back camera sees", "back_yaw": "back camera points to its right by"}[k], new[k], was[k]) for k in sorted(new)]
             if new and simulator.request({"action": "set", "values": new}).get("error"):
                 new = {}
@@ -1087,11 +1087,18 @@ class Awareness(object):
                 self.better = dict(got, back=back)
                 return
 
+    def _photos_wait(self):
+        """Whether photos of a round are being put on the map: on a TX1 that takes long enough without anything else."""
+        job = self.survey
+        return job is not None and bool(job.get("snap"))
+
     def _stitching(self):
         while not self._stop.wait(0.15):
             try:
                 self._restitch_now()
                 self.stitch_now()
+                if self._photos_wait():
+                    continue                    # everything else has time
                 self.fit_things()
                 if self._straighten():
                     continue
@@ -1112,7 +1119,7 @@ class Awareness(object):
             try:
                 still = self._clock() - self._still_since > 1.5
                 # after a move of his own the rest is held up for a while, but what he saw on the way should show
-                stop = lambda: self._stop.is_set() or rest.asleep() or trt_detector.needed() or motion_priority.held() and self._clock() - self._still_since < 1.5
+                stop = lambda: self._stop.is_set() or self._photos_wait() or rest.asleep() or trt_detector.needed() or motion_priority.held() and self._clock() - self._still_since < 1.5
                 if self.stitch is None or self.m["lost"] or stop() or not relief.RELIEF.step(self.stitch, stop, still):
                     self._stop.wait(0.4)
             except Exception as e:
@@ -1648,8 +1655,8 @@ class Awareness(object):
             self._go_with_views(before)
             self.m["pose"].update(zip("xyh", here))         # apply() leaves the newest photo, and so him, where it was
         hidden, took = len(st.unplaced()), max(1, int(round(got["seconds"] / 60.0)))
-        self.note = ("He put %d of %d photos together from the pictures alone, in %d minute%s. His front camera sees %.0f\u00b0 and points down by %.0f\u00b0, the one behind %.0f\u00b0 and %.0f\u00b0."
-                     % (len(placed), got["asked"], took, "" if took == 1 else "s", new["fov"], new["tilt"], new["back_fov"], new["back_tilt"])
+        self.note = ("He put %d of %d photos together from the pictures alone, in %d minute%s. His %s sees %.0f\u00b0 and points down by %.0f\u00b0, the one behind %.0f\u00b0 and %.0f\u00b0."
+                     % (len(placed), got["asked"], took, "" if took == 1 else "s", simulator.called("front"), new["fov"], new["tilt"], new["back_fov"], new["back_tilt"])
                      + (" That one sits %.0f inches high, %.0f behind the middle of his big wheels and %.0f to the %s of his middle." % (new["back_camera"], new["back_off"], abs(new["back_side"]), "right" if new["back_side"] > 0 else "left") if "back_camera" in new else "")
                      + (" %d photo%s left out of the picture, because nothing shows where they belong." % (hidden, " is" if hidden == 1 else "s are") if hidden else ""))
 

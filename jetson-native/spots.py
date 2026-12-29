@@ -27,6 +27,7 @@ WIDE, SHARE = 5, 0.3            # in so many directions (of 20 degrees each), an
 LONG = 0.12                     # of the width of a picture: shorter upright edges may be anything
 USUAL = 15.0, 0.0              # how far down his cameras point as far as anybody has said: in front, behind
 FULL = 24                       # photos of each group that are compared
+SURE_TURN = 0.35                # radians: so far off a full turn by the motion sensor may be
 SURE_M, SURE_H = 0.10, 0.05     # a way by wheels and cameras that is known like this holds two photos together as well
 
 
@@ -60,17 +61,20 @@ def rings(views, links):
     # The photos of each camera hang together among themselves. Those that were taken in turns are of the same place
     order = dict((v.n, i) for i, v in enumerate(views))
     front = [r for r in out.values() if not r[0].back and len(r) >= 4]
+    alone = []
     for r in [r for r in out.values() if r[0].back]:
         a, b = order[r[0].n], order[r[-1].n]
         both = [(min(b, order[f[-1].n]) - max(a, order[f[0].n]), k) for k, f in enumerate(front)]
         if both and max(both)[0] > 0.5 * (b - a):
             front[max(both)[1]] += r
+        elif len(r) >= 12:                      # the camera in front saw nothing to go by, like bare floor
+            alone.append(sorted(r, key=lambda v: order[v.n]))
     # Photos with too little in them to be sure of are from there too, if they were taken in between
     front = [sorted(r, key=lambda v: order[v.n]) for r in front]
     taken = set(v.n for r in front for v in r)
     front = [r + [v for v in views[order[r[0].n]:order[r[-1].n]] if v.n not in taken and v.cam is None] for r in front if len(r) >= 8]
     front = [sorted(r, key=lambda v: order[v.n]) for r in front]
-    return sorted([r for r in front if len(r) >= 8], key=lambda r: order[r[0].n])
+    return sorted([r for r in front if len(r) >= 8] + alone, key=lambda r: order[r[0].n])
 
 
 def beside(st, ring):
@@ -84,22 +88,33 @@ def beside(st, ring):
 
 # ------------------------------------------------------------- a full circle
 
+def by_moves(ring):
+    """{number of a view: how far he had turned} by his motion sensor and the laser scanner, or {} if they didn't follow all of a turn well.
+    For when the camera in front has nothing to go by, since it looks at the floor."""
+    views = [v for v in ring if v.odo]
+    if len(views) < 12 or abs(views[-1].odo[1][1] - views[0].odo[1][1]) > SURE_TURN:
+        return {}
+    at = np.unwrap([v.odo[0][2] - (math.pi if v.back else 0.0) for v in views])
+    return dict((v.n, float(h - at[0])) for v, h in zip(views, at)) if np.ptp(at) > 4.2 else {}
+
+
 def circle(st, ring, back, stop=lambda: False):
     """(tilt, angle of view) in degrees of a camera, from the photos of one full turn, or None if it isn't closed or not clear.
     The camera in front sits above his axle, so its turns add up to a full one. The back one swings around him, and what is near moves
     by more: it is measured by the turns that the front one saw."""
     front = [v for v in ring if not v.back and v.jpeg and v.cam is None]
     got = _front(st, front, stop)
-    if got is None or not back:
+    if not back:
         return got and got[:2]
-    turned, at, now = got[2], {}, None              # {number of a front view: how far he had turned}
-    for v in ring:
+    turned, at, now = got[2] if got else {}, {} if got else by_moves(ring), None              # {number of a front view: how far he had turned}
+    for v in ring if got else ():
         if v.back and now in turned:
             at[v.n] = turned[now]
         elif not v.back:
             now = v.n
     views, sets = [v for v in ring if v.n in at and v.jpeg and v.cam is None], []
-    for a, b in list(zip(views, views[2:])) + list(zip(views, views[3:])):
+    wide = len(views) > 1 and np.median(np.abs(np.diff([at[v.n] for v in views]))) > 0.2        # few photos, far apart
+    for a, b in list(zip(views, views[1:] if wide else views[3:])) + list(zip(views, views[2:])):
         got = _pair(st, a, b, 15)
         if stop():
             return None
@@ -134,10 +149,11 @@ def learn(st, ring, stop=lambda: False):
         now = {False: dict(keep(False)), True: dict(keep(True))}
         st.mount = lambda back=False: now[bool(back)]
         got = circle(st, ring, False, stop)
-        if got is None:
+        if got is not None:
+            now[False].update(tilt=got[0], fov=got[1])
+            out.update(tilt=got[0], fov=got[1])
+        elif not by_moves(ring):
             return {}
-        now[False].update(tilt=got[0], fov=got[1])
-        out.update(tilt=got[0], fov=got[1])
         for last in (False, True):              # which way the back camera points, and how wide it sees, depend on each other
             got = circle(st, ring, True, stop)
             if got is None:
@@ -222,7 +238,7 @@ def believable(st, ring, got):
         elif min(abs(tilt - now["tilt"]), abs(tilt - USUAL[back])) > (15 if back else 5) or abs(fov - 60) > 12:
             continue
         out.update((k, v) for k, v in got.items() if k.startswith("back_") == back)
-    if "fov" not in out:                        # the back one was measured by what the front one saw
+    if "fov" in got and "fov" not in out:       # the back one was measured by what the front one saw
         out = {}
     return out, edges
 
@@ -298,10 +314,15 @@ def _pair(st, a, b, least=25):
 def yaw(st, ring, stop=lambda: False):
     """How many degrees the back camera points too far to its right, or None: what it saw of a full turn, beside what the front one saw of it."""
     got = _front(st, [v for v in ring if not v.back and v.jpeg and v.cam is None], stop)
-    if got is None:
-        return None
-    turned, now, A, B = got[2], None, [], []
-    for v in ring:
+    turned, now, A, B = got[2] if got else by_moves(ring), None, [], []
+    if got is None:                             # then beside what his face camera saw
+        ahead = by_moves(ring[:1] + beside(st, ring))
+        first = ring[0]
+        A = [(v, (0.0, 0.0, ahead[v.n])) for v in beside(st, ring) if v.n in ahead]
+        B = [(v, (0.0, 0.0, turned[v.n] + math.pi)) for v in ring if v.back and v.n in turned]
+        if len(A) < 10 or first.n not in turned or first.n not in ahead:
+            return None
+    for v in ring if got else ():
         if not v.back:
             now = v.n
             if now in turned:

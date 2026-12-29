@@ -458,6 +458,14 @@ def attachment_chat(s):
     return None
 
 
+TWO_AHEAD = False       # a camera beside the one in front looks ahead, set by sensors.py. Then that one is his floor camera
+
+
+def called(which):
+    """What a camera is called: by where it looks. "front" is the one that shows how he moves, "up" the one that sees faces."""
+    return "back camera" if which == "back" else "floor camera" if which == "front" and TWO_AHEAD else "front camera"
+
+
 def camera_ahead():
     """How far his front camera is in front of the big wheels' axle."""
     return size("cam_ahead")

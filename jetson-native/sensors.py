@@ -19,7 +19,7 @@ import lidar
 import simulator
 
 PATH = os.path.join(simulator.ROOT, "sensors.json")
-NAMES = {"front": "Front camera", "up": "Face camera", "back": "Back camera", "lidar": "Laser scanner", "voice": "Speakerphone"}
+NAMES = {"front": "Front camera", "up": "Second front camera", "back": "Back camera", "lidar": "Laser scanner", "voice": "Speakerphone"}
 ORDER = ("front", "up", "back", "lidar", "voice")
 # value: (least, most)
 PLACE = {"right": (-30, 30), "ahead": (-60, 60), "height": (1, 90)}
@@ -116,6 +116,7 @@ class Sensors(object):
             got = lens(camera, self._name(camera))
             if got:
                 new[key] = got[0]
+        simulator.TWO_AHEAD = self.is_on("up")
         if new != simulator.LENS:
             print("[sensors] how wide his cameras see, as far as known: %s" % (new or "-"))
             simulator.LENS = new
@@ -160,6 +161,11 @@ class Sensors(object):
         cam, why = self.face_place() if got else (None, "")
         return (got[1], c.at, dict(cam, own="up")) if cam and not why else None
 
+    def called(self, which):
+        if which in ("front", "up") and self.is_on("up"):
+            return "Floor camera" if which == "front" else "Front camera"
+        return NAMES[which]
+
     def is_on(self, which):
         if which == "front":
             return True
@@ -188,7 +194,7 @@ class Sensors(object):
             used = {}
             for which in ORDER:
                 on = self.is_on(which)
-                d = {"id": which, "name": NAMES[which], "on": on, "values": self.values(which), "fixed": which == "front"}
+                d = {"id": which, "name": self.called(which), "on": on, "values": self.values(which), "fixed": which == "front"}
                 d["limits"] = dict((k, list(_limits(which, k))) for k in d["values"])
                 if which in USB:
                     d["camera"], d["live"] = self._camera(which) if on else (None, False)
@@ -225,7 +231,7 @@ class Sensors(object):
             return None
         other, mine = next((k for k, c in now.items() if c == camera and k != which), None), now.get(which)
         if other == "front" and mine is None:
-            return "He looks ahead with that one. Give the front camera another one first."
+            return "He sees how he moves with that one. Give the %s another one first." % simulator.called("front")
 
         def give(k, cam):
             if k == "front":
@@ -284,7 +290,7 @@ class Sensors(object):
 
     def _turn_on(self, which, on, camera=None):
         if which == "front":
-            return None if on else "He can't be without his front camera."
+            return None if on else "He can't be without his %s." % simulator.called("front")
         if which == "voice":
             self.own["voice"]["on"] = on
             self._save()
