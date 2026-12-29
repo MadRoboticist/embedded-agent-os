@@ -99,7 +99,7 @@ outcome = {"res": {"ok": True, "loss_start": 1, "loss_end": 0.5}}
 def fake_encode(path, out_path=None, timeout=120, job=None):
     encoded.append(path)
     with open(out_path, "wb") as f:
-        f.write(b"\0" * 16)
+        f.write(b"\1" * (4 * lora_trainer.EMB_WIDTH))
     return {"ok": True, "out": out_path}
 
 
@@ -443,6 +443,12 @@ lora_trainer.run_training = training(.1)
 forget()
 res = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
 check("clearly worse: not used, and its moments are not called learned", "got worse" in res["text"] and not res["kept"] and len(weight_index.load_examples(dr.INDEX)) == had and not undone, (res, undone))
+check("a test showed that he knows more than guessing", experts._of(dr.INDEX).get("proven") and not experts.still_learning(dr.INDEX))
+experts._change(dr.INDEX, proven=None)
+HOW["old"] = lambda tests: odds_of(tests, .25)
+exam_ = rec._exam(lora_trainer.new_job(dr.INDEX, dr.KIND), rec._split([])[1], [])
+check("no better than guessing: nothing is thrown out, whatever the hours", exam_ and experts.unproven(dr.INDEX) and experts.still_learning(dr.INDEX) and not experts.in_its_hours(dr.INDEX))
+experts._change(dr.INDEX, proven=None)
 HOW["old"] = .05
 lora_trainer.run_training = training(.5)
 forget()
@@ -483,6 +489,11 @@ for m in ("QUEUED", "TRAINED"):
     rec._mark(back, m, False)
 rec._give_back()
 check("drives that an older version threw out are queued again", rec._state(back) == "queued" and not rec._result_of(back))
+rec._mark(back, "QUEUED", False)
+rec._settings.pop("mended", None)
+rec._result(back, "Not trained: LoRA trainer failed (exit 2): tx1-lora-train: base /models/x.gguf")
+rec._mended()
+check("nor is a drive lost because of a damaged picture", rec._state(back) == "queued" and not rec._result_of(back))
 rec._mark(back, "QUEUED", False)
 rec._result(back, "it made him worse")
 rec._give_back()
@@ -723,7 +734,7 @@ embs = []
 for i in range(3):
     embs.append(os.path.join(TMP, "v%d.emb.bin" % i))
     with open(embs[-1], "wb") as f:
-        f.write(b"\0" * (64 * 960 * 4))
+        f.write(b"\1" * (64 * 960 * 4))
 s = lora_trainer.build_samples(dr.INDEX, [{"prompt": dr.PROMPT, "reply": "turn left at 50% for 1 seconds", "image_embs": embs}], max_tokens=lora_trainer.train_max_tokens(dr.INDEX))[0]
 P = [-1] * 64
 a, b = "<fake_token_around_image><global-img>", "<fake_token_around_image>\n"

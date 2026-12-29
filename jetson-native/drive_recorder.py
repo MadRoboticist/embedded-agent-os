@@ -356,6 +356,7 @@ class DriveRecorder(object):
         self._check_trained()
         self._queue_again()
         self._give_back()
+        self._mended()
         self._tidy()
         self._want = bool(self.queued())
         self._thread = threading.Thread(target=self._run, name="drive-recorder")
@@ -426,6 +427,16 @@ class DriveRecorder(object):
                 self._mark(p, "QUEUED", True)
                 self._result(p, "")
         self._save(encoder_fixed=True)
+
+    def _mended(self):
+        """Once: one damaged picture ended the training of whole drives (lora_trainer.mend_pictures). Those are queued again."""
+        if self._settings.get("mended"):
+            return
+        for p in self._paths():
+            if self._state(p) == "new" and "LoRA trainer failed (exit 2)" in self._result_of(p):
+                self._mark(p, "QUEUED", True)
+                self._result(p, "")
+        self._save(mended=True)
 
     def _give_back(self):
         """Once: older versions threw out training after a test that could not tell. Those drives get another chance."""
@@ -1052,7 +1063,7 @@ class DriveRecorder(object):
                     return bad, {"ok": False, "canceled": True}
                 lora_trainer.update_job(job, message="Getting ready, no training yet: pictures of driving moment %d of %d..." % (n + 1, len(moments)))
                 emb = self._emb(frame)
-                if os.path.isfile(emb) or emb in bad:       # shared with another moment, or an earlier job was interrupted
+                if lora_trainer.whole_picture(emb) or emb in bad:       # shared with another moment, or an earlier job was interrupted
                     continue
                 jpg = emb[:-len(".emb.bin")] + ".jpg"
                 shutil.copyfile(frame, jpg)
@@ -1188,7 +1199,9 @@ class DriveRecorder(object):
             return None
         v = judge.compare(tests, plain, now) if had else None
         import experts
-        if v and v["is"] == "worse" and not experts.still_learning(INDEX):
+        if had:
+            experts.tested(INDEX, judge.grade(tests, now))
+        if v and v["is"] == "worse" and not experts.in_its_hours(INDEX):
             return plan, plain, True, " What he had learned before did clearly worse than no training at all, so he started again from nothing."
         return plan, now, False, ""
 
@@ -1247,7 +1260,7 @@ class DriveRecorder(object):
         """Are the weights he has the best he could have? Once he has many more lessons, new ones from nothing compete with them."""
         import experts
         if self._path is not None or not lora_trainer.current_lora(INDEX) or not lora_trainer.trainer_binary() or lora_trainer.queue_held() or \
-                experts.still_learning(INDEX) or self._jobs("queued", "running") or any(j.get("kind") == CONTEST for j in lora_trainer.active_jobs()):
+                experts.in_its_hours(INDEX) or self._jobs("queued", "running") or any(j.get("kind") == CONTEST for j in lora_trainer.active_jobs()):
             return False
         n = len(self._contest_lessons())
         if n < CONTEST_EVERY or n - (self._settings.get("contest") or 0) < CONTEST_EVERY or time.time() < (self._settings.get("contest_wait") or 0):

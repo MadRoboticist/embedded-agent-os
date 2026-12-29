@@ -92,7 +92,7 @@ check("an index with few lessons spares none", experts.aside("general") == [] an
 # ---- first learn, then judge
 G = "general"
 some = [{"prompt": "g%d" % i, "reply": "x", "source": "person"} for i in range(8)]
-check("10 hours for a skill, 1 for the router", experts.hours(G) == (0, 10.0) and experts.hours("router")[1] == 1.0 and experts.still_learning(G))
+check("100 hours for a skill, 1 for the router", experts.hours(G) == (0, 100.0) and experts.hours("router")[1] == 1.0 and experts.still_learning(G))
 no = lambda adapter: "he got worse at the tests"
 res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=no)
 check("early training is kept, whatever the test says", res["ok"] and res["learning"]["why"] == "he got worse at the tests" and lora_trainer.current_lora(G) and "but it is kept" in experts.said_learning(res), res)
@@ -106,13 +106,44 @@ res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=lambda
 check("broken weights are never used", res.get("rejected"), res)
 res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=lambda a: "stopped")
 check("nor a test that was stopped", not res["ok"], res)
-study_log._append({"id": "long", "at": 1, "index": G, "seconds": 9.9 * 3600, "parts": [["a", "b", 1.0]]})
+study_log._append({"id": "long", "at": 1, "index": G, "seconds": 99.9 * 3600, "parts": [["a", "b", 1.0]]})
 check("hours that were thrown out don't count", experts.hours(G)[0] < 0.1)
 study_log._append({"kept": "long"})
-check("those in his weights do", 9.8 < experts.hours(G)[0] < 10 and experts.still_learning(G))
-check("the hours can be set", experts.set_hours({"id": G, "hours": "9.5"})["ok"] and not experts.still_learning(G))
+check("those in his weights do", 99.8 < experts.hours(G)[0] < 100 and experts.still_learning(G))
+check("the hours can be set", experts.set_hours({"id": G, "hours": "99.5"})["ok"] and not experts.still_learning(G))
 res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=no)
 check("from then on the test decides", res.get("rejected"), res)
+experts.tested(G, {"knows": False})
+res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=no)
+check("but not while he never did better than guessing: there is nothing to protect", res["ok"] and "never done better than guessing" in experts.said_learning(res) and experts.unproven(G) and not experts.in_its_hours(G), res)
+experts.tested(G, {"knows": True})
+experts.tested(G, {"knows": False})
+res = lora_trainer.run_training(G, pairs=some, job=job, reason="x", check=no)
+check("once he has, that stays, and the test decides", res.get("rejected") and not experts.unproven(G), res)
+# A picture that was cut off when the power went
+good_one, cut, lost = [os.path.join(W, n + ".emb.bin") for n in ("p1", "p2", "p3")]
+row = 4 * lora_trainer.EMB_WIDTH
+for f, data in ((good_one, b"\1" * row * 2), (cut, b"\1" * (row + 100)), (lost, b"\1" * row + b"\0" * row), (cut[:-len(".emb.bin")] + ".jpg", b"photo")):
+    with open(f, "wb") as h:
+        h.write(data)
+check("he sees which pictures are whole", [lora_trainer.whole_picture(f) for f in (good_one, cut, lost, W + "/none")] == [True, False, False, False])
+import web_trainer
+asked, real_encode = [], web_trainer.encode_image_embedding
+
+
+def encode(photo, out_path=None, job=None, **k):
+    asked.append(photo)
+    shutil.copyfile(good_one, out_path)
+    return {"ok": True}
+
+
+web_trainer.encode_image_embedding = encode
+L = lambda *e: {"prompt": "q", "reply": "a", "image_embs": list(e)}
+words = {"prompt": "q", "reply": "a"}
+got = lora_trainer.mend_pictures([L(good_one, cut), L(cut), L(good_one, lost), words], job)
+check("a damaged one is made anew once, and only lessons that can't be mended are left out", got == [L(good_one, cut), L(cut), words] and len(asked) == 1 and lora_trainer.whole_picture(cut), (got, asked))
+web_trainer.encode_image_embedding = real_encode
+experts.set_hours({"id": G, "hours": 99.5})
 check("only sensible ones", not any(experts.set_hours(d)["ok"] for d in ({"id": G, "hours": -1}, {"id": G, "hours": "x"}, {"id": G, "hours": "nan"}, {"id": G, "hours": 9999}, {"id": "nope", "hours": 1}, {})))
 os.remove(lora_trainer.current_lora(A))
 os.remove(experts._path())

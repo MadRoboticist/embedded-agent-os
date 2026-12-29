@@ -257,6 +257,7 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
         return {"ok": False, "out": "", "error": "image not found"}
     if not out_path:
         out_path = os.path.splitext(image_path)[0] + ".emb.bin"
+    part = out_path + ".part"           # it gets its name when it is whole, also if the power goes meanwhile
     threads = min(3, lora_trainer._env_int("AGENT_TRAIN_THREADS", 4))
     # Last in line, and one core stays free: the commands to the wheels must not wait for this
     cmd = [
@@ -264,7 +265,7 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
         "--model", base_model,
         "--mmproj", mmproj,
         "--image", image_path,
-        "--out", out_path,
+        "--out", part,
         "--threads", str(threads),
     ]
     lora_trainer.wait_for_motion(job)
@@ -306,7 +307,7 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
         err_f.close()
     if lora_trainer.stopped_for_motion(proc) and not lora_trainer.stop_requested(job):
         return encode_image_embedding(image_path=image_path, out_path=out_path, timeout=timeout, job=job)
-    if proc.returncode != 0 or not os.path.isfile(out_path):
+    if proc.returncode != 0 or not os.path.isfile(part):
         # Its log is mostly about the model it loads. Only its own error lines say what went wrong.
         said = [s.strip() for s in (proc.stderr_text or "").splitlines() if re.search(r"error|fail|unable|alloc|terminate|what\(\)", s, re.I)]
         rest = [s.strip() for s in (proc.stderr_text or "").splitlines() if s.strip() and not re.match(r"\s*(?:print_info|llama_|load|clip_|ggml_)", s)]
@@ -321,6 +322,12 @@ def encode_image_embedding(image_path, out_path=None, timeout=120, job=None):
             why = "its old version is installed. The next training builds the new one. If this stays, try Trainer (rebuild) under Settings, Check for updates"
         print("[embed] %s: %s | %s" % (image_path, why, (proc.stderr_text or "").strip()[-600:]))
         return {"ok": False, "out": out_path, "error": why, "later": killed}
+    try:
+        with open(part, "rb+") as f:
+            os.fsync(f.fileno())
+        os.replace(part, out_path)
+    except (OSError, IOError) as e:
+        return {"ok": False, "out": out_path, "error": "the encoded picture could not be saved: %s" % e}
     info = {"ok": True, "out": out_path, "error": None}
     for line in (proc.stdout_text or "").splitlines():
         line = line.strip()

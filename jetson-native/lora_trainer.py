@@ -432,6 +432,40 @@ def _emb_path(image_path):
     return os.path.splitext(image_path)[0] + ".emb.bin"
 
 
+def whole_picture(emb):
+    """Whether this file holds an encoded picture, and not what was left of one when the power went."""
+    row = 4 * EMB_WIDTH
+    try:
+        size = os.path.getsize(emb)
+        if not size or size % row:
+            return False
+        with open(emb, "rb") as f:
+            f.seek(size - row)
+            return any(bytearray(f.read(row)))
+    except (OSError, IOError):
+        return False
+
+
+def mend_pictures(pairs, job=None):
+    """One damaged file would end the whole training. It is made anew from its photo, and if that can't be, only its lessons are left out."""
+    import web_trainer
+    state, out = {}, []
+    for p in pairs:
+        for emb in _picture_files(p):
+            if emb in state or stop_requested(job):
+                continue
+            state[emb] = whole_picture(emb)
+            photo = next((f for f in (emb[:-len(".emb.bin")] + e for e in (".jpg", ".jpeg", ".png", ".webp")) if os.path.isfile(f)), None)
+            if not state[emb] and photo:
+                print("[train] %s is damaged, made anew" % emb)
+                state[emb] = bool(web_trainer.encode_image_embedding(photo, out_path=emb, job=job).get("ok")) and whole_picture(emb)
+            if not state[emb]:
+                print("[train] %s is damaged and can't be made anew, its lessons are left out" % emb)
+        if all(state.get(e) for e in _picture_files(p)):
+            out.append(p)
+    return out
+
+
 def embed_pictures(pairs, job=None):
     """Encode the pictures that have not been yet. A pair whose picture can't be encoded is left out."""
     if not (img_embed_binary() and mmproj_path()):
@@ -444,7 +478,7 @@ def embed_pictures(pairs, job=None):
             out.append(p)
             continue
         emb = _emb_path(img)
-        if not os.path.isfile(emb) and img not in failed:
+        if not whole_picture(emb) and img not in failed:
             if job:
                 update_job(job, message="Encoding the pictures...")
             res = web_trainer.encode_image_embedding(img, out_path=emb + ".tmp", job=job)
@@ -455,7 +489,7 @@ def embed_pictures(pairs, job=None):
             else:
                 failed.add(img)
                 print("[train] can't encode %s: %s" % (img, res.get("error")))
-        if os.path.isfile(emb):
+        if whole_picture(emb):
             out.append(dict(p, image_emb=emb))
     return out
 
@@ -1620,7 +1654,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         pairs = experts.without_aside(index_id, pairs)
         if _trainer_supports_flag(binary, "--aside") and not learning:      # with these it may refuse to give any weights
             aside = embed_pictures(experts.aside(index_id), job)
-    pairs = embed_pictures(pairs, job)
+    pairs = mend_pictures(embed_pictures(pairs, job), job)
+    aside = mend_pictures(aside, job)
     if stop_requested(job):
         return _canceled_result(index_id)
     if not pairs:
@@ -2212,7 +2247,7 @@ def _remember_job(job):
     if not trained:
         trained = "trained" if state == "done" and res.get("steps") else {"done": "nothing", "canceled": "canceled"}.get(state, "failed")
     entry = {"kind": job.get("kind"), "index": job.get("index"), "topic": job.get("topic") or job.get("query"), "prompt": str(job.get("prompt") or "")[:90],
-             "package": job.get("package"), "outcome": trained, "text": str(job.get("message") or job.get("error") or "")[:600], "at": time.time(),
+             "package": job.get("package"), "outcome": trained, "text": str(job.get("message") or job.get("error") or "")[:3000], "at": time.time(),
              "seconds": int(max(0, time.time() - float(job.get("started_ts") or time.time()))), "steps": res.get("steps"),
              "loss_start": res.get("loss_start"), "loss_end": res.get("loss_end")}
     try:

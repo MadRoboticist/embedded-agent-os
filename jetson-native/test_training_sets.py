@@ -72,7 +72,7 @@ def tok(text, base_url=None, timeout=30):
 lora_trainer.tokenize = tok
 emb = os.path.join(ROOT, "x.emb.bin")
 with open(emb, "wb") as f:
-    f.write(b"\0" * (64 * 960 * 4))
+    f.write(b"\1" * (64 * 960 * 4))
 lesson = {"prompt": "What do you see", "reply": " ".join("word%d" % i for i in range(40)), "image_emb": emb}
 limit = lora_trainer.train_max_tokens("vision_scene")
 s = lora_trainer.build_samples("vision_scene", [lesson], max_tokens=limit)[0]

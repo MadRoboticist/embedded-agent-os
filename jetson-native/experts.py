@@ -10,6 +10,8 @@ when they got worse twice (overfitting) or when there is nothing left to learn. 
   rest   when more room is no use either: no more training by himself until it has other lessons.
   hours  how long it may learn before any training can be thrown out. Until then everything is kept and built on, whatever
          the tests say, unless the numbers themselves broke. Only training that is in the weights counts.
+  proven when a test first showed that it does better than guessing. A skill that is tested for that and has never shown it has
+         nothing to protect, so everything is kept after its hours, too.
 The router is graded question by question before and after, and learns only from what it gets wrong.
 experts.json. Python 3.6. Test: test_experts.py"""
 import hashlib
@@ -29,7 +31,7 @@ SLOWEST, STRIKES, NEW_LESSONS = 0.25, 2, 8
 ENOUGH = 0.08                           # mean loss of a pass: he knows these by heart, more would be overfitting
 POOL, WRONG, RIGHT = 64, 16, 8          # the router: questions to grade, and to learn from
 KNOWS_ROUTE = 0.1                       # with a trainer that can't tell whether an answer is exactly right
-HOURS, ROUTER_HOURS, MOST_HOURS = 10.0, 1.0, 500.0      # the router trains for minutes, and every chat depends on it
+HOURS, ROUTER_HOURS, MOST_HOURS = 100.0, 1.0, 5000.0      # the router trains for minutes, and every chat depends on it
 _LOCK = threading.RLock()
 
 
@@ -72,9 +74,25 @@ def hours(index_id):
     return sum(r["seconds"] for r in study_log.runs() if r["index"] == index_id and r["kept"] and not r.get("trial")) / 3600.0, want
 
 
-def still_learning(index_id):
+def in_its_hours(index_id):
     done, want = hours(index_id)
     return done < want
+
+
+def unproven(index_id):
+    """It was tested, and never yet did better than guessing."""
+    return _of(index_id).get("proven") == 0
+
+
+def still_learning(index_id):
+    """Whether all training is kept, whatever a test says."""
+    return in_its_hours(index_id) or unproven(index_id)
+
+
+def tested(index_id, grade):
+    """grade: by judge.grade(), of the weights in use. Once a skill has shown that he knows something, that stays."""
+    if grade is not None and not _of(index_id).get("proven") and (grade["knows"] or not unproven(index_id)):
+        _change(index_id, proven=int(time.time()) if grade["knows"] else 0)
 
 
 def set_hours(data):
@@ -92,7 +110,11 @@ def set_hours(data):
 def said_learning(res):
     """For the result of a training that was kept although its test spoke against it."""
     l = res.get("learning")
-    return " The test spoke against it (%s), but it is kept: he has had %.1f of the %g hours he gets to learn this before anything is thrown out." % (l["why"], l["hours"], l["of"]) if l else ""
+    if not l:
+        return ""
+    return " The test spoke against it (%s), but it is kept: " % l["why"] + (
+        "he has had %.1f of the %g hours he gets to learn this before anything is thrown out." % (l["hours"], l["of"]) if l["hours"] < l["of"] else
+        "he has never done better than guessing at this, so there is nothing yet that it could spoil.")
 
 
 def room(index_id):
@@ -294,7 +316,7 @@ def results():
         share = sum(v[0] for v in g["by"].values()) / float(max(1, sum(v[1] for v in g["by"].values()))) if g else k["known"] / float(k["lessons"]) if k else None
         state = "full" if s.get("rest") is not None and n - s["rest"] < NEW_LESSONS else "new" if not runs and not g else "careful" if s.get("strikes") else "expert" if share is not None and share >= 0.9 else "learning"
         watched = [r for r in runs if r.get("aside")]
-        rows.append({"id": i, "name": "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:], "lessons": n, "aside": len(aside(i)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)],
+        rows.append({"id": i, "name": "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:], "lessons": n, "aside": len(aside(i)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
                      "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
                      "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
                      "grade": {"by": [[study_log._name(t)[:1].upper() + study_log._name(t)[1:]] + v for t, v in sorted(g["by"].items())], "tests": g["tests"], "left": g["left"]} if g else None})
