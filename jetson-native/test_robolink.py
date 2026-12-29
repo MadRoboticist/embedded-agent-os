@@ -378,6 +378,31 @@ new.moved()
 check("and it comes back", wait(lambda: new.url == was, 5) and pids() == had)
 robolink.HUB = hub
 
+# ---- a new address that nobody knows yet
+listed, real = [], robolink._addresses
+robolink._addresses = lambda host: listed
+check("not known yet: he doesn't ask the router for it", not new._through("https://made-up.invalid") and "isn't known" in new._how, new._how)
+
+
+class Names(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"Status": 0, "Answer": [{"type": 5, "data": "x."}, {"type": 1, "data": "104.16.1.1"}] if "known" in self.path else []}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+robolink._addresses, names, robolink.NAMES = real, robolink.NAMES, "http://127.0.0.1:%d/dns-query" % serve(Names)
+check("the list of names", real("known.example") == ["104.16.1.1"] and real("new.example") == [])
+robolink.NAMES = "http://127.0.0.1:9/dns-query"
+check("no list: None, then the usual way", real("known.example") is None)
+robolink.NAMES = names
+check("try again, from his page", robolink.act({"again": True}) is None and new._tries == 0)
+
 # ---- no door: through the app
 for c in App.calls:
     c[1].pop("ack", None)

@@ -587,6 +587,21 @@ REFUSED = re.compile(r"\b429\b|too many requests|\b1015\b|rate.?limit", re.I)
 OFFLINE = re.compile(r"no such host|unreachable|dial tcp|lookup |could not be fetched", re.I)
 
 
+NAMES = "https://1.1.1.1/dns-query"             # Cloudflare's own list of names
+
+
+def _addresses(host):
+    """The IP addresses of a name by Cloudflare's own list, [] if it isn't in there yet, None if that can't be asked. A router that is asked
+    for a new name too early may remember for half an hour that there is none, for everyone in the house. So this is asked instead."""
+    try:
+        req = urllib.request.Request(NAMES + "?type=A&name=" + urllib.parse.quote(host), headers={"Accept": "application/dns-json", "User-Agent": "robot"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            got = json.loads(r.read(20000).decode("utf-8"))
+        return [a["data"] for a in got.get("Answer") or [] if a.get("type") == 1 and re.match(r"^[\d.]{7,15}$", str(a.get("data")))]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+        return None
+
+
 class Tunnel(object):
     """Keeps cloudflared running. url is None until the way through it has been tried out from here.
 
@@ -595,6 +610,7 @@ class Tunnel(object):
     def __init__(self, port, name, wanted, changed):
         self.port, self.name, self.wanted, self.changed = port, name, wanted, changed
         self.url, self.note, self.why = None, "", ""        # why: how it failed last
+        self._how, self._http2 = "", False                  # what the last look through it found; the way for networks that block the usual one
         self._stop, self._again, self._pid = threading.Event(), threading.Event(), None
         self._soon, self._tries, self._stay = threading.Event(), 0, False
         self._thread = threading.Thread(target=self._run, name="robolink-tunnel")
@@ -665,13 +681,35 @@ class Tunnel(object):
         return path
 
     def _through(self, url):
-        """Whether that address leads to this robot."""
+        """Whether that address leads to this robot. If not, _how says what is wrong."""
+        at, con = urllib.parse.urlsplit(url), None
         try:
-            req = urllib.request.Request(url + "/_robolink/ping", headers={"User-Agent": "robot"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                return json.loads(r.read(1000).decode("utf-8")).get("name") == self.name
-        except (OSError, ValueError, http.client.HTTPException):
-            return False
+            if at.scheme == "https":
+                ips = _addresses(at.hostname)
+                if ips == []:
+                    self._how = "its new address isn't known on the internet yet"
+                    return False
+                con = http.client.HTTPSConnection(at.hostname, timeout=10)
+                if ips:
+                    con._create_connection = lambda to, *a, **k: socket.create_connection((ips[0], to[1]), *a, **k)
+            else:
+                con = http.client.HTTPConnection(at.hostname, at.port, timeout=10)
+            con.request("GET", "/_robolink/ping", headers={"User-Agent": "robot"})
+            r = con.getresponse()
+            data = r.read(1000)
+            if r.status != 200:
+                self._how = "Cloudflare has no connection to him (error %d)" % r.status
+                return False
+            self._how = "somebody else answers there"
+            return json.loads(data.decode("utf-8")).get("name") == self.name
+        except (ValueError, AttributeError):
+            self._how = "something else answers there"
+        except (OSError, http.client.HTTPException) as e:
+            self._how = str(e)[:80] or type(e).__name__
+        finally:
+            if con is not None:
+                con.close()
+        return False
 
     def _once(self):
         """Run it until it fails or isn't wanted. Returns whether it ever worked."""
@@ -692,7 +730,7 @@ class Tunnel(object):
                 os.makedirs(home)
             with open(log, "wb") as out:        # not a pipe: it goes on when this program has ended
                 self._pid = subprocess.Popen(
-                    [path, "tunnel", "--no-autoupdate", "--grace-period", "1s", "--url", "http://127.0.0.1:%d" % self.port],
+                    [path, "tunnel", "--no-autoupdate", "--grace-period", "1s"] + (["--protocol", "http2"] if self._http2 else []) + ["--url", "http://127.0.0.1:%d" % self.port],
                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, HOME=home), start_new_session=True).pid
             _keep(pid=self._pid, port=self.port, url=None)
 
@@ -733,12 +771,18 @@ class Tunnel(object):
                         self.changed()
                 else:
                     # Without internet it isn't the tunnel's fault: it keeps its address and connects again by itself
-                    bad, look = bad + _online(), time.monotonic() + (10 if worked else 3)
+                    bad, look = bad + _online(), time.monotonic() + (10 if worked else 5)
+                    if not self.url and not worked:
+                        self.note = "Opening the direct way to him. That can take some minutes: %s." % self._how
                     if bad >= 4 and self.url:
                         self.url, self.note = None, "The direct way is broken. He waits for it to come back..."
                         self.changed()
-                    if bad >= (30 if worked else 40):
-                        raise Problem("The tunnel doesn't lead here.")
+                    if bad >= (30 if worked else 90):       # Cloudflare doesn't give out new ones for ever, so not too soon
+                        lines = said()
+                        if not worked and not any("Registered tunnel connection" in l for l in lines):
+                            self._http2 = not self._http2
+                        wrong = next((l for l in reversed(lines) if " ERR " in l), "")
+                        raise Problem("The tunnel doesn't lead here: %s.%s" % (self._how, " It says: " + wrong[-120:] if wrong else ""))
             elif not found and now - began > 90:
                 last = said()
                 raise Problem("The tunnel got no address: %s" % (last[-1][-120:] if last else "no reason given"))
@@ -1133,7 +1177,11 @@ def state():
 
 
 def act(data):
-    """{"on"} or {"app", "robot_id", "password"}. Returns None or what is wrong."""
+    """{"on"} or {"app", "robot_id", "password"}, or {"again": true}: try the direct way at once. Returns None or what is wrong."""
+    if data.get("again"):
+        if TUNNEL is not None:
+            TUNNEL.moved()
+        return None
     s = map_share.settings()
     old = dict(s)
     if "app" in data:

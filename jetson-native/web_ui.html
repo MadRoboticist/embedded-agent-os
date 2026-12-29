@@ -5226,6 +5226,12 @@ function linkTake(s) {
   if (s.on && !bad && s.known && s.note) t += ' ' + s.note;
   if (s.mission) t += ' Mission: ' + s.mission.name + (s.mission.task ? ', on his way to ' + s.mission.task : s.mission.why ? ', ' + s.mission.why : '') + '.';
   document.getElementById('linkNow').innerText = t;
+  if (s.on && s.known && !s.door) {
+    var again = document.createElement('button');
+    again.type = 'button'; again.className = 'mini'; again.id = 'linkAgain'; again.innerText = 'Try again now'; again.style.marginLeft = '6px';
+    again.onclick = function() { linkSet({again: true}); };
+    document.getElementById('linkNow').appendChild(again);
+  }
   sum('linkSum', !s.app || !s.robot_id || !s.has_password ? 'not set up' : !s.on ? 'off' : bad ? 'problem' : !s.known ? 'connecting' : 'connected as ' + s.robot_id);
 }
 function linkLoad() {
