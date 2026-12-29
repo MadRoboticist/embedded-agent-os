@@ -13,6 +13,7 @@ import math
 import os
 import threading
 
+import depth
 import lidar
 import simulator
 
@@ -75,6 +76,16 @@ class Sensors(object):
         live = c.frame() is not None
         return (c.camera if live else None) or (c.set["camera"] if c.set["camera"] != "auto" else None), live
 
+    def sits(self, camera):
+        """How the camera with that id sits on him, as simulator.mount() says it, or None if it has no place yet."""
+        which = next((k for k in USB if self.is_on(k) and self._camera(k)[0] == camera), None)
+        if which in SAVED:
+            return simulator.mount(which == "back")
+        if which is None:
+            return None
+        v = self.own[which]
+        return {"camera": v["height"] * simulator.INCH, "tilt": v["tilt"], "fov": v["fov"], "ahead": v["ahead"] * simulator.INCH, "side": v["right"] * simulator.INCH, "yaw": v["yaw"], "lean": v["lean"], "bend": 0.0, "back": False}
+
     def is_on(self, which):
         if which == "front":
             return True
@@ -109,6 +120,8 @@ class Sensors(object):
                     d["camera"], d["live"] = self._camera(which) if on else (None, False)
                     if d["camera"]:
                         used[d["camera"]] = which
+                    if d["camera"] and depth.DEPTH is not None and depth.DEPTH.id == d["camera"]:
+                        d["depth"] = depth.DEPTH.state()
                     c = self._extra(which)
                     d["flip"] = bool(c and c.set["flip"])
                     d["error"] = "" if d["live"] or not on else (v.camera_error if which == "front" else c.error if c else "") if v is not None else ""

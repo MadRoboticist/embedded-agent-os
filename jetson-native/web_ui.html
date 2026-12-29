@@ -1006,11 +1006,12 @@ function viewShow() {
   if (camExtra.indexOf('third') >= 0) names.push(['third', 'Face']);
   if (camExtra.indexOf('second') >= 0) names.push(['second', simBehind ? 'Behind' : 'Second']);
   names.push(['map', 'Map']);
+  if (camNew.length) names.push(['add', '+ Cam']);
   if (box.getAttribute('data-is') !== JSON.stringify(names)) {
     box.setAttribute('data-is', JSON.stringify(names)); box.innerHTML = '';
     names.forEach(function(n) {
       var b = document.createElement('button');
-      b.type = 'button'; b.className = 'mini'; b.innerText = n[1]; b.setAttribute('data-v', n[0]); b.onclick = function() { viewSet(n[0]); };
+      b.type = 'button'; b.className = 'mini'; b.innerText = n[1]; b.setAttribute('data-v', n[0]); b.onclick = function() { if (n[0] === 'add') camAdd(); else viewSet(n[0]); };
       box.appendChild(b);
     });
   }
@@ -1362,7 +1363,13 @@ function cameraLoad() {
   }).catch(function() {});
 }
 var camSecond = '', camExtra = [];      // "", "second" or "third": which one is shown; and which others have a picture
+var camNew = [];                        // cameras that are plugged in and do nothing yet
+function camAdd() {
+  placeOpen(true);
+  placeSay('Not used yet: ' + camNew.map(function(c) { return c.name; }).join(', ') + '. Choose "+ Add a sensor" for a place that is free, or tap one of his cameras and choose another one for it.', false);
+}
 function secondShow(s) {
+  camNew = s.unused || [];
   var c = s.second, pick = document.getElementById('secondPick'), others = s.cameras.filter(function(x) { return x.id !== s.camera && !(s.third && s.third.camera === x.id); });
   document.getElementById('secondRows').style.display = c && (others.length || c.live) ? '' : 'none';
   simBehind = !!(c && c.points === 'back');
@@ -4275,7 +4282,7 @@ function padShow(p) {
   mate.onclick = function() { padPost({do: p.mating ? 'stop' : 'mate'}); };
   var flash = 'flash ' + (p.old_mega ? 'the Mega and the ESP32' : 'the ESP32') + ' under Software below. For the ESP32, unplug the camera and plug it in there.';
   document.getElementById('padNow').innerText = p.mating ? 'Hold the pair button on the new controller until its light blinks fast. The present one is off meanwhile, and stays his if no other connects.'
-    : !p.known ? (p.plugged && !p.looked ? 'Asking the ESP32...' : p.old_mega || p.xbox || p.plugged ? 'Any controller can connect. So that only yours can, ' + flash : 'Nothing heard from the ESP32. Is it on? If it has its old firmware, ' + flash)
+    : !p.known ? (p.plugged && !p.looked ? 'Asking the ESP32...' : p.old_mega || p.xbox || p.plugged ? 'Any controller can connect. So that only yours can, ' + flash : 'Nothing heard from the ESP32: the Mega gets no signal from it, so this is not about the controller. Look whether its light is on. If not, it has no power. If it is, check the wire from its TX pin to pin 15 of the Mega, and the ground wire. Only if it never worked with this page: ' + flash)
     : !p.saved.length ? 'Not paired yet. Switch your controller on: the first one that connects is his, and then no other can.'
     : (p.note ? p.note + ' ' : '') + 'No other controller can connect.' + lost + (p.old ? ' To be able to pair a different one, the ESP32 needs its newest firmware: plug it in instead of the camera, then press Check for updates below.'
       : p.plugged ? '' : ' To pair a different one, hold View and Menu on this one for 5 seconds, then hold the pair button on the new one. If this one is lost, plug the ESP32 into the TX1.');
@@ -5887,7 +5894,7 @@ function placeWords(id, v) {
 }
 function placeShow() {
   placeDraw();
-  var list = document.getElementById('placeList'), sig = JSON.stringify([placeNow.sensors.map(function(s) { return [s.id, s.on, s.camera, s.live, s.flip, s.error, s.values]; }), placeNow.cameras, placeSel, Object.keys(placeDraft)]);
+  var list = document.getElementById('placeList'), sig = JSON.stringify([placeNow.sensors.map(function(s) { return [s.id, s.on, s.camera, s.live, s.flip, s.error, s.values, s.depth && [s.depth.live, s.depth.note, Math.round(s.depth.tilt), Math.round(s.depth.height), Math.round(s.depth.lean)]]; }), placeNow.cameras, placeSel, Object.keys(placeDraft)]);
   if (sig === placeSig || document.getElementById('placeCard').contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
   placeSig = sig;
   list.innerHTML = '';
@@ -5937,6 +5944,19 @@ function placeCard() {
     });
     if (!s.camera) pick.selectedIndex = -1;
     pick.onchange = function() { pick.blur(); placePost({action: 'camera', id: s.id, camera: pick.value}); };
+    if (s.depth) {
+      var deep = document.createElement('div'), t = s.depth;
+      deep.id = 'placeDeep'; deep.className = 'small'; deep.style.margin = '6px 0';
+      deep.innerText = t.live ? 'It measures distances. By the floor that it sees, it is ' + t.height + ' inches high, points ' + (t.tilt < 0 ? 'up ' + -t.tilt : 'down ' + t.tilt) + '\u00b0 and leans ' + t.lean + '\u00b0. He goes by that. ' :
+        'No distances yet. ' + t.note + ' ';
+      if (t.live && (Math.abs(t.height - v.height) > 0.5 || Math.abs(t.tilt - v.tilt) > 1 || Math.abs(t.lean - v.lean) > 1)) {
+        var use = document.createElement('button');
+        use.type = 'button'; use.className = 'mini'; use.innerText = 'Use these numbers here too';
+        use.onclick = function() { ['height', 'tilt', 'lean'].forEach(function(k) { placeSet(s.id, k, t[k]); }); placeSig = ''; placeShow(); };
+        deep.appendChild(use);
+      }
+      card.appendChild(deep);
+    }
     row('Which camera it is', s.live ? 'If two are mixed up, choose the other one here and they change places' : s.error || 'No picture yet', pick);
   } else if (s.id === 'lidar') row('Measuring', s.live ? 'Yes. Red posts on his map show it' : s.error || 'Nothing yet', document.createElement('span'));
   ['ahead', 'right', 'height', 'tilt', 'yaw', 'lean', 'fov'].forEach(function(k) {

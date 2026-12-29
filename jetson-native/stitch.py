@@ -264,11 +264,12 @@ def fit_floors(a, b, guess):
 class View(object):
     """cam: how the camera sits, for a view that another robot gave. None: it is his own, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
-    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan")
+    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood")
 
     def __init__(self):
         self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
         self.odo = None
+        self.stood = None                       # what a depth camera saw stand and free then, as depth.pack()
         self.scan = None                        # scans.Scan of that moment, from its place
         self.deep, self.shape = None, None      # what relief.py says about it: the bare answer, and (what it was made with, the distances)
 
@@ -391,6 +392,7 @@ class Stitch(object):
                     v.at, v.what, v.spot, v.sure, v.hidden, v.cloud = [z[k] for k in ("at", "what", "spot", "sure", "hidden", "cloud")]
                     v.stuck = z["stuck"] if "stuck" in z.files else None
                     v.deep = z["deep"] if "deep" in z.files else None
+                    v.stood = z["stood"] if "stood" in z.files else None
                     if "scan" in z.files:
                         v.scan = unpack_scan(z["scan"], z["scan_at"])
                     if "floor" in z.files:
@@ -434,6 +436,8 @@ class Stitch(object):
             for v in views:
                 if v.jpeg:
                     z.writestr("%d.jpg" % v.n, bytes(v.jpeg))
+                if v.stood is not None:
+                    z.writestr("%d.stood.json" % v.n, json.dumps(v.stood.tolist()))
                 if v.scan is not None:
                     pts, at = pack_scan(v.scan)
                     z.writestr("%d.scan.json" % v.n, json.dumps({"mm": pts.tolist(), "at": at.tolist()}))
@@ -451,6 +455,8 @@ class Stitch(object):
             out["stuck"] = v.stuck
         if v.deep is not None:
             out["deep"] = v.deep
+        if v.stood is not None:
+            out["stood"] = v.stood
         if v.scan is not None:
             out["scan"], out["scan_at"] = pack_scan(v.scan)
         if v.ground is not None:

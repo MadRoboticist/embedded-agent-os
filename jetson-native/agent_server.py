@@ -77,6 +77,7 @@ import awareness
 import relief
 import rest
 import around
+import depth
 import drive_to
 import map_share
 import robolink
@@ -369,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/camera":
             second = VISION.second if VISION else None
             third = VISION.third if VISION else None
-            self._json(dict(VISION.cameras() if VISION else {"cameras": [], "camera": None}, second=second.state() if second else None, third=third.state() if third else None))
+            self._json(dict(VISION.cameras() if VISION else {"cameras": [], "camera": None}, second=second.state() if second else None, third=third.state() if third else None, unused=vision_detector.unused()))
             return
         if path == "/api/commands":
             lis = speech.LISTENER
@@ -2985,6 +2986,7 @@ def main_virtual():
         print("conversation store load failed: %s" % e)
     start_senses(record=False)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
+    awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     start_perception_loop()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     SERVER.serve_forever()
@@ -3018,6 +3020,7 @@ def main():
     second, third = vision_detector.get_second(), vision_detector.get_third()
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
+    awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
     try:
         idle_learning.undo_untested()

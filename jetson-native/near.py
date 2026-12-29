@@ -84,12 +84,13 @@ class Near(object):
                     self.free[c] = now
                     self.stands.pop(c, None)
 
-    def add(self, places, eye, tall=None):
-        """places: [(right, forward, up, error of up)], eye: (forward, up, right) of the camera that measured them."""
+    def add(self, places, eye, tall=None, through=False):
+        """places: [(right, forward, up, error of up)], eye: (forward, up, right) of the camera that measured them.
+        through: it measures so well that the view of what stands there also tells that nothing stands before it."""
         with self._lock:
             now, top = self._clock(), (tall or simulator.size("height")) + HIGH_M
             here = self._at(eye[2] if len(eye) > 2 else 0.0, eye[0])
-            floor, box = [], self._box()
+            floor, sights, box = [], [], self._box()
             for r, f, up, err in places:
                 if not 0.05 < self.gap(r, f, box) <= REACH_M or up > top:
                     continue
@@ -98,18 +99,19 @@ class Near(object):
                 if up > LOW_M + 2 * err:
                     old = self.stands.get(c) or [0.0, 0.0, 0.0]
                     self.stands[c] = [min(6.0, old[0] + 1.0), max(old[1], up), now]
+                    if through:
+                        sights.append((at[0], at[1], up))
                 elif abs(up) < LOW_M and err < 0.05:
                     floor.append(at)
-            for x, y in floor:
-                c = self._cell(x, y)
-                self.free[c] = now
+                    self.free[c] = now
+            for x, y, up in [(x, y, 0.0) for x, y in floor] + sights:
                 # the line of sight went through here above the floor: what was believed to stand in it is gone
                 far = math.hypot(x - here[0], y - here[1])
-                for i in range(int(far / (CELL / 2)) + 1):
+                for i in range(3 if up else 0, int(far / (CELL / 2)) + 1):
                     k = 1 - i * CELL / 2 / max(far, 0.01)
                     q = self._cell(here[0] + (x - here[0]) * k, here[1] + (y - here[1]) * k)
                     s = self.stands.get(q)
-                    if s and s[2] < now and eye[1] * (1 - k) < s[1] - 0.15:
+                    if s and s[2] < now and eye[1] * (1 - k) + up * k < s[1] - 0.15:
                         s[0] -= 0.5
                         if s[0] <= 0:
                             del self.stands[q]

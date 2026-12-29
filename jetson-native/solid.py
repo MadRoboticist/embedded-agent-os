@@ -76,7 +76,7 @@ class Solid(object):
 
     def _make(self, views):
         s, top = dict(self._sits()), simulator.size("height") + 0.15
-        hits, seen, floor, self._rays = [], [], [], []
+        hits, seen, floor, self._rays, stood, bare = [], [], [], [], [], []
         for order, v in enumerate(views):
             sign = -1.0 if v.back else 1.0                  # a view of the back camera faces backward
             if v.scan is not None and len(v.scan.pts):
@@ -91,6 +91,10 @@ class Solid(object):
                 # How the beam climbs, by direction in his own frame
                 (rx, ry, rz), (_, fy, fz) = lidar.axes(s)
                 self._rays.append((eye, v.pose, r, sign, (z, rz, fz, rx, ry, fy), order, v.scan))
+            if v.stood is not None and len(v.stood):
+                q, z = stitch.where(v.pose, v.stood[:, :2] / 100.0), v.stood[:, 2] / 100.0
+                for keep, ok in ((stood, z > 0), (bare, z == 0)):
+                    keep.append(np.column_stack([q[ok], z[ok], np.full(int(ok.sum()), order)]))
             c = v.cloud
             if c is not None and len(c):
                 c = c[(np.abs(c[:, 3:] - np.array(LASER)).max(1) > 2) & (np.hypot(c[:, 0], c[:, 1]) < SEEN_M)]
@@ -103,6 +107,8 @@ class Solid(object):
         ground = {}
         for k in map(tuple, np.floor(floor / CELL).astype(int)):
             ground[k] = ground.get(k, 0) + 1
+        if stood:
+            self._deep(np.concatenate(stood), np.concatenate(bare), out, ground)
         if hits:
             h = np.concatenate(hits)
             cells, which, n = np.unique(np.floor(h[:, :2] / CELL).astype(int), axis=0, return_inverse=True, return_counts=True)
@@ -119,7 +125,7 @@ class Solid(object):
                 many[k] = int(m)
             for k, z, ok in zip(map(tuple, cells), high, stay):
                 if ok and sum(many.get((k[0] + a, k[1] + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) >= 2:
-                    out[k] = float(z)
+                    out[k] = max(out.get(k, 0.0), float(z))
         if seen:
             q = np.concatenate(seen)
             if len(q):
@@ -143,6 +149,26 @@ class Solid(object):
                         out[k] = max(out.get(k, 0.0), float(z))
         self._floor = set(k for k in ground if k not in out)
         self.cells = np.array([[(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL, z] for k, z in sorted(out.items())]).reshape(-1, 3)
+
+    def _deep(self, h, bare, out, ground):
+        """What a depth camera saw stand (x, y, top, which photo), and where it saw bare floor. One place is in one photo at most once or twice."""
+        free = {}
+        for k, o in set(zip(map(tuple, np.floor(bare[:, :2] / CELL).astype(int).tolist()), bare[:, 3].astype(int).tolist())):
+            free.setdefault(k, []).append(o)
+            ground[k] = ground.get(k, 0) + 2
+        if not len(h):
+            return
+        cells, which = np.unique(np.floor(h[:, :2] / CELL).astype(int), axis=0, return_inverse=True)
+        which, high, last = which.ravel(), np.zeros(len(cells)), np.zeros(len(cells))
+        np.maximum.at(high, which, h[:, 2])
+        np.maximum.at(last, which, h[:, 3])
+        looks = np.bincount(np.unique(np.column_stack([which, h[:, 3].astype(int)]), axis=0)[:, 0], minlength=len(cells))
+        through = self._through((cells + 0.5) * CELL, np.full(len(cells), LOW_M), high, last)
+        there = set(map(tuple, cells))
+        for k, z, l, n, t in zip(map(tuple, cells), high, last, looks, through):
+            gone = t + sum(o > l for o in free.get(k, ()))          # later photos that show nothing there
+            if gone <= n and sum((k[0] + a, k[1] + b) in there for a in (-1, 0, 1) for b in (-1, 0, 1)) >= 2:
+                out[k] = float(z)
 
     def _through(self, p, low, high, after):
         """How many scans taken later than after went through each place, with the beam between low and high."""

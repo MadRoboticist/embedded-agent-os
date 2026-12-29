@@ -72,6 +72,10 @@ def find_port():
     """The one adapter that can be it, or None. An ESP32 can have the same chip: then LIDAR_PORT decides."""
     own = os.environ.get("LIDAR_PORT", "").strip()
     hits = [own] if own and os.path.exists(own) else [] if own else glob.glob("/dev/serial/by-id/*CP210*")
+    if not own and len(hits) < 2:
+        ports = adapters()[1]
+        if len(ports) > 1:                      # two with the same number of their own share one name there
+            hits = ports
     if len(hits) > 1:
         hits = [h for h in hits if is_scanner(h)] or hits
     if len(hits) > 1:

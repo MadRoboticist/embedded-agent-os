@@ -52,11 +52,14 @@ NMS_THRESH = float(os.environ.get("DETECTOR_NMS", "0.45"))
 
 
 CHOICE_PATH = os.path.join(WEIGHTS_ROOT, "camera.json")
+LAST_PATH = os.path.join(WEIGHTS_ROOT, "camera_last.json")      # which one was in front, if nobody chose
 SECOND_PATH = os.path.join(WEIGHTS_ROOT, "camera2.json")
 THIRD_PATH = os.path.join(WEIGHTS_ROOT, "camera3.json")
 SECOND_RETRY_S = 20.0
 FRESH_S = 1.5                   # an older picture is not live any more: the camera has stalled
 SYS_VIDEO = "/sys/class/video4linux"
+REALSENSE = "8086"
+REAL_NAMES = {"0ad3": "D415", "0ad4": "D430", "0b07": "D435", "0b3a": "D435i", "0b5b": "D405", "0b5c": "D455", "0b64": "L515", "0b48": "SR305"}
 
 
 def _sys_text(*parts):
@@ -87,19 +90,42 @@ def has_csi():
 
 
 def usb_cameras():
-    """[{id, name, device}]. The id stays the same when the camera moves to another port or number."""
-    out, ids, nodes = [], {}, []
+    """[{id, name, device}]. The id is maker, model and serial number, so it stays the same on any port, and two alike aren't mixed up. Only
+    two alike that both have no number of their own, or the same, are told apart by their ports. A RealSense has more to it: "model" (of
+    the product), "nodes" (the numbers of all its video streams) and "usb2" (whether it is on a slow connection). See depth.py."""
+    out, ids, models, nodes, all_ = [], {}, {}, [], {}
     for number, path, usb in _video_nodes():
+        if not usb:
+            continue
+        part = os.path.realpath(os.path.join(path, "device"))
+        port = os.path.dirname(part)
+        all_.setdefault(port, []).append(number)
         # one camera can have more nodes; the picture is on the first
-        if usb and _sys_text(path, "index") in ("", "0"):
-            nodes.append((os.path.dirname(os.path.realpath(os.path.join(path, "device"))), path, number))
-    for port, path, number in sorted(nodes):        # two alike are told apart by their ports: the numbers change from start to start
-        model = _sys_text(port, "idVendor") + ":" + _sys_text(port, "idProduct")
-        ids[model] = ids.get(model, 0) + 1
-        name = _sys_text(path, "name").split(":")[0].strip() or "USB camera"
-        out.append({"id": "usb:" + model + ("" if ids[model] == 1 else "#%d" % ids[model]),
-                    "name": name + ("" if ids[model] == 1 else " %d" % ids[model]), "device": number})
+        if _sys_text(path, "index") in ("", "0"):
+            nodes.append((port, _sys_text(part, "bInterfaceNumber"), path, number))
+    colors = set(p for p, part, _, _ in nodes if part not in ("", "00"))
+    for port, part, path, number in sorted(nodes):
+        maker, product = _sys_text(port, "idVendor"), _sys_text(port, "idProduct")
+        deep = maker == REALSENSE and product in REAL_NAMES
+        if deep and part == "00" and port in colors:
+            continue                                # these are its depth and infrared pictures; the color picture is another part of it
+        model, serial = maker + ":" + product, _sys_text(port, "serial")
+        key = model + (":" + serial if re.match(r"[\w.-]{3,40}$", serial) else "")
+        ids[key], models[model] = ids.get(key, 0) + 1, models.get(model, 0) + 1
+        name = "RealSense " + REAL_NAMES[product] if deep else _sys_text(path, "name").split(":")[0].strip() or "USB camera"
+        c = {"id": "usb:" + key + ("" if ids[key] == 1 else "#%d" % ids[key]), "name": name + ("" if models[model] == 1 else " %d" % models[model]), "device": number,
+             "old": "usb:" + model + ("" if models[model] == 1 else "#%d" % models[model])}
+        if deep:
+            c.update(model=product, nodes=sorted(all_[port]), usb2=_sys_text(port, "speed") in ("12", "480"))
+        out.append(c)
     return sorted(out, key=lambda c: c["device"])
+
+
+def same_camera(camera, found):
+    """The id of today for one that was chosen when ids had no serial number in them."""
+    if camera and camera not in [c["id"] for c in found]:
+        return next((c["id"] for c in found if c.get("old") == camera), camera)
+    return camera
 
 
 # ------------------------------------------------------------------ CUDA ctypes
@@ -486,6 +512,10 @@ class VisionSystem(object):
             self.csi_seen = bool(saved.get("csi"))      # it has worked; not every driver lists it
         except (ValueError, AttributeError):
             self.choice, self.choice_name, self.csi_seen = None, "", False
+        try:
+            self.last = json.loads(_sys_text(LAST_PATH) or "{}").get("id")
+        except (ValueError, AttributeError):
+            self.last = None
 
     def start(self):
         self.running = True
@@ -545,7 +575,9 @@ class VisionSystem(object):
 
     def cameras(self):
         """The cameras to choose from, and the one in use: {cameras, camera}"""
-        found, csi = usb_cameras(), self.csi_seen or self.choice == "csi" or has_csi()
+        found = usb_cameras()
+        self.choice = same_camera(self.choice, found)
+        csi = self.csi_seen or self.choice == "csi" or has_csi()
         out = ([{"id": "csi", "name": "Built-in camera"}] if csi else []) + [{"id": c["id"], "name": c["name"]} for c in found]
         now = self.choice or (self.camera_source if self.camera_ok else None)
         if self.choice and self.choice not in [c["id"] for c in out]:
@@ -574,8 +606,8 @@ class VisionSystem(object):
 
     def _open_camera(self):
         """(capture, id, first frame). The chosen camera only, or without a choice the first that works."""
-        choice = self.choice
         found = usb_cameras()
+        choice = self.choice = same_camera(self.choice, found)
         if choice and choice != "csi":
             found = [c for c in found if c["id"] == choice]
             if not found:
@@ -585,7 +617,13 @@ class VisionSystem(object):
             found = []
         elif not found and not has_csi():
             found = [{"id": "v4l2", "device": 0}]
+        # Nobody has chosen: the one of last time, whatever number it has now, and a RealSense last
+        found = sorted(found, key=lambda c: (c["id"] != self.last, bool(c.get("model"))))
         self.camera_error = ""
+        if choice is None and self.last and any(c.get("model") and c["id"] != self.last for c in found):
+            found = [c for c in found if not c.get("model") or c["id"] == self.last]      # that one sits elsewhere on him and looks elsewhere
+            if not found:
+                self.camera_error = "The front camera is not connected"
         if choice in (None, "csi"):
             got = self._try_camera("csi", "CSI")
             if got[0] is not None:
@@ -593,6 +631,14 @@ class VisionSystem(object):
         for c in found:
             got = self._try_camera(c["id"], "USB camera", c["device"])
             if got[0] is not None:
+                if choice is None and c["id"] != "v4l2" and c["id"] != self.last:
+                    self.last = c["id"]
+                    try:
+                        with open(LAST_PATH + ".tmp", "w") as f:
+                            json.dump({"id": self.last}, f)
+                        os.replace(LAST_PATH + ".tmp", LAST_PATH)
+                    except (OSError, IOError):
+                        pass
                 return got
         return None, None, None
 
@@ -900,8 +946,10 @@ class SecondCamera(object):
             return None
         if main.choice is None and not main.camera_ok:
             return None                 # the main view is still looking for one, it comes first
-        taken = [main.choice or main.camera_source] + self._others()
-        ids = [c["id"] for c in usb_cameras()] + (["csi"] if main.csi_seen or has_csi() else [])
+        found = usb_cameras()
+        self.set["camera"] = same_camera(self.set["camera"], found)
+        taken = [same_camera(c, found) for c in [main.choice or main.camera_source] + self._others()]
+        ids = [c["id"] for c in found if self.set["camera"] != "auto" or not c.get("model")] + (["csi"] if main.csi_seen or has_csi() else [])      # a RealSense is there for a purpose, so somebody says for what
         if self.set["camera"] != "auto":
             ids = [c for c in ids if c == self.set["camera"]]
         now = time.monotonic()
@@ -1006,12 +1054,30 @@ class SecondCamera(object):
 
 
 class ThirdCamera(SecondCamera):
-    """The one that looks up in front of him, at faces. There is none until somebody adds it, see sensors.py. The map doesn't use it."""
+    """The one that looks up in front of him, at faces. There is none until somebody adds it, see sensors.py. The map doesn't use its picture.
+    Only a RealSense beside another front camera is taken for it unasked, as long as nobody has decided anything about this one."""
     PATH, NAME, LABEL, SKIP, POINTS = THIRD_PATH, "third-camera", "Face camera", 2, ("up",)
     START = {"camera": "off", "points": "up", "flip": False}
 
     def _others(self):
         return []
+
+    def _wanted(self):
+        if self.set["camera"] == "off" and not os.path.exists(self.PATH) and self.main.camera_ok:
+            found, second = usb_cameras(), self.main.second
+            front = same_camera(self.main.choice or self.main.camera_source, found)
+            free = [c["id"] for c in found if c.get("model") and c["id"] != front and (second is None or c["id"] not in (second.camera, second.set["camera"]))]
+            if front and free:
+                self.change({"camera": free[0]})
+        return SecondCamera._wanted(self)
+
+
+def unused():
+    """[(id, name)] of the cameras that are connected and do nothing yet, for the page."""
+    if _VISION is None:
+        return []
+    used = [_VISION.choice or _VISION.camera_source] + [c.camera or c.set["camera"] for c in (_VISION.second, _VISION.third) if c is not None]
+    return [{"id": c["id"], "name": c["name"]} for c in usb_cameras() if c["id"] not in used]
 
 
 _VISION = _SECOND = _THIRD = None

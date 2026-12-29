@@ -24,6 +24,7 @@ import time
 
 import numpy as np
 
+import depth
 import eyes
 import gyro
 import lidar
@@ -161,6 +162,7 @@ class Awareness(object):
         self.back = back                # newest JPEG of the camera that looks backward, or None
         self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
         self.solid = solid.Solid()              # what was measured to stand anywhere on this map
+        self.depth, self._deep, self._own = None, None, depth.Own()        # take() of depth.Depth; the newest: (packed, his moves then, back, when)
         self._beam = None                       # what the laser scanner saw when the picture at hand was taken [(right, forward, up)]. None: it sees it now
         self.near, self._swept = near.Near(clock), 0.0
         self.steering = steering.Steering()
@@ -279,6 +281,12 @@ class Awareness(object):
                     self.near.viewed(view)              # it gave places, so it isn't dark or covered
                 if self.m["watch"]:
                     self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
+            deep = self.depth() if self.depth else None
+            if deep:
+                try:
+                    self._distances(deep, now)
+                except Exception as e:                  # one sense less must not cost him the others
+                    print("[awareness] distances: %r" % e)
             if now - self._swept > 0.5:
                 self._swept, beam = now, self.laser()
                 if len(beam):
@@ -295,6 +303,18 @@ class Awareness(object):
                 self._see([{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]],
                             "on_floor": True, "sure": b.get("conf", 0.5) * 0.5} for b in self.tracks() if b.get("box")], [], 0.75, "detector")
             self._save()
+
+    def _distances(self, deep, now):
+        """What the depth camera measured a moment ago. He has moved on meanwhile."""
+        stand, free, eye, back, age = deep
+        age += 0.05                                     # and before that it was on its way
+        rel = stitch.sub((0.0, self.motion.v * age, self.motion.w * age), (0.0, 0.0, 0.0))
+        at = stitch.where(rel, np.concatenate([stand[:, :2], free, [eye[:2]]]))
+        stand, free, eye = np.column_stack([at[:len(stand)], stand[:, 2]]), at[len(stand):-1], (at[-1][1], eye[2], at[-1][0])
+        stand = self._own.without(stand, self.odo)
+        self._deep = depth.pack(stand, free), self.odo, back, now
+        if self.m["watch"]:
+            self.near.add([(r, f, up, 0.0) for r, f, up in stand.tolist()] + [(r, f, 0.0, 0.0) for r, f in free.tolist()], eye, through=True)
 
     def _run(self):
         while not self._stop.wait(0.1):
@@ -337,20 +357,22 @@ class Awareness(object):
             base = stitch.add(now, stitch.sub(self.motion.open, (0.0, 0.0, 0.0)))        # his place when the cameras last told something
             laser = self.rider.view() if self.rider is not None else None
             laser = (laser[0], stitch.add(base, laser[1])) if laser else None
-            self._moment = now, self.odo, list(self.odo_off), self.motion.paths(), laser       # what belongs to these pictures
+            deep = self._deep
+            deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2]) if deep and self._clock() - deep[3] < 1.0 else None
+            self._moment = now, self.odo, list(self.odo_off), self.motion.paths(), laser, deep     # what belongs to these pictures
             return [(img, stitch.add(base, rel), stuck, back) for img, rel, stuck, back in (self.shots() if self.shots else [])]
 
     def snap(self):
         """The photos of this moment, to be put on the map later: he turns on meanwhile. Goes into survey as "snap". None without a picture."""
         with self._lock:
             got = self._views_now()
-            now, odo, off, paths, laser = self._moment
+            now, odo, off, paths, laser, deep = self._moment
         have = [s[3] for s in got]
         got = got + [(img, now, stuck, back) for img, stuck, back in (self.raw() if self.raw else []) if back not in have]
         if not got:
             return None
         # As files: dozens of them may be waiting
-        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "shots": [(stitch.cv2.imencode(".jpg", img, [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, pose), stuck, back)
+        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "deep": (deep[0], stitch.sub(now, deep[1]), deep[2]) if deep else None, "shots": [(stitch.cv2.imencode(".jpg", img, [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, pose), stuck, back)
                                                                   for img, pose, stuck, back in sorted(got, key=lambda s: s[3])]}
 
     def _unsnap(self, snap):
@@ -358,7 +380,8 @@ class Awareness(object):
         with self._lock:
             then = stitch.add(self._pose(), stitch.sub(self.odo, snap["odo"]))
         return [(stitch.cv2.imdecode(jpg, 1), stitch.add(then, rel), stuck, back) for jpg, rel, stuck, back in snap["shots"]], (then, snap["odo"], snap["off"], snap["paths"],
-                                                                                                                                      (snap["laser"][0], stitch.add(then, snap["laser"][1])) if snap.get("laser") else None)
+                                                                                                                                      (snap["laser"][0], stitch.add(then, snap["laser"][1])) if snap.get("laser") else None,
+                                                                                                                                      (snap["deep"][0], stitch.add(then, snap["deep"][1]), snap["deep"][2]) if snap.get("deep") else None)
 
     @staticmethod
     def _odo(moment, cam):
@@ -509,6 +532,9 @@ class Awareness(object):
             if moment[4]:
                 was = moment[4][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[4][1]))
                 v.scan = moment[4][0].seen_from(stitch.sub(was, cam))
+            if moment[5] and moment[5][2] == back:
+                was = moment[5][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[5][1]))
+                v.stood = depth.seen_from(moment[5][0], stitch.sub(cam, was))
             if job is not None:
                 job["seen"][back] = v
                 # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice

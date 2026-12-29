@@ -407,6 +407,40 @@ class Laser(object):
 
 # ----------------------------------------------------------------- the wheelbase, the arms and the motion sensor
 
+class Deep(object):
+    """In place of depth.Stream. mount: where it really sits. Only the pixels that depth.points() looks at are worked out."""
+    known = projector = True
+
+    def __init__(self, mount):
+        import depth
+        self.mount, self.w, self.h, self.rate, self.lens, self._rnd = mount, 424, 240, 6, depth.usual_lens(424, 240), np.random.RandomState(5)
+        s = depth.STEP
+        self.v, self.u = [a.ravel() for a in np.meshgrid(np.arange(s // 2, self.h, s), np.sort(np.concatenate([np.arange(s // 2, self.w - 2, s), np.arange(s // 2 + 2, self.w, s)])), indexing="ij")]
+        self._next = time.monotonic()
+
+    def read(self, use=True, wait=2.0):
+        import depth
+        time.sleep(max(0.0, self._next - time.monotonic()))
+        self._next = time.monotonic() + 0.17
+        if not use:
+            return None
+        fx, fy, cx, cy = self.lens
+        cam = np.column_stack([(self.u - cx) / fx, (self.v - cy) / fy, np.ones(len(self.u))])
+        size = np.linalg.norm(cam, axis=1)
+        x, y, h = WORLD.pose()
+        c, s = math.cos(h), math.sin(h)
+        turn = np.array(((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0)))
+        r, f, up = depth.eye(self.mount)
+        z = WORLD.cast((x + r * c + f * s, y - r * s + f * c, up), (cam / size[:, None]).dot(depth.axes(self.mount)).dot(turn)) / size
+        z += self._rnd.normal(0, 0.002, len(z)) * z * z
+        out = np.zeros((self.h, self.w), np.uint16)
+        out[self.v, self.u] = np.where((z > 0.28) & (z < 10), z * 1000, 0)
+        return out
+
+    def close(self):
+        pass
+
+
 class Mega(object):
     """In place of robot_base.RobotBase. His wheels are weaker than he thinks and pull to one side, his brake takes a moment to open."""
 
@@ -506,6 +540,7 @@ truth.key = truth.was = None
 def start(folder):
     """Make the world, and put it in place of the hardware. Before agent_server starts anything."""
     global WORLD, SCENE
+    import depth
     import lidar
     import robot_service                        # it knows where robot_base.py is
     import robot_base
@@ -551,6 +586,18 @@ def start(folder):
     lidar.Lidar = lambda: real_lidar(lambda port: Laser(sits), lambda: "virtual")
 
     cams = [("front", "Front camera", 12.0), ("back", "Back camera", 8.0), ("up", "Face camera", 6.0)]
+    # The real one's depth camera, on whichever place it has there
+    deep, found = None, [c for c in vision_detector.usb_cameras() if c.get("model") in depth.MODELS]
+    for where, path, key in (("front", vision_detector.CHOICE_PATH, "id"), ("back", vision_detector.SECOND_PATH, "camera"), ("up", vision_detector.THIRD_PATH, "camera")):
+        try:
+            with open(os.path.join(real or folder, os.path.basename(path)), encoding="utf-8") as f:
+                was = json.load(f).get(key)
+        except (OSError, IOError, ValueError):
+            continue
+        if any(was in (c["id"], c["old"]) for c in found):
+            deep = where
+    depth.find_camera = lambda: (deep, "RealSense D435", "virtual", False) if deep else None
+    depth.Stream = lambda device, usb2=False: Deep(mounts[deep])
     vision_detector.usb_cameras = lambda: [{"id": i, "name": name, "device": n} for n, (i, name, _) in enumerate(cams)]
     vision_detector.has_csi = lambda: False
 
@@ -564,6 +611,8 @@ def start(folder):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(what, f)
     faces_too = saved(os.path.join(real or folder, "camera3.json")).get("camera", "off") != "off"
+    if not faces_too:
+        cams.pop()
     saved(vision_detector.CHOICE_PATH, {"id": "front", "name": "Front camera", "csi": False})
     saved(vision_detector.SECOND_PATH, {"camera": "back", "points": "back", "flip": False})
     saved(vision_detector.THIRD_PATH, {"camera": "up" if faces_too else "off", "points": "up", "flip": False})

@@ -37,6 +37,7 @@ import time
 import uuid
 import zipfile
 
+import depth
 import simulator
 import stitch
 
@@ -215,7 +216,7 @@ def pack(st, things, walls, head, move=None):
             np.savez(f, at=(v.at[pick] * 16).round().astype(np.uint16), what=v.what[pick], spot=spot.clip(-32000, 32000).round().astype(np.int16), sure=v.sure[pick],
                      xyz=(cloud[:, :3] * 1000).clip(-32000, 32000).round().astype(np.int16), bgr=cloud[:, 3:].clip(0, 255).round().astype(np.uint8),
                      floor=np.frombuffer(ground[0], np.uint8), seen=np.frombuffer(ground[1], np.uint8),
-                     **(dict(zip(("scan", "scan_at"), stitch.pack_scan(v.scan))) if v.scan is not None else {}))
+                     **dict(dict(zip(("scan", "scan_at"), stitch.pack_scan(v.scan))) if v.scan is not None else {}, **({"stood": v.stood} if v.stood is not None else {})))
             z.writestr("v/%d.npz" % v.n, f.getvalue())
         for a, b, p, i, kind in links:
             data["links"].append({"from": a, "to": b, "pose": [r(q) for q in p], "info": [float("%.4g" % q) for q in np.asarray(i).ravel()], "kind": kind})
@@ -264,6 +265,10 @@ def unpack(blob):
                 with z.open("v/%d.npz" % v.n) as f:
                     with np.load(io.BytesIO(f.read()), allow_pickle=False) as a:
                         g = dict((k, a[k]) for k in ("at", "what", "spot", "sure", "xyz", "bgr", "floor", "seen"))
+                        if "stood" in a.files:
+                            v.stood = a["stood"]
+                            if not depth.good(v.stood):
+                                raise ValueError("The map is damaged.")
                         if "scan" in a.files and "scan_at" in a.files:          # older robots don't send it
                             s, e = a["scan"], a["scan_at"]
                             if s.dtype != np.int16 or e.dtype != np.int16 or s.ndim != 2 or s.shape[1] != 2 or len(s) > 4000 or e.shape != (4,):
