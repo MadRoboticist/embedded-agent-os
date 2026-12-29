@@ -4978,10 +4978,13 @@ function mapRebuildTake(s) {
 
 function tripWords(st) {
   var t = st.trip;
-  if (!t || !t[4]) return 'He was not told to drive since he started.';
+  if (!t || !t[4]) return 'He was not told to drive since he started.' + leapWords(st.leap);
   var way = function(m, r) { return m.toFixed(2) + ' m and ' + Math.round(r * 57.3) + '\u00b0'; };
   return 'Last drive: the wheels were told about ' + way(t[0], t[1]) + '. ' + (!st.watch ? 'His cameras are not used for this.' : !t[5] ? 'His cameras could not tell, so the map goes by the wheels.'
-    : 'His cameras saw ' + way(t[2], t[3]) + (t[5] < 0.7 * t[4] ? ', and could not tell for ' + Math.round(100 - 100 * t[5] / t[4]) + '% of the time.' : '.')) + knowsWords(st.motion);
+    : 'His cameras saw ' + way(t[2], t[3]) + (t[5] < 0.7 * t[4] ? ', and could not tell for ' + Math.round(100 - 100 * t[5] / t[4]) + '% of the time.' : '.')) + knowsWords(st.motion) + leapWords(st.leap);
+}
+function leapWords(l) {
+  return l ? ' Last jump on his map: ' + l.far + ' m, ' + new Date(l.when * 1000).toLocaleString() + ', because of this: ' + l.how + '.' : '';
 }
 function knowsWords(m) {
   if (!m) return '';

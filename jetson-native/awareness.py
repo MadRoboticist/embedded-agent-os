@@ -44,6 +44,7 @@ import stitch
 import trt_detector
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
+LEAP_M = 1.0                        # metres: moved by more at once on his map, that is written down
 try:
     with open("/proc/sys/kernel/random/boot_id") as _f:
         BOOT = _f.read().strip()        # another one each time that the computer starts
@@ -358,8 +359,17 @@ class Awareness(object):
             if k is None or k[0] != self.m["map"] or self.motion.judge(stitch.sub(k[1], here), k[4], moment[3], err + k[2], herr + k[3]):
                 self._known_at = self.m["map"], here, err, herr, moment[3]
 
-    def _corrected(self, was, is_, err, herr):
+    def _leap(self, far, how):
+        """Keeps in mind when he was suddenly somewhere else on his map, and by what, so that it can be found out why."""
+        if far > LEAP_M:
+            print("[awareness] moved by %.1f m on his map at once: %s" % (far, how))
+            with self._lock:
+                self.m["leaps"] = (self.m.get("leaps") or [])[-9:] + [{"when": int(time.time()), "far": round(far, 1), "how": how}]
+                self._changed = True
+
+    def _corrected(self, was, is_, err, herr, how="a photo looked like another place on his map"):
         """He was not at was, but at is_, some moments ago."""
+        self._leap(math.hypot(was[0] - is_[0], was[1] - is_[1]), how)
         with self._lock:
             p = self.m["pose"]
             x, y, h = stitch.add(is_, stitch.sub(was, self._pose()))
@@ -440,7 +450,7 @@ class Awareness(object):
             with self._lock:                    # as he thought
                 self.m["pose"].update(err=min(err, max(e, 0.03)), herr=min(herr, max(eh, 0.015)))
             return False
-        self._corrected(at, is_, e, eh)
+        self._corrected(at, is_, e, eh, "the laser scanner")
         self.seen_as = "laser"
         return True
 
@@ -1478,6 +1488,8 @@ class Awareness(object):
                 return
             n = min((n for n in before if n in after), key=lambda n: math.hypot(before[n][0] - now[0], before[n][1] - now[1]))
             x, y, h = stitch.add(after[n], stitch.sub(before[n], now))
+            seen = [(stitch.sub(now, before[k]), stitch.sub((x, y, h), after[k])) for k in before if k in after]
+            self._leap(max(math.hypot(p[0] - q[0], p[1] - q[1]) for p, q in seen), "his photos were put together again")
             self.m["pose"].update(x=x, y=y, h=h)
             self._known_at, self._missed, self._odd, self._changed = None, [], set(), True
         self._follow_views(before)
@@ -1823,7 +1835,7 @@ class Awareness(object):
             things.sort(key=lambda t: t["distance"])
             out = {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "watch": self.m["watch"], "by": self.by, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
+                    "watch": self.m["watch"], "leap": (self.m.get("leaps") or [None])[-1], "by": self.by, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
         # What takes longer comes without the lock, or his moves would wait for the page
         close = self.close()
         out.update(near=self.near.picture(), close=close, close_words=self.close_words(close=close), stitch=self._stitch_state())
@@ -1878,7 +1890,7 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic):
             return laser if laser is not None else got
         if laser is not None:
             felt.mark(rider.at)
-            return laser
+            return laser if laser[3] or got is None or not got[3] else got[:2] + (laser[2], True, (None, laser[4][1]))
         news = [e.newest() for e in eyes_] if got is not None else []
         turn = felt.take(max([n[1] for n in news if n] or [clock()]))       # to the moment of that picture
         if turn is None:

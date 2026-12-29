@@ -44,6 +44,9 @@ STALE_S = 0.6
 REST_M, REST_H = 0.008, 0.005   # less than this is no move, as long as nobody told him to
 EXACT = 0.012, 0.010            # so far off at most, of the way and the turn
 IDLE_S = 0.35
+LEAP_M = 0.12                       # metres: more than that and what he can drive meanwhile is no move of his
+COAST_S = 1.5                       # so long after the last push ahead or back he may still roll
+SLIDE_M = 0.3, 0.1                  # metres, and for each radian that he turns: so far he may get while he isn't told to go anywhere
 ODD_H, DOUBT_S = 0.035, 30.0    # radians that it and the motion sensor may differ between two turns; how long it isn't believed
 
 
@@ -424,6 +427,9 @@ class Rider(object):
         self.tips = 0                                           # how often it was found to be tipped otherwise
         self.odd, self._sums, self._doubt = 0, [0.0] * 4, None  # how often the motion sensor contradicted it; what it and the cameras saw; until when it isn't believed
         self.busy_ms, self.share = 0.0, 0.0
+        self._slid = False
+        self.leaps = 0                                          # how often it was not believed because his wheels can't have done that
+        self._went_at, self._rests = -99.0, None                # when he was last told to go ahead or back; (pose, turned in all) when that had ended
 
     def start(self):
         t = threading.Thread(target=self._run, name="scans")
@@ -535,13 +541,24 @@ class Rider(object):
             self.gyro.compare(got[1], self.total)               # if it is the one that is wrong, that shows after a while
             self._begin(scan, got[1])
             return False
+        go = self._goes(told, got[1])
+        if math.hypot(went[0], went[1]) > LEAP_M + (2.0 if go else 0.3) * since:
+            # In an open place a wall looks the same from everywhere along it, and people walk about. He himself doesn't leap
+            self.leaps += 1
+            with self._lock:
+                self.breaks += 1
+                self.speed = (0.0, 0.0, 0.0)
+            self._begin(scan, got[1])
+            return False
         off, _ = held(res[1])
+        slid = self._slides(pose, go)
         with self._lock:
             if since > 0:
                 self.speed = tuple(v / since for v in went) if max(math.hypot(went[0], went[1]), abs(went[2])) > 0.003 else (0.0, 0.0, 0.0)
             self.total += went[2]
             self.pose, self.scan, self.at, self.share = pose, scan, got[1], res[2]
             self._way, self.good, self._new = off < WEAK_M, True, True
+            self._slid = slid
             self._log.append((got[1], pose))
             self._last = scan, pose
         self.own.feed(whole, pose[2])
@@ -566,6 +583,20 @@ class Rider(object):
                 self._last_key, self._key, self._key_pose = (key, base), scan, pose
         self.busy_ms += 0.1 * ((time.monotonic() - begun) * 1000 - self.busy_ms)
         return True
+
+    def _goes(self, told, now):
+        """Whether his wheels may take him somewhere: he is told to go ahead or back, or was a moment ago, or that is unknown."""
+        if told is None or abs(told[0]) > 6:
+            self._went_at = now
+        return now - self._went_at < COAST_S
+
+    def _slides(self, pose, go):
+        """He turns on the spot or stands, and yet the scanner has taken him away from there. Then the way that it tells isn't his."""
+        if go or self._rests is None:
+            self._rests = pose, pose[2]
+            return False
+        d = sub(self._rests[0], pose)
+        return math.hypot(d[0], d[1]) > SLIDE_M[0] + SLIDE_M[1] * abs(pose[2] - self._rests[1])
 
     _mark = (None, (0.0, 0.0, 0.0))
 
@@ -647,7 +678,7 @@ class Rider(object):
             d = sub(self._taken, self.pose)
             if not (told and max(abs(told[0]), abs(told[1])) > 0) and math.hypot(d[0], d[1]) < REST_M and abs(d[2]) < REST_H:
                 return 0.0, 0.0, 0.0, True, EXACT
-            way = self._way
+            way = self._way and not self._slid
             if told and abs(told[0]) > 6 and abs(told[0]) > 2 * abs(told[1]) and math.hypot(d[0], d[1]) > 0.01:
                 # He can't go sideways, or the other way than he is told: then it isn't known yet how the scanner sits
                 way = way and d[1] * told[0] > 0 and abs(d[0]) < d[1] * (1 if told[0] > 0 else -1)
