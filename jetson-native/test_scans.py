@@ -138,5 +138,47 @@ check("one that sits upside down too", s["flip"], s)
 s = dict(SITS)
 drive(lambda t: None if t > 22 else (0, 0) if t < 1 else (.15, 0) if t < 9 else (0, .4) if t < 14 else (-.12, .05), s, SITS)
 check("and one that sits right stays as it is", s == SITS, s)
+
+# Tipped down toward his back, it sees the floor there as a straight line that goes with him
+ahead, spin = (lambda t: None if t > 14 else (0, 0) if t < 1 else (.12, 0)), (lambda t: None if t > 16 else (0, 0) if t < 1 else (0, math.radians(9)))
+tip = dict(SITS, tilt=20.0, lean=4.0)
+r, real, seen, nones = drive(ahead, dict(tip), tip)
+check("a tipped scanner doesn't take the floor for a wall", off(seen, real)[0] < 0.04 and real[1] > 1.4, (seen, real))
+s = dict(SITS)
+drive(spin, s, tip)
+check("how it is tipped shows when he turns", abs(s.get("tilt", 0) - 20) < 1 and abs(s.get("lean", 0) - 4) < 1, s)
+drive(lambda t: None if t > 32 else (0, math.radians(9)), s, SITS)
+check("and that it was put level", s["tilt"] == s["lean"] == 0, s)
+s = dict(SITS)
+drive(spin, s, SITS, own=box(-.6, .6, -2.2, -1.2))
+check("the straight front of a trailer is no floor", not s.get("tilt"), s)
+
+
+class Felt(object):
+    """A motion sensor that felt no turn."""
+    heard = 0
+    live = staticmethod(lambda: True)
+    turned = staticmethod(lambda a, b: 0.0)
+
+    def compare(self, at, total):
+        self.heard += total is not None
+
+
+now, turn = [100.0], [None]
+r = scans.Rider(lambda: turn[0], lambda: SITS, lambda: (0, 30, 0), lambda: now[0], gyro=Felt())
+for n, h in enumerate((0, 0, .09, .18, .18)):
+    now[0] += .1
+    turn[0] = n + 1, now[0], scan((0, 0, h), GARAGE, SITS)
+    r.step()
+check("a turn that the motion sensor didn't feel isn't believed, but counted against it", r.odd == 2 and r.gyro.heard >= 3, (r.odd, r.gyro.heard))
+r = scans.Rider(lambda: None, lambda: SITS, lambda: (30, 0, 0), lambda: now[0])
+r.good, r.at = True, now[0]
+before = r.live()
+said = [r.contradicts((0, 0, 0, True, scans.EXACT), (0, .02, 0, True)) for _ in range(20)]
+check("he drives and it says that he stands: then the cameras count", before and not said[0] and said[-1] and not r.live())
+now[0] += scans.DOUBT_S + 1
+r.at = now[0]
+check("later it may try again", r.live() and not any(r.contradicts((0, .02, 0, True, scans.EXACT), (0, .02, 0, True)) for _ in range(40)))
+
 print("%d passed, %d failed, %.0f s" % (good, bad, time.time() - t0))
 sys.exit(bool(bad))

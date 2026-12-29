@@ -22,6 +22,7 @@ Python 3.6 compatible.
 """
 import collections
 import errno
+import json
 import math
 import os
 import re
@@ -47,6 +48,7 @@ STAT_STALE_S = 1.0
 REOPEN_S = 2.0
 MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in robot_language
 MIN_FIRMWARE = 4
+ARMS_PATH = os.path.join(simulator.ROOT, "arms.json")
 LOG_MAX = 200000
 WAKE_FIRMWARE = 12
 HOLD_GAIN = 1.0             # stick for each radian off course while a plan drives straight, at the highest speed setting
@@ -100,6 +102,8 @@ class RobotService(object):
         self._wheels = None         # (connected, drops, seconds the Mega runs) of the last status
         self._wheels_note = ""      # how the wheelbase was last lost
         self._asleep = False
+        self._gentle_at = -99.0     # when the Mega was last told how hard the Xbox stick may push an arm down
+        self._load_arm_power()
         self._told = 0              # status lines in a row with the wheels told to move
         self._replies = set()       # what the wheelbase has answered, and whether it was told to move
         self._button = ""               # what the joystick's power button sent last
@@ -275,6 +279,20 @@ class RobotService(object):
                 args["wake"] = True
         if base.ser is None or not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
+        down = int(round(robot_language.ARM_DOWN[0] * 100))
+        if stat and stat.get("arm_down") not in (None, down) and now - self._gentle_at > 1.0:
+            self._gentle_at = now
+            base.send_arm_down(down)
+
+    @staticmethod
+    def _load_arm_power():
+        try:
+            with open(ARMS_PATH) as f:
+                got = json.load(f)
+            for at, key in ((robot_language.ARM_POWER, "arm_power"), (robot_language.ARM_DOWN, "arm_down")):
+                at[0] = robot_base.clamp_int(got[key], 10, 100) / 100.0
+        except (OSError, IOError, ValueError, KeyError, TypeError):
+            pass
 
     def _slip(self, why):
         self.slips += 1
@@ -699,7 +717,7 @@ class RobotService(object):
                 "step": self._plan_step["say"] if self._plan_step else self._trip_says if self._trip else None, "steps_left": len(self._plan),
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial, "button": self._button,
-                "arm_power": int(round(robot_language.ARM_POWER[0] * 100)),
+                "arm_power": int(round(robot_language.ARM_POWER[0] * 100)), "arm_down": int(round(robot_language.ARM_DOWN[0] * 100)),
                 "steering": self.steering.status() if self.steering else None,
                 "record": drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None,
                 "stat": dict(self._stat) if fresh else None,
@@ -894,11 +912,13 @@ class RobotService(object):
             return self._blocked(time.monotonic()) or (TAKEN_OVER if self._paused else None)
 
     def arms(self, left=None, right=None, seconds=0.5):
-        """Run the arm motors at -1..1 of full power. None leaves that arm as it is.
+        """Run the arm motors at -1..1 of full power, or "up" and "down" with the power that is set for that. None leaves that arm as it is.
 
         Signs follow the Xbox right stick: left arm positive is stick right,
         right arm positive is stick up.
         """
+        words = {"up": robot_language.arm_power(True), "down": -robot_language.arm_power(False)}
+        left, right = words[left] * robot_language.LEFT_ARM_UP if left in ("up", "down") else left, words[right] if right in ("up", "down") else right
         try:
             want = dict((k, float(v)) for k, v in (("left", left), ("right", right)) if v is not None)
             seconds = float(seconds)
@@ -917,14 +937,25 @@ class RobotService(object):
         self._wake.set()
         return {"ok": True, "seconds": seconds}
 
-    def set_arm_power(self, percent):
-        """Arm power for chat commands that do not name one, and for the web buttons."""
+    def set_arm_power(self, percent, down=None):
+        """Arm power up, and down, for chat commands that do not name one and for the buttons. None leaves it.
+        Down holds for the Xbox stick too, by the Mega's firmware 14."""
         try:
-            percent = int(percent)
+            new = [(at, robot_base.clamp_int(v, 10, 100)) for at, v in ((robot_language.ARM_POWER, percent), (robot_language.ARM_DOWN, down)) if v is not None]
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "percent must be a number"}
-        robot_language.ARM_POWER[0] = robot_base.clamp_int(percent, 10, 100) / 100.0
-        return {"ok": True, "arm_power": int(round(robot_language.ARM_POWER[0] * 100))}
+        if not new:
+            return {"ok": False, "error": "percent must be a number"}
+        for at, v in new:
+            at[0] = v / 100.0
+        now = {"arm_power": int(round(robot_language.ARM_POWER[0] * 100)), "arm_down": int(round(robot_language.ARM_DOWN[0] * 100))}
+        try:
+            with open(ARMS_PATH + ".tmp", "w") as f:
+                json.dump(now, f)
+            os.replace(ARMS_PATH + ".tmp", ARMS_PATH)
+        except (OSError, IOError) as e:
+            print("[robot] arm power not saved: %s" % e)
+        return dict(now, ok=True)
 
     def set_dial(self, dial):
         """Wheelbase speed dial, 0 to 14, as LB and RB set it on the Xbox."""
@@ -994,6 +1025,9 @@ def run_command(service, cmd, spoken=False):
         import creep
         why = creep.set_by_hand(cmd["kind"], cmd["which"], cmd["percent"])
         return why or "%s is now %d%% stick%s." % ("Ultra creep" if cmd["which"] == "ultra" else "Creep", cmd["percent"], {None: "", "turn": " for turns"}.get(cmd["kind"], " " + (cmd["kind"] or "")))
+    elif cmd["cmd"] == "armpower":
+        got = service.set_arm_power(None if cmd["up"] is False else cmd["percent"], None if cmd["up"] else cmd["percent"])
+        return "My arms now go up with %d%% and down with %d%% power." % (got["arm_power"], got["arm_down"])
     elif cmd["cmd"] == "speed":
         if "to" in cmd:
             dial = round(cmd["to"] * robot_base.MAX_DIAL)

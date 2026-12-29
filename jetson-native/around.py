@@ -277,6 +277,8 @@ class Around(object):
         rider = w.rider
         start = rider.view() if rider is not None else None
         whole = rider.breaks if start else None
+        self.check, tips = "", rider.tips if rider is not None else 0
+        counts = [(name, g, g.total, g.breaks) for name, g, there in (("the laser scanner", rider, bool(start)), ("the motion sensor", w.felt, w.felt is not None and w.felt.live())) if there]
         try:
             while True:
                 now = self._clock()
@@ -321,7 +323,10 @@ class Around(object):
                         size = len(snap["shots"]), sum(len(s[0]) for s in snap["shots"])
                         best = (size, turned, snap) if best is None or size > best[0] else best
                 if turned > AGAIN and now - compared > 1.0:
+                    counted = [g.total for _, g, _, _ in counts]        # before he compares, which takes a while
                     compared, past = now, self._past(w, first)
+                    if past is not None and abs(turned - 360 - past) < 45:
+                        self._compare(360 + past, counts, counted)
                     got["closed"] = got["closed"] or past is not None and abs(turned - 360 - past) < 60 and self._again(by_eye, turned, past)
                     got["closed"] = got["closed"] or turned > 359 and self._known_again(w, start, whole)
                     filmed = got["closed"] or turned > MOST
@@ -352,8 +357,15 @@ class Around(object):
             feeling.creep = None
         n = sum(v.n not in had for v in w.stitch.views)
         if self.closed:
-            return self._closed(w, n)
+            if rider is not None and rider.tips != tips:
+                return self._closed(w, n) + " On the way I found out that my laser scanner is tipped, so the first photos lie a little wrong. Start this map over and let me turn once more: then all of them fit."
+            return self._closed(w, n) + self.check
         return LOST
+
+    def _compare(self, really, counts, counted):
+        """What he sees again of the first photo tells how far he has really turned. That is a test for all who only count along."""
+        said = ["%s counted %.1f\u00b0" % (name, math.degrees(at - begin)) if g.breaks == breaks else "%s lost count" % name for (name, g, begin, breaks), at in zip(counts, counted)]
+        self.check = " By the photos he turned %.1f\u00b0; %s." % (really, " and ".join(said)) if said else ""
 
     @staticmethod
     def _again(seen, turned, past):

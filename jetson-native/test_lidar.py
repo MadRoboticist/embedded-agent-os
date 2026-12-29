@@ -115,7 +115,7 @@ check("off until switched on", not MADE and l.state()["on"] is False and l.state
 l.change({"on": True})
 check("it scans", wait(lambda: l.state()["ok"]), l.state()["note"])
 s, m = l.state(), MADE[-1]
-near = lambda x, y: any(abs(a - x) < 0.03 and abs(b - y) < 0.03 for a, b in l.state()["dots"])
+near = lambda x, y: any(abs(a - x) < 0.03 and abs(b - y) < 0.03 for a, b, _ in l.state()["dots"])
 check("model and motor", s["model"] == "A2M8, firmware 1.25" and m.pwm == 660 and m.dtr is False, (s["model"], m.pwm))
 check("right is right and front is front", near(0, 2) and near(1, 0) and near(0, -3) and near(-4, 0), s["dots"][:5])
 l.change({"turn": 90})

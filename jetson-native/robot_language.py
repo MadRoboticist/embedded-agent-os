@@ -23,7 +23,8 @@ import re
 MAX_STEP_S = 10.0
 MAX_PLAN_S = 30.0
 DEFAULT_S = 1.0
-ARM_POWER = [0.5]      # used when no power is named; follows the Arm power slider
+ARM_POWER = [0.5]      # up, used when no power is named; follows the slider
+ARM_DOWN = [0.3]       # the same for down, where the weight of the arm helps
 
 _NUM = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
         "eight": 8, "nine": 9, "ten": 10, "a couple": 2, "a couple of": 2, "a few": 3, "half a": 0.5}
@@ -49,6 +50,7 @@ _GIVE = re.compile(r"^(?:release(?: (?:control%s|the (?:base|robot)|yourself))?|
 
 TAKE = ["take control"]     # what the operator chose to say for it; the words above work too
 
+_SET_ARMS = re.compile(r"^(?:set|change) (?:your |the )?arms?(?: (up|down))? (?:power|speed)(?: (up|down))? to (\d+) ?(?:%|percent)?$")
 _SET_SPEED = re.compile(r"^(?:set|change) (?:your |the )?(?:driving |wheel )?speed to (.+)$|^(?:use|go to) speed (\d+)$")
 _FASTER = re.compile(r"^(?:(?:go|drive|move) )?(?:a (?:little|bit) )?(faster|slower)$|^(speed up|slow down)(?: a (?:little|bit))?$")
 
@@ -265,28 +267,35 @@ def _clause(text):
         return out[:-1]
     if dial is not None or asked and speed is None:
         return None
-    a = ARM_POWER[0] if speed is None else speed
     for regex in (_ARM_GO, _ARM_RAISE, _ARM_LOWER):
         m = regex.match(text)
         if m:
             up = bool(m.group(2)) if regex is _ARM_GO else regex is _ARM_RAISE
             word = (m.group(2) or m.group(3)) if regex is _ARM_GO else "up" if up else "down"
-            return [_arm(m.group(1), word, a if up else -a, seconds)]
+            return [_arm(m.group(1), word, up, speed, seconds)]
     m = _ARM_TEST.match(text)
     if m:
         out = []
         for side in ([m.group(1)] if m.group(1) else ["left", "right"]):
-            out += [_arm(side, "up", a, seconds), _step("wait", 0.5), _arm(side, "down", -a, seconds), _step("wait", 0.5)]
+            out += [_arm(side, "up", True, speed, seconds), _step("wait", 0.5), _arm(side, "down", False, speed, seconds), _step("wait", 0.5)]
         return out[:-1]
     return None
 
 
-def _arm(side, word, power, seconds):
-    """side is "left", "right" or None for both. power is positive for up (or right).
+def arm_power(up, speed=None):
+    """The power for that direction, unless one is named."""
+    return speed if speed is not None else (ARM_POWER if up else ARM_DOWN)[0]
+
+
+def _arm(side, word, up, speed, seconds):
+    """side is "left", "right" or None for both. up: up, or the stick to the right.
     The words left and right mean the stick, which moves the left arm sideways on the Xbox."""
-    left = power if word in ("left", "right") else power * LEFT_ARM_UP
+    sideways = word in ("left", "right")
+    right = arm_power(up, speed) * (1 if up else -1)
+    left = arm_power(not up, speed) * (1 if up else -1) if sideways else right * LEFT_ARM_UP
+    power = left if side == "left" else right
     return _step("move %s %s at %d%%" % ("the %s arm" % side if side else "both arms", word, round(abs(power) * 100)),
-                 seconds, left=left if side != "right" else None, right=power if side != "left" else None)
+                 seconds, left=left if side != "right" else None, right=right if side != "left" else None)
 
 
 def _plan(text):
@@ -367,7 +376,8 @@ HELP = [
         ["drive forward and stop when you see a chair", ""], ["look for a dog", "Turns right until he sees one"]]},
     {"title": "Arms", "rows": [
         ["raise your left arm", ""], ["lower both arms", ""], ["move your right arm down for 2 seconds", ""],
-        ["wave your right arm", "Up, then down"], ["test your arms", "Both, up and down"]]},
+        ["wave your right arm", "Up, then down"], ["test your arms", "Both, up and down"],
+        ["set your arm down speed to 30%", "Down has a speed of its own, because the weight of the arm helps. \"Arm up speed\" is the other one"]]},
     {"title": "Speed", "rows": [
         ["set your speed to 8", "0 to 14, or a percentage"], ["faster", "3 steps up"], ["slower", "3 steps down"]]},
     {"title": "His map", "note": "The Sim tab shows it. What you tell him counts more than what he sees.", "rows": [
@@ -491,6 +501,13 @@ def parse(text, custom=True):
         return {"cmd": "take"}
     if _GIVE.match(core):
         return {"cmd": "release"}
+    m = _SET_ARMS.match(core)
+    if m:
+        n = int(m.group(3))
+        if not 10 <= n <= 100:
+            return {"cmd": "refuse", "why": "The arms take 10 to 100%."}
+        word = m.group(1) or m.group(2)
+        return {"cmd": "armpower", "percent": n, "up": word != "down" if word else None}
     m = _SET_SPEED.match(core)
     if m:
         return _speed(m.group(1) or m.group(2))

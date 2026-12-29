@@ -492,11 +492,11 @@ body.help-open .wrap { display: none; }
       <div class="stick" id="robotStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
       <div id="robotArms" title="Same directions as the Xbox right stick">
         <span class="small">Left arm</span>
-        <button class="hold" data-arm="left" data-v="-1" title="Up (right stick left)">&#9650;</button>
-        <button class="hold" data-arm="left" data-v="1" title="Down (right stick right)">&#9660;</button>
+        <button class="hold" data-arm="left" data-v="up" title="Up (right stick left)">&#9650;</button>
+        <button class="hold" data-arm="left" data-v="down" title="Down (right stick right)">&#9660;</button>
         <span class="small">Right arm</span>
-        <button class="hold" data-arm="right" data-v="1" title="Up (right stick up)">&#9650;</button>
-        <button class="hold" data-arm="right" data-v="-1" title="Down (right stick down)">&#9660;</button>
+        <button class="hold" data-arm="right" data-v="up" title="Up (right stick up)">&#9650;</button>
+        <button class="hold" data-arm="right" data-v="down" title="Down (right stick down)">&#9660;</button>
         <button class="stop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button>
       </div>
       <div class="robotSlide" title="Like the speed dial on his own joystick: how fast he goes with the stick all the way out. For this stick and when he drives himself.">
@@ -507,9 +507,14 @@ body.help-open .wrap { display: none; }
       </div>
       <div class="robotSlide small" id="robotPull" style="display:none"></div>
       <div class="robotSlide">
-        <label class="small" for="robotArmPower">Arm power <span id="robotArmPct">50%</span></label>
-        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet(this.value)">
+        <label class="small" for="robotArmPower">Arms up <span id="robotArmPct">50%</span></label>
+        <input id="robotArmPower" type="range" min="10" max="100" step="10" value="50" title="Used by these buttons and by chat commands" oninput="robotArmPowerShow(this.value, true)" onchange="robotArmPowerSet({percent: +this.value})">
       </div>
+      <div class="robotSlide" title="Lower, because the weight of the arm helps. Used by these buttons, Robolink, chat commands and the Xbox stick">
+        <label class="small" for="robotArmDown">Arms down <span id="robotArmDownPct">30%</span></label>
+        <input id="robotArmDown" type="range" min="10" max="100" step="10" value="30" oninput="robotArmDownShow(this.value, true)" onchange="robotArmPowerSet({down: +this.value})">
+      </div>
+      <div class="small" id="robotArmOld" style="display:none">The Xbox stick still lowers the arms at full power. For that the Mega needs its newest firmware (Settings, Check for updates).</div>
       <div class="robotSlide" id="robotRecRow" style="display:none">
         <label class="small" style="flex:1 1 auto"><input type="checkbox" id="robotRec" onchange="robotPost('record', {on: this.checked}).then(robotPoll).catch(robotOffline)" style="width:auto; height:auto; vertical-align:middle"> Record my driving</label>
         <span class="small" id="robotRecInfo"></span>
@@ -650,8 +655,8 @@ body.help-open .wrap { display: none; }
         <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
           <button class="mini bad" id="mapDriveStop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button></div>
         <div id="mapDriveArms">
-          <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="-1" aria-label="Left arm up">&#9650;</button><button class="hold" data-arm="left" data-v="1" aria-label="Left arm down">&#9660;</button>
-          <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="1" aria-label="Right arm up">&#9650;</button><button class="hold" data-arm="right" data-v="-1" aria-label="Right arm down">&#9660;</button>
+          <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="up" aria-label="Left arm up">&#9650;</button><button class="hold" data-arm="left" data-v="down" aria-label="Left arm down">&#9660;</button>
+          <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="up" aria-label="Right arm up">&#9650;</button><button class="hold" data-arm="right" data-v="down" aria-label="Right arm down">&#9660;</button>
         </div>
         <div class="small" id="mapDriveMsg"></div>
       </div>
@@ -4111,9 +4116,10 @@ function robotArm() {
 function robotRelease() { robotPost('disarm').then(robotPoll).catch(robotOffline); }
 var robotArmPowerBusy = false;
 function robotArmPowerShow(v, dragging) { if (dragging) robotArmPowerBusy = true; document.getElementById('robotArmPct').innerText = v + '%'; }
+function robotArmDownShow(v, dragging) { if (dragging) robotArmPowerBusy = true; document.getElementById('robotArmDownPct').innerText = v + '%'; }
 function robotArmPowerSet(v) {
   var done = function() { robotArmPowerBusy = false; };
-  robotPost('arm_power', {percent: +v}).then(done, function() { robotOffline(); done(); });
+  robotPost('arm_power', v).then(done, function() { robotOffline(); done(); });
 }
 var robotDialBusy = false;   // the slider is being moved or saved, so polls must not reset it
 function robotDialShow(v) { document.getElementById('mapDialNum').innerText = 'Speed ' + v; document.getElementById('robotDialNum').innerText = v + ' / 14'; }
@@ -4194,7 +4200,10 @@ function renderRobot(s) {
   if (!robotArmPowerBusy && s.arm_power) {
     document.getElementById('robotArmPower').value = s.arm_power;
     robotArmPowerShow(s.arm_power);
+    document.getElementById('robotArmDown').value = s.arm_down;
+    robotArmDownShow(s.arm_down);
   }
+  document.getElementById('robotArmOld').style.display = s.stat && !s.stat.arm_down ? '' : 'none';
   if (!robotDialBusy) {
     document.getElementById('robotDial').value = s.dial;
     robotDialShow(s.dial);
@@ -4283,7 +4292,7 @@ function robotSend(btn, on) {
   var arm = btn.getAttribute('data-arm');
   var body = {seconds: 0.5};
   if (arm) {
-    body[arm] = on ? btn.getAttribute('data-v') * document.getElementById('robotArmPower').value / 100 : 0;
+    body[arm] = on ? btn.getAttribute('data-v') : 0;
     return robotPost('arms', body);
   }
   body.forward = on ? btn.push[0] : 0;
@@ -5026,7 +5035,7 @@ function laserTake(l) {
   if (!l) return;
   document.getElementById('laserOn').checked = l.on;
   document.getElementById('laserSet').style.display = l.on ? '' : 'none';
-  document.getElementById('laserNote').innerText = !l.on ? 'Measures all around him. By it he knows how he moves and lines up his map' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach') + (l.follows ? ' \u00b7 he goes by it' : ' \u00b7 not used yet: too little that he can go by'));
+  document.getElementById('laserNote').innerText = !l.on ? 'Measures all around him. By it he knows how he moves and lines up his map' : l.note || (l.model + ' \u00b7 ' + (l.dots.length ? l.dots.length + ' points' : 'nothing in reach') + (l.tilt || l.lean ? ' \u00b7 tipped ' + Math.round(Math.sqrt(l.tilt * l.tilt + l.lean * l.lean)) + '\u00b0, which he allows for' : '') + (l.follows ? ' \u00b7 he goes by it' : l.doubted ? ' \u00b7 not used for now: it says that he stands while his cameras see him move' : ' \u00b7 not used yet: too little that he can go by'));
 }
 // ---- Going there, the maps he keeps, and what his sensors see.
 function mapTravel(go) {
@@ -5754,7 +5763,7 @@ function simFrame() {
   if (seen !== simLaser) {
     simLaser = seen; simDrawn = '';
     var posts = new SimMesh();
-    laser.forEach(function(d) { posts.box(d[0], d[1], 0.01, 0.04, 0.04, 0.3, [1, 0.25, 0.2]); });
+    laser.forEach(function(d) { posts.box(d[0], d[1], Math.max(0.01, (d[2] || 0.16) - 0.15), 0.04, 0.04, 0.3, [1, 0.25, 0.2]); });
     simPut('laser', posts.v);
   }
   var way = JSON.stringify(st.way || []);
@@ -5828,6 +5837,7 @@ var placeNow = null, placeSel = 'front', placeView = 'side', placeDraft = {}, pl
 var PLACE_COLORS = {front: '#39c5f0', up: '#f0c039', back: '#b58cff', lidar: '#ff6b5e', voice: '#5fd38a'}, PLACE_IN = 0.0254;
 var PLACE_WORDS = {ahead: ['In front of the big wheels\u2019 middle', 'inches, less than 0 is behind'], right: ['To his right of his middle', 'inches, less than 0 is to his left'], height: ['Height above the floor', 'inches'],
   tilt: ['Points down by', 'degrees, less than 0 is up'], yaw: ['Points to its right by', 'degrees'], lean: ['Leans to its right by', 'degrees'], fov: ['Sees, side to side', 'degrees']};
+var PLACE_LASER = {yaw: ['Its front is turned to the right by', 'degrees'], tilt: ['Tipped down toward his back by', 'degrees, less than 0 is toward his front. He finds it out himself when he turns once around'], lean: ['Tipped down to his right by', 'degrees, less than 0 is to his left']};
 function placeOpen(on, id) {
   var changed = Object.keys(placeDraft).length;
   if (!on && changed && !confirm('Close without saving what you moved?')) return;
@@ -5937,7 +5947,8 @@ function placeCard() {
     i.type = 'number'; i.step = 'any'; i.id = 'place_' + k; i.value = Math.round(v[k] * 100) / 100; i.style.flex = '0 0 90px';
     i.oninput = function() { if (i.value !== '' && isFinite(i.value)) { placeSet(s.id, k, +i.value); placeDraw(); placeButtons(); } };
     i.onchange = function() { i.value = Math.round(placeVal(s.id)[k] * 100) / 100; };
-    row(s.id === 'lidar' && k === 'yaw' ? 'Its front is turned to the right by' : PLACE_WORDS[k][0], PLACE_WORDS[k][1], i);
+    var w = s.id === 'lidar' && PLACE_LASER[k] || PLACE_WORDS[k];
+    row(w[0], w[1], i);
   });
   var words = document.createElement('div'); words.className = 'small'; words.id = 'placeWords'; card.appendChild(words);
   if (s.flip !== undefined && s.id !== 'front') {

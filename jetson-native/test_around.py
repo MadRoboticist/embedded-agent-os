@@ -27,11 +27,12 @@ around.STAND_S, W, good, bad = 1.1, td.WORLD, 0, 0
 
 
 class Scanner(object):
-    """The laser scanner in the same room, ten turns a second. It really sits turned by OFF degrees more than was said."""
+    """The laser scanner in the same room, ten turns a second. It really sits turned by OFF degrees more than was said,
+    and tipped down toward his back by TILT."""
 
     def __init__(self, off=0.0):
         import test_scans_room as made
-        self.set = {"on": True, "turn": 0.0, "ahead": -0.4, "right": 0.0, "height": 0.45, "flip": False}
+        self.set = {"on": True, "turn": 0.0, "ahead": -0.4, "right": 0.0, "height": 0.45, "flip": False, "tilt": float(os.environ.get("TOLD", 0)), "lean": 0.0}
         r = td.room.ROOM
         self.walls, self.off, self.made = made.box(*r) + [l for b in td.room.BOXES for l in made.box(*b[:4])], off, made
         self.n, self.got = 0, None
@@ -40,7 +41,7 @@ class Scanner(object):
     def run(self):
         while True:
             t = time.monotonic()
-            sits = dict(self.set, turn=self.off)
+            sits = dict(self.set, turn=self.off, tilt=float(os.environ.get("TILT", 0)), lean=0.0)
             turn = self.made.scan((W.x, W.y, W.h), self.walls, sits, moves=(0, W.v, W.w), n=300)
             self.n, self.got = self.n + 1, (self.n + 1, time.monotonic(), turn)
             time.sleep(max(0.01, 0.1 - (time.monotonic() - t)))
@@ -51,7 +52,7 @@ class Scanner(object):
     def change(self, new):
         self.set = dict(self.set, **new)
 
-    dots = lidar.Lidar.dots
+    dots, places = lidar.Lidar.dots, getattr(lidar.Lidar, "places", None)
     _lock, _at, _turn = threading.Lock(), 0.0, []
 
     def state(self):

@@ -675,7 +675,7 @@ class Handler(BaseHTTPRequestHandler):
             rec = drive_recorder.RECORDER
             res = rec.set_suggest(data.get("on") is True) if rec else {"ok": False, "error": "The recorder is not running."}
         elif action == "arm_power":
-            res = svc.set_arm_power(data.get("percent"))
+            res = svc.set_arm_power(data.get("percent"), data.get("down"))
         elif action == "controller":
             res = xbox_link.LINK.change(data)
         elif action == "dial":

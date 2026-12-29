@@ -27,8 +27,26 @@ PWM = 660               # Slamtec's normal speed, about 10 turns a second
 NEAR_M, FAR_M = 0.15, 12.0
 STALE_S = 1.5
 RETRY_S = 3.0
-DEFAULTS = {"on": False, "turn": 0.0, "ahead": -16 * simulator.INCH, "right": 0.0, "height": 18 * simulator.INCH, "flip": False}      # on his blue cover, read off a photo
+DEFAULTS = {"on": False, "turn": 0.0, "ahead": -16 * simulator.INCH, "right": 0.0, "height": 18 * simulator.INCH, "flip": False,
+            "tilt": 0.0, "lean": 0.0}      # on his blue cover, read off a photo
 STOP, SCAN, INFO, HEALTH, SET_PWM, BOARD = 0x25, 0x20, 0x50, 0x52, 0xF0, 0xFF
+
+
+FLOOR_M, CEILING_M = 0.10, 2.1  # what is lower or higher than this isn't used: a scanner that is tipped sees the floor on one side, the ceiling on the other
+TIPPED = 40.0                   # degrees at most
+
+
+def axes(s):
+    """How the scanner looks to its own right and to its own front, each as (right, ahead, up). "tilt": degrees that it is tipped down toward
+    his back, "lean": down to his right."""
+    t, l = math.radians(s.get("tilt", 0.0)), math.radians(s.get("lean", 0.0))
+    return (math.cos(l), math.sin(l) * math.sin(t), -math.sin(l) * math.cos(t)), (0.0, math.cos(t), math.sin(t))
+
+
+def tipped(angle, slope):
+    """(tilt, lean) in degrees, of a scanner whose beam goes down most in this direction (radians to the right of his front), by slope: the sine of how far."""
+    t = math.asin(max(-1.0, min(1.0, -math.cos(angle) * slope)))
+    return math.degrees(t), math.degrees(math.asin(max(-1.0, min(1.0, math.sin(angle) * slope / math.cos(t)))))
 
 
 class Problem(Exception):
@@ -190,7 +208,8 @@ class Lidar(object):
             self._thread.join(3.0)
 
     def change(self, data):
-        """{"on", "turn" (degrees to the right that its front is off), "ahead" (meters before the wheel axle), "right" (of his middle), "height", "flip"}. None or what is wrong."""
+        """{"on", "turn" (degrees to the right that its front is off), "ahead" (meters before the wheel axle), "right" (of his middle), "height", "flip",
+        "tilt" and "lean" (degrees, see axes)}. None or what is wrong."""
         new = dict(self.set)
         try:
             for k in ("on", "flip"):
@@ -201,7 +220,10 @@ class Lidar(object):
             for k in ("ahead", "right", "height"):
                 if k in data:
                     new[k] = max(-2.0, min(2.0, float(data[k]))) if math.isfinite(float(data[k])) else float("nan")
-            if not all(math.isfinite(new[k]) for k in ("turn", "ahead", "right", "height")):
+            for k in ("tilt", "lean"):
+                if k in data:
+                    new[k] = max(-TIPPED, min(TIPPED, float(data[k]))) if math.isfinite(float(data[k])) else float("nan")
+            if not all(math.isfinite(new[k]) for k in ("turn", "ahead", "right", "height", "tilt", "lean")):
                 return "That is not a number."
         except (TypeError, ValueError):
             return "That is not a number."
@@ -221,23 +243,30 @@ class Lidar(object):
             return (self._n, self._at, self._turn) if self._turn else None
 
     def dots(self):
-        """[(right, forward)] in meters from the middle of his wheel axle, without himself and what is attached to him."""
+        """[(right, forward)] in meters from the middle of his wheel axle, without himself, what is attached to him, and what he fits under."""
+        top = simulator.size("height") + 0.15
+        return [p[:2] for p in self.places() if p[2] < top]
+
+    def places(self):
+        """[(right, forward, up)], without the floor and the ceiling either."""
         s = self.set
+        (rx, ry, rz), (_, fy, fz) = axes(s)
         with self._lock:
             turn = self._turn if time.monotonic() - self._at < STALE_S else []
         (front, back, side), out = simulator.shape(), []
         for angle, dist in turn:
             a = math.radians((-angle if s["flip"] else angle) + s["turn"])
-            x, y = dist * math.sin(a) + s["right"], dist * math.cos(a) + s["ahead"]
-            if not (abs(x) <= side and -back <= y <= front):
-                out.append((x, y))
+            u, v = dist * math.sin(a), dist * math.cos(a)
+            x, y, z = u * rx + s["right"], u * ry + v * fy + s["ahead"], u * rz + v * fz + s["height"]
+            if FLOOR_M < z < CEILING_M and not (abs(x) <= side and -back <= y <= front):
+                out.append((x, y, z))
         return out
 
     def state(self):
-        dots = self.dots() if self.set["on"] else []
+        dots = self.places() if self.set["on"] else []
         step = max(1, int(math.ceil(len(dots) / 360.0)))
         return dict(self.set, note=self.note, model=self.model, n=self._n, ok=bool(dots),
-                    dots=[[round(x, 2), round(y, 2)] for x, y in dots[::step]])
+                    dots=[[round(v, 2) for v in p] for p in dots[::step]])
 
     # ------------------------------------------------------------- the scanner
 

@@ -4,7 +4,7 @@ front  the main camera, mostly the floor before him     back   the one that look
 up     a second one in front that looks up, at faces     lidar  the laser scanner       voice  the speakerphone
 The first two are what his map is made with. Their numbers are kept with his other measurements (simulator.py), those of the scanner with
 the scanner (lidar.py), the rest here. Inches from the floor under the middle of the big wheels: right, ahead, height. Degrees: yaw to its
-own right, tilt down, lean to its right. The camera behind him has its yaw from straight back.
+own right, tilt down, lean to its right. The scanner: tilt down toward his back, lean down to his right. The camera behind him has its yaw from straight back.
 
 Python 3.6 compatible. Test: test_sensors.py
 """
@@ -93,7 +93,7 @@ class Sensors(object):
             return dict((k, round(simulator.size(key) / f[key] * sign, 2) + 0.0) for k, (key, sign) in SAVED[which].items())
         if which == "lidar":
             s = lidar.SCANNER.set if lidar.SCANNER else lidar.DEFAULTS
-            return dict([(k, round(s[k] / simulator.INCH, 2)) for k in PLACE] + [("yaw", s["turn"])])
+            return dict([(k, round(s[k] / simulator.INCH, 2)) for k in PLACE] + [("yaw", s["turn"]), ("tilt", s.get("tilt", 0.0)), ("lean", s.get("lean", 0.0))])
         return dict((k, v) for k, v in self.own[which].items() if k != "on")
 
     def state(self):
@@ -177,7 +177,9 @@ class Sensors(object):
         elif which == "lidar":
             if lidar.SCANNER is None:
                 return "The laser scanner is not running."
-            return lidar.SCANNER.change(dict(("turn", v) if k == "yaw" else (k, v * simulator.INCH) for k, v in new.items()))
+            why = lidar.SCANNER.change(dict(("turn", v) if k == "yaw" else (k, v if k in AIM else v * simulator.INCH) for k, v in new.items()))
+            self.moved(which)
+            return why
         else:
             self.own[which].update(new)
             self._save()
@@ -236,6 +238,8 @@ def _limits(which, key):
         return (lo, hi) if sign > 0 else (-hi, -lo)
     if which == "lidar" and key == "yaw":
         return -180, 180
+    if which == "lidar" and key in ("tilt", "lean"):
+        return -lidar.TIPPED, lidar.TIPPED
     return (PLACE.get(key) or AIM[key])
 
 

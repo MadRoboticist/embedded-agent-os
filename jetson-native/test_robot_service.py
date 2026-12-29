@@ -292,12 +292,12 @@ for t, want in (
     check("plan: %s" % t, got == want, c)
 c = P("move your left arm left, then move the right arm up at 80% for 2 seconds") or {}
 check("arm phrases", [(s["left"], s["right"], s["seconds"]) for s in c.get("steps", [])] == [(-0.5, None, 1), (None, 0.8, 2)], c)
-for t, want in (("raise your left arm", [(-.5, None)]), ("Twisty, lift your arms", [(-.5, .5)]), ("lower the right arm", [(None, -.5)]),
-                ("move your left arm up", [(-.5, None)]), ("move both arms down", [(.5, -.5)]),
-                ("move your left arm right", [(.5, None)]), ("lower your left arm", [(.5, None)]),
-                ("move your left arm", [(-.5, None), (None, None), (.5, None)]),
-                ("test your arms", [(-.5, None), (None, None), (.5, None), (None, None), (None, .5), (None, None), (None, -.5)]),
-                ("wave your right arm", [(None, .5), (None, None), (None, -.5)])):
+for t, want in (("raise your left arm", [(-.5, None)]), ("Twisty, lift your arms", [(-.5, .5)]), ("lower the right arm", [(None, -.3)]),
+                ("move your left arm up", [(-.5, None)]), ("move both arms down", [(.3, -.3)]), ("lower both arms at 60%", [(.6, -.6)]),
+                ("move your left arm right", [(.3, None)]), ("lower your left arm", [(.3, None)]),
+                ("move your left arm", [(-.5, None), (None, None), (.3, None)]),
+                ("test your arms", [(-.5, None), (None, None), (.3, None), (None, None), (None, .5), (None, None), (None, -.3)]),
+                ("wave your right arm", [(None, .5), (None, None), (None, -.3)])):
     c = P(t) or {}
     check("arms: %s" % t, [(s["left"], s["right"]) for s in c.get("steps", [])] == want, c)
 rl.ARM_POWER[0] = 1.0
@@ -305,6 +305,13 @@ check("chat follows the arm power slider", P("raise your left arm")["steps"][0][
 rl.ARM_POWER[0] = 0.5
 check("arm power is limited", svc.set_arm_power(500)["arm_power"] == 100 and svc.set_arm_power(50)["arm_power"] == 50
       and not svc.set_arm_power("x")["ok"])
+check("down has a power of its own", svc.set_arm_power(None, 40)["arm_down"] == 40 and rl.ARM_POWER[0] == 0.5 and svc.status()["arm_down"] == 40 and not svc.set_arm_power(None)["ok"])
+rl.ARM_DOWN[0] = 0.9
+svc._load_arm_power()
+check("and it is kept", rl.ARM_DOWN[0] == 0.4)
+check("said in words", [rl.parse(t) for t in ("set your arm down speed to 30%", "set the arm power to 60", "change arm speed up to 5%")] ==
+      [{"cmd": "armpower", "percent": 30, "up": False}, {"cmd": "armpower", "percent": 60, "up": None}, {"cmd": "refuse", "why": "The arms take 10 to 100%."}])
+rl.ARM_DOWN[0] = 0.3
 for t, want in (("move forward 2 seconds at full speed", 1.0), ("move forward for 2 seconds at half speed", 0.5),
                 ("turn left at quarter speed", 0.25),
                 ("go forward as fast as you can for 1 second", 1.0), ("go back fast", 1.0)):

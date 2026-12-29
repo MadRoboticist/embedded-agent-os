@@ -518,7 +518,7 @@ class Awareness(object):
                 if len(laser) and moved is None:
                     if moment[4]:               # where the photo was put, and he with it
                         stood = stitch.add(stitch.add(at, (0, 0, math.pi)) if back else at, stitch.sub(pose, stood))
-                    st.points(stood, [(r, f, 0.3) for r, f in laser], None, back, (60, 60, 230))
+                    st.points(stood, [(r, f, u) for (r, f), u in zip(laser, lidar_heights(laser))], None, back, (60, 60, 230))
                 if len(st.views) < 15 and (job is None or len(job["round"]) <= 2):      # all other maps are gone through for that
                     self._seems(v, at)
             is_ = stitch.add(at, (0, 0, math.pi)) if back else at
@@ -1872,6 +1872,8 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic):
     def seen():
         got = one_move(eyes_[0].take(), eyes_[1].take() if len(eyes_) > 1 else None) if eyes_ else None         # always, so that they go on from here
         laser = rider.take()
+        if laser is not None and rider.contradicts(laser, got):
+            laser = None
         if felt is None:
             return laser if laser is not None else got
         if laser is not None:
@@ -1962,6 +1964,17 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     return MAP
 
 
+def lidar_heights(points):
+    """How high above the floor the scanner measured each of these places (right, forward)."""
+    s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
+    (rx, ry, rz), (_, fy, fz) = lidar.axes(s)
+    out = []
+    for r, f in points:
+        u = (r - s["right"]) / rx
+        out.append(s["height"] + u * rz + (f - s["ahead"] - u * ry) / fy * fz)
+    return out
+
+
 def scanner_sits(new, text):
     """The laser scanner sits otherwise on him than was said, as his moves have shown."""
     if lidar.SCANNER is not None:
@@ -1989,6 +2002,10 @@ def camera_moved(which):
         if e is not None and e.back == (which == "back"):
             e.level.clear()
             e.measure_level = True          # driving shows how far down it points
+    if which == "lidar":
+        if MAP is not None and MAP.stitch is not None:
+            MAP.stitch.forget_scans()
+        return
     if MAP is not None:
         MAP.better = None
         MAP.near.clear()

@@ -130,6 +130,8 @@ for line in ('IMU {"ok":1,"ms":1', 'IMU {"ok":1,"ms":5,"cut":0,"g":[1,2],"a":[1,
 class Rider(object):
     total, breaks, at, on = 0.0, 0, 0.0, False
 
+    contradicts = staticmethod(lambda mine, seen: False)
+
     def live(self):
         return self.on
 

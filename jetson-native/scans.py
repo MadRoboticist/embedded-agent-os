@@ -44,6 +44,7 @@ STALE_S = 0.6
 REST_M, REST_H = 0.008, 0.005   # less than this is no move, as long as nobody told him to
 EXACT = 0.012, 0.010            # so far off at most, of the way and the turn
 IDLE_S = 0.35
+ODD_H, DOUBT_S = 0.035, 30.0    # radians that it and the motion sensor may differ between two turns; how long it isn't believed
 
 
 def turned(a):
@@ -261,6 +262,104 @@ class Own(object):
         return Scan(scan.pts[~his], scan.eye, scan.sits) if his.any() else scan
 
 
+class Floor(object):
+    """Whether the scanner is tipped as was said. Tipped, its beam meets the floor in a straight line that stays where it is, seen from him,
+    while he turns and all else moves by. No wall does that. How far away that line is and how high the scanner sits tell the angle.
+    feed() -> (tilt, lean) in degrees if it is otherwise, or None. It works with what the scanner measured, before anything is made of it."""
+    ROWS, STEP = 6, 0.21                # so many looks, so many radians apart
+    WORDS = 6                           # and so far beyond a floor in so many looks: there is none
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.rows, self.spun, self.at, self.free = [], 0.0, None, 0
+
+    @staticmethod
+    def _row(turn, s):
+        """How far it measured in each direction from him, 0 where nothing came back."""
+        q = np.array(turn, float).reshape(-1, 2)
+        a = np.radians((-q[:, 0] if s["flip"] else q[:, 0]) + s["turn"])
+        out = np.full(BINS, 99.0)
+        np.minimum.at(out, (a / (2 * math.pi) * BINS).astype(int) % BINS, q[:, 1])
+        return np.where(out > 90, 0.0, out)
+
+    def feed(self, turn, s, told, at, felt, feels):
+        dt, self.at = min(0.5, at - self.at) if self.at is not None else 0.0, at
+        x, y = told[:2] if told else (0, 0)
+        if abs(y) < 1 or abs(x) > 0.3 * abs(y):
+            if x:                       # along a wall that stays where it is, too
+                self.rows = []
+            return None
+        # How far he has turned: by the motion sensor, else as he slowly does at least
+        self.spun += abs(felt) if felt is not None else 0.0 if feels else 0.1 * dt
+        if self.rows and self.spun < self.STEP:
+            return None
+        row, self.spun = self._row(turn, s), 0.0
+        if self.rows:
+            both = (row > 0) & (self.rows[-1] > 0)
+            if both.sum() < LEAST or (abs(row - self.rows[-1]) > 0.1 + 0.03 * row)[both].mean() < 0.3:      # nothing moves by: he stands
+                self.rows = [row]
+                return None
+        self.rows = (self.rows + [row])[-self.ROWS:]
+        if len(self.rows) < self.ROWS:
+            return None
+        r = np.stack(self.rows)
+        k = np.nonzero((r > 0.5).all(0) & (np.ptp(r, 0) < 0.04 + 0.03 * r.min(0)))[0]
+        got = self._line((k + 0.5) * 2 * math.pi / BINS, np.median(r, 0)[k], s)
+        # Beside the end of a trailer he sees farther, but through a floor nowhere
+        if got is not None:
+            there, beyond = self._beyond(r, s, *got)
+            if beyond > 0.1 * there:
+                got = None
+        was = np.array(s.get("tilt", 0.0)), np.array(s.get("lean", 0.0))
+        if got is not None:
+            self.free = 0
+            return got if max(abs(got[0] - was[0]), abs(got[1] - was[1])) > 1.5 else None
+        # Nothing of it, though there should be: it sees through where the floor would be
+        there, beyond = self._beyond(row[None], s, *was)
+        self.free = self.free + 1 if there >= 8 and beyond > 0.5 * there else 0
+        return (0.0, 0.0) if self.free >= self.WORDS else None
+
+    @staticmethod
+    def _beyond(rows, s, tilt, lean):
+        """(in how many directions the floor would be near, if it were tipped like that, in how many of them it sees farther)."""
+        (_, _, rz), (_, _, fz) = lidar.axes({"tilt": float(tilt), "lean": float(lean)})
+        a = (np.arange(BINS) + 0.5) * 2 * math.pi / BINS
+        down = -(np.sin(a) * rz + np.cos(a) * fz)
+        ends = np.where(down > 0.02, s.get("height", 0.45) / np.maximum(down, 0.02), 99.0)
+        there = (rows > 0) & (ends < 6.0)
+        return int(there.sum()), int((there & (rows > 1.25 * ends)).sum())
+
+    @staticmethod
+    def _line(a, r, s):
+        """(tilt, lean) from the places that stay: the longest straight line that lies as far away as the floor may be, or None."""
+        p, best = np.stack([r * np.sin(a), r * np.cos(a)], 1), None
+        few = max(1, len(p) // 40)
+        for i in range(0, len(p), few):
+            for j in range(i + 6, len(p), few):
+                d = p[j] - p[i]
+                long = math.hypot(*d)
+                if long < 0.4:
+                    continue
+                n = np.array([d[1], -d[0]]) / long
+                ok = abs((p - p[i]).dot(n)) < 0.03
+                if best is None or ok.sum() > best.sum():
+                    best = ok
+        if best is None or best.sum() < 10:
+            return None
+        q = p[best]
+        mid = q.mean(0)
+        n = np.linalg.svd(q - mid)[2][1]
+        far = float(mid.dot(n))
+        n, far = (n, far) if far > 0 else (-n, -far)
+        slope = s.get("height", 0.45) / max(far, 0.01)
+        # his own frame is close, and a line that far to one side is no floor below him
+        if not math.sin(math.radians(3)) < slope < math.sin(math.radians(lidar.TIPPED)) or np.ptp(q.dot(np.array([n[1], -n[0]]))) < 0.5 * far:
+            return None
+        return lidar.tipped(math.atan2(n[0], n[1]), slope)
+
+
 class Heading(object):
     """Whether the scanner sits turned on him as was said. feed() says by how much it is off (radians to the right), or None."""
 
@@ -319,9 +418,11 @@ class Rider(object):
         self._taken, self._taken_at, self._new = self.pose, -99.0, False
         self._log = collections.deque(maxlen=60)                # (when, pose)
         self.breaks, self._breaks, self.good = 0, 0, False
-        self.own, self.heading, self._sits = Own(), Heading(), None
+        self.own, self.heading, self.floor, self._sits = Own(), Heading(), Floor(), None
         self._last_key = None
         self.total = 0.0                                        # radians to the right that he has turned in all
+        self.tips = 0                                           # how often it was found to be tipped otherwise
+        self.odd, self._sums, self._doubt = 0, [0.0] * 4, None  # how often the motion sensor contradicted it; what it and the cameras saw; until when it isn't believed
         self.busy_ms, self.share = 0.0, 0.0
 
     def start(self):
@@ -348,7 +449,10 @@ class Rider(object):
         """Points from the axle, as if all had been measured at the end of the turn."""
         q = np.array(turn, float).reshape(-1, 2)
         a = np.radians((-q[:, 0] if s["flip"] else q[:, 0]) + s["turn"])
-        p = np.stack([q[:, 1] * np.sin(a) + s["right"], q[:, 1] * np.cos(a) + s["ahead"]], 1)
+        (rx, ry, rz), (_, fy, fz) = lidar.axes(s)
+        u, v = q[:, 1] * np.sin(a), q[:, 1] * np.cos(a)
+        up = u * rz + v * fz + s.get("height", 0.45)            # tipped, it also sees the floor and the ceiling. Those lines go where he goes
+        p = np.stack([u * rx + s["right"], u * ry + v * fy + s["ahead"]], 1)
         ago = (1.0 - q[:, 0] / 360.0) * period
         vx, vy, w = self.speed
         if abs(w) > 0.02 or math.hypot(vx, vy) > 0.02:
@@ -357,7 +461,7 @@ class Rider(object):
             p = np.stack([-vx * ago + p[:, 0] * c + p[:, 1] * n, -vy * ago - p[:, 0] * n + p[:, 1] * c], 1)
         front, back, side = simulator.shape()
         out = (np.abs(p[:, 0]) > side + 0.03) | (p[:, 1] < -back - 0.03) | (p[:, 1] > front + 0.03)
-        return Scan(p[out], (s["right"], s["ahead"]), (s["turn"], s["flip"]))
+        return Scan(p[out & (up > lidar.FLOOR_M) & (up < lidar.CEILING_M)], (s["right"], s["ahead"]), (s["turn"], s["flip"]))
 
     def _lose(self):
         with self._lock:
@@ -382,14 +486,19 @@ class Rider(object):
         period = dt / max(1, got[0] - self._number) if self._number is not None and 0 < dt < 2.0 else 0.1
         self._number, self._when = got[0], got[1]
         s = dict(self._setting())
-        sits = tuple(s[k] for k in ("turn", "ahead", "right", "flip"))
+        sits = tuple(s.get(k) for k in ("turn", "ahead", "right", "flip", "height", "tilt", "lean"))
         if sits != self._sits:
             self._sits, self.own = sits, Own()
             self.heading.clear()
+            self.floor.clear()
             self._lose()
         felt = self.gyro.turned(self.at, got[1]) if self.gyro is not None and self.at > 0 and 0 < got[1] - self.at < 1.0 else None
         if felt is not None:                                    # so he may also turn quickly or start with a jerk
             self.speed = self.speed[:2] + (felt / (got[1] - self.at),)
+        new = self.floor.feed(got[2], s, told, got[1], felt, self.gyro is not None and self.gyro.live())
+        if new is not None:
+            self._tip(s, *new)
+            return True
         whole = self._take_scan(got[2], min(0.25, period), s)
         scan = self.own.without(whole)
         if len(scan.pts) < LEAST:
@@ -416,6 +525,16 @@ class Rider(object):
         pose = add(base, res[0])
         pose = pose[0], pose[1], self.pose[2] + turned(pose[2] - self.pose[2])
         went = sub(self.pose, pose)
+        if felt is not None and abs(went[2] - felt) > ODD_H + 0.06 * abs(felt) * (1 + 1 / max(since, 0.05)):
+            # The shape of the room fits somewhere else, too. A turn that the motion sensor didn't feel wasn't one
+            self.odd += 1
+            with self._lock:
+                self.total += went[2]
+                self.breaks += 1
+                self.speed = (0.0, 0.0, 0.0)
+            self.gyro.compare(got[1], self.total)               # if it is the one that is wrong, that shows after a while
+            self._begin(scan, got[1])
+            return False
         off, _ = held(res[1])
         with self._lock:
             if since > 0:
@@ -470,12 +589,46 @@ class Rider(object):
         self._lose()
         self.changed(new, text)
 
+    def _tip(self, s, tilt, lean):
+        """The scanner is tipped otherwise than was said."""
+        def words(tilt, lean):
+            out = ["%g\u00b0 down toward his %s" % (abs(v), side) for v, side in ((tilt, "back" if tilt > 0 else "front"), (lean, "right" if lean > 0 else "left")) if abs(v) >= 0.5]
+            return " and ".join(out) or "level"
+        new = {"tilt": round(tilt, 1), "lean": round(lean, 1)}
+        text = "The laser scanner %s, not %s. He has put that right%s" % (
+            "sits " + words(**new) if words(**new) == "level" else "is tipped " + words(**new), words(s.get("tilt", 0.0), s.get("lean", 0.0)),
+            ", and no longer takes the line where it hits the floor for a wall." if words(**new) != "level" else ".")
+        print("[scans] " + text)
+        self.tips += 1
+        self.floor.clear()
+        self._lose()
+        self.changed(new, text)
+
     # ------------------------------------------------------------- for awareness.py
+
+    def contradicts(self, mine, seen):
+        """mine: what take() said. seen: the same by the cameras, or None. True while the scanner says that he stands though he is told to
+        move and the cameras see him do so. Then it measures something that goes with him, or the floor."""
+        told = self._told()
+        if not told or max(abs(told[0]), abs(told[1])) <= 6:
+            self._sums = [0.0] * 4
+        elif seen is not None:
+            s = self._sums = [0.97 * v for v in self._sums]
+            if seen[3] and mine[3]:
+                s[0], s[1] = s[0] + math.hypot(mine[0], mine[1]), s[1] + math.hypot(seen[0], seen[1])
+            s[2], s[3] = s[2] + abs(mine[2]), s[3] + abs(seen[2])
+            if s[1] > 0.25 and s[0] < 0.35 * s[1] or s[3] > 0.35 and s[2] < 0.35 * s[3]:
+                self._sums, self._doubt = [0.0] * 4, self._clock() + DOUBT_S
+                print("[scans] the laser scanner says that he stands, the cameras see him move: not used for %d s" % DOUBT_S)
+        return self.doubted()
+
+    def doubted(self):
+        return self._doubt is not None and self._clock() < self._doubt
 
     def live(self):
         """Whether it follows him now."""
         with self._lock:
-            return self.good and self._clock() - self.at < STALE_S
+            return self.good and not self.doubted() and self._clock() - self.at < STALE_S
 
     def waiting(self):
         """Nothing new since the last take(), but the next turn will tell what happened since then."""
@@ -527,7 +680,7 @@ class Rider(object):
         return math.degrees(self.speed[2])
 
     def state(self):
-        return {"follows": self.live(), "fits": round(100 * self.share), "ms": round(self.busy_ms)}
+        return {"follows": self.live(), "doubted": self.doubted(), "odd": self.odd, "fits": round(100 * self.share), "ms": round(self.busy_ms)}
 
 
 def of_scanner():

@@ -271,6 +271,11 @@ class RobotBase:
         self.seq = (self.seq + 1) & 0xFF
         return self._send(pkt)
 
+    def send_arm_down(self, percent):
+        """How hard the Xbox stick may push an arm down. The Mega keeps it and tells it in STAT; firmware before 14 skips it."""
+        v = clamp_int(percent, 10, 100)
+        return self._send(bytes(bytearray([SYNC0, 0x56, v, ~v & 0xFF])))
+
     def drive(self, forward=0.0, turn=0.0):
         """forward/turn in [-1.0, 1.0], mapped to signed chair X/Y. Arms stop.
 

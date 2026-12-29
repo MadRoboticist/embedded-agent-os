@@ -177,6 +177,8 @@ class Hands(object):
             return svc.resume()
         if kind == "stop":
             return svc.stop_all(by_controls=True)
+        if kind == "arm_power":
+            return svc.set_arm_power(data.get("up"), data.get("down"))
         if kind == "camera":
             return {"ok": True}
         if kind not in ("drive", "left_arm", "right_arm"):
@@ -200,7 +202,7 @@ class Hands(object):
                 return self._end(kind, lambda: svc.arms(seconds=0.05, **{side: 0}))
             if action not in ("shoulder_up", "shoulder_down"):
                 return {"ok": False, "error": "His arms only go up and down."}
-            res = svc.arms(seconds=HOLD_S, **{side: (1 if action == "shoulder_up" else -1) * (-1 if side == "left" else 1)})
+            res = svc.arms(seconds=HOLD_S, **{side: action[9:]})
         if res.get("ok"):
             self._held.add(kind)
         return res
@@ -227,7 +229,7 @@ def live():
                paused=bool(st.get("agent_paused")), wheels=bool(stat.get("connected")), blocked=(st.get("drive_blocked") if svc else "The robot base is turned off."),
                by={"joy": "the joystick", "xbox": "the Xbox controller"}.get(stat.get("source")) if stat.get("source") in ("joy", "xbox") else None,
                moving=bool(st.get("moving")), speed=int(round(100.0 * st.get("dial", 0) / robot_base.MAX_DIAL)), note=st.get("note") or "",
-               arms="up_down", cameras=[c for c, on in (("front", GATE.frame("front", 0) is not None), ("back", GATE.frame("back", 0) is not None)) if on],
+               arms="up_down", arm_up=st.get("arm_power"), arm_down=st.get("arm_down"), cameras=[c for c, on in (("front", GATE.frame("front", 0) is not None), ("back", GATE.frame("back", 0) is not None)) if on],
                doing=doing(), asleep=rest.asleep(), wifi=wifi.WIFI.where()[0], ip_address=wifi.WIFI.where()[1], way=[], mission=MISSION.words())
     if d is not None and f and d.state == "going":
         out["way"] = [[round(v, 2) for v in stitch.add(f[1], (p[0], p[1], 0.0))[:2]] for p in d.show()["way"]]
