@@ -149,7 +149,7 @@ check("no tab hides the Drive button", not re.search(r'#mapDriveBtn[^{]*\{[^}]*d
 check("full screen keeps E-stop", not re.search(r'body\.(full|driving)[^{]*(#estopBtn|#topBar)\s*[,{][^}]*display:\s*none', style) and "body.full #topBar { position: relative; z-index: 51; }" in style)
 check("opening, closing and turning it let go of the stick", "robotStopHold();" in srv.split("function mapDriveShow(on) {", 1)[1].split("\n}", 1)[0] and "addListener(function() { robotStopHold();" in srv)
 check("all cubes at once are under What the map shows", srv.index('id="mapShow"') < srv.index('id="mapCubes"') < srv.index('data-l="stands"') and srv.count('id="mapCubes"') == 1)
-check("full screen asks the browser for it only when a person wants that", "(big ? viewBars : viewWhole())" in srv and "'viewBars') === '1'" in srv)
+check("a button for full screen is at the top, on every tab", 'id="fullBtn"' in _topbar and not re.search(r"#fullBtn[^{]*\{[^}]*display:\s*none", style))
 check("the wait for an answer counts seconds", "waitTxt + ' ' + Math.round(" in srv)
 
 check("the floor camera or the expected view can stand beside the front and back cameras", "'+ Floor camera'" in srv and "'+ Expected'" in srv and 'id="camFloor"' in srv)

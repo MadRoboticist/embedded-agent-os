@@ -287,8 +287,13 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 /* Robot base: E-stop is in the top bar on every tab; the panel is under the status pills. */
 #estopBtn { background: #c62828; border-color: #ff8a80; color: #fff; font-weight: 700; padding: 6px 16px; }
 #robotArmBtn, #robotReleaseBtn { flex: 0 0 auto; margin-left: 6px; white-space: nowrap; }
+#fullBtn { flex: 0 0 auto; line-height: 0; padding: 7px 10px; }
+#fullBtn.on { background: #2b4a6b; }
+body.full #fullBtn { margin-left: auto; }
+@media (max-width: 420px) { #topBar #estopBtn { padding: 6px 12px; } #topBar #robotArmBtn, #topBar #robotReleaseBtn, #topBar #simBtn, #topBar #helpBtn, #topBar .exit { padding-left: 8px; padding-right: 8px; } }
+@media (max-width: 380px) { #topBar { gap: 3px; } #topBar button.mini { font-size: 12px; } #topBar #fullBtn { padding: 6px 7px; } #topBar #robotArmBtn, #topBar #robotReleaseBtn { margin-left: 4px; } }
 #barSay { display: none; position: absolute; left: 6px; right: 6px; top: 100%; z-index: 60; margin-top: 4px; padding: 8px 12px; border-radius: 8px; background: #4a1f26; border: 1px solid #ff8a80; color: #fff; font-size: 14px; }
-@media (max-width: 719px) { #topBar .topTitle { display: none; } #topBar { gap: 6px; } }
+@media (max-width: 719px) { #topBar .topTitle { display: none; } #topBar { gap: 5px; } }
 #estopBtn.latched { background: #fff; color: #c62828; }
 .stick { position: relative; width: 100%; max-width: 190px; aspect-ratio: 1; margin: 0 auto; border-radius: 50%; border: 2px solid #3b4754; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; box-sizing: border-box;
   background: linear-gradient(#2c3642, #2c3642) 50% 50% / 1px 84% no-repeat, linear-gradient(#2c3642, #2c3642) 50% 50% / 84% 1px no-repeat, #0d1014; }
@@ -502,7 +507,7 @@ body.help-open .wrap { display: none; }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div id="sleepBar"><span id="sleepText"></span><button class="mini good" id="wakeBtn" onclick="sleepSet(false)">Wake up</button></div>
-<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini good" id="robotArmBtn" onclick="robotArm()" disabled title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button><button class="mini" id="robotReleaseBtn" onclick="robotRelease()" style="display:none" title="The agent gives up control of the base">Release</button><span id="barSay" role="status"></span><button class="mini" id="simBtn" onclick="simGo()" title="A made-up Twisty in a made-up room. The real one is not affected">Sim</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
+<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini good" id="robotArmBtn" onclick="robotArm()" disabled title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button><button class="mini" id="robotReleaseBtn" onclick="robotRelease()" style="display:none" title="The agent gives up control of the base">Release</button><span id="barSay" role="status"></span><button class="mini" id="simBtn" onclick="simGo()" title="A made-up Twisty in a made-up room. The real one is not affected">Sim</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini" id="fullBtn" onclick="viewAll()" aria-pressed="false" aria-label="Full screen" title="The whole app in full screen"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg></button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
 <div id="help">
   <div class="row" style="margin:0 0 4px;"><strong style="font-size:16px; flex:1;">Commands</strong><button class="mini" onclick="helpToggle(false)">Close</button></div>
   <div class="small" id="helpIntro"></div>
@@ -882,7 +887,6 @@ body.help-open .wrap { display: none; }
         <span class="small" id="robotSugInfo"></span>
       </div>
       <div class="small" id="robotPull" style="display:none"></div>
-      <div class="robotSlide"><label class="small" style="flex:1 1 auto"><input type="checkbox" id="viewBars" onchange="viewBarsSet(this.checked)" style="width:auto; height:auto; vertical-align:middle"> Hide the browser’s bars while driving</label><button type="button" class="q" aria-label="What is this?" data-h="Gives the picture more room in full screen. The browser then shows a white notice at the bottom for a few seconds each time, which can’t be turned off. Only for this phone or computer.">?</button></div>
 <div class="subhead">Arms <button type="button" class="q" aria-label="What is this?" data-h="How strongly the arms move. Down is lower, because the weight of the arm helps. Used by the arm buttons, Robolink, chat commands and the Xbox stick.">?</button></div>
 <div class="robotSlide">
         <label class="small" for="robotArmPower">Arms up <span id="robotArmPct">50%</span></label>
@@ -1115,21 +1119,28 @@ function viewFloorRun(on) {
 }
 function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
 // Over the whole page: what it shows then, or null. It stays the same when the phone is turned.
-var viewFull = null, viewAsked = false, viewBars = false, viewPushed = false;     // viewBars: hide the browser's own bars, too. It then lays a notice over the page that no page can turn off
-try { viewBars = localStorage.getItem('viewBars') === '1'; } catch (e) {}
+var viewFull = null, viewAsked = false, viewPushed = false;
+// The browser's own full screen, for the whole app: by the button at the top (viewApp, then it stays when the picture is made small again), or as long as the
+// picture is large. The browser lays a notice over the page for a moment each time it begins, which no page can turn off.
+var viewApp = false;
+function viewAsk(on) {
+  var d = document.documentElement, ask = on ? d.requestFullscreen || d.webkitRequestFullscreen : document.exitFullscreen || document.webkitExitFullscreen;
+  if (!ask || on === !!viewWhole()) return;
+  try {       // an iPhone can't, and the picture covers the page all the same
+    var p = ask.call(on ? d : document);
+    if (p && p.catch) p.catch(function() {});
+  } catch (e) {}
+}
+function viewAll() { viewApp = !viewWhole(); viewAsk(viewApp); }
 function viewGrow(on) {
-  var d = document.documentElement, body = document.body, big = on === undefined ? viewFull === null : on;
+  var body = document.body, big = on === undefined ? viewFull === null : on;
   if (big === (viewFull !== null)) return;
   if (!big) mapDriveShow(false);
   viewFull = big ? viewIs() : null;
   body.classList.toggle('full', big);
   document.getElementById('viewBig').innerHTML = big ? '&#x2921;' : '&#x2922;';
   document.getElementById('viewBig').setAttribute('aria-label', big ? 'Back to the page' : 'Full screen');
-  var ask = big ? d.requestFullscreen || d.webkitRequestFullscreen : document.exitFullscreen || document.webkitExitFullscreen;
-  try {       // an iPhone can't, and the picture covers the page all the same
-    var p = ask && (big ? viewBars : viewWhole()) && ask.call(big ? d : document);
-    if (p && p.catch) p.catch(function() {});
-  } catch (e) {}
+  if (big || !viewApp) viewAsk(big);
   // The phone's Back closes it, and doesn't leave the page
   if (big && !viewPushed) { viewPushed = true; history.pushState({full: 1}, ''); }
   else if (!big && viewPushed) { viewPushed = false; history.back(); }
@@ -1137,10 +1148,14 @@ function viewGrow(on) {
   viewFit();
 }
 window.addEventListener('popstate', function() { if (viewPushed) { viewPushed = false; viewGrow(false); } });
-function viewBarsSet(on) { viewBars = on; try { localStorage.setItem('viewBars', on ? '1' : '0'); } catch (e) {} }
 function viewWhole() { return document.fullscreenElement || document.webkitFullscreenElement; }
 ['fullscreenchange', 'webkitfullscreenchange'].forEach(function(n) {
-  document.addEventListener(n, function() { if (viewWhole()) viewAsked = true; else if (viewAsked) { viewAsked = false; viewGrow(false); } });       // the phone's own way back
+  document.addEventListener(n, function() {
+    var is = !!viewWhole(), b = document.getElementById('fullBtn');
+    b.classList.toggle('on', is); b.setAttribute('aria-pressed', is ? 'true' : 'false'); b.title = is ? 'End full screen' : 'The whole app in full screen';
+    if (is) viewAsked = true;
+    else if (viewAsked) { viewAsked = viewApp = false; viewGrow(false); }       // the phone's own way back
+  });
 });
 // Between the bar with the E-stop and the tabs, and a camera picture as large as fits there.
 function viewFit() {
@@ -6170,7 +6185,7 @@ function mapShaped() {
 function mapBoxes() { return mapLayer('boxes') || !mapShaped(); }
 var MAP_CUBES = ['stands', 'laser', 'near'];
 function mapCubesOn() { return MAP_CUBES.some(mapLayer); }
-document.getElementById('viewBars').checked = viewBars;
+if (!document.documentElement.requestFullscreen && !document.documentElement.webkitRequestFullscreen) document.getElementById('fullBtn').style.display = 'none';
 function mapShow() { var all = document.getElementById('mapCubes'); all.checked = mapCubesOn(); all.indeterminate = all.checked && !MAP_CUBES.every(mapLayer); [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) { i.checked = mapLayer(i.getAttribute('data-l')); }); }
 (function() {
   try { mapLayers = JSON.parse(localStorage.getItem('mapLayers')) || {}; } catch (e) {}
