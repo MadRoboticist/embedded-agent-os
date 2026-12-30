@@ -1906,7 +1906,7 @@ function refresh() {
   if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     pageCheck(s.page);
-    unsentShow();
+    if (s.active_conversation_id != null) unsentShow();     // else it is update.py that answers
     syncConversation(s);
     drawWaiting(s.chat_waiting || []);
     trainingPageLoad();
@@ -1987,7 +1987,7 @@ function send(target, voiceWhat) {
   fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({message: t, heard: heard, turn: turn, ask_api: askApi, provider: askApi ? apiSel.provider : null, index: manualIndex || null,
       conversation_id: sendConv || null})})
-    .then(function(r){ return r.json(); })
+    .then(function(r){ if (r.status >= 500) throw new Error(r.status); return r.json(); })      // an update runs, or the way through Robolink leads nowhere
     .then(function(res) {
       if (over) return;
       if (res.canceled) { takeBack(); return; }
@@ -2056,6 +2056,7 @@ function unsentShow() {
   unsentBusy = true;
   unsentSet(list.slice(1));
   postJSON('/api/chat', {message: m.message, heard: m.heard, turn: m.turn, conversation_id: m.conversation_id, missed: true, ago: (Date.now() - m.at) / 1000})
+    .then(function(res) { if (!res || !res.ok) throw 0; })
     .then(function() { unsentBusy = false; refresh(); }, function() { unsentBusy = false; unsentSet([m].concat(unsentGet())); });
 }
 function pollLearnJob(jobId, note) {

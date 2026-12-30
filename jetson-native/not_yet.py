@@ -44,6 +44,8 @@ FINISH_S = 5.0          # so long the agent waits at most for the end of what he
 MOST = 3                # sentences that are kept
 FILE = os.path.join("/dev/shm", "twisty-early-%d.json" % os.getuid())       # in memory. From this program to the agent
 
+EARLY = "X-Not-Yet"
+
 _said = [None]
 
 
@@ -227,6 +229,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header(EARLY, "1")            # robolink_door.py sees by it that the agent isn't there yet
         self.end_headers()
         self.wfile.write(body)
 
