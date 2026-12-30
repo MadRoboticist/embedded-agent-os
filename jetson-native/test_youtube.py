@@ -194,7 +194,8 @@ c = calls()[-1]
 check("what is typed is only ever a search", c[-2] == "--" and c[-1].startswith("ytsearch10:bohemian") and "--ignore-config" in c and not any("cookies" in x for x in c), c)
 check("a link finds that one", [x["yt"] for x in m.search("youtube", "https://www.youtube.com/watch?list=abc&v=dQw4w9WgXcQ&t=3")] == ["dQw4w9WgXcQ"])
 check("links", [youtube.link_id(t) for t in ("youtu.be/queenqueen1?si=x", "https://music.youtube.com/watch?v=queenqueen1", "https://evil.com/youtu.be/queenqueen1", "https://youtube.com/watch?v=short", "queenqueen1")] == ["queenqueen1", "queenqueen1", "", "", ""])
-check("a wish for a sign-in is told", "sign in" in refused(lambda: m.search("youtube", "refuse")) and "cookies" not in refused(lambda: m.search("youtube", "refuse")))
+check("a wish for a sign-in is told", "sign in" in youtube._why(b"ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm your age. Use --cookies"))
+check("a refusal is told in his words", "for a bot" in refused(lambda: m.search("youtube", "refuse")) and "cookies" not in refused(lambda: m.search("youtube", "refuse")))
 
 # ---- playing
 plays = lambda: sum("-o" in x for x in calls())

@@ -88,6 +88,8 @@ def _why(err):
     lines = [l for l in err.decode("utf-8", "replace").splitlines() if l.strip()]
     text = next((l for l in reversed(lines) if l.startswith("ERROR:")), lines[-1] if lines else "it gave no reason")
     text = re.sub(r"^ERROR:\s*(?:\[[^\]]*\]\s*)?(?:[\w-]{11}:\s*)?", "", text)
+    if re.search(r"not a bot", text, re.I):
+        return "YouTube takes him for a bot now and refuses. It may work again later"
     if re.search(r"sign in|log ?in|cookies", text, re.I):
         return "YouTube wants somebody to sign in for that, so he can't play it"
     if re.search(r"resolve|timed out|unreachable|connection|tunnel|proxy", text, re.I):
