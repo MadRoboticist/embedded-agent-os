@@ -4,7 +4,9 @@ A small server stands in for the services, and small programs for ffmpeg and the
 import http.server
 import json
 import os
+import re
 import shutil
+import socket
 import socketserver
 import stat
 import subprocess
@@ -17,6 +19,7 @@ import urllib.parse
 TMP = tempfile.mkdtemp()
 os.environ["AGENT_WEIGHTS_ROOT"] = TMP
 os.environ.pop("AGENT_SIM_FROM", None)
+import chat_turns
 import music
 import music_find
 import robot_language
@@ -67,7 +70,8 @@ with open(FF, "w") as f:
 import sys
 a = sys.argv
 open(%r, "a").write(" ".join(a) + "\\n")
-sys.stdin.buffer.read(6)
+if sys.stdin.buffer.read(6) == b"NOTHIN":
+    sys.exit(1)
 rate, at = int(a[a.index("-ar") + 1]), float(a[a.index("-ss") + 1]) if "-ss" in a else 0
 try:
     sys.stdout.buffer.write(b"\\x00\\x40" * int((4 - at) * rate * 2))
@@ -79,6 +83,7 @@ SPEAKER = "import sys,time\nwhile True:\n b=sys.stdin.buffer.read(9600)\n if not
 player = lambda device, rate, channels=1: subprocess.Popen([sys.executable, "-c", SPEAKER], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 asked = []
+FLOYD = [("Pink Floyd", "/gone"), ("Pink Floyd Silent", "/sound/silent"), ("Only Pink Floyd", "/sound/floyd")]
 
 
 class Web(http.server.BaseHTTPRequestHandler):
@@ -90,7 +95,10 @@ class Web(http.server.BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(args)
         asked.append((path, q, self.headers.get("User-Agent")))
         me = "http://127.0.0.1:%d" % PORT
-        if path == "/json/stations/search":
+        name = (q.get("name") or q.get("tag") or [""])[0].lower()
+        if path == "/json/stations/search" and "floyd" in name:
+            got = [] if "tag" in q else [{"name": n, "url_resolved": me + u, "clickcount": 9 - i} for i, (n, u) in enumerate(FLOYD)]
+        elif path == "/json/stations/search":
             got = [{"name": "Jazz  <One>", "url_resolved": me + "/sound/a", "clickcount": 5, "bitrate": 128, "countrycode": "US"}, {"name": "HLS Jazz", "url_resolved": me + "/x.m3u8", "hls": 1, "clickcount": 99},
                    {"name": "Smooth", "url_resolved": me + "/sound/b", "clickcount": 9}, {"name": "Twin", "url_resolved": me + "/sound/a", "clickcount": 1}] if "jazz" in (q.get("tag") or q["name"])[0].lower() else []
         elif path == "/v1/tracks/search":
@@ -102,11 +110,16 @@ class Web(http.server.BaseHTTPRequestHandler):
         elif path == "/metadata/gd77":
             got = {"metadata": {"creator": "Grateful Dead"}, "files": [{"name": "02 b_vbr.mp3", "title": "Two", "length": "4:05"}, {"name": "01 a.mp3", "title": "One", "length": "245.3"}, {"name": "01 a_64kb.mp3", "title": "small"},
                                                                        {"name": "01 a.flac"}, {"name": "x.mp3", "private": "true"}]}
+        elif path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "https" + me[4:] + "/sound/a")
+            self.end_headers()
+            return
         elif path.startswith(("/sound/", "/v1/tracks/", "/download/")):
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg")
             self.end_headers()
-            self.wfile.write(b"x" * 100)
+            self.wfile.write(b"NOTHING" if path.endswith("silent") else b"x" * 100)
             return
         else:
             self.send_error(404)
@@ -183,6 +196,38 @@ m.act({"do": "newlist", "name": "Party", "id": next(iter(m.songs))})
 check("a playlist, by its name", say("play the playlist party") == say("play my party playlist") == say("play party") == "Playing the playlist Party.")
 check("one he doesn't have", "no playlist" in say("play the playlist opera"))
 check("nothing found, and nothing else played for it", "found nothing" in say("play zzz qqq vvv") and m.songs[m.now]["name"] == "Smooth", m.note)
+
+# ---- stations that don't answer
+check("the next station, and he says which", say("play some pink floyd") == "Playing Only Pink Floyd, from internet radio." and m.songs[m.now]["url"].endswith("/sound/floyd"), m.now)
+check("a song's name doesn't end at a dead station either", say("play pink floyd radio") == "Playing Only Pink Floyd, from internet radio.")
+m.stop()
+FLOYD[2:] = []
+got = say("play some pink floyd")
+check("none works: he says so, and plays nothing", got == "I found 2 stations or songs for pink floyd, but none of them plays right now." and not m.playing, got)
+FLOYD[1:] = []
+got = say("play some pink floyd")
+check("one that doesn't", got == "I found something for pink floyd, but it doesn't play right now." and not m.playing, got)
+m.act({"do": "found", "how": "play", "item": {"src": "radio", "name": "Pink Floyd", "url": base + "/gone", "seconds": 0}})
+check("on the page: in plain words", wait(lambda: m.note == "Pink Floyd: It doesn't play: it isn't there any more"), m.note)
+for url in ("https" + base[4:] + "/sound/a", base + "/moved"):
+    r_ = music.open_link(url)
+    check("a link that says https for a server without it, or leads to one", r_.read(1) == b"x", url)
+    r_.close()
+plain = [music_find.plain(e) for e in (OSError("[SSL: CERTIFICATE_VERIFY_FAILED] (_ssl.c:852)"), socket.timeout("timed out"), OSError("[Errno -2] Name or service not known"), ConnectionResetError(104, "reset"))]
+check("no codes in what he says", len(set(plain)) == 4 and not any(re.search(r"[\[<_]|\d", t) for t in plain), plain)
+real = m._answers
+m._answers = lambda item, tried: m.stop() or real(item, tried)
+FLOYD[:] = [("Only Pink Floyd", "/sound/floyd")]
+check("a stop while he looks counts", say("play some pink floyd") == "OK, no music." and not m.playing)
+m._answers = real
+turn = chat_turns.begin("play some pink floyd")
+turn.cancel()
+try:
+    say("play some pink floyd")
+    check("never mind", False)
+except chat_turns.Canceled:
+    check("never mind", not m.playing)
+chat_turns.end(turn)
 his.speaker = None
 check("no speaker", "speaker" in say("play some jazz"))
 m.close()
