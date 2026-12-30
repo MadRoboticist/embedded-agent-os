@@ -55,6 +55,9 @@ MIN_FIRMWARE = 4
 ARMS_PATH = os.path.join(simulator.ROOT, "arms.json")
 LOG_MAX = 200000
 WAKE_FIRMWARE = 12
+STILL_FIRMWARE = 15         # before it, the Mega took an Xbox stick that rests off center, or a stuck button, for use without end
+XBOX_BUTTONS = ("A", "B", "X", "Y", "LB", "RB", "View", "Share", "Menu", "Guide", "the left stick's button", "the right stick's button",
+                "up on the D-pad", "down on the D-pad", "left on the D-pad", "right on the D-pad")
 HOLD_GAIN = 1.0             # stick for each radian off course while a plan drives straight, at the highest speed setting
 HOLD_MOST = 0.3             # and at most, also of what is added against his pull
 STEER_S = 0.4             # a steering command of drive_to lives this long
@@ -69,6 +72,20 @@ def _env_int(name, default, lo, hi):
         return robot_base.clamp_int(os.environ.get(name, default), lo, hi)
     except (TypeError, ValueError):
         return default
+
+
+def xbox_in_use(stat):
+    """What the Mega takes for use of the Xbox right now, in words, or None. The same limits as in Twisty.ino."""
+    old, found = int(stat.get("fw") or 0) < STILL_FIRMWARE, []
+    for stick, axes in (("left", ("lh", "lv")), ("right", ("rh", "rv"))):
+        v = max((int(stat.get(a, 128)) for a in axes), key=lambda n: abs(n - 128))
+        drive = stick == "left"
+        if (abs(v * 200 / 255.0 - 100) >= 11 if drive else abs(2 * v - 255) >= 20) if old else abs(v - 128) > 32:
+            found.append("the %s stick is %d%% off center" % (stick, round(abs(v - 128) / 1.28)))
+    if old:
+        found += ["the %s trigger is pressed" % name for name, key in (("left", "lt"), ("right", "rt")) if int(stat.get(key) or 0) > 10]
+        found += ["%s is pressed" % name for n, name in enumerate(XBOX_BUTTONS) if int(stat.get("btns") or 0) >> n & 1]
+    return " and ".join(found) or None
 
 
 def _span(seconds):
@@ -821,8 +838,12 @@ class RobotService(object):
             if self._token == token:
                 self._release("Could not take control")
             if self._flag("xbox"):
-                return {"ok": False, "error": "Refused: someone is using the Xbox controller. "
-                                              "Leave it alone for 2 seconds, then try again."}
+                what, old = xbox_in_use(self._stat), int(self._stat.get("fw") or 0) < STILL_FIRMWARE
+                if what and old:
+                    return {"ok": False, "error": "Refused: the Mega takes the Xbox controller as in use, because %s. If nobody touches it, "
+                                                  "the Mega needs firmware %d, which goes by movement." % (what, STILL_FIRMWARE)}
+                return {"ok": False, "error": "Refused: %s. Leave it alone for 2 seconds, then try again." % (
+                    "someone is using the Xbox controller, " + what if what else "someone is using the Xbox controller, or it has just connected")}
         return {"ok": False, "error": "The Mega did not grant control. Check that all sticks are centered."}
 
     def clear_by_voice(self):
