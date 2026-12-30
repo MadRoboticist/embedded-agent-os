@@ -50,6 +50,7 @@ IDLE_S = 0.35
 LEAP_M = 0.12                       # metres: more than that and what he can drive meanwhile is no move of his
 COAST_S = 1.5                       # so long after the last push ahead or back he may still roll
 SLIDE_M = 0.3, 0.1                  # metres, and for each radian that he turns: so far he may get while he isn't told to go anywhere
+FAIR_H, FAIR = 0.35, 0.12        # after so many radians the two are compared as a whole, and by so much of it they may differ
 ODD_H, DOUBT_S = 0.035, 30.0    # radians that it and the motion sensor may differ between two turns; how long it isn't believed
 
 
@@ -443,6 +444,8 @@ class Rider(object):
         self.own, self.heading, self.floor, self._sits = Own(), Heading(), Floor(), None
         self._last_key = None
         self.total = 0.0                                        # radians to the right that he has turned in all
+        self.seen, self.unfair = 0.0, 0                         # radians in all by itself alone, which the motion sensor is compared with
+        self._sum, self._spin = [0.0, 0.0], 0.0
         self.tips = 0                                           # how often it was found to be tipped otherwise
         self.odd, self._sums, self._doubt = 0, [0.0] * 4, None  # how often the motion sensor contradicted it; what it and the cameras saw; until when it isn't believed
         self.busy_ms, self.share = 0.0, 0.0
@@ -486,7 +489,7 @@ class Rider(object):
             p = np.stack([-vx * ago + p[:, 0] * c + p[:, 1] * n, -vy * ago - p[:, 0] * n + p[:, 1] * c], 1)
         front, back, side = simulator.shape()
         out = (np.abs(p[:, 0]) > side + 0.03) | (p[:, 1] < -back - 0.03) | (p[:, 1] > front + 0.03)
-        return Scan(p[out & (up > lidar.FLOOR_M) & (up < lidar.CEILING_M)], (s["right"], s["ahead"]), (s["turn"], s["flip"]))
+        return Scan(p[out & (up > lidar.lowest(q[:, 1], up, s.get("height", 0.45))) & (up < lidar.CEILING_M)], (s["right"], s["ahead"]), (s["turn"], s["flip"]))
 
     def _lose(self):
         with self._lock:
@@ -510,6 +513,7 @@ class Rider(object):
         dt = got[1] - self._when
         period = dt / max(1, got[0] - self._number) if self._number is not None and 0 < dt < 2.0 else 0.1
         self._number, self._when = got[0], got[1]
+        self._spin = self.speed[2] or (self._spin if pushed else 0.0)
         s = dict(self._setting())
         sits = tuple(s.get(k) for k in ("turn", "ahead", "right", "flip", "height", "tilt", "lean"))
         if sits != self._sits:
@@ -520,6 +524,8 @@ class Rider(object):
         felt = self.gyro.turned(self.at, got[1]) if self.gyro is not None and self.at > 0 and 0 < got[1] - self.at < 1.0 else None
         if felt is not None:                                    # so he may also turn quickly or start with a jerk
             self.speed = self.speed[:2] + (felt / (got[1] - self.at),)
+        elif self._key is None and pushed and 0 < got[1] - self.at < 1.0:
+            self.speed = 0.0, 0.0, self._spin                   # lost for a moment: he still turns, and this scan is as skewed by that as the others
         new = self.floor.feed(got[2], s, told, got[1], felt, self.gyro is not None and self.gyro.live())
         if new is not None:
             self._tip(s, *new)
@@ -533,6 +539,8 @@ class Rider(object):
         with self._lock:
             key, base = self._key, self._key_pose
         if key is None:
+            if since < 1.0:
+                self._bridge(felt, since)
             self._begin(scan, got[1])
             return False
         k = min(since, 0.5)
@@ -545,6 +553,7 @@ class Rider(object):
             key, base = (old, at) if res else (key, base)
         if res is None:
             self._lose()
+            self._bridge(felt, since)
             self._begin(scan, got[1])
             return False
         pose = add(base, res[0])
@@ -553,11 +562,12 @@ class Rider(object):
         if felt is not None and abs(went[2] - felt) > ODD_H + 0.06 * abs(felt) * (1 + 1 / max(since, 0.05)):
             # The shape of the room fits somewhere else, too. A turn that the motion sensor didn't feel wasn't one
             self.odd += 1
+            self.seen += went[2]
             with self._lock:
-                self.total += went[2]
                 self.breaks += 1
                 self.speed = (0.0, 0.0, 0.0)
-            self.gyro.compare(got[1], self.total)               # if it is the one that is wrong, that shows after a while
+            self._bridge(felt, since)
+            self.gyro.compare(got[1], self.seen)                # if it is the one that is wrong, that shows after a while
             self._begin(scan, got[1])
             return False
         go = self._goes(told, got[1])
@@ -567,6 +577,10 @@ class Rider(object):
             with self._lock:
                 self.breaks += 1
                 self.speed = (0.0, 0.0, 0.0)
+            self._bridge(felt, since)
+            self._begin(scan, got[1])
+            return False
+        if felt is not None and not self._fair(felt, went[2]):
             self._begin(scan, got[1])
             return False
         off, _ = held(res[1])
@@ -575,6 +589,7 @@ class Rider(object):
             if since > 0:
                 self.speed = tuple(v / since for v in went) if max(math.hypot(went[0], went[1]), abs(went[2])) > 0.003 else (0.0, 0.0, 0.0)
             self.total += went[2]
+            self.seen += went[2]
             self.pose, self.scan, self.at, self.share = pose, scan, got[1], res[2]
             self._way, self.good, self._new, self._misses = off < WEAK_M, True, True, 0
             self._slid = slid
@@ -584,7 +599,7 @@ class Rider(object):
             self.clean = Scan(scan.pts[votes.twice(scan.pts, pose, [(old[0].pts, old[1])])], scan.eye, scan.sits) if old else scan
         self.own.feed(whole, pose[2])
         if self.gyro is not None:
-            self.gyro.compare(got[1], self.total)
+            self.gyro.compare(got[1], self.seen)
         d = sub(self._mark[1], pose)
         still = told and self._mark[0] and all(a * b >= 0 for a, b in zip(told[:2], self._mark[0]))
         if not still:
@@ -604,6 +619,31 @@ class Rider(object):
                 self._last_key, self._key, self._key_pose = (key, base), scan, pose
         self.busy_ms += 0.1 * ((time.monotonic() - begun) * 1000 - self.busy_ms)
         return True
+
+    def _bridge(self, felt, since):
+        """It lost its hold for a moment. He went on turning meanwhile: as the motion sensor felt, else as fast as he did until then. Left out,
+        a slow round with many such moments came out a fifth too short."""
+        with self._lock:
+            self.total += felt if felt is not None else self._spin * since if since < 1.0 else 0.0
+
+    def _fair(self, felt, saw):
+        """Whether it has seen him turn as far as he felt, over a longer piece. From one scan to the next a line that goes along with him, like the floor,
+        holds it back only a little. False: it is fooled, and what it missed is put right."""
+        self._sum = [a + b for a, b in zip(self._sum, (felt, saw))]
+        a, b = self._sum
+        if max(abs(a), abs(b)) < FAIR_H:
+            return True
+        self._sum = [0.0, 0.0]
+        if abs(a - b) < FAIR * max(abs(a), abs(b)):
+            return True
+        self.unfair += 1
+        self.seen += saw
+        with self._lock:
+            self.total += a - b + saw
+            self.breaks += 1
+            self.speed = (0.0, 0.0, 0.0)
+        self.gyro.compare(self._when, self.seen)
+        return False
 
     def _goes(self, told, now):
         """Whether his wheels may take him somewhere: he is told to go ahead or back, or was a moment ago, or that is unknown."""

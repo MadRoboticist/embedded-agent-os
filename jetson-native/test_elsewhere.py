@@ -28,6 +28,9 @@ class Map(object):
     def find(self, v):
         return self.says
 
+    def facing(self, v, pose):
+        return None
+
     def take_out(self, odd):
         self.out = set(odd)
 

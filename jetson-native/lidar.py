@@ -35,6 +35,7 @@ STOP, SCAN, INFO, HEALTH, SET_PWM, BOARD = 0x25, 0x20, 0x50, 0x52, 0xF0, 0xFF
 
 
 FLOOR_M, CEILING_M = 0.10, 2.1  # what is lower or higher than this isn't used: a scanner that is tipped sees the floor on one side, the ceiling on the other
+SLOPE = 0.045                   # so much higher a metre away the floor may lie than thought: it slopes, and he leans on his springs
 TIPPED = 40.0                   # degrees at most
 
 
@@ -43,6 +44,12 @@ def axes(s):
     his back, "lean": down to his right."""
     t, l = math.radians(s.get("tilt", 0.0)), math.radians(s.get("lean", 0.0))
     return (math.cos(l), math.sin(l) * math.sin(t), -math.sin(l) * math.cos(t)), (0.0, math.cos(t), math.sin(t))
+
+
+def lowest(far, up, height):
+    """What a point must be higher than, not to be the floor. far: metres from the scanner. Numbers or arrays. Only a beam that clearly goes down
+    meets the floor, and the farther away, the less is known how high that lies there. Near him it stays exact."""
+    return FLOOR_M + SLOPE * far * (height - up > 0.06 * far)
 
 
 def tipped(angle, slope):
@@ -279,7 +286,7 @@ class Lidar(object):
             if self._known[0] == key:
                 return self._known[1]
         all_, (front, back, side) = self._placed(turn, s), simulator.shape()
-        yes = [FLOOR_M < z < CEILING_M and not (abs(x) <= side and -back <= y <= front) for x, y, z in all_]
+        yes = [lowest(q[1], z, s["height"]) < z < CEILING_M and not (abs(x) <= side and -back <= y <= front) for (x, y, z), q in zip(all_, turn)]
         if votes.np is not None and before and any(yes):
             np = votes.np
             again = votes.twice(np.array([p[:2] for p, y in zip(all_, yes) if y]), then, [(np.array(self._placed(t, s)).reshape(-1, 3)[:, :2], h) for t, _, h in before]).tolist()

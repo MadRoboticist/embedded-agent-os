@@ -183,6 +183,33 @@ for n, h in enumerate((0, 0, .09, .18, .18)):
     turn[0] = n + 1, now[0], scan((0, 0, h), GARAGE, SITS)
     r.step()
 check("a turn that the motion sensor didn't feel isn't believed, but counted against it", r.odd == 2 and r.gyro.heard >= 3, (r.odd, r.gyro.heard))
+
+
+class Feels(Felt):
+    """One that feels a turn of 0.3 rad a second."""
+    turned = staticmethod(lambda a, b: 0.3 * (b - a))
+
+
+def spun(gyro, pose, holes=0, s=SITS):
+    """How far he turned in 10 s at 0.3 rad a second: (rider, by its count). pose(h): where the scanner has him then. Every so many turns next to nothing comes back."""
+    r = scans.Rider(lambda: turn[0], lambda: s, lambda: (0, 30, 0), lambda: now[0], gyro=gyro)
+    for n in range(101):
+        now[0] += .1
+        got = scan(pose(.03 * n), GARAGE, s, moves=(0, 0, .3), period=.1)
+        turn[0] = n + 1, now[0], [(q[0], 0.1) for q in got] if holes and n % holes == holes - 1 else got
+        r.step()
+    return r, r.total
+
+
+for name, g in (("with", Feels()), ("without", None)):
+    r, h = spun(g, lambda h: (0, 0, h), 4)
+    check("a scanner that loses him again and again leaves no piece of the turn out, %s motion sensor" % name, r.breaks > 15 and abs(h - 3.0) < 0.12, (r.breaks, h))
+r, h = spun(Feels(), lambda h: (0, 0, .5 * h))
+check("one that is held back by something that goes along with him is put right by the motion sensor", r.unfair >= 2 and abs(h - 3.0) < 0.36, (r.unfair, h))
+r, h = spun(Feels(), lambda h: (0, 0, h))
+check("and one that is right is left alone", r.unfair == 0 and r.breaks <= 1 and abs(h - 3.0) < 0.03, (r.unfair, r.breaks, h))
+import lidar
+check("floor that slopes is no wall, low things close by and all in a level beam are there", 0.2 < lidar.lowest(3.0, 0.2, 0.45) and 0.16 > lidar.lowest(0.6, 0.16, 0.45) and lidar.lowest(6.0, 0.4, 0.45) == lidar.FLOOR_M)
 # It falls behind and the motion sensor answers instead. What that told isn't told again when it is back
 class Spin(object):
     """A motion sensor for somebody who turns 0.5 rad a second."""

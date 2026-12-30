@@ -120,6 +120,27 @@ if __name__ == "__main__":
         check("an empty field is what he found again", creep.gears()["turn"] == .4 and creep.gears()["forward"] == .3 and not creep.known()["clear"], creep.table())
         creep.forget_hand()
         check("and all of it", creep.known() == creep.found() and creep.gears()["least"]["forward"] == .15 and abs(creep.gears()["forward"] - .35) < 1e-6, creep.table())
+        # Without a motion sensor: the laser scanner follows the floor, which goes along with him, and tells half of the turn
+        class Half(object):
+            total, breaks = 0.0, 0
+            live = staticmethod(lambda: True)
+
+        class Eye(object):
+            total, blind, _pts = 0.0, False, []
+
+            def feed(self, shot):
+                return True
+
+        for share, name in ((0.5, "a scanner that sees half of the turn isn't believed when a camera saw all of it"), (1.0, "one that sees all of it is")):
+            clock, ride = [100.0], Half()
+            se = creep.Senses([("front", lambda: None, {"fov": 60})], ride, lambda: clock[0])
+            se.eyes[0][2] = Eye()
+            for _ in range(300):
+                clock[0] += 0.1
+                se.eyes[0][2].total += 1.0
+                ride.total += share * math.radians(1.0)
+                se.feed()
+            check(name, abs(se.total - 300) < 14 and se.by == ("front" if share < 1 else "laser"), (se.total, se.by))
         print("RESULT %d passed, %d failed" % (good, bad))
         sys.exit(1 if bad else 0)
 

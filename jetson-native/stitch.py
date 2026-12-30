@@ -1048,6 +1048,23 @@ class Stitch(object):
                 return None
         return best
 
+    def facing(self, v, pose, far=0.5):
+        """Which way he looks, if he stands about where he believes: by what the same camera saw from here in any direction. No distances are needed, which
+        he often doesn't have of what is far away. (pose, how many landmarks agree) or None."""
+        with self.lock:
+            views = [a for a in self.views if which(a) == which(v) and math.hypot(a.pose[0] - pose[0], a.pose[1] - pose[1]) < far]
+        found = []
+        for a in views:
+            got = self.spun(a, v)
+            if got and got[1] >= ALIKE:
+                found.append((turned(a.pose[2] + got[0]), got[1]))
+        if not found:
+            return None
+        h, n = max(found, key=lambda f: f[1])
+        if any(m > 0.7 * n and abs(turned(g - h)) > 0.35 for g, m in found):
+            return None                         # looks alike in two directions
+        return (pose[0], pose[1], h), n
+
     def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None, spot=(), sure=False):
         """Put a view on the map. pose: where he believes it was taken. odo: the same by his moves alone, and how far off those
         have become by now, so that the way between two views is known apart from the landmarks. spot: numbers of views from the
@@ -1065,6 +1082,10 @@ class Stitch(object):
                 if link[1][2, 2] > 0.04 ** -2:
                     pose = add(a.pose, link[0])
         lasers = self.by_scans(v.scan, pose, err, herr)
+        if spins and max(s[2] for s in spins) >= ALIKE:
+            # How far he turned on the spot two photos know: everything in them has moved alike. A scanner that says otherwise follows something that goes
+            # along with him, like the line where it meets the floor
+            lasers = [l for l in lasers if abs(turned(add(l[0].pose, l[1][0])[2] - pose[2])) < 0.12]
         if lasers:
             pose = add(lasers[0][0].pose, lasers[0][1][0])
             err, herr = min(err, 0.05), min(herr, 0.02)

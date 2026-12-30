@@ -52,8 +52,13 @@ class Scanner(object):
     def change(self, new):
         self.set = dict(self.set, **new)
 
-    dots, places = lidar.Lidar.dots, getattr(lidar.Lidar, "places", None)
-    _lock, _at, _turn = threading.Lock(), 0.0, []
+    dots, places = lidar.Lidar.dots, lidar.Lidar.places
+
+    def beams(self):
+        s, (front, back, side) = dict(self.set), lidar.simulator.shape()
+        turn = self.got[2] if self.got else []
+        return [(x, y, z, lidar.lowest(q[1], z, s["height"]) < z < lidar.CEILING_M and not (abs(x) <= side and -back <= y <= front))
+                for (x, y, z), q in zip(lidar.Lidar._placed(turn, s), turn)]
 
     def state(self):
         return dict(self.set, note="", model="made up", n=self.n, ok=True, dots=[])
@@ -227,6 +232,20 @@ if __name__ == "__main__":
             check("one round, one spot", len(rings) == 1 and len(spots.beside(m.stitch, rings[0])) >= 25, len(rings))
         check("they are fitted together all around", len(links) >= len(views), (len(links), len(views)))
         check("then he keeps photos while driving as before", m.survey is None)
+        # He is turned a quarter wrong on his map: what his cameras see must put that right by itself
+        base = views[0]
+        wrong = lambda: abs(math.degrees(stitch.turned(stitch.sub(base.pose, m._pose())[2] - (W.h - true[base.n][2]) + (math.pi if base.back else 0.0))))
+        check("he knows which way he looks", wrong() < 6, wrong())
+        with m._lock:
+            m.m["pose"]["h"] += math.pi / 2
+        begun = time.monotonic()
+        ok = td.wait(lambda: wrong() < 6, 45)
+        check("a quarter turn off: his photos put it right", ok, (wrong(), m.note))
+        print("put right after %.0f s" % (time.monotonic() - begun))
+        m.stitch.find, m._search, m._other = lambda v, but=(): None, {}, None        # what he sees is too far away to be measured
+        with m._lock:
+            m.m["pose"]["h"] -= 1.9
+        check("nor needs he to know how far anything is for that", td.wait(lambda: wrong() < 6, 60), (wrong(), m.note))
     if part == "tilt":                      # the back camera points further down than he thinks
         check("a round begins", not a.start(), a.note)
         ok = td.wait(lambda: not a.busy(), 280)

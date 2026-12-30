@@ -28,7 +28,8 @@ import stitch
 STAND_S = 1.3               # after he has come to rest, before he looks: the picture must be from then
 LOOK_S = 120.0              # so long a look may take on a busy TX1
 AGAIN = 180.0               # degrees by his own reckoning, before the first photo can come into view again
-MOST = 480.0                # and here he gives up on it
+WIDE = 100.0                # degrees that his count may be off when he sees again what he saw at first: the photos know better
+MOST = 420.0                # and here he gives up on it
 NEAR = 4.0                  # degrees: that is the direction he began with
 WORLD_S = 0.05
 LOST = "I turned all the way around, but didn't recognize where I began. The photos are on my map, only less certain how they belong together."
@@ -279,7 +280,7 @@ class Around(object):
                     print("[around] photo %d at %.1f, turned %s, %d wait" % (self.stops, at, seen, len(waiting)))
                 if got["turned"] > AGAIN:
                     past = self._between(w, first, now, stitch.ALIKE)
-                    if past is not None and abs(got["turned"] - 360 - past) < 45 and self._again(by_photo, got["turned"], past):
+                    if past is not None and abs(got["turned"] - 360 - past) < WIDE and self._again(by_photo, got["turned"], past):
                         got["closed"] = True
                 waiting.popleft()
         t = threading.Thread(target=put, name="around photos")
@@ -341,9 +342,9 @@ class Around(object):
                 if turned > AGAIN and now - compared > 1.0:
                     counted = [g.total for _, g, _, _ in counts]        # before he compares, which takes a while
                     compared, past = now, self._past(w, first)
-                    if past is not None and abs(turned - 360 - past) < 45:
+                    if past is not None and abs(turned - 360 - past) < WIDE and self._again(by_eye, turned, past):
                         self._compare(360 + past, counts, counted)
-                    got["closed"] = got["closed"] or past is not None and abs(turned - 360 - past) < 60 and self._again(by_eye, turned, past)
+                        got["closed"] = True
                     got["closed"] = got["closed"] or turned > 359 and self._known_again(w, start, whole)
                     filmed = got["closed"] or turned > MOST
                 if best is not None and (turned - window >= GAP or filmed):
@@ -423,6 +424,9 @@ class Around(object):
     def _compare(self, really, counts, counted):
         """What he sees again of the first photo tells how far he has really turned. That is a test for all who only count along."""
         said = ["%s counted %.1f\u00b0" % (name, math.degrees(at - begin)) if g.breaks == breaks else "%s lost count" % name for (name, g, begin, breaks), at in zip(counts, counted)]
+        for (name, g, begin, breaks), at in zip(counts, counted):
+            if hasattr(g, "round") and g.breaks == breaks:
+                g.round(math.radians(really), at - begin)
         self.check = " By the photos he turned %.1f\u00b0; %s." % (really, " and ".join(said)) if said else ""
 
     @staticmethod

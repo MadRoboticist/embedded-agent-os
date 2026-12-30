@@ -86,7 +86,7 @@ class Solid(object):
                 p = v.scan.pts.astype(float)
                 up = heights(p * sign, s)
                 far = np.hypot(p[:, 0] - v.scan.eye[0], p[:, 1] - v.scan.eye[1])
-                ok = (far < FAR_M) & (up > lidar.FLOOR_M) & (up < top)
+                ok = (far < FAR_M) & (up > lidar.lowest(far, up, s["height"])) & (up < top)
                 q = stitch.where(v.pose, p)
                 hits.append(np.column_stack([q[ok], up[ok], np.full(int(ok.sum()), order)]))
                 eye = stitch.where(v.pose, np.array([v.scan.eye]))[0]

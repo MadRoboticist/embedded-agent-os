@@ -123,7 +123,7 @@ class Drift(object):
 
 
 class Senses(Drift):
-    """The same by all that he has: the laser scanner while it follows him, else the motion sensor, else the first of his cameras that can tell. One that has no
+    """The same by all that he has: the motion sensor, which nothing in view can fool, else the laser scanner while it follows him, else the first of his cameras that can tell. One that has no
     picture for a moment doesn't leave him blind that way, and what the cameras show is never mixed up. All of them count all the time: who
     takes over goes on from where the other one left off."""
 
@@ -133,8 +133,9 @@ class Senses(Drift):
         """looks: [(name, frame(), mount)], see awareness.py. rider: scans.Rider, felt: gyro.Gyro"""
         Drift.__init__(self, clock=clock)
         self.eyes = [[name, frame, Drift(mount["fov"], clock), 0.0, clock(), 0] for name, frame, mount in looks]       # total when he was last sure, when it had a new picture, how many
-        self.riders = [[name, r, None, None] for name, r in (("laser", rider), ("gyro", felt)) if r is not None]        # total when he was last sure, and how often it had lost him
+        self.riders = [[name, r, None, None] for name, r in (("gyro", felt), ("laser", rider)) if r is not None]        # total when he was last sure, and how often it had lost him
         self.by, self._sure = "", clock()
+        self._test, self.fooled = None, -99.0          # the laser scanner against the cameras; since when it isn't believed
 
     def feed(self, shot=None):
         now, told, new = self._clock(), None, False
@@ -146,10 +147,12 @@ class Senses(Drift):
         fresh = [e for e in self.eyes if e[5] and not e[2].blind and now - e[4] < self.FRESH_S]
         fresh.sort(key=lambda e: e[0] != self.by)       # who has told so far goes on, else the first one
         now_at = [(r, math.degrees(r[1].total), r[1].breaks) if r[1].live() else None for r in self.riders]
+        if fresh and now_at and now_at[-1] and now_at[-1][0][0] == "laser" and not any(x for x in now_at[:-1]):
+            now_at[-1] = self._believed(now_at[-1], fresh[0], now)
         ride = next((x for x in now_at if x), None)
         if ride:
             r, total, breaks = ride
-            if r[2] is not None and breaks == r[3]:
+            if r[2] is not None and (breaks == r[3] or r[0] == "laser"):     # that one tells by itself what it missed in a moment
                 told = total - r[2]
             else:                               # it has just begun, or lost him in between: what happened then the cameras may know
                 told = fresh[0][2].total - fresh[0][3] if fresh else 0.0
@@ -167,6 +170,20 @@ class Senses(Drift):
         if new:
             self._log = [r for r in self._log if now - r[0] < 6.0] + [(now, self.total)]
         return new
+
+    def _believed(self, ride, eye, now):
+        """Without a motion sensor: the scanner may follow the floor, which goes along with him. If a camera saw him turn much farther, the camera is right."""
+        at = ride[1], eye[2].total, eye[0]
+        if self._test is None or self._test[2] != eye[0]:
+            self._test = at
+        saw, says = at[1] - self._test[1], at[0] - self._test[0]
+        if abs(saw) > 20.0:
+            self._test = at
+            if says / saw < 0.8:
+                if now - self.fooled > 30.0:
+                    print("[creep] the laser scanner saw a turn of %.0f degrees, the camera %.0f: he goes by the camera" % (says, saw))
+                self.fooled = now
+        return None if now - self.fooled < 30.0 else ride
 
     def silent(self):
         """For how many seconds no camera has given a new picture."""

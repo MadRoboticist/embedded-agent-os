@@ -122,6 +122,19 @@ c.also = lambda: c.g.compare(c.t, math.radians(c.deg))
 c.go(40, 10)
 check("until they do", c.g.live())
 
+c = Bot(size=1.0)
+c.also = lambda: c.g.compare(c.t, 0.6 * math.radians(c.deg))
+c.go(3)
+c.go(80, 10)
+check("a scanner that tells too little, because it sees the floor, doesn't talk it out of its turn", c.g.live() and c.g.scale == 1.0 and c.g._odd == 0, (c.g.scale, c.g._odd))
+c.also = lambda: c.g.compare(c.t, 0.93 * math.radians(c.deg))
+c.go(80, 10)
+check("nor a little of it", c.g.scale == 1.0, c.g.scale)
+c.g.round(math.radians(366), math.radians(360))
+check("a round that the photos closed is its best lesson, and is kept", abs(c.g.scale - 366 / 360.) < 1e-6 and c.g.exact() == gyro.FINE and abs(gyro.Gyro(path=c.g.path).scale - c.g.scale) < 1e-4, c.g.scale)
+c.g.round(math.radians(360), math.radians(290))
+check("nonsense is not", abs(c.g.scale - 366 / 360.) < 1e-6, c.g.scale)
+
 for line in ('IMU {"ok":1,"ms":1', 'IMU {"ok":1,"ms":5,"cut":0,"g":[1,2],"a":[1,2,3]}', 'IMU []', 'STAT {"fw":13}', 'IMU {"ok":1}'):
     check("no such line: %s" % line, robot_base.parse_imu_line(line) is None)
 

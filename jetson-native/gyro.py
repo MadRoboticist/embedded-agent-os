@@ -35,6 +35,7 @@ ROUGH, FINE = 0.03, 0.006       # share of the turn that it may be off, before a
 SHAKE_N = 16                    # lines that tell how much he shakes: 0.8 s
 SHAKE_LESSONS = 200             # lines at rest and as many driving, until it says anything
 SHAKE_TIMES = 2.0               # so many times more must he shake when he drives
+SURE = 0.04                     # its maker promises 3%: the laser scanner doesn't talk it into more
 ODD = 0.1                       # more than so much wrong is another fault: the two don't agree
 
 
@@ -107,7 +108,7 @@ class Gyro(object):
         self._lock = threading.RLock()
         self.total, self.breaks = 0.0, 0        # radians to the right in all; how often a part of it is missing
         self.zero, self.up, self.tilt = None, None, None
-        self.scale, self.lessons, self._odd = 1.0, 0, 0
+        self.scale, self.lessons, self.rounds, self._odd = 1.0, 0, 0, 0
         self.rate = 0.0                         # radians a second to the right
         self._last, self._at, self._heard, self.why = None, -99.0, None, ""
         self._shift = None                      # its clock against ours
@@ -121,8 +122,9 @@ class Gyro(object):
         try:
             with open(path) as f:
                 got = json.load(f)
-            if abs(float(got["scale"]) - 1.0) <= ODD:
-                self.scale, self.lessons = float(got["scale"]), int(got["lessons"])
+            rounds = int(got.get("rounds", 0))
+            if abs(float(got["scale"]) - 1.0) <= (ODD if rounds else SURE):
+                self.scale, self.lessons, self.rounds = float(got["scale"]), int(got["lessons"]), rounds
         except (OSError, IOError, ValueError, KeyError, TypeError):
             pass
 
@@ -277,19 +279,37 @@ class Gyro(object):
             self._lesson = own, turned
             ratio = his / mine if abs(mine) > 0.05 else 0.0
             new = self.scale * ratio
-            if abs(ratio - 1.0) > ODD or abs(new - 1.0) > ODD:
+            if 0.0 <= ratio < 1.0 - SURE or abs(ratio - 1.0) <= ODD and abs(new - 1.0) > SURE:
+                return                          # it can't feel a turn that wasn't, but a scanner that sees the floor or himself tells too little
+            if abs(ratio - 1.0) > ODD:
                 self._odd = min(6, self._odd + 1)
                 print("[gyro] the laser scanner says %.1f degrees, the motion sensor %.1f" % (math.degrees(his), math.degrees(mine)))
                 return
             self._odd = 0
             self.lessons += 1
             self.scale += (new - self.scale) / min(10, self.lessons)
-            try:
-                with open(self.path + ".tmp", "w") as f:
-                    json.dump({"scale": round(self.scale, 5), "lessons": self.lessons}, f)
-                os.replace(self.path + ".tmp", self.path)
-            except (OSError, IOError) as e:
-                print("[gyro] not saved: %s" % e)
+            self._save()
+
+    def round(self, really, counted):
+        """Once around, he saw again what he saw at first: the best lesson there is. Radians."""
+        with self._lock:
+            new = self.scale * really / counted if counted else 0.0
+            if abs(new - 1.0) > ODD:
+                print("[gyro] by the photos he turned %.1f degrees, by the motion sensor %.1f" % (math.degrees(really), math.degrees(counted)))
+                return
+            if self.lessons and abs(new - self.scale) < 0.015:
+                return                          # the photos are right to a degree or two. A scanner that never lost him is more exact than that
+            self.scale = new if not self.rounds else self.scale + (new - self.scale) / min(5, self.rounds + 1)
+            self.rounds, self.lessons, self._odd = self.rounds + 1, max(10, self.lessons + 1), 0
+            self._save()
+
+    def _save(self):
+        try:
+            with open(self.path + ".tmp", "w") as f:
+                json.dump({"scale": round(self.scale, 5), "lessons": self.lessons, "rounds": self.rounds}, f)
+            os.replace(self.path + ".tmp", self.path)
+        except (OSError, IOError) as e:
+            print("[gyro] not saved: %s" % e)
 
     def state(self):
         with self._lock:
@@ -305,7 +325,7 @@ class Gyro(object):
                 note = "Works. He must stand still for a few seconds so that it finds its zero"
             else:
                 lean = math.degrees(math.acos(max(-1.0, min(1.0, max(abs(u) for u in self.up)))))
-                note = "Works \u00b7 mounted within %d\u00b0 of level \u00b7 %s" % (math.ceil(lean), "compared with the laser scanner" if self.lessons else "not yet compared with the laser scanner, so it may be 3% off")
+                note = "Works \u00b7 mounted within %d\u00b0 of level \u00b7 %s" % (math.ceil(lean), "measured by the photos of a round" if self.rounds else "compared with the laser scanner" if self.lessons else "not yet compared with the laser scanner, so it may be 3% off")
             return {"live": self.live(), "note": note, "rate": round(math.degrees(self.rate), 1), "scale": round(self.scale, 4), "lessons": self.lessons,
                     "shakes": round(self.shake.apart()[1], 1), "rolls": self.rolls()}
 

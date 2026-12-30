@@ -852,7 +852,7 @@ class Awareness(object):
         if now < self._search.get(key, -99.0):
             return False
         begun = time.monotonic()
-        got = self.stitch.find(v)
+        got = self.stitch.find(v) or self.stitch.facing(v, cam)
         # On a large map that takes the TX1 a while: at most a third of the time
         self._search = dict((k, t) for k, t in self._search.items() if t > now)
         self._search[key] = self._clock() + max(8.0, 3.0 * (time.monotonic() - begun))
