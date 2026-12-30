@@ -1653,6 +1653,20 @@ _DRAW_RE = re.compile(r"\b(?:draw|highlight|outline|overlays?|bounding box(?:es)
 _INSPECT = ["inspect", "inspection", "pcb"]
 
 
+def taught(text, mine=None):
+    """The index that a person made and said this very sentence belongs to, whatever the words look like. Or None."""
+    mine = [e for e in weight_index.list_indices() if e.get("by_hand")] if mine is None else mine
+    norm = normalize_route_text(text) if mine else ""
+    said = [x.get("target_index") for x in _router_records() if x.get("corrected") and not x.get("excluded") and x.get("norm") == norm] if norm else []
+    return next((e for e in mine if said and said[-1] == e["id"]), None)
+
+
+def no_fact(text):
+    """Whether this is certainly for his camera, for drawing, or for an index of a person: Wikipedia is not asked then.
+    "How many ... in the ..." may be about the room or about the world, so that is not certain."""
+    return bool(_DRAW_RE.search(text or "")) or is_scene_question(text) and not re.search(r"\bhow many\b", text, re.I) or taught(text) is not None
+
+
 def decide(text, decision, previous=None):
     """The index that answers. decision: what route() chose. previous: the index of the turn before, for "try again".
 
@@ -1670,13 +1684,10 @@ def decide(text, decision, previous=None):
         decision.update(index=index, use_vision=bool(vision), method=method)
         return decision
 
-    # What a person said belongs to an index they made goes there, whatever the words look like.
     mine = [e for e in entries if e.get("by_hand")]
-    norm = normalize_route_text(text) if mine else ""
-    said = [x.get("target_index") for x in _router_records() if x.get("corrected") and not x.get("excluded") and x.get("norm") == norm] if norm else []
-    for e in mine:
-        if said and said[-1] == e["id"]:
-            return to(e["id"], "camera" in (e.get("tools") or []) or kw["use_vision"], "taught")
+    e = taught(text, mine)
+    if e:
+        return to(e["id"], "camera" in (e.get("tools") or []) or kw["use_vision"], "taught")
     if "vision_overlay" in ids and (_DRAW_RE.search(text or "") or kw["index"] == "vision_overlay" and not chosen):
         return to("vision_overlay", True, "keywords")
     # What he knows about himself.

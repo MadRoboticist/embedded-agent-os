@@ -500,12 +500,12 @@ def _facts(s):
     return "I found nothing on Wikipedia that fits." if asked else None
 
 
-def chat(text, web=True):
-    """(answer, where it is from), or (None, None) if this is about something else."""
+def chat(text, web=True, facts=True):
+    """(answer, where it is from), or (None, None) if this is about something else. facts=False: Wikipedia is not asked."""
     s = _plain(text)
     if not s or len(s) > 200:
         return None, None
-    for ask, how in ((_clock, "his clock"), (_sum, "his calculator"), (_timer, "his timers")) + (((_weather, "Open-Meteo"), (_facts, "Wikipedia")) if web else ()):
+    for ask, how in ((_clock, "his clock"), (_sum, "his calculator"), (_timer, "his timers")) + (((_weather, "Open-Meteo"),) + (((_facts, "Wikipedia"),) if facts else ()) if web else ()):
         got = ask(s)
         if got:
             return got, how

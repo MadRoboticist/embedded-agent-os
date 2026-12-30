@@ -87,6 +87,21 @@ state = {"items": [{"id": "old", "q": "x", "a": "general"}], "version": 1, "plai
 items, _ = exam._questions("choosing", state)
 check("results from before are not compared with these", state["version"] == 2 and not state["plain"] and len(items) > 50 and exam._questions("choosing", state)[0] == items and state["version"] == 2)
 
+# ---- Wikipedia is not asked what he can see, what he shall draw, or what belongs to an index of yours
+experts.add({"name": "Bee keeping", "about": "Bees", "sayings": ["when is honey harvested in autumn"]})
+own = ["what is on the table", "what color is the door", "draw a box around the chair", "is the door open", "When is honey harvested in autumn?"]
+world = ["who was Nikola Tesla", "what is the capital of France", "how many states are in Germany", "where is the Eiffel Tower", "how tall is Mount Everest"]
+check("his own questions stay on the robot, facts are looked up", all(agent_router.no_fact(q) for q in own) and not any(agent_router.no_fact(q) for q in world),
+      ([q for q in own if not agent_router.no_fact(q)], [q for q in world if agent_router.no_fact(q)]))
+import lookups
+went = []
+lookups._pages = lambda words: went.append(words) or []
+lookups._load()["web"] = True
+for q in own + world:
+    lookups.chat(q, facts=not agent_router.no_fact(q))
+check("only the facts went out", len(went) == len(world), went)
+experts.start_over("bee_keeping", True)
+
 # ---- topics from before
 for i in ("capital_japan", "welding"):
     weight_index.create_index(i, auto_created=True, keywords=[i.split("_")[-1]])

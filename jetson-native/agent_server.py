@@ -841,7 +841,7 @@ class Handler(BaseHTTPRequestHandler):
             reply, how = _sensors(), "his sensors"
         looked = False
         if reply is None and not api:
-            reply, how = lookups.chat(text)
+            reply, how = lookups.chat(text, facts=not agent_router.no_fact(text))
             looked = reply is not None
             if looked and chat_turns.current() is not None:
                 chat_turns.current().commit()
