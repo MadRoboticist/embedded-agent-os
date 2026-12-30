@@ -771,6 +771,7 @@ body.help-open .wrap { display: none; }
         <div class="setrow"><label for="speechTake">Control phrase <button type="button" class="q" aria-label="What is this?" data-h="Say it after the wake word to give him control of the base">?</button></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
         <div class="setrow"><label for="speechChat">Chat mode <button type="button" class="q" aria-label="What is this?" data-h="Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes">?</button></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
         <div class="setrow"><label for="speechCheck">Check before sending <button type="button" class="q" aria-label="What is this?" data-h="What he hears waits in the text box until you press Send">?</button></label><input type="checkbox" id="speechCheck" onchange="speechSet({auto: !this.checked})"></div>
+        <div class="setrow" id="speechBetter" style="display:none"><label>Better hearing <button type="button" class="q" aria-label="What is this?" data-h="Writes down what you say with a better model, on him, without the internet. It gets more words right, above all from across a noisy room, and is less work for him, so he keeps up and doesn&#39;t take his own voice for yours. Downloads 325 MB once and keeps 100 MB on his SSD">?</button><span class="small" id="speechBetterNote" style="display:block"></span></label><button class="mini good" id="speechBetterGet" onclick="speechSet({what: 'better'})">Get it</button></div>
         <div class="small"><span id="speechLevel"><span></span></span><span id="speechInfo"></span></div>
       </div>
       <div id="sayRow" style="display:none">
@@ -4960,6 +4961,12 @@ function sayShow(v) {
   document.getElementById('sayInfo').innerText = v.getting ? 'Downloading. ' + v.getting : v.tested || v.note || (v.ready ? '' : 'Not on him yet. It is a download of about 100 MB, once.');
 }
 var speechMicSig = '';
+function speechBetter(s) {
+  var note = document.getElementById('speechBetterNote');
+  document.getElementById('speechBetter').style.display = s.better && !s.getting ? 'none' : '';
+  document.getElementById('speechBetterGet').style.display = s.getting ? 'none' : '';
+  note.innerText = s.getting ? s.getting : s.wrong || (s.lost > 2 ? 'He can\u2019t keep up: ' + s.lost + ' s of sound went unheard.' : s.late > 1.5 ? 'He is ' + s.late + ' s behind with listening.' : '');
+}
 function speechMics(s) {
   var pick = document.getElementById('speechMic'), all = (s.mics || []).filter(function(m, n, l) { return l.indexOf(m) === n; }), sig = JSON.stringify([all, s.pick, s.mic]);
   document.getElementById('speechMicRow').style.display = all.length > 1 || s.pick ? '' : 'none';
@@ -4986,7 +4993,7 @@ function speechPoll() {
     document.getElementById('speechOn').checked = s.on;
     document.getElementById('speechCheck').checked = !s.auto;
     document.getElementById('speechChat').checked = !!s.chat;
-    speechMics(s);
+    speechMics(s); speechBetter(s);
     var wake = document.getElementById('speechWake');
     if (document.activeElement !== wake) wake.value = s.wake;
     var take = document.getElementById('speechTake');

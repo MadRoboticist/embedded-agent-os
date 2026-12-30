@@ -15,6 +15,7 @@ that copy's own loader.
 Environment: AGENT_SPEAKER names an ALSA device such as plughw:2,0.
 Python 3.6 compatible. Test: test_voice.py
 """
+import collections
 import glob
 import hashlib
 import json
@@ -79,7 +80,7 @@ MANNERS = {"calm": {"pace": 100, "pitch": 0, "swing": 100}, "upbeat": {"pace": 1
            "happy": {"pace": 120, "pitch": 3, "swing": 170}}
 
 LONGEST = 320           # characters of one answer. The rest is in the chat
-TAIL_S = 0.5            # his last word is still in the room and in the recognizer
+TAIL_S = 0.7            # his last word is still in the room and in the recognizer
 WARM_S = 180.0          # the program stays loaded this long after he spoke
 MAKE_S = 40.0           # for one sentence, while he trains
 BUSY_S = 8.0            # so long he tries to get a speaker that something else has. The desktop lets go after 5 when it plays nothing
@@ -456,7 +457,22 @@ def install(which, told=lambda text: None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+FIRST_PIECE = 32        # characters. A longer first sentence begins with a part of it, so that he starts to talk sooner
+
+
+def quick(lines):
+    """The same lines, but the first one is cut where one takes a breath anyway, if it is long: that part is made much sooner."""
+    if not lines or len(lines[0]) <= FIRST_PIECE:
+        return lines
+    cuts = [m for m in re.finditer(r"[,;:](?= )|(?= (?:and|but|or|because|so|which|while|then|with|next to|in front of) )", lines[0]) if 12 <= m.end() <= len(lines[0]) - 8]
+    if not cuts:
+        return lines
+    at = next((m for m in reversed(cuts) if m.end() <= FIRST_PIECE), cuts[0]).end()
+    return [lines[0][:at].rstrip(), lines[0][at:].strip()] + lines[1:]
+
+
 def program(which, pace_percent=100):
+    """The command that turns lines of JSON into sound files."""
     """The command that turns lines of JSON into sound files."""
     name, note, model, speaker, pace = VOICES[which]
     home = os.path.join(DIR, "piper")
@@ -466,7 +482,7 @@ def program(which, pace_percent=100):
     cmd += ["-q", "--json-input", "--model", _model_file(model), "--espeak_data", os.path.join(home, "espeak-ng-data")]
     cmd += ["--length_scale", "%.2f" % (pace * 100.0 / pace_percent)]
     # One core stays free for driving him, whatever he has to say.
-    return ["nice", "-n", "5"] + (["taskset", "-c", "1-3"] if os.cpu_count() == 4 else []) + cmd
+    return (["taskset", "-c", "1-3"] if os.cpu_count() == 4 else []) + cmd
 
 
 class Maker(object):
@@ -545,6 +561,8 @@ class Voice(object):
     def __init__(self, wake=lambda: speech.WAKE, maker=Maker, player=play, find=find_speaker, ready=installed, moving=lambda: False, all_=speakers):
         self._wake, self._make, self._player, self._find, self._ready = wake, maker, player, find, ready
         self._moving, self._all = moving, all_
+        self.chatting = lambda: False   # whether chat mode is on: then his voice stays loaded
+        self.first_s = 0.0              # how long it took from the answer to the first sound, the last time
         self.alone = False              # the microphone has to let go of the sound card for a moment (speech.py)
         self.facts, self._fault = "", None      # what the search for a fault found; the round it runs in
         self.tested = ""                # what came of that, until the next time
@@ -554,8 +572,9 @@ class Voice(object):
         self._quit = threading.Event()
         self._maker, self._proc = None, None
         self._round = 0                 # goes up when he is silenced
-        self._busy, self._end, self.loudest = False, -99.0, 0
-        self._asked = -99.0
+        self._since, self._spoke = None, collections.deque(maxlen=40)       # since when he speaks, and when he did: [(from, to)]
+        self._end, self.loudest = -99.0, 0
+        self._asked = self._told = -99.0
         self.words = ""                 # what he is saying, in small letters
         self.speaker, self.note, self.getting = None, "", ""
         self._thread = None
@@ -587,7 +606,25 @@ class Voice(object):
         if self._thread is not None:
             self._thread.join(wait_s)
 
+    @property
+    def _busy(self):
+        return self._since is not None
+
+    @_busy.setter
+    def _busy(self, on):
+        now = time.monotonic()
+        if on and self._since is None:
+            self._since = now
+        elif not on and self._since is not None:
+            self._spoke.append((self._since, now))
+            self._since = None
+
     # ------------------------------------------------------------- used by others
+
+    def spoke_at(self, at, tail=True):
+        """Whether he could be heard at that time, which may be some seconds ago."""
+        since = self._since
+        return since is not None and at >= since or any(a <= at < b + (TAIL_S if tail else 0.0) for a, b in list(self._spoke))
 
     def say(self, text, typed=False, asks=False, anyway=False):
         """Say it as soon as he is done with what he is saying. typed: it answers a typed message.
@@ -595,9 +632,10 @@ class Voice(object):
         if not self.set["on"] or (typed and not self.set["typed"]) or (rest.asleep() and not anyway) or self._quit.is_set() \
                 or self.speaker is None or not self._ready(self.set["voice"]):
             return False
-        lines = spoken(text, self._wake())
+        lines = quick(spoken(text, self._wake()))
         if not lines:
             return False
+        self._told = time.monotonic()
         try:
             self._todo.put_nowait((self._round, lines, asks))
         except queue.Full:
@@ -637,7 +675,7 @@ class Voice(object):
             pass
 
     def state(self):
-        return dict(self.set, speaker=self.speaker[1] if self.speaker else None, speakers=[s[1] for s in self.speakers], ready=self._ready(self.set["voice"]), speaking=self._busy,
+        return dict(self.set, first_s=self.first_s, speaker=self.speaker[1] if self.speaker else None, speakers=[s[1] for s in self.speakers], ready=self._ready(self.set["voice"]), speaking=self._busy,
                     note=self.note, tested=self.tested, facts=self.facts, getting=self.getting, manner=next((m for m in MANNERS if all(self.set[k] == v for k, v in MANNERS[m].items())), ""),
                     voices=[{"id": k, "name": VOICES[k][0], "note": VOICES[k][1], "here": self._ready(k)} for k in ORDER])
 
@@ -830,7 +868,7 @@ class Voice(object):
                     known = self.speaker
                 elif not self.speaker:
                     known = None
-            if self._maker is not None and (now - used > WARM_S or not self.set["on"] or self.speaker is None or rest.asleep()):
+            if self._maker is not None and (now - used > WARM_S and not self.chatting() or not self.set["on"] or self.speaker is None or rest.asleep()):
                 self._drop()
             if self._fault is not None:
                 turn, self._fault = self._fault, None
@@ -853,10 +891,10 @@ class Voice(object):
                     open_up(self.speaker[0])    # something may have turned it down since
                     tones = self._play(item[0], "", _tones(self.set["volume"]), TONE_HZ)
                     self._busy, self._end = False, time.monotonic()
-                if self._maker is not None and (self._maker.which != (self.set["voice"], self.set["pace"]) or not self._maker.alive()):
+                if self._maker is not None and (self._maker.which != self._wanted() or not self._maker.alive()):
                     self._drop()
                 if self._maker is None:
-                    self._maker = self._make(self.set["voice"], self.set["pace"])
+                    self._maker = self._make(*self._wanted())
                 if item[1]:
                     self.loudest = 0
                     self._speak(*item)
@@ -880,6 +918,9 @@ class Voice(object):
                         self.note = ""
             used = time.monotonic()
         self._drop()
+
+    def _wanted(self):
+        return self.set["voice"], self.set["pace"]
 
     def _play(self, turn, words, sound, rate):
         """False if he was told to be quiet. While something else has the speaker he tries to get it for a few seconds."""
@@ -944,7 +985,8 @@ class Voice(object):
                 self.loudest = max(self.loudest, int(np.abs(np.frombuffer(sound, "<i2").astype(int)).max()) if len(sound) > 1 else 0)
                 if i == 0:
                     sound = b"\0\0" * int(rate * LEAD_S) + sound
-                if not self._play(turn, " ".join(lines).lower(), sound + b"\0\0" * int(rate * 0.2), rate):
+                    self.first_s = round(time.monotonic() - self._told, 1)
+                if not self._play(turn, " ".join(lines).lower(), sound + b"\0\0" * int(rate * (0.2 if lines[i][-1:] in ".!?" else 0.03)), rate):
                     return
             if asks:
                 self._asked = time.monotonic()

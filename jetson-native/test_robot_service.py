@@ -428,6 +428,17 @@ time.sleep(1.0)
 check("the watcher pauses while he moves, and leaves the processor to the rest", 5 <= len(asked) <= 15 and motion_priority.held(), len(asked))
 motion_priority.stop()
 check("stopping releases the hold", not motion_priority.held())
+motion_priority.end_hold()
+motion_priority.start(lambda: False)
+time.sleep(0.2)
+trt_detector.apply_trt_policy(False)
+proc = trainer()
+motion_priority.TALKS[0] = lambda: True
+check("chat mode comes before training", wait(lambda: proc.poll() is not None and motion_priority.held(), 0.6))
+check("but he can still see what he is asked about", not motion_priority.moving() and not trt_detector.daemon_status().get("paused"))
+motion_priority.TALKS[0] = lambda: False
+check("training goes on when it is over", wait(lambda: not motion_priority.held(), 0.6))
+motion_priority.stop()
 svc.disarm()
 time.sleep(0.5)
 

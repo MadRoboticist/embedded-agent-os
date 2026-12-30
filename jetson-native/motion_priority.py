@@ -11,6 +11,9 @@ From the moment a motion is asked for until HOLD_S after the last movement:
   - the object detector and idle camera learning are paused.
 llama-server keeps running because it plans motion. The camera stream keeps running.
 
+While somebody talks with him in chat mode, training stands back in the same way, so that he answers quickly. The object
+detector goes on then: he may be asked what he sees.
+
 ROBOT_TRAIN_HOLD sets HOLD_S (seconds, default 15).
 
 Python 3.6 compatible.
@@ -24,18 +27,24 @@ try:
 except ValueError:
     HOLD_S = 15.0
 
-MESSAGE = "Stopped while the agent moves the robot. Continues from its last step afterwards"
+MESSAGE = "Stopped while he moves by himself or talks in chat mode. Continues from its last step afterwards"
 
 _LOCK = threading.Lock()
 _HELD = threading.Event()
 _WAKE = threading.Event()
 _QUIT = threading.Event()
 _LAST = [0.0]
+TALKS = [lambda: False]           # whether chat mode is on. agent_server.py puts it here
 _THREAD = [None]
 
 
 def held():
     return _HELD.is_set()
+
+
+def moving():
+    """Held because of a motion, not only for a conversation."""
+    return _HELD.is_set() and time.monotonic() - _LAST[0] <= HOLD_S
 
 
 def note_motion():
@@ -73,18 +82,22 @@ def _watch(is_moving):
         try:
             if is_moving():
                 note_motion()
+            talks = TALKS[0]()
             with _LOCK:
-                if _HELD.is_set() and time.monotonic() - _LAST[0] > HOLD_S:
+                motion = time.monotonic() - _LAST[0] <= HOLD_S
+                if talks:
+                    _HELD.set()
+                elif _HELD.is_set() and not motion:
                     _HELD.clear()
                 hold = _HELD.is_set()
             if hold:
                 # Repeated, because a trainer may have been starting when the hold began.
                 if lora_trainer.stop_for_motion():
                     print("[motion] training stopped")
-                if not applied:
+                if motion and not applied:
                     applied = True
                     trt_detector.pause_daemon()
-            elif applied:
+            if applied and not motion:
                 applied = False
                 trt_detector.apply_trt_policy(lora_trainer.training_busy())
                 print("[motion] training may continue")

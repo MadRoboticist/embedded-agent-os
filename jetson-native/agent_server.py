@@ -546,7 +546,7 @@ class Handler(BaseHTTPRequestHandler):
             if not lis:
                 self._json({"ok": False, "error": "Speech is not running."})
             else:
-                self._json(lis.teach_name() if data.get("what") == "name" else lis.review(data) if "what" in data else lis.configure(data))
+                self._json(lis.teach_name() if data.get("what") == "name" else lis.get_better() if data.get("what") == "better" else lis.review(data) if "what" in data else lis.configure(data))
             return
         if path == "/api/chat/cancel":
             n = chat_turns.cancel(str(data["id"]) if data.get("id") else None)
@@ -2331,7 +2331,7 @@ def _seek_look():
 def _seek_told(text):
     """How it ended goes into the conversation, and the detector rests again while he may go on moving."""
     trt_detector.need(0)
-    if motion_priority.held():
+    if motion_priority.moving():
         trt_detector.pause_daemon()
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
     voice.say(text)
@@ -2772,7 +2772,7 @@ def _robolink_frame(camera, width):
 
 def _map_detect(jpeg):
     """Boxes of the detector in a picture that he kept while he drove, or None if it has to wait."""
-    if not trt_detector.available() or trt_detector.daemon_paused() or motion_priority.held():
+    if not trt_detector.available() or trt_detector.daemon_paused() or motion_priority.moving():
         return None
     got = trt_detector.detect_jpeg(jpeg)
     return got.get("detections") or [] if got.get("ok") else None
@@ -3041,7 +3041,7 @@ def perception_tick(grab_frame=None, detect_fn=None):
     """One System 1 perception step: run TRT detector (if not training) + update SceneGraph."""
     if SHUTTING_DOWN.is_set() or PERCEPTION_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
-    if motion_priority.held():
+    if motion_priority.moving():
         return "motion"
     if rest.asleep():
         trt_detector.apply_trt_policy(True)
@@ -3214,6 +3214,7 @@ def main():
         except Exception:
             pass
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
+    voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
     update.confirm_later()
     update.look_for_updates()
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))

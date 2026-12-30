@@ -352,7 +352,7 @@ for body, kind, name in (("import os, signal\nos.kill(os.getpid(), signal.SIGSEG
                          ("raise OSError('undefined symbol: x')\n", ImportError, "a library that does not load is named")):
     with open(os.path.join(CRASH, "vosk.py"), "w") as f:
         f.write(body)
-    os.environ["PYTHONPATH"] = CRASH
+    os.environ["PYTHONPATH"] = CRASH + (os.pathsep + old_path if old_path else "")
     try:
         REAL("twisty")
         got = None
@@ -374,6 +374,121 @@ def answers(text, heard):
         raise RuntimeError("no model")
     done.append(text)
 
+
+# ---- his own words, sound that waits, and the better ear
+class Said(Mouth):
+    words = "i see a motorcycle and a red tool cart in front of me"
+echo = new(lambda text, heard: None)
+echo.voice, echo.chat = Said(), True
+echo.voice._end = time.monotonic()
+check("his own words are known again, also if some of them are wrong", echo.final("i sea a motorcycle and the red tool cart") is None and echo.result == "noise")
+check("not somebody else's", echo.final("what is behind the red tool cart then") is not None)
+check("nor what has his name", echo.final("twisty what is the motorcycle in front of me") is not None)
+echo.voice.spoke_at = lambda at, tail=True: at < 100.0
+echo._at = 99.0
+check("sound from when he spoke is his, however late it is", echo._own_voice())
+echo._at = 101.0
+check("and what came after is not", not echo._own_voice())
+echo.chat, echo._at = False, None
+
+
+class Stream(object):
+    def __init__(self, n):
+        self.n, self.stop = n, threading.Event()
+    def read(self, size):
+        if self.n == 0:
+            return b""
+        self.n -= 1
+        return bytes([self.n % 256]) * size
+seen = []
+tape = speech.Tape(Stream(5), lambda data, at: seen.append(data[0]))
+time.sleep(0.2)
+got = [tape.next(0.1) for _ in range(6)]
+check("no sound is lost while he thinks", [g[0][0] for g in got[:5]] == [4, 3, 2, 1, 0] == seen and got[5] is None and tape.lost == 0, got[5])
+tape = speech.Tape(Stream(130))
+time.sleep(0.3)
+check("what waits too long is dropped, the oldest first, and counted", abs(tape.lost - 3.0) < 0.01 and tape.next(0.1)[0][0] == 99, tape.lost)
+
+late = new(lambda text, heard: None)
+bot.moving, bot.calls, late.voice = True, [], None
+class Ear2(object):
+    said = ""
+    def beside(self, data):
+        return self.said
+ear = Ear2()
+each = late._beside(ear)
+ear.said, late._heard_to = "twisty stop", 10.0
+each(b"", 10.2)
+check("in time, a stop is left to the recognizer", bot.calls == [])
+each(b"", 12.0)
+each(b"", 12.1)
+check("if it is behind, he stops at once, and once", bot.calls == ["halt"], bot.calls)
+late._at = 12.0
+late.partial("twisty stop")
+check("and not again when it gets there", bot.calls == ["halt"] and late._acted)
+late._acted, late._at = False, 20.0
+late.partial("twisty stop")
+check("a later one counts", bot.calls == ["halt", "halt"])
+ear.said, bot.moving, late._heard_to = "twisty stop", False, 20.0
+each(b"", 30.0)
+check("when nothing moves there is nothing to stop", bot.calls == ["halt", "halt"])
+ear.said = "emergency stop"
+each(b"", 31.0)
+check("emergency stop always", bot.calls[-1] == "estop")
+bot.calls = []
+
+import numpy as np
+rs = np.random.RandomState(1)
+bit = lambda loud: (rs.randn(1600) * loud).astype("<i2").tobytes()
+for noise in (20, 400):
+    p = speech.Pause()
+    quiet = [p.feed(bit(noise)) for _ in range(30)]
+    talk_ = [p.feed(bit(noise * 4)) for _ in range(12)]
+    gap = [p.feed(bit(noise)) for _ in range(4)] + [p.feed(bit(noise * 4)) for _ in range(5)]
+    after = [p.feed(bit(noise)) for _ in range(8)]
+    check("a sentence ends with a pause, not with a breath, in noise of %d" % noise, set(quiet[6:]) == {"nothing"} and set(talk_ + gap) == {""} and after.index("end") == 6 and after.count("end") == 1, (quiet, after))
+check("the ear never gets perfect silence", np.frombuffer(p.soften(bytes(32000)), "<i2").std() > 5 and len(p.soften(bytes(32000))) == 32000 + int(speech.RATE * 0.6) * 2)
+
+import hearing
+def piece(text, score):
+    m = b"\x0a" + bytes([len(text)]) + text + b"\x15" + __import__("struct").pack("<f", score) + b"\x18\x03"
+    return b"\x0a" + bytes([len(m)]) + m
+check("the bits of words are read from the model", hearing.vocabulary(piece(b"<unk>", 0.0) + piece(b"TW", -2.5) + b"\x12\x02ab") == [("<unk>", 0.0), ("TW", -2.5)])
+FAKE = """
+import sys, struct, json
+print(json.dumps({"ready": True}), flush=True)
+while True:
+    b = sys.stdin.buffer.read(4)
+    if len(b) < 4: break
+    n = struct.unpack("<i", b)[0]
+    sys.stdin.buffer.read(2 * n)
+    if n == 7: sys.exit(1)
+    print(json.dumps({"tokens": ["\u2581T", "WISTY", "\u2581TURN", "\u2581LEFT"], "timestamps": [0.0, 0.1, 0.5, 0.9]}), flush=True)
+"""
+open(os.path.join(TMP, "fake_ear.py"), "w").write(FAKE)
+def fake_ear():
+    return hearing.Ear("twisty", command=[sys.executable, os.path.join(TMP, "fake_ear.py")])
+better = fake_ear()
+check("the better ear gives words and when they began", better.words(bytes(3200)) == [("twisty", 0.0), ("turn", 0.5), ("left", 0.9)])
+try:
+    better.words(bytes(14))
+    check("its end is noticed", False)
+except hearing.Problem as e:
+    check("its end is noticed", "stopped" in str(e))
+better.close()
+rec_ = REAL.__new__(REAL)
+rec_._wake = "twisty"
+rec_._command_pass = lambda audio: ("twisty turn left", [{"word": "twisty", "start": 0.0, "end": 0.45}, {"word": "turn", "start": 0.5, "end": 0.8}, {"word": "left", "start": 0.9, "end": 1.2}])
+check("and what comes after his name", rec_._cut_name([("christie", 0.0), ("turn", 0.5), ("left", 0.9)], b"", None) == ("final", "christie turn left", "twisty turn left", "turn left"))
+both = new(lambda text, heard: None)
+both._better = True
+check("if both hear a command, the better ear is believed", both.final("busy chat mode on", "twisty chat mode off", "chat mode on") == "chat mode on")
+both._better = False
+check("without it, the command words are", both.final("busy chat mode on", "twisty chat mode off", "chat mode on") == "chat mode off")
+bad = {}
+hearing.install, keep_install = lambda told: (_ for _ in ()).throw(hearing.Problem("No internet.")), hearing.install
+check("it is fetched from the page", both.get_better()["ok"] and [time.sleep(0.2)] and both.status()["wrong"] == "No internet." and not both.status()["getting"])
+hearing.install = keep_install
 
 # ---- choosing the microphone
 was, speech.mics = speech.mics, lambda: [("plughw:3,0", "Speakerphone"), ("plughw:2,0", "HD Webcam C270")]

@@ -77,6 +77,13 @@ card(3, "Speakerphone", mic=True)
 check("a speakerphone comes first, for both", voice.find_speaker(proc) == ("plughw:3,0", "Speakerphone") and speech.find_mic(proc) == ("plughw:3,0", "Speakerphone"))
 
 
+long_ = "I see a motorcycle and a red tool cart in front of me, and somebody is standing behind it."
+check("a long first sentence begins with a part of it", voice.quick([long_, "Two."]) == ["I see a motorcycle", long_[len("I see a motorcycle "):], "Two."], voice.quick([long_, "Two."]))
+check("nothing gets lost by that", " ".join(voice.quick([long_])) == long_)
+check("a short one stays whole", voice.quick(["Good day, David.", long_]) == ["Good day, David.", long_] and voice.quick([]) == [])
+check("and one without a pause too", voice.quick(["x" * 60]) == ["x" * 60])
+check("his voice never waits behind training", "nice" not in voice.program(voice.FIRST))
+
 # ---- speaking, with a fake program and speaker
 class Maker(object):
     made, closed, fail = [], 0, None
@@ -172,6 +179,9 @@ wait(lambda: not v.busy())
 top = lambda p: max(array.array("h", p.data))
 check("at 70 percent, about half as loud", 7500 < top(Player.all[0]) < 8500, top(Player.all[0]))
 check("the program stays loaded", len(Maker.made) == 1 and Maker.closed == 0)
+said_at = v._spoke[-1]
+check("he knows when he spoke, for sound that is worked on later", v.spoke_at(sum(said_at) / 2) and v.spoke_at(said_at[1] + 0.3) and not v.spoke_at(said_at[1] + 0.3, False)
+      and not v.spoke_at(said_at[0] - 0.1) and not v.spoke_at(said_at[1] + voice.TAIL_S + 0.1), said_at)
 check("the microphone may still hear him just after", v.speaking() and wait(lambda: not v.speaking(), 1.0))
 check("typed messages are not answered aloud", not v.say("x y", typed=True) and v.configure({"typed": True})["ok"] and v.say("x y", typed=True))
 wait(lambda: len(Player.all) == 3 and not v.busy())
