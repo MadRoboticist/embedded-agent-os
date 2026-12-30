@@ -472,6 +472,18 @@ def quick(lines):
     return [lines[0][:at].rstrip(), lines[0][at:].strip()] + lines[1:]
 
 
+def trim(sound, rate):
+    """Without the silence that the voice program puts around every sentence, about half a second. A moment stays, for soft sounds like "s" and "f"."""
+    x, step = np.frombuffer(sound, "<i2").astype(float), rate // 100
+    if len(x) < 2 * step:
+        return sound
+    loud = np.sqrt((x[:len(x) // step * step].reshape(-1, step) ** 2).mean(1))
+    on = np.nonzero(loud > 0.01 * loud.max())[0]
+    if not len(on):
+        return sound
+    return sound[2 * step * max(0, on[0] - 4):2 * step * (on[-1] + 9)]
+
+
 def program(which, pace_percent=100):
     """The command that turns lines of JSON into sound files."""
     """The command that turns lines of JSON into sound files."""
@@ -573,6 +585,7 @@ class Voice(object):
         self._todo = queue.Queue(6)
         self._quit = threading.Event()
         self._maker, self._proc = None, None
+        self._ahead = None              # the thread that gets his next sentence ready while he says this one
         self._round = 0                 # goes up when he is silenced
         self._since, self._spoke = None, collections.deque(maxlen=40)       # since when he speaks, and when he did: [(from, to)]
         self._end, self.loudest = -99.0, 0
@@ -977,19 +990,49 @@ class Voice(object):
                 free_desktop()
             time.sleep(0.4)
 
-    def _speak(self, turn, lines, asks):
-        files = [self._maker.begin(s) for s in lines]
-        try:
-            for i, path in enumerate(files):
-                if turn != self._round or i and self._moving():        # he hears orders better when he is quiet
-                    return              # the files are dropped by the next wait()
-                if self._moving() and self._wake() in lines[i].lower():
-                    continue            # it would sound like "Twisty stop" to himself, and he would stop. It is in the chat
-                rate, sound = self._maker.wait(path)
+    def _get_ready(self, maker, files, ready, over):
+        """Each sentence in turn, trimmed and with its melody: (number, rate, sound, what went wrong). Rests while he moves: driving comes first."""
+        for i, path in enumerate(files):
+            while i and self._moving() and not over.wait(0.1):
+                pass
+            if over.is_set():
+                return                  # the files are dropped by the next wait()
+            try:
+                rate, sound = maker.wait(path)
+                sound = trim(sound, rate)
                 try:
                     sound = melody.shape(sound, rate, self.set["pitch"], self.set["swing"] / 100.0)
                 except Exception as e:          # then he says it in the voice's own melody
                     print("[voice] melody: %s" % e)
+                ready.put((i, rate, sound, None))
+            except Exception as e:
+                ready.put((i, 0, b"", e))
+                return
+
+    def _speak(self, turn, lines, asks):
+        if self._ahead is not None:
+            self._ahead.join()          # after he was silenced it may still be at a sentence of before
+        files = [self._maker.begin(s) for s in lines]
+        ready, over = queue.Queue(), threading.Event()
+        self._ahead = threading.Thread(target=self._get_ready, args=(self._maker, files, ready, over), name="voice-ahead")
+        self._ahead.daemon = True
+        self._ahead.start()
+        try:
+            for i in range(len(files)):
+                if turn != self._round or i and self._moving():
+                    return
+                if self._moving() and self._wake() in lines[i].lower():
+                    continue            # it would sound like "Twisty stop" to himself, and he would stop. It is in the chat
+                n = -1
+                while n < i:
+                    if turn != self._round or i and self._moving():        # he hears orders better when he is quiet
+                        return
+                    try:
+                        n, rate, sound, wrong = ready.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if wrong is not None:
+                        raise wrong
                 sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
                 self.loudest = max(self.loudest, int(np.abs(np.frombuffer(sound, "<i2").astype(int)).max()) if len(sound) > 1 else 0)
                 if i == 0:
@@ -1000,6 +1043,7 @@ class Voice(object):
             if asks:
                 self._asked = time.monotonic()
         finally:
+            over.set()
             self._end = time.monotonic()
             self._busy = False
 
