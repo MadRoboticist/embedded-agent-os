@@ -725,6 +725,10 @@ class Handler(BaseHTTPRequestHandler):
     def _chat_turn(self, path, data):
         """One message, typed or spoken, for the robot or the model. Can be canceled until it is answered."""
         text = str(data.get("message") or data.get("text") or "")
+        data["stopped"], data["say"] = "", None
+        rest = None if data.get("heard") else robot_language.stop_first(text)       # spoken: speech.py has stopped him already
+        if rest is not None:
+            data["stopped"], data["say"] = stop_by_chat(), chat_turns.correction(rest) if chat_turns.correction(rest) is not None else rest
         instead = chat_turns.correction(text) if chat_turns.waiting() else None
         if instead is not None:
             chat_turns.cancel()
@@ -747,9 +751,12 @@ class Handler(BaseHTTPRequestHandler):
     def _robot_chat(self, data):
         """Answer the message here if it is about moving the robot. See robot_language.py."""
         svc = robot_service.SERVICE
-        text = str(data.get("message") or data.get("text") or "")
+        typed = str(data.get("message") or data.get("text") or "")
+        text = typed if data.get("say") is None else data["say"]
         api = data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")
         reply, how = None if api else power_reply(text), "direct command"
+        if data.get("say") == "":
+            reply, data["stopped"] = data["stopped"] or "Stopped.", ""
         cmd = {} if api or reply is not None else robot_language.parse(text) or {}
         if cmd.get("cmd") == "chat":
             lis = speech.LISTENER
@@ -767,6 +774,7 @@ class Handler(BaseHTTPRequestHandler):
         if reply is None:
             return False
         note_activity()
+        reply, text = " ".join(t for t in (data.get("stopped"), reply) if t), typed
         result = {"reply": reply, "index": "robot_control",
                   "route_method": how, "source": how if how in ("his map", "who is there") else "robot base", "overlays": []}
         try:
@@ -926,7 +934,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _chat_inner(self, data):
         started, turn = time.monotonic(), chat_turns.current()
-        text = str(data.get("message") or data.get("text") or "")
+        typed = str(data.get("message") or data.get("text") or "")
+        text = data.get("say") or typed
         ask = bool(data.get("ask_grok"))
         ask_claude = bool(data.get("ask_claude"))
         ask_api = bool(data.get("ask_api"))
@@ -1003,6 +1012,8 @@ class Handler(BaseHTTPRequestHandler):
         if turn is not None:
             turn.commit()
         result["seconds"] = int(round(time.monotonic() - started))
+        if data.get("stopped") and result.get("reply"):
+            result["reply"] = data["stopped"] + " " + result["reply"]
         if result.get("clear_overlay"):
             set_overlays([])
         elif result.get("overlays") and not behind:
@@ -1010,9 +1021,9 @@ class Handler(BaseHTTPRequestHandler):
         if result.get("reply"):
             voice.say(result["reply"], typed=not data.get("heard"))
             if is_active:
-                _remember_turn(text, result)
+                _remember_turn(typed, result)
             try:
-                saved, umsg, bmsg = conversation_store.append_turn(conv_id, text, result, heard=data.get("heard"), no_training=data.get("unnamed") is True)
+                saved, umsg, bmsg = conversation_store.append_turn(conv_id, typed, result, heard=data.get("heard"), no_training=data.get("unnamed") is True)
                 if saved is not None and umsg.get("no_training"):       # nobody said that it was meant for him
                     threading.Thread(target=agent_router.exclude_from_training, args=(text, result["reply"], umsg["ts"] - result["seconds"] - 1)).start()
                 if saved is not None:
@@ -2109,6 +2120,19 @@ def _sleeping():
         except Exception as e:
             print("[sleep] %r" % e)
         time.sleep(0.2)
+
+
+def stop_by_chat():
+    """Somebody typed "stop" and more. He stops at once, like at "Twisty stop", before the rest is looked at.
+    Returns what to say about it, "" if he stood still."""
+    on, svc = power_cancel(), robot_service.SERVICE
+    ROBOT_PENDING[0] = HELD_BACK[0] = None          # what he had asked about, or could not do
+    said = ""
+    if svc is not None:
+        moving = svc.agent_moving() or svc.others_moving()
+        res = svc.stop_all()
+        said = (res.get("message") or res.get("error") or "") if moving else ""
+    return " ".join(t for t in (said, "OK, I stay on." if on else "") if t)
 
 
 def power_reply(text):

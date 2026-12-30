@@ -364,7 +364,7 @@ def describe(steps):
 # All that is understood word by word, without the language model, wherever that happens. A row is what to say, what it does, and other ways to say the
 # same. "typed" and "spoken" on a group: it only works that way. test_commands.py tries every one of them, so a new command belongs in here, too.
 HELP = [
-    {"title": "Stopping", "note": "By voice only two things stop him: his name with \"stop\" right after it, and \"emergency stop\". Also in chat mode.", "rows": [
+    {"title": "Stopping", "note": "By voice only two things stop him: his name with \"stop\" right after it, and \"emergency stop\". Also in chat mode. A typed message that begins with \"stop\" stops him first, then he does the rest of it.", "rows": [
         ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop"],
         ["emergency stop", "Latches the E-stop. Works without his name"],
         ["all clear", "Clears an E-stop, if no Xbox is connected. He does not take control"]]},
@@ -555,6 +555,26 @@ _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slo
                      r"|^(?:slowly )?(?:turn|spin|rotate|go|(?:do|make) (?:a|one) (?:full |complete |slow )*(?:turn|circle|rotation|spin|once around))(?: (?:in (?:a |one )?(?:full |complete |slow )*circle|in place|on the spot|all the way|around|once|slowly|360(?: degrees)?))*"
                      r"(?: and|,| while| to)? (?:take|taking|snap|get) (?:some |your |a few )?(?:photos|pictures|pics)(?: all)?(?: (?:around(?: you)?|slowly|for (?:your|the) map|of (?:everything|the (?:room|garage|shop|place))))*$"
                      r"|^take (?:some |your |a few )?(?:photos|pictures|pics) (?:all )?around(?: you)?(?: for (?:your|the) map)?$|^(?:do|go) (?:a |the )?once around$")
+
+
+_FIRST = re.compile(r"^stop\b(?P<cut>[,.;:! -]*(?:\b(?:and|then)\b[, ]*)*)(?P<rest>.*)$")
+_ONLY_STOP = set("right there here now moving driving turning going it that this please robot twisty the your wheels arms everything immediately at once".split())
+
+
+def stop_first(text):
+    """For a typed message that begins with "stop" and goes on, else None: what is left to do once he has stopped. "" if that was all,
+    "turn left" for "stop, turn left" or "stop turn left", and the whole message if the words belong together ("stop chat mode", "stop when I say so")."""
+    text = " ".join(str(text or "").replace(u"\u2019", "'").split())
+    m = _FIRST.match(_LEAD.sub("", text.lower()))
+    if m is None or _HALT.match(_core(_clean(text).rstrip(".!? "))):
+        return None
+    rest = m.group("rest").strip()
+    if set(re.findall(r"[a-z']+", rest)) <= _ONLY_STOP:
+        return ""
+    if (parse(text) or {}).get("cmd") not in (None, "ask", "refuse"):
+        return text
+    rest = text[-len(rest):]                # as it was written
+    return rest if m.group("cut").strip(" -") or (parse(rest) or {}).get("cmd") not in (None, "ask", "refuse") else text
 
 
 def parse(text, custom=True):

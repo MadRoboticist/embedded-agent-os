@@ -475,6 +475,38 @@ def say(text, **kw):
     return post("/api/chat", dict({"message": text}, **kw))[1]
 
 
+# "stop" and more, typed: he stops first, then comes the rest
+for t, want in (("stop", None), ("stop now", None), ("emergency stop", None), ("we should stop here", None), ("stopwatch", None), ("drive forward and stop", None), ("stop right there", ""), ("Twisty, stop moving!", ""),
+                ("stop, turn left", "turn left"), ("Stop. Turn left", "Turn left"), ("stop and turn left", "turn left"), ("stop turn left", "turn left"), ("stop then what do you See?", "what do you See?"),
+                ("stop chat mode", "stop chat mode"), ("stop driving until I say go", "stop driving until I say go"), ("stop when you see a chair", "stop when you see a chair")):
+    check("typed: %s" % t, rl.stop_first(t) == want, rl.stop_first(t))
+def moving():
+    svc.stop_all()
+    say("drive forward for 8 seconds")
+    assert wait(svc.agent_moving)
+moving()
+check("stop right there", say("stop right there")["reply"] == "Stopped." and not svc.agent_moving())
+moving()
+res, order, real = None, [], (svc.stop_all, svc.run_plan)
+svc.stop_all, svc.run_plan = lambda *a: order.append("stop") or real[0](*a), lambda s: order.append("plan") or real[1](s)
+res = say("stop and turn left")
+check("stop and turn left: in that order", order == ["stop", "plan"] and res["reply"] == "Stopped. Turn left at creep for 1 s.", (order, res))
+svc.stop_all, svc.run_plan = real
+moving()
+seen, chat_ = [], agent_server.local_agent.handle_local_chat
+agent_server.local_agent.handle_local_chat = lambda t, **k: seen.append((t, svc.agent_moving())) or {"reply": "A cart.", "index": "general"}
+res = say("stop, tell me a joke")
+check("he stands before the language model gets the rest", seen == [("tell me a joke", False)] and res["reply"] == "Stopped. A cart.", (seen, res))
+kept = agent_server.conversation_store.get(res["conversation_id"])["messages"][-2]
+check("the chat keeps what was typed", "stop, tell me a joke" in json.dumps(kept), kept)
+check("standing still he doesn't say that he stopped", say("stop signs are red")["reply"] == "A cart." and seen[-1][0] == "stop signs are red")
+moving()
+say("stop right there", heard="stop right there")
+check("spoken goes the way of speech.py", seen[-1][0] == "stop right there")
+agent_server.local_agent.handle_local_chat = chat_
+svc.stop_all()
+agent_server.ROBOT_PENDING[0] = (rl.parse("drive forward")["steps"], time.monotonic() + 60)
+check("stop, go: nothing he had asked about is confirmed by that", rl.stop_first("stop, go") == "go" and agent_server.stop_by_chat() == "" and agent_server.ROBOT_PENDING[0] is None)
 asked = []
 agent_server._robot_model = lambda m, g: asked.append(m[-1]["content"]) or "drive forward at 25% for 0.5 seconds"
 res = say("scoot ahead a touch")
