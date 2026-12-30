@@ -71,6 +71,7 @@ import drive_recorder
 import motion_priority
 import music
 import music_find
+import performance
 import practice
 import study_log
 import terminal
@@ -3240,6 +3241,12 @@ def main_virtual():
 
 def main():
     global VISION, SERVER
+    performance.name_threads()
+    try:
+        import cv2
+        cv2.setNumThreads(2)        # by itself it takes all four cores for each small step, which costs more than it saves
+    except ImportError:
+        pass
     weight_index.ensure_index()
     weight_index.ensure_router_index()
     try:
@@ -3280,6 +3287,8 @@ def main():
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
                  lambda: simulator.called("front") + (" ok" if VISION.camera_ok else ": %s" % (VISION.camera_error or "no picture"))])
+    performance.start([lambda: {"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
+                                "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())}])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
@@ -3300,6 +3309,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        performance.stop()
         alive.stop()
         speech.stop()
         music.stop()
