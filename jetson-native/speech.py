@@ -55,6 +55,7 @@ import numpy as np
 
 import chat_turns
 import hearing
+import not_yet
 import rest
 import robot_language
 import wake_word
@@ -300,6 +301,10 @@ class Pause(object):
         self._seed = 1
         self.reset()
 
+    def loudness(self):
+        """How many times louder than the room the last bit was."""
+        return self._levels[-1] / self._floor() if self._levels else 0.0
+
     def reset(self):
         """The noise of the room stays known."""
         self._loud, self._quiet, self._long = 0, 0, 0
@@ -351,7 +356,8 @@ class Recognizer(object):
         self.knows = lambda word: model.vosk_model_find_word(word) >= 0
         extra = [p for p in extra if all(self.knows(w) for w in p.split())]
         self._wake = wake
-        self._open = vosk.KaldiRecognizer(model, RATE)
+        self._new = lambda: vosk.KaldiRecognizer(model, RATE)
+        self._open = self._new()
         self._open.SetWords(True)
         self._commands = vosk.KaldiRecognizer(model, RATE, json.dumps(phrases + list(extra)))
         self._commands.SetWords(True)
@@ -384,6 +390,12 @@ class Recognizer(object):
         if self.ear is not None:
             self.ear.close()
             self.ear = None
+
+    def write_down(self, audio):
+        """The words in this sound. Has nothing to do with what he listens to meanwhile, so it may run in another thread."""
+        k = self._new()
+        k.AcceptWaveform(audio)
+        return json.loads(k.FinalResult()).get("text", "")
 
     def _tidy(self, k, data, idle):
         """Vosk keeps up to 10 minutes of what a recognizer has heard, 40 MB for each. In a quiet moment it can let go of that."""
@@ -505,9 +517,9 @@ class Recognizer(object):
         return "final", text, said, after
 
 
-def post_chat(port, text, heard, unnamed=False):
+def post_chat(port, text, heard, unnamed=False, **more):
     """unnamed: said without his name in chat mode, so it may have been meant for somebody else."""
-    req = urllib.request.Request("http://127.0.0.1:%d/api/chat" % port, data=json.dumps({"message": text, "heard": heard, "unnamed": unnamed}).encode("utf-8"),
+    req = urllib.request.Request("http://127.0.0.1:%d/api/chat" % port, data=json.dumps(dict(more, message=text, heard=heard, unnamed=unnamed)).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=300) as r:
         res = json.loads(r.read().decode("utf-8", "replace"))
@@ -584,6 +596,10 @@ class Listener(object):
         self._item = None               # the last sentence meant for the robot
         self._ids = int(time.time())    # so that a page left open does not mix up items after a restart
         self.voice = None               # see voice.py
+        self.early = None               # early(device): not_yet.Ears, who listen while the recognizer loads
+        self.missed = None              # missed(text, heard, reply): somebody said this to him before that
+        self._missed_sound = not_yet.fetch
+        self.looked = False             # whether he knows by now if there is a microphone
         self._over = False              # he spoke during this sentence
         self._quiet = False             # and was told to stop
         self._own, self._tail = "", []  # what was heard until his last word, and the sound since then
@@ -1042,6 +1058,7 @@ class Listener(object):
                 continue
             mic, self._other = self._find_mic() or find_mic(), False
             self.mic = mic[1] if mic else None
+            self.looked = self.looked or mic is None or not self.on
             if (mic is None or not self.on or self._reload) and hasattr(recognizer, "close"):
                 recognizer.close()
             if mic is None or not self.on:
@@ -1055,9 +1072,14 @@ class Listener(object):
                     if not os.path.isdir(MODEL):
                         raise RuntimeError("Speech is not installed. " + SETUP)
                     self._reload = False
-                    self.state = "loading"
-                    recognizer = Recognizer(self.wake, [t for t in self.fixes.values() if _is_command(t)]
-                                            + [p for t in [robot_language.TAKE[0]] + sorted(robot_language.CUSTOM) for p in (t, self.wake + " " + t)])
+                    self.state, self.looked = "loading", True
+                    ears = self._early_ears(mic[0])
+                    try:
+                        recognizer = Recognizer(self.wake, [t for t in self.fixes.values() if _is_command(t)]
+                                                + [p for t in [robot_language.TAKE[0]] + sorted(robot_language.CUSTOM) for p in (t, self.wake + " " + t)])
+                    finally:
+                        sounds = ears.stop() if ears is not None else []
+                    self._catch_up(recognizer, sounds)
                     self._knows = getattr(recognizer, "knows", None)
                 self._listen(mic[0], recognizer)
                 if self._must_let_go():
@@ -1081,6 +1103,40 @@ class Listener(object):
             self._quit.wait(SCAN_S)
         if hasattr(recognizer, "close"):
             recognizer.close()
+
+    def loading(self):
+        """Whether somebody who talks to him now isn't understood yet."""
+        return not self.looked or self.state == "loading"
+
+    def _early_ears(self, device):
+        if self.early is None:
+            return None
+        try:
+            if self.volume is not None and self.volume_mic in ("", self.mic):
+                set_volume(device, self.volume)
+            return self.early(device)
+        except Exception as e:
+            print("[speech] while it loads: %s" % e)
+            return None
+
+    def _catch_up(self, recognizer, sounds):
+        """Writes down what was said before he could hear, for the chat only. In a thread of its own: listening comes first."""
+        sounds, self._missed_sound = self._missed_sound() + sounds, lambda: []
+        if not sounds or self.missed is None or not hasattr(recognizer, "write_down"):
+            return
+
+        def work():
+            for sound, reply in sounds:
+                try:
+                    heard = tidy(recognizer.write_down(sound))
+                    got = self._find(heard)
+                    if got is not None and got[1]:      # else it was not for him, as far as he can tell
+                        self.missed(got[1], heard, reply)
+                except Exception as e:
+                    print("[speech] what was said earlier: %s" % e)
+        t = threading.Thread(target=work, name="speech-catch-up")
+        t.daemon = True
+        t.start()
 
     def _must_let_go(self):
         """While his voice looks for a fault of the speaker, for some seconds (voice.py)."""
@@ -1258,10 +1314,13 @@ class Listener(object):
 LISTENER = None
 
 
-def start(port, robot, waiting):
+def start(port, robot, waiting, early=None):
     global LISTENER
     if LISTENER is None:
-        LISTENER = Listener(lambda text, heard, **how: post_chat(port, text, heard, **how), robot, waiting).start()
+        LISTENER = Listener(lambda text, heard, **how: post_chat(port, text, heard, **how), robot, waiting)
+        LISTENER.early = early
+        LISTENER.missed = lambda text, heard, reply: post_chat(port, text, heard, missed=reply or True)
+        LISTENER.start()
     return LISTENER
 
 

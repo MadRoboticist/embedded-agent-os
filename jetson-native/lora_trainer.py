@@ -1352,7 +1352,19 @@ def _server_pids():
     return pids
 
 
+RELOADING = [False]       # llama-server is being restarted, so he can't answer for a minute
+
+
 def restart_llama_server(timeout=240):
+    """See _restart_llama_server()."""
+    RELOADING[0] = True
+    try:
+        return _restart_llama_server(timeout)
+    finally:
+        RELOADING[0] = False
+
+
+def _restart_llama_server(timeout):
     """Restart llama-server so it loads newly written LoRA files.
 
     Returns dict {"ok", "detail", "restarted"}.

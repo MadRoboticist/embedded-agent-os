@@ -36,6 +36,7 @@ import socket
 import subprocess
 import socketserver
 import threading
+import traceback
 from urllib.parse import parse_qs, unquote, urlparse
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
@@ -71,6 +72,7 @@ import drive_recorder
 import motion_priority
 import music
 import music_find
+import not_yet
 import practice
 import study_log
 import terminal
@@ -786,6 +788,9 @@ class Handler(BaseHTTPRequestHandler):
     def _chat_turn(self, path, data):
         """One message, typed or spoken, for the robot or the model. Can be canceled until it is answered."""
         text = str(data.get("message") or data.get("text") or "")
+        if data.get("missed"):
+            self._missed(text, data)
+            return
         data["stopped"], data["say"] = "", None
         rest = None if data.get("heard") else robot_language.stop_first(text)       # spoken: speech.py has stopped him already
         if rest is not None:
@@ -804,12 +809,56 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self._robot_chat(data):
                 return
+            why = self._not_ready(data)
+            if why:
+                turn.commit()
+                self._no_answer(why, data)
+                return
             note_user_input(path)
             self._chat(data)
         except chat_turns.Canceled:
             self._json({"ok": True, "reply": "", "canceled": True})
+        except ConnectionError:         # the page is gone
+            raise
+        except Exception:
+            traceback.print_exc()
+            if turn.done or not text.strip():       # it is in the chat already
+                raise
+            self._no_answer(not_yet.FAILED, data)
         finally:
             chat_turns.end(turn)
+
+    def _not_ready(self, data):
+        """What he says if only the language model could answer this and it is loading, or None."""
+        text = str(data.get("say") or data.get("message") or data.get("text") or "")
+        if not text.strip() or not (lora_trainer.RELOADING[0] or weight_index.llama_state(agent_router.LLAMA_URL, 1) == "loading"):
+            return None
+        if agent_router.explicit_external_provider(text, *[data.get(k) for k in ("ask_grok", "ask_claude", "ask_api", "provider")]) is not None \
+                or local_agent.detect_direct_command(text) or training_sets.known_answer(text):
+            return None
+        return not_yet.answer("model")
+
+    def _no_answer(self, reply, data):
+        """The question stays in the chat, with the reason why he has no answer to it. See not_yet.py."""
+        reply = " ".join(t for t in (data.get("stopped"), reply) if t)
+        res = not_yet.keep(str(data.get("message") or data.get("text") or ""), reply, data.get("conversation_id"), data.get("heard"))
+        voice.say(reply, typed=not data.get("heard"))
+        self._json(res)
+
+    def _missed(self, text, data):
+        """He was asked this when he couldn't hear or answer it, see speech.py and unsentShow() on the page. Goes into the chat, and nothing is done about it."""
+        if data.get("turn") and any(t["id"] == str(data["turn"]) for t in chat_turns.waiting()):
+            self._json({"ok": True})    # it did arrive, and he is at it
+            return
+        ago = data.get("ago")
+        if isinstance(ago, (int, float)):       # only the answer got lost
+            conv = conversation_store.resolve(data.get("conversation_id") or None) or {}
+            if any(m.get("role") == "user" and m.get("content") == text and (m.get("ts") or 0) > time.time() - ago - 2 for m in conv.get("messages") or []):
+                self._json({"ok": True})
+                return
+        if text.strip():
+            not_yet.keep(text, data["missed"] if data["missed"] in not_yet.lines() else not_yet.AWAY, data.get("conversation_id"), data.get("heard"))
+        self._json({"ok": True})
 
     def _robot_chat(self, data):
         """Answer the message here if it is about moving the robot. See robot_language.py."""
@@ -1084,6 +1133,13 @@ class Handler(BaseHTTPRequestHandler):
                 history=hist,
                 image_jpeg=img,
             )
+        if result.get("error") and result.get("source") == "local" and result.get("route_method") != "local_tool":
+            state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL)
+            if state:
+                result = not_yet.result(not_yet.answer("model") if state == "loading" else not_yet.NOT_RUNNING)
+        if not result.get("reply") and text.strip():        # else the question would vanish from the chat
+            print("[chat] no answer to %r: %s" % (text[:200], result.get("error") or "empty"))
+            result.update(no_answer=True, reply="That didn't work: %s" % str(result["error"])[:300] if result.get("error") else not_yet.NOTHING)
         if turn is not None:
             turn.commit()
         result["seconds"] = int(round(time.monotonic() - started))
@@ -1095,10 +1151,10 @@ class Handler(BaseHTTPRequestHandler):
             result["overlays"] = set_overlays(result["overlays"], "third" if above else "")
         if result.get("reply"):
             voice.say(result["reply"], typed=not data.get("heard"))
-            if is_active:
+            if is_active and not result.get("no_answer"):
                 _remember_turn(typed, result)
             try:
-                saved, umsg, bmsg = conversation_store.append_turn(conv_id, typed, result, heard=data.get("heard"), no_training=data.get("unnamed") is True)
+                saved, umsg, bmsg = conversation_store.append_turn(conv_id, typed, result, heard=data.get("heard"), no_training=data.get("unnamed") is True or result.get("no_answer") is True)
                 if saved is not None and umsg.get("no_training"):       # nobody said that it was meant for him
                     threading.Thread(target=agent_router.exclude_from_training, args=(text, result["reply"], umsg["ts"] - result["seconds"] - 1)).start()
                 if saved is not None:
@@ -3185,6 +3241,15 @@ def stop_perception_loop(wait_s=2.0):
         pass
     return not (t is not None and t.is_alive())
 
+def _early_ears(device):
+    """While his hearing loads: he says so when somebody talks."""
+    def told():
+        v = voice.VOICE
+        text = not_yet.answer("hearing", v.kept if v._maker is None else None) if v is not None else None
+        return text if text and v.say(text) else None
+    return not_yet.Ears(device, told, lambda: voice.VOICE is not None and voice.VOICE.speaking())
+
+
 def start_senses(record=True):
     """All that he senses and moves with, and what drives him by it. The simulator (virtual.py) starts the same, on made-up hardware."""
     global VISION
@@ -3279,6 +3344,7 @@ def main():
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
                  lambda: simulator.called("front") + (" ok" if VISION.camera_ok else ": %s" % (VISION.camera_error or "no picture"))])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
+    not_yet.hand_over()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -3286,10 +3352,11 @@ def main():
             signal.signal(sig, _signal_shutdown)
         except Exception:
             pass
-    speech.start(PORT, robot_service.SERVICE, robot_plan_waiting).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
+    speech.start(PORT, robot_service.SERVICE, robot_plan_waiting, _early_ears).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
     voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
-    voice.greet()
+    voice.VOICE.keep = not_yet.lines()
+    voice.greet(loading=speech.LISTENER.loading)
     update.confirm_later()
     update.look_for_updates()
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))
