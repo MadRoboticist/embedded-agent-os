@@ -35,8 +35,11 @@ USB = {"up": "face", "front": "front", "back": "back"}
 
 # How wide known cameras see at 640x480: {maker and model on USB: (name, degrees)}. Logitech gives no angle for the C270 from side to side.
 # Two people have measured it at this size: 811.6 (IRI, Barcelona) and 822.3 pixels of focal length (FTC robot controller).
-# The camera of the TX1's board (OV5693) is not here: NVIDIA says nothing about its lens, and nobody has published it.
 LENSES = {"046d:0825": ("Logitech C270", 42.8)}
+# The camera of the TX1's board (E3326, OV5693): NVIDIA's device tree for it (tegra210-camera-e3326-a00.dtsi) says 2.67 mm, f/2.0, and the sensor has
+# 2592 x 1944 points of 1.4 um. That is 68.4 degrees across and 54 up and down, if the picture is the whole sensor. It is: in his photos nothing is squashed
+# or cut off, and from a full turn he measured 67.4 himself.
+BOARD = 68.4
 SHAPE = (480, 640)              # of all their pictures
 
 
@@ -51,6 +54,8 @@ def color_fov(typed, name, shape, own=None):
 
 def lens(camera, name=""):
     """(how wide that camera sees, where that is known from), or None."""
+    if camera == "csi":
+        return BOARD, "by NVIDIA's lens data for the camera on the TX1's board"
     known = LENSES.get(":".join(str(camera or "").split("#")[0].split(":")[1:3]))
     if known:
         return known[1], "measured by others for the " + known[0]

@@ -173,7 +173,8 @@ if eyes.cv2 is not None:
 
 # ---- lenses that are known
 name = {"id": "usb:046d:0825:ABC123", "name": "UVC Camera (046d:0825)"}
-check("a Logitech C270 is known by its USB number", sensors.lens(name["id"])[0] == 42.8 and sensors.lens("usb:046d:0825#2")[0] == 42.8 and sensors.lens("usb:046d:0826") is None and sensors.lens("csi") is None and sensors.lens(None) is None)
+check("a Logitech C270 is known by its USB number", sensors.lens(name["id"])[0] == 42.8 and sensors.lens("usb:046d:0825#2")[0] == 42.8 and sensors.lens("usb:046d:0826") is None and sensors.lens(None) is None)
+check("so is the one on the TX1's board", sensors.lens("csi")[0] == round(2 * math.degrees(math.atan(2592 * 0.0014 / 2 / 2.67)), 1) and "NVIDIA" in sensors.lens("csi")[1], sensors.lens("csi"))
 simulator._get()._set.pop("fov", None)
 CAMS.append(name)
 keep_, v.choice = v.choice, name["id"]
