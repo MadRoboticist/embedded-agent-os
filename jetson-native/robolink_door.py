@@ -10,7 +10,8 @@ answers a command itself, least of all an E-stop.
     starts it, and then it outlives everything but a stop of the service.
   - door.json, for his own user only: the secret, who is signed in, and where the agent reaches this program (Control). It counts
     until the TX1 restarts. tunnel.json says which tunnel is running, so the next one of this program takes it over.
-  - A new version of this file is taken into use when the agent of that version asks for it. The tunnel stays.
+  - A new version of this file is taken into use when the agent of that version asks for it. The tunnel stays, and so does everybody
+    who is signed in: they notice a second or two without an answer.
 
 Python 3.6, standard library only: it always runs, on a computer with little memory. Test: test_robolink_door.py
 """
