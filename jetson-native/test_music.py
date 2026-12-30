@@ -113,6 +113,22 @@ again = new()
 check("all of it is there after a restart, and nothing plays", (list(again.songs), again.lists, again.queue, again.intro, again.volume, again.playing) == (list(m.songs), m.lists, m.queue, a["id"], 80, False))
 again.close()
 
+# ---- what the YouTube extra of a test branch left behind
+os.makedirs(os.path.join(music.TRIED, "app"))
+with open(os.path.join(music.DIR, "music.json"), encoding="utf-8") as f:
+    kept = f.read()
+left = json.loads(kept)
+left["songs"].append({"id": "yt", "url": "https://www.youtube.com/watch?v=queenqueen1", "yt": "queenqueen1", "src": "youtube", "name": "Gone", "seconds": 9})
+left["lists"][0]["songs"].append("yt")
+left["youtube"] = True
+with open(os.path.join(music.DIR, "music.json"), "w", encoding="utf-8") as f:
+    json.dump(left, f)
+again = new()
+check("it is taken off, the rest stays", not os.path.exists(music.TRIED) and os.path.isdir(os.path.dirname(music.TRIED)) and list(again.songs) == list(m.songs) and again.lists == m.lists)
+again.close()
+with open(os.path.join(music.DIR, "music.json"), "w", encoding="utf-8") as f:
+    f.write(kept)
+
 # ---- playing
 m.act({"do": "clear"})
 check("nothing to play", "queue" in m.act({"do": "resume"})["error"])
