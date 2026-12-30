@@ -97,11 +97,20 @@ check("a speakerphone comes first, for both", voice.find_speaker(proc) == ("plug
 
 
 long_ = "I see a motorcycle and a red tool cart in front of me, and somebody is standing behind it."
-check("a long first sentence begins with a part of it", voice.quick([long_, "Two."]) == ["I see a motorcycle", long_[len("I see a motorcycle "):], "Two."], voice.quick([long_, "Two."]))
+check("a long first sentence begins with a part of it", voice.quick([long_, "Two."]) == ["I see a motorcycle", "and a red tool cart in front of me,", "and somebody is standing behind it.", "Two."], voice.quick([long_, "Two."]))
 check("nothing gets lost by that", " ".join(voice.quick([long_])) == long_)
-check("a short one stays whole", voice.quick(["Good day, David.", long_]) == ["Good day, David.", long_] and voice.quick([]) == [])
+wiki = "Wikipedia says: Gothenburg is the second-largest city in Sweden, after the capital Stockholm, and the fifth-largest in the Nordic countries."
+check("he doesn't stop after a lead-in to wait for the long rest", voice.quick([wiki]) == [wiki[:64], wiki[65:]], voice.quick([wiki]))
+check("a long sentence after a short one is made in parts, and nothing gets lost", voice.quick(["Yes.", wiki])[1] == wiki[:64] and " ".join(voice.quick(["Yes.", wiki])) == "Yes. " + wiki)
+check("but not when there is time to make it whole", voice.quick(["x" * 200 + ".", wiki]) == ["x" * 200 + ".", wiki])
+check("a short one stays whole", voice.quick(["Good day, David.", "How are you?"]) == ["Good day, David.", "How are you?"] and voice.quick([]) == [])
 check("and one without a pause too", voice.quick(["x" * 60]) == ["x" * 60])
 check("his voice never waits behind training", "nice" not in voice.program(voice.FIRST))
+
+quiet_, loud_ = b"\0\0" * 400, b"\x00\x40" * 1000
+check("silence around a sentence is cut, but not all of it", len(voice.trim(quiet_ + loud_ + quiet_, 1000)) == 2 * (40 + 1000 + 80), len(voice.trim(quiet_ + loud_ + quiet_, 1000)))
+check("a pause within it stays", voice.trim(loud_ + quiet_ + loud_, 1000) == loud_ + quiet_ + loud_)
+check("silence alone and nothing at all are left as they are", voice.trim(quiet_, 1000) == quiet_ and voice.trim(b"", 1000) == b"")
 
 # ---- speaking, with a fake program and speaker
 class Maker(object):
@@ -217,6 +226,18 @@ Player.slow = 0.0
 v.say("Five.")
 check("he goes on afterwards", wait(lambda: len(Player.all) == 5))
 wait(lambda: not v.busy())
+shape, shaped = voice.melody.shape, []
+voice.melody.shape = lambda sound, *a: shaped.append(len(Player.all)) or sound
+Player.slow, n = 0.5, len(Player.all)
+v.say("Five and a half. Five and three quarters.")
+check("the next sentence is made ready while he says this one", wait(lambda: len(Player.all) == n + 1) and wait(lambda: len(shaped) == 2, 0.3) and len(Player.all) == n + 1, (shaped, n))
+wait(lambda: not v.busy())
+del Player.all[n:]
+v._moving = lambda: True
+v.say("On my way. It is a nice day.")
+check("but not while he moves", wait(lambda: len(Player.all) == n + 1) and wait(lambda: not v.busy()) and len(shaped) == 3 and not v._ahead.join(1.0) and not v._ahead.is_alive(), shaped)
+del Player.all[n:]
+Player.slow, voice.melody.shape = 0.0, shape
 v._moving = lambda: True
 v.say("On my way. It is a nice day.")
 check("one sentence while he moves", wait(lambda: len(Player.all) == 6) and not time.sleep(0.3) and len(Player.all) == 6, len(Player.all))
