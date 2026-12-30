@@ -93,6 +93,8 @@ check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor
 check("the Training tab only ever reads Training", not re.search(r"abTraining'\)\.innerText|innerText = 'Training' \+", srv) and "waitingBadge" not in srv)
 check("no Controls tab: Drive has it all, the rest is in Settings", "ontrols'" not in srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0] and "tabControls" not in srv and "robotPanel" not in srv
       and srv.index('id="mapDrive"') < srv.index('id="robotPill"') < srv.index('id="robotReal"') < srv.index('id="phoneTabs"') < srv.index('id="setDrive"') < srv.index('id="robotRecRow"') < srv.index('id="wheelLog"'))
+check("help for a wheelbase that does not respond is inside Driving and arms", 'id="wheelLog"' in srv.split('id="setDrive"', 1)[1].split('id="setSensors"', 1)[0]
+      and "</div></details>" not in srv.split('id="setDrive"', 1)[1].split('id="wheelLog"', 1)[0])
 tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
 check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
 check("opening Chats on a phone goes to the Chat tab", "phoneShowChatForDrawer" in srv)
