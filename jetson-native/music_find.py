@@ -14,6 +14,7 @@ recording of the Internet Archive, whose songs are only looked up when it is pla
 
 Python 3.6 compatible. Test: test_music_find.py
 """
+import http.client
 import json
 import re
 import urllib.parse
@@ -66,7 +67,7 @@ def _radio(q):
             for by in ("name", "tag"):
                 got += _get(server + "/json/stations/search", hidebroken="true", order="clickcount", reverse="true", limit=MOST, **{by: q.lower() if by == "tag" else q})
             break
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, http.client.HTTPException) as e:
             why = e
     else:
         raise why
@@ -113,8 +114,9 @@ def album(identifier):
         raise Problem("That is no recording of the Internet Archive.")
     try:
         got = _get("%s/metadata/%s" % (ARCHIVE, identifier))
-    except (OSError, IOError, ValueError) as e:
-        raise Problem("The Internet Archive doesn't answer (%s)." % str(e)[:80])
+    except (OSError, IOError, ValueError, http.client.HTTPException) as e:
+        print("[music] archive: %s" % e)
+        raise Problem("The Internet Archive doesn't answer.")
     best = {}
     for f in got.get("files") or []:
         name = str(f.get("name") or "")
@@ -144,9 +146,9 @@ def search(src, q):
         raise Problem("Type what he shall look for.")
     try:
         return _LOOK[src](q)[:MOST]
-    except (OSError, IOError, ValueError, AttributeError, TypeError, KeyError) as e:
+    except (OSError, IOError, ValueError, http.client.HTTPException, AttributeError, TypeError, KeyError) as e:
         print("[music] %s: %s" % (src, e))
-        raise Problem("%s doesn't answer. Is he on the internet? (%s)" % (SOURCES[src][:1].upper() + SOURCES[src][1:], str(e)[:80]))
+        raise Problem("%s doesn't answer: %s" % (SOURCES[src][:1].upper() + SOURCES[src][1:], plain(e)))
 
 
 def words(text):
@@ -154,12 +156,30 @@ def words(text):
     return re.findall(r"\w+", str(text).lower().replace("'", "").replace(u"\u2019", ""))
 
 
-def best(found, q):
-    """The first one that has all the words in its name, else the first with at least half of them, or None."""
+def ranked(found, q):
+    """(those that have all the words in their name, those with at least half of them, the others)"""
     want = set(words(q)) - {"the", "a", "by", "and", "of"} or set(words(q))
-    have = [(len(want & set(words(f["name"]))), f) for f in found]
-    for n in (len(want), (len(want) + 1) // 2):
-        got = next((f for k, f in have if n and k >= n), None)
-        if got:
-            return got
-    return None
+    out = ([], [], [])
+    for f in found:
+        n = len(want & set(words(f["name"])))
+        out[0 if n == len(want) else 1 if n and n >= (len(want) + 1) // 2 else 2].append(f)
+    return out
+
+
+def plain(e):
+    """What went wrong with a connection, in words for people."""
+    text = "%s %s" % (type(e).__name__, e)
+    code = getattr(e, "code", None)
+    if code in (401, 403, 451):
+        return "it doesn't let him listen"
+    if code in (404, 410):
+        return "it isn't there any more"
+    if code:
+        return "it has a problem of its own (%s)" % code
+    if re.search(r"timed? ?out", text, re.I):
+        return "it takes too long to answer"
+    if re.search(r"ssl|certificate", text, re.I):
+        return "no secure connection to it is possible"
+    if re.search(r"getaddrinfo|resolution|Name or service|unreachable", text, re.I):
+        return "it can't be found. Is he on the internet?"
+    return "the connection doesn't work"
