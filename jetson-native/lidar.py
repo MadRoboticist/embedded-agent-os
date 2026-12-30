@@ -112,9 +112,13 @@ def _answers(port):
     """Ask what is there who it is. Only a laser scanner answers this."""
     ser = serial.Serial()
     ser.port, ser.baudrate, ser.timeout, ser.write_timeout = port, BAUD, 0.1, 0.5
-    ser.dtr = ser.rts = False           # together these two would hold an ESP32 in reset
+    ser.dtr, ser.rts = True, False      # RTS without DTR restarts an ESP32, and pyserial sets DTR first. So RTS falls here, DTR after that
     ser.open()
     try:
+        try:
+            ser.dtr = False
+        except OSError:                 # a port without such lines
+            pass
         ser.write(command(STOP))
         time.sleep(0.05)
         ser.reset_input_buffer()

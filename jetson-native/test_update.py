@@ -202,13 +202,17 @@ try:
     check("then it is up to date", not mega(get("/", {"check": 1, "fw": 5}))["suggested"])
     esp = lambda s: [x for x in s["scripts"] if x["id"] == "esp32"][0]
     s = esp(get("/", {"check": 1, "fw": 5}))
-    check("ESP32 not plugged in: says what to do, not suggested", s["blocked"] and "in place of the camera" in s["why"] and not s["suggested"]
+    check("ESP32 not plugged in: says what to do, not suggested", s["blocked"] and "Plug it into the TX1" in s["why"] and not s["suggested"]
           and not get("/", {"pull": False, "scripts": ["esp32"]})["ok"], s)
     open(T + "/esp", "w").close()
     s = esp(get("/", {"check": 1, "fw": 5}))
     check("plugged in: suggested", not s["blocked"] and s["suggested"], s)
+    write(T + "/port2", "")         # with the laser scanner plugged in too, the port that xbox_link found is the one that is flashed
+    write(R + "/jetson-native/xbox_link.py", "def find_port():\n    return '%s/port2'\n" % T)
     get("/", {"pull": False, "scripts": ["esp32"]})
     check("the ESP32 is flashed from the web UI", wait(lambda: "ESP32 flashed" in last()), last())
+    check("on its own port", "Flashing the ESP32 on %s/port2" % T in get()["last"]["log"], get()["last"]["log"][-600:])
+    os.remove(R + "/jetson-native/xbox_link.py")
     check("then it is not suggested again", not esp(get("/", {"check": 1, "fw": 5}))["suggested"])
     write(T + "/basedev/Twisty/Twisty.ino", ino % 5 + "// fix\n")
     sh("git commit -qam 'same number' && git push -q", T + "/basedev")

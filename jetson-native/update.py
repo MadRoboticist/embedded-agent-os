@@ -374,12 +374,24 @@ def mega_blocked():
     return ""
 
 
+def esp32_port():
+    """The ESP32's port while the laser scanner is plugged in too. Both have the same USB ID, so xbox_link asks which one is the scanner. None if unknown."""
+    try:
+        import xbox_link                # only here: updating must work whatever is wrong with the rest
+        return xbox_link.find_port()
+    except Exception as e:
+        print("[update] which one is the ESP32? %s" % e, file=sys.stderr)
+        return None
+
+
 def esp32_blocked():
     """Why the ESP32 can't be flashed from here, or ""."""
     if not os.path.isfile(os.path.join(BASE, "scripts", "flash_esp32.sh")):
         return "robot-base-controller was not found at " + BASE
     if not shutil.which("arduino-cli", path=TOOLS):
         return "arduino-cli is not installed. scripts/flash_esp32.sh in a terminal says how"
+    if esp32_port():
+        return ""
     try:
         port = subprocess.run([sys.executable, os.path.join(BASE, "scripts", "base_ports.py"), "esp32"], stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=15).stdout.strip()
@@ -391,7 +403,7 @@ def esp32_blocked():
             return "what is plugged in is the laser scanner, not the ESP32"
     except Exception as e:
         print("[update] is that the laser scanner? %s" % e, file=sys.stderr)
-    return "" if port else "plug it into the TX1 first, in place of the camera, and check again"
+    return "" if port else "he can't find it. Plug it into the TX1 and check again. If it is plugged in, unplug the laser scanner and check again"
 
 
 def esp32_outdated(changes):
@@ -669,10 +681,13 @@ def apply():
             problems.append("The %s was not flashed" % ("Mega" if name == "mega" else "ESP32"))
             continue
         label, cmd = SCRIPTS[name][:2]
+        port = esp32_port() if name == "esp32" else None
+        if port:
+            cmd = cmd + [port]
         progress.say("Running: " + label)
         if progress.run(cmd):
             done.append("Mega flashed. If the wheelbase does not connect, unplug it and plug it back in" if name == "mega" else
-                        "ESP32 flashed. Put its cable and the camera back" if name == "esp32" else label + ": done")
+                        "ESP32 flashed" if name == "esp32" else label + ": done")
         else:
             problems.append(label + ": failed. See the log.")
     write_json(LAST, {"ok": not problems, "time": time.strftime("%Y-%m-%d %H:%M"), "text": ". ".join(problems + done), "log": tail(3000)})
