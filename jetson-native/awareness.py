@@ -30,6 +30,7 @@ import numpy as np
 import deep_ride
 import depth
 import eyes
+import fusion
 import gyro
 import lidar
 import maps
@@ -163,6 +164,7 @@ class Awareness(object):
         self.told = None                # told(since) -> (now, [(seconds, what wheels() was)]), so that no command is lost when he comes late
         self._told_to = None
         self.tracks = tracks            # boxes of the detector
+        self.fusion = None              # fusion.Fusion: he goes by all that tells how he moves, together
         self.waits = None               # () -> whether the next picture of the cameras will tell what happens now
         self.seen = seen                # take() of eyes.Eyes: how he moved, by the camera
         self.places = places            # () -> [(places measured by one camera, its mount)], see eyes.Eyes.places
@@ -279,19 +281,25 @@ class Awareness(object):
             self.steering.tick(now, w, (0.0, 0.0, 0.0, True) if waiting else got)
             use = got if self.m["watch"] else None
             went = (0.0, 0.0, 0.0)
-            wheeled = [0.0, 0.0]
+            wheeled, steps = [0.0, 0.0], []
             for n, (dt, c) in enumerate(parts):         # the cameras tell about all of it at its end
                 last = n == len(parts) - 1
                 side, way, turn, off, hoff, saw = self.motion.step(c, use if last else None, dt, waiting or not last)
                 went = motion.add(went, (side, way, turn))
+                steps.append((dt,) + self.motion.aim + ((self.motion.v, self.motion.w),))
                 wheeled = [wheeled[0] + abs(self.motion.v) * dt, wheeled[1] + abs(self.motion.w) * dt]
             side, way, turn = went
-            side, way = self._believed(side, way, saw or not use and not waiting and not self.m["watch"])
+            all_of = None
+            if self.fusion is not None and self.m["watch"]:         # motion.py goes on learning what the wheels do
+                self.fusion.wheels = tuple(self.motion.off["wheels"])
+                (side, way, turn), off, hoff, saw, all_of = self.fusion.tick(self._told_to if self.told and self._told_to else time.monotonic(), steps)
+                waiting = False
+            side, way = self._believed(side, way, saw or not self.m["watch"] and not use and not waiting)
             if now - self._told_at < 1.0:
                 add = (wheeled[0], wheeled[1], abs(got[1]) if got else 0.0, abs(got[2]) if got else 0.0, 1, got is not None or waiting)
                 self.trip = [a + b for a, b in zip(self.trip, add)]
             if told or self.motion.v or self.motion.w or abs(way) + abs(side) + abs(turn) > 0.002:
-                self.by = self.by if waiting and self.by else got[5] if got and len(got) > 5 else "laser" if got and len(got) > 4 and got[4][0] is not None else "gyro" if got and len(got) > 4 else "camera" if saw else "wheels"
+                self.by = all_of if all_of else self.by if waiting and self.by else got[5] if got and len(got) > 5 else "laser" if got and len(got) > 4 and got[4][0] is not None else "gyro" if got and len(got) > 4 else "camera" if saw else "wheels"
                 p, self.odo = self.m["pose"], motion.add(self.odo, (side, way, turn))
                 x, y, h = stitch.add(self._pose(), (side, way, turn))
                 self.odo_off = [self.odo_off[0] + off, self.odo_off[1] + hoff]
@@ -425,7 +433,8 @@ class Awareness(object):
         """What the depth camera measured a moment ago. He has moved on meanwhile."""
         stand, free, eye, back, age = deep
         age += 0.05                                     # and before that it was on its way
-        rel = stitch.sub((0.0, self.motion.v * age, self.motion.w * age), (0.0, 0.0, 0.0))
+        rel = self.fusion.rel(time.monotonic() - age) if self.fusion is not None and self.m["watch"] else None
+        rel = stitch.sub((0.0, self.motion.v * age, self.motion.w * age), (0.0, 0.0, 0.0)) if rel is None else rel
         at = stitch.where(rel, np.concatenate([stand[:, :2], free, [eye[:2]]]))
         stand, free, eye = np.column_stack([at[:len(stand)], stand[:, 2]]), at[len(stand):-1], (at[-1][1], eye[2], at[-1][0])
         stand = self._own.without(stand, self.odo)
@@ -478,6 +487,9 @@ class Awareness(object):
             now = self._pose()
             base = stitch.add(now, stitch.sub(self.motion.open, (0.0, 0.0, 0.0)))        # his place when the cameras last told something
             laser = self.rider.view() if self.rider is not None else None
+            if self.fusion is not None and self.m["watch"]:
+                base, then = now, self.fusion.rel(self.rider.at) if laser else None
+                laser = (laser[0], then) if then else None
             laser = (laser[0], stitch.add(base, laser[1])) if laser else None
             deep = self._deep
             deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2], deep[4]) if deep and self._clock() - deep[3] < 1.0 else None
@@ -537,6 +549,8 @@ class Awareness(object):
         """One line in the log for each drive, so that it can be seen later which of his senses told what, and what moved him on the map."""
         d, self._drove = stitch.sub(self._drove, self._pose()), None
         each = ", ".join("%s %.2f m %.0f\u00b0" % (k, v[0], math.degrees(v[1])) for k, v in getattr(self.seen, "sums", {}).items())
+        if self.fusion is not None:
+            print("[awareness] all together: %s" % self.fusion.state())
         print("[awareness] a drive: the wheels were told %.2f m %.0f\u00b0; on the map he went %.2f m %.0f\u00b0 from where it began, by %s; each: %s; put elsewhere: %s%s" % (
             self.trip[0], math.degrees(self.trip[1]), math.hypot(d[0], d[1]), math.degrees(abs(d[2])), self.by or "nothing", each or "-",
             ", ".join("%s %dx %.2f m" % (k, v[0], v[1]) for k, v in self.pulls.items()) or "never", "; trouble: %s" % self.trouble["what"] if self.trouble else ""))
@@ -2337,7 +2351,7 @@ class Awareness(object):
         import update
         about, s = {"version": update.START, "when": int(time.time())}, lidar.SCANNER
         parts = {"map": lambda: dict((k, self.m.get(k)) for k in ("pose", "leaps", "lost", "mapping", "watch")),
-                 "by": lambda: [self.by, self.note, self.trip], "trouble": lambda: self.trouble, "pulls": lambda: self.pulls, "each": lambda: dict(getattr(self.seen, "sums", {})), "motion": self.motion.status, "sizes": simulator.sizes,
+                 "by": lambda: [self.by, self.note, self.trip], "trouble": lambda: self.trouble, "pulls": lambda: self.pulls, "fusion": lambda: self.fusion and self.fusion.state(), "each": lambda: dict(getattr(self.seen, "sums", {})), "motion": self.motion.status, "sizes": simulator.sizes,
                  "scanner": lambda: s and dict(s.set), "turn": lambda: s and s.newest(), "rider": lambda: self.rider and dict(self.rider.state(), leaps=self.rider.leaps),
                  "gyro": lambda: self.felt and self.felt.state(), "deep": lambda: DEEP and DEEP.state(), "moves": lambda: list(getattr(self.seen, "log", ()))}
         for k, get in parts.items():
@@ -2359,7 +2373,7 @@ class Awareness(object):
             things.sort(key=lambda t: t["distance"])
             out = {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "watch": self.m["watch"], "leap": (self.m.get("leaps") or [None])[-1], "by": self.by, "pulls": dict((k, list(v)) for k, v in self.pulls.items()), "trouble": self.trouble and self.trouble["what"], "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "each": dict((k, [round(float(q), 2) for q in v]) for k, v in getattr(self.seen, "sums", {}).items()), "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
+                    "watch": self.m["watch"], "leap": (self.m.get("leaps") or [None])[-1], "by": self.by, "pulls": dict((k, list(v)) for k, v in self.pulls.items()), "trouble": self.trouble and self.trouble["what"], "fusion": self.fusion.state() if self.fusion is not None else None, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "each": dict((k, [round(float(q), 2) for q in v]) for k, v in getattr(self.seen, "sums", {}).items()), "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
         # What takes longer comes without the lock, or his moves would wait for the page
         close = self.close()
         out.update(near=self.near.picture(), close=close, close_words=self.close_words(close=close), stitch=self._stitch_state())
@@ -2676,16 +2690,19 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
+    MAP.fusion = fusion.Fusion([fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count), fusion.GyroTap(gyro.GYRO)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both],
+                               gyro.GYRO.rolls, lambda who: MAP.motion.off["cameras"] if who in ("cameras", "back") else (None, gyro.GYRO.exact()) if who == "gyro" else None)
     if lidar.SCANNER is not None:
         lidar.SCANNER.stands = lambda: (MAP.near.x, MAP.near.y, MAP.near.h)
 
     def shots():
         """While he moves, the pictures that eyes.py has measured; while he stands, simply the newest."""
+        whole = MAP.fusion if MAP.m["watch"] else None
         rider = RIDER if RIDER.live() or not DEEP.live() else DEEP
-        out, follows = [], rider.live()
+        out, follows = [], rider.live() or whole is not None
         for e in both:
             got = e.newest() if follows else None
-            rel = rider.rel(got[1]) if got else None
+            rel = (whole.rel(got[1]) if whole is not None else rider.rel(got[1])) if got else None
             got = (got[0], rel, got[2]) if rel else e.shot() if not follows else None
             new = e.newest() if got and not rel else None
             turn = gyro.GYRO.rel(new[1]) if new else None
@@ -2699,7 +2716,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
         got = MAP.up() if MAP.up else None
         if got:
             still = MAP._clock() - MAP._still_since > 1.0
-            rel = (0.0, 0.0, 0.0) if still else rider.rel(got[1] - UP_LATE_S) if follows else None       # while he moves only if it is known where that was
+            rel = (0.0, 0.0, 0.0) if still else whole.rel(got[1] - UP_LATE_S) if whole is not None else rider.rel(got[1] - UP_LATE_S) if follows else None       # while he moves only if it is known where that was
             if rel:
                 out.insert(1 if out and not out[0][3] else 0, (got[0], rel, None, False, got[2]))
         return out

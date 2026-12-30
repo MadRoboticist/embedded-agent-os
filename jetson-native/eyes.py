@@ -447,6 +447,14 @@ class Eyes(object):
         with self._lock:
             return self.m is not None and self.m.good and not self._new and self.m.breaks == self._breaks and time.monotonic() - self._at <= GAP_S
 
+    def count(self):
+        """As scans.Rider.count()."""
+        if self.m is None:
+            return None
+        with self._lock:
+            side = -1 if self.back else 1
+            return (self._at, (side * self.m.x, side * self.m.y, self.m.h), self._way, self.m.breaks) if self.m.good and time.monotonic() - self._at < GAP_S else None
+
     def take(self):
         """(right, forward, turn, whether forward was seen) since the last call, from his place then. None while it is not known."""
         if self.m is None:

@@ -55,6 +55,7 @@ class Motion(object):
         self.creep = None               # while creep.py or around.py turns him very slowly: how fast that is by the pictures, radians a second
         self.compared = 0
         self.v = self.w = 0.0           # how he should be moving now
+        self.aim = (0.0, 0.0), 1.0, False       # what he is told now, in metres and radians a second, how much of the difference to that the last step took away, and whether that is known
         self._second = None
         self.open, self._wait = (0.0, 0.0, 0.0), 0.0    # where the wheels have carried him since the cameras last told something
         self.path_wheels = self.path_seen = self.path_both = (0.0, 0.0, 0.0)
@@ -191,6 +192,7 @@ class Motion(object):
         dt_all, dt = dt, dt * self._brake(bool(x or y), moved, dt, waiting, gone, rate)
         k = 1.0 - math.exp(-dt / TAU_S) if dt > 0 else 0.0
         v0, w0 = self.v, self.w
+        self.aim = (push, self.turning(x, y) * about if x or y else 0.0), k, bool(told)
         self.v += (push - self.v) * k
         self.w += (self.turning(x, y) * about - self.w) * k
         if not x and not y and abs(self.v) < 0.01 and abs(self.w) < 0.01:

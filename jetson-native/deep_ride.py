@@ -228,5 +228,10 @@ class DeepRider(object):
                 return add(p, (d[0] * k, d[1] * k, (q[2] - p[2]) * k))
         return log[0][1]
 
+    def count(self):
+        """As scans.Rider.count()."""
+        with self._lock:
+            return (self.at, self.pose, self.way, self.breaks) if self.live() else None
+
     def state(self):
         return {"live": self.live(), "breaks": self.breaks, "looks": self.looks, "ms": int(self.ms), "path": [round(v, 2) for v in self.path]}

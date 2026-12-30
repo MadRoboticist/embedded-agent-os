@@ -5272,6 +5272,12 @@ function tripWords(st) {
   return 'Last drive: the wheels were told about ' + way(t[0], t[1]) + '. ' + (!st.watch ? 'His cameras are not used for this.' : !t[5] ? 'His cameras could not tell, so the map goes by the wheels.'
     : 'His cameras saw ' + way(t[2], t[3]) + (t[5] < 0.7 * t[4] ? ', and could not tell for ' + Math.round(100 - 100 * t[5] / t[4]) + '% of the time.' : '.')) + eachWords(st.each) + pullWords(st) + knowsWords(st.motion) + leapWords(st.leap);
 }
+// Who tells how he moves now. All of them count together (fusion.py)
+function togetherWords(f) {
+  var who = {laser: 'laser scanner', depth: 'depth camera', cameras: 'floor camera', back: 'back camera', gyro: 'motion sensor'};
+  var say = function(l) { return (l || []).map(function(k) { return who[k]; }).concat(['wheels']).join(', '); };
+  return 'How far he goes, by: ' + say(f.way) + '. How he turns, by: ' + say(f.turn) + '.';
+}
 // What each sense counted on the last drive: the one that stands out is the one that is wrong
 function eachWords(e) {
   if (!e || !e.used) return '';
@@ -5331,7 +5337,7 @@ function mapTake(st) {
   laserTake(st.laser); gyroTake(st.gyro);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;
-  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'laser' ? 'Last move: by the laser scanner' : st.by === 'depth' ? 'Last move: by the depth camera' : st.by === 'gyro' ? 'Last move: the turn by the motion sensor' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
+  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.fusion && st.by ? togetherWords(st.fusion) : st.by === 'laser' ? 'Last move: by the laser scanner' : st.by === 'depth' ? 'Last move: by the depth camera' : st.by === 'gyro' ? 'Last move: the turn by the motion sensor' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
   var sig = JSON.stringify([mapSel, st.things.map(function(t) { return [t.id, t.name, t.words, t.told, t.sure > 0.6]; })]);
   if (sig !== mapSig) { mapSig = sig; mapRows(st); mapCard(); }
 }

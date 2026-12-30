@@ -774,6 +774,11 @@ class Rider(object):
             then = self._where(at) if self.live() else None
             return None if then is None else sub(self._begins(), then)
 
+    def count(self):
+        """(when, his place as this one counts it, whether the way is known, how often it was interrupted), or None, for fusion.py."""
+        with self._lock:
+            return (self.at, self.pose, self._way and not self._slid, self.breaks) if self.live() else None
+
     def view(self):
         """(the newest scan, how he stood then, from his place at the last take()), or None."""
         with self._lock:
