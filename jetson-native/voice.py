@@ -459,17 +459,35 @@ def install(which, told=lambda text: None):
 
 
 FIRST_PIECE = 32        # characters. A longer first sentence begins with a part of it, so that he starts to talk sooner
+MAKING = 0.8            # as part of the time that it takes to say it: a careful guess for the TX1. Decides where a long sentence is made in parts
+
+
+def _cut(line, at):
+    return [line[:at].rstrip(), line[at:].strip()]
 
 
 def quick(lines):
-    """The same lines, but the first one is cut where one takes a breath anyway, if it is long: that part is made much sooner."""
-    if not lines or len(lines[0]) <= FIRST_PIECE:
+    """The same lines, but a long one is cut where one takes a breath anyway, if he would have to wait for it: the first one, so that he starts sooner,
+    and one that takes longer to make than what comes before it takes to say. Never after a colon: "Wikipedia says:" is over long before the rest is made."""
+    if not lines:
         return lines
-    cuts = [m for m in re.finditer(r"[,;:](?= )|(?= (?:and|but|or|because|so|which|while|then|with|next to|in front of) )", lines[0]) if 12 <= m.end() <= len(lines[0]) - 8]
-    if not cuts:
-        return lines
-    at = next((m for m in reversed(cuts) if m.end() <= FIRST_PIECE), cuts[0]).end()
-    return [lines[0][:at].rstrip(), lines[0][at:].strip()] + lines[1:]
+    todo, out = list(lines), []
+    if len(todo[0]) > FIRST_PIECE:
+        cuts = [m.end() for m in re.finditer(r"[,;](?= )|(?= (?:and|but|or|because|so|which|while|then|with|next to|in front of) )", todo[0]) if 12 <= m.end() <= len(todo[0]) - 8]
+        if cuts:
+            todo[:1] = _cut(todo[0], next((c for c in reversed(cuts) if c <= FIRST_PIECE), cuts[0]))
+    out.append(todo.pop(0))
+    said, made = len(out[0]), 0         # characters: what he says before the next one, and what has to be made meanwhile
+    while todo:
+        line = todo.pop(0)
+        most = said / MAKING - made     # so long it may be and still be ready in time
+        cuts = [m.end() for m in re.finditer(r"[,;](?= )", line) if 12 <= m.end() <= len(line) - 8] if len(line) > most else []
+        if cuts:
+            line, rest = _cut(line, next((c for c in reversed(cuts) if c <= most), cuts[0]))
+            todo.insert(0, rest)
+        out.append(line)
+        said, made = said + len(line), made + len(line)
+    return out
 
 
 def trim(sound, rate):

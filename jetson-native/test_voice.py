@@ -97,9 +97,13 @@ check("a speakerphone comes first, for both", voice.find_speaker(proc) == ("plug
 
 
 long_ = "I see a motorcycle and a red tool cart in front of me, and somebody is standing behind it."
-check("a long first sentence begins with a part of it", voice.quick([long_, "Two."]) == ["I see a motorcycle", long_[len("I see a motorcycle "):], "Two."], voice.quick([long_, "Two."]))
+check("a long first sentence begins with a part of it", voice.quick([long_, "Two."]) == ["I see a motorcycle", "and a red tool cart in front of me,", "and somebody is standing behind it.", "Two."], voice.quick([long_, "Two."]))
 check("nothing gets lost by that", " ".join(voice.quick([long_])) == long_)
-check("a short one stays whole", voice.quick(["Good day, David.", long_]) == ["Good day, David.", long_] and voice.quick([]) == [])
+wiki = "Wikipedia says: Gothenburg is the second-largest city in Sweden, after the capital Stockholm, and the fifth-largest in the Nordic countries."
+check("he doesn't stop after a lead-in to wait for the long rest", voice.quick([wiki]) == [wiki[:64], wiki[65:]], voice.quick([wiki]))
+check("a long sentence after a short one is made in parts, and nothing gets lost", voice.quick(["Yes.", wiki])[1] == wiki[:64] and " ".join(voice.quick(["Yes.", wiki])) == "Yes. " + wiki)
+check("but not when there is time to make it whole", voice.quick(["x" * 200 + ".", wiki]) == ["x" * 200 + ".", wiki])
+check("a short one stays whole", voice.quick(["Good day, David.", "How are you?"]) == ["Good day, David.", "How are you?"] and voice.quick([]) == [])
 check("and one without a pause too", voice.quick(["x" * 60]) == ["x" * 60])
 check("his voice never waits behind training", "nice" not in voice.program(voice.FIRST))
 
