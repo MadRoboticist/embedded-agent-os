@@ -1062,15 +1062,16 @@ function viewFit() {
   var tabs = document.getElementById('phoneTabs');
   box.style.top = big ? document.getElementById('topBar').getBoundingClientRect().bottom + 'px' : '';
   box.style.bottom = big && getComputedStyle(tabs).position === 'fixed' ? tabs.offsetHeight + 'px' : '';
-  var sim = document.getElementById('simView'), eye = viewReady ? viewEye() : '', floor = viewReady && viewHasFloor(), flo = floor && viewBeside === 'floor', map = viewReady && viewHasMap(), bmap = map && viewBeside === 'map', cor = map && viewBeside === 'corner', both = flo || bmap || !!eye && viewBeside === 'expect', btn = document.getElementById('viewExpect'), why = document.getElementById('viewExpectWhy');
+  var sim = document.getElementById('simView'), eye = viewReady ? viewEye() : '', floor = viewReady && viewHasFloor(), flo = floor && viewBeside === 'floor', map = viewReady && viewHasMap(), tall = window.innerHeight > window.innerWidth, bmap = map && (viewBeside === 'map' || tall && viewBeside === 'corner'), cor = map && !tall && viewBeside === 'corner', both = flo || bmap || !!eye && viewBeside === 'expect', btn = document.getElementById('viewExpect'), why = document.getElementById('viewExpectWhy');
   img.style.width = '';
   btn.style.display = eye || floor || map ? '' : 'none'; btn.className = both || cor ? 'mini on' : 'mini';
-  var can = [['', 'One picture']].concat(eye ? [['expect', '+ Expected']] : [], floor ? [['floor', '+ Floor camera']] : [], map ? [['map', '+ Map'], ['corner', 'Map in the corner']] : []), sig = JSON.stringify(can);
+  // Held upright there is room for both, so no small map in the corner there
+  var can = [['', 'One picture']].concat(eye ? [['expect', '+ Expected']] : [], floor ? [['floor', '+ Floor camera']] : [], map ? [['map', '+ Map']] : [], map && !tall ? [['corner', 'Map in the corner']] : []), sig = JSON.stringify(can);
   if (btn.getAttribute('data-is') !== sig) {
     btn.setAttribute('data-is', sig); btn.innerHTML = '';
     can.forEach(function(c) { var o = document.createElement('option'); o.value = c[0]; o.innerText = c[1]; btn.appendChild(o); });
   }
-  btn.value = both || cor ? viewBeside : '';
+  btn.value = bmap ? 'map' : both || cor ? viewBeside : '';
   box.classList.toggle('exp', both); box.classList.toggle('flo', flo); box.classList.toggle('bmap', bmap); box.classList.toggle('cor', cor);
   viewFloorRun(flo && !document.hidden && !agentStopped);
   var second = document.getElementById('viewFloor');
