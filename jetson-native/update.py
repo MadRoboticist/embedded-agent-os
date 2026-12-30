@@ -429,7 +429,7 @@ def mega_outdated(changes, running):
         return False
 
 
-def status(fetch=False, firmware=None):
+def status(fetch=False, firmware=None, esp32=None):
     out = {"ok": True, "state": "idle", "boot": BOOT, "last": read_json(LAST),
            "can_apply": os.environ.get("AGENT_CAN_UPDATE") == "1"}
     out.update(newer(REPO, fetch))
@@ -439,7 +439,7 @@ def status(fetch=False, firmware=None):
     base = newer(BASE, fetch) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
     count(out, base)
     out["waiting"] = WAITING[0]
-    out["base"] = dict(base, firmware=firmware, branches=branches(BASE))
+    out["base"] = dict(base, firmware=firmware, esp32=esp32, branches=branches(BASE))
     out["branches"] = branches(REPO)
     out["page_only"] = page_only()
     sudo = can_sudo()

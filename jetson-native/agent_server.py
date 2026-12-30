@@ -903,7 +903,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if data.get("action") in ("check", "look"):        # look: only what is known already, without asking GitHub
             svc = robot_service.SERVICE
-            self._json(update.status(fetch=data["action"] == "check", firmware=((svc.status() if svc else {}).get("stat") or {}).get("fw")))
+            now = svc.status() if svc else {}
+            self._json(update.status(fetch=data["action"] == "check", firmware=(now.get("stat") or {}).get("fw"),
+                                     esp32=xbox_link.LINK.firmware(now.get("stat"), now.get("pad"))))
             return
         if data.get("action") == "page":
             self._json(update.update_page(data.get("branch")))
