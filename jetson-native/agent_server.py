@@ -650,6 +650,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
+        if path == "/api/train/experts" and data.get("do") in ("add", "teach", "look"):
+            self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
+            return
         if path == "/api/train/experts":
             self._json(experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
             return

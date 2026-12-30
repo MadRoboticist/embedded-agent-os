@@ -263,6 +263,40 @@ check("one that he needs stays, but empty", r["ok"] and weight_index.get_index("
 check("driving and the router can't be deleted, nor what isn't there", not experts.start_over("driving", True)["ok"] and not experts.start_over("router", True)["ok"] and not experts.start_over("nonsense")["ok"])
 check("the router can be reset", experts.start_over("router")["ok"] and not lora_trainer.current_lora("router"))
 
+# ---- a person makes one
+new = {"name": "Bee keeping", "about": "Questions about bees and their hives", "sayings": ["When do I harvest honey?", "How do I move forward with a swarm?", "", "when do i harvest honey"]}
+r = experts.add(new)
+check("a new index", r == {"ok": True, "id": "bee_keeping", "name": "Bee keeping"} and not weight_index.get_index("bee_keeping")["auto_created"], r)
+check("not twice, not under a name he needs, not without a name or what it is for", not any(experts.add(dict(new, **k))["ok"] for k in ({}, {"name": "bee-keeping"}, {"name": "Router"}, {"name": "what he sees"}, {"name": "!!"},
+      {"name": "x", "about": " "}, {"name": "y", "about": "z" * 161}, {"name": "w" * 41})) and len([e for e in weight_index.list_indices() if e.get("by_hand")]) == 1)
+go = lambda text, index="general": agent_router.apply_auto_index(text, {"index": index, "use_vision": False, "method": "model"})
+check("what belongs to it goes there, also if it sounds like driving", go("How do I move forward with a swarm")["index"] == "bee_keeping" and go("When do I harvest honey?")["method"] == "taught")
+check("and what is like it", go("Is the honey in the hives ripe?")["index"] == "bee_keeping", go("Is the honey in the hives ripe?"))
+check("what the model chose stays when the words agree a little", go("Do hives need insulation against frost during winter storms?", "bee_keeping")["index"] == "bee_keeping")
+check("other things don't", go("what do you see")["index"] == "vision_scene" and go("move forward")["index"] == "robot_control" and go("tell me a joke")["index"] == "general")
+check("choosing learns from the examples", len([p for p in agent_router.router_training_pairs(500) if "bee_keeping" in p["reply"]]) == 2)
+r = experts.teach({"id": "bee_keeping", "question": "Which smoke is best?", "answer": "Pine."})
+r = experts.teach({"id": "bee_keeping", "question": "which smoke is  best?", "answer": "Cool, white smoke."})
+got = lora_trainer.training_pairs("bee_keeping")
+check("a lesson, and the same one again puts it right", r["ok"] and r["lessons"] == 1 and [p["reply"] for p in got] == ["Cool, white smoke."], (r, got))
+check("it is never set aside, he practices it, and answers like it before he has weights", not experts.is_aside(got[0]) and practice.due("bee_keeping", time.time()) and
+      any("Cool" in m["content"] for m in weight_index.few_shot_messages("bee_keeping", text="Which smoke is best?")))
+check("not half a lesson, nor for driving or the choosing", not any(experts.teach(dict({"id": "bee_keeping", "question": "a", "answer": "b"}, **k))["ok"] for k in ({"answer": " "}, {"question": ""}, {"id": "router"}, {"id": "driving"}, {"id": "nope"})))
+experts.add({"name": "Weld seams", "about": "Judging weld seams", "camera": True})
+r = experts.teach({"id": "weld_seams", "question": "Is this seam good?", "answer": "No, it has pores."})
+check("one about what he sees needs a picture", not r["ok"] and "picture" in r["error"] and not experts.look(None)["ok"], r)
+p = experts.look(b"\xff\xd8picture")
+r = experts.teach({"id": "weld_seams", "question": "Is this seam good?", "answer": "No, it has pores.", "look": p["look"]})
+got = lora_trainer.training_pairs("weld_seams")
+check("and gets the one that was shown", r["ok"] and open(got[0]["image_path"], "rb").read() == b"\xff\xd8picture" and p["picture"].startswith("data:image/jpeg"), (r, got))
+row = dict((x["id"], x) for x in experts.results()["rows"])
+check("the page can teach it", row["bee_keeping"]["teach"] and row["bee_keeping"]["about"] and row["weld_seams"]["camera"] and not row["driving"]["teach"] if "driving" in row else row["bee_keeping"]["teach"])
+weight_index.idle_maintenance(force=True, now=time.time() + 90 * 86400)
+check("tidying up leaves it alone", weight_index.get_index("bee_keeping") is not None and weight_index.get_index("weld_seams") is not None)
+experts.start_over("bee_keeping", True)
+check("deleted, nothing goes there any more", go("When do I harvest honey?")["index"] != "bee_keeping" and not [p for p in agent_router.router_training_pairs(500) if "bee_keeping" in p["reply"]],
+      (go("When do I harvest honey?"), agent_router.router_training_pairs(500)[-3:]))
+
 # ---- he runs for months
 for i in range(100):
     lora_trainer.new_job("general", "x").update(state="done", finished_ts=time.time() - 7200 + i)

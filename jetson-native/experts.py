@@ -14,10 +14,12 @@ when they got worse twice (overfitting) or when there is nothing left to learn. 
          nothing to protect, so everything is kept after its hours, too.
 The router is graded question by question before and after, and learns only from what it gets wrong.
 experts.json. Python 3.6. Test: test_experts.py"""
+import base64
 import hashlib
 import json
 import os
 import random
+import re
 import threading
 import time
 
@@ -313,7 +315,7 @@ def _row(e, known):
     file = lora_trainer.current_lora(i)
     name = "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:]
     return {"id": i, "name": name, "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
-            "stays": weight_index.is_protected_index(e), "weights": {"at": int(os.path.getmtime(file)), "mb": round(os.path.getsize(file) / 1048576.0, 1)} if file else None,
+            "stays": weight_index.is_protected_index(e), "camera": "camera" in (e.get("tools") or []), "teach": i not in weight_index.UNROUTED and i != "vision_overlay", "about": (e.get("description") or "") if e.get("by_hand") else "", "weights": {"at": int(os.path.getmtime(file)), "mb": round(os.path.getsize(file) / 1048576.0, 1)} if file else None,
             "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
             "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
             "grade": {"by": [[study_log._name(t)[:1].upper() + study_log._name(t)[1:]] + v for t, v in sorted(g["by"].items())], "tests": g["tests"], "left": g["left"]} if g else None}
@@ -385,6 +387,93 @@ def forget(index_id):
         with open(_path() + ".tmp", "w", encoding="utf-8") as f:
             json.dump(data, f)
         os.replace(_path() + ".tmp", _path())
+
+
+NAME, ABOUT, SAYINGS, SAY = 40, 160, 24, 300      # the longest name, the longest "what for" (he reads all of them to choose), how many examples, and how long one is
+
+
+def add(data):
+    """A person makes a new index. sayings: things they would say to him that belong to it. They are where he sends such a sentence from now on, and
+    what the choosing between indices learns from."""
+    import agent_router
+    name, about = (" ".join(str(data.get(k) or "").split()) for k in ("name", "about"))
+    camera = bool(data.get("camera"))
+    said = data.get("sayings") or []
+    said = [" ".join(str(s).split())[:SAY] for s in (said if isinstance(said, list) else str(said).split("\n"))]
+    said = list(dict((agent_router.normalize_route_text(s), s) for s in said if agent_router.normalize_route_text(s)).values())
+    i = weight_index.re_sub_underscores(re.sub(r"[^a-z0-9]+", "_", name.lower()))[:weight_index.MAX_INDEX_ID_LEN].strip("_")
+    if not i:
+        return {"ok": False, "error": "Give it a name with letters or digits."}
+    if len(name) > NAME:
+        return {"ok": False, "error": "That name is too long: %d characters at most." % NAME}
+    if not about:
+        return {"ok": False, "error": "Say what it is for. He goes by that when he chooses."}
+    if len(about) > ABOUT:
+        return {"ok": False, "error": "Say what it is for in %d characters at most: he reads this for every index, each time he chooses." % ABOUT}
+    if len(said) > SAYINGS:
+        return {"ok": False, "error": "%d examples at most." % SAYINGS}
+    with weight_index._LOCK:
+        weight_index.ensure_router_index()
+        for e in weight_index.list_indices():
+            if i == e.get("id") or name.lower() in (str(e.get("name")).lower(), study_log._name(e.get("id")).lower()):
+                return {"ok": False, "error": "There is already an index called \u201c%s\u201d." % study_log._name(e.get("id"))}
+        prompt = "You are the %s specialist of a robot. What you are for: %s Answer briefly and practically, in one to three sentences." % (name, about.rstrip(".") + ".")
+        weight_index.create_index(i, description=about, keywords=agent_router.content_tokens(name) + agent_router.distinctive_tokens(" ".join(said)),
+                                  system_prompt=prompt + (" Say only what you can see in the live camera picture." if camera else ""),
+                                  tools=["camera"] if camera else [], auto_created=False)
+        kept = weight_index._read()
+        for e in kept["adapters"]:
+            if e.get("id") == i:
+                e.update(name=name, by_hand=True)
+        weight_index._write(kept)
+    for s in said:
+        agent_router.record_routing_example(s, i, camera, source="correction:person")
+    return {"ok": True, "id": i, "name": name}
+
+
+_LOOK = {}
+
+
+def look(jpeg):
+    """The picture for a lesson about what he sees: the person sees it first, and exactly that one is kept."""
+    if not jpeg:
+        return {"ok": False, "error": "His camera gives no picture right now."}
+    _LOOK.clear()
+    _LOOK["%x" % random.getrandbits(48)] = jpeg
+    return {"ok": True, "look": list(_LOOK)[0], "picture": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}
+
+
+def teach(data):
+    """A person gives an index a lesson: a question and its right answer. The same question again puts the answer right."""
+    import agent_router
+    e = weight_index.get_index(data.get("id"))
+    if not e or e["id"] in weight_index.UNROUTED or e["id"] == "vision_overlay":
+        return {"ok": False, "error": "He can't be taught this one with questions and answers."}
+    q, a = (str(data.get(k) or "").strip() for k in ("question", "answer"))
+    if not q or not a:
+        return {"ok": False, "error": "It takes a question and the right answer."}
+    if len(q) > SAY or len(a) > 2 * SAY:
+        return {"ok": False, "error": "Too long: %d characters for the question and %d for the answer at most." % (SAY, 2 * SAY)}
+    i, camera = e["id"], "camera" in (e.get("tools") or [])
+    rec = {"type": "correction", "source": "person", "lesson": True, "prompt": q, "response": "", "correction": a}
+    if camera:
+        jpeg = _LOOK.get(str(data.get("look") or ""))
+        if not jpeg:
+            return {"ok": False, "error": "This one is about what he sees, so the lesson needs a picture. Take one first."}
+        rec["image_path"] = agent_router.save_snapshot(i, jpeg, tag="lesson")
+        if not rec["image_path"]:
+            return {"ok": False, "error": "The picture could not be saved."}
+    with weight_index._LOCK:
+        if not camera:
+            had = weight_index.load_examples(i, excluded=True)
+            left = [r for r in had if not (r.get("lesson") and " ".join(str(r.get("prompt")).lower().split()) == " ".join(q.lower().split()))]
+            if len(left) < len(had):
+                weight_index.rewrite_examples(i, left)
+        weight_index.record_example(i, rec)
+    if e.get("by_hand"):
+        agent_router.record_routing_example(q, i, camera, source="correction:person")
+    _LOOK.clear()
+    return {"ok": True, "lessons": len(_lessons(i))}
 
 
 def start_over(index_id, delete=False):

@@ -631,7 +631,15 @@ body.help-open .wrap { display: none; }
 <div class="small" id="drivesTestRow" style="margin-top:8px;"><b>Last training of the big model</b>, whichever drive that was: <span id="drivesTest"></span></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="driveReset" onclick="expertDo('driving', 'driving', 'reset')">Reset driving</button></div>
 </div></details>
-<details class="fold" id="expertPanel"><summary><strong>Weight indices (his skills)</strong><button type="button" class="q" aria-label="What is this?" data-h="Each index is a set of trained weights of its own, for one skill. All of them are here, also those that have nothing to learn from yet. Until a skill has had its hours to learn, no training is thrown out. You set the hours, 0 judges from the start. Driving is kept even longer: until he has once done better than guessing. After that he keeps only weights that are not worse on lessons he never trained on, one in eight, and stops when there is nothing more to gain. What you taught him is never set aside.">?</button><span class="sum" id="expertSum"></span></summary><div class="in">
+<details class="fold" id="expertPanel"><summary><strong>Weight indices (his skills)</strong><button type="button" class="q" aria-label="What is this?" data-h="Each index is a set of trained weights of its own, for one skill. All of them are here, also those that have nothing to learn from yet. You can add your own: he uses it for whatever you say it is for, and it gets weights once you gave it lessons. Until a skill has had its hours to learn, no training is thrown out. You set the hours, 0 judges from the start. Driving is kept even longer: until he has once done better than guessing. After that he keeps only weights that are not worse on lessons he never trained on, one in eight, and stops when there is nothing more to gain. What you taught him is never set aside.">?</button><span class="sum" id="expertSum"></span></summary><div class="in">
+<details id="expertNew" style="margin-bottom:8px;"><summary class="small"><b>Add an index</b></summary>
+<form id="expertForm" onsubmit="expertAdd(); return false;" style="display:flex; flex-direction:column; gap:8px; margin-top:6px;">
+<label class="small">Name<input id="xnName" type="text" maxlength="40" placeholder="Welding" autocomplete="off" style="width:100%; box-sizing:border-box;"></label>
+<label class="small">What it is for<input id="xnAbout" type="text" maxlength="160" placeholder="Questions about welding metal: which process, which settings" autocomplete="off" style="width:100%; box-sizing:border-box;"></label>
+<label class="small">Things you would say to him, one per line<textarea id="xnSaid" rows="3" placeholder="Which rod do I use for thin steel?" style="width:100%; box-sizing:border-box;"></textarea></label>
+<label class="small" style="display:flex; align-items:center; gap:8px;"><input id="xnCamera" type="checkbox" style="flex:none;">He has to look at something for it</label>
+<div class="row"><button type="submit" class="mini ok" id="xnGo">Add index</button><span class="small" id="xnNote" role="status"></span></div>
+</form></details>
 <div id="expertBox"></div>
 </div></details>
 <details class="fold" id="studyPanel"><summary><strong>Time spent learning</strong><button type="button" class="q" aria-label="What is this?" data-h="How long the TX1 computed on it. Getting ready and testing are not counted. Trainings from before this list was kept are included with their whole time.">?</button><span class="sum" id="studySum"></span></summary><div class="in">
@@ -3199,17 +3207,69 @@ function expertDo(id, name, what, stays) {
     expertLoad(); drivesLoad();
   }).catch(function() { alert('Not done: he does not answer.'); });
 }
+var expertTell = '';
+function expertAdd() {
+  var go = document.getElementById('xnGo'), note = document.getElementById('xnNote'), v = function(id) { return document.getElementById(id).value; };
+  go.disabled = true; note.innerText = '';
+  postJSON('/api/train/experts', {do: 'add', name: v('xnName'), about: v('xnAbout'), sayings: v('xnSaid').split('\n'), camera: document.getElementById('xnCamera').checked}).then(function(r) {
+    go.disabled = false;
+    if (!r.ok) { note.innerText = r.error; return; }
+    document.getElementById('expertForm').reset();
+    note.innerText = '\u201c' + r.name + '\u201d is there. Now give it lessons.';
+    var open = document.querySelector('#expertBox .lesson');
+    if (open) open.parentNode.removeChild(open);
+    expertTell = r.id; expertSig = ''; expertLoad(); setTimeout(expertLoad, 1500);
+  }).catch(function() { go.disabled = false; note.innerText = 'Not added: he does not answer.'; });
+}
+// Give one a lesson: a question and its right answer, and the picture if it is about what he sees.
+function expertLesson(e, d) {
+  var f = document.createElement('form'), look = '', field = function(name, tag) {
+    var l = document.createElement('label'), i = document.createElement(tag);
+    l.className = 'small'; l.innerText = name; i.style.cssText = 'width:100%; box-sizing:border-box;'; l.appendChild(i); f.appendChild(l);
+    return i;
+  }, button = function(text, kind, type) { var b = document.createElement('button'); b.type = type; b.className = 'mini ' + kind; b.innerText = text; return b; };
+  f.className = 'lesson'; f.style.cssText = 'display:flex; flex-direction:column; gap:8px; margin-top:8px;';
+  var img = document.createElement('img'), row = document.createElement('div'), note = document.createElement('span'), take = button('Take a picture', '', 'button');
+  img.alt = 'What he sees, for this lesson'; img.style.cssText = 'display:none; max-width:100%; border-radius:8px;';
+  take.onclick = function() {
+    take.disabled = true; note.innerText = '';
+    postJSON('/api/train/experts', {do: 'look'}).then(function(r) {
+      take.disabled = false;
+      if (!r.ok) { note.innerText = r.error; return; }
+      look = r.look; img.src = r.picture; img.style.display = 'block'; take.innerText = 'Take another';
+    }).catch(function() { take.disabled = false; note.innerText = 'No picture: he does not answer.'; });
+  };
+  if (e.camera) { f.appendChild(img); f.appendChild(take); }
+  var q = field('What you would say', 'input'), a = field('The right answer', 'textarea'), save = button('Save lesson', 'ok', 'submit'), end = button('Close', '', 'button');
+  q.type = 'text'; q.maxLength = 300; a.rows = 2; a.maxLength = 600;
+  note.className = 'small'; note.setAttribute('role', 'status'); row.className = 'fb';
+  row.appendChild(save); row.appendChild(end); f.appendChild(row); f.appendChild(note);
+  end.onclick = function() { expertTell = ''; expertSig = ''; d.removeChild(f); expertLoad(); };
+  f.onsubmit = function() {
+    save.disabled = true; note.innerText = '';
+    postJSON('/api/train/experts', {do: 'teach', id: e.id, question: q.value, answer: a.value, look: look}).then(function(r) {
+      save.disabled = false;
+      if (!r.ok) { note.innerText = r.error; return; }
+      note.innerText = 'Saved, ' + r.lessons + (r.lessons === 1 ? ' lesson' : ' lessons') + ' now. He practices it when he is idle.';
+      q.value = a.value = ''; look = ''; img.style.display = 'none'; take.innerText = 'Take a picture'; q.focus();
+    }).catch(function() { save.disabled = false; note.innerText = 'Not saved: he does not answer.'; });
+    return false;
+  };
+  expertTell = e.id; d.appendChild(f);
+  return q;
+}
 function expertLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/train/experts').then(function(r) { return r.json(); }).then(function(res) {
     var sig = JSON.stringify(res), box = document.getElementById('expertBox');
+    if (box.querySelector('.lesson')) return;          // someone is writing in it
     if (!res.ok || !res.rows || res.busy) {
       expertSig = ''; sum('expertSum', '');
       box.innerHTML = '<div class="small"></div>';
       box.firstChild.innerText = res.busy ? 'He is looking through all of his lessons. While he trains that can take a minute.' : res.error || 'He could not say.';
       return;
     }
-    if (sig === expertSig || box.contains(document.activeElement)) return;
+    if (sig === expertSig || document.activeElement.tagName === 'INPUT' && box.contains(document.activeElement)) return;
     expertSig = sig; box.innerHTML = '';
     var words = {'new': 'not trained yet', learning: 'learning', expert: 'expert', careful: 'learning in smaller steps', full: 'needs other lessons'};
     var n = {};
@@ -3227,6 +3287,7 @@ function expertLoad() {
       else if (e.why) say.push('Last time: ' + e.why + '. The next steps are smaller.');
       if (e.room > 8) say.push('His weights were given ' + e.room / 8 + ' times the usual room.');
       if (!e.lessons) say = ['Nothing to learn from yet.'];
+      if (e.about) say.unshift('For: ' + e.about.replace(/\.$/, '') + '.');
       var d = examBox(e.name, words[e.state], say.join(' ')), w = document.createElement('div');
       w.className = 'small';
       w.innerText = 'Index ' + e.id + ' \u00b7 ' + (e.weights ? 'weights of ' + new Date(e.weights.at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) + ', ' + e.weights.mb + ' MB' : 'no weights of its own, he uses the base model')
@@ -3247,6 +3308,17 @@ function expertLoad() {
         acts.appendChild(b);
       };
       acts.className = 'fb';
+      if (e.teach) {
+        var t = document.createElement('button');
+        t.type = 'button'; t.className = 'mini'; t.innerText = 'Add a lesson'; t.setAttribute('aria-label', 'Add a lesson to ' + e.name);
+        t.onclick = function() {
+          var open = box.querySelector('.lesson');
+          if (open && open.parentNode === d) return;
+          if (open) open.parentNode.removeChild(open);
+          expertLesson(e, d).focus();
+        };
+        acts.appendChild(t);
+      }
       if (e.weights || e.runs) act('Reset', 'reset');
       if (e.id !== 'driving' && e.id !== 'router' && (!e.stays || e.lessons || e.weights)) act('Delete', 'delete');
       if (acts.childNodes.length) d.appendChild(acts);
@@ -3256,6 +3328,7 @@ function expertLoad() {
         d.appendChild(p);
       }
       box.appendChild(d);
+      if (e.id === expertTell) { expertLesson(e, d).focus(); }
     });
   }).catch(function() {});
 }

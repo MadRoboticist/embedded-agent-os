@@ -1797,6 +1797,15 @@ def apply_auto_index(text, decision):
     ids = [e.get("id") for e in entries]
     distinctive = distinctive_tokens(text)
     kw_early = keyword_route(text)
+    # What a person said belongs to an index they made goes there, whatever the words look like.
+    mine = [e for e in entries if e.get("by_hand")]
+    norm = normalize_route_text(text) if mine else ""
+    said = [x.get("target_index") for x in _router_records() if x.get("corrected") and not x.get("excluded") and x.get("norm") == norm] if norm else []
+    for e in mine:
+        if said and said[-1] == e["id"]:
+            decision.update(index=e["id"], use_vision="camera" in (e.get("tools") or []) or bool(kw_early.get("use_vision")), method="taught")
+            weight_index.note_usage(e["id"])
+            return decision
     # Explicit drawing / overlay requests always stay on vision_overlay instead of
     # spawning bogus auto-indices like "produce_json_small".
     if kw_early.get("index") == "vision_overlay":
@@ -1817,7 +1826,7 @@ def apply_auto_index(text, decision):
     # A question about the picture gets the picture, and never a topic of its own: a new topic has
     # learned nothing. Only a camera topic that has been trained is a better place for it.
     if kw_early.get("index") == "vision_scene" and not is_followup(text):
-        topic, score = _best_existing(distinctive or content_tokens(text), entries, auto_only=True)
+        topic, score = _best_existing(distinctive or content_tokens(text), [e for e in entries if e.get("auto_created") or e.get("by_hand")])
         trained = topic is not None and score >= 0.34 and "camera" in (topic.get("tools") or []) and lora_trainer.current_lora(topic["id"])
         decision.update(index=topic["id"] if trained else "vision_scene", use_vision=True)
         if decision.get("method") not in ("model", "model+keywords", "manual"):
@@ -1875,10 +1884,15 @@ def apply_auto_index(text, decision):
         if e.get("id") not in starters and not e.get("auto_created"):
             custom.append(e)
     best_custom, custom_score = _best_existing(distinctive or content_tokens(text), custom, auto_only=False)
-    if best_custom is not None and custom_score >= 0.5:
+    if best_custom is None or custom_score < 0.5:       # the model chose one that a person made, and the words agree a little
+        best_custom = next((e for e in mine if e["id"] == decision.get("index") and _similarity(distinctive or content_tokens(text), e) > 0), None)
+    if best_custom is not None:
+        if best_custom["id"] != decision.get("index"):
+            decision["method"] = "keywords"
         decision["index"] = best_custom["id"]
-        decision["method"] = "keywords"
-        weight_index.note_usage(best_custom["id"], distinctive)
+        if "camera" in (best_custom.get("tools") or []):
+            decision["use_vision"] = True
+        weight_index.note_usage(best_custom["id"], None if best_custom.get("by_hand") else distinctive)
         return decision
 
     kw = keyword_route(text)
@@ -3716,12 +3730,13 @@ def router_training_pairs(limit=64):
             and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     recs.sort(key=lambda r: float(r.get("updated") or 0.0), reverse=True)
     seen = set()
+    there = set(e.get("id") for e in weight_index.list_indices())       # not to one that was deleted
     for r in recs:
         norm = r.get("norm") or normalize_route_text(r.get("prompt"))
-        if norm in seen:
+        tgt = r.get("target_index") or "general"
+        if norm in seen or tgt not in there:
             continue
         seen.add(norm)
-        tgt = r.get("target_index") or "general"
         if tgt not in groups:
             groups[tgt] = []
             order.append(tgt)
@@ -3874,7 +3889,7 @@ def build_router_training_pairs(max_pairs=24):
     """
     out = []
     seen = set()
-    logged = [r for r in _router_records() if r.get("type") == "router_example" and not _own_choice(r)
+    logged = [r for r in _router_records() if r.get("type") == "router_example" and not r.get("excluded") and not _own_choice(r)
               and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     logged.sort(key=lambda r: (0 if r.get("trained") else 1, 1 if r.get("corrected") else 0, float(r.get("updated") or 0.0)), reverse=True)
     logged_pairs = []
