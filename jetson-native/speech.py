@@ -67,6 +67,7 @@ RETRY_S = 60.0                  # after Vosk did not load
 ATTENTION_S = 8.0
 CHAT_S = 300.0                  # chat mode ends after this long without anybody talking to him
 ECHO_S = 3.0
+TIDY_S = 30.0
 LATE_S = 0.6                    # so far behind, a stop is not left to the recognizer
 KEEP_S = 10.0                   # of sound that waits for the recognizer. What is older is dropped
 SILENT_S = 15.0
@@ -362,6 +363,7 @@ class Recognizer(object):
         self._audio = bytearray()
         self._last = ""
         self._pause, self._before = Pause(), ""
+        self._ages = {}                 # bytes that each recognizer has heard since it was tidied
         self.deaf = False               # what comes in is himself: only his name in it is worth writing down
         self._past = 0.0                # seconds that the command pass has heard so far: its clock goes on
         self.ear, self.trouble, self._retry = None, "", 0.0
@@ -383,6 +385,14 @@ class Recognizer(object):
             self.ear.close()
             self.ear = None
 
+    def _tidy(self, k, data, idle):
+        """Vosk keeps up to 10 minutes of what a recognizer has heard, 40 MB for each. In a quiet moment it can let go of that."""
+        self._ages[k] = self._ages.get(k, 0) + len(data)
+        if idle and self._ages[k] > TIDY_S * RATE * 2:
+            self._ages[k] = 0
+            k.FinalResult()
+            k.Reset()
+
     def beside(self, data):
         """Like stop_words(), for the thread of the microphone."""
         return self.stop_words(data, k=self._beside)
@@ -396,6 +406,7 @@ class Recognizer(object):
             text = json.loads(k.Result()).get("text", "")
         else:
             text = json.loads(k.PartialResult()).get("partial", "")
+        self._tidy(k, data, not text)
         return "emergency stop" if "emergency stop" in text else self._wake + " stop" if self._wake + " stop" in text else ""
 
     def _command_pass(self, audio):
@@ -416,6 +427,9 @@ class Recognizer(object):
         if what == "nothing":
             del self._audio[:-RATE * 2]     # a second is enough of a start
             self._before = ""
+            self._tidy(self._live, data, not text)
+        else:
+            self._tidy(self._live, data, False)
         if what != "end":
             return "partial", " ".join((self._before + " " + text).replace("[unk]", " ").split())
         heard = self._before + " " + text
@@ -477,6 +491,7 @@ class Recognizer(object):
         res = json.loads(self._open.Result())
         audio, self._audio = bytes(self._audio), bytearray()
         text = res.get("text", "")
+        self._tidy(self._open, audio, True)
         if not text:
             return "final", "", "", ""
         said, words = self._command_pass(audio)
