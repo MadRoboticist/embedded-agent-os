@@ -5110,7 +5110,13 @@ function tripWords(st) {
   if (!t || !t[4]) return 'He was not told to drive since he started.' + leapWords(st.leap);
   var way = function(m, r) { return m.toFixed(2) + ' m and ' + Math.round(r * 57.3) + '\u00b0'; };
   return 'Last drive: the wheels were told about ' + way(t[0], t[1]) + '. ' + (!st.watch ? 'His cameras are not used for this.' : !t[5] ? 'His cameras could not tell, so the map goes by the wheels.'
-    : 'His cameras saw ' + way(t[2], t[3]) + (t[5] < 0.7 * t[4] ? ', and could not tell for ' + Math.round(100 - 100 * t[5] / t[4]) + '% of the time.' : '.')) + knowsWords(st.motion) + leapWords(st.leap);
+    : 'His cameras saw ' + way(t[2], t[3]) + (t[5] < 0.7 * t[4] ? ', and could not tell for ' + Math.round(100 - 100 * t[5] / t[4]) + '% of the time.' : '.')) + eachWords(st.each) + knowsWords(st.motion) + leapWords(st.leap);
+}
+// What each sense counted on the last drive: the one that stands out is the one that is wrong
+function eachWords(e) {
+  if (!e || !e.used) return '';
+  var say = function(name, k, way) { return e[k] ? name + ' ' + (way ? e[k][0].toFixed(2) + ' m, ' : '') + Math.round(e[k][1] * 57.3) + '\u00b0' : ''; };
+  return ' Each by itself: ' + [say('laser scanner', 'laser', 1), say('depth camera', 'depth', 1), say('floor and back camera', 'cameras', 1), say('motion sensor', 'sensor')].filter(Boolean).join('; ') + '. Moved on the map by ' + say('', 'used', 1).trim() + '.';
 }
 function leapWords(l) {
   return l ? ' Last jump on his map: ' + l.far + ' m, ' + new Date(l.when * 1000).toLocaleString() + ', because of this: ' + l.how + '.' : '';
@@ -5144,7 +5150,8 @@ function mapTake(st) {
   mapTravel(st.go); mapMapsTake(st.stitch); mapShareTake(st.share);
   if (!simShown) simShown = JSON.parse(JSON.stringify(st));
   document.getElementById('mapTrip').innerText = tripWords(st);
-  note.innerText = st.error || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
+  var wait = st.stitch && st.stitch.waiting;
+  note.innerText = st.error || wait && wait + (wait === 1 ? ' photo' : ' photos') + ' of his turn still to go on the map' + (st.stitch.unsure || st.stitch.lost ? '. They wait until he knows again where he is' : '. You can drive him meanwhile') || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
   document.getElementById('mapGo').disabled = st.busy;
   var names = st.stitch && st.stitch.names || {}, all = document.getElementById('mapNameAll');
   all.innerText = names.of ? 'Stop naming (request ' + Math.min(names.of, names.done + 1) + ' of ' + names.of + ')' : 'Name everything on this map (API)';
@@ -5158,12 +5165,12 @@ function mapTake(st) {
   laserTake(st.laser); gyroTake(st.gyro);
   document.getElementById('mapClose').innerText = st.close_words ? 'Close to him: ' + st.close_words : 'Close to him: nothing measured yet. He measures while he drives.';
   document.getElementById('mapWatch').checked = st.watch;
-  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'laser' ? 'Last move: by the laser scanner' : st.by === 'gyro' ? 'Last move: the turn by the motion sensor' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
+  document.getElementById('mapBy').innerText = !st.watch ? 'Off: he goes by what the wheels were told' : st.by === 'laser' ? 'Last move: by the laser scanner' : st.by === 'depth' ? 'Last move: by the depth camera' : st.by === 'gyro' ? 'Last move: the turn by the motion sensor' : st.by === 'camera' ? 'Last move: by the wheels and the cameras together' : st.by ? 'Last move: from the wheels, the camera did not see enough floor' : 'More exact than going by what the wheels were told';
   var sig = JSON.stringify([mapSel, st.things.map(function(t) { return [t.id, t.name, t.words, t.told, t.sure > 0.6]; })]);
   if (sig !== mapSig) { mapSig = sig; mapRows(st); mapCard(); }
 }
 function gyroTake(g) {
-  if (g) document.getElementById('gyroNote').innerText = g.note + (g.live && g.rate ? ' \u00b7 turning ' + Math.abs(g.rate) + '\u00b0 a second to the ' + (g.rate > 0 ? 'right' : 'left') : '');
+  if (g) document.getElementById('gyroNote').innerText = g.note + (g.live && g.rate ? ' \u00b7 turning ' + Math.abs(g.rate) + '\u00b0 a second to the ' + (g.rate > 0 ? 'right' : 'left') : '') + (!g.live ? '' : g.shakes >= 2 ? ' \u00b7 also feels whether he rolls' + (g.rolls ? ': he shakes now' : '') : ' \u00b7 still learning how rolling feels');
 }
 function laserTake(l) {
   if (!l) return;
@@ -6041,22 +6048,25 @@ function simSetMode(mode) {
   function zoom(k) { simOrbit.dist = Math.min(simMode === 'top' ? 12 : simFarthest(), Math.max(1.2, simOrbit.dist * k)); }
   function spread() { var k = Object.keys(down); return k.length < 2 ? 0 : Math.sqrt(Math.pow(down[k[0]][0] - down[k[1]][0], 2) + Math.pow(down[k[0]][1] - down[k[1]][1], 2)); }
   var tap = null;
-  c.addEventListener('pointerdown', function(e) { tap = Object.keys(down).length ? null : [e.clientX, e.clientY]; down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
+  c.addEventListener('pointerdown', function(e) { tap = Object.keys(down).length ? null : [e.clientX, e.clientY, Date.now()]; down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
   c.addEventListener('pointermove', function(e) {
     var p = down[e.pointerId];
     if (!p) return;
     var was = spread(), dx = e.clientX - p[0], dy = e.clientY - p[1];
     down[e.pointerId] = [e.clientX, e.clientY];
+    if (tap && Math.abs(e.clientX - tap[0]) + Math.abs(e.clientY - tap[1]) > 8) tap = null;      // he looks around, also when the finger comes back
     if (was) { if (spread()) zoom(was / spread()); return; }
     simOrbit.yaw += dx * 0.008;
     simOrbit.pitch = Math.min(1.5, Math.max(-0.1, simOrbit.pitch + dy * 0.008));
   });
   ['pointerup', 'pointercancel'].forEach(function(ev) { c.addEventListener(ev, function(e) {
-    delete down[e.pointerId];
-    if (ev !== 'pointerup' || !tap || !simGl || !simGl.eye || simMode === 'eyes' || Math.abs(e.clientX - tap[0]) + Math.abs(e.clientY - tap[1]) > 8) return;
+    var t = tap, some = Object.keys(down).length > 1;
+    delete down[e.pointerId]; tap = null;
+    // Only a short touch of one finger, or every brush over the map would have him look for a way
+    if (ev !== 'pointerup' || !t || some || !simGl || !simGl.eye || simMode === 'eyes' || Date.now() - t[2] > 600) return;
     var p = mapFloor(e);
     if (!p) return;
-    if (!(mapState.go && mapState.go.state === 'going')) mapPost({action: 'go', do: 'plan', x: p[0], y: p[1]});      // on his way a slip of the finger must not send him elsewhere
+    if (!(mapState.go && mapState.go.state === 'going')) mapPost({action: 'go', do: 'plan', x: p[0], y: p[1]}).then(function(st) { if (st && st.error) { mapSay('You tapped the floor on the map. ' + st.error); mapSaidAt = Date.now() - 285000; } });      // on his way a slip of the finger must not send him elsewhere
   }); });
   c.addEventListener('wheel', function(e) { e.preventDefault(); zoom(e.deltaY > 0 ? 1.1 : 0.9); }, {passive: false});
   c.addEventListener('webglcontextlost', function(e) { e.preventDefault(); });

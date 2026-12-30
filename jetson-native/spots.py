@@ -11,6 +11,7 @@ one place to the other explains all of these directions at once. No distances ar
   groups   which photos hold together by what they show. relief.py and stitch.py only draw those that he can put in their place
 
 Python 3.6, OpenCV 4.1.1. Test: test_spots.py"""
+import heapq
 import math
 
 try:
@@ -19,6 +20,7 @@ try:
 except ImportError:
     cv2 = np = None
 
+import scans
 import stitch
 
 EXACT = 0.010                   # radians: so well the directions of one thing must fit
@@ -28,6 +30,9 @@ LONG = 0.12                     # of the width of a picture: shorter upright edg
 USUAL = 15.0, 0.0              # how far down his cameras point as far as anybody has said: in front, behind
 FULL = 24                       # photos of each group that are compared
 SURE_TURN = 0.35                # radians: so far off a full turn by the motion sensor may be
+SHOW_M, SHOW_H = 0.5, 0.15      # a group is drawn if its place beside the largest one is known like this, even if no photo ties them
+TRY = 10                        # photos of a group with which a second try is made
+VOTE_M, VOTE_H = 0.25, 0.07     # so near each other two of them must put the group
 SURE_M, SURE_H = 0.10, 0.05     # a way by wheels and cameras that is known like this holds two photos together as well
 
 
@@ -48,6 +53,119 @@ def groups(views, links):
                     continue
             at[top(a)] = top(b)
     return dict((n, top(n)) for n in at)
+
+
+def shown(views, links):
+    """Numbers of the views whose place on the map is known: the largest group, and every other one from which a chain of measured moves leads
+    there that is good enough. And where he is at now, that he always sees grow."""
+    of = groups(views, links)
+    many = {}
+    for v in views:
+        many[of[v.n]] = many.get(of[v.n], 0) + 1
+    if not many:
+        return set()
+    main = max(many, key=lambda g: many[g])
+    beside_ = {}
+    for a, b, p, info, how in links:
+        if a in of and b in of:
+            c = np.linalg.inv(np.asarray(info, float) + np.eye(3) * 1e-6)
+            way = max(c[0, 0], c[1, 1]), c[2, 2], math.hypot(p[0], p[1])
+            beside_.setdefault(a, []).append((b, way))
+            beside_.setdefault(b, []).append((a, way))
+    # From the largest group outward, the surest way first. Within a group nothing is added: there the photos hold each other
+    best = dict((v.n, (0.0, 0.0)) for v in views if of[v.n] == main)
+    queue, done = [(0.0, n) for n in best], set()
+    heapq.heapify(queue)
+    members = {}
+    for v in views:
+        members.setdefault(of[v.n], []).append(v.n)
+    while queue:
+        _, n = heapq.heappop(queue)
+        if n in done:
+            continue
+        done.add(n)
+        m, h = best[n]
+        for o, (dm, dh, far) in beside_.get(n, ()):
+            if o in done:
+                continue
+            m2, h2 = (m, h) if of[o] == of[n] else (m + dm + h * far ** 2, h + dh)
+            if m2 > SHOW_M ** 2 or h2 > SHOW_H ** 2:
+                continue
+            if o not in best or m2 + h2 < sum(best[o]):
+                best[o] = m2, h2
+                heapq.heappush(queue, (m2 + h2, o))
+    good = set(of[n] for n in done) | {of[views[-1].n]}
+    return set(n for g in good for n in members[g])
+
+
+def second_try(st, stop=lambda: False, tried=()):
+    """The photos that hang together with none of the largest group are compared with all of it again: since they were taken he has seen more, and
+    knows better how his cameras sit. One photo may be mistaken, so two must put their group at the same place, each by itself, or one photo and the
+    shape of the room. (key of what was tried, links to add or [], numbers of the group), or None when there is nothing left to try."""
+    views, links = list(st.views), list(st.links)
+    of = groups(views, links)
+    members = {}
+    for v in views:
+        members.setdefault(of[v.n], []).append(v)
+    if len(members) < 2:
+        return None
+    main = max(members, key=lambda g: len(members[g]))
+    big = members[main]
+    for g in sorted(members, key=lambda g: -len(members[g])):
+        G = members[g]
+        key = [min(v.n for v in G), len(G), len(big) // 10]     # again when the largest has grown by some
+        if g == main or key in tried:
+            continue
+        step = max(1, len(G) // TRY)
+        votes, anchor = [], G[0]
+        for v in G[::step][:TRY + 1]:
+            got = _where(st, v, big, stop)
+            if stop():
+                return key, None, []
+            for a, link in got:
+                votes.append((stitch.add(stitch.add(a.pose, link[0]), stitch.sub(v.pose, anchor.pose)), a, v, link))
+        best = []
+        for at, _, _, _ in votes:
+            near = [o for o in votes if math.hypot(o[0][0] - at[0], o[0][1] - at[1]) < VOTE_M and abs(stitch.turned(o[0][2] - at[2])) < VOTE_H]
+            best = max(best, near, key=lambda n: len(set((o[2].n, o[3][2] == "landmarks") for o in n)))
+        ways = lambda some: len(set((o[2].n, o[3][2] == "landmarks") for o in some))
+        others = [o for o in votes if not any(o is b for b in best)]
+        if ways(best) >= 2 and ways(best) >= 2 * ways(others) and any(o[3][2] == "landmarks" for o in best):
+            return key, [(a.n, v.n) + tuple(link) for _, a, v, link in best], [v.n for v in G]
+        return key, [], [v.n for v in G]
+    return None
+
+
+def _where(st, v, big, stop):
+    """[(view of the largest group, link from it)]: where v was taken by what it shows, without any idea, and by the shape of the room from about there."""
+    found = []
+    for a in big:
+        if stop():
+            return []
+        got = st.by_landmarks(a, v)
+        if got and got[2] >= stitch.SURE:
+            found.append((got[2], a, got))
+    if not found:
+        return []
+    n, a, got = max(found, key=lambda f: f[0])
+    at = stitch.add(a.pose, got[0])
+    for m, b, other in found:                   # two things that look alike
+        p = stitch.add(b.pose, other[0])
+        if m > 0.7 * n and (math.hypot(p[0] - at[0], p[1] - at[1]) > 0.8 or abs(stitch.turned(p[2] - at[2])) > 0.3):
+            return []
+    out = [(a, (got[0], st._sober(got[1], 0.03, 0.01), "landmarks"))]
+    near = sorted((b for b in big if math.hypot(b.pose[0] - at[0], b.pose[1] - at[1]) < 1.5), key=lambda b: math.hypot(b.pose[0] - at[0], b.pose[1] - at[1]) + abs(stitch.turned(b.pose[2] - at[2])))
+    for b in [b for b in near if b.far is not None and abs(stitch.turned(b.pose[2] - at[2])) < 0.8][:2] if v.far is not None else []:
+        s = st.by_shape(b, v, stitch.sub(b.pose, at), 0.2, 0.1)
+        if s is not None and scans.held(s[1])[0] < 0.1:
+            out.append((b, s))
+            break
+    for b in [b for b in near if b.scan is not None][:2] if v.scan is not None else []:
+        s = scans.match(b.scan, v.scan, stitch.sub(b.pose, at), 0.3, 0.12)
+        if s is not None and scans.held(s[1])[0] < scans.WEAK_M:
+            out.append((b, (s[0], s[1], "laser")))
+            break
+    return out
 
 
 def rings(views, links):

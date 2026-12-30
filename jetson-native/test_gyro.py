@@ -141,6 +141,9 @@ class Rider(object):
     def told(self, until):
         pass
 
+    def judge(self, laser, deep, felt):
+        return False
+
     def waiting(self):
         return False
 
@@ -218,5 +221,78 @@ def both():
 c.also, z = both, c.deg
 c.go(36, 10)
 check("a laser scanner that loses him again and again", abs(s.total - (c.deg - z)) < 6, round(s.total, 1))
+# ------------------------------------------------------------- how he shakes
+rnd = __import__("random").Random(3)
+
+
+def shaken(sh, t, secs, driven, size):
+    for _ in range(int(secs * 20)):
+        t += 0.05
+        sh.feed(t, [rnd.gauss(0, 0.1) for _ in range(3)], [rnd.gauss(0, size) for _ in range(3)], driven)
+    return t
+
+
+folder = tempfile.mkdtemp()
+sh = gyro.Shake(os.path.join(folder, "s.json"))
+t = shaken(sh, 0.0, 30, False, 40)
+check("he doesn't know yet how driving feels", sh.rolls() is None)
+for _ in range(8):
+    t = shaken(sh, t, 5, True, 150)
+    t = shaken(sh, t, 5, False, 40)
+check("standing", sh.rolls() is False, sh.level)
+t = shaken(sh, t, 1, True, 150)
+check("he feels within a second that he rolls", sh.rolls() is True)
+t = shaken(sh, t, 60, False, 150)
+t = shaken(sh, t, 5, False, 40)
+check("pushed about for a minute: he still knows how standing feels", sh.rolls() is False and sh.apart()[1] > 2, sh.apart())
+for _ in range(20):
+    t = shaken(sh, t, 5, True, 150)
+    t = shaken(sh, t, 5, False, 40)
+check("kept over a restart", gyro.Shake(sh.path).rolls() is None and gyro.Shake(sh.path).apart()[1] > 2)
+same = gyro.Shake(os.path.join(folder, "t.json"))
+for _ in range(8):
+    t = shaken(same, t, 5, True, 45)
+    t = shaken(same, t, 5, False, 40)
+check("on a floor so smooth that he can't feel it he says nothing", same.rolls() is None, same.apart())
+
+
+class Felt(object):
+    """Feels only that he shakes."""
+    def live(self): return False
+    def rolls(self): return True
+    def mark(self, at): pass
+    def take(self, at): return None
+    def exact(self): return 0.03
+
+
+class Still(object):
+    back, t = False, 0.0
+    def __init__(self, sees): self.sees, self.at, self.fooled = sees, 0.0, 0
+    def take(self): return ((0.0, 0.0, 0.0, True) + self.more) if self.sees and not self.fooled else None
+    def told(self, at): pass
+    def newest(self): return None
+    def waiting(self): return False
+    def live(self): return self.sees and not self.fooled
+    def fool(self): self.fooled += 1
+    def contradicts(self, a, b): return False
+    def judge(self, *a): return False
+    def behind(self): return False
+    more = ((0.01, 0.01),)
+
+
+class Look(Still):
+    more = ()
+
+
+for name, one, two, stands in (("only the scanner", True, False, False), ("only the cameras", False, True, False), ("both of them", True, True, True)):
+    now = [0.0]
+    r, e = Still(one), Look(two)
+    see, _ = awareness.by_all(r, [e], Felt(), lambda: now[0], told=lambda: (30, 0, 0))
+    for _ in range(25):
+        now[0] += 0.1
+        got = see()
+    check("%s say that he stands while he shakes and is told to drive: %s" % (name, "they are right" if stands else "not believed"), bool(got and got[3]) == stands, got)
+
+
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(bool(bad))

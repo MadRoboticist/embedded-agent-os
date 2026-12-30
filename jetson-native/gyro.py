@@ -8,6 +8,7 @@ that a little wrong: at rest it says something other than zero, and that drifts.
   - which way is up it feels by gravity while he stands. So it may be mounted in any direction.
   - by how much its degrees are too large or small (up to 3%) it learns from the laser scanner, which measures against the walls.
 The laser scanner comes first in all (awareness.by_all), then this for the turn, then the cameras. It doesn't tell how far he went.
+But rolling wheels shake him, and its accelerometer feels that (Shake). So it is a witness that he moves when another sensor says that he stands.
 Python 3.6 compatible. Test: test_gyro.py
 """
 import collections
@@ -31,12 +32,73 @@ LASTS_S = 30.0
 QUIET = 0.3                     # degrees a second at rest that are none
 LESSON = 2.0                    # radians to compare with the laser scanner
 ROUGH, FINE = 0.03, 0.006       # share of the turn that it may be off, before and after that
+SHAKE_N = 16                    # lines that tell how much he shakes: 0.8 s
+SHAKE_LESSONS = 200             # lines at rest and as many driving, until it says anything
+SHAKE_TIMES = 2.0               # so many times more must he shake when he drives
 ODD = 0.1                       # more than so much wrong is another fault: the two don't agree
 
 
 def _wrap(v):
     """The difference of two sums that go round at 2^32."""
     return (v + 2 ** 31) % 2 ** 32 - 2 ** 31
+
+
+class Shake(object):
+    """Whether he rolls, by how he shakes. How much that is at rest and on wheels he learns by himself, and until the two are clearly apart it says nothing.
+    His arms shake him too, so it only counts while he is told to drive. And no shaking doesn't mean that he stands: he may roll slowly on a smooth floor."""
+
+    def __init__(self, path):
+        self.path, self.level, self.lessons, self._last, self._rows, self._since, self._saved = path, {}, {True: 0, False: 0}, None, collections.deque(maxlen=SHAKE_N), None, 0
+        try:
+            with open(path) as f:
+                got = json.load(f)
+            self.level = {True: [float(v) for v in got["driving"][:2]], False: [float(v) for v in got["resting"][:2]]}
+            self.lessons = {True: int(got["driving"][2]), False: int(got["resting"][2])}
+        except (OSError, IOError, ValueError, KeyError, TypeError, IndexError):
+            self.level, self.lessons = {}, {True: 0, False: 0}
+
+    def lose(self):
+        self._last = self._since = None
+        self._rows.clear()
+
+    def feed(self, when, rates, acc, driven):
+        last, self._last = self._last, (rates, acc)
+        if last is None:
+            return
+        self._rows.append((sum((a - b) ** 2 for a, b in zip(acc, last[1])), sum((a - b) ** 2 for a, b in zip(rates, last[0]))))
+        if self._since is None or self._since[0] != driven:
+            self._since = driven, when
+        now = self.now()
+        if now is None or when - self._since[1] < (1.2 if driven else REST_S + 0.7):
+            return                              # the brake, and coming to rest
+        self.lessons[driven] += 1
+        was, k = self.level.get(driven), max(0.01, 1.0 / self.lessons[driven])
+        # Rather the quiet moments of both: somebody may push him while nobody drives, and he should be believed when he creeps, too
+        self.level[driven] = now if was is None else [math.exp(math.log(w) + (k if n > w else min(1.0, 3 * k)) * (math.log(n) - math.log(w))) for w, n in zip(was, now)]
+        if sum(self.lessons.values()) - self._saved > 2000:
+            self._saved = sum(self.lessons.values())
+            try:
+                with open(self.path + ".tmp", "w") as f:
+                    json.dump(dict((name, self.level.get(d, [0, 0]) + [self.lessons[d]]) for name, d in (("driving", True), ("resting", False)) if d in self.level), f)
+                os.replace(self.path + ".tmp", self.path)
+            except (OSError, IOError) as e:
+                print("[gyro] not saved: %s" % e)
+
+    def now(self):
+        """How much the push and the turning change from line to line."""
+        return [math.sqrt(max(sum(r[i] for r in self._rows) / len(self._rows), 1e-6)) for i in (0, 1)] if len(self._rows) == SHAKE_N else None
+
+    def apart(self):
+        """(which of the two tells it better, how many times more he shakes when he drives)"""
+        if min(self.lessons.values()) < SHAKE_LESSONS:
+            return 0, 0.0
+        return max(((i, self.level[True][i] / self.level[False][i]) for i in (0, 1)), key=lambda q: q[1])
+
+    def rolls(self):
+        """True while he shakes as he does on his wheels, else False, or None if it can't tell."""
+        i, times = self.apart()
+        now = self.now()
+        return None if times < SHAKE_TIMES or now is None else now[i] > math.sqrt(self.level[True][i] * self.level[False][i])
 
 
 class Gyro(object):
@@ -55,6 +117,7 @@ class Gyro(object):
         self._log = collections.deque(maxlen=80)        # (when, total)
         self._mark = None
         self._lesson = None
+        self.shake = Shake(os.path.splitext(path)[0] + "_shake.json")
         try:
             with open(path) as f:
                 got = json.load(f)
@@ -90,6 +153,7 @@ class Gyro(object):
             when = max(self._at, d["ms"] / 1000.0 + self._shift)
             went = [_wrap(a - b) / 1000.0 / DEGREE for a, b in zip(d["g"], last["g"])]
             self._stand(when, gap, went, d["a"])
+            self.shake.feed(when, [w / gap for w in went], d["a"], bool(driven))
             if self.zero is not None and self.up is not None:
                 # Seen from above, a turn to the left counts up
                 turn = -sum((w - z * gap) * u for w, z, u in zip(went, self.zero, self.up))
@@ -103,6 +167,7 @@ class Gyro(object):
 
     def _lose(self):
         self.breaks += 1
+        self.shake.lose()
         self._last, self._lesson, self.rate = None, None, 0.0
         self._rest.clear()
         self._log.clear()
@@ -186,6 +251,11 @@ class Gyro(object):
             then = self._then(at) if self.live() and self._mark is not None and self._mark[0] == self.breaks else None
             return None if then is None else then - self._mark[1]
 
+    def rolls(self):
+        """Whether he shakes as he does on his wheels, or None if it can't tell."""
+        with self._lock:
+            return self.shake.rolls() if self._last is not None and self._clock() - self._at < STALE_S else None
+
     def compare(self, at, turned):
         """turned: radians to the right in all by the laser scanner at that moment, None when it has lost him."""
         with self._lock:
@@ -231,7 +301,8 @@ class Gyro(object):
             else:
                 lean = math.degrees(math.acos(max(-1.0, min(1.0, max(abs(u) for u in self.up)))))
                 note = "Works \u00b7 mounted within %d\u00b0 of level \u00b7 %s" % (math.ceil(lean), "compared with the laser scanner" if self.lessons else "not yet compared with the laser scanner, so it may be 3% off")
-            return {"live": self.live(), "note": note, "rate": round(math.degrees(self.rate), 1), "scale": round(self.scale, 4), "lessons": self.lessons}
+            return {"live": self.live(), "note": note, "rate": round(math.degrees(self.rate), 1), "scale": round(self.scale, 4), "lessons": self.lessons,
+                    "shakes": round(self.shake.apart()[1], 1), "rolls": self.rolls()}
 
 
 GYRO = Gyro()

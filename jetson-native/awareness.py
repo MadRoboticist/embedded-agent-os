@@ -15,6 +15,7 @@ Saved in awareness.json. Metres and radians, x right, y forward, heading 0 along
 right, from where he stood when the map began. The page draws it, simulator.py can practice in it, and
 chat() answers and takes corrections in words.
 """
+import collections
 import json
 import math
 import os
@@ -24,6 +25,7 @@ import time
 
 import numpy as np
 
+import deep_ride
 import depth
 import eyes
 import gyro
@@ -218,6 +220,8 @@ class Awareness(object):
         self._undo_is = None, False
         self._naming = None                     # what the detector is asked about a photo, see name_views()
         self._turned, self._back_tried, self.back_why = [], [], ""      # photos of the back camera from this turn [(JPEG, his count, parts of him in it)], see _learn_back()
+        self._again = 0.0                       # when to look for photos that hang together with nothing
+        self.waiting = 0                        # photos of a round that still have to go on the map, see around.py
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
         self.all_names, self._to_name = None, (None, 0)  # see name_all(): {"done", "of", "stop"} while it asks; photos that it could ask about
@@ -257,6 +261,8 @@ class Awareness(object):
             if told:
                 if now - self._told_at > 3.0:
                     self.trip = [0.0, 0.0, 0.0, 0.0, 0, 0]
+                    for v in getattr(self.seen, "sums", {}).values():
+                        v[:] = 0.0, 0.0
                 self._told_at = now
             self.steering.tick(now, w, (0.0, 0.0, 0.0, True) if waiting else got)
             use = got if self.m["watch"] else None
@@ -273,7 +279,7 @@ class Awareness(object):
                 add = (wheeled[0], wheeled[1], abs(got[1]) if got else 0.0, abs(got[2]) if got else 0.0, 1, got is not None or waiting)
                 self.trip = [a + b for a, b in zip(self.trip, add)]
             if told or self.motion.v or self.motion.w or abs(way) + abs(side) + abs(turn) > 0.002:
-                self.by = self.by if waiting and self.by else "laser" if got and len(got) > 4 and got[4][0] is not None else "gyro" if got and len(got) > 4 else "camera" if saw else "wheels"
+                self.by = self.by if waiting and self.by else got[5] if got and len(got) > 5 else "laser" if got and len(got) > 4 and got[4][0] is not None else "gyro" if got and len(got) > 4 else "camera" if saw else "wheels"
                 p, self.odo = self.m["pose"], motion.add(self.odo, (side, way, turn))
                 x, y, h = stitch.add(self._pose(), (side, way, turn))
                 self.odo_off = [self.odo_off[0] + off, self.odo_off[1] + hoff]
@@ -337,10 +343,16 @@ class Awareness(object):
         if len(t) >= 12 and abs(t[-1][1][2] - t[0][1][2]) > TURN_FULL:
             sets.append((("turn", len(t), t[0][1]), None))
         backs = [v for v in st.views if v.back and v.jpeg and v.cam is None]
-        if len(backs) >= 12:                    # and those on the map from one spot: maybe he has seen enough already
-            x, y = backs[-1].pose[:2]
-            here = [v for v in backs if math.hypot(v.pose[0] - x, v.pose[1] - y) < 0.4]
-            sets.append((("map", len(here), here[0].n), here))
+        if len(backs) >= 12:                    # and those on the map from one spot, wherever he is now: maybe he has seen enough already
+            at = np.array([v.pose[:2] for v in backs])
+            near_ = np.hypot(at[:, None, 0] - at[None, :, 0], at[:, None, 1] - at[None, :, 1]) < 0.4
+            order = sorted(range(len(backs)), key=lambda i: (-near_[i].sum(), -i))
+            rest_ = np.ones(len(backs), bool)
+            for i in order:                     # the spot with the most photos first, then others
+                here = [backs[k] for k in np.flatnonzero(near_[i] & rest_)]
+                if rest_[i] and len(here) >= 12 and len(sets) < 4:
+                    sets.append((("map", len(here), here[0].n), here))
+                    rest_ &= ~near_[i]
         for key, views in sets:
             if key in self._back_tried:
                 continue
@@ -610,6 +622,10 @@ class Awareness(object):
 
     def _take_in(self, shots, moment, measured, now, still, wanted, job):
         st = self.stitch
+        # The camera that looks ahead and the one behind see what he knows places by. The one that looks at the floor is there so that he runs into
+        # nothing: with a camera ahead it only gives the picture of the floor, and where it was taken the others say
+        ahead = any(self._which(s) == stitch.UP for s in shots)
+        shots = sorted(shots, key=lambda s: {stitch.UP: 0, True: 1, False: 2}[self._which(s)]) if ahead else shots
         moved = None                            # in a round: what the first camera has put right goes for the other one too
         for shot in shots:
             (img, pose, stuck, back), own = shot[:4], shot[4] if len(shot) > 4 else None
@@ -623,7 +639,10 @@ class Awareness(object):
                 if b == back and not own:
                     st.points(at, spots, img, back)
             err, herr = self.m["pose"]["err"], self.m["pose"]["herr"]
+            floor = ahead and key is False
             if self.m["lost"]:
+                if floor:
+                    continue
                 if wanted:
                     v = self._find_myself(img, cam, pose, stuck, back, own)
                     if job is not None:
@@ -653,6 +672,8 @@ class Awareness(object):
                 known = [last] if abs(turn) < 0.05 else []
                 if not known and not self.m["mapping"]:
                     continue
+            if floor and (self.unsure or known and job is None):
+                continue
             if self.unsure:
                 if self._doubt(v, cam, pose, back, err, herr):
                     return
@@ -1076,11 +1097,11 @@ class Awareness(object):
         def save(**new):
             done.update(new)
             restitch.keep(st, spots=done)
-        if names[-1] not in learned and exact():        # rebuild.py knows it better than one turn can tell
+        if names[-1] not in learned and (exact() or _turn_known(st)):       # rebuild.py knows it better than one turn can tell, or one has told it already
             save(believed=names)
             return True
         if names[-1] not in learned:
-            said_before, self.note = self.note, "He works out from the full turn how his cameras sit..."
+            said_before, self.note = self.note, "He works out from the full turn how his cameras sit. Once that is done he keeps it. Driving him now puts it off..."
             got = spots.learn(st, rings[-1], busy)
             if busy():
                 self.note = said_before
@@ -1103,10 +1124,11 @@ class Awareness(object):
                         e.level.clear()
                 self.better = None
                 self.near.clear()
+            _turn_told(st, bool(got))
             self._learned = said if new else []
             save(believed=names)                 # the older ones say nothing better
             return True
-        sits = [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw", "side")] for b in (False, True)]
+        sits = _sits(st)
         if done.get("sits") != sits:
             said_before, self.note = self.note, "He puts his map together again with what he learned about his cameras..."
             for r in rings:
@@ -1146,6 +1168,40 @@ class Awareness(object):
             self._say_straight(rings)
         self._straight = self._clock() + 5.0
         return False
+
+    def _try_again(self):
+        """Photos that hang together with nothing yet are compared with the whole map once more, one group of them at a time, while he stands.
+        True if there was something to do."""
+        st = self.stitch
+        key = st.key if st is not None else None
+        busy = lambda: (self._stop.is_set() or self.stitch is not st or rest.asleep() or self.survey is not None or self.waiting > 0 or self.m["lost"] or
+                        self._clock() - self._still_since < 2.0 or st.key is not key)
+        if st is None or busy() or self.busy or self._restitched or self.building or self._clock() < self._again:
+            return False
+        tried = restitch.kept(st).get("again") or []
+        got = spots.second_try(st, busy, tried)
+        if got is None:
+            self._again = self._clock() + 20.0
+            return False
+        what, links, group = got
+        if busy() or links is None:
+            return True
+        if links:
+            before = st.poses()
+            with st.lock:
+                here = set(v.n for v in st.views)
+                st.links += [l for l in links if l[0] in here and l[1] in here]
+            st.solve()
+            restitch._settle(st)
+            after = st.poses()
+            far = max([math.hypot(after[n][0] - before[n][0], after[n][1] - before[n][1]) for n in after if n in before] or [0.0])
+            self._go_with_views(before)
+            restitch._redrawn(st)
+            self.note = "%d older photos have found their place on the map." % len(group)
+            print("[awareness] a second try: %d photos hang together with the map now, by %s; moved by up to %.2f m" % (len(group), sorted(l[4] for l in links), far))
+            st.save()
+        restitch.keep(st, again=(tried + [what])[-400:])
+        return True
 
     def _say_straight(self, rings):
         of = spots.groups(list(self.stitch.views), list(self.stitch.links))
@@ -1188,7 +1244,7 @@ class Awareness(object):
     def _photos_wait(self):
         """Whether photos of a round are being put on the map: on a TX1 that takes long enough without anything else."""
         job = self.survey
-        return job is not None and bool(job.get("snap"))
+        return job is not None and bool(job.get("snap")) or self.waiting > 0 and self.placed()
 
     def _stitching(self):
         while not self._stop.wait(0.15):
@@ -1198,7 +1254,7 @@ class Awareness(object):
                 if self._photos_wait():
                     continue                    # everything else has time
                 self.fit_things()
-                if self._straighten():
+                if self._straighten() or self._try_again():
                     continue
                 if self._clock() - self._still_since > 1.0:
                     self.check_level((EYES, BACK_EYES))
@@ -2135,7 +2191,7 @@ class Awareness(object):
         parts = {"map": lambda: dict((k, self.m.get(k)) for k in ("pose", "leaps", "lost", "mapping", "watch")),
                  "by": lambda: [self.by, self.note, self.trip], "motion": self.motion.status, "sizes": simulator.sizes,
                  "scanner": lambda: s and dict(s.set), "turn": lambda: s and s.newest(), "rider": lambda: self.rider and dict(self.rider.state(), leaps=self.rider.leaps),
-                 "gyro": lambda: self.felt and self.felt.state()}
+                 "gyro": lambda: self.felt and self.felt.state(), "deep": lambda: DEEP and DEEP.state(), "moves": lambda: list(getattr(self.seen, "log", ()))}
         for k, get in parts.items():
             try:
                 about[k] = get()
@@ -2155,7 +2211,7 @@ class Awareness(object):
             things.sort(key=lambda t: t["distance"])
             out = {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "watch": self.m["watch"], "leap": (self.m.get("leaps") or [None])[-1], "by": self.by, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
+                    "watch": self.m["watch"], "leap": (self.m.get("leaps") or [None])[-1], "by": self.by, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "each": dict((k, [round(float(q), 2) for q in v]) for k, v in getattr(self.seen, "sums", {}).items()), "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
         # What takes longer comes without the lock, or his moves would wait for the page
         close = self.close()
         out.update(near=self.near.picture(), close=close, close_words=self.close_words(close=close), stitch=self._stitch_state())
@@ -2186,7 +2242,7 @@ class Awareness(object):
 
     def _stitch_state(self):
         st, like = self.stitch, self.like
-        out = {"on": st is not None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
+        out = {"on": st is not None, "waiting": self.waiting, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
                "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "back_words": "" if simulator.mount(True)["known"] else self.back_words(), "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "names": self._names_state(), "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.picture()
@@ -2195,7 +2251,7 @@ class Awareness(object):
         return out
 
 
-MAP = EYES = BACK_EYES = RIDER = None
+MAP = EYES = BACK_EYES = RIDER = DEEP = None
 
 
 def one_move(front, back):
@@ -2210,31 +2266,161 @@ def one_move(front, back):
     return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
 
 
-def by_all(rider, eyes_, felt=None, clock=time.monotonic):
+def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda: None):
     """() -> how he moved, and () -> whether the next answer comes soon, for Awareness: by the laser scanner while it follows him, else by
-    the cameras. felt: the motion sensor, gyro.Gyro. It knows the turn better than they do, and also when they see nothing."""
+    the depth camera, else by the others. felt: the motion sensor, gyro.Gyro. It knows the turn better than they do, and also when they see nothing.
+    deep: deep_ride.DeepRider. Each of them can be fooled by itself, so they watch each other. seen.sums: what each has counted, seen.log: the same second by second."""
+    names = "laser", "depth", "cameras", "sensor", "used"
+    sums, log, now_ = dict((k, [0.0, 0.0]) for k in names), collections.deque(maxlen=900), dict((k, [0.0, 0.0]) for k in names)
+    last = {"path": None, "felt": None, "at": clock(), "weak": False, "blind": -99.0, "step": clock(), "rolls": None}
+    tally = [0.0, 0.0]                          # metres by the cameras and by the depth camera, fading
+
+    def count(who, got):
+        if got is not None:
+            for s in (sums[who], now_[who]):
+                s[0], s[1] = s[0] + (math.hypot(got[0], got[1]) if got[3] else 0.0), s[1] + abs(got[2])
+
+    def alone(laser, got, went):
+        """He is told to drive and shakes as he does when he rolls, but one of them says that he stands. Two that say so are right: then his wheels are
+        blocked. If it is a single one, that one is fooled."""
+        now, w = clock(), told()
+        dt, last["step"] = min(0.5, now - last["step"]), now
+        if not (felt is not None and w and abs(w[0]) >= 15 and felt.rolls()):
+            last["rolls"] = None
+            return laser, got
+        r = last["rolls"] = last["rolls"] or {"for": 0.0, "laser": [0.0, 0.0, 0.0], "cameras": [0.0, 0.0, 0.0], "depth": [0.0, 0.0, 0.0]}
+        r["for"] += dt
+        for k, m in (("laser", laser), ("cameras", got), ("depth", (went[0], 0.0, 0.0, deep.way) if went is not None else None)):
+            if m is not None and m[3]:          # the way in all, so that the noise of single steps cancels out
+                r[k] = [r[k][0] + m[0], r[k][1] + m[1], r[k][2] + dt]
+        if r["for"] < 1.5:
+            return laser, got
+        last["rolls"] = None
+        stand = [k for k in ("laser", "cameras", "depth") if r[k][2] > 1.0 and math.hypot(r[k][0], r[k][1]) < 0.02]
+        if stand == ["laser"]:
+            rider.fool()
+            laser = None
+        elif stand == ["cameras"] and r["laser"][2] < 0.5:
+            last["blind"] = now + 30.0
+            got = got[:3] + (False,) + tuple(got[4:]) if got is not None else None
+        else:
+            return laser, got
+        print("[awareness] the %s say(s) that he stands, but he is told to drive and shakes: not used for a while" % stand[0])
+        return laser, got
+
     def seen():
         got = one_move(eyes_[0].take(), eyes_[1].take() if len(eyes_) > 1 else None) if eyes_ else None         # always, so that they go on from here
         laser = rider.take()
-        if laser is not None and rider.contradicts(laser, got):
+        went = turned_ = None                   # since the last time, whether that is needed or not
+        if deep is not None:
+            path, was = tuple(deep.path) + (deep.breaks,), last["path"]
+            last["path"] = path
+            went = (path[0] - was[0], path[1] - was[1]) if was is not None and deep.live() else None
+            if went is not None:
+                count("depth", (0.0, went[0], went[1], True))
+        if felt is not None:
+            total, was = (felt.total, felt.breaks) if felt.live() else None, last["felt"]
+            last["felt"] = total
+            turned_ = total[0] - was[0] if total and was and total[1] == was[1] else None
+            count("sensor", (0.0, 0.0, turned_, False) if turned_ is not None else None)
+        count("laser", laser)
+        count("cameras", got)
+        if went is not None:                    # the floor camera on bare concrete sees nothing but himself, and that stands
+            tally[:] = 0.985 * tally[0] + (math.hypot(got[0], got[1]) if got and got[3] else 0.0), 0.985 * tally[1] + went[0]
+            if tally[1] > 0.2 and tally[0] < 0.35 * tally[1]:
+                last["blind"], tally[:] = clock() + 30.0, (0.0, 0.0)
+        if got is not None and clock() < last["blind"]:
+            got = got[:3] + (False,) + tuple(got[4:])
+        if laser is not None and (rider.contradicts(laser, got) or (went is not None or turned_ is not None) and
+                                  rider.judge((math.hypot(laser[0], laser[1]) if laser[3] else went[0] if went else 0.0, abs(laser[2])), went, turned_)):
             laser = None
+        laser, got = alone(laser, got, went)
+        last["weak"] = laser is None or not laser[3]
+        out = choose(got, laser)
+        count("used", out)
+        now = clock()
+        if now - last["at"] >= 1.0:
+            last["at"], w = now, told()
+            if any(v[0] > 0.004 or v[1] > 0.01 for v in now_.values()) or w and max(abs(w[0]), abs(w[1])) > 6:
+                log.append([round(time.time(), 1), list(w[:3]) if w else None] + [[round(v[0], 3), round(v[1], 3)] for v in (now_[k] for k in names)])
+            for v in now_.values():
+                v[:] = 0.0, 0.0
+        return out
+
+    def choose(got, laser):
         news = [e.newest() for e in eyes_] if got is not None else []
         until = max([n[1] for n in news if n] or [clock()])     # the moment of that picture
+        if laser is not None and laser[3]:
+            if not (deep is not None and rider.behind()):       # else the others count on, and tell all of it if the scanner turns out to be fooled
+                if felt is not None:
+                    felt.mark(rider.at)
+                if deep is not None:
+                    deep.mark(rider.at)
+            return laser
+        way = deep.take() if deep is not None and deep.live() else None
+        if way is not None and way[3]:
+            if laser is None:
+                rider.told(deep.at)
+            turn = felt.take(deep.at) if felt is not None and laser is None else None
+            if laser is not None and felt is not None:
+                felt.mark(rider.at)
+            turn, sure = (laser[2], laser[4][1]) if laser is not None else (turn, felt.exact()) if turn is not None else (way[2], 0.03)
+            return way[:2] + (turn, True, (0.03, sure), "depth")
+        if way is None and deep is not None:
+            deep.mark(clock())                  # the others tell about this, and it must not count twice
         if laser is None:
             rider.told(until)                   # else it would tell the same once more when it is back
         if felt is None:
             return laser if laser is not None else got
         if laser is not None:
             felt.mark(rider.at)
-            return laser if laser[3] or got is None or not got[3] else got[:2] + (laser[2], True, (None, laser[4][1]))
+            return laser if got is None or not got[3] else got[:2] + (laser[2], True, (None, laser[4][1]))
         turn = felt.take(until)
         if turn is None:
             return got
         return (got[:2] + (turn, got[3]) if got is not None else (0.0, 0.0, turn, False)) + ((None, felt.exact()),)
 
     def waits():
-        return rider.waiting() if rider.live() else any(e.waiting() for e in eyes_)
+        if rider.live() and (rider.waiting() or not last["weak"]):
+            return rider.waiting()
+        return deep.waiting() if deep is not None and deep.live() else not rider.live() and any(e.waiting() for e in eyes_)
+    seen.sums, seen.log = sums, log
     return seen, waits
+
+
+def _sits(st):
+    return [[round(float(st.mount(b).get(k) or 0.0), 3) for k in ("camera", "tilt", "fov", "ahead", "yaw", "side")] for b in (False, True)]
+
+
+def _turn_file():
+    return os.path.join(simulator.ROOT, "camera_turn.json")
+
+
+def _turn_known(st):
+    """Whether a full turn has already told how his cameras sit, as they are set now, on whatever map: on the TX1 that takes minutes, so not after
+    every turn. When a setting changes, by hand or because driving showed that a camera points elsewhere, the next turn is asked again."""
+    try:
+        with open(_turn_file(), encoding="utf-8") as f:
+            got = json.load(f)
+        return got["sits"] == _sits(st) and (got["told"] or got["tries"] >= 3)      # some rooms don't tell. Three are enough
+    except (OSError, IOError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _turn_told(st, told):
+    tries = 1
+    try:
+        with open(_turn_file(), encoding="utf-8") as f:
+            got = json.load(f)
+        tries += got["tries"] if got["sits"] == _sits(st) else 0
+    except (OSError, IOError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        with open(_turn_file() + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"sits": _sits(st), "told": told, "tries": tries}, f)
+        os.replace(_turn_file() + ".tmp", _turn_file())
+    except (OSError, IOError) as e:
+        print("[awareness] camera_turn.json: %s" % e)
 
 
 def exact():
@@ -2263,7 +2449,7 @@ def forget_angles():
 
 def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=None, detect=None):
     """frame() and behind() -> (number, picture) of the cameras that look ahead and backward, or None. back() -> JPEG of the latter."""
-    global MAP, EYES, BACK_EYES, RIDER
+    global MAP, EYES, BACK_EYES, RIDER, DEEP
 
     def moving():
         w = wheels()
@@ -2273,7 +2459,8 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     BACK_EYES = eyes.Eyes(behind, moving, True) if behind else None
     both = [e for e in (EYES, BACK_EYES) if e]
     RIDER = scans.Rider(scans.of_scanner, lambda: lidar.SCANNER.set, wheels or (lambda: None), changed=scanner_sits, gyro=gyro.GYRO)
-    seen, waits = by_all(RIDER, both, gyro.GYRO)
+    DEEP = deep_ride.DeepRider(lambda: depth.DEPTH.newest() if depth.DEPTH is not None and depth.DEPTH.live else None, gyro.GYRO, moving)
+    seen, waits = by_all(RIDER, both, gyro.GYRO, deep=DEEP, told=wheels or (lambda: None))
     MAP = Awareness(grab, wheels, tracks, ask, seen=seen,
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
@@ -2283,10 +2470,11 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
 
     def shots():
         """While he moves, the pictures that eyes.py has measured; while he stands, simply the newest."""
-        out, follows = [], RIDER.live()
+        rider = RIDER if RIDER.live() or not DEEP.live() else DEEP
+        out, follows = [], rider.live()
         for e in both:
             got = e.newest() if follows else None
-            rel = RIDER.rel(got[1]) if got else None
+            rel = rider.rel(got[1]) if got else None
             got = (got[0], rel, got[2]) if rel else e.shot() if not follows else None
             new = e.newest() if got and not rel else None
             turn = gyro.GYRO.rel(new[1]) if new else None
@@ -2300,7 +2488,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
         got = MAP.up() if MAP.up else None
         if got:
             still = MAP._clock() - MAP._still_since > 1.0
-            rel = (0.0, 0.0, 0.0) if still else RIDER.rel(got[1] - UP_LATE_S) if follows else None       # while he moves only if it is known where that was
+            rel = (0.0, 0.0, 0.0) if still else rider.rel(got[1] - UP_LATE_S) if follows else None       # while he moves only if it is known where that was
             if rel:
                 out.insert(1 if out and not out[0][3] else 0, (got[0], rel, None, False, got[2]))
         return out
@@ -2318,6 +2506,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
         e.start()
     lidar.start()
     RIDER.start()
+    DEEP.start()
     MAP.start()
     return MAP
 
@@ -2351,6 +2540,8 @@ def stop():
             e.stop()
     if RIDER is not None:
         RIDER.stop()
+    if DEEP is not None:
+        DEEP.stop()
     lidar.stop()
 
 

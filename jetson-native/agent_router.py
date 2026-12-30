@@ -2102,10 +2102,18 @@ def history_text(h):
     return ""
 
 
+FACTS = [lambda: "", lambda reply: reply]       # how the robot is right now, for the local model; and what it says about that, put right. Set by agent_server.py
+
+
 def history_messages(history):
     out = []
-    for h in history or []:
-        if not isinstance(h, dict) or h.get("role") not in ("user", "assistant"):
+    history = [h for h in history or [] if isinstance(h, dict)]
+    for n, h in enumerate(history):
+        if h.get("role") not in ("user", "assistant"):
+            continue
+        # Commands were answered by his software, about how he was at that moment ("E-stop is active."). A small model repeats that as if it were so now
+        if h.get("index") == "robot_control" or (h["role"] == "user" and n + 1 < len(history) and history[n + 1].get("role") == "assistant"
+                                                 and history[n + 1].get("index") == "robot_control"):
             continue
         txt = history_text(h).strip()
         if not txt:
@@ -2181,6 +2189,9 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     request, _ = weight_index.lora_request_for(index_id)
 
     system = entry.get("system_prompt") or "You are a helpful local assistant. Answer briefly."
+    if index_id != "vision_overlay":
+        now = FACTS[0]()
+        system += "\n" + now if now else ""
     messages = [{"role": "system", "content": system}]
     fewshot = weight_index.few_shot_messages(index_id, 3, text)
 
@@ -2243,6 +2254,7 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
                 continue
             raise
     reply, overlays, cleared = parse_overlays_ex(raw_reply)
+    reply = FACTS[1](reply)
     swap = dict(swap or {})
     swap["raw_reply"] = raw_reply
     swap["clear_overlay"] = cleared

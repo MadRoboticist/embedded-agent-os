@@ -13,10 +13,17 @@ import math
 import re
 import time
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 CELL = 0.12
 MARGIN = 0.05          # kept free on all sides
+HARD = 800             # after so many places he finds out from which ones the goal can be reached at all
+EAGER = 1.3            # how much more what is left counts than what is behind him: a little longer a way, found much sooner
 LEAST = 0.02           # and of that at least so much from what he stands close to already
-MAX_S = 4.0            # then he gives up looking
+MAX_S = 10.0           # then he gives up looking
 NEAR, FAR = 0.12, 0.45     # how far from a thing his front should end up
 SLACK = 2.0            # how far outside of everything known a way may lead
 SQUARE = 0.5           # side of the squares by which small things are looked up
@@ -111,6 +118,15 @@ class Space(object):
             self._near[key] = got
         return got
 
+    def blocked(self, x, y):
+        """Whether he doesn't fit there whichever way he faces: something is nearer than he is wide."""
+        near = self._around(x, y)
+        if not near:
+            return False
+        half = min(self.shape)
+        return any(not may and (a - x) ** 2 + (b - y) ** 2 < (half + r) ** 2 for a, b, r, may in near[1]) or any(
+            i not in self._touching and away(x, y, self.things[i]) < half - 0.001 for i in near[0])
+
     def fits(self, x, y, h):
         near = self._around(x, y)
         if not near:
@@ -191,11 +207,11 @@ def route(shape, things, start, target=None, place=None, limit=MAX_S):
     # The grid lies along the longest wall or thing, because gaps do too. A door can be hardly wider than
     # he is and fall between two rows of it, so it is shifted a little when no way is found.
     longest = max(things, key=lambda t: max(t["w"], t["l"])) if things else {}
-    grid = _Grid(space, start, longest.get("turn", 0.0), (low, high), rest, there)
+    grid = _Grid(space, start, longest.get("turn", 0.0), (low, high), rest, there, goal)
     for shift in (0.0, CELL / 3, CELL * 2 / 3):
         if place and grid.shut_in(shift, place):
             continue
-        points = grid.search(shift, begun + limit)
+        points = grid.search(shift, begun + limit, target)
         if points == "late":
             return {"why": "That is too complicated for me, I found no way in time."}
         if points:
@@ -208,8 +224,8 @@ class _Grid(object):
     """States are (i, j, k): a place on the grid and one of eight headings, or (n,): n cells straight ahead
     of where he stands now, for coming out of a place where he can't turn."""
 
-    def __init__(self, space, start, turn, box, rest, there):
-        self.space, self.start, self.turn, self.box, self.rest, self.there = space, start, turn, box, rest, there
+    def __init__(self, space, start, turn, box, rest, there, goal):
+        self.space, self.start, self.turn, self.box, self.rest, self.there, self.goal = space, start, turn, box, rest, there, goal
         self.ways = [turn + k * math.pi / 4 for k in range(8)]
         self.steps = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)]
 
@@ -247,13 +263,156 @@ class _Grid(object):
         yield (n[0] + dx, n[1] + dy, n[2]), far, False, h
         yield (n[0] - dx, n[1] - dy, n[2]), far * 2.5, True, h
 
-    def search(self, shift, until):
+    @staticmethod
+    def _leads(live, n):
+        at, low = live
+        i, j = n[0] - low[0], n[1] - low[1]
+        return not (0 <= i < at.shape[1] and 0 <= j < at.shape[2]) or at[n[2], i, j]
+
+    def _cell(self, x, y):
+        dx, dy, c, s = x - self.start[0], y - self.start[1], math.cos(self.turn), math.sin(self.turn)
+        return int(round((dx * c - dy * s - self.shift) / CELL)), int(round((dx * s + dy * c - self.shift) / CELL))
+
+    def _measure(self, target, until, all_=False):
+        """How far it is from everywhere to the goal around what stands there, for something round that is as wide as he is. That says which way
+        to go, and it is never more than he needs. Worked out from the goal, just as far as he is away and a bit; what lies farther is at
+        least as far as the last. False when no way leads to where he stands, None when time is up."""
+        self._left, self._least = {}, 0.0
+        (x0, y0), (x1, y1) = self.box
+        gx, gy = (target["x"], target["y"]) if target else self.goal
+        a, b = self._cell(gx, gy)
+        n = int(math.ceil(((max(target["w"], target["l"]) + self.space.shape[0] + FAR if target else 0.0) + CELL) / CELL)) + 1
+        queue, shut = [], {}
+        for i in range(a - n, a + n + 1):
+            for j in range(b - n, b + n + 1):
+                x, y, _ = self.where((i, j, 0))
+                if self.rest(x, y) <= 0 and not self.space.blocked(x, y):
+                    queue.append((0.0, i, j))
+        heapq.heapify(queue)
+        best = dict(((i, j), 0.0) for _, i, j in queue)
+        me, end = self._cell(self.start[0], self.start[1]), None
+        around = [(p, q, CELL * math.hypot(p, q)) for p, q in self.steps]
+        count = 0
+        while queue:
+            d, i, j = heapq.heappop(queue)
+            if d > best[(i, j)]:
+                continue
+            if end is not None and d > end and not all_:
+                self._least = d
+                return True
+            self._left[(i, j)] = d
+            count += 1
+            if count % 200 == 0 and time.time() > until:
+                return None
+            if end is None and abs(i - me[0]) <= 1 and abs(j - me[1]) <= 1:
+                end = d + 2.0
+            for p, q, far in around:
+                m = (i + p, j + q)
+                if d + far >= best.get(m, 1e9):
+                    continue
+                if m not in shut:
+                    x, y, _ = self.where(m + (0,))
+                    shut[m] = not (x0 <= x <= x1 and y0 <= y <= y1) or self.space.blocked(x, y)
+                if not shut[m]:
+                    best[m] = d + far
+                    heapq.heappush(queue, (d + far,) + m)
+        self._least = 1e6                       # all that can be reached is known
+        return bool(self._left) and self._reached(me)
+
+    def _reached(self, me):
+        """Whether the goal can be reached from beside him, or from a little farther ahead or behind: he may have to come out of a narrow place first."""
+        return any(abs(i - me[0]) <= 12 and abs(j - me[1]) <= 12 for i, j in self._left)
+
+    def _live(self):
+        """Every place and heading from which he may come to the goal: flooded from there through all that is free, for the whole map at once. Most
+        ways that take long to look for don't exist, and this tells it soon. In doubt it says yes: the search then looks closer."""
+        if np is None or not self._left:
+            return None
+        ij = np.array(list(self._left))
+        low = ij.min(0) - 2
+        w, l = ij.max(0) - low + 3
+        base = np.zeros((w, l), bool)
+        base[ij[:, 0] - low[0], ij[:, 1] - low[1]] = True
+        space, (front, back, half) = self.space, [v - 0.002 for v in self.space.shape]
+        spots = [(x, y, r) for some in space._dots.values() for x, y, r, may in some if not may]
+        for i in space._large:                  # of large ones points close together
+            if i in space._touching:
+                continue
+            t = space.things[i]
+            c, s = math.cos(t.get("turn", 0)), math.sin(t.get("turn", 0))
+            na, nb = int(t["w"] / 0.1) + 1, int(t["l"] / 0.1) + 1
+            for p in range(na + 1):
+                for q in range(nb + 1):
+                    a, b = (p / float(na) - 0.5) * t["w"], (q / float(nb) - 0.5) * t["l"]
+                    spots.append((t["x"] + a * c + b * s, t["y"] - a * s + b * c, 0.0))
+        c, s = math.cos(self.turn), math.sin(self.turn)
+        at = np.array(spots, float).reshape(-1, 3)
+        dx, dy = at[:, 0] - self.start[0], at[:, 1] - self.start[1]
+        a, b, r = (dx * c - dy * s - self.shift) / CELL - low[0], (dx * s + dy * c - self.shift) / CELL - low[1], at[:, 2]      # in cells
+        n = int(math.ceil((space.reach + 0.15 + (r.max() if len(r) else 0)) / CELL)) + 1
+        ok = (a > -n) & (a < w + n) & (b > -n) & (b < l + n)
+        a, b, r = a[ok], b[ok], r[ok]
+        p, q = [v.ravel() for v in np.mgrid[-n:n + 1, -n:n + 1]]
+        i0, j0 = np.floor(a).astype(int), np.floor(b).astype(int)
+        i, j = i0[:, None] + p, j0[:, None] + q
+        inside = (i >= 0) & (i < w) & (j >= 0) & (j < l)
+        inside &= base[i.clip(0, w - 1), j.clip(0, l - 1)]
+        k = np.nonzero(inside)
+        side, ahead, r = ((a[k[0]] - i[k]) * CELL).astype(np.float32), ((b[k[0]] - j[k]) * CELL).astype(np.float32), r[k[0]].astype(np.float32)
+        flat = (i[k] * l + j[k])
+
+        def free(h, x=0.0, y=0.0):
+            """Where he fits facing h (from the grid's own direction), standing beside the middle of the cell by x, y."""
+            s, c = math.sin(h), math.cos(h)
+            f, o = (side - x) * s + (ahead - y) * c, (side - x) * c - (ahead - y) * s
+            hit = (f < front + r) & (f > -back - r) & (np.abs(o) < half + r)
+            out = base.copy()
+            out.ravel()[flat[hit]] = False
+            return out
+        fits = [free(m * math.pi / 4) for m in range(8)]
+        spin = [np.logical_and.reduce([free((m + v / 4.0) * math.pi / 4) for v in (1, 2, 3)]) for m in range(8)]       # from m to m + 1
+        way = []
+        for m, (p, q) in enumerate(self.steps):
+            v = int(math.ceil(CELL * math.hypot(p, q) / 0.08))
+            way.append(np.logical_and.reduce([free(m * math.pi / 4, p * CELL * o / v, q * CELL * o / v) for o in range(1, v)]))         # from here on by (p, q)
+        # The flood: a list of places, each step what lies beside the last ones
+        fits, spin, way = np.array(fits), np.array(spin), np.array(way)
+        live = np.zeros_like(fits)
+        for (i, j), d in self._left.items():
+            if d <= 0:
+                live[:, i - low[0], j - low[1]] = True
+        live &= fits
+        m, i, j = np.nonzero(live)
+        px, py = np.array(self.steps).T
+        while len(m):
+            new = []
+            for m2, i2, j2, go in ((m, i + px[m], j + py[m], way[m, i, j]), (m, i - px[m], j - py[m], way[m, i - px[m], j - py[m]]),
+                                   ((m + 1) % 8, i, j, spin[m, i, j]), ((m - 1) % 8, i, j, spin[(m - 1) % 8, i, j])):
+                go = go & fits[m2, i2, j2] & ~live[m2, i2, j2]
+                m2, i2, j2 = m2[go], i2[go], j2[go]
+                live[m2, i2, j2] = True
+                new.append((m2, i2, j2))
+            m, i, j = [np.concatenate(v) for v in zip(*new)]
+        return live, low
+
+    def _ahead(self, n):
+        """What is left from there, at least."""
+        if len(n) == 3:
+            return self._left.get(n[:2], self._least)
+        x, y, _ = self.where(n)
+        i, j = self._cell(x, y)
+        return max(0.0, min(self._left.get((i + p, j + q), self._least) for p in (-1, 0, 1) for q in (-1, 0, 1)) - 1.5 * CELL)
+
+    def search(self, shift, until, target=None):
         """The corners of the way with (x, y, backwards), None when there is none, "late" when time is up."""
         self.shift = shift
+        way = self._measure(target, until)
+        if not way:
+            return "late" if way is None else None
         (x0, y0), (x1, y1) = self.box
         first = (0,)
         cost, came, done = {first: 0.0}, {}, set()
-        queue = [(self.rest(self.start[0], self.start[1]), 0.0, first)]
+        queue, live = [(0.0, 0.0, first)], None
         while queue:
             _, g, n = heapq.heappop(queue)
             if n in done:
@@ -264,16 +423,23 @@ class _Grid(object):
                 return self._corners(n, came)
             if len(done) % 100 == 0 and time.time() > until:
                 return "late"
+            if len(done) == HARD:
+                live = self._live() if self._least >= 1e6 or self._measure(target, until, True) else None
+            if live is not None and len(n) == 3 and not self._leads(live, n):
+                continue
             for m, price, back, go in self._next(n):
-                if m in done or g + price >= cost.get(m, 1e9):
+                if m in done or g + price >= cost.get(m, 1e9) or live is not None and len(m) == 3 and not self._leads(live, m):
                     continue
                 x2, y2, h2 = self.where(m)
                 if not (x0 <= x2 <= x1 and y0 <= y2 <= y1):
                     continue
                 if not (self.space.turns(x, y, h, h2) if back is None else self.space.drives(x, y, x2, y2, go)):
                     continue
+                left = self._ahead(m)
+                if left >= 1e6:
+                    continue
                 cost[m], came[m] = g + price, (n, back)
-                heapq.heappush(queue, (g + price + self.rest(x2, y2), g + price, m))
+                heapq.heappush(queue, (g + price + EAGER * left, g + price, m))
         return None
 
     def shut_in(self, shift, place, most=600):

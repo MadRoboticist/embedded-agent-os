@@ -455,9 +455,17 @@ code, res = post("/api/chat", {"message": "stop"})
 check("chat stop bypasses the model", res.get("route_method") == "direct command" and res["reply"] == "Stopped."
       and time.time() - t0 < 1.0, res)
 check("chat drive", post("/api/chat", {"message": "drive forward"})[1]["reply"] == "Drive forward at creep for 1 s.")
+check("he knows how he is, to tell the language model", "E-stop is off" in svc.facts() and "can't explore" in svc.facts(), svc.facts())
+check("a made-up E-stop is not said", svc.put_right("E-stop is active.").startswith("The E-stop is off."), svc.put_right("E-stop is active."))
+check("other answers stay as they are", all(svc.put_right(t) == t for t in ("I see a red cart.", "The E-stop is off.", "If the E-stop is on, I can't move.", "Press E-stop to stop me.")))
+import agent_router
+old = [{"role": "user", "content": "drive"}, {"role": "assistant", "content": "E-stop is active.", "index": "robot_control"},
+       {"role": "user", "content": "what is a lathe?"}, {"role": "assistant", "content": "A machine.", "index": "general"}, {"role": "user", "content": "and a mill?"}]
+check("what his software answered to a command is no example for the language model", [h["content"] for h in agent_router.history_messages(old)] == ["what is a lathe?", "A machine.", "and a mill?"])
 check("chat E-stop", post("/api/chat", {"message": "e-stop"})[1]["reply"] == "E-stop is active.")
 check("E-stop accepts any content type", post("/api/robot/estop", {}, "text/plain")[1]["ok"])
 check("unknown action", post("/api/robot/nope", {})[0] == 404)
+check("and then he knows that it is on", "E-stop is ON" in svc.facts() and svc.put_right("The E-stop isn't active.") == "The E-stop is on.", svc.facts())
 svc.clear_estop()
 svc.arm()
 

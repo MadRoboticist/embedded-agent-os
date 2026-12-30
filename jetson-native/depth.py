@@ -536,6 +536,11 @@ class Depth(object):
             age = self._clock() - self._at
             return got + (age,) if got is not None and age < STALE_S else None
 
+    def newest(self):
+        """(picture, lens, how the camera really sits, when it came) of the newest one, or None. For deep_ride.py."""
+        with self._lock:
+            return self._whole + (self._at,) if self._whole is not None else None
+
     def shape(self):
         """() -> all that it measured in the newest picture: n x 3 (right, forward, up) from his axle, in metres. Only a photo that is kept needs that,
         and it takes a while to work out. None without a picture."""

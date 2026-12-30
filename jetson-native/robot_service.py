@@ -550,6 +550,26 @@ class RobotService(object):
             return "The Mega is not sending status."
         return None
 
+    def facts(self):
+        """How he is right now, in words for the language model, or it makes that up."""
+        with self._lock:
+            now = time.monotonic()
+            link = self._link_problem(now)
+            stop = self._estop_since is not None or self._flag("estop")
+            who = None if link or stop else self._blocked(now)
+        return ("You are the robot Twisty. What is true at this moment: %s What you can do: drive when told how (\"drive forward for 2 seconds\"), go to a spot that is tapped on "
+                "your map, turn once around to take photos for your map, move your arms. You can't explore by yourself yet. If you don't know something, say so." % (
+                    link if link else "The E-stop is ON, so you can't move." if stop else "The E-stop is off. " + (who or "You have control of your wheels.")))
+
+    def put_right(self, reply):
+        """reply of the language model, without a wrong claim that the E-stop is on or off."""
+        with self._lock:
+            on = None if self._link_problem(time.monotonic()) else self._estop_since is not None or self._flag("estop")
+        said = robot_language.says_estop(reply)
+        if said is None or on is None or said == on:
+            return reply
+        return "The E-stop is on." if on else "The E-stop is off. What I was going to say about it was wrong, so please ask me again."
+
     def _problem(self, now):
         """Why autonomy cannot be used at all, or None."""
         p = self._link_problem(now)

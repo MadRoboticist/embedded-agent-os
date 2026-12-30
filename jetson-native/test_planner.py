@@ -126,6 +126,44 @@ for n in range(60):
     check("room %d: nothing is touched" % n, r["bumps"] == 0, (r["note"], r["x"], r["y"]))
 check("he reaches most of them, and says so when he can't", reached >= 45 and reached + stuck >= 58, (reached, stuck))
 
+# ---- a whole garage with hundreds of small measured pieces: "no way" must be found out soon, and be true
+def garage(n, r):
+    out, dot = [], lambda x, y: {"name": "", "x": x, "y": y, "w": 0.1, "l": 0.1, "h": 1.0, "turn": 0.0, "dot": True}
+    for k in range(0, 180, 2):
+        out += [dot(-9 + k * 0.1, -9.5), dot(-9 + k * 0.1, 9.5), dot(-9, -9 + k * 0.1), dot(9, -9 + k * 0.1)]
+    while len(out) < n:
+        x, y = r.uniform(-8.5, 8.5), r.uniform(-9, 9)
+        if math.hypot(x, y) > 1.3:
+            out += [dot(x + r.uniform(-0.5, 0.5), y + r.uniform(-0.5, 0.5)) for _ in range(r.randint(3, 14))]
+    return out
+
+
+rnd, late, wrong, ways, none = random.Random(11), 0, [], 0, 0
+hard = pl.HARD
+for n in range(30):
+    things, start, to = garage(rnd.choice((900, 1200, 1500)), rnd), (0.0, 0.0, rnd.uniform(-3, 3)), (rnd.uniform(-8, 8), rnd.uniform(-9, 9))
+    begun = time.time()
+    got = pl.route(SHAPE, things, start, None, to)
+    late = max(late, time.time() - begun)
+    if "fit" in got.get("why", ""):
+        continue
+    ways, none = ways + ("why" not in got), none + ("no way" in got.get("why", ""))
+    if "why" in got:                            # by the search alone
+        pl.HARD = 10 ** 9
+        again = pl.route(SHAPE, things, start, None, to, 6.0)
+        pl.HARD = hard
+        if "why" not in again:
+            wrong.append((n, again))
+    else:
+        space, at = pl.Space(SHAPE, things, start), start
+        for x, y, back in got["points"]:
+            h = pl.heading(at, (x, y, back))
+            if not (space.turns(at[0], at[1], at[2], h) and space.drives(at[0], at[1], x, y, h)):
+                wrong.append((n, "through something"))
+            at = x, y, h
+check("a garage: ways are found, and are free", ways >= 5 and not wrong, (ways, wrong))
+check("a garage: \"no way\" is found out soon", none >= 3 and late < 3.0, (none, late))
+
 # ---- the real robot must not take it for a drive
 os.environ["AGENT_SPEECH"] = "0"
 import agent_server

@@ -475,7 +475,8 @@ class Mega(object):
         # 1.2% wrong and off its zero, as the real one
         self._sum += (-math.degrees(h - self._turned) * 1.012 + 1.3 * dt + self._rnd.normal(0, 0.01)) * gyro.DEGREE * 1000
         self._turned = h
-        a = [int(v) for v in self._rnd.normal(0, 40, 3)]
+        rolls = max(abs(WORLD.body.v), abs(WORLD.body.w)) > 0.01            # rolling wheels shake him
+        a = [int(v) for v in self._rnd.normal(0, 160 if rolls else 40, 3)]
         total = (int(self._sum) + 2 ** 31) % 2 ** 32 - 2 ** 31
         self.imu.append((now, {"ok": True, "ms": int(1000 * (now - self.born)) + 1, "cut": 0, "g": [0, 0, total], "a": [a[0], a[1], int(gyro.G) + a[2]]}))
         self.status_time = now

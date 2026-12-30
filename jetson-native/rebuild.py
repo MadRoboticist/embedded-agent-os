@@ -457,7 +457,7 @@ def apply(st, got):
                 links.append((ns[int(k)], n, stitch.sub(new[ns[int(k)]], new[n]), exact, "landmarks"))
         # What was measured with wrong numbers ties nothing together any more: those photos only go along
         laser = [l for l in st.links if l[4] in ("laser", "depth")]
-        st.links = links + laser + [(a, b, stitch.sub(by_pose[a], by_pose[b]), np.diag([25.0, 25.0, 100.0]), "moves") for a, b in set((l[0], l[1]) for l in st.links) if a not in new or b not in new]
+        st.links = links + laser + [(a, b, stitch.sub(by_pose[a], by_pose[b]), np.diag([1.0, 1.0, 9.0]), "moves") for a, b in set((l[0], l[1]) for l in st.links) if a not in new or b not in new]
         for n, v in by.items():
             q = got["points"][got["sees"][n]].reshape(-1, 3)
             v.sure[:], v.cloud, v.shape = 0, v.cloud[:0], None

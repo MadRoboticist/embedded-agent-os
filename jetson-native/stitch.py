@@ -418,6 +418,12 @@ class Stitch(object):
                     views.append(v)
             except Exception as e:
                 print("[stitch] a view could not be read: %s" % e)
+        for v in views:                     # maps from before borne_out() was there
+            if v.far is not None and len(v.cloud):
+                try:
+                    v.cloud = v.cloud[self.borne_out(v, v.cloud)]
+                except Exception as e:
+                    print("[stitch] points not checked: %r" % e)
         here = set(v.n for v in views)
         self.views, self.links = views, [(l[0], l[1], tuple(l[2]), np.array(l[3], float), l[4]) for l in got.get("links") or [] if l[0] in here and l[1] in here]
 
@@ -675,23 +681,15 @@ class Stitch(object):
 
     def unplaced(self):
         """Numbers of the views that aren't shown: nobody knows yet how they belong to the others, so drawn together they would only lie across
-        each other. Shown is the group in which he took the newest ones, or if that is hardly begun, the largest."""
+        each other. What is shown says spots.shown()."""
         import spots
         with self.lock:
             views, links = list(self.views), list(self.links)
         key = len(views), len(links), views[-1].n if views else 0, self.version, self.mount(True).get("known", True)
         if self._unplaced[0] == key:
             return self._unplaced[1]
-        of = spots.groups(views, links)
-        many = {}
-        for v in views:
-            many[of[v.n]] = many.get(of[v.n], 0) + 1
-        out = set()
-        if len(many) > 1:
-            newest = of[views[-1].n]
-            pick = newest if many[newest] >= 4 else max(many, key=lambda g: many[g])
-            if many[pick] >= 4:
-                out = set(v.n for v in views if of[v.n] != pick and not (v is views[-1] or of[v.n] == newest))
+        seen = spots.shown(views, links)
+        out = set(v.n for v in views if v.n not in seen)
         if not self.mount(True).get("known", True):     # nobody knows yet how the back camera sits: its floor would float in the air
             out |= set(v.n for v in views if v.back and v.cam is None)
         if out != self._unplaced[1]:
@@ -1152,10 +1150,24 @@ class Stitch(object):
             color = img[at[:, 1], at[:, 0]] if img.ndim == 3 else np.repeat(img[at[:, 1], at[:, 0]][:, None], 3, 1)
             self._more(v, np.concatenate([v.spot[idx], color.astype(np.float32)], 1))
 
+    def borne_out(self, v, rows):
+        """Which of these points of a view its depth camera doesn't speak against. Turning on the spot, two photos are taken from nearly the same place, and
+        a detail far behind can seem to hang close before him. Where it measured nothing, a thing up to 3 m away would most likely have been measured."""
+        if v.far is None or not len(rows):
+            return np.ones(len(rows), bool)
+        lens, q = self._lens(v), np.asarray(rows)[:, :3].astype(float)
+        p, front = lens.pixels(q)
+        z = lens.depth(q)
+        x, y = [np.floor(p[:, k] * FAR_N / float(s)) for k, s in ((0, lens.w), (1, lens.h))]
+        inside = front & (x >= 0) & (y >= 0) & (x < FAR_N) & (y < FAR_N)
+        far = np.where(inside, v.far[np.where(inside, y, 0).astype(int), np.where(inside, x, 0).astype(int)] / 1000.0, 0.0)
+        return np.where(inside, np.where(far > 0, np.abs(z - far) < 0.1 + 0.08 * far, z > 3.0), True)
+
     def _more(self, v, rows):
         """More points of a view: right, forward, up, blue, green, red. Floor is left to the picture of the floor."""
         rows = np.asarray(rows, np.float32).reshape(-1, 6)
         rows = rows[(rows[:, 2] > 0.05) & (rows[:, 2] < 2.6)]
+        rows = rows[self.borne_out(v, rows)]
         if len(rows):
             with self.lock:
                 both = np.concatenate([v.cloud, rows])

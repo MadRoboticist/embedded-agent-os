@@ -101,6 +101,18 @@ _MOTION = re.compile(r"^(?:(?:drive|move|roll|reverse|rotate|spin|pivot|creep|sc
                      r"|(?:go|head|turn)(?: \w+){0,2} (?:forwards?|ahead|straight|back(?:wards?)?|left|right|around)\b"
                      r"|(?:raise|lower|lift|turn|test) (?:your|the|his|her|its|their) (?:left |right )?(?:arms?|wheels)\b)")
 
+_SAYS_STOP = re.compile(r"\b(?:e[- ]?stop|emergency stop)(?: button)?(?: is| has been|'s| was)?(?P<no> not| no longer|n't)?(?: currently| now| still| already)?(?: been)? "
+                        r"(?P<how>active|activated|on|engaged|set|latched|pressed|triggered|off|inactive|clear|cleared|released)\b", re.I)
+
+
+def says_estop(text):
+    """Whether this answer claims that the E-stop is on (True) or off (False), or None."""
+    m = _SAYS_STOP.search(text or "")
+    if m is None or re.search(r"\b(?:if|when|once|until|unless|while)\b[^.!?]*$", text[:m.start()], re.I):
+        return None
+    return (m.group("how").lower() in ("active", "activated", "on", "engaged", "set", "latched", "pressed", "triggered")) != bool(m.group("no"))
+
+
 CANT_MEASURE = ("I can't measure distance or angle, because the base doesn't report them. "
                 "Give me a time instead, like \"drive forward for 2 seconds\".")
 CANT_CONDITION = ("The only condition I can watch for while I move is seeing something, so I didn't move. "

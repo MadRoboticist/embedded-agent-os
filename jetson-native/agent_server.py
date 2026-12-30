@@ -3017,6 +3017,8 @@ def start_senses(record=True):
     # scanner's matching does, then waits that long each time, and his map comes late.
     sys.setswitchinterval(0.001)
     robot_service.start()
+    agent_router.FACTS[:] = [lambda: robot_service.SERVICE.facts() if robot_service.SERVICE is not None else "",
+                             lambda reply: robot_service.SERVICE.put_right(reply) if robot_service.SERVICE is not None else reply]
     VISION = vision_detector.get_vision()
     VISION.start()
     if robot_service.SERVICE is not None and record:

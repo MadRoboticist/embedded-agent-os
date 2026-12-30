@@ -39,6 +39,7 @@ FINE = 1.5                  # degrees between the pictures that he takes, of whi
 DARK_S = 8.0                    # and so long without any picture from his cameras
 BLIND_S = 25.0              # so long he turns on without seeing whether he does
 LATE_S = 1.0                # when steering is held up for so long, the map waits until he has turned
+LATER_S = 180.0             # and one of those that are left while he is driven
 MAP_S = 60.0                # so long one may take
 BAD = 3                     # so many in a row that can't be used
 
@@ -53,6 +54,7 @@ class Around(object):
         self.ended = -1e9
         self.blind = ""                         # why he got no photo
         self.later = 0                          # photos of a round that has ended, which still go on the map
+        self._late = None                       # the one of them that he is at
         self.closed = False                     # whether he saw his first view again
 
     def busy(self):
@@ -134,7 +136,9 @@ class Around(object):
             print("[around] %r" % e)
             note = "Something went wrong, so I stopped: %s" % str(e)[:100]
         finally:
-            w.survey, w.motion.creep = None, None
+            if w.survey is not self._late:      # those that are left when somebody takes over are already on their way
+                w.survey = None
+            w.motion.creep = None
             svc.end_way(token)
             with self._lock:
                 mine = self._token == token
@@ -379,21 +383,29 @@ class Around(object):
 
     def _leave(self, w, waiting, where):
         """The round has ended, or somebody took over. What he had photographed by then still goes on the map: each photo knows where it was
-        taken, so he may drive meanwhile."""
+        taken, so he may drive meanwhile. If he loses his place on the way they wait until he has found it again."""
         def put():
-            end = self._clock() + 900.0
-            while waiting and self._clock() < end and w.m["map"] == where:
-                self.later = len(waiting)
-                if self.busy() or w.survey is not None:
-                    time.sleep(0.1)
-                    continue
-                job = w.survey = {"seen": {}, "done": False, "round": round_, "snap": waiting.pop(0)[1]}
-                till = self._clock() + MAP_S
-                while not job["done"] and self._clock() < till and w.survey is job:
-                    time.sleep(0.05)
-                if w.survey is job:
-                    w.survey = None
-            self.later = 0
+            tried = 0
+            try:
+                while waiting and w.m["map"] == where and not w._stop.is_set():
+                    self.later = w.waiting = len(waiting)
+                    if self.busy() or w.survey is not None or not w.placed():
+                        time.sleep(0.1)
+                        continue
+                    job = self._late = w.survey = {"seen": {}, "done": False, "round": round_, "snap": waiting[0][1]}
+                    till = self._clock() + LATER_S
+                    while not job["done"] and self._clock() < till and w.survey is job:
+                        time.sleep(0.05)
+                    if w.survey is job:
+                        w.survey = None
+                    tried += 1
+                    if job["done"] and (w.placed() or job["round"] and any(v is not None and v.n in job["round"] for v in job["seen"].values())) or tried >= BAD:
+                        if not job["done"] or job.get("error"):
+                            print("[around] a photo was left out: %s" % (job.get("error") or "it took too long"))
+                        waiting.pop(0)
+                        tried = 0
+            finally:
+                self.later, w.waiting, self._late = 0, 0, None
         round_ = self._round
         t = threading.Thread(target=put, name="around later")
         t.daemon = True
@@ -430,10 +442,10 @@ class Around(object):
 
     def _past(self, w, first):
         """How many degrees he now looks to the right of where he began, or None if he doesn't see that.
-        Never more than two pictures at a time, since he steers meanwhile: of three cameras the face camera and the one behind take turns."""
+        Never more than two pictures at a time, since he steers meanwhile: of three cameras the one behind and the one at the floor take turns."""
         now = {stitch.UP if s[3] else s[2]: s for s in (w.raw() if w.raw else [])}
         self._turn_of = turn = not getattr(self, "_turn_of", False)
-        order = [False, stitch.UP if turn else True] if len(now) > 2 else [False, stitch.UP, True]
+        order = ([stitch.UP, True] if turn else [stitch.UP, False]) if len(now) > 2 else [stitch.UP, False, True]
         for img, stuck, back, cam in [now[k] for k in order if k in now]:
             if (stitch.UP if cam else back) in first:
                 got = w.stitch.spun(first[stitch.UP if cam else back], w.stitch.look(img, back, None, stuck, quick=True, cam=cam))

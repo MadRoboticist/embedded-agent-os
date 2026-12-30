@@ -199,6 +199,12 @@ class Spin(object):
     def exact(self):
         return 0.006
 
+    def live(self):
+        return False
+
+    def rolls(self):
+        return None
+
 
 import awareness
 clock, late = [0.0], scans.Rider(lambda: None, lambda: SITS, lambda: (0, 30, 0), lambda: clock[0])

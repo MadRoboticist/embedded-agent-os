@@ -660,6 +660,36 @@ class Rider(object):
                 print("[scans] the laser scanner says that he stands, the cameras see him move: not used for %d s" % DOUBT_S)
         return self.doubted()
 
+    def judge(self, laser, deep, felt):
+        """What the scanner, the depth camera and the motion sensor have counted since the last call: (metres, radians) of the first two, or None, and
+        radians. When the others agree that he moves while the scanner stands, whoever drives him, it looks at something that goes along with him."""
+        s = self._tally = [0.985 * v for v in self._tally]
+        if self._owes and (deep is None or deep[0] > 0.0 or felt):      # it has been fooled: first it must follow him again for a while
+            fits = (deep is None or abs(laser[0] - deep[0]) < 0.5 * deep[0] + 0.02) and (felt is None or abs(laser[1] - abs(felt)) < 0.5 * abs(felt) + 0.01)
+            self._owes = max(0.0, self._owes - laser[0] - laser[1]) if fits else 0.5
+        if deep is not None:
+            s[0], s[1] = s[0] + laser[0], s[1] + deep[0]
+        if felt is not None:
+            s[2], s[3] = s[2] + laser[1], s[3] + abs(felt)
+        if s[1] > 0.2 and s[0] < 0.35 * s[1] or s[3] > 0.2 and s[2] < 0.35 * s[3]:
+            print("[scans] the laser scanner says that he stands. %s: not used for a while" % (
+                "The depth camera has seen him go %.2f m" % s[1] if s[1] > 0.2 and s[0] < 0.35 * s[1] else "The motion sensor felt him turn by %.0f degrees" % math.degrees(s[3])))
+            self.fool()
+        return self.doubted()
+
+    def fool(self):
+        """It is wrong: it says that he stands, and he moves. Again and again: then it is asked less and less often."""
+        self.fooled += 1
+        self._owes = 0.5                        # metres and radians
+        self._tally, self._doubt = [0.0] * 4, self._clock() + min(20, self.fooled) * DOUBT_S
+
+    def behind(self):
+        """The others have lately counted more than the scanner, but not so much yet that it must be wrong."""
+        s = self._tally
+        return s[1] > 0.025 and s[0] < 0.35 * s[1] or s[3] > 0.025 and s[2] < 0.35 * s[3]
+
+    _tally, fooled, _owes = [0.0] * 4, 0, 0.0
+
     def doubted(self):
         return self._doubt is not None and self._clock() < self._doubt
 
@@ -731,14 +761,14 @@ class Rider(object):
     def view(self):
         """(the newest scan, how he stood then, from his place at the last take()), or None."""
         with self._lock:
-            return (self.clean or self.scan, sub(self._begins(), self.pose)) if self.live() and self.scan is not None else None
+            return (self.clean or self.scan, sub(self._begins(), self.pose)) if self.live() and self.scan is not None and not self.behind() and not self._owes else None
 
     def rate(self):
         """Degrees a second to the right."""
         return math.degrees(self.speed[2])
 
     def state(self):
-        return {"follows": self.live(), "doubted": self.doubted(), "odd": self.odd, "fits": round(100 * self.share), "ms": round(self.busy_ms)}
+        return {"follows": self.live(), "doubted": self.doubted(), "odd": self.odd, "fits": round(100 * self.share), "ms": round(self.busy_ms), "fooled": self.fooled}
 
 
 def of_scanner():
