@@ -2414,6 +2414,61 @@ def one_move(front, back):
     return sum(g[0] for g in way) / len(way), sum(g[1] for g in way) / len(way), turn, True
 
 
+class Trust(object):
+    """Who may say that he stands while he is told to drive. A camera above bare concrete, or a scanner that sees what goes along with him, always says
+    so, and his place on the map would never change. So only one that has just shown that it sees him move is believed, and for longer if the laser and
+    the depth camera both say it. From the others it is as if they saw nothing: the wheels carry on, or who does see him move."""
+    AFTER_S, LEAST_M, SEEN_M, FADE_M, SHARE, PATIENCE_M = 0.8, 0.12, 0.04, 0.4, 0.35, 0.5
+
+    def __init__(self):
+        self.want, self.was, self.since = 0.0, None, None        # metres that he should have gone, fading; when it was last asked; when the push began
+        self.did = dict((k, 0.0) for k in ("laser", "depth", "cameras"))
+        self.heard = dict((k, 0.0) for k in self.did)            # metres that he should have gone while this one told anything
+        self.proven = dict((k, False) for k in self.did)
+        self.alone, self.both, self.driving = dict((k, 0.0) for k in self.did), False, False
+
+    def _begin(self):
+        self.want, self.both = 0.0, False
+        for k in self.did:
+            self.did[k] = self.heard[k] = self.alone[k] = 0.0
+
+    def step(self, w, now, said, rolls):
+        """w: (x, y, dial) that the wheels are told; said: {who: metres ahead since the last time, None if it can't tell}."""
+        dt, self.was = min(0.5, now - self.was) if self.was is not None else 0.0, now
+        x = w[0] if w else 0
+        self.driving = abs(x) >= motion.SURE_PUSH
+        if not self.driving:
+            self.since = None
+            return
+        way = 1 if x > 0 else -1
+        if self.since is None or self.since[1] != way:
+            self.since = now, way
+            self._begin()
+        if now - self.since[0] < self.AFTER_S:                   # the brake opens first, and pictures come late
+            return
+        e = simulator.size("speed") * simulator.pace(w[2]) * abs(x) / 100.0 * dt
+        k = math.exp(-e / self.FADE_M)
+        self.want = self.want * k + e
+        for who, m in said.items():
+            self.heard[who] = self.heard[who] * k + (e if m is not None else 0.0)
+            self.did[who] = self.did[who] * k + (m or 0.0) * way
+        sure = [who for who in self.did if self.heard[who] >= self.LEAST_M]
+        moves = [who for who in self.did if self.did[who] >= max(self.SEEN_M, self.SHARE * self.heard[who])]        # that shows sooner
+        stands = [who for who in sure if who not in moves]
+        self.both = "laser" in stands and "depth" in stands and (self.proven["laser"] or self.proven["depth"]) and not moves and not rolls
+        for who in moves:
+            self.proven[who], self.alone[who] = True, 0.0
+        for who in stands:
+            self.alone[who] += e
+            if self.proven[who] and not self.both and (moves or rolls or self.alone[who] > self.PATIENCE_M):
+                self.proven[who] = False
+                print("[awareness] the %s say(s) that he stands, but he is told to drive%s: not believed until it sees him move" % (
+                    who, " and the %s see(s) him move" % moves[0] if moves else " and shakes" if rolls else ""))
+
+    def sees(self, who):
+        return not self.driving or self.proven[who] or self.both
+
+
 def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda: None):
     """() -> how he moved, and () -> whether the next answer comes soon, for Awareness: by the laser scanner while it follows him, else by
     the depth camera, else by the others. felt: the motion sensor, gyro.Gyro. It knows the turn better than they do, and also when they see nothing.
@@ -2421,6 +2476,7 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda
     names = "laser", "depth", "cameras", "sensor", "used"
     sums, log, now_ = dict((k, [0.0, 0.0]) for k in names), collections.deque(maxlen=900), dict((k, [0.0, 0.0]) for k in names)
     last = {"path": None, "felt": None, "at": clock(), "weak": False, "blind": -99.0, "step": clock(), "rolls": None}
+    trust = Trust()
     tally = [0.0, 0.0]                          # metres by the cameras and by the depth camera, fading
 
     def count(who, got):
@@ -2483,6 +2539,13 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda
                                   rider.judge((math.hypot(laser[0], laser[1]) if laser[3] else went[0] if went else 0.0, abs(laser[2])), went, turned_)):
             laser = None
         laser, got = alone(laser, got, went)
+        back = (told() or (0,))[0] < 0          # the depth camera's path has no direction
+        trust.step(told(), clock(), {"laser": laser[1] if laser is not None and laser[3] else None, "cameras": got[1] if got is not None and got[3] else None,
+                                     "depth": (-went[0] if back else went[0]) if went is not None and deep.way else None}, felt is not None and bool(felt.rolls()))
+        if laser is not None and laser[3] and not trust.sees("laser"):
+            laser = tuple(laser[:3]) + (False, (None, laser[4][1])) + tuple(laser[5:])
+        if got is not None and got[3] and not trust.sees("cameras"):
+            got = tuple(got[:3]) + (False,) + tuple(got[4:])
         last["weak"] = laser is None or not laser[3]
         out = choose(got, laser)
         count("used", out)
@@ -2506,7 +2569,7 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda
                     deep.mark(rider.at)
             return laser
         way = deep.take() if deep is not None and deep.live() else None
-        if way is not None and way[3]:
+        if way is not None and way[3] and trust.sees("depth"):
             if laser is None:
                 rider.told(deep.at)
             turn = felt.take(deep.at) if felt is not None and laser is None else None
@@ -2514,7 +2577,7 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda
                 felt.mark(rider.at)
             turn, sure = (laser[2], laser[4][1]) if laser is not None else (turn, felt.exact()) if turn is not None else (way[2], 0.03)
             return way[:2] + (turn, True, (0.03, sure), "depth")
-        if way is None and deep is not None:
+        if deep is not None and (way is None or way[3]):
             deep.mark(clock())                  # the others tell about this, and it must not count twice
         if laser is None:
             rider.told(until)                   # else it would tell the same once more when it is back
@@ -2532,7 +2595,7 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda
         if rider.live() and (rider.waiting() or not last["weak"]):
             return rider.waiting()
         return deep.waiting() if deep is not None and deep.live() else not rider.live() and any(e.waiting() for e in eyes_)
-    seen.sums, seen.log = sums, log
+    seen.sums, seen.log, seen.trust = sums, log, trust
     return seen, waits
 
 

@@ -31,6 +31,9 @@ OPENS = 0.35, 1.5               # seconds that it takes to open: at first, and a
 SAME = 2.0                      # speed settings that are so close tell something about each other
 WHEELS, CAMERAS = (0.20, 0.25), (0.06, 0.04)    # how far off at first: of the way, of the turn
 BOUNDS = ((0.08, 0.7), (0.02, 0.4))
+TAUGHT = 2                      # lessons about his speed from before the laser scanner could follow him said that he hardly moves: they are not used
+ODD_LESSON = 0.35, 3.0          # as a share of the normal speed. Less or more is a mistake of who saw it
+BELIEVED, SURE_PUSH = (0.5, 2.0), 15        # what he learned may make him so much slower or faster, no more, if the stick is out so many percent
 REFEREE_M, REFEREE_TURN = 0.4, 0.35             # moved so much since landmarks were last seen: worth comparing
 
 
@@ -59,7 +62,8 @@ class Motion(object):
         try:
             with open(path) as f:
                 got = json.load(f)
-            for k in self.fits if got.get("slowest") == simulator.SLOWEST else ():      # older ones took speed 0 for standing still
+            taught = got.get("taught") == TAUGHT
+            for k in self.fits if taught and got.get("slowest") == simulator.SLOWEST else ():      # older ones took speed 0 for standing still
                 s, n = [float(a) for a in got["fits"][k]["s"]], int(got["fits"][k]["n"])
                 if len(s) == 5 and all(math.isfinite(a) for a in s):
                     self.fits[k] = {"s": s, "n": n}
@@ -70,14 +74,14 @@ class Motion(object):
                 self.opens = min(OPENS[1], max(0.0, float(got["opens"])))
                 gears = dict((k, [[min(30.0, max(0.0, float(a))), min(1.6, max(-1.6, float(b)))] for a, b in got["gears"][k]]) for k in self.gears)
                 if all(len(g) == simulator.MAX_DIAL + 1 for g in gears.values()):
-                    self.gears = gears
+                    self.gears = gears if taught else dict(self.gears, turn=gears["turn"])
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             self.off = {"wheels": list(WHEELS), "cameras": list(CAMERAS)}
 
     def save(self):
         try:
             with open(self.path + ".tmp", "w") as f:
-                json.dump({"slowest": simulator.SLOWEST, "fits": self.fits, "off": self.off, "compared": self.compared, "opens": self.opens, "gears": self.gears}, f)
+                json.dump({"taught": TAUGHT, "slowest": simulator.SLOWEST, "fits": self.fits, "off": self.off, "compared": self.compared, "opens": self.opens, "gears": self.gears}, f)
             os.replace(self.path + ".tmp", self.path)
         except OSError as e:
             print("[motion] not saved: %s" % e)
@@ -99,6 +103,14 @@ class Motion(object):
             return 0.0
         gain, start = self._fit("forward" if x > 0 else "backward")
         return math.copysign(min(1.5 * simulator.size("speed"), max(0.0, gain * abs(x) + start)), x)
+
+    def pushed(self, x, told):
+        """Metres a second for this stick at this speed setting. A stick that is clearly pushed never means standing still, whatever he has learned."""
+        v = self.speed(x) * self.gear("go", told[2])
+        if told and abs(told[0]) >= SURE_PUSH:
+            usual = simulator.size("speed") * abs(x)
+            v = math.copysign(min(BELIEVED[1] * usual, max(BELIEVED[0] * usual, abs(v))), x)
+        return v
 
     def gear(self, kind, dial):
         """How much faster than expected he is at this speed setting, as a factor. Settings close by count too."""
@@ -171,14 +183,15 @@ class Motion(object):
             dial = simulator.pace(told[2])
             x, y = [a / 100.0 * dial if abs(a) > (6 if self.creep is None else 0) else 0.0 for a in told[:2]]
         moved = None if waiting or not seen else bool(abs(seen[2]) > 0.006 or seen[3] and abs(seen[1]) > 0.006)
-        go, about = (self.gear("go", told[2]), self.gear("turn", told[2])) if (x or y) and self.creep is None else (1.0, 1.0)
+        about = self.gear("turn", told[2]) if (x or y) and self.creep is None else 1.0
+        push = 0.0 if not x else self.pushed(x, told) if self.creep is None else self.speed(x)
         gone, rate = 0.0, 1.0
         if moved:
-            gone, rate = (abs(seen[1]), abs(self.speed(x) * go)) if x and seen[3] else (abs(seen[2]), abs(self.turning(x, y) * about))
+            gone, rate = (abs(seen[1]), abs(push)) if x and seen[3] else (abs(seen[2]), abs(self.turning(x, y) * about))
         dt_all, dt = dt, dt * self._brake(bool(x or y), moved, dt, waiting, gone, rate)
         k = 1.0 - math.exp(-dt / TAU_S) if dt > 0 else 0.0
         v0, w0 = self.v, self.w
-        self.v += (self.speed(x) * go - self.v) * k
+        self.v += (push - self.v) * k
         self.w += (self.turning(x, y) * about - self.w) * k
         if not x and not y and abs(self.v) < 0.01 and abs(self.w) < 0.01:
             self.v = self.w = 0.0
@@ -278,8 +291,9 @@ class Motion(object):
             return
         self._second = [x, 0.0, 0.0, 0.0, 0.0]
         u, v = s[2] / s[1], s[3] / s[1] * (1 if s[0] > 0 else -1)
-        if v < 0.02:
-            return                      # stuck, or too little push to move: the camera says so in every step anyway
+        usual = simulator.size("speed") * u
+        if v < 0.02 or not ODD_LESSON[0] * usual <= v <= ODD_LESSON[1] * usual:
+            return                      # stuck, or too little push to move, or who saw it is wrong: that must not teach him that he stands
         fit = self.fits["forward" if s[0] > 0 else "backward"]
         guess = abs(self.speed(s[0]))
         if fit["n"] >= 5 and guess > 0.02:          # what all settings have in common comes first

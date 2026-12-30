@@ -92,10 +92,13 @@ def drive(ms, late):
         elif now[0] >= shot[1]:
             way = 0.2 * (shot[0] - 100.0)
             d._note(shot[0], (0, way, 0), True)
+            d.path = [way, 0.0]
             shot = d._look = None
         if not waits():
             got = seen()
             told += got[1] if got and got[3] else 0.0
+            if not seen.trust.sees("depth"):        # until it has shown that it sees him move, the wheels carry him
+                told = way
     return way, told
 
 

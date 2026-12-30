@@ -117,6 +117,76 @@ for i in range(60, 70):
     r.step()
 check("and doesn't claim to if no scan fits the one before", not r.live())
 scans.match = hits
+
+# What he learned while a sensor was fooled must not tell him that a pushed stick at speed 0 is standing still
+import json
+import motion
+import simulator
+import steering
+path = os.path.join(tempfile.mkdtemp(), "motion.json")
+F, G = {"s": [13.95, 28.17, 76.48, 5.02, 10.14], "n": 144}, [[0.0, 0.0] for _ in range(simulator.MAX_DIAL + 1)]
+old = {"slowest": simulator.SLOWEST, "fits": {"forward": F, "backward": F}, "off": {"wheels": [.2, .25], "cameras": [.06, .04]}, "compared": 1, "opens": .3, "gears": {"go": G, "turn": G}}
+
+
+def told(m, x, dial, n=50, seen=None):
+    return sum(m.step((x, 0, dial), seen, 0.1)[1] for _ in range(n))
+
+
+for taught in (1, motion.TAUGHT):
+    with open(path, "w") as f:
+        json.dump(dict(old, taught=taught), f)
+    m = motion.Motion(steering.Steering(path + "s"), path)
+    check("25% at speed 0 moves him, with lessons of " + ("before" if taught == 1 else "now"), 0.15 < told(m, 25, 0) < 0.9 and -0.9 < told(m, -25, 0) < -0.05)
+m = motion.Motion(steering.Steering(path + "s"), path + "none")
+usual = m.speed(simulator.pace(5))
+told(m, 100, 5, 100, (0.0, usual * 0.1 * 0.15, 0.0, True, (0.03, 0.02)))
+check("he doesn't learn from one who says that he crawls", m.fits["forward"]["n"] == 0, m.fits)
+
+
+def trusted(said, secs=6.0, rolls=False, t=None, start=0.0):
+    t = t or awareness.Trust()
+    e = simulator.size("speed") * simulator.pace(0) * 0.35 * 0.1
+    for i in range(int(secs * 10)):
+        t.step((35, 0, 0), start + i * 0.1, dict((k, None if v is None else v * e) for k, v in said.items()), rolls)
+    return t
+
+
+one = {"laser": None, "depth": None, "cameras": 0.0}
+check("a camera that never saw him move can't say that he stands", not trusted(one).sees("cameras"))
+check("nor can the laser", not trusted(dict(one, laser=0.02)).sees("laser"))
+check("nor two of them", not trusted(dict(one, laser=0.0, depth=0.0)).sees("laser"))
+t = trusted(dict(one, cameras=1.0))
+check("one that sees him move counts", t.sees("cameras"))
+check("and then it is believed that he is stuck", trusted(one, 2.0, t=t, start=6.0).sees("cameras"))
+check("but not for long, if nobody else says so", not trusted(one, 8.0, t=t, start=8.0).sees("cameras"))
+t = trusted(dict(one, laser=1.0, depth=1.0))
+check("laser and depth camera together are believed for longer", trusted(dict(one, laser=0.0, depth=0.0), 8.0, t=t, start=6.0).sees("laser"))
+t.step((0, 0, 0), 20.0, one, False)
+check("while nobody drives him, all may say that he stands", t.sees("cameras") and t.sees("depth"))
+
+class Depth(object):
+    """The depth camera, on his way back. Its path has no direction."""
+    path, way, breaks, at = [0.0, 0.0], True, 0, 0.0
+    def live(self): return True
+    def waiting(self): return False
+    def mark(self, at): pass
+    def take(self): return 0.0, -self.last, 0.0, True
+
+
+class None_(object):
+    at = -99.0
+    take = told = lambda self, *a: None
+    live = waiting = behind = contradicts = judge = lambda self, *a: False
+
+
+d, now, went = Depth(), [0.0], 0.0
+see, _ = awareness.by_all(None_(), [], None, lambda: now[0], d, lambda: (-35, 0, 0))
+for i in range(60):
+    now[0], d.last = now[0] + 0.1, 0.0126
+    d.path = [d.path[0] + d.last, 0.0]
+    got = see()
+    went += got[1] if got and got[3] else 0.0
+check("backward the depth camera counts as well", went < -0.5 and see.trust.sees("depth"), went)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.stdout.flush()
 os._exit(1 if bad else 0)

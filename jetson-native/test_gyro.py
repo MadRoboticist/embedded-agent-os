@@ -284,7 +284,7 @@ class Look(Still):
     more = ()
 
 
-for name, one, two, stands in (("only the scanner", True, False, False), ("only the cameras", False, True, False), ("both of them", True, True, True)):
+for name, one, two, stands in (("only the scanner", True, False, False), ("only the cameras", False, True, False), ("both of them", True, True, False)):      # above bare floor and with a scanner that sees itself both do. Who has seen him move before is believed: test_hand_drive.py
     now = [0.0]
     r, e = Still(one), Look(two)
     see, _ = awareness.by_all(r, [e], Felt(), lambda: now[0], told=lambda: (30, 0, 0))
