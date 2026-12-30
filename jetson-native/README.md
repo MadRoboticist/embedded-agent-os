@@ -27,7 +27,7 @@ Then, from inside the repository, once each:
 
 Without SmolVLM he falls back to Qwen2.5-0.5B (`setup_local_llm.sh`), which sees no pictures. `setup_ssd_swap.sh` makes an 8 GB swap file on the SSD; `run.sh` runs it by itself when there is none.
 
-The base must be flashed first. He needs Mega firmware 4 or newer; waking the wheelbase needs 12, the motion sensor 13, the setting for how hard the Xbox stick lowers the arms 14, and Take control with an Xbox stick that rests off center 15.
+The base must be flashed first. He needs Mega firmware 4 or newer; waking the wheelbase needs 12, the motion sensor 13, the setting for how hard the Xbox stick lowers the arms 14, and Take control with an Xbox stick that rests off center 15, and the version of the ESP32's firmware under Settings, Software 16.
 
 ## Start, stop, update
 

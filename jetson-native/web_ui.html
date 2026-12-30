@@ -2871,6 +2871,7 @@ function updateCheck(known) {
     if (s.base && (s.base.version || s.base.error)) {
       part('Robot base', s.base);
       line(s.base.firmware ? 'The Mega runs firmware version ' + s.base.firmware + '.' : 'The Mega is not connected, so its firmware version is unknown.');
+      if (s.base.esp32) line(s.base.esp32);
     }
     var boxes = [];
     var more = document.createElement('details'), sum = document.createElement('summary');

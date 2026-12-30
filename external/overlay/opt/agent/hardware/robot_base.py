@@ -24,7 +24,7 @@ Mega -> TX1 status, about 5 Hz and on changes:
         "lh":128,"lv":128,"rh":128,"rv":128,"usb_bad":0}
 
 From firmware 10 on also, about the Xbox controllers that the ESP32 is mated with:
-  PAD {"heard":1,"on":"4416225EB2D4","battery":80,"saved":["4416225EB2D4"]}
+  PAD {"heard":1,"fw":1,"on":"4416225EB2D4","battery":80,"saved":["4416225EB2D4"]}
 
 From firmware 13 on also, 20 times a second, from the motion sensor (see its README):
   IMU {"ok":1,"ms":61234,"cut":0,"g":[1200,-340,90211],"a":[12,-80,8190]}
@@ -149,7 +149,8 @@ def parse_pad_line(line):
         return None
     try:
         d = json.loads(line[4:])
-        return {"heard": bool(d["heard"]), "on": str(d["on"]), "battery": int(d["battery"]), "saved": [str(a) for a in d["saved"]]}
+        return {"heard": bool(d["heard"]), "on": str(d["on"]), "battery": int(d["battery"]), "saved": [str(a) for a in d["saved"]],
+                "fw": int(d.get("fw") or 0)}      # of the ESP32. 0: it, or a Mega before firmware 16, doesn't tell
     except (ValueError, KeyError, TypeError):
         return None
 
