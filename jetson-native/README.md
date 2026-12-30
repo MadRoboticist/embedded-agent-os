@@ -210,7 +210,8 @@ Offline, with Vosk (`speech.py`). Without a USB microphone it is off.
 - **Chat mode:** "Twisty, chat mode". He answers without his name in front, until "chat mode off", 5 quiet minutes, sleep or a restart. Driving, control, switching off and learning still need his name. Training stands back meanwhile.
 - What he heard appears in the chat. *Heard right*, *Fix* and *Don't train on this* are under it. When he misheard his name, tap "I said Twisty". *Check before sending* lets it wait in the text box.
 - **Sleep** (`rest.py`): "Twisty, go to sleep". Cameras off, detector and nets out of memory, control given up; he trains and listens for "Twisty, wake up". Driving him or writing to him wakes him, too.
-- Audio is never saved. Sentences meant for him are in `speech_log.jsonl`.
+- **What he heard** (`voice_log.py`), under Settings, Voice: each sentence with the time, what he took it for, and what he answered or why he ignored it. Also when he stopped or went quiet because he thought that he heard it. The newest 500 for him and the newest 200 others, in `voice_log.jsonl`. *Download* gives it as text, *Clear* deletes it. The others can be people who talk to each other, or a TV. While he sleeps nothing is kept.
+- Audio is never saved. Corrections and grades of sentences for him are in `speech_log.jsonl`, which *Clear* leaves alone.
 
 `python3 jetson-native/check_speech.py` checks microphone and recognition; stop the agent first.
 
@@ -343,7 +344,7 @@ Those with * are kept by `run.sh autostart on`.
 | Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |
 | Map | `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
 | Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py` |
-| Sound | `speech.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
+| Sound | `speech.py`, `voice_log.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
 | Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
 | Learning to drive | `drive_recorder.py`, `goals.py`, `reactions.py`, `sim_drives.py` |
 

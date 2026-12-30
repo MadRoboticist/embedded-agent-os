@@ -96,6 +96,7 @@ import alive
 import planner
 import speech
 import voice
+import voice_log
 import update
 
 PORT = int(os.environ.get("AGENT_PORT", "8888"))
@@ -409,6 +410,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/speech/status":
             self._json(dict(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None}, voice=voice.VOICE.state() if voice.VOICE else None))
             return
+        if path == "/api/speech/log":
+            log = speech.LISTENER.record if speech.LISTENER else None
+            if "text" in parse_qs(urlparse(self.path).query, keep_blank_values=True):
+                body = (log.text() if log else "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="twisty-voice-log-%s.txt"' % time.strftime("%Y%m%d-%H%M"))
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self._json({"ok": log is not None, "rows": log.rows() if log else [], "error": log.error if log else "Speech is not running.", "words": voice_log.WORDS, "not_his": voice_log.NOT_HIS})
+            return
         if path == "/api/robot/status":
             svc = robot_service.SERVICE
             out = svc.status() if svc else {"ok": False, "link": "disabled"}
@@ -580,7 +594,7 @@ class Handler(BaseHTTPRequestHandler):
             if not lis:
                 self._json({"ok": False, "error": "Speech is not running."})
             else:
-                self._json(lis.teach_name() if data.get("what") == "name" else lis.get_better() if data.get("what") == "better" else lis.review(data) if "what" in data else lis.configure(data))
+                self._json(lis.teach_name() if data.get("what") == "name" else lis.get_better() if data.get("what") == "better" else lis.record.clear() if data.get("what") == "clear log" else lis.review(data) if "what" in data else lis.configure(data))
             return
         if path == "/api/chat/cancel":
             n = chat_turns.cancel(str(data["id"]) if data.get("id") else None)
