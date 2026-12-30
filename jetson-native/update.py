@@ -380,18 +380,34 @@ def esp32_blocked():
         return "robot-base-controller was not found at " + BASE
     if not shutil.which("arduino-cli", path=TOOLS):
         return "arduino-cli is not installed. scripts/flash_esp32.sh in a terminal says how"
-    try:
-        port = subprocess.run([sys.executable, os.path.join(BASE, "scripts", "base_ports.py"), "esp32"], stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=15).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        port = b""
+    if esp32_port():
+        return ""
+    env = dict(os.environ)
     try:
         import lidar                    # only here: updating must work whatever is wrong with the rest
-        if port and lidar.is_scanner(port.decode("utf-8", "replace")):
-            return "what is plugged in is the laser scanner, not the ESP32"
+        if lidar.SCANNER is not None and lidar.SCANNER.port:
+            env["LIDAR_PORT"] = lidar.SCANNER.port          # so that nobody asks it in the middle of its work
     except Exception as e:
+        lidar = None
         print("[update] is that the laser scanner? %s" % e, file=sys.stderr)
+    try:
+        port = subprocess.run([sys.executable, os.path.join(BASE, "scripts", "base_ports.py"), "esp32"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=15, env=env).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        port = b""
+    if port and lidar is not None and lidar.is_scanner(port.decode("utf-8", "replace")):
+        return "what is plugged in is the laser scanner, not the ESP32"
     return "" if port else "plug it into the TX1 first, in place of the camera, and check again"
+
+
+def esp32_port():
+    """The ESP32's port, told apart from the laser scanner by asking, or None if that can't be said here."""
+    try:
+        import xbox_link
+        return xbox_link.find_port()
+    except Exception as e:
+        print("[update] which one is the ESP32? %s" % e, file=sys.stderr)
+        return None
 
 
 def esp32_outdated(changes):
@@ -669,6 +685,9 @@ def apply():
             problems.append("The %s was not flashed" % ("Mega" if name == "mega" else "ESP32"))
             continue
         label, cmd = SCRIPTS[name][:2]
+        port = esp32_port() if name == "esp32" else None
+        if port:
+            cmd = cmd + [port]
         progress.say("Running: " + label)
         if progress.run(cmd):
             done.append("Mega flashed. If the wheelbase does not connect, unplug it and plug it back in" if name == "mega" else

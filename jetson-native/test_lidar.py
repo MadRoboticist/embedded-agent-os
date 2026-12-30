@@ -157,12 +157,13 @@ for old, at in (({"on": True, "ahead": 0.0, "height": 0.6}, -0.406), ({"on": Tru
 l = lidar.Lidar(Fake, lambda: None)
 check("settings are kept", l.set["on"] and l.set["ahead"] == 0.4)
 glob_was, lidar.glob.glob = lidar.glob.glob, lambda p: ["/dev/b", "/dev/a"]
+who_was, lidar._who = lidar._who, lambda p, again=False: False
 try:
     lidar.find_port()
     check("two adapters: it does not guess", False)
 except lidar.Problem as e:
     check("two adapters: it does not guess", "LIDAR_PORT" in str(e))
-lidar.glob.glob = glob_was
+lidar.glob.glob, lidar._who = glob_was, who_was
 usb = tempfile.mkdtemp()
 def plug(name, vendor, product, *more):
     os.makedirs("/".join((usb, name) + more))
@@ -219,10 +220,49 @@ if lidar.serial is not None:
     check("next to it the ESP32 is found", xbox_link.find_port() == esp)
     lidar.SCANNER = lidar.Lidar(Fake, lambda: None)
     lidar.SCANNER.set["on"] = True
-    check("not while the scanner is still looked for", xbox_link.find_port() is None)
+    check("while the scanner is looked for, an ESP32 that was asked is still found", xbox_link.find_port() == esp)
+    lidar._WHO.pop(os.path.realpath(esp))
+    check("not before it was asked", xbox_link.find_port() is None and os.path.realpath(esp) not in lidar._WHO)
     lidar.SCANNER.port = scan
     check("but again when it runs", xbox_link.find_port() == esp)
     lidar.SCANNER = None
+    # the scanner's own search, with both, with only the ESP32, and with a scanner that is slow
+    was, lidar.adapters, glob_was, lidar.glob.glob = lidar.adapters, lambda: (len(plugged), list(plugged)), lidar.glob.glob, lambda p: []
+    check("with both plugged in the scanner is found", lidar.find_port() == scan)
+    plugged[:] = [esp]
+    asked, real_ask, clock = [], lidar._answers, [1000.0]
+    lidar._answers, now_was = lambda p: asked.append(p) or False, lidar.time
+    lidar.time = type("T", (), {"monotonic": staticmethod(lambda: clock[0]), "sleep": staticmethod(now_was.sleep)})
+    lidar._WHO.clear()
+    told = set()
+    for _ in range(200):                # 10 minutes, a try every 3 seconds
+        try:
+            told.add(lidar.find_port())
+        except lidar.Problem as e:
+            told.add(str(e))
+        clock[0] += 3.0
+    check("an ESP32 alone is not used as the scanner, and seldom asked", len(told) == 1 and "ESP32" in told.pop() and 3 <= len(asked) <= 7, len(asked))
+    n = len(asked)
+    check("the search for the ESP32 doesn't ask more", xbox_link.find_port() == esp and len(asked) == n)
+    lidar._WHO.clear()
+    try:
+        lidar.find_port()
+    except lidar.Problem:
+        pass
+    lidar._answers = lambda p: True
+    clock[0] += 11.0
+    check("a slow scanner is found soon", lidar.find_port() == esp)
+    lidar._WHO.clear()
+
+    def refused(p):
+        raise OSError(13, "Permission denied")
+    lidar._answers = refused
+    check("one that can't be asked is opened, which says why", lidar.find_port() == esp)
+    lidar._answers, lidar.time, lidar.adapters, lidar.glob.glob = real_ask, now_was, was, glob_was
+    lidar._WHO.clear()
+    plugged[:] = [scan, esp]
+    check("flashing: with both plugged in it gets the ESP32's port", update.esp32_port() == esp)
+    plugged[:] = []
     real, update.shutil.which = update.subprocess.run, lambda *a, **k: "/x"
     update.BASE = os.path.dirname(lidar.PATH)
     os.makedirs(update.BASE + "/scripts", exist_ok=True)

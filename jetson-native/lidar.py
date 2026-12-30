@@ -3,7 +3,7 @@
 By it he follows how he moves, lines up his map and knows where he is on it (scans.py), and keeps clear of things when he drives himself
 (near.py, drive_to.py). It does not stop a person who drives him.
 Protocol: Slamtec's sl_lidar_cmd.h and sl_lidar_driver.cpp. The plain SCAN command gives 5 bytes per point.
-LIDAR_PORT names the port, when there are more USB serial adapters of this kind.
+He asks each USB serial adapter of this kind whether it is the scanner. LIDAR_PORT names the port instead.
 
 Python 3.6 compatible.
 """
@@ -78,24 +78,25 @@ def adapters(root="/sys/bus/usb/devices"):
 
 
 def find_port():
-    """The one adapter that can be it, or None. An ESP32 can have the same chip: then LIDAR_PORT decides."""
+    """The adapter on which the scanner answers, or None. An ESP32 can have the same chip, so what doesn't answer is left alone. LIDAR_PORT decides without asking."""
     own = os.environ.get("LIDAR_PORT", "").strip()
-    hits = [own] if own and os.path.exists(own) else [] if own else glob.glob("/dev/serial/by-id/*CP210*")
-    if not own and len(hits) < 2:
-        ports = adapters()[1]
-        if len(ports) > 1:                      # two with the same number of their own share one name there
-            hits = ports
-    if len(hits) > 1:
-        hits = [h for h in hits if is_scanner(h)] or hits
-    if len(hits) > 1:
-        raise Problem("More than one USB adapter looks like the laser scanner. Set LIDAR_PORT to the right one: " + ", ".join(sorted(hits)))
-    if not hits and not own:
-        seen, ports = adapters()
-        if len(ports) == 1:
-            return ports[0]
-        if seen and not ports:
+    if own:
+        return own if os.path.exists(own) else None
+    hits, (seen, ports) = glob.glob("/dev/serial/by-id/*CP210*"), adapters()
+    if len(hits) < 2 and len(ports) > len(hits):    # two with the same number of their own share one name there
+        hits = ports
+    if not hits:
+        if seen:
             raise Problem("The TX1 sees the laser scanner's USB adapter, but has no driver for it (cp210x).")
-    return hits[0] if hits else None
+        return None
+    said = [(h, _who(h, again=True)) for h in hits]
+    yes = [h for h, is_it in said if is_it] or [h for h, is_it in said if is_it is None]       # None: it could not be asked, opening it says why
+    if len(yes) == 1:
+        return yes[0]
+    if len(hits) == 1:
+        raise Problem("A USB adapter like the laser scanner's is plugged in, but it does not answer as a laser scanner. If it is the ESP32, plug the scanner in "
+                      "as well or switch it off here. If it is the scanner, check the cable between it and its adapter.")
+    raise Problem("More than one USB adapter looks like the laser scanner. Set LIDAR_PORT to the right one: " + ", ".join(sorted(hits)))
 
 
 def command(code, payload=None):
@@ -127,29 +128,53 @@ def _answers(port):
         ser.close()
 
 
-_WHO, _ASK = {}, threading.Lock()
+_WHO, _ASK = {}, threading.Lock()           # port -> (which plugging in, answer, when it was asked, how often in a row it said no)
+KEEP_S, BUSY_S = 600.0, 10.0
 
 
-def is_scanner(port, ask=_answers):
-    """Whether the laser scanner is on this port. An ESP32 has the same USB chip, and must not be mistaken for it."""
+def _plugged(port):
+    """Another one after unplugging. None if there is nothing."""
+    try:
+        st = os.stat(port)
+        return st.st_ino, st.st_rdev
+    except OSError:
+        return None
+
+
+def _who(port, ask=None, again=False):
+    """Whether the laser scanner is on this port, None if it could not be asked. Each question opens the port, which may disturb an ESP32, so the answer
+    is kept. again: for who waits for the scanner. It may only be slow, so a no is asked again after 10 s, then 20, 40 and so on."""
     port = os.path.realpath(port)
     if SCANNER is not None and SCANNER.port and os.path.realpath(SCANNER.port) == port:
         return True
     with _ASK:
-        try:
-            st = os.stat(port)
-            plugged = (st.st_ino, st.st_rdev)       # another one after unplugging
-        except OSError:
+        plugged, now = _plugged(port), time.monotonic()
+        if plugged is None:
             return False
         known = _WHO.get(port)
-        if known and known[0] == plugged and time.monotonic() < known[2]:
-            return known[1]
+        if known and known[0] != plugged:
+            known = None
+        if known:
+            keep = BUSY_S if known[1] is None else min(KEEP_S, BUSY_S * 2 ** (known[3] - 1)) if again and not known[1] else KEEP_S
+            if now < known[2] + keep:
+                return known[1]
         try:
-            got, keep = ask(port), 600.0
-        except Exception:               # busy, or no permission: ask again later
-            got, keep = False, 10.0
-        _WHO[port] = (plugged, got, time.monotonic() + keep)
+            got = bool((ask or _answers)(port))
+        except Exception:               # busy, or no permission
+            got = None
+        _WHO[port] = (plugged, got, time.monotonic(), min(20, known[3] + 1 if known else 1) if got is False else 0)
         return got
+
+
+def is_scanner(port, ask=None):
+    """Whether the laser scanner is on this port. An ESP32 has the same USB chip, and must not be mistaken for it."""
+    return bool(_who(port, ask))
+
+
+def was_asked(port):
+    """Whether it is known already if this port is the scanner. Asks nothing."""
+    known = _WHO.get(os.path.realpath(port))
+    return bool(known and known[1] is not None and known[0] == _plugged(os.path.realpath(port)))
 
 
 class Points(object):

@@ -63,11 +63,12 @@ def rename(address, name):
 
 def find_port():
     """The ESP32's port, or None. The laser scanner has the same chip, so that one is left out."""
-    if lidar.SCANNER is not None and lidar.SCANNER.set.get("on") and not lidar.SCANNER.port:
-        return None                     # it is just looking for its own
     found = usb_ports.devices()
     chips = CHIPS + ((MAYBE,) if any(d["vendor"] in usb_ports.ARDUINO for d in found) else ())
-    ports = [p for d in found if d["vendor"] in chips for p in d["ports"] if d["vendor"] != "10c4" or not lidar.is_scanner(p)]
+    ports = [(d["vendor"], p) for d in found if d["vendor"] in chips for p in d["ports"]]
+    if lidar.SCANNER is not None and lidar.SCANNER.set.get("on") and not lidar.SCANNER.port and not all(v != "10c4" or lidar.was_asked(p) for v, p in ports):
+        return None                     # it is just looking for its own, and has not asked all of them yet
+    ports = [p for v, p in ports if v != "10c4" or not lidar.is_scanner(p)]
     return ports[0] if len(ports) == 1 else None
 
 
