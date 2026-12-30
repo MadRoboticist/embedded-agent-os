@@ -12,6 +12,7 @@ ever gets files and pipes: what comes from a link is fetched here.
 Python 3.6 compatible. Test: test_music.py
 """
 import collections
+import http.client
 import json
 import os
 import platform
@@ -29,6 +30,7 @@ import zipfile
 
 import numpy as np
 
+import chat_turns
 import music_find
 import rest
 import voice
@@ -48,6 +50,9 @@ FREE_MB = 2000          # that stay free on the SSD
 QUIET_S = 5.0           # so long after his name the music waits for the rest of the sentence
 DRIVING = 0.35          # of the volume, while he drives by himself: he has to hear a stop
 PIECE_S = 0.1
+TRY_S = 7               # for each station or song that is tried when he is asked for something
+TRY_ALL_S = 35
+TRY_BYTES = 24000       # enough to tell that it is music
 TAIL_S = 0.7            # the last of it is still in the room
 _CLOSED = re.compile(r"(?:^|\.)(?:youtube\.com|youtu\.be|spotify\.com|music\.apple\.com|deezer\.com|tidal\.com|pandora\.com|soundcloud\.com|music\.amazon\.[a-z.]+)$")
 
@@ -76,13 +81,27 @@ def check_link(url):
     return p.geturl()
 
 
-def open_link(url, depth=0):
+class _Follow(urllib.request.HTTPRedirectHandler):
+    """Remembers where a link led to last."""
+    at = ""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.at = newurl
+        return urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
+
+
+def open_link(url, depth=0, timeout=15):
     """The open stream behind a link. Radio stations often give a small list (.pls, .m3u) that names the real one."""
     req = urllib.request.Request(check_link(url), headers={"User-Agent": "Mozilla/5.0 (music player)"})
+    follow = _Follow()
     try:
-        r = urllib.request.urlopen(req, timeout=15)
-    except (OSError, IOError, ValueError) as e:
-        raise Problem("The link doesn't answer (%s)." % str(e)[:80])
+        r = urllib.request.build_opener(follow).open(req, timeout=timeout)
+    except (OSError, IOError, ValueError, http.client.HTTPException) as e:
+        at = follow.at or url
+        print("[music] %s: %s" % (at, e))
+        if "WRONG_VERSION_NUMBER" in str(e) and at.lower().startswith("https:") and depth <= 2:
+            return open_link("http:" + at[6:], depth + 1, timeout)      # it answers, but without encryption, whatever its link says
+        raise Problem("It doesn't play: " + music_find.plain(e))
     kind = (r.headers.get("Content-Type") or "").lower()
     if "html" in kind:
         r.close()
@@ -95,7 +114,7 @@ def open_link(url, depth=0):
         m = re.search(r"^(?:File\d+=)?(https?://\S+)", text, re.M | re.I)
         if not m or depth > 2:
             raise Problem("There is no station behind that link.")
-        return open_link(m.group(1), depth + 1)
+        return open_link(m.group(1), depth + 1, timeout)
     return r
 
 
@@ -111,6 +130,7 @@ class Music(object):
         self.queue, self.now, self.playing = [], None, False
         self.intro, self.volume = "", 60
         self.at, self.note, self.getting = 0.0, "", ""
+        self._stops = 0                         # goes up when somebody wants quiet
         self._turn = 0                          # goes up when something else shall play
         self._hold = 0                          # he speaks, and needs the speaker
         self._quiet_to = -99.0                  # somebody said his name
@@ -299,6 +319,7 @@ class Music(object):
             self._can_play()
             self.playing, self.note, self._quiet_to = True, "", -99.0
         elif do == "pause":
+            self._stops += 1
             self.playing = False
         elif do == "next":
             self._next()
@@ -452,6 +473,7 @@ class Music(object):
             if what == "tell":
                 return "This is %s." % now["name"] if now and self.playing else "Nothing is playing."
             if what == "pause":
+                self._stops += 1
                 if not self.playing:
                     return "The music is off."
                 self.playing = False
@@ -510,31 +532,90 @@ class Music(object):
                 if exact:
                     return self._play_all(exact["songs"], "Playing the playlist %s." % exact["name"])
             own = self._named([s for s in self.songs.values() if where in (None, s.get("src")) or where == "radio" and s.get("url") and not s.get("seconds")], q)
-            if own:
-                self._start(own["id"])
+            stops, end, tried = self._stops, time.monotonic() + TRY_ALL_S, []
+        if own and (not own.get("url") or self._answers(own, tried)):
+            with self._lock:
+                if stops != self._stops:
+                    return "OK, no music."
+                if own["id"] in self.songs:
+                    self._start(own["id"])
+                    self._quiet_to = time.monotonic() + 1.5
+                    self._save()
+                    return "Playing %s." % own["name"]
+        order = [where] if where in music_find.SOURCES else ["radio", "audius", "archive"] if where == "kind" else ["audius", "radio", "archive"]
+        later, why = [], ""
+        for src in order + [None]:              # at last, those that only have half of the words
+            if src is None:
+                found = later
+            else:
+                try:
+                    whole, half, others = music_find.ranked(music_find.search(src, q), q)
+                except music_find.Problem as e:
+                    why = why or str(e)
+                    continue
+                found = whole
+                if src == "radio" and where in ("kind", "radio"):
+                    found = whole + half + others       # a kind of music need not be in the name of a station that plays it
+                elif src == order[0]:
+                    later += half
+            for item in found[:4]:
+                if chat_turns.current() is not None:
+                    chat_turns.current().check()        # "never mind"
+                if stops != self._stops:
+                    return "OK, no music."
+                if time.monotonic() > end:
+                    break
+                if item.get("url") in tried or not self._answers(item, tried):
+                    continue
+                with self._lock:
+                    if stops != self._stops:
+                        return "OK, no music."
+                try:
+                    name = self.add_found(item, "play")
+                except Problem as e:
+                    print("[music] %s: %s" % (item["name"], e))
+                    continue
                 self._quiet_to = time.monotonic() + 1.5
-                self._save()
-                return "Playing %s." % own["name"]
-        why = ""
-        for src in [where] if where in music_find.SOURCES else ["radio", "audius"] if where == "kind" else ["audius", "radio"]:
-            try:
-                found = music_find.search(src, q)
-            except music_find.Problem as e:
-                why = why or str(e)
-                continue
-            # A kind of music need not be in the name of a station that plays it.
-            got = music_find.best(found, q) or (found[0] if found and src == "radio" and where in ("kind", "radio") else None)
-            if got:
-                name = self.add_found(got, "play")
-                self._quiet_to = time.monotonic() + 1.5
-                return "Playing %s, from %s." % (name, music_find.SOURCES[src])
+                return "Playing %s, from %s." % (name, music_find.SOURCES[item["src"]])
+        if tried:
+            return "I found %s for %s, but %s right now." % ("something" if len(tried) == 1 else "%d stations or songs" % len(tried), q, "it doesn't play" if len(tried) == 1 else "none of them plays")
         return why or "I found nothing called %s that I may play." % q
+
+    def _answers(self, item, tried):
+        """Whether music really comes from a link, before he says that he plays it. tried: the links so far."""
+        tried.append(item.get("url") or item.get("album"))
+        r = p = None
+        try:
+            url = item.get("url") or music_find.album(item["album"])[0]["url"]
+            r, data, end, want = open_link(url, timeout=TRY_S), b"", time.monotonic() + TRY_S, TRY_BYTES
+            while len(data) < want and time.monotonic() < end:
+                part = r.read(4096)
+                if not part:
+                    break
+                data += part
+                if want == TRY_BYTES and data[:3] == b"ID3" and len(data) >= 10:       # an MP3 file can begin with a picture
+                    want += min(4 << 20, data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9])
+            p = subprocess.Popen([self._program(), "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-vn", "-f", "s16le", "-ac", "2", "-ar", "8000", "pipe:1"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if p.communicate(data, timeout=TRY_S)[0]:
+                return True
+            print("[music] %s: no music in it" % item["name"])
+        except (Problem, music_find.Problem, OSError, IOError, ValueError, http.client.HTTPException, subprocess.TimeoutExpired) as e:
+            print("[music] %s: %s" % (item["name"], e))
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.communicate()
+        finally:
+            if r is not None:
+                r.close()
+        return False
 
     # ------------------------------------------------------------- for his voice and his ears
 
     def stop(self):
         """Quiet now, at once. Returns whether there was music."""
         was, self.playing = self.playing, False
+        self._stops += 1
         self._turn_off()
         self._wake.set()
         return was
@@ -574,7 +655,6 @@ class Music(object):
                 pass
 
     def _must_wait(self):
-        import chat_turns
         now = time.monotonic()
         if self._hold or now < self._quiet_to:
             return True

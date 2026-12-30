@@ -82,7 +82,7 @@ link._old = False
 check("command with its check", xl.command("XB LIST") == b"\nXB LIST*%02X\n" % (ord("X") ^ ord("B") ^ 32 ^ ord("L") ^ ord("I") ^ ord("S") ^ ord("T")))
 check("answers", xl.parse(b"XBOX {bad}") is None and xl.parse(b"") is None)
 pad = robot_base.parse_pad_line(b'PAD {"heard":1,"on":"4416225EB2D4","battery":80,"saved":["4416225EB2D4"]}\r')
-check("report of the Mega", pad == {"heard": True, "on": A, "battery": 80, "saved": [A]} and robot_base.parse_pad_line(b"PAD {") is None)
+check("report of the Mega", pad == {"heard": True, "on": A, "battery": 80, "saved": [A], "fw": 0} and robot_base.parse_pad_line(b"PAD {") is None)
 s = link.status({"fw": 10, "xbox": 1}, pad)
 check("known without USB", s["known"] and s["saved"] == [{"id": A, "name": ""}] and s["battery"] == 80 and s["plugged"] and not s["looked"], s)
 s = link.status({"fw": 9, "xbox": 1}, None)
@@ -116,6 +116,20 @@ link._talk = lambda ser, text, seconds=0.3: talk(ser, text, 0.3)
 check("older ESP32 firmware", "new firmware" in link.change({"do": "look"})["error"] and link.status(None, None)["looked"] and not link.status(None, None)["known"])
 port[0] = None
 check("unplugged", "not plugged" in link.change({"do": "look"})["error"] and not link.status(None, None)["looked"])
+
+told = lambda fw: robot_base.parse_pad_line(b'PAD {"heard":1,"fw":%d,"on":"","battery":0,"saved":[]}' % fw)
+silent = robot_base.parse_pad_line(b'PAD {"heard":0,"fw":0,"on":"","battery":0,"saved":[]}')
+check("the ESP32's firmware, by way of the Mega", link.firmware({"fw": 16}, told(3)) == "The ESP32 runs firmware version 3.")
+check("it has older firmware", "doesn't tell" in link.firmware({"fw": 16}, told(0)))
+check("the Mega has older firmware", "Mega needs firmware 16" in link.firmware({"fw": 15}, pad))
+check("the ESP32 is silent", "Nothing is heard" in link.firmware({"fw": 16}, silent) and "Nothing is heard" in link.firmware({"fw": 16}, None))
+check("no Mega", "not connected" in link.firmware(None, None))
+port[0], Esp.old, Esp.one = "/dev/ttyUSB0", False, ',"one":1,"fw":4'
+check("over USB, without the Mega", link.change({"do": "look"})["ok"] and link.firmware(None, None) == "The ESP32 runs firmware version 4." and "version 4" in link.firmware({"fw": 15}, pad))
+Esp.one = ',"one":1'
+check("over USB, older firmware", link.change({"do": "look"})["ok"] and "doesn't tell" in link.firmware({"fw": 15}, pad))
+port[0] = None
+check("unplugged, it is not remembered", "unknown" in link.firmware(None, None))
 
 found = []
 usb_ports.devices = lambda: found
