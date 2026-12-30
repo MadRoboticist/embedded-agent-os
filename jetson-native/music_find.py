@@ -43,7 +43,7 @@ def _get(url, **args):
 
 
 def _name(*parts):
-    return " - ".join(p for p in (" ".join(re.sub(r"[\x00-\x1f<>]", " ", str(p or "")).split()) for p in parts) if p)[:120]
+    return " - ".join(p for p in (" ".join(re.sub(r"[\x00-\x1f<>]", " ", str(p or "")).split()).strip(" -") for p in parts) if p)[:120]
 
 
 def seconds(value):

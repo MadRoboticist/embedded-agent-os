@@ -45,7 +45,11 @@ if "real" in sys.argv:
         for f in found[:3]:
             print("%-8s %s" % (src, json.dumps(f)))
         song = music_find.album(found[0]["album"])[0] if found[0].get("album") else found[0]
-        r = music.open_link(song["url"])
+        try:
+            r = music.open_link(song["url"])
+        except music.Problem as e:
+            check("%s sends sound" % src, False, (song["url"], str(e)))
+            continue
         data = r.read(65536)
         print("         %s: %s, %d bytes" % (song["name"], r.headers.get("Content-Type"), len(data)))
         r.close()
