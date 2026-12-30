@@ -211,7 +211,7 @@ for t in ("drive forward 3 feet", "turn left", "what do you see", "hello", "ther
     check("not about the map: %r" % (t,), m.chat(t) is None, m.chat(t))
 
 import robot_language
-rows = [g for g in robot_language.HELP if g["title"] == "His map"][0]["rows"]
+rows = [g for g in robot_language.HELP if g["title"] == "What is on his map"][0]["rows"]
 for name, kind in (("couch", 0.5), ("table", -0.5), ("chair", 0.0)):
     m.correct({"action": "add", "name": name, "distance": 2.0, "bearing": kind})
 check("everything in the help works", not [r[0] for r in rows if m.chat(r[0]) is None], [r[0] for r in rows])

@@ -33,7 +33,7 @@ _N = r"(\d+(?:\.\d+)?|\.\d+|%s)" % "|".join(sorted(_NUM, key=len, reverse=True))
 _NAME = r"(?:hey |ok |okay )?(?:twisty|robot)"
 _LEAD = re.compile(r"^(?:(?:%s|please|okay|ok|now|hey|just|(?:can|could|would|will) you(?: please)?"
                    r"|(?:i want|i need|i'd like) you to|let's|go ahead and|try to)[, ]+)+" % _NAME)
-_TAIL = re.compile(r"(?:[, ]+(?:please|now|twisty|robot|for me))+$")
+_TAIL = re.compile(r"(?:(?<!\bthe)[, ]+(?:please|now|twisty|robot|for me))+$")      # "stop the robot" is not "stop the"
 _ASK = re.compile(r"^(?:%s[, ]+)?(?:please )?(?:can|could|would|will) you\b" % _NAME)
 
 _ESTOP = re.compile(r"^(?:e[- ]?stop|emergency stop)$")
@@ -362,44 +362,111 @@ def describe(steps):
     return text[:1].upper() + text[1:]
 
 
+# All that is understood word by word, without the language model, wherever that happens. A row is what to say, what it does, and other ways to say the
+# same. "typed" and "spoken" on a group: it only works that way. test_commands.py tries every one of them, so a new command belongs in here, too.
 HELP = [
-    {"title": "Control", "rows": [
-        ["TAKE", "Gives him control of the base. Also clears an E-stop, if no Xbox is connected"],
-        ["release control", "He gives it up"],
-        ["resume", "He may move again after you interrupted him on the web page"],
-        ["all clear", "Clears an E-stop, if no Xbox is connected. He does not take control"]]},
     {"title": "Stopping", "rows": [
-        ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop"],
-        ["emergency stop", "Latches the E-stop. Needs no wake word"]]},
-    {"title": "Talking", "rows": [
-        ["chat mode", "Then you can talk to him without his name. Driving, arms, control, switching off and learning still need it. Ends by itself after 5 quiet minutes"],
-        ["chat mode off", "Needs no wake word while it is on"]]},
-    {"title": "Sleeping and switching off", "note": "Before he restarts or shuts down he waits 6 seconds. Say \"cancel\" or \"stop\" to keep him on.", "rows": [
-        ["go to sleep", "Cameras off. He only trains and listens for \"wake up\", nothing else. Stopping always works"],
-        ["wake up", "Driving him or writing to him wakes him too"],
-        ["restart", "His software and the base controller"], ["reboot", "The whole TX1. Also: \"restart the computer\""],
-        ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button"]]},
+        ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop", ["halt", "freeze", "whoa", "stop moving", "stop the robot", "stop your arms"]],
+        ["emergency stop", "Latches the E-stop. Works without his name", ["e-stop"]],
+        ["all clear", "Clears an E-stop, if no Xbox is connected. He does not take control"]]},
+    {"title": "Control", "rows": [
+        ["TAKE", "Gives him control of the base. Also clears an E-stop, if no Xbox is connected", ["take over", "take back control", "you have control"]],
+        ["release control", "He gives it up", ["release", "give up control", "release the base"]],
+        ["resume", "He may move again after you interrupted him on the web page", ["continue", "carry on", "start again", "you can move again"]]]},
     {"title": "Driving", "note": "A step lasts 1 second unless you say how long, at most 10. Together at most 30. Join steps with \"then\".", "rows": [
-        ["drive forward", ""], ["back up slowly", ""], ["turn left for 2 seconds", ""],
-        ["drive forward for 2 seconds", "Without a speed he creeps: as fast as his cameras still see clearly. \"Very slowly\" is the slowest that moves him"], ["drive forward at 50%, then turn right", "A percentage is how far the stick is pushed: that part of the top speed at his speed setting"], ["turn right at 25% at speed 0 for 3 seconds", "With another speed setting, 0 to 14, for this move only"], ["drive forward bearing left with half stick", "A curve, gently, at the speed that is set"],
-        ["look around", "Turns once around very slowly and takes photos, for his map. Also: \"map this room\""], ["find your creep speeds", "How slowly he can turn, and how fast with clear pictures"], ["set your creep speed to 30%", "By hand. Also \"ultra creep\", and \"creep speed for turning\", \"forward\" or \"backward\" alone"], ["test your wheels", "Each direction for a second"]]},
-    {"title": "Until he sees something", "note": "Things his object detector knows, such as a person, chair, car, motorcycle or dog, and what you taught it. He stops, looks again to be sure, and tells you. At most once around, or 20 seconds ahead.", "rows": [
-        ["turn right until you see a motorcycle", ""], ["drive forward until you see a person", "Also stops where something is in the way"],
-        ["drive forward and stop when you see a chair", ""], ["look for a dog", "Turns right until he sees one"]]},
+        ["drive forward", "", ["go forward", "move ahead", "go straight"]],
+        ["back up", "", ["reverse", "drive backward", "go back"]],
+        ["turn left", "Or right", ["spin left", "rotate left", "go to the left"]],
+        ["drive forward for 2 seconds", "", ["drive forward for two seconds"]],
+        ["drive forward for a moment", "Half a second", ["drive forward a little", "drive forward briefly"]],
+        ["drive forward bearing left", "A curve", ["bear left", "veer left"]],
+        ["drive forward, then wait for 2 seconds, then turn right", "Several steps", ["drive forward and then pause for 2 seconds and turn right"]],
+        ["test your wheels", "Each direction for a second", ["check your wheels"]]]},
+    {"title": "How fast", "note": "Without a speed he creeps: as fast as his cameras still see clearly.", "rows": [
+        ["back up slowly", "At creep", ["back up at creep speed", "back up gently"]],
+        ["turn right very slowly", "At ultra creep, the slowest that moves him", ["turn right at ultra creep"]],
+        ["drive forward at 50%", "How far the stick is pushed: that part of the top speed at his speed setting", ["drive forward at half speed", "drive forward with half stick"]],
+        ["drive forward at full speed", "", ["drive forward fast", "drive forward as fast as you can"]],
+        ["turn right at 25% at speed 0", "With another speed setting, 0 to 14, for this move only", ["turn right with 25% stick at speed zero"]],
+        ["set your speed to 8", "The speed setting, 0 to 14", ["use speed 8", "go to speed 8"]],
+        ["set your speed to 50%", "Also \"full\" or \"slow\"", ["set your speed to half"]],
+        ["faster", "3 steps up", ["speed up", "go a little faster"]],
+        ["slower", "3 steps down", ["slow down", "go a bit slower"]],
+        ["find your creep speeds", "He tries how slowly he can turn, and how fast with clear pictures", ["test your creep speeds", "learn to creep"]],
+        ["set your creep speed to 30%", "By hand, for all directions"],
+        ["set your ultra creep speed to 25%", "By hand, for all directions"],
+        ["set your creep speed for turning to 30%", "Also \"forward\" or \"backward\"", ["set your creep speed when turning to 30%"]]]},
+    {"title": "Driving until he sees something", "note": "Things his object detector knows, such as a person, chair, car, motorcycle or dog, and what you taught it. He stops, looks again to be sure, and tells you. At most once around, or 20 seconds ahead.", "rows": [
+        ["turn right until you see a motorcycle", "", ["turn right and stop when you see a motorcycle"]],
+        ["drive forward until you see a person", "Also stops where something is in the way", ["drive forward and stop as soon as you see a person"]],
+        ["look for a dog", "Turns right until he sees one", ["search for a dog", "turn around and look for a dog"]]]},
+    {"title": "Going to a place", "rows": [
+        ["go to the couch", "To a thing on his map. He shows the way on the Map tab and waits for \"go\"", ["drive to the couch", "come over to the couch", "head towards the couch"]]]},
     {"title": "Arms", "rows": [
-        ["raise your left arm", ""], ["lower both arms", ""], ["move your right arm down for 2 seconds", ""],
-        ["wave your right arm", "Up, then down"], ["test your arms", "Both, up and down"],
-        ["set your arm down speed to 30%", "Down has a speed of its own, because the weight of the arm helps. \"Arm up speed\" is the other one"]]},
-    {"title": "Speed", "rows": [
-        ["set your speed to 8", "0 to 14, or a percentage"], ["faster", "3 steps up"], ["slower", "3 steps down"]]},
-    {"title": "His map", "note": "The Map tab shows it. What you tell him counts more than what he sees.", "rows": [
-        ["what's around you", "Tells what is on his map"],
-        ["where is the couch", "Tells where he believes it is"],
-        ["the couch is 6 feet away on your left", "Corrects the place. \"There is a box 3 feet ahead\" adds one"],
-        ["that's not a table, it's a desk", "Corrects the name"],
-        ["there is no chair", "Takes it off his map"]]},
+        ["raise your left arm", "Or right. Without a side it is both", ["lift your left arm", "move your left arm up"]],
+        ["lower both arms", "", ["put down your arms", "drop your arms"]],
+        ["move your right arm down for 2 seconds", "", ["lower your right arm for 2 seconds"]],
+        ["raise your right arm at 40%", "With that much power, this time", ["lift your right arm at 40 percent"]],
+        ["wave your right arm", "Up, then down", ["wiggle your right arm", "test your right arm"]],
+        ["test your arms", "One after the other, up and down", ["check your arms"]],
+        ["set your arm power to 50%", "Up and down, 10 to 100%", ["set your arm speed to 50%"]],
+        ["set your arm up speed to 50%", "Only up"],
+        ["set your arm down speed to 30%", "Only down, where the weight of the arm helps"]]},
+    {"title": "Making his map", "rows": [
+        ["look around", "Turns once around very slowly and takes photos for his map", ["map this room", "scan the garage", "turn around and take pictures", "do a full circle"]]]},
+    {"title": "What is on his map", "note": "The Map tab shows it. What you tell him counts more than what he sees.", "rows": [
+        ["what's around you", "Tells what is on his map", ["what is near you", "describe your surroundings", "what do you know about this room"]],
+        ["where is the couch", "Tells where he believes it is", ["how far away is the couch"]],
+        ["the couch is 6 feet away on your left", "Corrects the place", ["the couch is about 6 feet to your left"]],
+        ["there is a box 3 feet ahead", "Adds it", ["there's a box three feet in front of you"]],
+        ["that's not a table, it's a desk", "Corrects the name", ["the table is actually a desk"]],
+        ["there is no chair", "Takes it off his map", ["forget the chair", "remove the chair from your map"]]]},
+    {"title": "Room around him", "note": "From what he measured. If he measured nothing there, he looks with a camera or says so.", "rows": [
+        ["is there anything behind you", "Also \"ahead of you\", \"on your left\" or \"on your right\"", ["is it clear behind you", "how much room do you have behind you"]],
+        ["is the way clear", "Ahead of him", ["is the path free"]]]},
+    {"title": "People", "note": "Needs face recognition, on the People tab.", "rows": [
+        ["who am I", "", ["what's my name", "do you recognize me"]],
+        ["who is there", "Whoever he sees now", ["who do you see", "who is this"]],
+        ["who is behind you", "With the back camera", ["is there someone behind you"]],
+        ["my name is Anna", "He learns your face", ["call me Anna"]]]},
+    {"title": "His sensors and what is attached", "rows": [
+        ["what sensors do you have", "All of them, and whether they work", ["which cameras do you have"]],
+        ["what's attached to you", "His tow post. He needs more room with it"],
+        ["your tow post is on", "", ["I attached your tow post"]],
+        ["your tow post is off", "", ["I took off your tow post"]]]},
+    {"title": "Showing things in the picture", "note": "These also work inside a longer sentence.", "rows": [
+        ["point out the chair", "Draws a box around it", ["highlight the chair", "find the chair", "draw a box around the chair"]],
+        ["detect everything", "Boxes around all he knows", ["show boxes around everything"]],
+        ["how many chairs are there", "Counts what his detector sees", ["count the chairs"]],
+        ["clear the overlay", "Takes the boxes away", ["remove the overlays"]],
+        ["look closer", "Zooms in on it", ["zoom in", "what is that"]]]},
+    {"title": "Learning from the web", "note": "Runs on the TX1 as a training job, without an API.", "rows": [
+        ["learn about fireplaces", "Searches the web, trains on it with pictures", ["study fireplaces from the web", "research about fireplaces"]],
+        ["learn about fireplaces without images", "Only text", ["learn about fireplaces text only"]]]},
+    {"title": "Talking", "rows": [
+        ["chat mode", "Then you can talk to him without his name. Driving, arms, control, switching off and learning still need it. Ends by itself after 5 quiet minutes", ["turn on chat mode", "conversation mode", "let's chat"]],
+        ["chat mode off", "Works without his name while it is on", ["exit chat mode", "stop chat mode"]]]},
+    {"title": "While he talks", "spoken": True, "rows": [
+        ["be quiet", "Ends what he is saying", ["shut up", "stop talking", "silence"]]]},
     {"title": "While he is thinking or asking", "rows": [
-        ["go", "Yes, do what you proposed"], ["cancel", "No, or never mind"], ["no, I meant turn left", "Replaces the last command"]]},
+        ["go", "Yes, do what you proposed", ["yes", "go ahead", "do it"]],
+        ["cancel", "No, or forget what I just asked", ["never mind", "no"]],
+        ["no, I meant turn left", "Replaces the last command", ["actually, turn left"]]]},
+    {"title": "Sleeping and switching off", "note": "Before he restarts or shuts down he waits 6 seconds. Say \"cancel\" or \"stop\" to keep him on.", "rows": [
+        ["go to sleep", "Cameras off. He only trains and listens for \"wake up\", nothing else. Stopping always works", ["sleep", "take a nap", "sleep mode"]],
+        ["wake up", "Driving him or writing to him wakes him too", ["wake"]],
+        ["restart", "His software and the base controller", ["restart your software", "restart yourself"]],
+        ["reboot", "The whole TX1", ["restart the computer", "reboot the TX1"]],
+        ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button", ["power off", "turn yourself off", "shut down the computer"]]]},
+    {"title": "Asking an API", "typed": True, "note": "Send stays on the TX1. These send your message, the recent conversation and usually a camera picture to a paid API, like the Ask button. What it answers becomes a lesson for him.", "rows": [
+        ["/api what is this", "The API chosen in the settings"],
+        ["/grok what is this", "One by name", ["/claude", "/openai", "/gemini", "/openrouter", "/base44"]]]},
+    {"title": "Slash commands", "typed": True, "note": "On the TX1, without an API.", "rows": [
+        ["/learn fireplaces", "Like \"learn about fireplaces\""],
+        ["/search fireplaces", "Shows what the web says, without training"],
+        ["/images fireplaces", "Fetches pictures from the web"],
+        ["/zoom", "Zooms in on what he looks at"],
+        ["/clear", "Takes the boxes out of the picture"]]},
 ]
 
 # Phrases the operator made up, and the commands they stand for: {"do a dance": "turn left, then turn right"}
@@ -468,16 +535,17 @@ def custom_load():
         print("[robot] %s can't be read: %s" % (CUSTOM_PATH, e))
 
 
-_POWER = (          # the whole sentence must be one of these. "The robot" and "please" at the end are gone already, see _TAIL
+_POWER = (          # the whole sentence must be one of these. "Please" at the end is gone already, see _TAIL
     ("poweroff", re.compile(r"^(?:shut ?(?:down|off)|power (?:down|off)|(?:shut|power|turn|switch) (?:yourself|the (?:tx1|t x one|computer|jetson)) (?:down|off)"
-                            r"|(?:shut|power) (?:down|off) (?:yourself|the(?: (?:tx1|t x one|computer|jetson))?))$")),
-    ("reboot", re.compile(r"^(?:reboot(?: (?:yourself|the(?: (?:tx1|t x one|computer|jetson))?))?|restart the (?:tx1|t x one|computer|jetson))$")),
-    ("restart", re.compile(r"^restart(?: (?:yourself|the|your (?:software|program)))?$")),
+                            r"|(?:shut|power) (?:down|off) (?:yourself|the(?: (?:robot|tx1|t x one|computer|jetson))?))$")),
+    ("reboot", re.compile(r"^(?:reboot(?: (?:yourself|the(?: (?:robot|tx1|t x one|computer|jetson))?))?|restart the (?:tx1|t x one|computer|jetson))$")),
+    ("restart", re.compile(r"^restart(?: (?:yourself|the(?: robot)?|your (?:software|program)))?$")),
     ("sleep", re.compile(r"^(?:sleep|go to (?:sleep|bed)|take a nap|sleep mode|go into sleep mode)$")),
     ("wake", re.compile(r"^(?:wake|wake up|wake yourself up)$")),
 )
 
-_CHAT = re.compile(r"^(?:(?:turn on |start |enter |go into |go to |switch to |begin )?(?:the )?(?:chat|conversation|conversational) mode(?: on)?|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode on|let's chat)$")
+_CHAT = re.compile(r"^(?:(?:turn on |start |enter |go into |go to |switch to |begin )?(?:the )?(?:chat|conversation|conversational) mode(?: on)?|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode on)$")
+_LETS = re.compile(r"^(?:%s[, ]+)?let's chat$" % _NAME)         # "let's" is not in what _core() leaves
 _CHAT_OFF = re.compile(r"^(?:(?:the )?(?:chat|conversation|conversational) mode (?:off|over)|(?:turn off|switch off|stop|end|exit|leave|quit) (?:the )?(?:chat|conversation|conversational) mode|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode off)$")
 _SET_CREEP = re.compile(r"^(?:set|change|make) (?:your |the )?(?:(ultra)[- ]?)?creep(?:ing)?(?: (?:mode|speed))?((?: (?:for |when |to )?(?:the )?(?:turns?|turning|forwards?|backwards?|back))?) to (\d+) ?(?:%|percent)?(?: stick)?$")
 _CREEP = re.compile(r"^(?:find|learn|test|measure|check)(?: out)? (?:your|the) (?:ultra )?creep(?:ing)?(?: speeds?| modes?)?$|^learn (?:how )?to creep$|^(?:find|test)(?: out)? how slow(?:ly)? you can (?:turn|go)$")
@@ -535,8 +603,8 @@ def parse(text, custom=True):
     for what, words in _POWER:
         if words.match(core):
             return {"cmd": "power", "what": what}
-    if _CHAT.match(core) or _CHAT_OFF.match(core):
-        return {"cmd": "chat", "on": bool(_CHAT.match(core))}
+    if _CHAT.match(core) or _CHAT_OFF.match(core) or _LETS.match(text):
+        return {"cmd": "chat", "on": not _CHAT_OFF.match(core)}
     m = _SET_CREEP.match(core)
     if m:
         kind = re.sub(r"^(?:for |when |to )?(?:the )?", "", (m.group(2) or "").strip())

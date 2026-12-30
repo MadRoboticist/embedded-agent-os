@@ -543,7 +543,7 @@ def _gently(left, top, least):
     return math.copysign(v, left)
 
 
-_GO = re.compile(r"^(?:(?:hey |ok |okay )?twisty[, ]+)?(?:please |can you |could you )*(?:go|drive|head|move|roll|navigate|come|get|take yourself)(?: (?:back|over|up|right))*(?: to|towards) "
+_GO = re.compile(r"^(?:(?:hey |ok |okay )?twisty[, ]+)?(?:please |can you |could you )*(?:go|drive|head|move|roll|navigate|come|get|take yourself)(?: (?:back|over|up|right))*(?: to| towards?) "
                  r"(?:the |my |your |a |an )?([a-z][a-z' -]{1,40}?)(?: please)?$")
 _NOT = re.compile(r"^(?:left|right|front|back|side|sleep|bed now|work|me|hell|forward|backwards?|next)\b|\bthen\b|\band\b")
 

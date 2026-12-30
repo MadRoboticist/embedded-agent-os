@@ -439,6 +439,9 @@ body.help-open .wrap { display: none; }
 .cmd:first-of-type { border-top: 0; }
 .cmd button.say { flex: 0 1 auto; text-align: left; background: #1b2430; padding: 6px 10px; font-size: 14px; }
 .cmd .small { flex: 1 1 40%; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 719px) { #helpList .cmd { display: block; } #helpList .cmd button.say { max-width: 100%; white-space: normal; } #helpList .cmd > .small { display: block; margin-top: 4px; } }
+.cmd .also { display: block; margin-top: 2px; color: #7f8c99; }
+#cmdsBtn { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 18px; font-weight: 700; background: #1b2531; border-color: #45586c; color: #a9c6e4; }
 .setcard { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; padding: 10px 12px; }
 .setcard strong { font-size: 14px; }
 .setrow { display: flex; align-items: center; gap: 12px; min-height: 40px; }
@@ -480,14 +483,15 @@ body.help-open .wrap { display: none; }
 <div id="help">
   <div class="row" style="margin:0 0 4px;"><strong style="font-size:16px; flex:1;">Commands</strong><button class="mini" onclick="helpToggle(false)">Close</button></div>
   <div class="small" id="helpIntro"></div>
-  <div class="setcard">
-    <strong>Your own commands</strong>
+  <div class="row" style="margin:8px 0 0;"><input id="helpFind" type="search" placeholder="Find a command" aria-label="Find a command" autocomplete="off" oninput="helpFilter()" style="flex:1; min-width:0;"><button class="mini" id="helpAll" onclick="helpAll()">Open all</button></div>
+  <div id="helpList"></div>
+  <div class="small" id="helpNone" style="display:none; margin:10px 2px;">No hardwired command has that word. You can still say it to him, then his language model answers.</div>
+  <details class="fold" id="helpOwn"><summary><strong>Your own commands</strong> <span class="n" id="helpOwnN"></span><span class="sum"></span></summary><div class="in">
     <div id="helpCustom"></div>
     <div class="setrow"><label for="cmdSay">When I say</label><input id="cmdSay" maxlength="40" placeholder="spin around" autocomplete="off"></div>
     <div class="setrow wide"><label for="cmdDo">He does</label><input id="cmdDo" maxlength="300" placeholder="turn left for 3 seconds, then wave both arms" autocomplete="off"></div>
     <div class="row" style="margin:4px 0 0;"><span class="small" id="cmdNote" style="flex:1;"></span><button class="mini good" id="cmdAdd" onclick="commandAdd()">Save command</button></div>
-  </div>
-  <div id="helpList"></div>
+  </div></details>
 </div>
 <div id="place" role="dialog" aria-label="His cameras and sensors"><div id="placeIn">
   <div class="row" style="margin:0;"><strong style="flex:1;">His cameras and sensors</strong><button class="mini" onclick="placeOpen(false)">Close</button></div>
@@ -932,6 +936,7 @@ Programs that fill the whole screen, like nano or top, don’t work here. It end
     
   </div>
   <div class="row" id="sendRow">
+    <button type="button" id="cmdsBtn" onclick="helpToggle(true)" aria-label="Commands he knows" title="Commands he knows">?</button>
     <input id="msg" placeholder="Ask what's on camera or say 'point out...'" autocomplete="off">
     <button onclick="send('local')">Send</button>
     <button class="grok apiask" id="askApiBtn" onclick="send('api')">Ask API</button>
@@ -2364,7 +2369,7 @@ function helpToggle(open) {
   var b = document.body, on = open === undefined ? !b.classList.contains('help-open') : open;
   b.classList.toggle('help-open', on);
   document.getElementById('helpBtn').className = 'mini' + (on ? ' on' : '');
-  if (on) helpLoad();
+  if (on) { document.getElementById('helpFind').value = ''; helpLoad(); document.getElementById('help').scrollTop = 0; }
 }
 function helpTry(text) {
   helpToggle(false);
@@ -2372,21 +2377,48 @@ function helpTry(text) {
   var m = document.getElementById('msg');
   m.value = text; m.focus();
 }
-function helpRow(say, what) {
+function helpRow(say, what, also) {
   var d = document.createElement('div'), b = document.createElement('button'), t = document.createElement('span');
   d.className = 'cmd'; b.className = 'mini say'; b.innerText = say; b.title = 'Put it in the chat box';
   b.onclick = function() { helpTry(say); };
   t.className = 'small'; t.innerText = what;
+  if (also && also.length) {
+    var a = document.createElement('span');
+    a.className = 'also'; a.innerText = 'Also: ' + also.join(', '); t.appendChild(a);
+  }
   d.appendChild(b); d.appendChild(t);
   return d;
+}
+var helpOpen = {};      // categories somebody opened, by title
+function helpFilter() {
+  var want = document.getElementById('helpFind').value.toLowerCase().split(/\s+/).filter(function(w) { return w; }), any = false, all = true;
+  [].forEach.call(document.getElementById('helpList').children, function(f) {
+    var hits = 0, title = f.getAttribute('data-t');
+    [].forEach.call(f.querySelectorAll('.cmd'), function(d) {
+      var text = (title + ' ' + d.textContent).toLowerCase(), hit = want.every(function(w) { return text.indexOf(w) >= 0; });
+      d.style.display = hit ? '' : 'none'; hits += hit;
+    });
+    f.style.display = hits ? '' : 'none';
+    f.open = want.length ? true : !!helpOpen[title];
+    any = any || hits; all = all && f.open;
+  });
+  document.getElementById('helpNone').style.display = any ? 'none' : '';
+  document.getElementById('helpAll').style.display = want.length ? 'none' : '';
+  document.getElementById('helpAll').innerText = all ? 'Close all' : 'Open all';
+}
+function helpAll() {
+  var open = document.getElementById('helpAll').innerText === 'Open all';
+  [].forEach.call(document.getElementById('helpList').children, function(f) { helpOpen[f.getAttribute('data-t')] = open; });
+  helpFilter();
 }
 function helpLoad() {
   return fetch('/api/commands').then(function(r) { return r.json(); }).then(function(s) {
     var name = s.wake.charAt(0).toUpperCase() + s.wake.slice(1);
-    document.getElementById('helpIntro').innerText = 'Say \u201c' + name + '\u201d first, like \u201c' + name + ', drive forward\u201d. In the chat box you can leave his name out. Tap a command to put it there. Anything else you say or type, he answers as a question.';
+    document.getElementById('helpIntro').innerText = 'These work without his language model. Say \u201c' + name + '\u201d first, like \u201c' + name + ', drive forward\u201d. In the chat box you can leave his name out. Tap a command to put it there. Anything else you say, he answers as a question.';
+    sum('helpOwnN', s.custom.length ? String(s.custom.length) : '');
     var own = document.getElementById('helpCustom'), list = document.getElementById('helpList');
     own.innerHTML = ''; list.innerHTML = '';
-    if (!s.custom.length) own.appendChild(helpNote('None yet. Give a name to any of the driving, arm and speed commands below, joined with \u201cthen\u201d.'));
+    if (!s.custom.length) own.appendChild(helpNote('None yet. Give a name to any of the driving, arm and speed commands above, joined with \u201cthen\u201d.'));
     s.custom.forEach(function(c) {
       var d = helpRow(c.say, c.do), ed = document.createElement('button'), x = document.createElement('button');
       ed.className = 'mini'; ed.innerText = 'Edit';
@@ -2397,12 +2429,18 @@ function helpLoad() {
       own.appendChild(d);
     });
     s.help.forEach(function(g) {
-      var card = document.createElement('div'), h = document.createElement('strong');
-      card.className = 'setcard'; h.innerText = g.title; card.appendChild(h);
-      if (g.note) card.appendChild(helpNote(g.note));
-      g.rows.forEach(function(r) { card.appendChild(helpRow(r[0] === 'TAKE' ? s.take : r[0], r[1])); });
-      list.appendChild(card);
+      var f = document.createElement('details'), h = document.createElement('summary'), t = document.createElement('strong'), n = document.createElement('span'), how = document.createElement('span'), box = document.createElement('div');
+      f.className = 'fold'; f.setAttribute('data-t', g.title);
+      t.innerText = g.title; n.className = 'n'; n.innerText = g.rows.length;
+      how.className = 'sum'; how.innerText = g.typed ? 'typed only' : g.spoken ? 'spoken only' : '';
+      h.appendChild(t); h.appendChild(n); h.appendChild(how); f.appendChild(h);
+      h.onclick = function() { if (!document.getElementById('helpFind').value) { helpOpen[g.title] = !f.open; setTimeout(helpFilter, 0); } };
+      box.className = 'in';
+      if (g.note) box.appendChild(helpNote(g.note));
+      g.rows.forEach(function(r) { box.appendChild(helpRow(r[0] === 'TAKE' ? s.take : r[0], r[1], r[2])); });
+      f.appendChild(box); list.appendChild(f);
     });
+    helpFilter();
   }).catch(function(e) { document.getElementById('helpIntro').innerText = 'Could not load the commands: ' + e; });
 }
 function helpNote(text) { var d = document.createElement('div'); d.className = 'small'; d.innerText = text; return d; }
