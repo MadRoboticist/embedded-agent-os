@@ -494,7 +494,7 @@ def say(text, **kw):
 # "stop" and more, typed: he stops first, then comes the rest
 for t, want in (("stop", None), ("stop now", None), ("emergency stop", None), ("we should stop here", None), ("stopwatch", None), ("drive forward and stop", None), ("stop right there", ""), ("Twisty, stop moving!", ""),
                 ("stop, turn left", "turn left"), ("Stop. Turn left", "Turn left"), ("stop and turn left", "turn left"), ("stop turn left", "turn left"), ("stop then what do you See?", "what do you See?"),
-                ("stop chat mode", "stop chat mode"), ("stop driving until I say go", "stop driving until I say go"), ("stop when you see a chair", "stop when you see a chair")):
+                ("stop chat mode", "stop chat mode"), ("stop the music", None), ("Twisty, stop the music", None), ("stop, and play some jazz", "play some jazz"), ("stop driving until I say go", "stop driving until I say go"), ("stop when you see a chair", "stop when you see a chair")):
     check("typed: %s" % t, rl.stop_first(t) == want, rl.stop_first(t))
 def moving():
     svc.stop_all()
@@ -502,6 +502,10 @@ def moving():
     assert wait(svc.agent_moving)
 moving()
 check("stop right there", say("stop right there")["reply"] == "Stopped." and not svc.agent_moving())
+moving()
+say("stop the music")
+say("Twisty, music off", heard="twisty music off")
+check("ending the music doesn't end the drive, typed or spoken", svc.agent_moving())
 moving()
 res, order, real = None, [], (svc.stop_all, svc.run_plan)
 svc.stop_all, svc.run_plan = lambda *a: order.append("stop") or real[0](*a), lambda s: order.append("plan") or real[1](s)
