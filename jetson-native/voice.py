@@ -459,17 +459,47 @@ def install(which, told=lambda text: None):
 
 
 FIRST_PIECE = 32        # characters. A longer first sentence begins with a part of it, so that he starts to talk sooner
+MAKING = 0.8            # as part of the time that it takes to say it: a careful guess for the TX1. Decides where a long sentence is made in parts
+
+
+def _cut(line, at):
+    return [line[:at].rstrip(), line[at:].strip()]
 
 
 def quick(lines):
-    """The same lines, but the first one is cut where one takes a breath anyway, if it is long: that part is made much sooner."""
-    if not lines or len(lines[0]) <= FIRST_PIECE:
+    """The same lines, but a long one is cut where one takes a breath anyway, if he would have to wait for it: the first one, so that he starts sooner,
+    and one that takes longer to make than what comes before it takes to say. Never after a colon: "Wikipedia says:" is over long before the rest is made."""
+    if not lines:
         return lines
-    cuts = [m for m in re.finditer(r"[,;:](?= )|(?= (?:and|but|or|because|so|which|while|then|with|next to|in front of) )", lines[0]) if 12 <= m.end() <= len(lines[0]) - 8]
-    if not cuts:
-        return lines
-    at = next((m for m in reversed(cuts) if m.end() <= FIRST_PIECE), cuts[0]).end()
-    return [lines[0][:at].rstrip(), lines[0][at:].strip()] + lines[1:]
+    todo, out = list(lines), []
+    if len(todo[0]) > FIRST_PIECE:
+        cuts = [m.end() for m in re.finditer(r"[,;](?= )|(?= (?:and|but|or|because|so|which|while|then|with|next to|in front of) )", todo[0]) if 12 <= m.end() <= len(todo[0]) - 8]
+        if cuts:
+            todo[:1] = _cut(todo[0], next((c for c in reversed(cuts) if c <= FIRST_PIECE), cuts[0]))
+    out.append(todo.pop(0))
+    said, made = len(out[0]), 0         # characters: what he says before the next one, and what has to be made meanwhile
+    while todo:
+        line = todo.pop(0)
+        most = said / MAKING - made     # so long it may be and still be ready in time
+        cuts = [m.end() for m in re.finditer(r"[,;](?= )", line) if 12 <= m.end() <= len(line) - 8] if len(line) > most else []
+        if cuts:
+            line, rest = _cut(line, next((c for c in reversed(cuts) if c <= most), cuts[0]))
+            todo.insert(0, rest)
+        out.append(line)
+        said, made = said + len(line), made + len(line)
+    return out
+
+
+def trim(sound, rate):
+    """Without the silence that the voice program puts around every sentence, about half a second. A moment stays, for soft sounds like "s" and "f"."""
+    x, step = np.frombuffer(sound, "<i2").astype(float), rate // 100
+    if len(x) < 2 * step:
+        return sound
+    loud = np.sqrt((x[:len(x) // step * step].reshape(-1, step) ** 2).mean(1))
+    on = np.nonzero(loud > 0.01 * loud.max())[0]
+    if not len(on):
+        return sound
+    return sound[2 * step * max(0, on[0] - 4):2 * step * (on[-1] + 9)]
 
 
 def program(which, pace_percent=100):
@@ -573,6 +603,7 @@ class Voice(object):
         self._todo = queue.Queue(6)
         self._quit = threading.Event()
         self._maker, self._proc = None, None
+        self._ahead = None              # the thread that gets his next sentence ready while he says this one
         self._round = 0                 # goes up when he is silenced
         self._since, self._spoke = None, collections.deque(maxlen=40)       # since when he speaks, and when he did: [(from, to)]
         self._end, self.loudest = -99.0, 0
@@ -977,19 +1008,49 @@ class Voice(object):
                 free_desktop()
             time.sleep(0.4)
 
-    def _speak(self, turn, lines, asks):
-        files = [self._maker.begin(s) for s in lines]
-        try:
-            for i, path in enumerate(files):
-                if turn != self._round or i and self._moving():        # he hears orders better when he is quiet
-                    return              # the files are dropped by the next wait()
-                if self._moving() and self._wake() in lines[i].lower():
-                    continue            # it would sound like "Twisty stop" to himself, and he would stop. It is in the chat
-                rate, sound = self._maker.wait(path)
+    def _get_ready(self, maker, files, ready, over):
+        """Each sentence in turn, trimmed and with its melody: (number, rate, sound, what went wrong). Rests while he moves: driving comes first."""
+        for i, path in enumerate(files):
+            while i and self._moving() and not over.wait(0.1):
+                pass
+            if over.is_set():
+                return                  # the files are dropped by the next wait()
+            try:
+                rate, sound = maker.wait(path)
+                sound = trim(sound, rate)
                 try:
                     sound = melody.shape(sound, rate, self.set["pitch"], self.set["swing"] / 100.0)
                 except Exception as e:          # then he says it in the voice's own melody
                     print("[voice] melody: %s" % e)
+                ready.put((i, rate, sound, None))
+            except Exception as e:
+                ready.put((i, 0, b"", e))
+                return
+
+    def _speak(self, turn, lines, asks):
+        if self._ahead is not None:
+            self._ahead.join()          # after he was silenced it may still be at a sentence of before
+        files = [self._maker.begin(s) for s in lines]
+        ready, over = queue.Queue(), threading.Event()
+        self._ahead = threading.Thread(target=self._get_ready, args=(self._maker, files, ready, over), name="voice-ahead")
+        self._ahead.daemon = True
+        self._ahead.start()
+        try:
+            for i in range(len(files)):
+                if turn != self._round or i and self._moving():
+                    return
+                if self._moving() and self._wake() in lines[i].lower():
+                    continue            # it would sound like "Twisty stop" to himself, and he would stop. It is in the chat
+                n = -1
+                while n < i:
+                    if turn != self._round or i and self._moving():        # he hears orders better when he is quiet
+                        return
+                    try:
+                        n, rate, sound, wrong = ready.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if wrong is not None:
+                        raise wrong
                 sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
                 self.loudest = max(self.loudest, int(np.abs(np.frombuffer(sound, "<i2").astype(int)).max()) if len(sound) > 1 else 0)
                 if i == 0:
@@ -1000,6 +1061,7 @@ class Voice(object):
             if asks:
                 self._asked = time.monotonic()
         finally:
+            over.set()
             self._end = time.monotonic()
             self._busy = False
 
