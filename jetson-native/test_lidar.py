@@ -228,10 +228,32 @@ if lidar.serial is not None:
     os.makedirs(update.BASE + "/scripts", exist_ok=True)
     open(update.BASE + "/scripts/flash_esp32.sh", "w").close()
     for p, want in ((scan, "laser scanner, not the ESP32"), (esp, "")):
+        plugged[:] = [p]
         update.subprocess.run = lambda *a, **k: type("R", (), {"stdout": p.encode() + b"\n"})
         why = update.esp32_blocked()
         check("flashing: %s" % (want or "the ESP32 may be"), want in why if want else why == "", why)
+    # both plugged in: by their USB ID alone the script can't tell which is which, and says nothing
+    update.subprocess.run = lambda *a, **k: type("R", (), {"stdout": b""})
+    plugged[:] = [scan, esp]
+    check("flashing: next to the scanner the ESP32 may be, on its own port", update.esp32_blocked() == "" and update.esp32_port() == esp)
+    plugged[:] = []
+    check("flashing: nothing there, and it says what to do", "Plug it into the TX1" in update.esp32_blocked())
     update.subprocess.run = real
+    # asking must not press the reset button of an ESP32 board: RTS without DTR
+    lines, seen = [1, 1], []
+
+    class Board(lidar.serial.Serial):
+        def _update_dtr_state(self):
+            lines[0] = int(self._dtr_state)
+            seen.append(tuple(lines))
+
+        def _update_rts_state(self):
+            lines[1] = int(self._rts_state)
+            seen.append(tuple(lines))
+    serial_was, lidar.serial.Serial = lidar.serial.Serial, Board
+    lidar._answers(esp)
+    lidar.serial.Serial = serial_was
+    check("asking doesn't restart an ESP32", seen[-1:] == [(0, 0)] and (0, 1) not in seen, seen)
 
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)
