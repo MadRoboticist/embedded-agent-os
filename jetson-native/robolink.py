@@ -246,6 +246,14 @@ def doing():
 
 # ----------------------------------------------------------------- the gate at the end of the tunnel
 
+THROUGH = "X-Through-Robolink"      # his page sees by it that a request came from outside
+
+
+def _at_home_only(path):
+    """A terminal has nothing to do on the internet. However somebody writes the path."""
+    return "terminal" in urllib.parse.unquote(urllib.parse.unquote(path)).lower()
+
+
 NO_ENTRY = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Robot</title></head>
 <body style="background:#0d0f12;color:#e8e8e8;font-family:sans-serif;padding:24px"><h2>Open this robot from Robolink</h2>
 <p>You are not signed in here, or it was too long ago. Choose the robot in the Robolink app and press "Its own page".</p></body></html>"""
@@ -348,7 +356,7 @@ class Jobs(object):
         def run():
             con = http.client.HTTPConnection("127.0.0.1", port, timeout=self.KEEP_S)
             try:
-                con.request("POST", path, body, {"Content-Type": "application/json"})
+                con.request("POST", path, body, {"Content-Type": "application/json", THROUGH: "1"})
                 res = con.getresponse()
                 job["body"], job["status"] = res.read(), res.status
             except (OSError, http.client.HTTPException) as e:
@@ -445,6 +453,8 @@ class Visitor(http.server.BaseHTTPRequestHandler):
             path = (q.get("path") or [""])[0]
             if not re.match(r"^(?:/sim)?/api/(?!robot/)[\w/-]{1,80}$", path):
                 return self._out(400, {"error": "Not a path of his page."})
+            if _at_home_only(path):
+                return self._out(403, {"ok": False, "error": "The terminal only opens on the network at home."})
             i = g.jobs.begin(g.page_port, path, body)
             if i is None:
                 return self._out(429, {"ok": False, "error": "He is still busy with other questions."})
@@ -491,9 +501,12 @@ class Visitor(http.server.BaseHTTPRequestHandler):
 
     def _pass_on(self, body):
         """His own page, as it is at home."""
+        if _at_home_only(self.path.partition("?")[0]):
+            return self._out(403, {"ok": False, "error": "The terminal only opens on the network at home."})
         con = http.client.HTTPConnection("127.0.0.1", self.gate.page_port, timeout=300)
         try:
-            head = dict((k, v) for k, v in self.headers.items() if k.lower() not in DROP + ("cookie", "content-length", "accept-encoding", "x-robolink"))
+            head = dict((k, v) for k, v in self.headers.items() if k.lower() not in DROP + ("cookie", "content-length", "accept-encoding", "x-robolink", THROUGH.lower()))
+            head[THROUGH] = "1"
             con.request(self.command, self.path, body or (b"" if self.command == "POST" else None), head)
             res = con.getresponse()
             self.send_response(res.status)

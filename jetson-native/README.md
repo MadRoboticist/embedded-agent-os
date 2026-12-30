@@ -194,7 +194,9 @@ He also keeps control of the base when the page is closed, until **Release**, th
 
 **Better training methods (`methods.py`):** once a day while he is idle, or with *Compare now*, he learns the same lessons from nothing in up to three ways with the same computing, and each is measured on lessons that were set aside. What wins clearly over at least 3 trials is used for his real training, then changes of that are tried. Compared are the size of the corrections, the lessons per correction and how often he goes through the lessons, for words and for pictures apart. The exam doesn't choose, it only undoes a change after which he does worse. *Download all results* gives one JSON file with everything, for working on the methods by hand.
 
-**Memory of the TX1 (`memory_use.py`):** Settings, *Memory of the TX1*, *Look* lists what runs, what he needs and what he doesn't, such as the desktop. What you tick is switched off when the TX1 restarts, by the step of his service that runs as root at power on, and comes back when you untick it. Only programs on a fixed list can be switched off. The desktop stays if the Wi-Fi password belongs to its user, and comes back by itself if he has no network 4 minutes later.
+**Terminal (`terminal.py`):** Settings, *Terminal* is a command line like SSH: `su` asks for the TX1's own password, which is neither kept nor logged. It is turned away when it comes through Robolink, and closed for ten minutes after five wrong passwords. Text only, so no `nano` or `top`.
+
+**Memory and drives (`memory_use.py`, `drives.py`):** Settings, *Memory and drives* shows how full the built-in memory (eMMC), the SSD and other drives are, and lists what runs, what he needs and what he doesn't, such as the desktop. What you tick is switched off when the TX1 restarts, by the step of his service that runs as root at power on, and comes back when you untick it. Only programs on a fixed list can be switched off. The desktop stays if the Wi-Fi password belongs to its user, and comes back by itself if he has no network 4 minutes later.
 
 ## Updates from the web UI
 

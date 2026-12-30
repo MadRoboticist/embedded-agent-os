@@ -56,6 +56,7 @@ import exam
 import experts
 import idle_learning
 import meaning
+import drives as drive_space
 import memory_use
 import methods
 import training_sets
@@ -69,6 +70,7 @@ import drive_recorder
 import motion_priority
 import practice
 import study_log
+import terminal
 import robot_language
 import robot_service
 import seek
@@ -333,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(out)
             return
         if path == "/api/memory":
-            self._json(memory_use.look())
+            self._json(dict(memory_use.look(), drives=drive_space.look(memory_use._data())))
             return
         if path == "/api/train/study":
             m = re.search(r"days=(\d{1,4})", self.path)
@@ -477,6 +479,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/robolink":
             why = robolink.act(data) if "application/json" in (self.headers.get("Content-Type") or "") else "Content-Type must be application/json"
             self._json(dict(robolink.state(), **({"ok": False, "error": why} if why else {})))
+            return
+        if path == "/api/terminal":
+            if "application/json" not in (self.headers.get("Content-Type") or ""):
+                self._json({"ok": False, "error": "JSON only"}, 415)
+            elif self.headers.get(robolink.THROUGH) or os.environ.get("AGENT_SIM_FROM"):
+                self._json({"ok": False, "error": "The terminal only opens on the network at home, not through Robolink or in Sim."}, 403)
+            else:
+                self._json(terminal.TERMINAL.act(data))
             return
         if path == "/api/wifi":
             why = wifi.WIFI.act(data) if "application/json" in (self.headers.get("Content-Type") or "") else "Content-Type must be application/json"
@@ -1955,6 +1965,7 @@ def stop_everything(reset_base=False, stand_still=False):
     around.stop()
     map_share.stop()
     robolink.stop()
+    terminal.TERMINAL.stop()
     awareness.stop()
     faces.stop()
     try:
@@ -2172,6 +2183,7 @@ def _signal_shutdown(signum, frame):
         around.stop()
         map_share.stop()
         robolink.stop()
+        terminal.TERMINAL.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)
@@ -3124,6 +3136,7 @@ def main():
         around.stop()
         map_share.stop()
         robolink.stop()
+        terminal.TERMINAL.stop()
         awareness.stop()
         faces.stop()
         stop_perception_loop(wait_s=1.0)

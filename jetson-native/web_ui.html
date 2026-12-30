@@ -38,6 +38,8 @@ body[data-sim] .video { box-shadow: inset 0 0 0 3px #d28e05; }
 /* A question mark that explains the thing beside it, and parts that open and close. */
 .q { flex: none; position: relative; display: inline-block; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; background: #1b2531; border-color: #45586c; color: #a9c6e4; vertical-align: middle; }
 .q::after { content: ''; position: absolute; left: -10px; right: -10px; top: -11px; bottom: -11px; }
+body[data-sim] #termPanel { display: none; }
+#termOut { height: 300px; margin: 8px 0 0; padding: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #06080a; border: 1px solid #2c3642; border-radius: 8px; font: 12px/1.35 monospace; color: #dfe7ee; }
 #tip { position: fixed; z-index: 70; display: none; max-width: 330px; padding: 10px 12px; background: #263445; border: 1px solid #5a7a9c; border-radius: 10px; font-size: 14px; line-height: 1.4; color: #eef3f8; box-shadow: 0 6px 24px rgba(0,0,0,.6); white-space: pre-line; }
 .fold { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
 .fold > summary { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 6px 12px; background: #12161b; border-radius: 10px; cursor: pointer; list-style: none; -webkit-user-select: none; user-select: none; }
@@ -871,12 +873,23 @@ body.help-open .wrap { display: none; }
 <div class="row" style="margin:0;"><a class="mini" href="/api/log" download style="color:#58a6ff;">Download his log</a></div>
 <div class="small" id="aliveNote" style="overflow-wrap:anywhere; margin-top:4px;"></div>
 </div></details>
-<details class="fold" id="memPanel"><summary><strong>Memory of the TX1</strong><span class="sum"></span></summary><div class="in">
+<details class="fold" id="memPanel" ontoggle="if (this.open) memLoad()"><summary><strong>Memory and drives</strong><span class="sum"></span></summary><div class="in">
+<div id="driveRows"></div>
 <button class="mini" id="memLook" onclick="memLoad()">Look</button>
       <div class="small" id="memSum">Shows which programs take up memory and which of them he doesn't need.</div>
       <div id="memItems"></div>
       <div class="row" id="memDo" style="display:none; margin:8px 0; flex-wrap:wrap;"><button class="mini" id="memBtn" onclick="memApply()">Apply and restart TX1</button><span class="small">Ticked programs are off from then on. Untick one to get it back.</span></div>
       <div id="memRest"></div>
+</div></details>
+<details class="fold" id="termPanel"><summary><strong>Terminal</strong><button type="button" class="q" aria-label="What is this?" data-h="A command line on the TX1, the same as over SSH. It asks for the password of the TX1. It only opens on your own network, never through Robolink. The password travels unencrypted over your Wi-Fi, as everything on this page does.
+
+Programs that fill the whole screen, like nano or top, don’t work here. It ends when the agent stops, so for a TX1 on which the agent doesn’t start you still need SSH.">?</button><span class="sum"></span></summary><div class="in">
+<div class="row" style="margin:0;"><button class="mini" id="termOpen" onclick="termStart()">Open</button><span class="small" id="termSay"></span></div>
+<div id="termBox" style="display:none;">
+<pre id="termOut" aria-live="off"></pre>
+<form onsubmit="termSend(); return false;" class="row" style="margin:6px 0;"><input id="termIn" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Command" style="flex:1; min-width:0;"><button class="mini" type="submit">Enter</button></form>
+<div class="row" style="margin:0; flex-wrap:wrap;"><button class="mini" onclick="termKey('\x03')">Ctrl+C</button><button class="mini" onclick="termKey('\x04')">Ctrl+D</button><button class="mini" onclick="termKey('q')">q</button><button class="mini" onclick="termPast(-1)" aria-label="Command before">&#9650;</button><button class="mini" onclick="termPast(1)" aria-label="Command after">&#9660;</button><button class="mini" onclick="termClose()">Close</button></div>
+</div>
 </div></details>
 <details class="fold" id="setExpert"><summary><strong>For experts</strong><button type="button" class="q" aria-label="What is this?" data-h="What runs inside him: which model and which of his skills is loaded, and his object detector. You normally don’t need any of this.">?</button><span class="sum"></span></summary><div class="in">
 <div class="row" id="idxRow">
@@ -2159,16 +2172,95 @@ function sleepSet(on) {
   }).catch(function(e) { alert('Could not reach the robot: ' + e); });
 }
 
-// Memory of the TX1 (memory_use.py)
+// Terminal (terminal.py). Plain text: what programs send to move the cursor or for colors is left out.
+var termId = '', termAt = 0, termRaw = '', termHidden = false, termOld = [], termNow = 0;
+function termPlain(s) {
+  s = s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b[@-_()][0-9A-B]?/g, '').replace(/\r+\n/g, '\n');
+  return s.split('\n').map(function(line) {
+    if (!/[\r\x08]/.test(line)) return line;
+    var out = [], at = 0, i, c;
+    for (i = 0; i < line.length; i++) {
+      c = line.charAt(i);
+      if (c === '\r') at = 0; else if (c === '\x08') at = Math.max(0, at - 1); else out[at++] = c;
+    }
+    return out.join('');
+  }).join('\n').replace(/[\x00-\x08\x0b-\x1f]/g, '');
+}
+function termSay(text) { document.getElementById('termSay').innerText = text; }
+function termTake(res) {
+  if (!res.ok) { termEnd(res.error); return false; }
+  var out = document.getElementById('termOut'), low = out.scrollHeight - out.scrollTop - out.clientHeight < 40, box = document.getElementById('termIn');
+  termAt = res.at;
+  if (res.text) { termRaw = (termRaw + res.text).slice(-60000); out.innerText = termPlain(termRaw); if (low) out.scrollTop = out.scrollHeight; }
+  if (res.hidden !== termHidden) { termHidden = res.hidden; box.type = termHidden ? 'password' : 'text'; box.placeholder = termHidden ? 'Password' : ''; }
+  if (res.over) { termEnd('It has ended.'); return false; }
+  return true;
+}
+function termEnd(why) {
+  termId = ''; termHidden = false;
+  var box = document.getElementById('termIn'); box.value = ''; box.type = 'text'; box.placeholder = '';
+  document.getElementById('termOpen').style.display = ''; termSay(why || '');
+}
+function termStart() {
+  var b = document.getElementById('termOpen'), out = document.getElementById('termOut');
+  b.disabled = true; termRaw = ''; out.innerText = '';
+  document.getElementById('termBox').style.display = '';
+  postJSON('/api/terminal', {do: 'open', cols: Math.floor((out.clientWidth - 18) / 7.3)}).then(function(res) {
+    b.disabled = false;
+    if (!res.ok) { document.getElementById('termBox').style.display = 'none'; termEnd(res.error); return; }
+    b.style.display = 'none'; termSay(''); termId = res.id; termTake(res); document.getElementById('termIn').focus(); termLoop(res.id, 0);
+  }).catch(function(e) { b.disabled = false; termEnd('Could not open it: ' + e.message); });
+}
+function termLoop(id, bad) {
+  if (id !== termId) return;
+  postJSON('/api/terminal', {do: 'read', id: id, since: termAt}).then(function(res) {
+    if (id === termId && termTake(res)) setTimeout(function() { termLoop(id, 0); }, 60);
+  }).catch(function() { if (bad > 20) termEnd('He can\u2019t be reached.'); else setTimeout(function() { termLoop(id, bad + 1); }, 1500); });
+}
+function termKey(text) {
+  if (!termId) return;
+  postJSON('/api/terminal', {do: 'write', id: termId, text: text}).then(function(res) { if (!res.ok) termSay(res.error); }).catch(function(e) { termSay('Not sent: ' + e.message); });
+}
+function termSend() {
+  var box = document.getElementById('termIn'), text = box.value, out = document.getElementById('termOut');
+  if (!termId) return;
+  if (!termHidden && text && text !== termOld[termOld.length - 1]) termOld.push(text);        // never a password
+  termNow = termOld.length; box.value = ''; out.scrollTop = out.scrollHeight;
+  termKey(text + '\n');
+}
+function termPast(way) {
+  if (termHidden) return;
+  termNow = Math.max(0, Math.min(termOld.length, termNow + way));
+  document.getElementById('termIn').value = termOld[termNow] || '';
+}
+function termClose() { var id = termId; termEnd(''); document.getElementById('termBox').style.display = 'none'; if (id) postJSON('/api/terminal', {do: 'close', id: id}).catch(function() {}); }
+
+// Memory of the TX1 (memory_use.py) and its drives (drives.py)
+function driveSize(b) { return b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : b >= 1e10 ? Math.round(b / 1e9) + ' GB' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB'; }
+function driveRows(all) {
+  var box = document.getElementById('driveRows');
+  box.innerHTML = '';
+  all.forEach(function(d) {
+    var row = document.createElement('div'), head = document.createElement('div'), bar = document.createElement('div'), full = document.createElement('div'), small = document.createElement('div');
+    var share = d.at.length ? d.used / Math.max(1, d.used + d.free) : 0;
+    row.style.cssText = 'padding:4px 0 10px;';
+    head.innerText = d.kind + ': ' + (d.at.length ? driveSize(d.free) + ' free of ' + driveSize(d.used + d.free) : driveSize(d.size) + ', not in use');
+    bar.style.cssText = 'height:8px; margin:5px 0; border-radius:4px; background:#26303b; overflow:hidden;';
+    full.style.cssText = 'height:100%; width:' + Math.round(100 * share) + '%; background:' + (share > 0.95 ? '#e5534b' : share > 0.85 ? '#d29922' : '#3987e5') + ';';
+    small.className = 'small';
+    small.innerText = (d.at.length ? Math.round(100 * share) + '% full' + (share > 0.95 ? ', almost no room left' : '') + '. ' : '') + (d.his ? 'His maps, drives and models are here. ' : '') + (d.at.indexOf('/') >= 0 ? 'Linux runs from here. ' : '') + (d.model || d.name);
+    bar.appendChild(full); row.appendChild(head); row.appendChild(bar); row.appendChild(small); box.appendChild(row);
+  });
+}
 function memSize(kb) { return kb >= 1048576 ? (kb / 1048576).toFixed(1) + ' GB' : Math.round(kb / 1024) + ' MB'; }
 var memOff = '';
 function memLoad() {
   var btn = document.getElementById('memLook'), sum = document.getElementById('memSum');
   btn.disabled = true;
   fetch('/api/memory').then(function(r) { return r.json(); }).then(function(m) {
-    btn.disabled = false; btn.innerText = 'Look again';
+    btn.disabled = false; btn.innerText = 'Look again'; driveRows(m.drives || []);
     var box = document.getElementById('memItems'), rest = document.getElementById('memRest');
-    sum.innerText = memSize(m.available) + ' of ' + memSize(m.total) + ' can still be used.' + (m.swap_used ? ' ' + memSize(m.swap_used) + ' had to move to the SSD.' : '') + (m.note ? ' ' + m.note : '');
+    sum.innerText = 'Working memory: ' + memSize(m.available) + ' of ' + memSize(m.total) + ' can still be used.' + (m.swap_used ? ' ' + memSize(m.swap_used) + ' had to move to the SSD.' : '') + (m.note ? ' ' + m.note : '');
     box.innerHTML = ''; rest.innerHTML = '';
     if (!m.items.length) box.innerHTML = '<div class="small" style="margin-top:8px;">None of the programs that he can switch off is running.</div>';
     m.items.forEach(function(i) {

@@ -221,6 +221,8 @@ check("a slow one is fetched later", code == 202 and wait(lambda: ask(url, path=
 check("one that nobody asked for", ask(url, path="/_robolink/job?id=x", X_Robolink=key)[0] == 404)
 n = len(Page.seen)
 check("the same gate for it", ask(url, "POST", J, b"{}")[0] == 401 and ask(url, "POST", J, b"{}", Cookie=visit, Origin="https://evil.example")[0] == 403 and ask(url, path="/_robolink/job?id=" + first["job"])[0] == 401 and len(Page.seen) == n)
+check("no terminal from the internet, however it is written", all(ask(url, "POST", p, b"{}", Cookie=visit, Origin=url)[0] == 403 for p in ("/api/terminal", "/api/terminal?x=1", "/api/%74erminal", "/sim/api/terminal"))
+      and ask(url, "POST", "/_robolink/job?path=/api/terminal", b"{}", X_Robolink=key)[0] == 403)
 check("only for his page, and never to move him", all(ask(url, "POST", "/_robolink/job?path=" + p, b"{}", X_Robolink=key)[0] == 400 for p in ("/api/robot/move", "http://x/", "/api/../x", "//x", "")) and len(Page.seen) == n)
 
 # ---- the app doesn't keep his address

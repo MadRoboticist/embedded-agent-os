@@ -31,7 +31,7 @@ FREE_MB = 450                   # it takes about 200; the rest is for the real o
 ABOUT_HIM = ("simulator.json", "sensors.json", "lidar.json", "arms.json", "creep.json", "creep_hand.json", "commands.json", "index.json", "models.json")
 OURS = re.compile(r"^(?:/video_feed|/api/(?:awareness|sim|world|sensors(?:/picture)?|camera|scene_graph|overlay|detect|chat(?:/cancel)?|context/clear|history/clear|"
                   r"map/\w+|robot/\w+|conversations?(?:/[\w./-]*)?))$")
-NOT_HERE = {"/api/feedback": "Nothing is learned from the simulator: he only trains on what is true.", "/api/fix": "Nothing is learned from the simulator: he only trains on what is true.",
+NOT_HERE = {"/api/terminal": "The terminal belongs to the real TX1. Leave Sim for it.", "/api/feedback": "Nothing is learned from the simulator: he only trains on what is true.", "/api/fix": "Nothing is learned from the simulator: he only trains on what is true.",
             "/api/learn": "Nothing is learned from the simulator: he only trains on what is true.", "/api/robot/controller": "The Xbox controller belongs to the real robot.",
             "/api/robot/record": "Drives in the simulator are not recorded: he only trains on what is true."}
 # These parts of the answer of /api/status are about a robot, the rest is about the TX1

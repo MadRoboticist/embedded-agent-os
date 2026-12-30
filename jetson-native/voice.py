@@ -359,7 +359,7 @@ def busy_words(who):
     if who is None:
         return "The speaker is taken, but no program says that it has it. Unplug it and plug it in again."
     if who[1].startswith("pulseaudio"):
-        return "The TX1's desktop has the speaker and doesn't let go of it. Turn off Desktop under Memory of the TX1 in Settings: Twisty doesn't need it."
+        return "The TX1's desktop has the speaker and doesn't let go of it. Turn off Desktop under Memory and drives in Settings: Twisty doesn't need it."
     return "Another program is using the speaker: %s." % who[1]
 
 
