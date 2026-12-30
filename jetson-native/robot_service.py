@@ -45,6 +45,10 @@ import weight_index
 
 PERIOD_S = 0.05
 STAT_STALE_S = 1.0
+# Without a word from the Mega for this long, nothing is sent to it. It may have restarted: then it first waits for new firmware, and any byte
+# that comes in that time keeps it there until the line has been quiet for some seconds. Its own program would never start.
+MUTE_S = 2.0
+ESTOP_TRY_S = 1.0          # but a new E-stop is sent anyway, for this long
 REOPEN_S = 2.0
 MAX_MOVE_S = 3.0           # for move() and arms(); plans have the limits in robot_language
 MIN_FIRMWARE = 4
@@ -130,6 +134,7 @@ class RobotService(object):
         self._trip_says = ""
         self._let_go, self._zero_since = 0.0, None      # see _arriving()
         self._sent_at = None        # when he last told the wheels to move
+        self._mute = False          # nothing is sent, because the Mega says nothing
         self.slips = 0              # how often a push ended because this program was late
         self._trip_dial = None      # the speed setting that a drive asks for, instead of the usual one
         self._paused = False       # a person interrupted the agent and has not resumed it
@@ -269,7 +274,8 @@ class RobotService(object):
             x, y = self._arriving(now, stat, x, y)
             if (x or y) and self._sent_at is not None and now - self._sent_at > 0.35:
                 self._slip("nothing was sent for %.1f s" % (now - self._sent_at))        # the Mega lets go after 0.4 s
-            self._sent_at = now if x or y else None
+            mute = self._muted(now)
+            self._sent_at = now if (x or y) and not mute else None
             waking = now < self._wake_until
             if waking:
                 x = y = 0                   # the Mega ignores the request while anything is commanded
@@ -278,12 +284,20 @@ class RobotService(object):
                         enable=self._enable, clear=now < self._clear_until, release=now < self._release_until)
             if waking:
                 args["wake"] = True
-        if base.ser is None or not base.send_drive(x, y, **args):
+        if base.ser is None or not mute and not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
         down = int(round(robot_language.ARM_DOWN[0] * 100))
-        if stat and stat.get("arm_down") not in (None, down) and now - self._gentle_at > 1.0:
+        if stat and not mute and stat.get("arm_down") not in (None, down) and now - self._gentle_at > 1.0:
             self._gentle_at = now
             base.send_arm_down(down)
+
+    def _muted(self, now):
+        """Whether to send nothing now. See MUTE_S. Called with the lock held."""
+        mute = self._stat is None or now - self._stat_at > MUTE_S
+        if mute and not self._mute and self._stat is not None:
+            self._log("the Mega sends no status any more, so nothing is sent to it until it does")
+        self._mute = mute
+        return mute and not (self._estop_since is not None and now - self._estop_since < ESTOP_TRY_S)
 
     @staticmethod
     def _load_arm_power():
