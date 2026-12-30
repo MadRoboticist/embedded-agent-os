@@ -2548,9 +2548,20 @@ def _sensors_now():
 
 
 def _wheels_idle():
-    """He is told to move, and neither the recorder nor the cameras of the map see anything change: he is switched off or stuck."""
+    """He is told to move, but nothing changes ahead, and the motion sensor feels nothing: he is switched off or stuck. One of them alone may be wrong.
+    Then what the wheels are told still counts, or he would stay where he was on his map while a person drives him."""
     rec, m = drive_recorder.RECORDER, awareness.MAP
-    return bool(rec is not None and rec.still and (m is None or m.by in ("", "wheels")))
+    if rec is None or not rec.still or m is not None and m.by not in ("", "wheels", "gyro"):
+        return False
+    if gyro.GYRO.live() and (abs(gyro.GYRO.rate) > 0.03 or gyro.GYRO.rolls()):
+        return False
+    return True
+
+
+def _view_ahead():
+    """JPEG of the camera that looks ahead, "" if it has no picture now, None if the main camera is the one that looks ahead."""
+    third = VISION.third if VISION else None
+    return None if third is None else third.jpeg(320, 60) or ""
 
 
 def _camera_frame():
@@ -3043,6 +3054,8 @@ def start_senses(record=True):
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
     awareness.MAP.told = _wheels_since
+    if drive_recorder.RECORDER is not None:
+        drive_recorder.RECORDER.ahead = _view_ahead
     for user in (robot_service.SERVICE, drive_recorder.RECORDER):
         if user is not None:
             user.steering = awareness.MAP.steering

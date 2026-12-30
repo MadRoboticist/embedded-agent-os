@@ -347,6 +347,8 @@ class DriveRecorder(object):
         self.suggestion = None
         self.blind = False          # driven now, but not recorded: the camera gives no picture
         self.still = False          # told to move, but the view doesn't change
+        self.ahead = lambda: None   # () -> JPEG of the camera that looks ahead if the main one looks at the floor ("" without a picture), else None
+        self._views, self._stills = collections.deque(maxlen=5), None       # of that one: bare concrete never changes
         self._lock = threading.RLock()
         self._infos = {}
         self._spans = {}
@@ -567,7 +569,19 @@ class DriveRecorder(object):
         """Notice within seconds that the wheels are told to move and the camera sees no change."""
         last = [(r, jpg) for r, jpg in self._recent if now - r["at"] <= 3.0 and jpg]
         self.still = False
-        if len(last) >= 12 and all(pushed(r) for r, _ in last):
+        view = self.ahead()
+        if view is not None:
+            self._stills = self._stills or []
+            if not view:                    # bare floor alone can't tell
+                return
+            self._views.append((now, view))
+            rows = [r for r, _ in self._recent if now - r["at"] <= 3.0]
+            views = [v for t, v in self._views if now - t <= 3.0]
+            if len(rows) >= 12 and all(pushed(r) for r in rows) and len(views) >= 3:
+                diffs = [change(views[0], views[k]) for k in (len(views) // 2, -1)]
+                self.still = None not in diffs and max(diffs) <= STILL
+                self._stills.append(self.still)
+        elif len(last) >= 12 and all(pushed(r) for r, _ in last):
             diffs = [change(last[0][1], last[k][1]) for k in (len(last) // 2, -1)]
             self.still = None not in diffs and max(diffs) <= STILL
 
@@ -601,6 +615,11 @@ class DriveRecorder(object):
             return
         path, self._path = self._path, None
         self._log.close()
+        if self._stills is not None:        # the pictures of the floor that were recorded don't say it later either
+            with open(os.path.join(path, "still.json"), "w") as f:
+                json.dump(sum(self._stills) > len(self._stills) / 2.0 if len(self._stills) >= 3 else None, f)
+        self._views.clear()
+        self._stills = None
         self._recent.clear()
         self.still = False
         if self._moving < MIN_MOVING_ROWS:

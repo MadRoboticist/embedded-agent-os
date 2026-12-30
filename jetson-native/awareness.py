@@ -168,6 +168,8 @@ class Awareness(object):
         self.places = places            # () -> [(places measured by one camera, its mount)], see eyes.Eyes.places
         self.back = back                # newest JPEG of the camera that looks backward, or None
         self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
+        self.pulls, self._drove = {}, None      # on the last drive: {what put him elsewhere on the map: [times, metres]}; his place when it began, until it is in the log
+        self.trouble = None                     # what last went wrong in tick(), for the page and the file of a map
         self.draws = False                      # whether _draw_floor() runs
         self.doing, self.votes = "", votes.Votes()              # where the laser scanner hit something again and again, for looking at
         self.solid = solid.Solid()              # what was measured to stand anywhere on this map
@@ -268,10 +270,12 @@ class Awareness(object):
             told = any(c and max(abs(c[0]), abs(c[1])) > least for _, c in parts)
             if told:
                 if now - self._told_at > 3.0:
-                    self.trip = [0.0, 0.0, 0.0, 0.0, 0, 0]
+                    self.trip, self.pulls = [0.0, 0.0, 0.0, 0.0, 0, 0], {}
                     for v in getattr(self.seen, "sums", {}).values():
                         v[:] = 0.0, 0.0
-                self._told_at = now
+                self._told_at, self._drove = now, self._drove or self._pose()
+            elif self._drove and now - self._told_at > 2.0:
+                self._say_drive()
             self.steering.tick(now, w, (0.0, 0.0, 0.0, True) if waiting else got)
             use = got if self.m["watch"] else None
             went = (0.0, 0.0, 0.0)
@@ -435,9 +439,12 @@ class Awareness(object):
         while not self._stop.wait(0.1):
             try:
                 self.tick()
-            except Exception as e:
-                print("[awareness] %s" % e)
-                self._stop.wait(5)
+            except Exception as e:                  # the next step must come soon: meanwhile he drives, and nobody would count it
+                if self.trouble is None or self.trouble["what"] != repr(e) or self._clock() - self.trouble["said"] > 30.0:
+                    print("[awareness] following his moves: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][:3]))
+                    self.trouble = {"what": repr(e), "said": self._clock(), "times": self.trouble["times"] if self.trouble else 0}
+                self.trouble["times"] += 1
+                self._stop.wait(0.2)
 
     def _know(self):
         while not self._stop.wait(0.5):
@@ -526,6 +533,14 @@ class Awareness(object):
                 self.m["leaps"] = (self.m.get("leaps") or [])[-9:] + [{"when": int(time.time()), "far": round(far, 1), "how": how}]
                 self._changed = True
 
+    def _say_drive(self):
+        """One line in the log for each drive, so that it can be seen later which of his senses told what, and what moved him on the map."""
+        d, self._drove = stitch.sub(self._drove, self._pose()), None
+        each = ", ".join("%s %.2f m %.0f\u00b0" % (k, v[0], math.degrees(v[1])) for k, v in getattr(self.seen, "sums", {}).items())
+        print("[awareness] a drive: the wheels were told %.2f m %.0f\u00b0; on the map he went %.2f m %.0f\u00b0 from where it began, by %s; each: %s; put elsewhere: %s%s" % (
+            self.trip[0], math.degrees(self.trip[1]), math.hypot(d[0], d[1]), math.degrees(abs(d[2])), self.by or "nothing", each or "-",
+            ", ".join("%s %dx %.2f m" % (k, v[0], v[1]) for k, v in self.pulls.items()) or "never", "; trouble: %s" % self.trouble["what"] if self.trouble else ""))
+
     def _believed(self, side, way, saw):
         """(side, way) to count. With an empty battery or a caught wheel he is told to drive and doesn't: while nothing sees how far he
         goes, that must not carry him off his map. Then he looks for his place."""
@@ -543,8 +558,11 @@ class Awareness(object):
 
     def _corrected(self, was, is_, err, herr, how="a photo looked like another place on his map"):
         """He was not at was, but at is_, some moments ago."""
-        self._leap(math.hypot(was[0] - is_[0], was[1] - is_[1]), how)
+        far = math.hypot(was[0] - is_[0], was[1] - is_[1])
+        self._leap(far, how)
         with self._lock:
+            pull = self.pulls.setdefault("the laser scanner" if how == "the laser scanner" else "photos", [0, 0.0])
+            pull[0], pull[1] = pull[0] + 1, pull[1] + far
             p = self.m["pose"]
             x, y, h = stitch.add(is_, stitch.sub(was, self._pose()))
             p.update(x=x, y=y, h=h, err=max(0.03, err), herr=max(0.015, herr))
@@ -903,7 +921,7 @@ class Awareness(object):
         v = self.stitch.look(img, back, None, stuck, cam=own)
         got = self.stitch.find(v)
         if got is None:
-            self.note = "He is looking for his place on this map. Drive or turn him a little, or drag his name to where he is."
+            self.note = "He is looking for his place on this map. Drive or turn him a little, or tap his name to put him where he is."
             return v
         at = stitch.add(got[0], (0, 0, math.pi)) if back else got[0]
         self._corrected(pose, at, 0.12, 0.05)
@@ -2319,7 +2337,7 @@ class Awareness(object):
         import update
         about, s = {"version": update.START, "when": int(time.time())}, lidar.SCANNER
         parts = {"map": lambda: dict((k, self.m.get(k)) for k in ("pose", "leaps", "lost", "mapping", "watch")),
-                 "by": lambda: [self.by, self.note, self.trip], "motion": self.motion.status, "sizes": simulator.sizes,
+                 "by": lambda: [self.by, self.note, self.trip], "trouble": lambda: self.trouble, "pulls": lambda: self.pulls, "each": lambda: dict(getattr(self.seen, "sums", {})), "motion": self.motion.status, "sizes": simulator.sizes,
                  "scanner": lambda: s and dict(s.set), "turn": lambda: s and s.newest(), "rider": lambda: self.rider and dict(self.rider.state(), leaps=self.rider.leaps),
                  "gyro": lambda: self.felt and self.felt.state(), "deep": lambda: DEEP and DEEP.state(), "moves": lambda: list(getattr(self.seen, "log", ()))}
         for k, get in parts.items():
@@ -2341,7 +2359,7 @@ class Awareness(object):
             things.sort(key=lambda t: t["distance"])
             out = {"ok": True, "x": r3(p["x"]), "y": r3(p["y"]), "heading": r3(p["h"]), "err": r3(p["err"]), "things": things,
                     "walls": [dict((k, r3(v) if isinstance(v, float) else v) for k, v in w.items()) for w in self.m["walls"]], "busy": self.busy, "note": self.note,
-                    "watch": self.m["watch"], "leap": (self.m.get("leaps") or [None])[-1], "by": self.by, "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "each": dict((k, [round(float(q), 2) for q in v]) for k, v in getattr(self.seen, "sums", {}).items()), "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
+                    "watch": self.m["watch"], "leap": (self.m.get("leaps") or [None])[-1], "by": self.by, "pulls": dict((k, list(v)) for k, v in self.pulls.items()), "trouble": self.trouble and self.trouble["what"], "motion": self.motion.status(), "trip": [round(float(v), 3) for v in self.trip], "each": dict((k, [round(float(q), 2) for q in v]) for k, v in getattr(self.seen, "sums", {}).items()), "moving": self._clock() - self._still_since < 1.0, "learned": len(self.m["ratios"]), "size": simulator.sizes()}
         # What takes longer comes without the lock, or his moves would wait for the page
         close = self.close()
         out.update(near=self.near.picture(), close=close, close_words=self.close_words(close=close), stitch=self._stitch_state())

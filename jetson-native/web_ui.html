@@ -324,6 +324,8 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #view.exp #mapTags, #view.exp #simViews, #view.exp #simEyes, #view.exp #mapWay { display: none !important; }
 #view.exp #viewExpectWhy { display: block; position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; font-size: 12px; line-height: 1.3; color: #e6edf3; background: rgba(13,16,20,.75); }
 #simCanvas { display: block; width: 100%; height: 100%; background: #0d1014; touch-action: none; cursor: grab; }
+#mapMoveBar { position: absolute; z-index: 6; left: 8px; right: 8px; bottom: 44px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.92); border: 1px solid #6ea8e0; border-radius: 8px; line-height: 1.3; }
+#view:not(.map) #mapMoveBar { display: none !important; }
 #mapWay { position: absolute; z-index: 4; left: 8px; right: 8px; bottom: 44px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: rgba(13,16,20,.85); border-radius: 8px; }
 /* The picture over the whole page (body.full), with the controls over it (body.driving). E-stop stays above it, and the tabs below it.
    Held sideways, the stick is on the left of the picture and the arms are on the right. */
@@ -514,6 +516,7 @@ body.help-open .wrap { display: none; }
     </div>
     <div id="viewFloor"><img id="camFloor" alt="Floor camera"><span>Floor camera</span></div>
     <select id="viewExpect" onchange="viewBesideSet(this.value)" style="display:none;" aria-label="What is shown beside this camera" title="What is shown beside this camera: what it should see by his map, the floor camera, or the map"></select>
+    <div id="mapMoveBar" style="display:none;"><span class="small" id="mapMoveSay"></span><button class="mini" id="mapMoveL" onclick="mapMoveTurn(-1)">Turn left</button><button class="mini" id="mapMoveR" onclick="mapMoveTurn(1)">Turn right</button><button class="mini good" id="mapMoveOk" onclick="mapMoveEnd(true)">Put him here</button><button class="mini" onclick="mapMoveEnd(false)">Cancel</button></div>
     <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
     <div id="mapDrive">
       <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
@@ -5209,8 +5212,8 @@ var MAP_HELP = [
   [/^Before he turns he needs/, 'The first photo is where his turn begins and ends, so it has to be on the map before he moves. If it does not work, he says so after two minutes.'],
   [/^Turning slowly|^He looks at where he begins/, 'He turns once all the way around, slowly and without stopping, and takes photos on the way. Keep the space around him free. E-STOP or taking the stick ends it. The photos he has so far stay.'],
   [/^He finds out how slowly/, 'He raises the stick little by little until he moves, to learn how slowly he can turn and drive. Keep the space around him free.'],
-  [/^He saw that he is somewhere else/, 'What his cameras saw was not what his map shows from where he believed he was. He found it at another place on the map, and has put himself there. If that is wrong, drag his name to where he is.'],
-  [/adds nothing to his map for now|^He checks whether|^He is looking for his place/, 'He does not recognize enough to be sure where he is, and photos at a wrong place would spoil the map. Turn or drive him to where he sees something that he knows, or drag his name on the map to where he is.'],
+  [/^He saw that he is somewhere else/, 'What his cameras saw was not what his map shows from where he believed he was. He found it at another place on the map, and has put himself there. If that is wrong, tap his name and press Move him by hand.'],
+  [/adds nothing to his map for now|^He checks whether|^He is looking for his place/, 'He does not recognize enough to be sure where he is, and photos at a wrong place would spoil the map. Turn or drive him to where he sees something that he knows, or tap his name on the map and press Move him by hand.'],
   [/^Little here looks like his map/, 'He keeps adding photos, because he still counts how he moves. If this is really another place, press New map under His maps.'],
   [/to the API|^The answer is here|^The API named|requests? answered/, 'This runs only because you pressed a button that asks the API. He keeps the answer and does not ask for the same photos twice.'],
   [/^Could not reach/, 'This page gets no answer from him. Check that he is switched on, and that this phone is on the same Wi-Fi. The page connects again by itself.']
@@ -5267,13 +5270,18 @@ function tripWords(st) {
   if (!t || !t[4]) return 'He was not told to drive since he started.' + leapWords(st.leap);
   var way = function(m, r) { return m.toFixed(2) + ' m and ' + Math.round(r * 57.3) + '\u00b0'; };
   return 'Last drive: the wheels were told about ' + way(t[0], t[1]) + '. ' + (!st.watch ? 'His cameras are not used for this.' : !t[5] ? 'His cameras could not tell, so the map goes by the wheels.'
-    : 'His cameras saw ' + way(t[2], t[3]) + (t[5] < 0.7 * t[4] ? ', and could not tell for ' + Math.round(100 - 100 * t[5] / t[4]) + '% of the time.' : '.')) + eachWords(st.each) + knowsWords(st.motion) + leapWords(st.leap);
+    : 'His cameras saw ' + way(t[2], t[3]) + (t[5] < 0.7 * t[4] ? ', and could not tell for ' + Math.round(100 - 100 * t[5] / t[4]) + '% of the time.' : '.')) + eachWords(st.each) + pullWords(st) + knowsWords(st.motion) + leapWords(st.leap);
 }
 // What each sense counted on the last drive: the one that stands out is the one that is wrong
 function eachWords(e) {
   if (!e || !e.used) return '';
   var say = function(name, k, way) { return e[k] ? name + ' ' + (way ? e[k][0].toFixed(2) + ' m, ' : '') + Math.round(e[k][1] * 57.3) + '\u00b0' : ''; };
   return ' Each by itself: ' + [say('laser scanner', 'laser', 1), say('depth camera', 'depth', 1), say('floor and back camera', 'cameras', 1), say('motion sensor', 'sensor')].filter(Boolean).join('; ') + '. Moved on the map by ' + say('', 'used', 1).trim() + '.';
+}
+// What put him elsewhere on the map during that drive: if that is as far as he drove, he was pulled back
+function pullWords(st) {
+  var p = st.pulls || {}, out = Object.keys(p).filter(function(k) { return p[k][1] >= 0.05; }).map(function(k) { return k + ' ' + p[k][1].toFixed(2) + ' m'; });
+  return (out.length ? ' Corrected by ' + out.join(', ') + '.' : '') + (st.trouble ? ' Something went wrong while he counted: ' + st.trouble + '.' : '');
 }
 function leapWords(l) {
   return l ? ' Last jump on his map: ' + l.far + ' m, ' + new Date(l.when * 1000).toLocaleString() + ', because of this: ' + l.how + '.' : '';
@@ -5846,7 +5854,7 @@ function mapPick(id) {
   if (mapSel != null && (card.bottom > low || card.top < 0)) sim.scrollTop += card.bottom - low + 8;
 }
 function mapAdd() {
-  var name = prompt('What is it? It appears 5 feet in front of him, then drag it to its place.');
+  var name = prompt('What is it? It appears 5 feet in front of him. To move it, tap its name and press Move it by hand.');
   if (!name) return;
   mapPost({action: 'add', name: name, distance: 5 * 0.3048}).then(function(st) {
     if (st && st.ok) mapPick(Math.max.apply(null, st.things.map(function(t) { return t.id; })));
@@ -5877,9 +5885,9 @@ function mapCard() {
   if (him) {
     head.innerText = 'Where Twisty is';
     var hint = document.createElement('div');
-    hint.className = 'small'; hint.innerText = 'He counts his wheels, so he drifts. Drag his name to where he really stands, and turn him the way he faces.';
+    hint.className = 'small'; hint.innerText = 'He finds his place by himself. Only move him by hand if he is clearly somewhere else.';
     card.appendChild(hint);
-    buttons([['Turn left', function() { mapPost({action: 'pose', h: mapState.heading - step}); }], ['Turn right', function() { mapPost({action: 'pose', h: mapState.heading + step}); }], shut]);
+    buttons([['Move him by hand', function() { mapMove('him'); }], shut]);
     return;
   }
   function set(o) { o.action = 'set'; o.id = t.id; mapPost(o); }
@@ -5891,7 +5899,7 @@ function mapCard() {
   line('Feet deep', feet(t.l), 'number', function(v) { set({l: v * foot}); });
   line('Feet high', feet(t.h), 'number', function(v) { set({h: v * foot}); });
   buttons([['Go there', function() { mapPost({action: 'go', do: 'plan', id: t.id}); }], ['That\u2019s right', function() { mapPost({action: 'right', id: t.id}); }], ['Not there', function() { mapPost({action: 'gone', id: t.id}); }],
-    ['Turn left', function() { set({turn: mapThing(t.id).turn - step}); }], ['Turn right', function() { set({turn: mapThing(t.id).turn + step}); }], shut]);
+    ['Move it by hand', function() { mapMove(t.id); }], ['Turn left', function() { set({turn: mapThing(t.id).turn - step}); }], ['Turn right', function() { set({turn: mapThing(t.id).turn + step}); }], shut]);
 }
 // The floor under a point of the page.
 function mapFloor(e) {
@@ -5926,30 +5934,58 @@ function mapTags() {
   });
   [].slice.call(box.children).forEach(function(b) { if (!seen[b.getAttribute('data-id')] && !(mapDrag && String(mapDrag.id) === b.getAttribute('data-id'))) box.removeChild(b); });
 }
+// Moving him or a thing by hand: only after it was asked for, and nothing changes before "Put ... here" is pressed. A finger that slips moves nothing.
+var mapMoving = null;
+function mapMove(id) {
+  var t = id === 'him' ? mapState : mapThing(id);
+  if (!t) return;
+  mapMoving = id;
+  mapDrag = {id: id, x: t.x, y: t.y, turn: 0, from: [t.x, t.y]};
+  mapMoveShow();
+}
+function mapMoveShow() {
+  var bar = document.getElementById('mapMoveBar'), him = mapMoving === 'him';
+  bar.style.display = mapMoving === null ? 'none' : '';
+  if (mapMoving === null) return;
+  var turned = Math.round((mapDrag.turn || 0) * 57.3);
+  document.getElementById('mapMoveSay').innerText = (him ? 'Drag his name to where he stands' : 'Drag its name to its place') + (turned ? ', turned ' + Math.abs(turned) + '\u00b0 to the ' + (turned > 0 ? 'right' : 'left') : '');
+  document.getElementById('mapMoveOk').innerText = him ? 'Put him here' : 'Put it here';
+  ['mapMoveL', 'mapMoveR'].forEach(function(i) { document.getElementById(i).style.display = him ? '' : 'none'; });
+}
+function mapMoveTurn(k) { if (mapDrag) { mapDrag.turn = (mapDrag.turn || 0) + k * Math.PI / 12; simDrawn = ''; mapMoveShow(); } }
+function mapMoveEnd(yes) {
+  var d = mapDrag, id = mapMoving, over = function() { mapDrag = null; simDrawn = ''; };
+  mapMoving = null;
+  mapMoveShow();
+  if (!yes || !d) { over(); return; }
+  var o = id === 'him' ? {action: 'pose', x: d.x, y: d.y} : {action: 'set', id: id, x: d.x, y: d.y};
+  if (id === 'him' && d.turn) o.h = mapState.heading + d.turn;
+  mapPost(o).then(over, over);
+}
 function mapHold(b, id) {
   var from = null;
   b.addEventListener('pointerdown', function(e) {
     e.preventDefault();
     var t = id === 'him' ? mapState : mapThing(id);
-    from = t && {sx: e.clientX, sy: e.clientY, floor: mapFloor(e), x: t.x, y: t.y};
+    if (mapMoving === id && mapDrag) t = mapDrag;
+    from = t && {sx: e.clientX, sy: e.clientY, floor: mapFloor(e), x: t.x, y: t.y, far: false};
     try { b.setPointerCapture(e.pointerId); } catch (x) {}
   });
   b.addEventListener('pointermove', function(e) {
-    if (!from || !from.floor || (!mapDrag && Math.abs(e.clientX - from.sx) + Math.abs(e.clientY - from.sy) < 7)) return;
+    if (!from) return;
+    if (Math.abs(e.clientX - from.sx) + Math.abs(e.clientY - from.sy) >= 7) from.far = true;
+    if (mapMoving !== id || !from.floor || !from.far) return;
     var p = mapFloor(e);
     if (!p) return;
-    mapDrag = {id: id, x: from.x + p[0] - from.floor[0], y: from.y + p[1] - from.floor[1]};
-    if (id === 'him') { simShown.x = mapDrag.x; simShown.y = mapDrag.y; }
+    mapDrag = {id: id, x: from.x + p[0] - from.floor[0], y: from.y + p[1] - from.floor[1], turn: mapDrag.turn, from: mapDrag.from};
     simDrawn = '';
   });
   b.addEventListener('pointerup', function() {
-    var d = mapDrag, was = from;
+    var was = from;
     from = null;
-    if (!was) return;
-    if (!d) { mapPick(id); return; }
-    mapPost(id === 'him' ? {action: 'pose', x: d.x, y: d.y} : {action: 'set', id: id, x: d.x, y: d.y}).then(function() { mapDrag = null; simDrawn = ''; });
+    if (was && !was.far && mapMoving === null) mapPick(id);
   });
-  b.addEventListener('pointercancel', function() { from = null; mapDrag = null; simDrawn = ''; });
+  b.addEventListener('pointercancel', function() { from = null; });
 }
 function simStart(id) {
   var canvas = document.getElementById(id || 'simCanvas');
@@ -6050,7 +6086,8 @@ function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera
     view = simLook(eye, [eye[0] + sn * Math.cos(t), eye[1] + cs * Math.cos(t), eye[2] - Math.sin(t)], [cs * ls + sn * Math.sin(t) * lc, -sn * ls + cs * Math.sin(t) * lc, Math.cos(t) * lc]);
     lens = simLens(half, half / aspect);
   } else {
-    var at = [s.x, s.y, size.height * 0.45], d = simOrbit.dist, pitch = simOrbit.pitch, yaw = simOrbit.yaw;
+    var from = mapMoving === 'him' && mapDrag ? mapDrag.from : [s.x, s.y];      // while he is moved by hand the view stays: going along, it would throw him far away
+    var at = [from[0], from[1], size.height * 0.45], d = simOrbit.dist, pitch = simOrbit.pitch, yaw = simOrbit.yaw;
     if (mode !== 'top' && simGl.open && d > 6) {        // the farther away, the more the middle of the map is in the middle, and not he
       var all = simGl.area, much = Math.min(1, (d - 6) / Math.max(1, mapWhole(aspect) - 6));
       at[0] += ((all[0] + all[2]) / 2 - at[0]) * much; at[1] += ((all[1] + all[3]) / 2 - at[1]) * much;
@@ -6132,8 +6169,8 @@ function simFrame() {
   // The state comes about eight times a second. Glide towards it.
   var jump = Math.abs(st.x - s.x) + Math.abs(st.y - s.y) > 1.5, k = jump ? 1 : 0.22;
   if (jump) simTrail = [];
-  if (mapDrag && mapDrag.id === 'him') { k = 0; }
-  s.x += (st.x - s.x) * k; s.y += (st.y - s.y) * k; s.heading = simTurned(s.heading, st.heading, k);
+  if (mapDrag && mapDrag.id === 'him') { s.x = mapDrag.x; s.y = mapDrag.y; s.heading = st.heading + (mapDrag.turn || 0); }
+  else { s.x += (st.x - s.x) * k; s.y += (st.y - s.y) * k; s.heading = simTurned(s.heading, st.heading, k); }
   ['left', 'right'].forEach(function(a) { s.arms[a] += (st.arms[a] - s.arms[a]) * k; s.roll[a] = simTurned(s.roll[a], st.roll[a], k); });
   var end = simTrail[simTrail.length - 1];
   if (!end || Math.abs(end[0] - s.x) + Math.abs(end[1] - s.y) > 0.05) {

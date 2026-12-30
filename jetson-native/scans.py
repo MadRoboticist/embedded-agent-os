@@ -33,6 +33,8 @@ add = motion.add
 BINS = 180                      # directions, for what is seen how far away
 MOST, FEW = 360, 170            # points of a scan that are kept; of those that are laid over another one
 LEAST = 45                      # so many that both can see
+FEWER = 24                      # the same from one scan to the next, where it is known what to expect: tipped, half of the turn only shows the floor
+LOST = 3                        # so many scans in a row that don't fit the one before: then it doesn't follow him
 FIT_M = 0.07                    # that close to a surface fits
 SHARE, THROUGH = 0.62, 0.12     # so much must fit; so much may be where the other one saw nothing in the way (people walk about)
 THROUGH_M = 0.35
@@ -71,14 +73,14 @@ _NEARS = collections.deque()
 
 class Scan(object):
     """One turn of the scanner: pts (right, forward) from the axle, eye: where the scanner is, sits: how it was said to sit then."""
-    __slots__ = ("pts", "eye", "sits", "_polar", "_flat", "_near")
+    __slots__ = ("pts", "eye", "sits", "_polar", "_whole", "_flat", "_near")
 
     def __init__(self, pts, eye, sits=(0.0, False)):
         pts = np.asarray(pts, np.float32).reshape(-1, 2)
         if len(pts) > MOST:
             pts = pts[np.linspace(0, len(pts) - 1, MOST).astype(int)]
         self.pts, self.eye, self.sits = pts, (float(eye[0]), float(eye[1])), (float(sits[0]), bool(sits[1]))
-        self._polar = self._flat = self._near = None
+        self._polar = self._whole = self._flat = self._near = None
 
     def seen_from(self, pose):
         """The same, from another place: pose is that place as seen from here."""
@@ -98,6 +100,18 @@ class Scan(object):
             np.minimum.at(out, b, r)
             self._polar = np.where(out > 90, 0.0, out)
         return self._polar
+
+    def whole(self):
+        """The same, but a direction or two between points counts as seen, too: with 130 points a turn, every third one would have none."""
+        if self._whole is None:
+            out = self.polar().copy()
+            for k in (1, 1):
+                a, b = np.roll(out, k), np.roll(out, -k)
+                out = np.where(out > 0, out, np.where((a > 0) & (b > 0), np.minimum(a, b), np.maximum(a, b)))
+            gone = self.polar() <= 0                # only between two points, not into what he really didn't see
+            left, right = [np.max([np.roll(self.polar(), i * s) > 0 for i in (1, 2, 3)], 0) for s in (1, -1)]
+            self._whole = np.where(gone & ~(left & right), 0.0, out)
+        return self._whole
 
     def flat(self):
         """For each point what is known about its surface, as 2 x 2 weights: across a wall much, along it next to nothing."""
@@ -169,9 +183,9 @@ def _search(a, b, guess, way, turn):
     return top[1:]
 
 
-def match(a, b, guess, way=0.1, turn=0.08):
+def match(a, b, guess, way=0.1, turn=0.08, least=LEAST):
     """(pose of b from a, information, how much of it fits) or None. way, turn: how far off the guess may be."""
-    if a is None or b is None or len(a.pts) < LEAST or len(b.pts) < LEAST:
+    if a is None or b is None or len(a.pts) < least or len(b.pts) < least:
         return None
     if way > 0.2 or turn > 0.12:
         guess = _search(a, b, guess, min(1.5, way), min(1.2, turn))
@@ -187,7 +201,7 @@ def match(a, b, guess, way=0.1, turn=0.08):
         d = size[None] - 2 * q.dot(a.pts.T) + (q ** 2).sum(1)[:, None]
         j = d.argmin(1)
         ok = d[np.arange(len(q)), j] < gate * gate
-        if ok.sum() < LEAST // 2:
+        if ok.sum() < least // 2:
             return None
         e, w = q[ok] - a.pts[j[ok]], flat[j[ok]]
         off = np.einsum("ni,nij,nj->n", e, w, e)
@@ -202,7 +216,7 @@ def match(a, b, guess, way=0.1, turn=0.08):
         if small and gate <= 0.1:
             break
         gate = max(0.1, gate * (0.5 if small else 0.75))
-    fits = _fits(a, b, pose)
+    fits = _fits(a, b, pose, least)
     if fits is None:
         return None
     # Points beside each other are off alike, so there is less in them than it seems
@@ -210,13 +224,13 @@ def match(a, b, guess, way=0.1, turn=0.08):
     return (float(pose[0]), float(pose[1]), turned(float(pose[2]))), np.linalg.inv(cov), fits
 
 
-def _fits(a, b, pose):
+def _fits(a, b, pose, few=LEAST):
     """How much of what each of them can see of the other fits, or None if that is too little."""
     least = 1.0
     for one, two, p in ((a, b, pose), (b, a, sub(pose, (0.0, 0.0, 0.0)))):
         q = where(p, two.pts.astype(float))
         k, r = one.bins(q)
-        sees = one.polar()
+        sees = one.whole()
         near = np.stack([sees[(k + i) % BINS] for i in (-1, 0, 1)])
         known = (near > 0).all(0)
         low, high = near.min(0), near.max(0)
@@ -224,7 +238,7 @@ def _fits(a, b, pose):
         d = ((q[:, None] - one.pts[None]) ** 2).sum(2).min(1)
         close = d < np.maximum(FIT_M, 0.03 * r) ** 2
         see = known & (~hidden | close) & (r < HALF)
-        if see.sum() < LEAST:
+        if see.sum() < few:
             return None
         through = (r < low - THROUGH_M) & known & ~close
         share = close[see].mean()
@@ -512,7 +526,7 @@ class Rider(object):
             return True
         whole = self._take_scan(got[2], min(0.25, period), s)
         scan = self.own.without(whole)
-        if len(scan.pts) < LEAST:
+        if len(scan.pts) < FEWER:
             self._lose()
             return False
         since = got[1] - self.at
@@ -523,7 +537,7 @@ class Rider(object):
             return False
         k = min(since, 0.5)
         guess = add(sub(base, self.pose), tuple(v * k for v in self.speed[:2]) + (self.speed[2] * k if felt is None else felt,))
-        res = match(key, scan, guess, 0.12, 0.1) or match(key, scan, guess, 0.45, 0.5)
+        res = match(key, scan, guess, 0.12, 0.1, FEWER) or match(key, scan, guess, 0.45, 0.5)
         if res is None and self._last_key is not None:          # what he sees has changed a lot since the key
             old, at = self._last_key
             d = sub(at, add(base, guess))
@@ -562,7 +576,7 @@ class Rider(object):
                 self.speed = tuple(v / since for v in went) if max(math.hypot(went[0], went[1]), abs(went[2])) > 0.003 else (0.0, 0.0, 0.0)
             self.total += went[2]
             self.pose, self.scan, self.at, self.share = pose, scan, got[1], res[2]
-            self._way, self.good, self._new = off < WEAK_M, True, True
+            self._way, self.good, self._new, self._misses = off < WEAK_M, True, True, 0
             self._slid = slid
             self._log.append((got[1], pose))
             # For the map only what an earlier scan hit, too
@@ -610,6 +624,7 @@ class Rider(object):
     def _begin(self, scan, at):
         with self._lock:
             self._key, self._key_pose, self._last_key = scan, self.pose, None
+            self._misses += 1
             self.scan, self.at, self.good, self._way, self._last, self.clean = scan, at, True, True, None, None
             self._mark = None, self.pose
             self._log.append((at, self.pose))
@@ -689,6 +704,7 @@ class Rider(object):
         return s[1] > 0.025 and s[0] < 0.35 * s[1] or s[3] > 0.025 and s[2] < 0.35 * s[3]
 
     _tally, fooled, _owes = [0.0] * 4, 0, 0.0
+    _misses = 0                             # scans in a row that fit nothing before them
 
     def doubted(self):
         return self._doubt is not None and self._clock() < self._doubt
@@ -696,7 +712,7 @@ class Rider(object):
     def live(self):
         """Whether it follows him now."""
         with self._lock:
-            return self.good and not self.doubted() and self._clock() - self.at < STALE_S
+            return self.good and self._misses < LOST and not self.doubted() and self._clock() - self.at < STALE_S
 
     def waiting(self):
         """Nothing new since the last take(), but the next turn will tell what happened since then."""
