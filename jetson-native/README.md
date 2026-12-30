@@ -27,7 +27,7 @@ Then, from inside the repository, once each:
 
 Without SmolVLM he falls back to Qwen2.5-0.5B (`setup_local_llm.sh`), which sees no pictures. `setup_ssd_swap.sh` makes an 8 GB swap file on the SSD; `run.sh` runs it by itself when there is none.
 
-The base must be flashed first. He needs Mega firmware 4 or newer; waking the wheelbase needs 12, the motion sensor 13, and the setting for how hard the Xbox stick lowers the arms 14.
+The base must be flashed first. He needs Mega firmware 4 or newer; waking the wheelbase needs 12, the motion sensor 13, the setting for how hard the Xbox stick lowers the arms 14, and Take control with an Xbox stick that rests off center 15.
 
 ## Start, stop, update
 
@@ -70,8 +70,8 @@ Anybody on the same network can open the page and press its buttons.
 
 Who moves the base is decided in the Mega: built-in joystick first, then the Xbox, then the TX1.
 
-- **Giving him control:** **Take control**, "Twisty, take control", or Share on the Xbox. It fails if the Xbox or the joystick was used in the last 2 seconds. With no Xbox connected, a spoken drive or arm command takes control by itself. The control phrase can be changed under Settings, Voice; "take control" always works.
-- **Taking it back:** move a stick, press Share or **Release**, or say "release control". An Xbox that connects or wakes up takes control, too. Losing the Xbox while he drives does not stop the base.
+- **Giving him control:** **Take control**, "Twisty, take control", or Share on the Xbox. It fails if the Xbox or the joystick was used in the last 2 seconds, and says which control is in the way. From Mega firmware 15 on only a change counts as use, or a stick held far over; before, a worn stick that rests off center or a stuck button kept him out for good. With no Xbox connected, a spoken drive or arm command takes control by itself. The control phrase can be changed under Settings, Voice; "take control" always works.
+- **Taking it back:** move a stick or press any button on the Xbox (before firmware 15 only the sticks, Share and Guide), press Share or **Release**, or say "release control". An Xbox that connects or wakes up takes control, too. Losing the Xbox while he drives does not stop the base.
 - **Interrupting:** any drive or arm button on the page, or **Stop**, ends his plan. He refuses to move until **Resume**, "resume", or control is handed over again. The old plan does not go on.
 
 **Stopping by voice: only "Twisty stop" and "emergency stop".**
