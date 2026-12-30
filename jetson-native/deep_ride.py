@@ -19,6 +19,7 @@ from motion import add
 
 EVERY_S = 0.25                  # so often it looks while he moves. More would cost the TX1 too much
 STALE_S = 1.2
+LOOK_S = 2.5                    # working on one picture for longer than this: then the others tell
 KEY_M, KEY_H = 0.3, 0.25        # moved so far from the picture that he compares with: he takes a new one
 WEAK_M = 0.06                   # how far ahead he went is known no better than this: then it isn't known
 CHANGED = 0.006                 # of the distance: so much must change for a new look when nobody told him to move
@@ -38,6 +39,7 @@ class DeepRider(object):
         self._since = None                                      # from when on the next take() counts
         self.path = [0.0, 0.0]                                  # metres and radians in all, for comparing
         self.breaks, self.looks, self.ms = 0, 0, 0.0
+        self._look = None                                       # since when it works on a picture. That takes the TX1 half a second and more
 
     def start(self):
         t = threading.Thread(target=self._run, name="deep ride")
@@ -100,6 +102,15 @@ class DeepRider(object):
             if both.sum() > 40 and np.median(np.abs(thumb - self._thumb)[both] / self._thumb[both]) < CHANGED:
                 self._note(at, self.pose, True)                 # nothing has changed: he stands
                 return False
+        with self._lock:
+            self._look = now
+        try:
+            return self._compare(raw, lens, mount, at, thumb)
+        finally:
+            with self._lock:
+                self._look = None
+
+    def _compare(self, raw, lens, mount, at, thumb):
         begun = time.monotonic()
         v = self._view(raw, lens, mount)
         if v is None:
@@ -163,12 +174,16 @@ class DeepRider(object):
 
     def live(self):
         with self._lock:
-            return self._key is not None and self._clock() - self.at < STALE_S
+            return self._key is not None and (self._clock() - self.at < STALE_S + self.ms / 1000.0 or self._looks())
+
+    def _looks(self):
+        """Whether the answer about a newer picture is on its way. Whoever doesn't wait for it counts that time without it, and it would come too late every time."""
+        return self._look is not None and self._clock() - self._look < LOOK_S
 
     def waiting(self):
         """Nothing new since what was told last, but soon."""
         with self._lock:
-            return self.live() and self._since is not None and self.at <= self._since + 1e-6 and self._clock() - self.at < 2.5 * EVERY_S + self.ms / 1000.0
+            return self.live() and self._since is not None and self.at <= self._since + 1e-6 and (self._looks() or self._clock() - self.at < 2.5 * EVERY_S + 1.5 * self.ms / 1000.0)
 
     def mark(self, at):
         """Others have told how he moved until then."""

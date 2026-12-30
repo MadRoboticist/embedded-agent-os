@@ -19,6 +19,7 @@ import json
 import math
 import os
 import threading
+import zipfile
 import zlib
 
 try:
@@ -372,7 +373,7 @@ class Stitch(object):
             self.last = {}                  # camera -> its newest view
             if files and os.path.isdir(self.folder):
                 for name in os.listdir(self.folder):
-                    if name in ("views.json", "restitch.json", "whole.npz", "cubes.npz") or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
+                    if name in ("views.json", "restitch.json", "whole.npz", "cubes.npz", "floor.npz") or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
                         os.remove(os.path.join(self.folder, name))
 
     # ------------------------------------------------------------- the folder
@@ -387,6 +388,7 @@ class Stitch(object):
 
     def _load(self):
         self.views, self.links = [], []
+        self._last_floor()
         try:
             with open(os.path.join(self.folder, "views.json"), encoding="utf-8") as f:
                 got = json.load(f)
@@ -1628,6 +1630,28 @@ class Stitch(object):
         data = cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
         self._jpeg = (version, data, dict((k, round(float(n), 3)) for k, n in (("x", x0 + c * cell), ("y", y0 + a * cell), ("w", (d - c) * cell), ("l", (b - a) * cell))))
         return self._jpeg
+
+    def drawn(self):
+        """What picture() gave last for this map, or None: at once, for whoever can't wait until it is drawn anew. With 500 photos that takes a TX1 a minute."""
+        return self._jpeg if self._jpeg[1] is not None else None
+
+    def keep_floor(self):
+        """Beside the photos, so that it is there right after a restart."""
+        got, key = self.drawn(), self.key
+        if got is None or not os.path.isdir(self.folder):
+            return
+        path = os.path.join(self.folder, "floor.npz")
+        with open(path + ".tmp", "wb") as f:
+            np.savez(f, jpeg=np.frombuffer(got[1], np.uint8), at=np.array([got[2][k] for k in "xywl"], float))
+        if self.key is key:
+            os.replace(path + ".tmp", path)
+
+    def _last_floor(self):
+        try:
+            with np.load(os.path.join(self.folder, "floor.npz"), allow_pickle=False) as z:
+                self._jpeg = (-1, z["jpeg"].tobytes(), dict(zip("xywl", z["at"].tolist())))
+        except (OSError, IOError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            pass
 
     def cloud(self):
         """(version, [x, y, z in cm, color, ...]) of all measured points."""

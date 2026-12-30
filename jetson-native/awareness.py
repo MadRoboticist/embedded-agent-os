@@ -168,6 +168,7 @@ class Awareness(object):
         self.places = places            # () -> [(places measured by one camera, its mount)], see eyes.Eyes.places
         self.back = back                # newest JPEG of the camera that looks backward, or None
         self.laser = laser or (lambda: [])      # points of the laser scanner, from the axle
+        self.draws = False                      # whether _draw_floor() runs
         self.doing, self.votes = "", votes.Votes()              # where the laser scanner hit something again and again, for looking at
         self.solid = solid.Solid()              # what was measured to stand anywhere on this map
         self.shape = None                       # shape() of it
@@ -1359,6 +1360,38 @@ class Awareness(object):
                 print("[awareness] stitching: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][1:3]))
                 self._stop.wait(5)
 
+    def _draw_floor(self):
+        """Draws the floor of the map for the page, and what else about all photos takes long. The page asks several times a second where he is, and must
+        never wait for this: it did, and he seemed to stand still on the map."""
+        kept, named = -99.0, -99.0
+        while not self._stop.wait(0.5):
+            try:
+                st, now = self.stitch, self._clock()
+                if st is None or not st.views or rest.asleep():
+                    continue
+                begun, still = time.monotonic(), now - self._still_since > 1.5
+                st.unplaced()
+                old = st.drawn()
+                # Everything anew only while he stands. On the way, what is new is laid on top of what is there
+                if (old is None or old[0] != st.version) and (still or old is None or st._canvas is not None):
+                    st.picture()
+                    kept = 0.0
+                elif still and kept <= 0.0:
+                    st.keep_floor()
+                    kept = now
+                if still and now - named > 20.0:
+                    named, key = now, self._name_key()
+                    if self._to_name[0] != key:
+                        self._to_name = key, len(name_map.todo(st))
+                self._stop.wait(min(20.0, time.monotonic() - begun))        # at most half of a core
+            except Exception as e:
+                print("[awareness] floor: %r" % e)
+                self._stop.wait(5)
+
+    def _name_key(self):
+        st = self.stitch
+        return self.m["map"], len(st.views), st.version, os.path.getmtime(name_map.path(st)) if os.path.exists(name_map.path(st)) else 0
+
     def _painting(self):
         """What the photos show, in 3D: also while a person drives him, so that the page shows the place growing. When he drives himself
         the TX1 is left to that."""
@@ -1375,6 +1408,10 @@ class Awareness(object):
 
     def start(self):
         if self.stitch is not None and self.shots:
+            self.draws = True
+            k = threading.Thread(target=self._draw_floor, name="floor")
+            k.daemon = True
+            k.start()
             k = threading.Thread(target=self._painting, name="relief")
             k.daemon = True
             k.start()
@@ -2328,17 +2365,17 @@ class Awareness(object):
             return {"done": job["done"], "of": job["of"]}
         if st is None:
             return {"photos": 0, "requests": 0}
-        key = self.m["map"], len(st.views), st.version, os.path.getmtime(name_map.path(st)) if os.path.exists(name_map.path(st)) else 0
-        if self._to_name[0] != key:
+        key = self._name_key()
+        if self._to_name[0] != key and not self.draws:
             self._to_name = key, len(name_map.todo(st))
         return {"photos": self._to_name[1], "requests": name_map.requests(self._to_name[1])}
 
     def _stitch_state(self):
         st, like = self.stitch, self.like
         out = {"on": st is not None, "waiting": self.waiting, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
-               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "back_words": "" if simulator.mount(True)["known"] else self.back_words(), "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "names": self._names_state(), "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
+               "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st._unplaced[1] if self.draws else st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "back_words": "" if simulator.mount(True)["known"] else self.back_words(), "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "names": self._names_state(), "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
-            pic = st.picture()
+            pic = st.drawn() if self.draws else st.picture()
             out.update(views=len(st.views), floor=dict(pic[2], v=pic[0]) if pic else None, points=st.points_version, solid=self.solid.version,
                        misfit=round(st.misfit, 3) if st.misfit is not None else None, relief=relief.RELIEF.state(st))
         return out

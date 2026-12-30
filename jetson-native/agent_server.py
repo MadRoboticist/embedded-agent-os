@@ -295,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"v": v, "dots": dots})
                 return
             else:
-                pic = st.picture() if st else None
+                pic = (st.drawn() if awareness.MAP.draws else st.picture()) if st else None
                 img = pic[1] if pic else None
             if img is None:
                 self._json({"ok": False, "error": "There is no picture."}, 404)
