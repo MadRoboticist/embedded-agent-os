@@ -28,6 +28,7 @@ MATE_S = 125.0                  # the ESP32 gives up after 120
 ANSWER = re.compile(br'XBOX (\{[^{}\n]*\})')
 ID = re.compile(r"^[0-9A-F]{12}$")
 SILENT = "The ESP32 does not answer. It needs its new firmware: Settings, Software, Check for updates."
+TELLS_FIRMWARE = 16             # the Mega passes on the version of the ESP32 from here on
 OLD = "The ESP32 needs its new firmware for that: Settings, Software, Check for updates."
 
 
@@ -84,7 +85,8 @@ def parse(data):
     for text in reversed(found):
         try:
             d = json.loads(text.decode("ascii"))
-            return {"saved": [str(a) for a in d["saved"] if ID.match(str(a))], "on": str(d["on"]), "mating": bool(d["mating"]), "one": bool(d.get("one"))}
+            return {"saved": [str(a) for a in d["saved"] if ID.match(str(a))], "on": str(d["on"]), "mating": bool(d["mating"]), "one": bool(d.get("one")),
+                    "fw": int(d.get("fw") or 0)}
         except (ValueError, KeyError, TypeError):
             continue
     return None
@@ -223,6 +225,21 @@ class XboxLink(object):
         if self._old is None:
             self._old = update.esp32_outdated([])
         return self._old
+
+    def firmware(self, stat, pad):
+        """A sentence on the firmware the ESP32 has, only from what it says itself. stat, pad: what the Mega says, or None."""
+        here = self.read[1] if self.read and self.read[0] == self._port() else None
+        heard = bool(pad and pad["heard"])
+        version = (pad["fw"] if heard else 0) or (here["fw"] if here else 0)
+        if version:
+            return "The ESP32 runs firmware version %d." % version
+        if here or (heard and int((stat or {}).get("fw") or 0) >= TELLS_FIRMWARE):
+            return "The ESP32 runs older firmware that doesn't tell its version."
+        if not stat:
+            return "The ESP32's firmware version is unknown: it comes by way of the Mega, which is not connected."
+        if int(stat.get("fw") or 0) < TELLS_FIRMWARE:
+            return "The ESP32's firmware version is unknown: the Mega needs firmware %d to pass it on." % TELLS_FIRMWARE
+        return "Nothing is heard from the ESP32, so its firmware version is unknown."
 
     def status(self, stat, pad):
         """What the page shows. stat, pad: what the Mega says, or None."""
