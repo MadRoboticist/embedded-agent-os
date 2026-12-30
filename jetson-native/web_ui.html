@@ -385,9 +385,6 @@ body.driving #mapWay { bottom: 270px; }
 #mapDriveSay { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
 #mapDriveGet { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 8px; }
 #mapDriveGet button:disabled { display: none; }
-#mapCubes { display: none; }
-#view.map #mapCubes, #view.bmap #mapCubes, #view.cor #mapCubes { display: inline-block; }
-#mapCubes.on { background: #2b4a6b; }
 #stickRange { padding: 4px 2px; font-size: 13px; width: 116px; margin: 2px 0; }
 @media (orientation: landscape) {
   body.full #phoneTabs { display: none; }
@@ -562,7 +559,6 @@ body.help-open .wrap { display: none; }
       <button class="mini good" id="robotFindBtn" onclick="robotFind()" style="display:none">Reconnect</button>
       <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
-      <button class="mini" id="mapCubes" title="The cubes and tiles of what he measured, over the photos">Cubes</button>
       </div>
       <div class="small" id="mapDriveSay"><div id="mapDriveMsg"></div><div id="robotReal" style="display:none"></div></div>
     </div>
@@ -732,6 +728,7 @@ body.help-open .wrap { display: none; }
         <label><input type="checkbox" data-l="floor"> Floor</label>
         <label><input type="checkbox" data-l="boxes"> Named things</label><button type="button" class="q" aria-label="What is this?" data-h="A box around each thing on the map that has a name, like a bench or a couch: as big as he thinks it is, where he thinks it stands. The list is under Things on this map.">?</button>
         <label><input type="checkbox" data-l="dots"> Landmarks</label><button type="button" class="q" aria-label="What is this?" data-h="Single spots he recognizes in several photos, like the corner of a sign, and whose place he has worked out from that. He finds his place by them. Good for checking the map, otherwise not needed.">?</button>
+        <label><input type="checkbox" id="mapCubes"> <b>All cubes</b></label><button type="button" class="q" aria-label="What is this?" data-h="Turns the three below on or off together, to see only the photos.">?</button>
         <label><input type="checkbox" data-l="stands"> What stands in the way</label><button type="button" class="q" aria-label="What is this?" data-h="Orange cubes are what his laser scanner and cameras measured to stand there, anywhere on this map. It needs no names and no API. This is what he drives around. A named box only counts as an obstacle where nothing measured speaks against it.">?</button>
         <label><input type="checkbox" data-l="laser"> Laser scanner</label><button type="button" class="q" aria-label="What is this?" data-h="Bright red cubes are what the laser scanner hits now. A single hit doesn't count: the turn before must have hit the same spot. Darker ones were hit from at least three places he stood at, and go when beams pass through them. Those only show here: he drives by what it hits now and by the orange ones.">?</button>
         <label><input type="checkbox" data-l="near"> Close to him</label><button type="button" class="q" aria-label="What is this?" data-h="Right around him, this moment: green is floor his cameras see as free, orange is what stands there.">?</button>
@@ -885,6 +882,7 @@ body.help-open .wrap { display: none; }
         <span class="small" id="robotSugInfo"></span>
       </div>
       <div class="small" id="robotPull" style="display:none"></div>
+      <div class="robotSlide"><label class="small" style="flex:1 1 auto"><input type="checkbox" id="viewBars" onchange="viewBarsSet(this.checked)" style="width:auto; height:auto; vertical-align:middle"> Hide the browser’s bars while driving</label><button type="button" class="q" aria-label="What is this?" data-h="Gives the picture more room in full screen. The browser then shows a white notice at the bottom for a few seconds each time, which can’t be turned off. Only for this phone or computer.">?</button></div>
 <div class="subhead">Arms <button type="button" class="q" aria-label="What is this?" data-h="How strongly the arms move. Down is lower, because the weight of the arm helps. Used by the arm buttons, Robolink, chat commands and the Xbox stick.">?</button></div>
 <div class="robotSlide">
         <label class="small" for="robotArmPower">Arms up <span id="robotArmPct">50%</span></label>
@@ -1117,7 +1115,8 @@ function viewFloorRun(on) {
 }
 function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
 // Over the whole page: what it shows then, or null. It stays the same when the phone is turned.
-var viewFull = null, viewAsked = false;
+var viewFull = null, viewAsked = false, viewBars = false, viewPushed = false;     // viewBars: hide the browser's own bars, too. It then lays a notice over the page that no page can turn off
+try { viewBars = localStorage.getItem('viewBars') === '1'; } catch (e) {}
 function viewGrow(on) {
   var d = document.documentElement, body = document.body, big = on === undefined ? viewFull === null : on;
   if (big === (viewFull !== null)) return;
@@ -1128,12 +1127,17 @@ function viewGrow(on) {
   document.getElementById('viewBig').setAttribute('aria-label', big ? 'Back to the page' : 'Full screen');
   var ask = big ? d.requestFullscreen || d.webkitRequestFullscreen : document.exitFullscreen || document.webkitExitFullscreen;
   try {       // an iPhone can't, and the picture covers the page all the same
-    var p = ask && (big || viewWhole()) && ask.call(big ? d : document);
+    var p = ask && (big ? viewBars : viewWhole()) && ask.call(big ? d : document);
     if (p && p.catch) p.catch(function() {});
   } catch (e) {}
+  // The phone's Back closes it, and doesn't leave the page
+  if (big && !viewPushed) { viewPushed = true; history.pushState({full: 1}, ''); }
+  else if (!big && viewPushed) { viewPushed = false; history.back(); }
   viewShow();
   viewFit();
 }
+window.addEventListener('popstate', function() { if (viewPushed) { viewPushed = false; viewGrow(false); } });
+function viewBarsSet(on) { viewBars = on; try { localStorage.setItem('viewBars', on ? '1' : '0'); } catch (e) {} }
 function viewWhole() { return document.fullscreenElement || document.webkitFullscreenElement; }
 ['fullscreenchange', 'webkitfullscreenchange'].forEach(function(n) {
   document.addEventListener(n, function() { if (viewWhole()) viewAsked = true; else if (viewAsked) { viewAsked = false; viewGrow(false); } });       // the phone's own way back
@@ -6166,7 +6170,8 @@ function mapShaped() {
 function mapBoxes() { return mapLayer('boxes') || !mapShaped(); }
 var MAP_CUBES = ['stands', 'laser', 'near'];
 function mapCubesOn() { return MAP_CUBES.some(mapLayer); }
-function mapShow() { document.getElementById('mapCubes').className = mapCubesOn() ? 'mini on' : 'mini'; [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) { i.checked = mapLayer(i.getAttribute('data-l')); }); }
+document.getElementById('viewBars').checked = viewBars;
+function mapShow() { var all = document.getElementById('mapCubes'); all.checked = mapCubesOn(); all.indeterminate = all.checked && !MAP_CUBES.every(mapLayer); [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) { i.checked = mapLayer(i.getAttribute('data-l')); }); }
 (function() {
   try { mapLayers = JSON.parse(localStorage.getItem('mapLayers')) || {}; } catch (e) {}
   function keep() { simDrawn = ''; try { localStorage.setItem('mapLayers', JSON.stringify(mapLayers)); } catch (e) {} }
@@ -6174,8 +6179,8 @@ function mapShow() { document.getElementById('mapCubes').className = mapCubesOn(
   [].forEach.call(document.querySelectorAll('#mapShow input[data-l]'), function(i) {
     i.onchange = function() { mapLayers[i.getAttribute('data-l')] = i.checked; keep(); mapShow(); };
   });
-  document.getElementById('mapCubes').onclick = function() {
-    var on = !mapCubesOn();
+  document.getElementById('mapCubes').onchange = function() {
+    var on = this.checked;
     MAP_CUBES.forEach(function(k) { mapLayers[k] = on; });
     keep(); mapShow();
   };

@@ -92,7 +92,7 @@ check("the chat buttons sit above the input box", "body.phone-tab-chat #talkHead
 check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
 check("the Training tab only ever reads Training", not re.search(r"abTraining'\)\.innerText|innerText = 'Training' \+", srv) and "waitingBadge" not in srv)
 check("no Controls tab: Drive has it all, the rest is in Settings", "ontrols'" not in srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0] and "tabControls" not in srv and "robotPanel" not in srv
-      and srv.index('id="mapDrive"') < srv.index('id="robotPill"') < srv.index('id="mapCubes"') < srv.index('id="robotReal"') < srv.index('id="phoneTabs"') < srv.index('id="setDrive"') < srv.index('id="robotRecRow"') < srv.index('id="wheelLog"'))
+      and srv.index('id="mapDrive"') < srv.index('id="robotPill"') < srv.index('id="robotReal"') < srv.index('id="phoneTabs"') < srv.index('id="setDrive"') < srv.index('id="robotRecRow"') < srv.index('id="wheelLog"'))
 tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
 check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
 check("opening Chats on a phone goes to the Chat tab", "phoneShowChatForDrawer" in srv)
@@ -148,6 +148,8 @@ check("the Drive button belongs to the picture, not to the map alone", 'id="mapD
 check("no tab hides the Drive button", not re.search(r'#mapDriveBtn[^{]*\{[^}]*display:\s*none', style))
 check("full screen keeps E-stop", not re.search(r'body\.(full|driving)[^{]*(#estopBtn|#topBar)\s*[,{][^}]*display:\s*none', style) and "body.full #topBar { position: relative; z-index: 51; }" in style)
 check("opening, closing and turning it let go of the stick", "robotStopHold();" in srv.split("function mapDriveShow(on) {", 1)[1].split("\n}", 1)[0] and "addListener(function() { robotStopHold();" in srv)
+check("all cubes at once are under What the map shows", srv.index('id="mapShow"') < srv.index('id="mapCubes"') < srv.index('data-l="stands"') and srv.count('id="mapCubes"') == 1)
+check("full screen asks the browser for it only when a person wants that", "(big ? viewBars : viewWhole())" in srv and "'viewBars') === '1'" in srv)
 check("the wait for an answer counts seconds", "waitTxt + ' ' + Math.round(" in srv)
 
 check("the floor camera or the expected view can stand beside the front and back cameras", "'+ Floor camera'" in srv and "'+ Expected'" in srv and 'id="camFloor"' in srv)
