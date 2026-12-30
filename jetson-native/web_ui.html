@@ -859,6 +859,12 @@ body.help-open .wrap { display: none; }
         <details id="sayFacts" style="display:none"><summary>Details of the sound device</summary><pre class="small" id="sayFactsText" style="white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;"></pre></details>
       </div>
 </div></details>
+<details class="fold" id="lookCard" ontoggle="if (this.open) lookLoad()"><summary><strong>Looking things up</strong><button type="button" class="q" aria-label="What is this?" data-h="The time, sums and timers he works out by himself. For the weather Open-Meteo gets the name of the town, for facts Wikipedia gets the words of the question. No API key, no cost, and no pictures are sent. He never trains on these answers.">?</button><span class="sum"></span></summary><div class="in">
+      <div class="setrow"><label for="lookWeb">Ask Wikipedia and Open-Meteo</label><input type="checkbox" id="lookWeb" onchange="lookSet({web: this.checked})"></div>
+      <div class="setrow"><label for="lookTown">Town for the weather <button type="button" class="q" aria-label="What is this?" data-h="Like Wichita, Kansas. Leave it empty to forget it.">?</button></label><input id="lookTown" type="text" maxlength="60" autocomplete="off"></div>
+      <button class="mini good" onclick="lookSet({town: document.getElementById('lookTown').value})">Save town</button>
+      <div class="small" id="lookNow" role="status" style="margin-top:6px;"></div>
+</div></details>
 <details class="fold" id="wifiCard"><summary><strong>Wi-Fi</strong><span class="sum" id="wifiSum"></span></summary><div class="in">
 <div class="small" id="wifiNow" role="status"></div>
       <div class="small" id="wifiName2" style="overflow-wrap:anywhere; margin-top:4px; user-select:text; -webkit-user-select:text;"></div>
@@ -969,7 +975,7 @@ body.help-open .wrap { display: none; }
   </div>
 <details id="apiUse" ontoggle="if (this.open) apiUseLoad()"><summary class="small">When an API is asked, and what was sent</summary>
     <div class="small" style="margin:6px 0;">Never by himself. Only when you press a button that says API: Ask in the chat, Correct this answer or Make a training set under a bad answer, Auto-fill in the review list, Label and train for the camera training set (it says how many requests first), or Ask to look around, Name everything on this map (it says how many requests first) and Ask to re-stitch on his map. Typing /api or a name like /grok before a message does the same. Without one of these his software refuses to send. What an API answers is kept as a lesson for his own model or his map, so that he needs it less.</div>
-    <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
+    <div class="small" style="margin:6px 0;">He also uses the internet without an API: idle learning looks up the name of what he saw at Wikipedia, Wikimedia and DuckDuckGo, and Check for updates asks GitHub. Questions about the weather and about facts go to Open-Meteo and Wikipedia, see Looking things up. His own camera pictures are not sent there. The Idle learning button on the Training tab turns the first off.</div>
     <div id="apiUseList"></div>
   </details>
 </div></details>
@@ -6077,6 +6083,20 @@ function wifiTake(s) {
   });
 }
 function wifiSignal(v) { return v >= 65 ? 'strong' : v >= 40 ? 'medium' : 'weak'; }
+function lookShow(s) {
+  document.getElementById('lookWeb').checked = !!s.web;
+  document.getElementById('lookTown').value = s.town || '';
+  document.getElementById('lookNow').innerText = 'His clock: ' + s.clock + (s.timers.length ? '\nTimers running: ' + s.timers.length : '');
+}
+function lookLoad() {
+  fetch('/api/lookups').then(function(r) { return r.json(); }).then(lookShow).catch(function() { document.getElementById('lookNow').innerText = 'He could not be reached.'; });
+}
+function lookSet(o) {
+  postJSON('/api/lookups', o).then(function(s) {
+    lookShow(s);
+    if (!s.ok) { document.getElementById('lookNow').innerText = s.error; if (o.town) document.getElementById('lookTown').value = o.town; }
+  }).catch(function() { document.getElementById('lookNow').innerText = 'That did not reach him. Try again.'; });
+}
 function wifiLoad() {
   if (document.hidden || agentStopped || wifiBusy || !document.getElementById('wifiCard').offsetParent) return;
   fetch('/api/wifi').then(function(r) { return r.json(); }).then(function(s) { if (!wifiBusy) wifiTake(s); }).catch(function() {});

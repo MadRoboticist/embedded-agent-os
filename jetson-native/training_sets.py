@@ -17,7 +17,9 @@ ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_
 ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
 VERSION = 2          # raise it when the file changes
 SOURCE = "starter_set"
-KNOWN, ROUTE, LIKE = 0.9, 0.62, 0.35
+KNOWN, NEARLY, ROUTE, LIKE = 0.9, 0.7, 0.62, 0.35
+_YOU = re.compile(r"\byou(?:r|rs|rself|'re)?\b")
+_FILL = set("should would could will i me now right then there exactly actually kind sort of".split())
 
 _SAME = {"whats": "what is", "what's": "what is", "who's": "who is", "how's": "how is", "you're": "you are", "e-stop": "estop", "emergency stop": "estop",
          "can't": "can not", "don't": "do not", "won't": "will not", "doesn't": "does not", "jetson": "computer", "tx1": "computer",
@@ -91,6 +93,8 @@ def similar(index_id, text, limit=3, least=LIKE):
 def known_answer(text):
     """His answer to a question about himself, or None."""
     best = similar(ABOUT, text, 1, KNOWN)
+    if not best and len((text or "").split()) > 3 and _YOU.search((text or "").lower()) and words(text) <= set(_pairs(ABOUT)[1]) | _FILL:
+        best = similar(ABOUT, text, 1, NEARLY)      # in other words, but about him, and with no word that he has no answer for
     return best[0][1] if best and weight_index.get_index(ABOUT) else None
 
 

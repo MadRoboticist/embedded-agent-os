@@ -112,6 +112,7 @@ The **?** beside the chat box, or **Help** at the top, lists every hardwired com
 - **Until he sees something** (`seek.py`): "turn right until you see a motorcycle", "look for a dog". The detector decides, so it must be one of its 80 kinds or one you taught it. He looks again while standing before he believes it, and gives up after one full turn or 45 seconds of turning, after 20 seconds of driving, or where something is in the way.
 - **Other wording** goes to the local model, which may only answer with phrases that he knows. He says how he understood it and waits for "go", 30 seconds.
 - **What a message means** (`meaning.py`): when he couldn't do what he was told, the next message may ask for it again in any words. The model guesses, he asks, and what a person confirmed is kept in `meanings.json`.
+- **Looking things up** (`lookups.py`): the time and date, sums and timers on the robot; the weather from [Open-Meteo](https://open-meteo.com/en/terms) (free, no key, not for commercial use) and facts from Wikipedia. The answer is said as it was found, without the language model, and is never a lesson. A question with "you", "my", "this" or the name of somebody he knows is not sent. The town and a switch for the internet part are under Settings, *Looking things up*. If nothing fits, the local model answers as before.
 - **Not supported:** distances, angles and conditions other than seeing something. He says so and does not move.
 - **Your own commands:** at the end of the list. A phrase that stands for driving, arm and speed commands. It can't replace a built-in one or contain a word for stopping. Kept in `commands.json`.
 - While he is thinking, *Cancel* and *Edit* under a message, "never mind" or "no, I meant turn left" take it back.
@@ -337,7 +338,7 @@ Those with * are kept by `run.sh autostart on`.
 | | |
 | --- | --- |
 | Server and page | `agent_server.py`, `web_ui.html`, `robolink.py`, `sim_mode.py`, `update.py`, `run.sh`, `start_agent.sh` |
-| Language | `robot_language.py` (commands), `agent_router.py` (index and answer), `local_agent.py`, `meaning.py`, `conversation_store.py`, `chat_turns.py`, `api_use.py` |
+| Language | `robot_language.py` (commands), `agent_router.py` (index and answer), `local_agent.py`, `meaning.py`, `lookups.py`, `conversation_store.py`, `chat_turns.py`, `api_use.py` |
 | Base | `external/overlay/opt/agent/hardware/robot_base.py` (the USB packets), `robot_service.py`, `motion_priority.py`, `steering.py`, `creep.py`, `pid.py`, `xbox_link.py`, `usb_ports.py` |
 | Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `sensors.py`, `simulator.py` (his measurements) |
 | Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |

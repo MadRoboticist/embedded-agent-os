@@ -48,6 +48,7 @@ import lora_trainer
 import agent_router
 import api_use
 import local_agent
+import lookups
 import chat_turns
 import conversation_store
 import creep
@@ -323,6 +324,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/music":
             self._json(music.MUSIC.state() if music.MUSIC else {"songs": [], "lists": [], "queue": [], "note": "It is not running."})
             return
+        if path == "/api/lookups":
+            self._json(lookups.state())
+            return
         if path == "/api/people":
             self._json(faces.PEOPLE.state() if faces.PEOPLE else {"ok": False, "error": "It is not running."})
             return
@@ -545,6 +549,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/commands":
             self._commands(data)
+            return
+        if path == "/api/lookups":
+            ok = "application/json" in (self.headers.get("Content-Type") or "")
+            self._json(lookups.configure(data) if ok else {"ok": False, "error": "JSON only"})
             return
         if path == "/api/voice":
             self._json(voice.VOICE.configure(data) if voice.VOICE else {"ok": False, "error": "His voice is not running."})
@@ -831,18 +839,24 @@ class Handler(BaseHTTPRequestHandler):
             reply, how = awareness.MAP.chat(text), "his map"
         if reply is None and SENSORS.match(text.strip()):
             reply, how = _sensors(), "his sensors"
+        looked = False
+        if reply is None and not api:
+            reply, how = lookups.chat(text)
+            looked = reply is not None
+            if looked and chat_turns.current() is not None:
+                chat_turns.current().commit()
         if reply is None:
             return False
         note_activity()
         reply, text = " ".join(t for t in (data.get("stopped"), reply) if t), typed
         result = {"reply": reply, "index": "robot_control",
-                  "route_method": how, "source": how if how in ("his map", "who is there") else "robot base", "overlays": []}
+                  "route_method": how, "source": how if looked or how in ("his map", "who is there") else "robot base", "overlays": []}
         try:
             conv = conversation_store.resolve(data.get("conversation_id") or None)
             if conv is not None:
                 if conv["id"] == conversation_store.active_id():
                     _remember_turn(text, result)
-                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"), no_training=data.get("unnamed") is True)
+                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"), no_training=looked or data.get("unnamed") is True)       # the weather of today is no lesson
                 if saved is not None:
                     result.update(conversation_id=saved["id"], conversation_version=saved["version"],
                                   user_message_id=umsg["id"], assistant_message_id=bmsg["id"],
@@ -2729,6 +2743,12 @@ def _ask_in_chat(text, face):
     return [conv["id"], msg["id"]] if msg else None
 
 
+def _tell_in_chat(text):
+    """Something he says by himself, such as that a timer is over."""
+    msg = conversation_store.append_assistant(None, text, {"source": "his timers"})[1]
+    return voice.say(text, anyway=True) or msg is not None
+
+
 def _face_told(ref, name, picture):
     """That question is answered: the message shows the name instead of asking."""
     conversation_store.update_message(ref[0], ref[1], {"face": None, "face_img": picture or None, "face_name": name or None})
@@ -3206,6 +3226,7 @@ def main_virtual():
     except Exception as e:
         print("conversation store load failed: %s" % e)
     start_senses(record=False)
+    lookups.start(_tell_in_chat, lambda: [p["name"] for p in list(faces.PEOPLE.people)] if faces.PEOPLE else [])
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
@@ -3242,6 +3263,7 @@ def main():
     wifi.WIFI.start()
     second, third = vision_detector.get_second(), vision_detector.get_third()
     faces.start(_camera_frame, _faces_wait, _ask_in_chat, VISION.show_faces, _faces_slow, _face_told, second.face_frame, second.show_faces, third.face_frame, third.show_faces)
+    lookups.start(_tell_in_chat, lambda: [p["name"] for p in list(faces.PEOPLE.people)] if faces.PEOPLE else [])
     sensors.start(lambda: VISION, awareness.camera_moved, lambda: len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0)
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
