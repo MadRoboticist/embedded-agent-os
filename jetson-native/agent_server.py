@@ -70,6 +70,7 @@ import scene_graph
 import drive_recorder
 import motion_priority
 import music
+import music_find
 import practice
 import study_log
 import terminal
@@ -556,6 +557,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/voice":
             self._json(voice.VOICE.configure(data) if voice.VOICE else {"ok": False, "error": "His voice is not running."})
             return
+        if path == "/api/music/find":
+            try:
+                if "application/json" not in (self.headers.get("Content-Type") or ""):
+                    raise music_find.Problem("It is not running.")
+                self._json({"ok": True, "found": music_find.search(str(data.get("in") or ""), data.get("q"))})
+            except music_find.Problem as e:
+                self._json({"ok": False, "error": str(e)})
+            return
         if path == "/api/music":
             ok = music.MUSIC and "application/json" in (self.headers.get("Content-Type") or "")
             self._json(music.MUSIC.act(data) if ok else {"ok": False, "error": "It is not running."})
@@ -821,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
             if rest.asleep() and not data.get("heard"):
                 wake_up()
             if cmd.get("cmd") == "music":
-                reply, how = music.MUSIC.play_intro() if music.MUSIC else "I can't play music now.", "his music"
+                reply, how = music.MUSIC.command(cmd) if music.MUSIC else "I can't play music now.", "his music"
         if reply is None:
             reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
         if reply is None and faces.PEOPLE is not None and not api:

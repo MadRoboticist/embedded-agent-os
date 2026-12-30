@@ -494,7 +494,7 @@ def say(text, **kw):
 # "stop" and more, typed: he stops first, then comes the rest
 for t, want in (("stop", None), ("stop now", None), ("emergency stop", None), ("we should stop here", None), ("stopwatch", None), ("drive forward and stop", None), ("stop right there", ""), ("Twisty, stop moving!", ""),
                 ("stop, turn left", "turn left"), ("Stop. Turn left", "Turn left"), ("stop and turn left", "turn left"), ("stop turn left", "turn left"), ("stop then what do you See?", "what do you See?"),
-                ("stop chat mode", "stop chat mode"), ("stop driving until I say go", "stop driving until I say go"), ("stop when you see a chair", "stop when you see a chair")):
+                ("stop chat mode", "stop chat mode"), ("stop the music", None), ("Twisty, stop the music", None), ("stop, and play some jazz", "play some jazz"), ("stop driving until I say go", "stop driving until I say go"), ("stop when you see a chair", "stop when you see a chair")):
     check("typed: %s" % t, rl.stop_first(t) == want, rl.stop_first(t))
 def moving():
     svc.stop_all()
@@ -502,6 +502,10 @@ def moving():
     assert wait(svc.agent_moving)
 moving()
 check("stop right there", say("stop right there")["reply"] == "Stopped." and not svc.agent_moving())
+moving()
+say("stop the music")
+say("Twisty, music off", heard="twisty music off")
+check("ending the music doesn't end the drive, typed or spoken", svc.agent_moving())
 moving()
 res, order, real = None, [], (svc.stop_all, svc.run_plan)
 svc.stop_all, svc.run_plan = lambda *a: order.append("stop") or real[0](*a), lambda s: order.append("plan") or real[1](s)
@@ -818,6 +822,23 @@ for again in (False, True):
         check("and what it was like before is in the log", "Restart robot was pressed |" in log())
     else:
         check("a plain exit doesn't restart the Mega", Port.did == [] and mega.ser is None, Port.did)
+
+
+# ---- a refused Take control says what is in the way
+mega = FakeMega()
+svc = robot_service.RobotService(base_factory=lambda port: mega, find_port=lambda: "fake").start()
+wait(lambda: svc.status()["fresh"])
+rest = dict(xbox=1, lh=128, lv=128, rh=128, rv=128, lt=0, rt=0, btns=0)
+mega.in_use = True
+for fw, now, want in ((14, {}, "just connected"), (14, {"rh": 141}, "the right stick is 10% off center"), (14, {"lv": 112}, "the left stick is 12% off center"),
+                      (14, {"lv": 118, "rv": 120}, "just connected"), (14, {"lt": 30}, "the left trigger is pressed"), (14, {"btns": 0x0110}, "LB is pressed and Menu is pressed"),
+                      (15, {"rh": 141, "btns": 1}, "just connected"), (15, {"lv": 0}, "the left stick is 100% off center")):
+    mega.st.update(dict(rest, fw=fw, **now))
+    res = svc.arm()
+    check("refused with firmware %d and %s" % (fw, now), not res["ok"] and want in res["error"] and ("needs firmware 15" in res["error"]) == (fw == 14 and bool(now) and want != "just connected"), res)
+mega.in_use = False
+time.sleep(0.2)
+check("and it works once nothing is", svc.arm()["ok"])
 
 
 class Refused(FakeMega):

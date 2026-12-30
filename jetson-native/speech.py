@@ -94,7 +94,7 @@ W wave your right arm|and then turn left|then turn right|and then back up|then w
 for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
 W speed up|W resume|W take control|W all clear|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
 W shut down|W shut yourself down|W power off|W restart|W restart yourself|W reboot|W reboot yourself|W restart the computer|W go to sleep|W sleep|W wake up
-W play your intro song|W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
+W play your intro song|W next song|W pause the music|W music off|W what song is this|W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
 W shut up|W shut the door|W report|W remove it|W remember|W start|W are you asleep|W sit down|W what's up
 """
 
@@ -539,7 +539,10 @@ def needs_name(text):
     """Also in chat mode: what moves him, stops him, switches something or changes what he knows. Somebody else in the room, or the TV, could have said it.
     Only "emergency stop" works without it."""
     import planner
-    cmd = (robot_language.parse(text) or {}).get("cmd")
+    got = robot_language.parse(text) or {}
+    cmd = got.get("cmd")
+    if cmd == "music" and got["what"] in ("find", "list", "any"):
+        return True                     # "play ..." can come from anybody
     return cmd not in (None, "estop", "music") and not _chat_off(text) or bool(_TEACHES.match(text)) or planner.destination(text) is not None
 
 

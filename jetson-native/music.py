@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Music through his speaker: songs on the SSD and radio links, a queue, playlists, and one song that is his intro.
+Music through his speaker: songs on the SSD, radio links and what music_find.py finds on the internet, a queue, playlists, and one song that is his intro.
 
 The speaker can only be opened by one program at a time. So the music lets go of it while he speaks, and goes on from there.
 While it plays, everything the microphone hears counts as the music itself, except a stop and his name (speech.py). When his
@@ -29,6 +29,7 @@ import zipfile
 
 import numpy as np
 
+import music_find
 import rest
 import voice
 import weight_index
@@ -71,7 +72,7 @@ def check_link(url):
     if p.scheme not in ("http", "https") or not p.hostname:
         raise Problem("That is not a link. It begins with http:// or https://")
     if _CLOSED.search(p.hostname.lower()):
-        raise Problem("That service doesn't let other programs play its music. A link must lead straight to the sound, like an internet radio station or an MP3 file.")
+        raise Problem("That service doesn't let other programs play its music. Look for the song under Find music, or use a link that leads straight to the sound, like an MP3 file.")
     return p.geturl()
 
 
@@ -147,6 +148,10 @@ class Music(object):
                 pass
 
     def _save(self):
+        # What was only played from the internet, and is nowhere in use any more, is forgotten.
+        used = set(self.queue) | {self.now, self.intro} | set(i for l in self.lists for i in l["songs"])
+        for i in [i for i, s in self.songs.items() if s.get("temp") and i not in used]:
+            del self.songs[i]
         try:
             if not os.path.isdir(DIR):
                 os.makedirs(DIR)
@@ -262,6 +267,10 @@ class Music(object):
         """{"do": ...} from the page. Returns the new state, with "error" if it did not work."""
         why = ""
         try:
+            if data.get("do") == "found":
+                self.add_found(data.get("item"), data.get("how"))
+                self._wake.set()
+                return dict(self.state(), ok=True, error="")
             with self._lock:
                 self._act(str(data.get("do") or ""), data)
                 self._save()
@@ -358,6 +367,40 @@ class Music(object):
         else:
             raise Problem("He doesn't know \"%s\"." % do[:30])
 
+    def add_found(self, item, how):
+        """Something that music_find.search() found. how: "play", "queue", or "keep" (among his songs, a whole recording as a playlist). Returns what it is called."""
+        if not isinstance(item, dict) or how not in ("play", "queue", "keep") or item.get("src") not in music_find.SOURCES:
+            raise Problem("He doesn't know that.")
+        if how == "play":
+            self._can_play()
+        try:
+            songs = music_find.album(item["album"]) if item.get("album") else [item]        # not within the lock: it can take seconds
+        except music_find.Problem as e:
+            raise Problem(str(e))
+        with self._lock:
+            ids = []
+            for s in songs:
+                url = check_link(s.get("url"))
+                old = next((x for x in self.songs.values() if x.get("url") == url), None)
+                if old is None:
+                    old = {"id": self._new_id(), "url": url, "name": _clean(s.get("name")) or urllib.parse.urlsplit(url).hostname, "seconds": music_find.seconds(s.get("seconds")), "src": item["src"], "temp": True}
+                    self.songs[old["id"]] = old
+                if how == "keep" and not item.get("album"):
+                    old.pop("temp", None)
+                if old["id"] not in ids:
+                    ids.append(old["id"])
+            name = _clean(item.get("name")) or self.songs[ids[0]]["name"]
+            if how == "play":
+                if item.get("album"):
+                    self.queue = ids[1:]
+                self._start(ids[0])
+            elif how == "queue":
+                self.queue += ids
+            elif item.get("album"):
+                self.lists.append({"id": self._new_id(), "name": name, "songs": ids})
+            self._save()
+            return name
+
     def _can_play(self):
         if os.environ.get("AGENT_SIM_FROM"):
             raise Problem("In Sim he has no speaker.")
@@ -388,6 +431,104 @@ class Music(object):
             return str(e)
         self._wake.set()
         return "Here it comes."
+
+    def command(self, cmd):
+        """What robot_language.parse() made of a sentence about music. Returns his answer."""
+        try:
+            return self._command(cmd)
+        except Problem as e:
+            return str(e)
+        finally:
+            self._wake.set()
+
+    def _command(self, cmd):
+        what = cmd.get("what")
+        if what == "intro":
+            return self.play_intro()
+        if what == "find":
+            return self._ask_for(cmd["q"], cmd.get("in"))
+        with self._lock:
+            now = self.songs.get(self.now)
+            if what == "tell":
+                return "This is %s." % now["name"] if now and self.playing else "Nothing is playing."
+            if what == "pause":
+                if not self.playing:
+                    return "The music is off."
+                self.playing = False
+                return "I paused the music."
+            if what == "next":
+                if not now and not self.queue:
+                    return "Nothing is in the queue."
+                self._can_play()
+                self._next()
+                self.playing, self._quiet_to = self.now is not None, time.monotonic() + 1.5
+                self._save()
+                return "Next is %s." % self.songs[self.now]["name"] if self.now else "That was the last one."
+            if what == "volume":
+                self.volume = max(5, min(100, cmd["to"] if "to" in cmd else self.volume + cmd["by"]))
+                self._save()
+                return "The music is at %d percent." % self.volume
+            if what == "list":
+                got = self._named(self.lists, cmd["q"])
+                if got is None:
+                    return "I have no playlist called %s." % cmd["q"]
+                return self._play_all(got["songs"], "Playing the playlist %s." % got["name"])
+            # any music
+            self._can_play()
+            if now or self.queue:
+                self.playing, self.note, self._quiet_to = True, "", time.monotonic() + 1.5
+                return "The music goes on."
+            mine = [i for i, s in self.songs.items() if s.get("seconds") and not s.get("temp")]
+            if not mine:
+                return "I have no songs yet. Add some on the Music tab, or ask me for a kind of music, like play some jazz."
+            random.shuffle(mine)
+            return self._play_all(mine, "Playing your songs.")
+
+    def _play_all(self, ids, answer):
+        if not ids:
+            return "There is no song in it yet."
+        self._can_play()
+        self.queue = list(ids[1:])
+        self._start(ids[0])
+        self._quiet_to = time.monotonic() + 1.5         # he answers first
+        self._save()
+        return answer
+
+    @staticmethod
+    def _named(things, q):
+        """The one that is called so, or the shortest name that has all the words."""
+        want = music_find.words(q)
+        got = [t for t in things if want and set(want) - {"by", "the"} <= set(music_find.words(t["name"]))]
+        return min(got, key=lambda t: (music_find.words(t["name"]) != want, len(t["name"]))) if got else None
+
+    def _ask_for(self, q, where):
+        """"play ...": his own playlists and songs first, then the free music on the internet."""
+        self._can_play()
+        with self._lock:
+            if where is None:
+                exact = next((l for l in self.lists if music_find.words(l["name"]) == music_find.words(q)), None)
+                if exact:
+                    return self._play_all(exact["songs"], "Playing the playlist %s." % exact["name"])
+            own = self._named([s for s in self.songs.values() if where in (None, s.get("src")) or where == "radio" and s.get("url") and not s.get("seconds")], q)
+            if own:
+                self._start(own["id"])
+                self._quiet_to = time.monotonic() + 1.5
+                self._save()
+                return "Playing %s." % own["name"]
+        why = ""
+        for src in [where] if where in music_find.SOURCES else ["radio", "audius"] if where == "kind" else ["audius", "radio"]:
+            try:
+                found = music_find.search(src, q)
+            except music_find.Problem as e:
+                why = why or str(e)
+                continue
+            # A kind of music need not be in the name of a station that plays it.
+            got = music_find.best(found, q) or (found[0] if found and src == "radio" and where in ("kind", "radio") else None)
+            if got:
+                name = self.add_found(got, "play")
+                self._quiet_to = time.monotonic() + 1.5
+                return "Playing %s, from %s." % (name, music_find.SOURCES[src])
+        return why or "I found nothing called %s that I may play." % q
 
     # ------------------------------------------------------------- for his voice and his ears
 
@@ -478,6 +619,8 @@ class Music(object):
         cmd = [self._program(), "-hide_banner", "-loglevel", "error", "-nostdin" if not song.get("url") else "-hide_banner"]
         if song.get("url"):
             cmd += ["-protocol_whitelist", "pipe", "-i", "pipe:0"]
+            if song.get("seconds") and self.at:         # a song, not a station: it goes on where it was
+                cmd += ["-ss", "%.1f" % self.at]
             src = open_link(song["url"])
         else:
             cmd += ["-protocol_whitelist", "file", "-ss", "%.1f" % self.at, "-i", self._path(song)]
