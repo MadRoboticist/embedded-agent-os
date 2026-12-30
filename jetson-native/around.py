@@ -3,7 +3,7 @@
 
 He goes around in ultra creep (creep.py) in one turn without stopping, at speed setting 0 with the least stick that moves him: so slowly that the
 pictures are clear, and neither the brake nor a stop shakes the cameras. Nothing makes him pause: not a photo that fits badly, not a dim room, not
-a map that can't keep up. On the way he films: a picture of both cameras every FINE degrees, and of those the sharpest in every GAP degrees is put on the map
+a map that can't keep up. On the way he films: a picture of every camera every FINE degrees, and of those the sharpest in every GAP degrees is put on the map
 by a thread of its own, in its own time; what is left of them when he has turned is done then. Neighbouring photos show much of the same, so they can be
 fitted together. How far it was from one to the next is told by the two photos (stitch.spun). The first one is known again at the end,
 which closes the circle, and stitch.py spreads what was off over all of them.

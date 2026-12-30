@@ -2,7 +2,7 @@
 """
 His voice: he says his answers out loud over a USB speaker, offline, with Piper.
 
-Does nothing until there is a USB sound card with a speaker and his voice is installed (Settings, Voice, "Get his voice").
+Does nothing until there is a USB sound card with a speaker and his voice is installed (Settings, Voice, "Get this voice").
 He says answers to what was spoken to him and what he tells by himself. Answers to typed messages only when that is switched on.
 
 He hears himself. So speech.py takes nothing that is heard meanwhile for an order, except "emergency stop", "Twisty stop"

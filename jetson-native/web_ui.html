@@ -6910,7 +6910,7 @@ function placeCard() {
       card.appendChild(ln);
     }
     row('Which camera it is', s.live ? 'If two are mixed up, choose the other one here and they change places' : s.error || 'No picture yet', pick);
-  } else if (s.id === 'lidar') row('Measuring', s.live ? 'Yes. Red posts on his map show it' : s.error || 'Nothing yet', document.createElement('span'));
+  } else if (s.id === 'lidar') row('Measuring', s.live ? 'Yes. Red cubes on his map show it' : s.error || 'Nothing yet', document.createElement('span'));
   ['ahead', 'right', 'height', 'tilt', 'yaw', 'lean', 'fov'].forEach(function(k) {
     if (v[k] == null) return;
     var i = document.createElement('input');

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""A pretend Twisty in a pretend room, for the Map tab.
+"""His measurements, and a simple model of how he moves.
+
+The page keeps here how long and wide he is and how his cameras sit (mount()), and virtual.py moves its made-up robot with it.
 
 This never talks to the robot: it imports nothing that can reach the Mega. It understands the same
 commands as he does (robot_language.py) and moves a model of him, which the web page draws in 3D.

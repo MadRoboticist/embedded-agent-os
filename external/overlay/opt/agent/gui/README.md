@@ -1,5 +1,7 @@
 # Agent GUI
 
+Part of the Buildroot image. Twisty's web page is another one: jetson-native/web_ui.html, on port 8888.
+
 This is the base interface. The agent owns these files and may rewrite them
 using self_os.py or improve_os.py.
 

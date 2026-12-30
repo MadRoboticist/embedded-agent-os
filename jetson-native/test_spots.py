@@ -150,7 +150,9 @@ if __name__ == "__main__":
             check("and believed", sorted(ok) == ["back_fov", "back_tilt", "back_yaw"], ok)
             for v in st.views:
                 v.odo = v.odo[0], (v.odo[1][0], 0.02 * v.n)
-            check("not by a count that may be far off", spots.learn(st, rings[0]) == {})
+            got = spots.learn(st, rings[0])         # its own photos may still tell how it is tilted and how wide it sees (back_alone)
+            check("not by a count that may be far off", set(got) <= {"back_tilt", "back_fov"} and abs(got.get("back_tilt", 11) - 11) < 1
+                  and abs(got.get("back_fov", 54) - 54) < 2, got)
     if part in ("", "hand"):                    # a person turns him, no photo of it goes on the map
         clock, shot, rnd, h = [1000.0], [None], np.random.RandomState(4), 0.2
         m = awareness.Awareness(None, lambda: (0, 0), lambda: [], None, lambda: clock[0])

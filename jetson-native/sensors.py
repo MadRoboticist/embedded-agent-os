@@ -1,8 +1,8 @@
 """Where his cameras, laser scanner and speakerphone sit on him, for the page that places them.
 
 front  the main camera, mostly the floor before him     back   the one that looks behind him
-up     a second one in front that looks up, at faces     lidar  the laser scanner       voice  the speakerphone
-The first two are what his map is made with. Their numbers are kept with his other measurements (simulator.py), those of the scanner with
+up     a second one in front that looks ahead            lidar  the laser scanner       voice  the speakerphone
+All three cameras are used for his map. The numbers of the first two are kept with his other measurements (simulator.py), those of the scanner with
 the scanner (lidar.py), the rest here. Inches from the floor under the middle of the big wheels: right, ahead, height. Degrees: yaw to its
 own right, tilt down, lean to its right. The scanner: tilt down toward his back, lean down to his right. The camera behind him has its yaw from straight back.
 

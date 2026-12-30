@@ -1,4 +1,6 @@
-# TODO — Embedded Agent OS
+# TODO — Embedded Agent OS (Buildroot image)
+
+> This list is about the Buildroot image and the agent under `external/`. The agent that runs on Twisty today is in `jetson-native/`, and what it can do is in [jetson-native/README.md](jetson-native/README.md). It already has some of what is open here: camera pictures, microphone and voice, an RPLIDAR driver and a motion sensor. They are not part of the image.
 
 The agent **is** the OS. It must be able to improve its own code, drivers, model, configuration, and eventually the system image itself, using the same core mechanisms already present in the agent (low-confidence Grok fallback, knowledge base, self-improvement cycle, internet updater).
 
@@ -21,7 +23,7 @@ The agent **is** the OS. It must be able to improve its own code, drivers, model
 ## OS Image & Boot
 - [x] First-boot self-discovery and autonomous wake-up
 - [x] Grok/Internet-assisted hardware self-discovery
-- [x] Full ready-to-build defconfigs for Raspberry Pi 4, Pi Zero 2, BeagleBone, ODROID, Jetson TX2
+- [x] Full ready-to-build defconfigs for Raspberry Pi 4, Pi Zero 2, BeagleBone, ODROID, Jetson TX1
 - [x] Kernel config fragments (camera, I2C, SPI, PWM, USB-serial)
 - [ ] Systemd unit file (in addition to SysV init)
 - [x] Auto-mount USB hard-drive and prefer it for models / knowledge / maps

@@ -7,7 +7,7 @@ that a little wrong: at rest it says something other than zero, and that drifts.
   - whenever he stands, what it says then is his new zero. Standing is: nobody drives him, and what it says stays the same.
   - which way is up it feels by gravity while he stands. So it may be mounted in any direction.
   - by how much its degrees are too large or small (up to 3%) it learns from the laser scanner, which measures against the walls.
-The laser scanner comes first in all (awareness.by_all), then this for the turn, then the cameras. It doesn't tell how far he went.
+The laser scanner comes first in all (awareness.by_all), then the depth camera with this for the turn, then this with the other cameras. It doesn't tell how far he went.
 But rolling wheels shake him, and its accelerometer feels that (Shake). So it is a witness that he moves when another sensor says that he stands.
 Python 3.6 compatible. Test: test_gyro.py
 """

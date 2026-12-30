@@ -1,227 +1,366 @@
-# Native install on Jetson TX1 (CLI)
+# Twisty: the agent on the Jetson TX1
 
-CLI-only path. The agent runs in the terminal. No GUI takeover.
+The software that runs on the robot: his web page on port 8888, local models, voice, map, driving and learning. It talks over USB to the Arduino Mega in [robot-base-controller](https://github.com/MadRoboticist/robot-base-controller), and can be reached from outside through the tele-op app Robolink (`robolink-control`).
+
+It is a different program from the older command-line agent in `/opt/agent-os`, see [README-agent-os.md](README-agent-os.md).
+
+**Contents:** [Install](#install) · [Start, stop, update](#start-stop-update) · [His page](#his-page) · [Control and stopping](#control-and-stopping) · [Driving](#driving) · [Commands](#commands) · [Cameras and sensors](#cameras-and-sensors) · [How he knows where he is](#how-he-knows-where-he-is) · [His map](#his-map) · [Going to a place](#going-to-a-place) · [Simulator](#simulator) · [Hearing](#hearing) · [Voice and music](#voice-and-music) · [People](#people) · [Learning](#learning) · [Learning to drive](#learning-to-drive) · [APIs](#apis) · [Robolink, Wi-Fi, sharing maps](#robolink-wi-fi-sharing-maps) · [When something goes wrong](#when-something-goes-wrong) · [Settings by environment variable](#settings-by-environment-variable) · [For developers](#for-developers)
+
+**What it is not:** a safety system. The E-stop on the page needs Wi-Fi and the TX1, a spoken stop needs a microphone that hears you, and his sensors can miss things. Keep a physical way to cut power.
 
 ## Install
+
+For a Jetson TX1 with JetPack 4.x: Ubuntu 18.04, Python 3.6, OpenCV 4.1.1, CUDA 10.2, TensorRT 8.2. An SSD is expected; models, maps and recordings are kept in `~/ssd-weights`. Put `robot-base-controller` next to this repository, the update button looks for it there.
+
 ```bash
-curl -sL https://raw.githubusercontent.com/MadRoboticist/embedded-agent-os/main/jetson-native/install-agent-os.sh | bash
+git clone https://github.com/MadRoboticist/embedded-agent-os.git
 ```
 
-## Run
-```bash
-cd /opt/agent-os && python3 os_agent.py
-```
+Then, from inside the repository, once each:
 
-## Rescue
-```bash
-sudo rescue-agent-os && sudo reboot
-```
+| Script | What for |
+| --- | --- |
+| `jetson-native/setup_vlm.sh` | builds llama.cpp b5488 for the TX1 and fetches the local model, SmolVLM-500M (Q8_0) with its picture part. An hour or more |
+| `jetson-native/setup_lora_trainer.sh` | builds the trainer, `tx1-lora-train`, and `tx1-img-embed`, which needs the llama.cpp of the step before |
+| `jetson-native/setup_detector.sh` | builds the object detector, YOLOv5n with TensorRT |
+| `jetson-native/setup_speech.sh` | speech to text with Vosk. Without sudo |
 
-See `README-agent-os.md` for full details.
+Without SmolVLM he falls back to Qwen2.5-0.5B (`setup_local_llm.sh`), which sees no pictures. `setup_ssd_swap.sh` makes an 8 GB swap file on the SSD; `run.sh` runs it by itself when there is none.
 
-## Robot base (Mega 2560 on USB)
+The base must be flashed first. He needs Mega firmware 4 or newer; waking the wheelbase needs 12, the motion sensor 13, and the setting for how hard the Xbox stick lowers the arms 14.
 
-`agent_server.py` starts `robot_service.py`, which keeps the USB heartbeat to the Mega running. The firmware is in `robot-base-controller`, and must be flashed first (`fw` 4).
+## Start, stop, update
 
-- **E-STOP** is in the top bar of the web UI on every tab. It reports failure unless the Mega confirms it. It depends on Wi-Fi and the TX1, so keep a physical way to cut power.
-- **Handing control to the agent:** press Share on the Xbox, or **Take control** beside the E-STOP at the top, on every tab. While he has control it reads **Release**. The button works with or without an Xbox, but fails if the Xbox was used in the last 2 seconds.
-- **Spoken commands need neither.** With no Xbox connected, a spoken drive or arm command takes control by itself, also right after power-on, unless someone is using the joystick (or did in the last 2 seconds) or the E-stop is latched. "Take control" does the same as the button, also with an idle Xbox connected; "release control" gives it up. The phrase can be changed under **Settings**, next to the wake word; "take control" itself always works. These work typed as well.
-- **Clearing an E-stop by voice:** "Twisty, all clear", when no Xbox is connected. The sticks must be centered. "Twisty, take control" clears it as well and takes control in one go. Nothing moves until the next command, and a drive or arm command alone does not clear it. An E-stop set with Guide can be cleared this way (or with the button on the page) while the Xbox is off, from firmware 6 on; with an Xbox connected it takes Guide.
-- The **?** beside the chat box, or **Help** in the top bar, lists every command that is hardwired, by category, with other ways to say it. They work without the language model. The list is `HELP` in `robot_language.py`, and `test_commands.py` checks that each phrase in it does what it says. There you can also add your own: a phrase that stands for driving, arm and speed commands joined with "then". They work spoken and typed, follow the same limits, and are kept in `~/ssd-weights/commands.json`. A phrase can't replace a built-in command or contain a word for stopping.
-- **What he knows about himself** is in `training_sets_data/about_twisty.json` and becomes the index `about_twisty`. A question that matches is answered from it without the model; a close one goes to the model with the closest pairs as examples. Rating an answer Bad retires it. Raise `VERSION` in `training_sets.py` after changing the file.
-- **Camera training set** (Training tab): he keeps up to 30 pictures that differ from each other while you move him around, the big model chosen in the page describes them and checks each description against the picture again, and he trains on what passed. Every fifth picture is only for testing. The plain model, the old training and the new training answer questions about the test pictures, the big model scores them blind, and the best one stays. Pictures are in `~/ssd-weights/camera_set`.
-- **Driving lessons** ask: here are the pictures of the front and floor camera (and the back camera when he has to go back), the nearest things that the laser scanner and the depth camera measure, how fast he turns and his speed setting. The place to be in 3 seconds is there. Which move gets you there? The place is where he really was 3 seconds later when the person drove. The lessons before that asked for the next move without saying where to, which no picture can tell, so there was nothing to learn from them; they are kept in a file that ends in `.off`. One drive in four is kept for testing: he is asked for the move at moments he never trained on, and training that makes him worse is undone. Its drives then go back under New drives. **Results** on the Training tab says for every job that left the queue whether it was trained, kept for tests, thrown away or failed, and why. **How well he drives** has the newest test and *Reset driving*: his weights and lessons are renamed and all drives are new again. **Show what he would do** puts his move next to yours while you drive. He never drives by himself from this. After an update that changes the trainer, rebuild it in Settings.
-- **Tests before and after a training** (`judge.py`, `lora_trainer.evaluate`): he looks at a moment once and weighs all possible answers. The Training tab says how many of them are done and how long the rest takes. Every answer is saved (`training/measured.json`): the same question with the same weights is never worked out twice, also not after a restart or when he had to stop for a movement.
-- **Which stick gets him to a place** (`goals.py`): a second, small driving model. A lesson is: here he stood, there he was 3 (or 1.5) seconds later, so how did the person push the stick? That is known for sure, and it leaves out what no picture can tell, which is where the person wanted to go. How far he got is what his sensors measured together while he was driven, or for older drives what their pictures show, never what the stick says. He looks at the place, the front, floor and back camera, the laser scanner, the depth camera and the motion sensor; while he learns, each sensor is taken away now and then, so that he copes when one fails. It learns by itself while nobody drives, beside the training queue, from drives you queued or that he was trained on, and is tested on the drives that are kept for testing: against always the same stick, against plain arithmetic, and with each sensor taken away. These are his reflexes: with *Show what he would do* an orange ring shows where he would push the stick. The result is under *How well he drives*. He doesn't drive by it yet. He also practices on drives through made-up rooms (`sim_drives.py`), with a made-up chair that is a little different each time. They are kept apart from the real drives: real drives that were left out decide how much the made-up ones count, or that they don't count at all, and only real drives are the test.
-- **Drive labels:** on the Training tab, say what happened in a drive or at one moment of it. He learns it as the answer to "What is happening?". A drive marked "the wheels didn't move" teaches him no moves. If the camera view stays the same while the wheels are told to move, the Controls tab and the drive list say so.
-- **Simulator** (*Sim* at the top of the page, address `/sim/`): his normal page for a made-up Twisty in a made-up room, or in one of his maps. `sim_mode.py` starts his own software a second time as a program beside the real one, and `virtual.py` gives it made-up cameras, laser scanner, motion sensor, wheelbase and detector. So one person can drive the real robot while another uses the simulator: which one a command is for is in its address, and when the simulator isn't running a command fails and never goes to the real one. It has maps and chats of its own (`$AGENT_WEIGHTS_ROOT/sim`), asks no API and trains nothing. Under *Map, The simulated world* the page shows how far what he believes is from what is so. It ends ten minutes after the last use. His measurements are in `simulator.py`. Tests: `python3 jetson-native/test_sim_mode.py`, `test_simulator.py`.
-- **His map** (Map tab) is what he believes is around him, drawn in 3D. The detector fills it for free. *Look around* shows one camera picture to the API you choose, which names things and marks them; where they stand is computed here from the camera's height, tilt and angle, so type those under Simulator, His measurements. It is asked only when you press the button. Corrections (drag, tap, or say "the couch is 6 feet away", "that's not a table, it's a desk", "there is no chair") win over what he sees, teach him how far off the API's distances are, and tell him where he stands. Chat uses the map too, and the simulator can practice in it. Kept in `awareness.json`. Code: `awareness.py`, test: `python3 jetson-native/test_awareness.py`. *Name everything on this map (API)* shows the API the photos of the whole map, up to 24 in a request and without near duplicates, says first how many requests that takes, and asks about no photo twice (`name_map.py`, test: `test_name_map.py`). It only gives names. Where things stand comes from `solid.py`, without any API: what the laser scanner and the cameras measured, in squares of 10 cm. Named things are moved to what was measured there, and he plans his way around the measured things, named or not (test: `test_solid.py`).
-- **Measuring his moves with the camera** (`eyes.py`): while the wheels turn, he follows small corners in the picture and works out from the floor how far he went and turned. It needs his camera height, tilt and view angle (Map tab, Simulator) to be right. Without enough floor in view the wheels are used. Errors add up until he sees a place again that is on his map.
-- **What is close to him** (`near.py`): as he drives, the points followed in the pictures shift by an amount that tells how far away they are. Up to 4 m around him he keeps where the floor is clear (green on his map), what stands there (orange), and what he has not seen. No names or trained model are needed, so it also works outside. It is forgotten after 5 to 10 minutes. It informs his answers ("is it clear behind you?") and the chat model, and he keeps clear of it when he drives to a place on his map. Plain surfaces, glass and moving people can be missed.
-- **Xbox controller:** the ESP32 is paired with one controller and connects to no other (Settings, Xbox controller). To pair a different one, hold View and Menu on the present one for 5 seconds, then hold the pair button on the new one. If the present one is lost, plug the ESP32 into the TX1, for example in place of the camera, and press *Pair a different controller*. It is flashed the same way: Check for updates, Xbox receiver firmware.
-- **Where the TX1 sits:** on its own mount behind the seat post, within his outline, with the back camera at the rear edge of the board. The drawing follows *Back camera* under *Place them*. The laser scanner starts out on the blue cover, 16 inches behind the big wheels and 18 high.
-- **Tow post:** off unless you tick it. While it is on him (Map, His measurements, or tell him "I put on your tow post"), his outline is longer by its reach. The planner, the simulator, what is close to him and the laser scanner all go by that outline.
-- **Cameras and sensors** (`sensors.py`): *Place them* (Settings, or Map, His measurements) shows him from the side, above and behind. Drag each camera, the laser scanner or the speakerphone to where it sits, and its ring to where it points, or type inches and degrees. The live picture and "5 feet away it sees from ... to ..." help to check it. Nothing changes until you save. When the front or back camera itself was moved, start a new map.
-- **When something went wrong:** once a minute he notes on the SSD how he is: Wi-Fi, address, the way to Robolink, front camera, load, memory. After a hard switch-off, *Settings, When something went wrong* shows the last note from before it, and *Download his log* gives that and the end of `agent.log`, also from before the restart. The file can hold what was said to him, so don't give it to just anybody.
-- **Three cameras** are called by where they look from him: *Front*, *Floor* and *Back*. With only one in front, that is *Front*. The *front camera* beside a floor camera is a third one that looks ahead. Plug it in, then *Place them*, *Add a sensor*, *Second front camera*. He looks for faces with it and with the others; with what it sees he makes his map too, once the camera's place on him is set or measured. If two cameras are mixed up, choose the other one under *Which camera it is* and they change places.
-- **Lenses** (`sensors.py`): how wide a camera sees is taken from what is known of it, unless it was typed or measured from his photos. A RealSense has its factory calibration in itself and is asked for it. The Logitech C270 (USB 046d:0825) is taken as 42.8° from side to side at 640x480, the mean of two published calibrations. The camera on the TX1's board (OV5693) is taken as 68.4°, from the 2.67 mm that NVIDIA's device tree gives for its lens. *Place them* shows which number he goes by and where it comes from.
-- **Expected views:** beside *His map* there is a small picture for each camera of what it should see by the map. Tap one to see it big, and compare it with the real picture.
-- **RealSense D435** (`depth.py`): its color picture works like that of any USB camera, as the front camera beside one that then is the floor camera, without being asked. Besides, it measures how far away everything is, 0.3 to 4 m, about five times a second. Nothing has to be installed: the depth is read through the camera driver of Linux. From the floor in it he works out how high the camera really sits and how it is tilted, and shows that under *Place them on him*; until he has found the floor he uses no distances. What stands there and where the floor is free goes to what is close around him (`near.py`), and is kept with each photo of the map (`solid.py`). Any USB port works; a blue one (USB 3) gives a finer depth picture. Each photo of his map keeps what it measured at that moment (`stitch.View.far`): the photo gets its real shape, its details have a place without being seen from a second spot, and photos are also laid together by their shape (links named `depth`), so a plain wall helps, too. The network's guess (`relief.py`) only fills in what it couldn't measure.
-- **USB devices go by what they are, not by their port:** cameras by maker, model and serial number. If nobody chose a front camera, the one of last time stays. *+ Cam* on the video appears when one is plugged in that does nothing yet.
-- **Second camera:** the camera that the main view does not use runs beside it (Settings, Camera). *Look behind* on the video shows it. While "It looks backward" is ticked, it helps to measure his moves, fills in what is behind him, answers "what is behind you?", and *Look around* sends its picture too. Enter its height, tilt and angle under His measurements.
-- **Laser scanner** (Slamtec RPLIDAR A2M8): switch it on under *His map*. Red cubes show what it measures, about ten times a second. A point counts only when it is confirmed (`votes.py`): the turn before hit the same spot, or his cameras measured something there, too. Darker cubes were hit from at least three places he stood at and go when beams pass through them. On the saved map (orange, `solid.py`) what one sensor saw only once goes when three later photos from nearby don't confirm it. While it measures, he goes by it (`scans.py`): each turn of it laid over an earlier one tells how far he turned and went. Every photo keeps the scan of its moment, and the photos on his map are lined up by the scans; where the scans and the photos disagree about the way between two photos, the scans win. Without it, or where it can't tell (a long plain corridor), the cameras and wheels do it as before. What turns along with him, like a trailer, he leaves out by himself. If it sits turned otherwise than you set, or upside down, he finds out while he moves, puts it right and says so; after that, turn him around once more for the map. He keeps clear of what it shows when he drives to a place on his map; it does not stop you. With more than one CP210x USB adapter, set `LIDAR_PORT`. If it is tipped, it sees the floor on one side as a straight line that goes with him, which looks like a wall and says that he never moves. He finds the angle while he turns, because no wall stays where it is then, and leaves the floor and the ceiling out. *Place it* shows the angle, and it can be typed there. In a small room the walls hide that line when it is tipped less than about 10°. The motion sensor and the cameras check it: a turn that wasn't felt isn't believed, and if it says that he stands while the cameras see him drive, it isn't used for half a minute. After a round he says how far he turned by the photos, the scanner and the motion sensor.
-- **Driving to a spot on his map** (`drive_to.py`): tap the floor under *His map*, or a thing and then *Go there*. He shows the way, and drives it when you press **Go** (in chat: "go"). He needs control of the base. Speed 0 is his slowest, so he goes then too. While he drives he looks again ten times a second at his map, at what is close to him and at the laser, slows down where he hasn't seen the floor, and looks for another way when something is in it. He stops by himself when he can't measure his moves, isn't getting anywhere, or doesn't know where he is. Every other way of stopping him works as always. One camera misses plain walls, glass, and somebody who steps in front of him: keep the emergency stop at hand. Test: `test_drive_to.py`. Ten times a second he checks whether any part of him, also his tail in a turn, would come too close to something, and `pid.py` keeps him at the speed that was asked for, going and turning apart: more stick where he is held up, less where he gets too fast. How often a second he really managed that is told when he has arrived.
-- **He follows you when you drive** (`awareness.py`, `scans.py`, `drive_recorder.py`): what the wheels are told moves him on his map unless he is stuck or switched off. That is only believed if the camera that looks ahead sees no change and the motion sensor feels nothing; the one that looks at the floor doesn't count, as bare concrete always looks the same. One sensor that says he stands is only believed if it has just shown that it sees him move (`Trust`), and what he learned about his speed (`motion.py`) can make a pushed stick slower, but never nothing. After each drive his log has one line that begins with "a drive:", with what each sensor measured and what moved him elsewhere on the map (`test_hand_drive.py`).
-- **All that tells how he moves counts together** (`fusion.py`): an extended Kalman filter over the wheels, laser scanner, depth camera, floor and back camera and motion sensor. Each counts by how exact it is, late pictures go in at the moment they were taken, and it finds out how strong his wheels really are. Whoever says that he stands while he is told to drive must have shown before that it sees him move. It only places him on the map and never changes what the wheels are told. *Settings of the map* says who counts at the moment (`test_fusion.py`). The sensors are also compared with each other over longer pieces: one that sees only a part of a move (a scanner that follows the floor does) is left out until it agrees with the others again, and what it said in the last seconds is taken back.
-- **How far he has turned** is told by the motion sensor first, because nothing in view can fool it. The laser scanner no longer leaves out the piece he turns while it loses him for a moment, and is put right when it tells more than 12% less or more than he felt: then it follows something that goes along with him, like the line where it meets the floor. Without a motion sensor a camera checks it. Two photos from one spot count more than the scanner. When a round closes, the photos say how far he really turned, which teaches the motion sensor. If he looks another way than he believes, two photos from different directions put that right, also when nothing in them has a known distance.
-- **Floor or wall:** a tipped scanner sees the floor. Where its beam clearly goes down, a point must be 10 cm and another 4.5 cm for every metre above the floor to count as a thing (`lidar.lowest`), since a garage floor slopes. So something low behind him counts only when it is closer. By how far he sees in each direction while he turns, he finds out by himself how the scanner is tipped, from about 5 degrees on (`scans.Floor`): the floor ends every beam that goes down, and from another side he sees through where it seemed to stand.
-- **Moving him by hand:** dragging his name on the map does nothing. Tap it, press *Move him by hand*, drag, turn, then *Put him here*. Things on the map work the same.
-- **Once around with photos** (`around.py`): *Turn once around and take photos* under *His map*, or say "Twisty, look around" or "map this room". He turns about 10° to the right, in short nudges whose length he learns, stands, takes a photo with each camera, and goes on until he sees again what he saw at first. Standing photos are sharp also where it is dim, and seeing the first one again closes the circle, so what was off is spread over all of them. How far each step really was is read from the photos; if two have nothing in common he goes back for one in between. He needs control of the base and room to turn; he checks the map and what he measured around him, but cameras can miss things, so stay near. Any stop ends it. Do it at a few places and drive him from one to the next by hand: what he recognizes from the earlier places joins them. It adds to the map in use and never begins a new one. While he turns he also works out how far down each camera points and corrects that by himself: with a wrong number he can't make out the floor in the photos of that camera, and nothing of them shows. The line under the map's name counts the photos of each camera.
-- **Creep speeds** (`creep.py`, `around.py`): once around for his map is done without stopping, so his brake never closes between two photos. It always runs at speed setting 0, whatever the setting is otherwise. *Find his creep speeds* (or "find your creep speeds") pushes the stick 1% at a time; if the picture hasn't changed after 2 seconds, 1% more. The least that keeps him moving is **ultra creep**. The stick never goes back to rest in between, or his brake would close; if it does because the TX1 or the Wi-Fi is late, the wheelbase log on the Controls page says so. Then he goes on a little faster, lets go once, and compares the last picture from the turn with one of the same view from standing. That tells how long the camera exposes, and so the fastest turn with clear pictures: **creep**. After that he finds the least stick that moves him forward and back, a few centimetres each; creep straight on is as far above that as for a turn. Creep is what he uses for commands without a speed, "turn until you see ...", and driving to a spot on his map. All six values can be set by hand under *Set his creep speeds by hand*, or with "set your creep speed to 30%"; that counts more than what he finds, until the field is emptied. If he stops turning while he looks for creep, he lets go once and tries the same stick again, and gives up rather than push harder. Until he has found or been told others he uses 25% stick for ultra creep and 35% for creep. A round is one turn in ultra creep, and nothing makes him pause on the way. If the picture stands still for 2 seconds he pushes a little more, without letting go. He takes a picture with both cameras every 1.5 degrees, and the sharpest in every 8 degrees goes on the map while he turns. Photos that fit badly, a dim room or a map that can't keep up no longer stop him: what is left is put on the map when he has turned. If steering is held up for more than a second, the map waits until then as well. He stops turning when he sees again what he saw at first, when something is too close, when the wheels don't move, or when he has seen too little for 25 seconds to tell whether he turns. How far apart two photos were taken may not differ by much from what he measured on the way: before a plain wall his own arm is all that looks alike, and he used to take that for not having turned, so a side of the room was missing. What his back camera sees is also compared with photos of the front one from the same turn, and the other way round. He goes by shapes in gray; colors aren't used. Tests: `test_creep.py`, `test_around.py`, `test_doors.py`.
-- **Going to a spot** (`drive_to.py`): where nothing has looked at the floor right in front of him yet, he backs up a little until his floor camera sees it, or turns aside to look with the laser. How far he pushes the stick follows from how fast he really moves.
-- **Second picture**: beside the Front or Back camera, on the Map tab and in full screen: what that camera should see by his map (*+ Expected*), the floor camera (*+ Floor camera*), his map (*+ Map*), or nothing (*One picture*). With the phone held sideways, *Map in the corner* lays a small map over any camera's picture; tap it to open the map. The list is at the top right of the picture.
-- **How the back camera sits** is learned from its own photos of any full turn on the spot, also one that a person drives. *How exact it is* shows how far he is with that. If only the way it points aside isn't clear, he uses the rest.
-- **Tying places together** (`spots.py`): after each full turn (with a floor camera that sees nothing to go by: by the motion sensor, the laser and the front camera), and once for a map that he already has, he works out from the turn how wide each camera sees, how far down it points and whether the back one points aside. Then he compares all that he saw from there with all that he saw from every other place where he turned around, wherever he believed that to be, drops older links that say something else, and lays all photos out anew. He does it by himself while he stands; it takes some minutes. A real lens bends the picture a little, which can make a full turn say something wrong, so he only takes over angles that the upright edges in his photos (posts, legs, shelves) don't deny. Until it is known how the back camera sits, its photos are not drawn. Photos that nobody can place yet are kept, but not drawn across the others; the line under the map's name counts them. All of this waits while he turns around, and starts again from the last step if it was interrupted. **Save the photos of this map as a file** (under the map's name) gives a zip with the photos, where they lie and how the cameras sit, for working on the stitching.
-- **Putting the photos together** (`rebuild.py`): *Put the photos together* under *His map* works out from the pictures alone where each one was taken, how wide each camera sees, how much its lens bends the picture and how it sits, and lays the map out by that. It uses COLMAP, a program made for exactly this. The first press fetches it (310 MB from conda-forge, the files named in `rebuild_engine.txt`) into `rebuild_engine` beside the weights; nothing is installed in the system, and no API is asked. Pictures don't tell how large everything is: that comes from how far his two cameras are from each other, so the camera heights in the settings of the simulator must be right, and he must have turned around once with both cameras. Up to 180 photos, the newest ones. It runs in a process of its own that is paused while he moves. Photos that contradict how he is built, or that fit nowhere, are not drawn. *Put it back as it was* undoes it, with the camera angles. Afterwards the rougher ways of learning the camera angles leave them alone. Test: `test_rebuild.py`. After a full turn it also finds where the camera behind sits, so it need not be measured: it draws a circle around him, and the floor tells how big that is. Up to 240 photos, the newest ones.
-- **Re-stitching with an API** (`restitch.py`): *Ask Grok to re-stitch* under *His map* sends up to 24 photos of the map in one request, with where he believes he took them. The API says which photos show the same spots. He measures each of those himself, uses only what holds, and fits the whole map together again. *Put it back as it was* undoes it. The answer is kept with the map, so the same photos are never sent twice, and names of what held become lessons for the local model.
-- **How he moved** (`motion.py`): what the wheels were told and what the cameras saw are put together in every step, each counting by how exact it has proven. He has no sensors on the wheels, so he learns from driving what the stick does at each speed setting (0 is the slowest, not standing still), and how long the brake takes to open after a stop. Between two camera pictures, and when the cameras lose track, the wheels carry on. Landmarks are the referee: whenever they show where he really is, both are compared with that. The same moves tie the kept photos together on the map. Under *His map* a line shows what the wheels were told, what the cameras saw, and how far off each usually is.
-- **Stitching** (`stitch.py`): every half metre or so he keeps a view, a picture with its landmarks. Landmarks that two views share say how they lie to each other, and all of that is put together with the least contradiction (a pose graph, solved by least squares), so his map straightens itself when he comes back to a place. From it come the floor as seen from above, the points, and his own place. *His map* shows them, with a see-through pyramid for what each camera sees now. If the views fit better with another tilt or view angle of the camera, the page offers those numbers. With *Mapping* off he only looks where he is. Test: `test_stitch.py`. Shown is the largest group of photos that hang together, and all others whose place beside it is known to about half a metre (`spots.shown`). While he stands, photos that hang together with nothing are compared with the whole map again (`spots.second_try`): two of them must agree. Photos of a turn that are left when somebody drives him away still go on the map, and wait if he has lost his place. Tests: `test_second_try.py`, `test_photos_left.py`.
-- **Is he where he believes?** When place after place doesn't look like his map, he checks. If he finds himself elsewhere on it he goes on there. If not, he adds nothing and doesn't drive by it until he recognizes something, or you say that he is right where the map shows him. He never begins a new map by himself. If he was switched off and doesn't recognize where he is, the page asks you: same spot, another spot, or a new map. Turning on the spot, dim light, or somebody walking by, is no reason to doubt. Test: `test_growing.py`.
-- **Photos in 3D** (`relief.py`): a small network (MiDaS v2.1 small, 66 MB, fetched once, runs on the TX1, no API) tells for every part of a kept photo what is nearer and what is farther. What he measured himself, landmarks and the floor, gives it a scale. Then only real floor is laid flat, and walls and furniture stand up with the photo on them. While you drive him, new photos appear one after the other; when he stands, all of them are fitted together. It is for looking at: he does not steer by it. It works in a process of its own that comes last when the processor is needed, so it doesn't hold up how his moves are followed.
-- **Where the camera points** (`level.py`): driving straight ahead shows him how far down each camera really points. If that differs from the setting by 2.5° or more he corrects it, says so under the map, and puts the map together again.
-- **Drive** on *His map* shows the stick, speed, arms and Stop over the map. *Stick 0–100%*, *0–50%* or *0–25%* is what the wheels get with the stick pushed all the way out, for finer steering; each phone or computer remembers its own. At speed 0 the smallest may hardly move him.
-- **Several maps** (`maps.py`): each place has its own. Only you begin, open, join and delete them (*Delete maps* shows a list to tick). When a place looks like one on another map, he asks whether they are the same, and puts the two together if you say yes. The simulator can practice in any of them. The file format that robots exchange (`.rmap`) is described at the top of `maps.py`. Test: `test_maps.py`.
-- **Sharing maps** (`map_share.py`): off until you turn it on under *His map* with the address of your tele-op app (robolink-control), his name there and his password. He then sends his maps, adds what your other robots found, and fetches maps of places he hasn't been to. Photos stay on him, and no AI is involved. *Ask the app's AI where he is* is the exception: each press sends one photo to the AI of your Base44 app. Test: `test_map_share.py`.
+`bash jetson-native/run.sh` starts him in the background. He keeps running when the terminal or the page is closed.
 
-**Wi-Fi** (`wifi.py`): the settings on his page list the networks he knows, and add, change, forget or connect them through NetworkManager. The root step of his service at power on gives his user the right to do this and nothing else (a polkit rule), so a TX1 that was just updated has to be restarted once. Keys can be set but are never shown. If changing to another network fails he goes back to the one before. The card also shows how to reach him by name (`http://name.local:8888`, `ssh user@name.local`), which works in the same network whatever his address is. That name is *His name* under Robolink, in small letters and with dashes for spaces, and follows it at the next *Restart TX1*. His direct way to Robolink is a free Cloudflare tunnel; Cloudflare gives out only so many addresses and then refuses for a while (error 429), so he keeps the one he has when his program restarts, and waits 5 to 30 minutes after a refusal. In a new network Robolink hears from him at once, so he can be found there without knowing his address.
+| Command | |
+| --- | --- |
+| `run.sh stop`, `status`, `log` | stop, is he running and where, follow what he prints (`~/ssd-weights/agent.log`) |
+| `run.sh autostart on` / `off` | start when the TX1 powers on, as the service `twisty-agent.service`, and again 20 seconds after a crash |
+| `run.sh --foreground` | run in this terminal |
 
-**Robolink** (`robolink.py`): set the address of the app, his name and his password in the settings on his page. From then on he connects every time he starts. A new name adds him to the app; whoever opens him there first with the password owns him. Video, driving, his position and his whole page go through a Cloudflare quick tunnel (`cloudflared`, a fixed version whose checksum is checked) that he opens outward, so nothing has to be changed on the router. Only a pass signed by the app gets in. The app itself hears from him every ten minutes and when something changes, because Base44 counts calls. Without the tunnel, commands still come through the app, but no video. At the app the same rules hold as on his page: somebody has to take control, the joystick and the Xbox go first, and he stops 0.6 s after the last sign that a button is held. In a mission he takes the spots that the app gives him, one at a time, and drives there with `drive_to.py`. If somebody stops him or takes over he leaves the mission until a person lets him go on; without the app he stops after 15 s.
-- **Finding his way:** say "go to the couch" or tap the floor, in the simulator or on his map. An A* search over places and headings knows his length and width, so he goes through a door facing it, backs out where he can't turn, and says so when there is no way. Code: `planner.py`, test: `python3 jetson-native/test_planner.py`.
-- **He never trains on his own guesses.** While no one uses him he guesses what he sees, searches the web for that name and trains on pictures whose own caption says it (Idle learning on the Training tab, `idle_learning.py`). The picture he guessed from is not saved or used. Training is kept only if he then answers more questions about held-out pictures correctly. This uses no big model and costs no tokens. What he trains on was said, rated or typed by a person, labelled by the big model you chose, or found on the web for a topic you asked for, with a caption that names it. The router trains on answers rated Good and on `training_sets_data/router.json`, not on its own past choices.
-- **Idle time:** whatever you queued comes first, and interrupts training that he began by himself; that goes on afterwards. Only with nothing queued he learns by himself: practice, the router and web training take turns, also across restarts, and one that has nothing to do passes its turn on. Practice is what he was taught and, every other time, moments of trained drives that he has not learned from yet (one training takes up to 24). For an object he looks first at what the detector does not recognize, then at the rest of the view, then at pictures from recorded drives. If he already answers the test questions about it right, he skips the training. *Idle learning: Off* stops all of it.
-- **Camera questions** get the live picture and the question, without old answers. Each answer's picture is kept (the last 200, in `~/ssd-weights/frames`), so Good and the fixes use the picture he answered about. Camera examples without a picture are not trained on.
-- **Camera training before this version** cut each lesson to the length of its system prompt, which removed the question and most of the picture. Those adapters are renamed to `*.off` in `~/ssd-weights/loras` at the first start.
-- **Motion sensor** (`gyro.py`): a GY-521 on pins 20 and 21 of the Mega, with Mega firmware 13. It tells how he turns when the laser scanner doesn't, also in the dark or while a camera stutters. After a start he must stand still for a few seconds, then it knows its zero, and it finds that again at every stop. How large its degrees are it learns from the laser scanner. Its accelerometer can't tell how far he went, but rolling wheels shake him: how much, at rest and driving, he learns by himself, and once the two are clearly apart it is one more witness that he moves. Under the map's settings a line says whether it works.
-- **Whether he moves** (`awareness.by_all`, `deep_ride.py`): the laser scanner, the RealSense, the cameras, the motion sensor and the wheels watch each other. The RealSense lays each picture of distances over an earlier one, about four times a second, so it needs no details and no light. A scanner that sees something that goes along with him, or a floor camera on bare concrete that sees only his own front edge, says that he stands; when the others agree that he moves, that one isn't used for a while, and what he missed is made up. Under the map's settings *Last drive* says how far each of them saw him go, and the file of the map holds the same second by second. He knows places by the RealSense's picture and the back camera; the floor camera is there so that he runs into nothing, and only gives the map its floor. When what the camera ahead and the back camera see isn't what the map shows from here, or is nearer or farther away, he looks for it on the whole map: if both say the same place, he puts himself there (`_seen_elsewhere`), also in the middle of the work on his map. The finished surfaces of a map (`whole.npz`) and the confirmed laser cubes (`cubes.npz`) are kept beside its photos, so a restart works nothing out twice; only the space right around him is measured fresh. The floor picture is drawn in the background (`_draw_floor`), so the page never waits for it to learn where he is.
-- **Wheelbase asleep:** left unused, the wheelbase may go idle, silent or answering without driving. With Mega firmware 12 it is then left alone and woken when someone drives or takes control; let the stick go once after that. *Wake wheelbase* on the Controls tab does it by hand. The wheelbase log shows both.
-- **Drive, from any tab:** the *Drive* button in the picture opens it over the whole page (the phone's Back closes it). The button with the four corners at the top puts the whole app in full screen, on any tab, until it is pressed again, with the stick, speed, arms and Stop over it. Held sideways, the stick is left of the picture and the arms are right of it. E-stop stays on top, and upright the tabs are at the bottom. The arrows in the corner open and close the full screen without the controls. *Hide controls*, turning the phone or leaving the full screen lets go of the stick.
-- **A page without contact** says so after 5 seconds and turns its drive buttons off. It loads itself again when the page on the robot is newer. In the background it gives its video connection back, because a browser allows only about six for all tabs.
-- **Closing the page** or losing Wi-Fi changes nothing: he keeps control, finishes what he was told to do and goes on taking voice commands.
-- **Taking it back:** move a stick, press Share, or press Release. An Xbox that connects or wakes up also takes control.
-- **Losing the Xbox** while the agent is driving does not stop the base.
-- **Arm motors:** hold the buttons under Drive. Up and down are the same for both arms. On the Xbox right stick, left/right is the left arm (left is up) and up/down is the right arm. *Arms up* and *Arms down* set how hard they run: for these buttons, chat, Robolink and, down only, the Xbox stick (Mega firmware 14, which keeps it without the TX1). Down is lower, because the weight of the arm helps. "Set your arm down speed to 30%" does the same. In chat, "raise" and "lower" mean what the arm does: the left arm goes up with stick left, the right arm with stick up. "Move your left arm left" or "right" follows the stick. They work without the wheelbase.
-- **What a message means (`meaning.py`):** when he couldn't do what he was told, the next message may ask for it again, in any words. His local model guesses, and he asks before he moves. The answer (go or cancel) is kept in `meanings.json` on the SSD, so words that a person has confirmed he understands at once the next time. Rated Bad, they are forgotten. A list learned from people, no training of the model. Test: `test_meaning.py`.
-- **The stick** under Drive works like the one on him: which way you push it and how far, all in between too. Let go and he stops. The arrow keys work when it is selected.
-- **Speed** is a control of its own, as on the wheelbase: the dial (0 to 14) says how fast he goes with the stick all the way out. It counts for this stick and when he drives himself, like LB and RB on the Xbox.
-- **Pulling to one side (`steering.py`):** unequal motors or something caught make him veer. While anybody drives, the stick is compared with how the cameras see him move, a second at a time. Settings, Driving and arms, says how much he pulls. Driving himself he steers against it, and in a plan that says straight he also holds the direction he began in, as far as the cameras show it. Backward only after they have seen that the stick turns him the same way there. The correction is at most 30% of the stick. Your own stick is never changed.
-- **Chat commands:** "drive forward", "turn left for 2 seconds", "back up slowly, then turn right", "move your wheels", "test your wheels", "raise your left arm", "lower both arms", "test your arms", "stop", "emergency stop". These run at once, without the language model. A step lasts 1 second unless you say otherwise, at most 10, and a plan at most 30. "stop" ends a plan at any point.
-- **Speed in chat:** two things decide how fast he drives, as on his joystick. "At 40%", "with 40% stick", "half speed" and "full speed" say how far the stick is pushed: that part of the top speed that the Speed slider allows. "At speed 3" uses another speed setting, 0 to 14, for that step only: "turn right at 25% at speed 0". "Set your speed to 8", "faster" and "slower" move the slider itself. Without any of that ("move forward 2 seconds"), or with "slowly", he creeps at speed setting 0, whatever the slider says; "very slowly" is ultra creep. For arms a percentage is motor power.
-- **Curves in chat:** "drive forward bearing left", "veer right", and "with 50% stick" or "half stick".
-- **Other wording** ("scoot ahead a touch") goes to the local model. It shows how it read the request and waits for "go".
-- **Until he sees something (`seek.py`):** "turn right until you see a motorcycle", "drive forward until you see a person", "drive forward and stop when you see a chair", "look for a dog". He watches with the object detector, so it must be one of its 80 kinds of things or one you taught it; anything else he refuses. He stops when it appears, looks again while standing, turns to face it and says so in the chat. He gives up after one full turn, after 20 seconds of driving, or where something is in the way. "Stop" and everything else that ends a plan ends this too.
-- **Not supported yet:** distances, angles and other conditions ("if the path is clear"). It says so and does not move.
-- **While the agent moves the robot by itself** (chat commands), the trainer saves its progress and exits, which frees its CPU and RAM, and the object detector and idle learning are paused. Training continues from its last finished step. This lasts until 15 seconds after its last movement, or as soon as a person takes over. The camera stream and llama-server keep running. Driving with the Xbox, the built-in joystick or the web controls does not affect training.
-- **Interrupting the agent:** using any web drive or arm button, or Stop, while the agent is moving ends its plan and gives you control. It refuses motion commands until you press Resume, say "resume", or hand over again with **Take control** or Share. The old plan does not continue. Typing "stop" in chat only ends the plan. What is typed in chat counts as said to him, without his name. A message that begins with "stop" stops him first, then he does the rest: "stop, turn left", "stop and tell me what you see".
-- **Choosing the camera:** pick it under **Settings**. USB cameras can be plugged in while the agent runs. The choice is kept over restarts and in another USB port. If the chosen camera is missing he has no picture until it is back or you choose another; he does not switch by himself. The microphone is separate from this choice.
+The autostart service also gives his user access to the Mega, microphone and camera, hands back files that belong to root, waits for the SSD, and lets **Restart TX1** and **Shut down TX1** work without a password. It keeps the environment variables listed [below](#settings-by-environment-variable) that were set when it was made. Starting does not take control of the base.
 
-- **Recording your driving:** while a person drives with the Xbox, the built-in joystick or the web controls, camera frames and commands are saved 5 times a second under `~/ssd-weights/driving`. The agent's own motion is not recorded. Nothing is trained on by itself: open the **Training** page, tap a picture to play the drive, then **Queue for training** or **Delete**. Drives with less than 5 minutes between them are one package; *Show parts* opens the pieces. Each package is one low-priority `drive_learn` job on a separate `driving` index: camera view in, next move out. Taking it out of the queue puts it back with the new drives. With each of these goes what every other sensor says: the front and back camera (`-front.jpg`, `-back.jpg`, in every other row), what the laser scanner and the depth camera measure around him (`scan`, `deep`: cm to the nearest thing in 36 directions, the first straight ahead, then to the right, 0 is nothing), how fast he turns and whether he feels that he rolls (`spin`, `rolls`), and where he is by all of them together (`odo`), with what of that was really measured (`saw`). Tap a drive's picture to see all of it.
-- **Training queue** (Training page): everything he will train on, in order: answers put right, Learn topics, camera photos, driving, idle learning. The arrows change the order and *Remove* takes a job out; the one that runs can only be canceled. The order survives a restart. Test: `python3 jetson-native/test_queue_order.py`.
-- **Recordings on the disk:** When the recordings reach 12 GB (`ROBOT_RECORD_MAX_MB`), the oldest are deleted, trained ones first; queued ones are kept. The checkbox in Settings, Driving and arms, turns recording off. Nothing uses the `driving` index to drive yet.
-- Nothing checks for obstacles.
+First in **Settings**: **Sleep**, **Restart robot** (his software and the Mega, the TX1 stays on), **Restart TX1**, **Shut down TX1**. Shut down before you cut the power. **Exit** in the top bar ends the agent.
 
-| Variable | Default | Meaning |
+### Updates
+
+He looks on GitHub when he starts, when somebody opens the page or comes back to it, and every half hour. A blue dot on **Settings** means there is something new; he installs nothing by himself. Under **Settings, Software**:
+
+- **Check for updates** shows what is new. **Update and restart** stops him, pulls, runs the setup scripts you ticked and starts him again, with the progress on the page. If only the page, tests, documentation or files of the robot base changed, it is **Update without a restart**.
+- A version that can't be loaded, or stops with an error in its first minute, is replaced by the one before. Files you changed on the robot are never overwritten.
+- **Version of his software** and **Version of the robot base** choose the branch of each repository, `main` or another one to try something. The boards keep their firmware until you flash them.
+- **Mega firmware** and **Xbox receiver firmware** (while the ESP32 is plugged into the TX1; unplug the laser scanner first, the script may take its adapter for the ESP32) are compiled and flashed from there, with `arduino-cli`. If compiling fails, the board keeps what it has. Afterwards the wheelbase may have to be unplugged and plugged back in.
+- Setup scripts that need `sudo` only run from there if it asks for no password; else the page shows the command. Only the fixed list `SCRIPTS` in `update.py` can run.
+
+Anybody on the same network can open the page and press its buttons.
+
+## His page
+
+`http://<name>.local:8888` or his address. Tabs: **Chat**, **Map**, **Training**, **People**, **Music**, **Settings**. The top bar is there on every tab: **E-STOP**, **Take control** (which reads **Release** while he has control), **Sim**, **Help** (what he can be told), full screen (the button with four corners), **Exit**.
+
+- **The picture** shows one of his cameras, **Front**, **Floor** or **Back**, or **Map**. The arrows in its corner make it fill the page.
+- **Drive** in the picture opens the controls over it, from any tab, in full screen: stick, speed, arms, **Stop**, **Clear E-stop**, **Resume**, **Reconnect**. Held sideways, the stick is left and the arms are right of the picture. *Hide controls*, turning the phone or leaving full screen lets go of the stick. The phone's Back closes it.
+- **Full screen** by the button at the top holds for the whole app until you press it again. The browser shows a notice when full screen begins, which no page can prevent.
+- **Second picture:** beside the Front or Back camera, on the Map tab and in full screen: what that camera should see by his map (*+ Expected*), *+ Floor camera*, *+ Map*, or *One picture*. Held sideways also *Map in the corner*.
+- **+ Cam** appears when a camera is plugged in that does nothing yet.
+- Closing the page or losing Wi-Fi: he keeps control, finishes what he was told and listens to voice commands. A page without contact says so and turns its drive buttons off. In the background it gives its video connection back.
+
+## Control and stopping
+
+Who moves the base is decided in the Mega: built-in joystick first, then the Xbox, then the TX1.
+
+- **Giving him control:** **Take control**, "Twisty, take control", or Share on the Xbox. It fails if the Xbox or the joystick was used in the last 2 seconds. With no Xbox connected, a spoken drive or arm command takes control by itself. The control phrase can be changed under Settings, Voice; "take control" always works.
+- **Taking it back:** move a stick, press Share or **Release**, or say "release control". An Xbox that connects or wakes up takes control, too. Losing the Xbox while he drives does not stop the base.
+- **Interrupting:** any drive or arm button on the page, or **Stop**, ends his plan. He refuses to move until **Resume**, "resume", or control is handed over again. The old plan does not go on.
+
+**Stopping by voice: only "Twisty stop" and "emergency stop".**
+
+| | |
+| --- | --- |
+| "Twisty, stop" | "stop" right after his name. Works before the sentence is over, whoever drives. If the joystick or the Xbox moves him, it latches the E-stop, because nothing else ends their commands. **Stop** on the page does the same |
+| "emergency stop" | latches the E-stop. Needs no name. Works in chat mode, asleep and while he speaks |
+| typed "stop ..." | whatever is typed counts as said to him. A message that begins with "stop" stops him first, then he does the rest: "stop, turn left" |
+| **E-STOP** | reports failure unless the Mega confirms it |
+
+**Clearing an E-stop:** **Clear E-stop** under Drive, or "Twisty, all clear" or "take control" while no Xbox is connected. The sticks must be centered. Guide on the Xbox latches one and clears any. One that Guide set needs Guide again while an Xbox is connected. "Emergency stop" never clears it, nor does a drive command.
+
+**Wheelbase asleep:** left unused it may go idle. With Mega firmware 12 it is left alone then, and woken when somebody drives or takes control; let the stick go once after that. *Wake wheelbase* is under Settings, *He doesn't respond?*, with the wheelbase log.
+
+**Xbox controller:** the ESP32 is paired with one controller and connects to no other. To pair another, hold View and Menu on the present one for 5 seconds, then the pair button on the new one. If the present one is lost, plug the ESP32 into the TX1 and press *Pair a different controller* (Settings, Xbox controller).
+
+## Driving
+
+**When a person drives, the stick goes to the wheels as it is.** No speed control and no correction lies in between, whether it comes from the page, the Xbox or the joystick.
+
+- **Two things decide the speed**, as on the wheelbase: how far the stick is pushed, and the speed setting (0 to 14). 0 is his slowest, not standing still.
+- *Stick 0–100%*, *0–50%* or *0–25%* on the page is what the wheels get with the stick all the way out. Each phone or computer remembers its own.
+- **Arms** (`arms.json`): *Arms up* and *Arms down* under Settings, Driving and arms, say how hard they run, 50% and 30% at first. Down is lower because the weight helps. They hold for the buttons, chat and Robolink, and down also for the Xbox stick (firmware 14, which keeps it without the TX1). On the Xbox right stick, left and right is the left arm (left is up), up and down the right arm. They work without the wheelbase.
+
+**Creep** (`creep.py`) is what he uses for commands without a speed, "slowly", "until you see ..." and going to a place; **ultra creep** for "very slowly" and once around. Both run at speed setting 0. Until something else is found or set, ultra creep is 25% stick and creep 35%. Under Settings, *Driving and arms*, *Creep speeds* there are six fields to set by hand (forward, backward and turning), which count more than what he finds, and *Let him find them*: as long as the picture stands still for 2 seconds he pushes the stick a little more, without letting go, because at a stop his brake closes. That gives ultra creep. Then he goes on pushing, to find how fast he may turn with his pictures still clear: creep.
+
+**Pulling to one side** (`steering.py`): the stick is compared with how he really moves. When he drives himself he steers against it, by 30% of the stick at most.
+
+**What he does by himself when told to move:** a plain command ("drive forward") checks no obstacles. "Until you see ..." and going to a place do.
+
+## Commands
+
+The **?** beside the chat box, or **Help** at the top, lists every hardwired command by category. The list is `HELP` in `robot_language.py`, and `test_commands.py` checks that each phrase does what it says. They run at once, without the language model, spoken or typed.
+
+- A step lasts 1 second unless you say otherwise, at most 10; a plan at most 30. Steps are joined with "then".
+- "At 40%", "half speed" is the stick. "At speed 3" is the setting, for that step. "Set your speed to 8", "faster", "slower" change the setting itself. For arms a percentage is motor power.
+- **Until he sees something** (`seek.py`): "turn right until you see a motorcycle", "look for a dog". The detector decides, so it must be one of its 80 kinds or one you taught it. He looks again while standing before he believes it, and gives up after one full turn or 45 seconds of turning, after 20 seconds of driving, or where something is in the way.
+- **Other wording** goes to the local model, which may only answer with phrases that he knows. He says how he understood it and waits for "go", 30 seconds.
+- **What a message means** (`meaning.py`): when he couldn't do what he was told, the next message may ask for it again in any words. The model guesses, he asks, and what a person confirmed is kept in `meanings.json`.
+- **Not supported:** distances, angles and conditions other than seeing something. He says so and does not move.
+- **Your own commands:** at the end of the list. A phrase that stands for driving, arm and speed commands. It can't replace a built-in one or contain a word for stopping. Kept in `commands.json`.
+- While he is thinking, *Cancel* and *Edit* under a message, "never mind" or "no, I meant turn left" take it back.
+- "Restart", "reboot" and "shut down" wait 6 seconds for a "cancel".
+
+"Follow me" and bringing things to somebody are only a plan: [docs/follow-and-deliver.md](../docs/follow-and-deliver.md).
+
+## Cameras and sensors
+
+Settings, **Cameras and sensors**. USB devices go by what they are (maker, model, serial number), not by their port.
+
+| | |
+| --- | --- |
+| **Front** | looks ahead. An Intel RealSense D435: color, and how far away everything is |
+| **Floor** | looks at the floor before him, so that he runs into nothing. A Logitech C270 |
+| **Back** | the camera on the TX1's own board (OV5693) |
+| Laser scanner | Slamtec RPLIDAR A2M8, about 10 turns a second, on the rear cover |
+| Motion sensor | GY-521 (MPU-6050) on pins 20 and 21 of the Mega |
+| Sound | a USB speakerphone or speaker, and any USB microphone |
+
+In the code the floor camera is the main one, `front`; the one that looks ahead is `up`, the *Second front camera*; the one behind is `back`. With only one camera in front, that one is called Front. Any of them may be missing.
+
+- **Place them on him** (`sensors.py`) shows him from the side, above and behind. Drag each camera, the scanner or the speakerphone to where it sits and its ring to where it points, or type inches and degrees. If two cameras are mixed up, choose the other one under *Which camera it is*. Nothing changes until you save. When a camera itself was moved, start a new map.
+- **How wide a camera sees** is taken from what is known of it unless typed or measured from his photos: a RealSense is asked for its factory calibration, the C270 is taken as 42.8°, the board's camera as 68.4°.
+- **RealSense** (`depth.py`): 0.25 to 4 m, about five times a second, through the camera driver of Linux, without Intel's library. From the floor he works out how high it sits and how it is tilted, and uses no distances until then. A USB 3 port gives a finer picture.
+- **Laser scanner** (`lidar.py`): a point counts only if the turn before hit the same spot. With several USB adapters of its kind set `LIDAR_PORT`. If it sits tipped it sees the floor on one side as a line that goes along with him; he finds the angle while he turns (`scans.Floor`) and leaves the floor out, or you type it. What turns along with him, like a trailer, is left out.
+- **Motion sensor** (`gyro.py`): how he turns, also in the dark. After a start he must stand still for a few seconds. It can't tell how far he went, but it feels whether the wheels roll.
+- **Tow post:** tick it, or say "your tow post is on", and he keeps room for it.
+
+## How he knows where he is
+
+He has no sensors on the wheels.
+
+- **Together** (`fusion.py`): an extended Kalman filter over what the wheels are told, the laser scanner, the depth camera, the floor and back camera and the motion sensor. Each counts by how exact it is, late pictures go in at the moment they were taken, and it finds out how strong his wheels really are. It places him on the map and never changes what the wheels are told.
+- **They watch each other** (`awareness.by_all`): whoever says that he stands while he is told to drive must have shown before that it sees him move. A scanner that follows the floor, or a floor camera on bare concrete, is left out for a while.
+- **Each by itself:** `scans.py` lays one turn of the scanner over another, `deep_ride.py` does so with pictures of distances, `eyes.py` follows points in the camera pictures, `gyro.py` feels the turn, `motion.py` learns what the stick does at each speed setting and how long the brake takes to open.
+- **On the map** (`stitch.py`, `awareness.py`): landmarks and scans of kept photos put him right. If what the cameras see fits somewhere else on the map, he puts himself there; two photos must agree, from different cameras or places. If he doesn't know where he is he adds nothing. After a start at an unknown place the page asks whether it is the same spot, another one, or a new map.
+- **By hand:** tap his name on the map, *Move him by hand*, drag and turn, *Put him here*. Dragging alone does nothing.
+
+After each drive the log has a line beginning with "a drive:", with what each sensor measured. *How exact it is* on the Map tab has the last drive and who counts at the moment.
+
+## His map
+
+The **Map** tab. Only a person begins, opens, joins and deletes maps. When a place looks like one on another map, he asks. Everything about a map is saved, so a restart works nothing out twice.
+
+**Making one:** *New map*, then **Take photos all around**, or "Twisty, look around" (`around.py`). He needs control and room to turn. He turns once around in ultra creep without stopping, takes pictures with every camera, and puts the sharpest in every 8 degrees on the map. He ends when he sees again what he saw at first, when something is too close, or when he can't tell for 25 seconds whether he turns. Do it at a few places and drive him from one to the next: while anybody drives him with *Mapping* on, he keeps photos, too.
+
+**What it shows** (*What the map shows*):
+
+| | |
+| --- | --- |
+| Photos in 3D | each photo with its shape (`relief.py`), from the depth camera, landmarks and the floor; a small network, MiDaS, fills in the rest. For looking at |
+| Green tiles | floor that his cameras see as free, right around him (`near.py`, up to 4 m, forgotten after some minutes) |
+| Orange cubes | what was measured to stand there, anywhere on the map, in squares of 10 cm (`solid.py`). This is what he drives around |
+| Red cubes | what the laser scanner hits now; darker ones were hit from at least three places (`votes.py`) and are only for looking at |
+| Boxes | things with a name |
+| *All cubes* | turns the three kinds of cubes on or off together |
+
+Drag to look around, pinch to zoom. *Follow*, *Above* and *Cameras* are above it, *Cameras* being what each one should see by the map.
+
+**Putting photos together:**
+
+- By himself while he moves and stands (`stitch.py`, `spots.py`, `level.py`): photos that show the same are linked, all links are fitted with the least contradiction, full turns teach him how the cameras sit. Photos whose place isn't known are kept but not drawn.
+- **Put the photos together** (`rebuild.py`): works out from up to 240 photos alone where each was taken and how the lenses see, with COLMAP. Fetched once, 310 MB, into `~/ssd-weights/rebuild_engine`. No API.
+- **Ask ... to re-stitch** (`restitch.py`): an API says which of up to 24 photos show the same spots. He measures each himself and uses only what holds.
+- *Put it back as it was* undoes both of them.
+
+**Things on the map** (`awareness.py`): the detector adds them for free. *Ask ... to look around* shows an API the camera pictures of this moment, *Name everything on this map (API)* the photos of the whole map, 24 in a request, each only once (`name_map.py`). An API gives names only; where a thing stands is measured. Things named once are known again by their details (`sight.py`). What you say counts more than what he sees: "the couch is 6 feet away", "that's not a table, it's a desk", "there is no chair".
+
+*Save the photos of this map as a file* gives a zip with the photos, for working on the stitching. It shows whoever is on them.
+
+The file in which robots exchange maps (`.rmap`) is described at the top of `maps.py`.
+
+## Going to a place
+
+Tap the floor on his map, or a thing and *Go there*, or say "go to the couch". He shows the way and drives it when you press **Go** or say "go" (`drive_to.py`).
+
+- **The way** (`planner.py`): an A* search over places and headings that knows how long and wide he is.
+- **On the way** he looks ten times a second whether any part of him, also his tail in a turn, would come too close to what is on the map, close to him, or seen by the laser. He goes slowly where nobody has seen the floor, looks for another way when something is in it, and gives up after a few.
+- **Speed** (`pid.py`): keeps him at the speed that was asked for, going and turning apart. Only here, never when a person drives.
+- He stops by himself when nothing measures how he moves, when he gets nowhere, or when he doesn't know where he is.
+- He can miss glass, plain walls, what is lower or higher than his sensors look, and people who step in front of him. No sensor looks for stairs or edges. Stay near.
+
+## Simulator
+
+**Sim** in the top bar, address `/sim/`: his normal page for a made-up Twisty in a made-up room or in one of his maps. `sim_mode.py` starts his own software a second time, and `virtual.py` gives it made-up cameras, laser scanner, motion sensor, wheelbase and detector. One person can drive the real robot while another uses the simulator: which one a command is for is in its address, and it never falls through to the real one. It has maps and chats of its own (`~/ssd-weights/sim`), trains nothing and asks no API. *The simulated world* on the Map tab chooses where he is and shows how far off he believes to be. It ends ten minutes after the last use.
+
+## Hearing
+
+Offline, with Vosk (`speech.py`). Without a USB microphone it is off.
+
+- "Twisty, drive forward", or "Twisty", then the rest within 8 seconds. His name may be anywhere in the sentence, and words that sound like it count. The wake word is under Settings, Voice.
+- **Better hearing** (`hearing.py`, `hear.c`), *Get it* under Settings, Voice: a better model writes down each finished sentence, Vosk then only listens for his name, commands and stops. 325 MB to download, 100 MB stay.
+- **Listens with** chooses the microphone. If the chosen one is unplugged he uses another until it is back.
+- **Chat mode:** "Twisty, chat mode". He answers without his name in front, until "chat mode off", 5 quiet minutes, sleep or a restart. Driving, control, switching off and learning still need his name. Training stands back meanwhile.
+- What he heard appears in the chat. *Heard right*, *Fix* and *Don't train on this* are under it. When he misheard his name, tap "I said Twisty". *Check before sending* lets it wait in the text box.
+- **Sleep** (`rest.py`): "Twisty, go to sleep". Cameras off, detector and nets out of memory, control given up; he trains and listens for "Twisty, wake up". Driving him or writing to him wakes him, too.
+- Audio is never saved. Sentences meant for him are in `speech_log.jsonl`.
+
+`python3 jetson-native/check_speech.py` checks microphone and recognition; stop the agent first.
+
+## Voice and music
+
+**Voice** (`voice.py`, `melody.py`): offline with Piper. *Get this voice* under Settings, Voice, about 100 MB. Six voices of British men, manner calm, upbeat or happy, and pitch, rise and fall, pace.
+
+- He says answers to what was spoken, and what he tells by himself. Answers to typed messages only when switched on. Long answers are cut; the rest is in the chat. He greets when he has started or woken up.
+- While he speaks only "emergency stop", "Twisty stop" and his name count, and each silences him. He never says a sentence that would work as one of the stops.
+- After he asked for a name, an answer counts for 10 seconds without the wake word.
+- Voices: Northern from [OpenSLR 83](http://www.openslr.org/83/), Southern, Midlands and Surrey from [VCTK](https://datashare.ed.ac.uk/handle/10283/3443), Alan from Mycroft, which is for private use only.
+
+**Music** (`music.py`), the Music tab: upload songs, add a link that leads straight to the sound, queue, playlists, and one intro song ("Twisty, play your intro song"). The first song fetches ffmpeg, 25 MB. It pauses when he speaks or hears his name, a stop ends it, and it is quieter while he drives by himself. YouTube, Spotify and the like don't let other programs play their music, so their links are refused.
+
+## People
+
+The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebody has given a name, with all his cameras, and learns only from what a person said or added. When he sees somebody new he asks in the chat, with the picture; answer there, or say "Twisty, my name is ...". A blue dot on the tab says that faces wait for a name: at most 16, up to 30 days. While he drives by himself he looks for none. Everything stays on the TX1, in `~/ssd-weights/faces`; the recognition model (37 MB) is fetched once.
+
+## Learning
+
+**He never trains on his own guesses.** What he trains on was said, rated or typed by a person, given by an API you asked, or found on the web with a caption that names it. The router (which chooses the index for a message) learns from its corrections, answers rated Good and `training_sets_data/router.json`.
+
+**Weight indices** (`weight_index.py`, `experts.py`): small sets of trained weights (LoRA) beside the local model, one for each skill. The Training tab lists them with weights, lessons, hours and tests.
+
+- *Add an index*: name, what it is for, things you would say, and whether he has to look at something. *Add a lesson*: a question and its right answer, with a picture if it needs one. Until there are weights he goes by the lessons as examples.
+- *Reset* sets the weights aside, he learns again from the same lessons. *Delete* takes the lessons as well, and the index itself unless the software needs it. Files stay on the SSD, renamed to end in `.off`.
+- Once an hour, while idle, similar indices that he made by himself are merged, and those unused for 14 days with next to nothing in them are put away (`AGENT_INDEX_PRUNE_DAYS`).
+- One lesson in eight is never trained on, except what a person or an API taught him. The trainer stops when those get worse. A training that did harm is refused, and the next one is gentler or gets more room.
+- **First learn, then judge:** 100 hours (adjustable; the router 1) before any training can be thrown out. Driving is kept until he has once done better than guessing.
+
+**The queue** comes first, in the order you give it: corrections, topics, camera pictures, drives. It survives a restart. Training stops while he moves by himself and until 15 seconds after, and in chat mode; a person who drives him doesn't stop it. Every list on the tab has a button that clears it.
+
+**With nothing queued** these take turns, also across restarts. *Idle learning: Off* on the Training tab stops all of them, and the exam.
+
+- **Practice** (`practice.py`): what he was taught, until he knows it; every other time, moments of trained drives he has not learned from yet.
+- **The router**, only from what it gets wrong.
+- **The web** (`idle_learning.py`, `web_trainer.py`): he guesses what he sees, looks that name up at Wikipedia, Wikimedia and DuckDuckGo, and trains on pictures whose own caption says it. His own picture is not sent or used. Kept only if he does better on pictures that were held out.
+- **Better ways to train** (`methods.py`), once a day: the same lessons learned in up to three ways. A clear winner after at least 3 trials is used from then on, and undone if the exam gets worse.
+
+**Good and Bad:** Good makes a lesson of an answer, Bad takes it out. Under a bad one: type the right answer, *Correct this answer (API)* for one right answer, or *Make a training set (API)* for several lessons to train on next.
+
+**Pictures from his camera** (`camera_set.py`): up to 30 pictures while you move him around; the API you chose describes them and checks each description, and every fifth is only for testing. *Photos to review* are things he wasn't sure about; what you say teaches the detector, too (`custom_classes.py`).
+
+**Measuring it:** `judge.py` compares before and after on questions he never trained on, by how likely he finds each answer, and says better or worse only if chance is an unlikely reason. **Is he getting better?** (`exam.py`) is a fixed exam in five parts, while he is idle, at most every 20 hours, or with *Test him now*. **Time spent learning** (`study_log.py`) shows the hours by category, subject and topic; pale bars were thrown away.
+
+**The trainer** (`lora/tx1_lora_train.cpp`, `lora_trainer.py`) runs on the CPU, trains the top 8 layers, and remembers what the lower ones make of each lesson in `training/frozen` (up to 3 GB). After an update that changes it, tick *Trainer (rebuild)*.
+
+What he knows about himself is `training_sets_data/about_twisty.json`; raise `VERSION` in `training_sets.py` after changing it.
+
+## Learning to drive
+
+**Recording** (`drive_recorder.py`): while a person drives, five times a second: the pictures of all cameras, what the laser scanner and the depth camera measure in 36 directions, how fast he turns, whether he rolls, where he is, and the stick. His own motion is not recorded. Kept in `~/ssd-weights/driving`, up to 12 GB, then the oldest go, trained ones first. *Record my driving* is under Settings, Driving and arms.
+
+**New drives** on the Training tab: tap a picture to play one, then *Queue for training* or *Delete*. Nothing is trained on before that. Drives with less than 5 minutes between them are one package. You can say what happened in a drive or at a moment of it. One drive in four is kept for testing.
+
+Two models learn the same question: from here, with what every sensor says, he has to be *there* in 3 seconds, so how is the stick pushed? *There* is where he really was 3 seconds later, as his sensors measured it.
+
+- **The big one**, the index `driving` of the local model: which of eight ways the stick is pushed, and how far.
+- **The small one, his reflexes** (`goals.py`): the stick itself, in milliseconds. It learns while nobody drives. Each sensor is taken away now and then, so that he copes when one fails. It also practices in made-up rooms (`sim_drives.py`); real drives decide whether that helps, and only they are the test.
+
+**He does not drive by either of them yet.** *Show what he would do* (Settings, Driving and arms) shows their answers while you drive. **How well he drives** has the tests, and *Reset driving*: weights and lessons are set aside and all drives are new again.
+
+## APIs
+
+He never asks one by himself. A request leaves only inside `api_use.asked("what for")`, which only code behind a button marked API, or a typed `/api`, `/grok`, `/claude`, `/openai`, `/gemini`, `/openrouter` or `/base44` may open. Every request is written to `api_use.json` before it goes, and is listed under Settings, *AI and API keys*, where the keys are, too. `test_api_use.py` fails if a new place opens that door.
+
+An answer teaches him: it becomes a lesson of its index, is used as an example at once and trained on later. The same thing is not asked twice.
+
+## Robolink, Wi-Fi, sharing maps
+
+**Robolink** (`robolink.py`): Settings, Robolink: the address of the app, his name, his password. From then on he connects whenever he starts. The first person who opens him there with the password owns him. Video, driving, his position and his whole page go through a Cloudflare quick tunnel that he opens outward, and only a pass signed by the app gets in. Without the tunnel commands still come through the app, but no video. The same rules hold as on his page, and he stops 0.6 seconds after the last sign that a button is held. In a mission he takes the spots that the app gives him and drives there; without the app he stops after 15 seconds. If Cloudflare refuses an address (error 429), he waits 5 to 30 minutes.
+
+**Wi-Fi** (`wifi.py`): Settings, Wi-Fi: add, change, forget or connect networks. Saved keys are never shown. If a change fails he goes back to the network before. The card also says how to reach him by name, `http://<name>.local:8888` and `ssh <user>@<name>.local`. That is his name under Robolink, and follows it at the next *Restart TX1*.
+
+**Sharing maps** (`map_share.py`): off until switched on under Settings, Robolink. Landmarks, points, names of things and the floor from above go to the app and to your other robots; photos stay on him. *Ask the app's AI where he is* sends one photo, each time you press it.
+
+## When something goes wrong
+
+Settings, *When something goes wrong*:
+
+- **The last note** (`alive.py`): once a minute he writes down Wi-Fi, address, Robolink, camera, load and memory. After a hard switch-off the page shows the last one. *Download his log* gives that and the end of `agent.log`. It can hold what was said to him.
+- **Memory and drives** (`memory_use.py`, `drives.py`): how full the drives are, what runs, and what he doesn't need, such as the desktop. What you tick is off from the next restart of the TX1. The desktop comes back by itself if he has no network then.
+- **Terminal** (`terminal.py`): a command line like SSH, with the TX1's own password. Not through Robolink, closed for ten minutes after five wrong passwords. Text only, no `nano` or `top`.
+
+**Internal disk full:** `sudo python3 jetson-native/move_to_ssd.py` shows which big folders can move to the SSD, `--go` copies them and switches over but deletes nothing, `--check` tests all links again, `--finish` (after a restart) deletes the originals and refuses if a link is broken, `--undo` puts them back. Paths stay the same. Stop the agent first.
+
+## Settings by environment variable
+
+| Variable | Default | |
 | --- | --- | --- |
-| `ROBOT_BASE` | 1 | 0 disables the robot base |
-| `ROBOT_PORT` | found automatically | needed if the Mega is a `ttyUSB` device |
-| `ROBOT_MAX_SPEED` | 100 | percent used for a full-speed agent command |
-| `ROBOT_TRAIN_HOLD` | 15 | seconds training stays on hold after the last movement |
-| `ROBOT_RECORD` | 1 | 0 turns recording off |
-| `ROBOT_RECORD_MAX_MB` | 12000 | size limit for recordings, oldest deleted first |
-| `ROBOT_LESSONS` | 24 | camera frames used per training job |
-| `ROBOT_DIAL` | 0 | agent speed dial at startup, at most 14 |
+| `AGENT_WEIGHTS_ROOT` * | `~/ssd-weights` | his data folder |
+| `AGENT_PORT` * | 8888 | port of his page |
+| `ROBOT_BASE` | 1 | 0: no robot base |
+| `ROBOT_PORT` * | found | needed if the Mega is a `ttyUSB` device |
+| `ROBOT_BASE_REPO` * | next to this one | where robot-base-controller is |
+| `ROBOT_MAX_SPEED` * | 100 | percent of the stick for a full-speed command |
+| `ROBOT_DIAL` * | 0 | speed setting at the start, at most 14 |
+| `ROBOT_TRAIN_HOLD` | 15 | seconds that training waits after his last movement |
+| `ROBOT_RECORD` * | 1 | 0: no recording of drives |
+| `ROBOT_RECORD_MAX_MB` | 12000 | room for recordings |
+| `ROBOT_LESSONS` | 24 | moments of drives in one training |
+| `LIDAR_PORT` * | found | port of the laser scanner |
+| `AGENT_SPEECH` | 1 | 0: no speech to text |
+| `AGENT_MIC`, `AGENT_SPEAKER` | found | an ALSA device such as `plughw:2,0` |
+| `AGENT_TRAIN_CACHE_DISK_MB` | 3000 | what the trainer may remember on the SSD |
+| `AGENT_LORA_LAYERS` | 8 | how many of the top layers are trained |
+| `LLAMA_CTX` | 4096 | context of the local model |
+| `LLAMA_SERVER` * | `/usr/local/bin/llama-server` | |
 
-Starting the agent opens the port, which resets the Mega. Xbox control pauses for about 2 seconds.
+Those with * are kept by `run.sh autostart on`.
 
-Test without hardware: `python3 jetson-native/test_robot_service.py`
+## For developers
 
-## His voice
+**Rules that the code relies on**
 
-With a USB speaker or speakerphone he says his answers out loud (`voice.py`, `melody.py`), offline on the CPU, with [Piper](https://github.com/rhasspy/piper). Press *Get this voice* once under Settings, Voice: about 100 MB onto the SSD, no password, nothing in the system is changed. Piper needs a newer C library than Ubuntu 18.04 has, so a private copy lies next to it that only Piper uses.
+- Python 3.6 and OpenCV 4.1.1, numpy, no scipy. 4 GB of memory for everything.
+- `web_ui.html` is the whole page, one file, plain ES5, read from disk for every visit.
+- Opening the Mega's port resets it. `robot_service.py` owns it, through `robot_base.py`.
+- An update restarts him unless only `web_ui.html`, `*.md` or `test_*.py` changed (`update.page_only`).
+- He follows the branch chosen in Settings. New work goes to a test branch, is tried on him, and is merged into `main` then.
 
-- He says answers to what was spoken to him, and what he tells by himself: how a movement ended, or a question to somebody he doesn't know. Answers to typed messages only when that is switched on. Long answers end after a few sentences; the rest is in the chat. Asleep, he only answers.
-- Six British voices of men. *Manner* is calm, upbeat or happy, and *Pitch*, *Rise and fall* and *Pace* change it bit by bit.
-- **He hears himself.** While he speaks, only "emergency stop", "Twisty stop" and his name count, and each of them silences him ("Twisty, be quiet" too). He never says a sentence that would work as one of the two stops. While he moves he says one sentence at most.
-- A speakerphone that removes its own sound from the microphone matters: where he hears himself about as loud as you, he can miss a stop that is called over his voice. The button and the Xbox always work.
-- After "What is your name?" an answer like "my name is Eric" counts for 10 seconds without the wake word.
-- Voices: Northern from [OpenSLR 83](http://www.openslr.org/83/) (CC BY-SA 4.0), Southern, Midlands and Surrey from [VCTK](https://datashare.ed.ac.uk/handle/10283/3443) (CC BY 4.0), Alan from Mycroft (not for commercial use).
-- **Listens with** (Settings, Voice) chooses the microphone when there is more than one, for example the one in the camera in place of the speakerphone's. While the chosen one is unplugged he uses another.
-- `AGENT_SPEAKER=plughw:2,0` picks a device. Tests: `test_voice.py`, `test_melody.py`
+**Where things are**
 
-## Music
+| | |
+| --- | --- |
+| Server and page | `agent_server.py`, `web_ui.html`, `robolink.py`, `sim_mode.py`, `update.py`, `run.sh`, `start_agent.sh` |
+| Language | `robot_language.py` (commands), `agent_router.py` (index and answer), `local_agent.py`, `meaning.py`, `conversation_store.py`, `chat_turns.py`, `api_use.py` |
+| Base | `external/overlay/opt/agent/hardware/robot_base.py` (the USB packets), `robot_service.py`, `motion_priority.py`, `steering.py`, `creep.py`, `pid.py`, `xbox_link.py`, `usb_ports.py` |
+| Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `sensors.py`, `simulator.py` (his measurements) |
+| Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |
+| Map | `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
+| Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py` |
+| Sound | `speech.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `rest.py` |
+| Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
+| Learning to drive | `drive_recorder.py`, `goals.py`, `reactions.py`, `sim_drives.py` |
 
-The **Music** tab plays songs through his USB speaker (`music.py`): upload music files, add a link that leads straight to the sound (internet radio, an MP3 file), queue them, put them in playlists, and mark one as his intro song. "Twisty, play your intro song" plays that one. With the first song he downloads a player once (ffmpeg, 25 MB, checked against its checksum). Songs are kept in `~/ssd-weights/music`.
+Each of them says at its top what it does. `agent_gui*.py`, `camera_gui*.py`, `camera_chat*.py`, `agent_core.py`, `robot_chat.py`, `light_detect.py`, `local_vision.py`, `real_local_detect.py`, `ask_grok_adapter.py` and the `*deepstream*` files are earlier experiments that nothing here uses.
 
-- The music lets go of the speaker while he speaks and goes on afterwards. When he hears his name it pauses until he has answered. "Twisty stop", "emergency stop" and a typed "stop" end it. While he drives by himself it is quieter, because he has to hear a stop: loud music next to the microphone makes that harder, so don't rely on your voice then.
-- While music plays, nothing else that the microphone hears counts as somebody talking to him.
-- YouTube, Spotify and the like don't let other programs play their music, so their links are refused.
+**Data folder** (`~/ssd-weights`): `index.json`, `datasets/`, `loras/` and `training/` (what he learned), `maps/` and the map in use beside it (`awareness.json`, `stitch/`, `relief/`, `sight.json`), `driving/`, `faces/`, `conversations/`, `frames/` (pictures of the last 200 answers), `models/`, `music/`, and one small `.json` for most settings. API keys are in `~/.config/agent`.
 
-## Speech to text
+**Tests** need no robot, except `test_camera.py`, which looks whether the camera on the board works. Each is a program of its own:
 
-Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once (without sudo). It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.
+```bash
+cd jetson-native && python3 test_commands.py
+```
 
-- Say the wake word: "Twisty, drive forward for two seconds". Or say "Twisty", then the rest within 8 seconds. The wake word can be changed on the Settings tab. When a sentence is ignored because he misheard his name, tap "I said Twisty" next to it: he remembers that mishearing and acts on the sentence.
-- He acts on it right away, and what he heard appears in chat as your message. "Heard right" grades it. "Fix" corrects it afterwards, with the option to correct the same mishearing every time and to send it again. "Don't train on this" keeps the message, its reply and its ratings out of the training data. "Fix" and "Don't train on this" work on typed messages too.
-- Excluding a message does not change weights that were already trained on it.
-- The wake word may be anywhere in a sentence, and any word that sounds close to it counts ("whiskey" for Twisty, "rosy" for Rosie). This works for whatever wake word is set.
-- **While he is thinking,** Cancel under a message drops it, and Edit also puts it back in the text box. Typing or saying "Twisty, never mind" or "Twisty, no, I meant turn left" does the same. This stops the model; a movement that already runs is ended with "stop".
-- "Check before sending" makes what he heard wait in the text box until you press Send.
-- "Twisty, stop" stops him whoever is driving, and acts before you finish the sentence. If the joystick or the Xbox is moving him, it latches the E-stop, because nothing else ends their commands. The Stop button does the same. "stop" must come right after his name: alone or later in a sentence it does nothing, and there are no other words for it. "Emergency stop" always works, without the wake word. Neither goes through chat.
-- **"Twisty, go to sleep"** (`rest.py`): his cameras close, the object detector and the nets for faces and his map leave the memory, he gives up control of the base, and training goes on at once. The queue comes first, then practice, his drives and the router. Web training waits, because it starts from what his camera sees. He reacts to nothing but "Twisty, wake up"; "Twisty stop" and "emergency stop" always work. Driving him, writing to him, or **Wake up** on the page wakes him too. After a start he is awake. Test: `test_rest.py`. When he has started or woken up he greets you, each time with other words (`voice.GREETINGS`).
-- **"Twisty, chat mode"**: from then on he answers without his name in front, until "chat mode off", 5 quiet minutes, sleep or a restart. What moves him, gives him control, switches him off or makes him learn or forget still needs his name, because the TV or a guest could have said it. So does "stop": without his name only "emergency stop" works. While he speaks, his name cuts in as always. What was said without his name isn't used for training, unless you press "Use for training" under it. Also a checkbox on the Settings tab.
-- **"Twisty, restart"** restarts his software and the base controller, **"reboot"** the TX1, **"shut down"** switches the TX1 off. He stops, waits 6 seconds, and stays on if you say "cancel" or "stop". Once he is off, no words can wake him.
-- Commands follow the same rules as typed ones. Audio is never saved. Sentences meant for him are logged with corrections and grades in `~/ssd-weights/speech_log.jsonl`.
-- When a speakerphone is plugged in while a camera's microphone listens, he changes over to it by himself.
-- Better hearing (`hearing.py`, `hear.c`): **Get it** under Settings, Voice, downloads a better model once (325 MB, 100 MB stay on the SSD, about 260 MB of memory while he listens) and builds its small program on him. Vosk then only listens for his name, the command words and stops, which is much less work; the better model writes down each finished sentence. In 48 test sentences in different voices it got 39 word for word (29 before), 28 from across a noisy room (18 before) and 16 with loud noise (5 before). If it fails he goes on with Vosk alone.
-- Each bit of sound keeps the time at which it was recorded, so he knows his own voice from other people's when the TX1 is busy and the recognizer runs late. Stops are listened for beside that and don't wait for it.
-- In chat mode, training stands back like it does while he drives, and his voice stays loaded. He begins to speak with the first part of a long sentence instead of making all of it first.
-- `AGENT_MIC=plughw:2,0` picks a device, `AGENT_SPEECH=0` turns speech off.
+`test_mobile_layout.py`, `test_web_ui_reload.py` and `test_commands.py` cover most changes of the page and the commands.
 
-Check the sound card, microphone and recognition with `python3 jetson-native/check_speech.py` (stop the agent first; nothing moves). `--play` plays your voice back, `--volume 80` sets the microphone volume, and the agent uses it from then on.
+These fail on a PC, most of them the same way with the code before this version:
 
-A noisy robot can drown out your voice. Do not rely on speech as the only way to stop it.
-
-## Starting and stopping
-
-`bash jetson-native/run.sh` starts the agent in the background and returns when it is ready. It keeps running when you close the SSH session, and does not need an open web page. `run.sh stop`, `run.sh status` and `run.sh log` do what they say; the output is in `~/ssd-weights/agent.log`. `run.sh --foreground` runs it in the terminal instead.
-
-`run.sh autostart on` makes it start when the TX1 powers on, and again 20 seconds after a crash, `autostart off` undoes that; both are also in the update panel under **Advanced**. An update brings the service up to date by itself. It also gives that user access to the Mega, microphone and camera, and hands back files that an earlier start with `sudo` left to root. It then starts as the same user and with the same settings, after the SSD is mounted. It does not take control of the base by itself: that still takes **Take control**, a spoken command or Share.
-
-A blue dot on the Settings tab means there is a software update. He looks on GitHub when he starts, whenever somebody opens the page or comes back to it, and every half hour, and installs nothing by himself.
-
-**APIs:** he never asks one by himself. `api_use.py` is the only door: a request leaves only inside `api_use.asked("what for")`, which only code behind a button marked API (or a typed `/api`, `/grok` ...) may open, and every request is written to `$AGENT_WEIGHTS_ROOT/api_use.json`, shown under Settings, AI and API keys. Test: `python3 jetson-native/test_api_use.py`, which also fails if a new place opens the door. An API is asked to teach him, not only to answer: a chat answer becomes an `api_answer` lesson of its index (used as an example at once, trained on later, dropped when rated Bad), *Correct this answer (API)* under a bad one gives the one right answer as one lesson, *Make a training set (API)* gives 6 to 10 to train on next, built on the right answer if there is one already, and Auto-fill becomes one when you press Save & Train. Failed or cut off answers, and questions that only make sense in the conversation, are not kept.
-
-**Practicing what he was taught (`practice.py`):** every answer rated Good, corrected by you, fixed or given by an API, and every review label is a lesson on the SSD. In idle time he practices the lessons of one skill at a time: he measures which ones he knows, trains on up to 8 that he doesn't, and measures again. If he got worse at lessons that were not in that round, the new weights are thrown away. A lesson ends when he knows it, or when more rounds stop helping. The Training tab shows how far he is under *What you taught him*, with the answers rated Bad that still need a right one. **Fix model** is asked right when you press it and saved before any training, so a restart loses nothing. The same API is not asked again about the same answer until its lessons are used up. Test: `test_practice.py`.
-
-**Knowing things again (`sight.py`):** Look around sends the pictures of both cameras in one short request and gets bare rows back. For each thing named with a sureness of 60 % or more he keeps small details of how it looks (ORB points, no pictures) and looks for them himself every few seconds while he stands. A match puts the thing, and him, in the right place on the map without an API. It needs something with a pattern or edges; plain surfaces give too little, and then he claims nothing. The same pictures, with what is in them, are lessons for the camera index. Test: `test_sight.py`.
-
-**People:** he recognizes faces that somebody has given a name. When he sees somebody he doesn't know, he asks for the name in the chat, with the picture he took: put it in the box under the picture, or say `Twisty, my name is ...`. The **People** tab lists the faces that still need a name (a blue dot says there are some) and everybody he knows, with every picture he learned from. There, people and photos can be added and removed; if a photo shows several people, he asks which one is meant. *Skip* means he won't ask about that face again until he restarts. While he trains, or a person drives him, he looks for faces about every 4 seconds, and more often once he sees somebody new. When the one he asked has gone, he asks the next one. He only learns from what a person said or added, never from his own guesses. Below a clear match he says that he isn't sure. Everything is worked out and kept on the TX1, in `$AGENT_WEIGHTS_ROOT/faces`: at most 16 faces without a name, for up to 30 days, and the names he recognizes are not sent to the APIs (a name in the conversation goes along if you press Ask). The recognition model (37 MB, from OpenCV's model zoo) is fetched once by itself. Like the rest of the page, the pictures can be seen by anybody on the same network.
-
-**Which version he runs:** he follows the `main` branch. Under **Settings**, *Version of his software* switches him to another branch on GitHub to try something out, and back to `main`. If that version does not load, or stops within a minute, he goes back to the one before. When only the web page differs, updates and switches happen without a restart. *Version of the robot base* does the same for the robot base repo, on its own. That never restarts him, and the Mega and the ESP32 keep the firmware they have until you flash them.
-
-**Restart robot** restarts his software and the Mega, the TX1 stays on. **Restart TX1** and **Shut down TX1** are at the bottom of the Settings page. Restart stops the agent cleanly, restarts the TX1, and the page comes back by itself when he runs again. Shut down stops the agent and switches the TX1 off cleanly. Use it before cutting the power. When he starts by himself at power on, the service does this and no password is needed; otherwise it takes `sudo` without a password.
-
-He also keeps control of the base when the page is closed, until **Release**, the Xbox or the joystick takes it back.
-
-**Time spent learning (`study_log.py`):** the pie and bars on the Training tab: how long the trainer computed, by category, subject and topic, shared out evenly over the lessons of each training. Pale bars are trainings that were thrown away. Kept in `training/study.jsonl`; the first time it takes over what the list of results still knows.
-
-**Is he getting better? (`exam.py`):** a fixed exam in five parts that he never trains on: web pictures and drives that were held out, and `training_sets_data/exam.json`. It runs while he is idle when his training has changed, at most once a day, or with *Test him now*, and never asks an API. His answers are compared question by question with those of the untrained model and of his first exam. It says better or worse only if that would happen by chance less than once in 20 times.
-
-**Better, worse, or can't tell (`judge.py`):** after driving lessons and web training he takes a test on drives and pictures he never trained on, before the new weights are used. The trainer says how likely he finds each possible answer, not only whether he was right. Every right answer counts the same however common it is, so always giving the same answer is worth no more than guessing blind. New weights are refused as harmful only if chance is an unlikely reason. If the tests can't tell, the weights that did better are used and the lessons stay. Weights that would drive on more often where a person stopped or backed up are never used. Old driving weights that do clearly worse than none are dropped, and after every 24 new lessons weights trained from nothing compete with the ones he has.
-
-**First learn, then judge:** a skill gets a number of hours to learn (Training, Weight indices; 100, and 1 for choosing the right skill) before any of its training can be thrown out. Driving is kept even longer, until a test has once shown that he does better than guessing. Until then he takes the tests and shows the results, but keeps and builds on everything, unless the numbers in the weights broke. Only training that is in his weights counts.
-
-**What he learns from a drive (`drive_recorder.py`):** the stick, not the speed setting: straight, bearing a little left or right, turning on the spot, the same backward, and how far it was pushed. What you add against his own pull is taken out first, so holding the stick a bit to the right to go straight teaches him straight. The log also has how far the cameras saw him move and turn.
-
-**Weight indices:** the Training tab lists every index with its weights (date and size), lessons, hours and tests. *Add an index* makes a new one: its name, what it is for, things you would say that belong to it, and whether he has to look at something. Those sentences go there from then on, and choosing between the indices learns from them. *Add a lesson* gives an index a question and its right answer, with a picture you see first if it is about what he sees; until it has weights he goes by the lessons as examples. *Reset* sets its weights aside and he learns again from the same lessons; *Delete* takes the lessons out as well, and the index itself unless his software needs it. The files stay on the SSD, renamed to end in `.off`. Every list on that tab has a button that clears it.
-
-**Every skill an expert (`experts.py`):** one lesson in eight is set aside and never trained on, except what a person or an API taught him. During training the trainer looks at those after every pass, keeps the last weights that are not worse on them, stops when they got worse twice (overfitting) and stops when there is nothing left to learn. A training that did harm is refused, and the next one of that skill takes half the steps. If that does harm too, the skill gets twice the room (rank, up to 32) without changing what it knows, or, if there is nothing it doesn't know, a rest until it has 8 new lessons. The router is graded question by question, learns only from what it gets wrong, is graded again, and is not trained at all while everything is right.
-
-**Less computing for the same result:** his adapters sit in the top 8 of 32 layers, so what the lower 24 make of a lesson never changes. The trainer remembers it in `training/frozen` (up to 3 GB, `AGENT_TRAIN_CACHE_DISK_MB`), so only the first pass of a lesson ever computes them. The weights come out byte for byte the same.
-
-**Better training methods (`methods.py`):** once a day while he is idle, or with *Compare now*, he learns the same lessons from nothing in up to three ways with the same computing, and each is measured on lessons that were set aside. What wins clearly over at least 3 trials is used for his real training, then changes of that are tried. Compared are the size of the corrections, the lessons per correction and how often he goes through the lessons, for words and for pictures apart. The exam doesn't choose, it only undoes a change after which he does worse. *Download all results* gives one JSON file with everything, for working on the methods by hand.
-
-**Terminal (`terminal.py`):** Settings, *Terminal* is a command line like SSH: `su` asks for the TX1's own password, which is neither kept nor logged. It is turned away when it comes through Robolink, and closed for ten minutes after five wrong passwords. Text only, so no `nano` or `top`.
-
-**Memory and drives (`memory_use.py`, `drives.py`):** Settings, *Memory and drives* shows how full the built-in memory (eMMC), the SSD and other drives are, and lists what runs, what he needs and what he doesn't, such as the desktop. What you tick is switched off when the TX1 restarts, by the step of his service that runs as root at power on, and comes back when you untick it. Only programs on a fixed list can be switched off. The desktop stays if the Wi-Fi password belongs to its user, and comes back by itself if he has no network 4 minutes later.
-
-## Updates from the web UI
-
-**Check for updates** on the Settings page shows what is new on GitHub for the current branch. **Update and restart** stops the agent, pulls, runs the setup scripts you ticked and starts it again, with progress in the browser. A version that does not load, or stops with an error in its first minute, is replaced by the previous one. Files you changed on the robot are never overwritten. When only the web page, the robot base files, tests or documentation changed, the button says **Update without a restart**: the agent keeps running and the page reloads.
-
-The same button also pulls `robot-base-controller`, expected next to this repo (or set `ROBOT_BASE_REPO`). Tick **Mega firmware** to compile it and flash the Mega; it is ticked already when the board has an older version, and otherwise under **Advanced** with the setup scripts. If compiling fails, the board keeps what it has. This needs `arduino-cli`, and the wheelbase may have to be unplugged and plugged back in afterwards.
-
-Start the agent with `run.sh` for this to work. Git must be able to pull without asking for a login. The scripts can only run from here if `sudo` works without a password; the page shows the command to run in a terminal otherwise. Anyone who can open the web UI can press these buttons, but only the fixed list in `update.py` can run.
-
-## Internal disk full
-
-`sudo python3 jetson-native/move_to_ssd.py` shows which big folders can move to the SSD, `--go` copies them, switches over and checks every link, but deletes nothing. `--check` tests the folders, links and copies again at any time. After a reboot, `--finish` checks again and deletes the originals; it refuses if any link is broken. `--undo` puts the originals back. Every path stays the same, so links and scripts keep working. Stop the agent and `cd ~` first: folders in use are skipped.
+- `test_api_providers.py` needs the trainer installed, `test_lora_training.py` needs the model file of a TX1 set up for it.
+- `test_camera_answers.py`, `test_review_queue.py`, `test_trainer_stop.py`: one or a few checks each, not looked into.
+- `test_spots.py tie`: places are tied together about 15 cm off, more than the test allows.
+- `test_update.py` needs `robot-base-controller` next to this repository.

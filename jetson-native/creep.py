@@ -503,7 +503,7 @@ def find(steer, frame, say=lambda text: None, may=lambda: None, feel=lambda rate
             stood += 1
             note("looking for creep: he stopped turning at %d%% stick, after %s" % (round(100 * stick), ", ".join("%d%%: %.1f" % (round(100 * s), r) for s, r in levels[-4:])))
             if stood >= 5:
-                raise Ended("I found ultra creep, %d%% stick, but then I stopped turning, and up to %d%% didn't get me going again. %s The wheelbase log on the Controls page may tell more." % (
+                raise Ended("I found ultra creep, %d%% stick, but then I stopped turning, and up to %d%% didn't get me going again. %s The wheelbase log may tell more: in Settings, He doesn't respond." % (
                     round(100 * ultra[0]), round(100 * stick), "There is also too little to see here for me to be sure." if drift.blind else "I didn't push any harder."))
             continue
         stood = 0

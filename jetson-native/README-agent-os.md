@@ -1,5 +1,7 @@
 # Agent OS (Jetson TX1) — 4-pane CLI
 
+> This is the older command-line agent in `/opt/agent-os`. The agent that runs on Twisty today, with the web page on port 8888, is a different program: [README.md](README.md). Nothing here is needed for it.
+
 Boots into a tmux split screen:
 
 1. **Agent output** — everything the agent says and logs

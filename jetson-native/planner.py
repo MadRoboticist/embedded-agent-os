@@ -5,8 +5,8 @@ route() is an A* search over places and the eight directions he can face, so it 
 a door only when he faces it, and that he needs room behind him to turn. The corners it leaves are then
 cut where the straight way is free. follow() says how to drive along the result, from where he really is.
 
-It knows only the things it is given. What nobody has told it of, it will run into, so nothing uses it
-to move the real robot. Metres and radians as in simulator.py: x right, y forward, headings grow to the right.
+It knows only the things it is given. drive_to.py drives the real robot along its routes, and watches on
+the way for what was not on the map. Metres and radians as in simulator.py: x right, y forward, headings grow to the right.
 """
 import heapq
 import math

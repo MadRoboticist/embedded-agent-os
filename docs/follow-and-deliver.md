@@ -9,7 +9,7 @@ A plan. Nothing in here is built yet. File names are in `jetson-native/`.
 | Understand the order | `robot_language.py`: fixed rules. The local model only turns odd wording into drive steps, and waits for "go" |
 | See a person | `trt_detector.py`: "person" boxes. `seek.py` already looks and moves at the same time |
 | Know who it is | `faces.py`: known faces, learned only from what a person said |
-| Go to a place | `drive_to.py`, `planner.py`: a way around things on the map, checked again twice a second |
+| Go to a place | `drive_to.py`, `planner.py`: a way around things on the map, checked again ten times a second |
 | Know where he is | `scans.py`, `gyro.py`, `motion.py`, `awareness.py` |
 | Carry | The basket in front. Each arm has one motor and no hand, so a person loads and unloads |
 | Be stopped | "Twisty stop", E-stop, joystick, Xbox. Each steering command lives 0.4 to 2.5 s, then he stands |
@@ -20,7 +20,7 @@ A plan. Nothing in here is built yet. File names are in `jetson-native/`.
 1. **Nobody is tracked.** The detector says "a person", new in every picture. Nothing says that it is the same one as before.
 2. **Names and places are not connected.** `faces.py` knows who, `awareness.py` knows where "a person" stood, and forgets it after 45 s (`MOVER_S`).
 3. **Faces are off while he drives himself.** `_faces_wait()` pauses them during `drive_to`.
-4. **A follower sees a back.** The camera pictures are 640 wide with a view of about 60 degrees, so a face can be made out up to roughly 8 to 10 ft, and only from the front.
+4. **A follower sees a back.** The camera pictures are 640 wide. With a view of about 60 degrees a face can be made out up to roughly 8 to 10 ft, and only from the front.
 5. **People are obstacles.** `drive_to` keeps away from them, and `near.py` keeps what it saw standing somewhere for up to 5 minutes (`STANDS_S`) unless it sees the floor there again. Somebody who walks ahead could leave a trail that blocks him.
 6. **He is slow.** By the speeds he is set up with (5.9 ft/s at setting 14, a fifth of that at setting 0), creep is about 0.4 ft/s. People walk at about 4. Setting 5 with a full stick is about 2.9 ft/s.
 7. **The laser scanner sits low on the back.** His own body probably hides part of what is ahead. To be measured.
