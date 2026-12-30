@@ -92,11 +92,7 @@ def parse(data):
 
 
 def open_port(port):
-    ser = serial.Serial()
-    ser.port, ser.baudrate, ser.timeout, ser.write_timeout = port, 115200, 0.2, 1.0
-    ser.dtr = ser.rts = False       # together these two would hold the ESP32 in reset
-    ser.open()
-    return ser
+    return lidar.open_quietly(port, 0.2, 1.0)
 
 
 class XboxLink(object):

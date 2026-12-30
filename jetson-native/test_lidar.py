@@ -197,7 +197,10 @@ if lidar.serial is not None:
             while True:
                 try:
                     got = os.read(master, 100)
-                    if not answers:
+                    if answers is None:
+                        if b"XB LIST*38" in got:
+                            os.write(master, b'\x01\x80\nXBOX {"saved":["4416225EB2D4"],"on":"","mating":0,"one":1}\n')
+                    elif not answers:
                         os.write(master, b"rst:0x1 (POWERON_RESET)\r\n{\"pad\":1}\r\n")
                     elif b"\xa5\x50" in got:
                         os.write(master, b"\xa5\x5a\x14\0\0\0\x04" + bytes(20))
@@ -225,6 +228,35 @@ if lidar.serial is not None:
     check("not before it was asked", xbox_link.find_port() is None and os.path.realpath(esp) not in lidar._WHO)
     lidar.SCANNER.port = scan
     check("but again when it runs", xbox_link.find_port() == esp)
+    lidar.SCANNER = None
+    # opening a port must not press the reset button of an ESP32 board: RTS without DTR
+    lines, seen_lines = [1, 1], []
+
+    class Board(lidar.serial.Serial):
+        def _update_dtr_state(self):
+            lines[0] = int(self._dtr_state)
+            seen_lines.append(tuple(lines))
+
+        def _update_rts_state(self):
+            lines[1] = int(self._rts_state)
+            seen_lines.append(tuple(lines))
+    serial_was, lidar.serial.Serial = lidar.serial.Serial, Board
+    for opener in (lidar.open_quietly, lambda p, *a: xbox_link.open_port(p)):
+        lines[:] = [1, 1]
+        opener(esp, 0.1, 0.5).close()
+    lidar.serial.Serial = serial_was
+    check("asking doesn't restart an ESP32", len(seen_lines) >= 6 and (0, 1) not in seen_lines and seen_lines[-1] == (0, 0), seen_lines)
+    # one with his firmware says so, and is never opened again to be asked
+    check("the question is one that his ESP32 takes", lidar.XB_LIST == xbox_link.command("XB LIST"))
+    (pad, _k3) = device(None)
+    lidar._WHO.clear()
+    check("his ESP32 is known for good", not lidar.is_scanner(pad) and lidar._WHO[os.path.realpath(pad)][3] == lidar.ESP32)
+    lidar._WHO[os.path.realpath(pad)] = lidar._WHO[os.path.realpath(pad)][:2] + (-1e9, lidar.ESP32)
+    check("and not asked again", lidar._who(pad, times.append, again=True) is False and not times)
+    lidar.SCANNER = lidar.Lidar(Fake, lambda: None)
+    lidar.SCANNER.port = scan
+    lidar._WHO.clear()
+    check("while the scanner runs nobody is asked", not lidar._who(esp, times.append) and lidar._who(scan, times.append) and not times)
     lidar.SCANNER = None
     # the scanner's own search, with both, with only the ESP32, and with a scanner that is slow
     was, lidar.adapters, glob_was, lidar.glob.glob = lidar.adapters, lambda: (len(plugged), list(plugged)), lidar.glob.glob, lambda p: []

@@ -89,7 +89,11 @@ def find_port():
         if seen:
             raise Problem("The TX1 sees the laser scanner's USB adapter, but has no driver for it (cp210x).")
         return None
-    said = [(h, _who(h, again=True)) for h in hits]
+    said = []
+    for h in hits:
+        said.append((h, _who(h, again=True)))
+        if said[-1][1]:
+            break                       # found: the others are left in peace
     yes = [h for h, is_it in said if is_it] or [h for h, is_it in said if is_it is None]       # None: it could not be asked, opening it says why
     if len(yes) == 1:
         return yes[0]
@@ -109,26 +113,44 @@ def command(code, payload=None):
     return out + bytes([check])
 
 
-def _answers(port):
-    """Ask what is there who it is. Only a laser scanner answers this."""
+def open_quietly(port, timeout, write_timeout):
+    """Open a port behind which an ESP32 may be, without restarting it. Linux raises DTR and RTS together, and pyserial then sets DTR first. RTS without
+    DTR is the reset button of an ESP32 board, so RTS has to fall first."""
     ser = serial.Serial()
-    ser.port, ser.baudrate, ser.timeout, ser.write_timeout = port, BAUD, 0.1, 0.5
-    ser.dtr = ser.rts = False           # together these two would hold an ESP32 in reset
+    ser.port, ser.baudrate, ser.timeout, ser.write_timeout = port, BAUD, timeout, write_timeout
+    ser.dtr, ser.rts = True, False
     ser.open()
+    try:
+        ser.dtr = False
+    except OSError:                     # a port without such lines
+        pass
+    return ser
+
+
+ESP32 = "esp32"
+XB_LIST = b"\nXB LIST*38\n"             # what Xbox.ino answers, see xbox_link.py
+
+
+def _answers(port):
+    """Ask what is there who it is: True for a laser scanner, ESP32 for an ESP32 with his firmware, False if neither answers."""
+    ser = open_quietly(port, 0.1, 0.5)
     try:
         ser.write(command(STOP))
         time.sleep(0.05)
         ser.reset_input_buffer()
-        data, end = b"", time.monotonic() + 0.8
-        ser.write(command(INFO))
-        while time.monotonic() < end and b"\xa5\x5a\x14\0\0\0\x04" not in data:
-            data += ser.read(64)
-        return b"\xa5\x5a\x14\0\0\0\x04" in data
+        for text, answer, is_it in ((command(INFO), b"\xa5\x5a\x14\0\0\0\x04", True), (XB_LIST, b'XBOX {"saved"', ESP32)):
+            data, end = b"", time.monotonic() + 0.8
+            ser.write(text)
+            while time.monotonic() < end:
+                data += ser.read(64)
+                if answer in data:
+                    return is_it
+        return False
     finally:
         ser.close()
 
 
-_WHO, _ASK = {}, threading.Lock()           # port -> (which plugging in, answer, when it was asked, how often in a row it said no)
+_WHO, _ASK = {}, threading.Lock()           # port -> (which plugging in, answer, when it was asked, how often in a row it said no, or ESP32)
 KEEP_S, BUSY_S = 600.0, 10.0
 
 
@@ -142,11 +164,12 @@ def _plugged(port):
 
 
 def _who(port, ask=None, again=False):
-    """Whether the laser scanner is on this port, None if it could not be asked. Each question opens the port, which may disturb an ESP32, so the answer
-    is kept. again: for who waits for the scanner. It may only be slow, so a no is asked again after 10 s, then 20, 40 and so on."""
+    """Whether the laser scanner is on this port, None if it could not be asked. Each question opens the port, so the answer is kept,
+    and that of an ESP32 for as long as it is plugged in. again: for who waits for the scanner. It may only be slow, so a no is asked again after 10 s,
+    then 20, 40 and so on."""
     port = os.path.realpath(port)
-    if SCANNER is not None and SCANNER.port and os.path.realpath(SCANNER.port) == port:
-        return True
+    if SCANNER is not None and SCANNER.port:
+        return os.path.realpath(SCANNER.port) == port       # it runs, so nobody else has to be asked
     with _ASK:
         plugged, now = _plugged(port), time.monotonic()
         if plugged is None:
@@ -154,15 +177,19 @@ def _who(port, ask=None, again=False):
         known = _WHO.get(port)
         if known and known[0] != plugged:
             known = None
+        if known and known[3] == ESP32:
+            return False
         if known:
             keep = BUSY_S if known[1] is None else min(KEEP_S, BUSY_S * 2 ** (known[3] - 1)) if again and not known[1] else KEEP_S
             if now < known[2] + keep:
                 return known[1]
         try:
-            got = bool((ask or _answers)(port))
+            got = (ask or _answers)(port)
         except Exception:               # busy, or no permission
             got = None
-        _WHO[port] = (plugged, got, time.monotonic(), min(20, known[3] + 1 if known else 1) if got is False else 0)
+        no = ESP32 if got == ESP32 else min(20, known[3] + 1 if known else 1) if got is False else 0
+        got = False if got == ESP32 else got
+        _WHO[port] = (plugged, got, time.monotonic(), no)
         return got
 
 
