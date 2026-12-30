@@ -124,5 +124,18 @@ for i in range(20):
     many.feed(beams(turn(h, box)), SITS, h, "m", h, [(x * 0.2, y * 0.2) for x in range(-15, 15) for y in range(-15, 15)])
 ms = (time.time() - t) / 20 * 1000
 check("it takes little time (%.0f ms)" % ms, ms < 60)
+import tempfile
+home = tempfile.mkdtemp()
+many.home = lambda: home
+many.save()
+again = votes.Votes()
+again.home = lambda: home
+again.feed(beams(turn(h, box)), SITS, h, "m", (0.0, 0.0, 0.0))
+was, now = [set(map(tuple, np.array(q.picture()["cubes"]).reshape(-1, 3).tolist())) for q in (many, again)]
+check("after a restart they are still there", len(was) > 20 and len(was & now) > 0.9 * len(was), (len(was), len(was & now)))
+for i in range(8):
+    p = (0.0, 0.08 * i - 0.2, 0.05 * i)
+    again.feed(beams(turn(p)), SITS, p, "m", p)
+check("but what is gone by now doesn't stay", near_to(many, 1.4, 0.5, 0.25) and not near_to(again, 1.4, 0.5, 0.25))
 print("RESULT %d passed, %d failed" % tuple(FAILED))
 sys.exit(1 if FAILED[1] else 0)

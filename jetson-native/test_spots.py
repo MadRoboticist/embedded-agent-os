@@ -107,7 +107,7 @@ if __name__ == "__main__":
         check("each place is one", [len(r) for r in R] == [76] * 3, [len(r) for r in R])
         of = spots.groups(st.views, st.links)
         check("nothing holds them together", len(set(of.values())) == 3, len(set(of.values())))
-        check("only the newest is shown then", st.unplaced() == set(v.n for r in R[:2] for v in r), len(st.unplaced()))
+        check("only one of them and the newest are shown then", st.unplaced() == set(v.n for v in R[1]), len(st.unplaced()))
         for i, k in ((0, 1), (0, 2)):
             got = spots.tie(st, R[i], R[k])
             d = stitch.sub(true[R[i][0].n], true[R[k][0].n])

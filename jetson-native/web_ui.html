@@ -637,7 +637,7 @@ body.help-open .wrap { display: none; }
   <div id="sim">
     <div id="mapPanel">
       <div id="mapSaid" role="status" style="display:none; margin:6px 2px; padding:8px 10px; border:1px solid #b7791f; border-radius:10px;"></div>
-      <div class="row" style="margin:6px 2px;"><div id="mapNote"></div><button type="button" class="q" aria-label="What is this?" data-h="Tap a free spot on the floor and he shows the way there. He drives it when you press Go. Things that are faint he isn’t sure about, a green edge means you told him. Drag a name to move it, tap it to correct it.">?</button></div>
+      <div class="row" style="margin:6px 2px;"><div id="mapNote"></div><button type="button" class="q" id="mapNoteHelp" aria-label="What does this mean?" data-h="">?</button></div>
       <div id="mapAsk" style="display:none; margin:0 0 8px;"></div>
       <div class="small" id="mapBetter" style="display:none;"></div>
       <div class="setcard" id="mapCard" style="display:none;"></div>
@@ -652,7 +652,7 @@ body.help-open .wrap { display: none; }
 <details class="fold" id="mapThings"><summary><strong>Things on this map</strong> <span class="n" id="mapThingsN"></span><span class="sum"></span></summary><div class="in">
 <div class="small" id="mapNone" style="display:none;">None yet. He names things when he stands, or you add them.</div>
 <div id="mapList"></div>
-<div class="row" style="justify-content:flex-end;"><button class="mini" onclick="mapAdd()">Add a thing</button></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini" onclick="mapAdd()">Add a thing</button><button type="button" class="q" aria-label="What is this?" data-h="He isn’t sure about things that are faint. A green edge means you told him. Drag a name on the map to move it, tap it to correct it.">?</button></div>
 </div></details>
 <details class="fold" id="mapMaps"><summary><strong>His maps</strong><span class="sum" id="mapMapsSum"></span></summary><div class="in">
 <div class="setrow"><label for="mapPickMap">Map he uses</label><select id="mapPickMap" onchange="mapOpen(this.value)"></select></div>
@@ -934,6 +934,7 @@ var FOLDS_KEY = 'folds';
     e.preventDefault(); e.stopPropagation();       // in a heading it doesn't open or close the part, in a label it doesn't tick the box
     if (again) return;
     of = b; b.setAttribute('aria-expanded', 'true');
+    if (b.id === 'mapNoteHelp') mapNoteHelp();
     tip.innerText = b.getAttribute('data-h'); tip.style.display = 'block'; tip.style.left = tip.style.top = '0';
     var at = b.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, y = at.bottom + 8;
     if (y + h > window.innerHeight - 8) y = Math.max(8, at.top - h - 8);
@@ -5065,7 +5066,31 @@ function vPoll() {
   fetch('/api/world').then(function(r) { return r.json(); }).then(vTake).catch(function() {}).then(function() { setTimeout(vPoll, 1000); });
 }
 if (simOn()) { document.getElementById('simBtn').innerText = 'Leave sim'; document.title = 'Simulator'; setTimeout(vPoll, 500); }
-function mapOffline() { document.getElementById('mapNote').innerText = 'Could not reach the robot\u2019s computer.'; }
+// The ? beside what he says on the Map tab explains that message, and nothing else. No ? where there is nothing to add.
+var MAP_HELP = [
+  [/^He works out from (the|a) full turn/, 'The photos of a full turn overlap all the way around. From that he measures how each camera is tilted and how wide it sees, so that the photos fit together. He does this once for each way the cameras are mounted, and again only if you move one.\n\nLet him stand still until it is done. If you drive him, he goes on with it when he stands again. Photos of the back camera may show on the map only after this.'],
+  [/^A full turn showed him|^Driving showed him/, 'He measured how a camera sits and uses that from now on. There is nothing for you to do.'],
+  [/^He puts his map together again|^His map is put together/, 'He moves the photos on his map to where they fit best with what he knows now. The map may shift a little. Nothing is deleted. If you drive him, he goes on with it later.'],
+  [/^He compares what he saw/, 'He looks for the same things in the photos of the different places where he turned around, two places at a time. That is how he learns how those places lie to each other. You can drive him meanwhile. He goes on when he stands.'],
+  [/older photos have found/, 'Photos that did not fit anywhere at first are on the map now, because newer photos connect them with the rest.'],
+  [/still to go on the map/, 'He took these photos while he turned, and puts them on the map one after the other. None of them gets lost if you drive him away.'],
+  [/^Before he turns he needs/, 'The first photo is where his turn begins and ends, so it has to be on the map before he moves. If it does not work, he says so after two minutes.'],
+  [/^Turning slowly|^He looks at where he begins/, 'He turns once all the way around, slowly and without stopping, and takes photos on the way. Keep the space around him free. E-STOP or taking the stick ends it. The photos he has so far stay.'],
+  [/^He finds out how slowly/, 'He raises the stick little by little until he moves, to learn how slowly he can turn and drive. Keep the space around him free.'],
+  [/^He saw that he is somewhere else/, 'What his cameras saw was not what his map shows from where he believed he was. He found it at another place on the map, and has put himself there. If that is wrong, drag his name to where he is.'],
+  [/adds nothing to his map for now|^He checks whether|^He is looking for his place/, 'He does not recognize enough to be sure where he is, and photos at a wrong place would spoil the map. Turn or drive him to where he sees something that he knows, or drag his name on the map to where he is.'],
+  [/^Little here looks like his map/, 'He keeps adding photos, because he still counts how he moves. If this is really another place, press New map under His maps.'],
+  [/to the API|^The answer is here|^The API named|requests? answered/, 'This runs only because you pressed a button that asks the API. He keeps the answer and does not ask for the same photos twice.'],
+  [/^Could not reach/, 'This page gets no answer from him. Check that he is switched on, and that this phone is on the same Wi-Fi. The page connects again by itself.']
+];
+function mapNoteHelp() {
+  var say = document.getElementById('mapNote').innerText, b = document.getElementById('mapNoteHelp'), help = '', i;
+  if (!say || /^No things on his map/.test(say)) help = 'Tap a free spot on the floor and he shows the way there. He drives it when you press Go.';
+  for (i = 0; !help && i < MAP_HELP.length; i++) if (MAP_HELP[i][0].test(say)) help = MAP_HELP[i][1];
+  if (b.getAttribute('data-h') !== help) b.setAttribute('data-h', help);
+  b.style.visibility = help ? '' : 'hidden';
+}
+function mapOffline() { document.getElementById('mapNote').innerText = 'Could not reach the robot\u2019s computer.'; mapNoteHelp(); }
 // What he answered to a button, or how a drive ended. It has its own line and stays, because the line below soon tells something else.
 var mapSaidAt = 0, mapSaidGo = '';
 function mapSay(text) {
@@ -5143,7 +5168,7 @@ function mapRoll(st) {
 function mapTake(st) {
   if (!st) return;
   var note = document.getElementById('mapNote');
-  if (!st.size) { note.innerText = st.error || ''; return; }
+  if (!st.size) { note.innerText = st.error || ''; mapNoteHelp(); return; }
   st.world = 'known'; st.arms = st.arms || {left: 14, right: 14}; st.roll = mapRoll(st);
   st.way = st.go ? st.go.way : [];
   mapState = st;
@@ -5152,6 +5177,7 @@ function mapTake(st) {
   document.getElementById('mapTrip').innerText = tripWords(st);
   var wait = st.stitch && st.stitch.waiting;
   note.innerText = st.error || wait && wait + (wait === 1 ? ' photo' : ' photos') + ' of his turn still to go on the map' + (st.stitch.unsure || st.stitch.lost ? '. They wait until he knows again where he is' : '. You can drive him meanwhile') || st.note || (st.things.length ? '' : 'No things on his map yet. Let him look around, or add one.');
+  mapNoteHelp();
   document.getElementById('mapGo').disabled = st.busy;
   var names = st.stitch && st.stitch.names || {}, all = document.getElementById('mapNameAll');
   all.innerText = names.of ? 'Stop naming (request ' + Math.min(names.of, names.done + 1) + ' of ' + names.of + ')' : 'Name everything on this map (API)';

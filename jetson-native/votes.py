@@ -8,7 +8,9 @@ that passes through it takes a vote away. What is his own goes along with him, a
 Python 3.6 compatible. Metres; right and forward from his axle, or on his map. Test: test_votes.py
 """
 import math
+import os
 import threading
+import zipfile
 
 try:
     import numpy as np
@@ -56,6 +58,7 @@ def twice(p, pose, before):
 class Votes(object):
     def __init__(self):
         self._lock, self.version = threading.Lock(), 0
+        self.home = lambda: None                # the folder of the map, where they outlast a restart
         self._empty()
 
     def _empty(self):
@@ -78,8 +81,11 @@ class Votes(object):
         b = np.asarray(beams, float).reshape(-1, 4)
         with self._lock:
             if key != self._key or self._leapt(pose, odo):
+                other = key != self._key
                 self._empty()
                 self._key = key
+                if other:
+                    self._load()
             self._pose = tuple(pose), tuple(odo) if odo is not None else None
             if not len(b):
                 return
@@ -125,6 +131,27 @@ class Votes(object):
             if shown.shape != self._shown.shape or (shown != self._shown).any():
                 self._shown = shown
                 self.version += 1
+
+    def save(self):
+        """Into the folder of the map. What isn't there any more next time loses its votes soon, as the beams pass through it."""
+        with self._lock:
+            home, cells, votes, key = self.home(), self._cells, self._votes, self._key
+        if key is None or not home or not os.path.isdir(home):
+            return
+        path = os.path.join(home, "cubes.npz")
+        with open(path + ".tmp", "wb") as f:
+            np.savez(f, cells=cells, votes=votes, cell=CELL)
+        os.replace(path + ".tmp", path)
+
+    def _load(self):
+        try:
+            with np.load(os.path.join(self.home() or "", "cubes.npz"), allow_pickle=False) as z:
+                cells, votes = z["cells"].astype(int).reshape(-1, 3), z["votes"].astype(int)
+                if abs(float(z["cell"]) - CELL) > 1e-6 or len(cells) != len(votes):
+                    return
+        except (OSError, IOError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            return
+        self._cells, self._votes, self._look = cells, votes, np.full(len(votes), -1)
 
     @staticmethod
     def _turn(a):

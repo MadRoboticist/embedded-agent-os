@@ -263,6 +263,10 @@ def back_alone(st, views, stop=lambda: False):
     """(tilt, angle of view) of the back camera from its own photos of one full turn: it needs neither the camera in front nor a count of the turn.
     None if a part of the turn is missing or they don't fit."""
     views = [v for v in views if v.back and v.jpeg and v.cam is None]
+    if len(views) >= 12 and by_moves(views):                # his other senses know how far he turned: then what is close doesn't mislead it
+        got = circle(st, views, True, stop)
+        if got is not None:
+            return got
     got = _front(st, views, stop, True) if len(views) >= 12 else None
     return got and got[:2]
 

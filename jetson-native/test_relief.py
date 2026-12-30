@@ -186,6 +186,29 @@ if __name__ == "__main__":
     s = r.state(again)
     check("then photo by photo, and the whole", s["todo"] == 0 and s["v"] and r.files["whole"][0] and r.files["whole"][1] and steps < 90, (s, steps))
     check("and no work for nothing", not r.step(again, lambda: False))
+    # after a restart: the same map from the folder again
+    made, was = [], relief.apart
+    relief.apart = lambda *k: made.append(1) or was(*k)
+    again.save()
+    new, r2 = stitch.Stitch(folder=again.folder), relief.Relief()
+    r2.state(new)
+    for _ in range(4):
+        r2.at = -99.0
+        r2.step(new, lambda: False)
+    check("after a restart the surfaces are there at once, and are not worked out again", r2.files.get("whole") == r.files["whole"] and not made and len(new.views) == len(again.views), (len(made), list(r2.files)))
+    new.views[0].pose = stitch.add(new.views[0].pose, (0.3, 0.0, 0.0))
+    new.version += 1
+    r2.at = -99.0
+    r2.step(new, lambda: False)
+    check("but they are when a photo lies elsewhere", len(made) == 1, made)
+    with open(os.path.join(new.folder, "whole.npz"), "wb") as f:
+        f.write(b"PK broken")
+    r3 = relief.Relief()
+    r3.state(new)
+    r3.at = -99.0
+    r3.step(new, lambda: False)
+    check("a broken file: from the photos again", len(made) > 1 and r3.files.get("whole"), made)
+    relief.apart = was
     r.asked = -1e9
     again.version += 1
     check("nor while nobody looks", not r.step(again, lambda: False))

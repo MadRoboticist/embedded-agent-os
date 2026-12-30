@@ -372,7 +372,7 @@ class Stitch(object):
             self.last = {}                  # camera -> its newest view
             if files and os.path.isdir(self.folder):
                 for name in os.listdir(self.folder):
-                    if name in ("views.json", "restitch.json") or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
+                    if name in ("views.json", "restitch.json", "whole.npz", "cubes.npz") or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
                         os.remove(os.path.join(self.folder, name))
 
     # ------------------------------------------------------------- the folder
@@ -1307,49 +1307,68 @@ class Stitch(object):
         yaw = math.radians(mount.get("yaw") or 0.0)
         cy, sy = math.cos(yaw), math.sin(yaw)
 
-        def rays(p, tilt, lean):
-            x, y = (p[:, 0] - w / 2.0) / f, (p[:, 1] - h / 2.0) / f
-            x, y = x * math.cos(lean) - y * math.sin(lean), x * math.sin(lean) + y * math.cos(lean)
-            r = math.cos(tilt) - y * math.sin(tilt)
-            return np.stack([x * cy + r * sy, r * cy - x * sy, -math.sin(tilt) - y * math.cos(tilt)], 1)
+        # All pairs at once: one call for each of them took the TX1 ten minutes
+        count = np.array([len(q[0]) for q in sets])
+        some = [slice(None) if n <= 120 else np.linspace(0, n - 1, 120).astype(int) for n in count]
+        a, b = [np.concatenate([np.asarray(q[i], float)[k] for q, k in zip(sets, some)]) for i in (0, 1)]
+        count = np.minimum(count, 120)
+        first = np.concatenate([[0], np.cumsum(count)[:-1]])
+        of = np.repeat(np.arange(len(sets)), count)
+        ax, ay = (a[:, 0] - w / 2.0) / f, (a[:, 1] - h / 2.0) / f
 
-        def off(k, tilt, lean, turn):
-            """What remains between the places in the second picture and those that the first one lets him expect."""
-            a, b, _ = sets[k]
-            c, s = math.cos(turn), math.sin(turn)
-            seen = lambda r: np.stack([r[:, 0] * c - r[:, 1] * s, r[:, 0] * s + r[:, 1] * c, r[:, 2]], 1)      # as he sees it after the turn
+        def off(tilt, lean, turn):
+            """What remains between the places in the second pictures and those that the first ones let him expect. turn: of each pair."""
+            cl, sl, ct, st = math.cos(lean), math.sin(lean), math.cos(tilt), math.sin(tilt)
+            c, s = np.cos(turn)[of], np.sin(turn)[of]
+            x, y = ax * cl - ay * sl, ax * sl + ay * cl
+            r = ct - y * st
+            rx, ry, rz = x * cy + r * sy, r * cy - x * sy, -st - y * ct
+            size = np.sqrt(rx * rx + ry * ry + rz * rz)
+            rx, ry, rz = rx / size, ry / size, rz / size
 
-            def place(r):
-                r = np.stack([r[:, 0] * cy - r[:, 1] * sy, r[:, 0] * sy + r[:, 1] * cy, r[:, 2]], 1)
-                z = r[:, 1] * math.cos(tilt) - r[:, 2] * math.sin(tilt)
-                x, y = r[:, 0] / z, (-r[:, 1] * math.sin(tilt) - r[:, 2] * math.cos(tilt)) / z
-                return np.stack([x * math.cos(lean) + y * math.sin(lean), -x * math.sin(lean) + y * math.cos(lean)], 1) * f + (w / 2.0, h / 2.0)
-            ray = rays(a, tilt, lean)
-            ray = ray / np.linalg.norm(ray, axis=1)[:, None]
-            step = np.array([[ahead * s + side * (c - 1), ahead * (c - 1) - side * s, 0.0]])               # the camera swings around his axle
-            far = place(seen(ray))
-            by = (place(seen(ray - 0.05 * step)) - far) / 0.05                  # for each 1 / distance
-            near = np.clip(((by * (b - far)).sum(1) + (4.0 if full else 0.0)) / np.maximum((by ** 2).sum(1) + (10.0 if full else 0.0), 1e-6), 0, 2.5)
-            return b - far - near[:, None] * by
-        best = None
+            def place(rx, ry):
+                q, r = rx * c - ry * s, rx * s + ry * c                     # as he sees it after the turn
+                q, r = q * cy - r * sy, q * sy + r * cy
+                z = r * ct - rz * st
+                x, y = q / z, (-r * st - rz * ct) / z
+                return (x * cl + y * sl) * f + w / 2.0, (-x * sl + y * cl) * f + h / 2.0
+            fx, fy = place(rx, ry)
+            # The camera swings around his axle: how far that moves something, for each 1 / distance
+            bx, by = place(rx - 0.05 * (ahead * s + side * (c - 1)), ry - 0.05 * (ahead * (c - 1) - side * s))
+            bx, by, ex, ey = (bx - fx) / 0.05, (by - fy) / 0.05, b[:, 0] - fx, b[:, 1] - fy
+            near = np.clip((bx * ex + by * ey + (4.0 if full else 0.0)) / np.maximum(bx * bx + by * by + (10.0 if full else 0.0), 1e-6), 0, 2.5)
+            return np.stack([ex - near * bx, ey - near * by], 1)
+
+        def middle(n):
+            order = np.lexsort((n, of))
+            return (n[order[first + (count - 1) // 2]] + n[order[first + count // 2]]) / 2.0
+        best, n_ = None, len(sets)
         for begin in (0.0, 0.35, -0.2):
             p = np.array([begin, 0.0] + [t for _, _, t in sets])
             for r in range(14):
-                hh, g, cost = np.eye(len(p)) * 1e-3, np.zeros(len(p)), []
                 cap = 12.0 if r < 4 else 5.0 if r < 8 else 2.5
-                for k in range(len(sets)):
-                    at = (0, 1, 2 + k)
-                    e = off(k, *p[list(at)])
-                    n = np.hypot(e[:, 0], e[:, 1])
-                    cost.append(np.minimum(n, 6.0).mean() if known else np.median(n))
-                    m = 1.0 / (1.0 + (n / (cap / 2)) ** 2) ** 2
-                    j = np.stack([(off(k, *(p[list(at)] + d)) - e) / 1e-4 for d in np.eye(3) * 1e-4], 2)
-                    hh[np.ix_(at, at)] += np.einsum("n,nij,nik->jk", m, j, j)
-                    g[list(at)] -= np.einsum("n,nij,ni->j", m, j, e)
+                e = off(p[0], p[1], p[2:])
+                n = np.hypot(e[:, 0], e[:, 1])
+                cost = np.add.reduceat(np.minimum(n, 6.0), first) / count if known else middle(n)
+                m = 1.0 / (1.0 + (n / (cap / 2)) ** 2) ** 2
+                j = [(off(p[0] + 1e-4, p[1], p[2:]) - e) / 1e-4, (off(p[0], p[1] + 1e-4, p[2:]) - e) / 1e-4]
+                if not known:
+                    j.append((off(p[0], p[1], p[2:] + 1e-4) - e) / 1e-4)
+                sums = lambda u, v: np.add.reduceat(m * (u * v).sum(1), first)
                 if known:
-                    hh[2:], hh[:, 2:], g[2:] = 0, 0, 0
-                    hh[range(2, len(p)), range(2, len(p))] = 1
-                step = np.clip(np.linalg.solve(hh, g), -0.2, 0.2)
+                    hh = np.array([[sums(u, v).sum() for v in j] for u in j]) + np.eye(2) * 1e-3
+                    step = np.concatenate([np.linalg.solve(hh, -np.array([sums(u, e).sum() for u in j])), np.zeros(n_)])
+                else:
+                    hh, g, t = np.eye(len(p)) * 1e-3, np.zeros(len(p)), np.arange(n_) + 2
+                    for u in (0, 1):
+                        for v in (0, 1):
+                            hh[u, v] += sums(j[u], j[v]).sum()
+                        hh[u, 2:] = hh[2:, u] = sums(j[u], j[2])
+                        g[u] = -sums(j[u], e).sum()
+                    hh[t, t] += sums(j[2], j[2])
+                    g[2:] = -sums(j[2], e)
+                    step = np.linalg.solve(hh, g)
+                step = np.clip(step, -0.2, 0.2)
                 p = p + step
                 if abs(p[0]) > 1.0 or abs(p[1]) > 0.4 or not np.isfinite(p).all():
                     break

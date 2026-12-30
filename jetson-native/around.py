@@ -175,7 +175,7 @@ class Around(object):
             if self._clock() > end:
                 return {}
             if self._clock() > end - LOOK_S + 4.0:
-                self.note = "Before he turns he needs a first photo on his map, and that is still busy. He begins as soon as it is done, or says after two minutes that it didn't work."
+                self.note = "Before he turns he needs a first photo on his map. " + (("Still busy with: %s. " % w.doing) if getattr(w, "doing", "") else "") + "He begins as soon as it is done, or says after two minutes that it didn't work."
             time.sleep(WORLD_S)
         if not job["seen"]:
             self.blind = "The photo could not be used (%s)." % (job.get("error") or "no reason known")

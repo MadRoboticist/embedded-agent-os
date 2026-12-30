@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 import urllib.request
 
 try:
@@ -835,6 +836,7 @@ class Relief(object):
     def forget(self):
         self.key, self.files, self.versions = None, {}, {}      # which map; "whole" / "fresh" -> (mesh, sheet); -> number
         self.inside, self.shown, self.made = set(), set(), None  # views in the whole, and in the fresh part; what the whole was made of
+        self.mark = None                                        # the same as a number that also holds after a restart, see _mark()
         self.asked, self.at = 0.0, 0.0
 
     def state(self, st):
@@ -853,12 +855,63 @@ class Relief(object):
                 self.files.pop(name, None)
                 self.versions.pop(name, None)
 
+    @staticmethod
+    def _mark(st, views):
+        """What the surfaces of these views depend on: which ones are shown, where they lie, and how their cameras sit."""
+        off, views = st.unplaced(), [v for v in views if v.deep is not None]
+        text = "\n".join("%d %d %r" % (v.n, v.n in off, st._lens(v).key) for v in views)
+        return hashlib.sha1(text.encode("utf-8")).hexdigest(), np.array([v.pose for v in views], float).reshape(-1, 3)
+
+    def _as_made(self, mark):
+        """Whether they are still the ones that the whole was made of, and lie where they lay."""
+        if self.mark is None or self.mark[0] != mark[0] or self.mark[1].shape != mark[1].shape:
+            return False
+        d = np.abs(self.mark[1] - mark[1])
+        return not len(d) or d[:, :2].max() < 0.01 and np.minimum(d[:, 2], abs(2 * math.pi - d[:, 2])).max() < 0.004
+
+    def _save(self, st, views, got):
+        """Beside the photos: so after a restart the map is there at once, instead of being worked out from all photos again."""
+        if not got or not got["mesh"] or not os.path.isdir(st.folder):
+            return
+        old = [v for v in views if v.deep is not None]
+        path, wrong = os.path.join(st.folder, "whole.npz"), got["wrong"]
+        arrays = dict(("wrong_%d" % n, m) for n, m in wrong.items())
+        arrays.update(mesh=np.frombuffer(got["mesh"], np.uint8), sheet=np.frombuffer(got["sheet"], np.uint8), mark=np.array(self.mark[0]),
+                      inside=np.array([v.n for v in old], int), poses=self.mark[1],
+                      toned=np.array(sorted(got["tones"]), int), tones=np.array([got["tones"][n] for n in sorted(got["tones"])], float))
+        with open(path + ".tmp", "wb") as f:
+            np.savez(f, **arrays)
+        if st.key is self.key:                  # not emptied meanwhile
+            os.replace(path + ".tmp", path)
+        else:
+            os.remove(path + ".tmp")
+
+    def _load(self, st):
+        try:
+            with np.load(os.path.join(st.folder, "whole.npz"), allow_pickle=False) as z:
+                inside, poses = z["inside"].tolist(), z["poses"]
+                now = dict((v.n, v.pose) for v in list(st.views))
+                same = sum(n in now and math.hypot(now[n][0] - p[0], now[n][1] - p[1]) < 0.5 for n, p in zip(inside, poses))
+                if not inside or same < 0.8 * len(inside):
+                    return
+                got = {"mesh": z["mesh"].tobytes(), "sheet": z["sheet"].tobytes()}
+                tones = dict(zip(z["toned"].tolist(), map(tuple, z["tones"].tolist())))
+                wrong, mark = dict((int(k[6:]), z[k]) for k in z.files if k.startswith("wrong_")), str(z["mark"])
+        except (OSError, IOError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
+            if os.path.exists(os.path.join(st.folder, "whole.npz")):
+                print("[relief] the saved surfaces could not be read: %r" % e)
+            return
+        st.set_seen(tones, wrong)
+        self._put("whole", got)
+        self.inside, self.mark = set(inside), (mark, poses)
+
     def step(self, st, stop, still=True):
         """One bit of work: a photo, the newest ones, or the surfaces of all. True if there was any. still: nobody moves him."""
         if self.key is not st.key:
             with self.lock:
                 self.forget_but_asked()
                 self.key = st.key
+            self._load(st)
         looked = time.monotonic() - self.asked < 20
         views = list(st.views)
         todo = [v for v in views if v.deep is None and v.jpeg]
@@ -888,6 +941,10 @@ class Relief(object):
         now = (st.version, len(fresh) + len(self.inside))
         if self.made == now or not looked or not (still or len(fresh) > FRESH) or time.monotonic() - self.at < (4 if not todo else 15):
             return False
+        mark = self._mark(st, views)
+        if not fresh and self._as_made(mark):     # only something about the floor has changed, or he was off meanwhile
+            self.made = now
+            return False
         got = apart(st, stop)
         self.at = time.monotonic()
         if got is None and stop():
@@ -897,7 +954,11 @@ class Relief(object):
         self._put("whole", got)
         self._put("fresh", None)
         self.inside, self.shown = set(v.n for v in views if v.deep is not None), set()
-        self.made = st.version, len(self.inside)
+        self.made, self.mark = (st.version, len(self.inside)), mark
+        try:
+            self._save(st, views, got)
+        except (OSError, IOError) as e:
+            print("[relief] could not save the surfaces: %s" % e)
         return True
 
     def forget_but_asked(self):
