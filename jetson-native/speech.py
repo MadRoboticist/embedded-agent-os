@@ -338,6 +338,18 @@ class Pause(object):
         return np.clip(noise, -32768, 32767).astype("<i2").tobytes()
 
 
+# His name written down as two words, such as "what's the" or "was to". The second can begin late enough to look like the start of what follows.
+_SPLIT_NAME = (set("what's whats who's where's was".split()), set("the to".split()))
+
+
+def _after_name(words, cut):
+    """The words that begin after his name ended, at cut. words: [(word, when it begins)]. Only for a sentence in which the command pass heard his name."""
+    n = next((i for i, w in enumerate(words) if w[1] >= cut), len(words))
+    if 0 < n < len(words) and words[n - 1][0] in _SPLIT_NAME[0] and words[n][0] in _SPLIT_NAME[1]:
+        n += 1
+    return " ".join(w[0] for w in words[n:])
+
+
 class Recognizer(object):
     """Open vocabulary while the sentence runs, then a second pass with command words only."""
 
@@ -463,7 +475,7 @@ class Recognizer(object):
         if at:
             # In the middle of the name's end, as the two don't agree to the last bit on when a word begins.
             cut = com[at[0] + len(name) - 1]["end"] - 0.15 + (first - com[0]["start"] if first is not None else 0.0)
-            after = " ".join(w for w, t in words if t >= cut)
+            after = _after_name(words, cut)
         return "final", " ".join(w for w, t in words), said, after
 
     def reset(self):
@@ -503,7 +515,7 @@ class Recognizer(object):
         if at and res.get("result"):
             # Times of the two passes differ by an offset; both start at the first word heard.
             cut = res["result"][0]["start"] + words[at[0] + len(name) - 1]["end"] - words[0]["start"] - 0.1
-            after = " ".join(w["word"] for w in res["result"] if w["start"] >= cut)
+            after = _after_name([(w["word"], w["start"]) for w in res["result"]], cut)
         return "final", text, said, after
 
 

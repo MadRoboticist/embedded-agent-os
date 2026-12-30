@@ -480,6 +480,18 @@ rec_ = REAL.__new__(REAL)
 rec_._wake = "twisty"
 rec_._command_pass = lambda audio: ("twisty turn left", [{"word": "twisty", "start": 0.0, "end": 0.45}, {"word": "turn", "start": 0.5, "end": 0.8}, {"word": "left", "start": 0.9, "end": 1.2}])
 check("and what comes after his name", rec_._cut_name([("christie", 0.0), ("turn", 0.5), ("left", 0.9)], b"", None) == ("final", "christie turn left", "twisty turn left", "turn left"))
+rec_._command_pass = lambda audio: ("twisty [unk]", [{"word": "twisty", "start": 0.0, "end": 0.45}, {"word": "[unk]", "start": 0.5, "end": 1.2}])
+cut_ = lambda *words: rec_._cut_name([(w, t) for w, t in zip(words, (0.0, 0.35, 0.5, 0.7, 0.9, 1.1))], b"", None)
+split = cut_("what's", "the", "tell", "me", "a", "joke")
+check("his name heard as \"what's the\" leaves no \"the\" behind", split[3] == "tell me a joke" and say(*split[1:]) == "tell me a joke", split)
+check("nor \"was to\" a \"to\"", cut_("was", "to", "play", "some", "jazz")[3] == "play some jazz")
+check("his name alone, heard as that, is only his name", cut_("what's", "the")[3] == "")
+rec_._command_pass = lambda audio: ("twisty [unk]", [{"word": "twisty", "start": 0.0, "end": 0.3}, {"word": "[unk]", "start": 0.35, "end": 1.2}])
+check("a question that begins with it stays whole", cut_("twisty", "what's", "the", "weather")[3] == "what's the weather" == cut_("busy", "what's", "the", "weather")[3])
+rec_._command_pass = lambda audio: ("[unk]", [{"word": "[unk]", "start": 0.0, "end": 1.2}])
+plain = cut_("what's", "the", "weather", "today")
+lis.chat, lis._attention = False, 0
+check("without his name \"what's the\" is not for him", plain[3] == "" and say(*plain[1:]) is None and say("what's the turn after this one") is None, plain)
 both = new(lambda text, heard: None)
 both._better = True
 check("if both hear a command, the better ear is believed", both.final("busy chat mode on", "twisty chat mode off", "chat mode on") == "chat mode on")
