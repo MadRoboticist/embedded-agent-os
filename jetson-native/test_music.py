@@ -276,6 +276,14 @@ lis, ears, hear = scene()
 hear("partial", "twisty stop")
 check("twisty stop ends the music when he stands still", lis.music.stopped and Bot.calls == [])
 lis, ears, hear = scene()
+Bot.agent_moving = lambda self: True
+for t in ("pause the music", "music off", "turn off the music"):
+    hear("partial", "twisty " + t)
+    check("%s: only the music, he drives on" % t, hear("final", "twisty " + t, "twisty " + t, t) == [t] and Bot.calls == [] and robot_language.parse(t) == {"cmd": "music", "what": "pause"})
+hear("partial", "twisty stop the music")
+check("stop right after his name stops all of him, whatever follows", Bot.calls == ["halt"])
+Bot.agent_moving = lambda self: False
+lis, ears, hear = scene()
 hear("partial", "emergency stop")
 check("emergency stop does, and sets the E-stop", lis.music.stopped and Bot.calls == ["estop"])
 

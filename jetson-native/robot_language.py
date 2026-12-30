@@ -457,16 +457,16 @@ HELP = [
         ["restart", "His software and the base controller", ["restart your software", "restart yourself"]],
         ["reboot", "The whole TX1", ["restart the computer", "reboot the TX1"]],
         ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button", ["power off", "turn yourself off", "shut down the computer"]]]},
-    {"title": "Music", "note": "\"stop\" ends the music too. He looks among his own songs and playlists first, then in the free music on the internet. Uploads, the queue and playlists are on the Music tab. YouTube and Spotify don't let him play their music.", "rows": [
+    {"title": "Music", "note": "It plays while he does other things, quieter while he drives. To end only the music, say \"pause the music\" or \"music off\". By voice \"stop\" right after his name always stops all of him, the music too. He looks among his own songs and playlists first, then in the free music on the internet. Uploads, the queue and playlists are on the Music tab. YouTube and Spotify don't let him play their music.", "rows": [
         ["play your intro song", "The song that you made his intro on the Music tab", ["play your intro", "play the intro music"]],
-        ["play some music", "Goes on with the queue, or plays his songs in any order", ["play a song", "resume the music"]],
+        ["play some music", "Goes on with the queue, or plays his songs in any order", ["play a song", "resume the music", "music on"]],
         ["play the playlist party", "One of his playlists", ["play my party playlist"]],
         ["play blue danube", "A song of his, or one from the internet", ["play the song blue danube", "put on blue danube"]],
         ["play some jazz", "A kind of music: an internet radio station that plays it", ["play jazz music"]],
         ["play classical radio", "A station", ["play the station classical radio"]],
         ["play grateful dead from the internet archive", "A concert or an old recording. Also \"from Audius\"", ["play grateful dead on the internet archive"]],
         ["next song", "", ["skip this song", "play the next song"]],
-        ["pause the music", "", ["turn off the music", "stop the music"]],
+        ["pause the music", "Only the music. He goes on with what he does", ["music off", "turn off the music", "turn the music off"]],
         ["turn the music up", "Or down", ["music louder", "turn up the music"]],
         ["set the music volume to 40%", "", ["set the music to 40 percent"]],
         ["what song is this", "", ["what's playing", "what song is playing"]]]},
@@ -567,8 +567,8 @@ _WHERE = ((re.compile(r"^(?:the )?(?:radio station|station) (?:called )?(.+)$|^(
 _ANY_MUSIC = re.compile(r"^(?:(?:some|the|my|your|any|more|a|another) )*(?:music|songs?|something|tunes?)$")
 _MUSIC = (
     ("next", re.compile(r"^(?:(?:play |go to )?(?:the )?next (?:song|track|one)|skip (?:(?:this|the) )?(?:song|track))$")),
-    ("pause", re.compile(r"^(?:pause|stop|turn off|switch off) (?:the |your |this )?(?:music|song|radio)$")),
-    ("any", re.compile(r"^(?:resume|continue|turn on|switch on|unpause) (?:the |your )?(?:music|song)$")),
+    ("pause", re.compile(r"^(?:pause|stop|end|mute|turn off|switch off) (?:the |your |this )?(?:music|song|radio)$|^(?:turn |switch )?(?:the |your )?(?:music|radio) off$|^no more music$")),
+    ("any", re.compile(r"^(?:resume|continue|turn on|switch on|unpause) (?:the |your )?(?:music|song)$|^(?:turn |switch )?(?:the |your )?music (?:back )?on$")),
     ("tell", re.compile(r"^(?:what|which) (?:song|music|station) is (?:this|that|playing)$|^what(?:'s| is) (?:playing|this song|that song)(?: now)?$")),
 )
 _LOUDER = re.compile(r"^(?:turn (?:the )?music (up|down)|turn (up|down) the music|(?:make )?(?:the )?music (louder|quieter)|play (?:it )?(louder|quieter))$")
@@ -632,6 +632,8 @@ def stop_first(text):
     "turn left" for "stop, turn left" or "stop turn left", and the whole message if the words belong together ("stop chat mode", "stop when I say so")."""
     text = " ".join(str(text or "").replace(u"\u2019", "'").split())
     m = _FIRST.match(_LEAD.sub("", text.lower()))
+    if (parse(text) or {}).get("cmd") == "music":
+        return None                         # "stop the music": he goes on with what he does
     if m is None or _HALT.match(_core(_clean(text).rstrip(".!? "))):
         return None
     rest = m.group("rest").strip()
