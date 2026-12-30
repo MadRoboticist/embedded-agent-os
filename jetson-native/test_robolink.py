@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """His connection to the tele-op app: the gate, passes, commands, the tunnel, telling the app, and a mission. The app and the Mega are
-made up here."""
+made up here, and the door (robolink_door.py) runs inside this program. test_robolink_door.py has it as it really runs."""
 import hashlib
 import hmac
 import http.client
@@ -20,6 +20,7 @@ os.environ["HOME"] = os.environ["AGENT_WEIGHTS_ROOT"] = HOME
 import drive_to
 import map_share
 import robolink
+import robolink_door
 import robot_service
 
 good = bad = 0
@@ -75,7 +76,19 @@ class Page(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def _send(self, code, body, kind):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj).encode(), "application/json")
+
     def do_GET(self):
+        if self.path.startswith("/_robolink/"):
+            return robolink.answer(self)
         Page.seen.append((self.path, dict(self.headers.items())))
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -83,6 +96,8 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"his page")
 
     def do_POST(self):
+        if self.path.startswith("/_robolink/"):
+            return robolink.answer(self)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         Page.seen.append((self.path, body))
         if b"slow" in body:
@@ -157,7 +172,7 @@ def ask(url, method="GET", path="/", body=None, **head):
 
 
 def a_pass(secret, ahead=60):
-    until = str(int((time.time() + ahead) * 1000 + robolink.GATE.skew))
+    until = str(int((time.time() + ahead) * 1000 + robolink.TUNNEL.skew))
     return until + "." + hmac.new(secret.encode(), ("pass|" + until).encode(), hashlib.sha256).hexdigest()
 
 
@@ -173,7 +188,11 @@ svc = robot_service.SERVICE = robot_service.RobotService(Mega, lambda: "made up"
 d = drive_to.start(lambda: svc, lambda: None)
 wait(lambda: svc.status()["fresh"])
 app = "http://127.0.0.1:%d" % serve(App)
-robolink.start(serve(Page), lambda cam, width: (b"\xff\xd8 " + str(width).encode() if width else b"") if cam == "front" else None)
+page_port = serve(Page)
+door = robolink_door.Main(page_port)
+threading.Thread(target=door.run, daemon=True).start()
+robolink.Door.LOOK_S = 0.1
+robolink.start(page_port, lambda cam, width: (b"\xff\xd8 " + str(width).encode() if width else b"") if cam == "front" else None)
 
 check("off until it is set up", not robolink.LINK.ready() and robolink.TUNNEL.url is None and not App.calls)
 check("needs all three", robolink.act({"app": app, "robot_id": "twisty", "password": ""}) and robolink.act({"app": app, "robot_id": "twisty", "password": "short"})
@@ -185,18 +204,20 @@ check("the page says so, never the password", s["known"] and s["door"] and not s
 n = len(App.calls)
 time.sleep(1.5)
 check("then he is quiet, because calls cost", len(App.calls) == n, App.calls[n:])
-door = [c[1]["door"] for c in App.calls if c[1].get("door")][-1]
-url, key = door["url"], a_pass(door["secret"])
+told = [c[1]["door"] for c in App.calls if c[1].get("door")][-1]
+url, key = told["url"], a_pass(told["secret"])
 
 # ---- the gate
 code, page, _ = ask(url)
 check("without a pass nobody sees his page", code == 401 and b"Robolink" in page and not Page.seen)
-for name, p in (("none", ""), ("another secret", a_pass("0" * 64)), ("an old one", a_pass(door["secret"], -1)), ("one that lasts too long", a_pass(door["secret"], 9e6)), ("nonsense", "1.x"), ("too long a number", "9" * 30 + "." + "a" * 64)):
+for name, p in (("none", ""), ("another secret", a_pass("0" * 64)), ("an old one", a_pass(told["secret"], -1)), ("one that lasts too long", a_pass(told["secret"], 9e6)), ("nonsense", "1.x"), ("too long a number", "9" * 30 + "." + "a" * 64)):
     check("no way in with %s" % name, ask(url, path="/_robolink/live", X_Robolink=p)[0] == 401 and ask(url, "POST", "/_robolink/do", b"{}", X_Robolink=p)[0] == 401)
-check("the app's clock counts, not his", abs(robolink.GATE.skew - 5000) < 500, robolink.GATE.skew)
+check("the app's clock counts, not his", abs(robolink.TUNNEL.skew - 5000) < 500, robolink.TUNNEL.skew)
 code, live, r = ask(url, path="/_robolink/live", X_Robolink=key)
 check("with one the app sees him", code == 200 and live["robot_id"] == "twisty" and live["cameras"] == ["front"] and live["armed"] is False and r.getheader("Access-Control-Allow-Origin") == "*", live)
 check("a picture", ask(url, path="/_robolink/frame?cam=front&w=320", X_Robolink=key)[1] == b"\xff\xd8 320" and ask(url, path="/_robolink/frame?cam=back", X_Robolink=key)[0] == 404)
+check("only through the door, not at the port of his page", ask("http://127.0.0.1:%d" % page_port, path="/_robolink/live", X_Robolink=key)[0] == 404
+      and ask("http://127.0.0.1:%d" % page_port, "POST", "/_robolink/do", b"{}", X_Door_Key="x")[0] == 404)
 check("browsers may ask beforehand", ask(url, "OPTIONS", "/_robolink/do")[0] == 204 and ask(url, "OPTIONS", "/api/robot/move")[0] == 403)
 path = ask(url, "POST", "/_robolink/ticket", b"{}", X_Robolink=key)[1]["path"]
 code, _, r = ask(url, path=path)
@@ -213,7 +234,7 @@ check("other sites can't use the visit", ask(url, "POST", "/api/robot/estop", b"
 check("nor drive with it", ask(url, "POST", "/_robolink/do", b'{"commands": []}', Cookie=visit)[0] == 401 and ask(url, path="/_robolink/frame", Cookie=visit)[0] == 200)
 
 # ---- answers that take long
-robolink.JOB_S = 0.3
+robolink_door.JOB_S = 0.3
 J = "/_robolink/job?path=/api/chat"
 check("a quick answer comes at once", ask(url, "POST", J, b'{"q": 1}', X_Robolink=key)[:2] == (200, {"q": 1}))
 code, first, _ = ask(url, "POST", J, b'{"q": "slow"}', Cookie=visit, Origin=url)
@@ -281,13 +302,13 @@ check("only the button for it ends it", do("clear_stop")["ok"] and wait(lambda: 
 check("the wheels stay with nobody after it", not do("drive", **go)["ok"])
 
 # ---- name and password
-old = door["secret"]
+old = told["secret"]
 check("a name that is taken: he keeps his", robolink.act({"app": app, "robot_id": "taken", "password": ""}) is None and wait(lambda: "already" in robolink.state()["note"]) and robolink.state()["robot_id"] == "twisty", robolink.state())
 check("a new name and password", robolink.act({"app": app, "robot_id": "Twisty 2", "password": "another horse"}) is None and wait(lambda: App.robots == {"Twisty 2": "another horse"}), App.robots)
 check("end what was open", wait(lambda: ask(url, path="/_robolink/live", X_Robolink=key)[0] == 401) and ask(url, Cookie=visit)[0] == 401)
 
 # ---- a mission
-key = a_pass(robolink.GATE.secret)
+key = a_pass(robolink.TUNNEL.secret)
 said, spot, going = [], {"id": "t1", "x": 1.0, "y": 2.0, "label": "Door"}, [True]
 
 
@@ -348,28 +369,28 @@ going[0] = False
 
 # ---- in another network
 n, was = len(App.calls), robolink.TUNNEL.url
-robolink.TUNNEL._tries = 6
+door.tunnel._tries = 6
 robolink.moved()
-check("in another network: he looks at his tunnel, keeps it if it still works, and tells the app at once", wait(lambda: len(App.calls) > n and not robolink.TUNNEL._soon.is_set(), 4) and robolink.TUNNEL.url == was and robolink.TUNNEL._tries == 0, App.calls[n:])
+check("in another network: he looks at his tunnel, keeps it if it still works, and tells the app at once", wait(lambda: len(App.calls) > n and not door.tunnel._soon.is_set(), 4) and robolink.TUNNEL.url == was and door.tunnel._tries == 0, App.calls[n:])
 
-# ---- his program starts again: the tunnel stays, as Cloudflare gives out only so many addresses
+# ---- the door starts again: the tunnel stays, as Cloudflare gives out only so many addresses
 pids = lambda: open(HOME + "/pids").read().split()
-had, old, port = pids(), robolink.TUNNEL, robolink.TUNNEL.port
+had, old, port = pids(), door.tunnel, door.tunnel.port
 old.stop(stay=True)
 wait(lambda: not old._thread.is_alive(), 5)
-check("the tunnel goes on without him", robolink._is_tunnel(int(had[-1]), port))
-new = robolink.TUNNEL = robolink.Tunnel(port, robolink.GATE.name, robolink.LINK.ready, robolink.LINK.wake).start()
+check("the tunnel goes on without it", robolink_door._is_tunnel(int(had[-1]), port))
+new = door.tunnel = robolink_door.Tunnel(port, door.gate.name, robolink_door.wanted, lambda: None).start()
 check("the next one takes it over, with the same address", wait(lambda: new.url == was, 8) and pids() == had, (new.url, new.note, pids(), had))
 new.moved()
 wait(lambda: not new._soon.is_set(), 4)
-server, hub, robolink.HUB = robolink.GATE.server, robolink.HUB, ("127.0.0.1", 1)
+hub, robolink_door.HUB = robolink_door.HUB, ("127.0.0.1", 1)
 new._through, asked = lambda url: asked.append(1), []
 for i in range(6):
     n = len(asked)
     new.moved()
     wait(lambda: len(asked) > n, 4)
 check("no internet for a while: he keeps the tunnel", new.url == was and pids() == had, new.note)
-robolink.HUB = ("127.0.0.1", port)
+robolink_door.HUB = ("127.0.0.1", port)
 for i in range(5):
     n = len(asked)
     new.moved()
@@ -378,11 +399,11 @@ check("it leads nowhere: the app is told, but he waits for it", wait(lambda: new
 del new._through
 new.moved()
 check("and it comes back", wait(lambda: new.url == was, 5) and pids() == had)
-robolink.HUB = hub
+robolink_door.HUB = hub
 
 # ---- a new address that nobody knows yet
-listed, real = [], robolink._addresses
-robolink._addresses = lambda host: listed
+listed, real = [], robolink_door._addresses
+robolink_door._addresses = lambda host: listed
 check("not known yet: he doesn't ask the router for it", not new._through("https://made-up.invalid") and "isn't known" in new._how, new._how)
 
 
@@ -398,11 +419,11 @@ class Names(http.server.BaseHTTPRequestHandler):
         pass
 
 
-robolink._addresses, names, robolink.NAMES = real, robolink.NAMES, "http://127.0.0.1:%d/dns-query" % serve(Names)
+robolink_door._addresses, names, robolink_door.NAMES = real, robolink_door.NAMES, "http://127.0.0.1:%d/dns-query" % serve(Names)
 check("the list of names", real("known.example") == ["104.16.1.1"] and real("new.example") == [])
-robolink.NAMES = "http://127.0.0.1:9/dns-query"
+robolink_door.NAMES = "http://127.0.0.1:9/dns-query"
 check("no list: None, then the usual way", real("known.example") is None)
-robolink.NAMES = names
+robolink_door.NAMES = names
 check("try again, from his page", robolink.act({"again": True}) is None and new._tries == 0)
 
 # ---- no door: through the app
@@ -425,7 +446,7 @@ robolink.TUNNEL.poke()
 asked = lambda: os.path.exists(HOME + "/asked") and len(open(HOME + "/asked").read())
 check("refused: he says so and when he tries again", wait(lambda: "429" in robolink.TUNNEL.note and "again at" in robolink.TUNNEL.why, 8), robolink.TUNNEL.note)
 n = asked()
-t = robolink.Tunnel(robolink.TUNNEL.port, "x", lambda: True, lambda: None).start()
+t = robolink_door.Tunnel(port, "x", lambda: True, lambda: None).start()
 time.sleep(1.5)
 check("started again meanwhile: he doesn't ask at once", asked() == n and "again at" in t.note, (n, asked(), t.note))
 t.poke()

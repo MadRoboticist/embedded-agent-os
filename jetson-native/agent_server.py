@@ -222,6 +222,9 @@ class Handler(BaseHTTPRequestHandler):
         if re.match(r"/sim(?:[/?]|$)", self.path) and sim_mode.serve(self):
             return
         path = self.path.split("?", 1)[0]
+        if path.startswith("/_robolink/"):
+            robolink.answer(self)
+            return
         if path in ("/", "/index.html"):
             update.page_open(True)
             self._send_html(load_web_ui())
@@ -512,6 +515,9 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/music/upload":     # the body is the song itself
             self._song()
+            return
+        if path.startswith("/_robolink/"):
+            robolink.answer(self)
             return
         data = _json_body(self)
         # Robot commands come first: note_user_input() can wait seconds for training to yield.

@@ -39,7 +39,7 @@ The base must be flashed first. He needs Mega firmware 4 or newer; waking the wh
 | `run.sh autostart on` / `off` | start when the TX1 powers on, as the service `twisty-agent.service`, and again 20 seconds after a crash |
 | `run.sh --foreground` | run in this terminal |
 
-The autostart service also gives his user access to the Mega, microphone and camera, hands back files that belong to root, waits for the SSD, and lets **Restart TX1** and **Shut down TX1** work without a password. It keeps the environment variables listed [below](#settings-by-environment-variable) that were set when it was made. Starting does not take control of the base.
+A second service, `twisty-door.service`, keeps the way in through Robolink open while the first one restarts. The autostart service also gives his user access to the Mega, microphone and camera, hands back files that belong to root, waits for the SSD, and lets **Restart TX1** and **Shut down TX1** work without a password. It keeps the environment variables listed [below](#settings-by-environment-variable) that were set when it was made. Starting does not take control of the base.
 
 First in **Settings**: **Sleep**, **Restart robot** (his software and the Mega, the TX1 stays on), **Restart TX1**, **Shut down TX1**. Shut down before you cut the power. **Exit** in the top bar ends the agent.
 
@@ -85,7 +85,7 @@ Who moves the base is decided in the Mega: built-in joystick first, then the Xbo
 
 **Clearing an E-stop:** **Clear E-stop** under Drive, or "Twisty, all clear" or "take control" while no Xbox is connected. The sticks must be centered. Guide on the Xbox latches one and clears any. One that Guide set needs Guide again while an Xbox is connected. "Emergency stop" never clears it, nor does a drive command.
 
-**Wheelbase asleep:** left unused it may go idle. With Mega firmware 12 it is left alone then, and woken when somebody drives or takes control; let the stick go once after that. *Wake wheelbase* is under Settings, *He doesn't respond?*, with the wheelbase log.
+**Wheelbase asleep:** left unused it may go idle. With Mega firmware 12 it is left alone then, and woken when somebody drives or takes control; let the stick go once after that. *Wake wheelbase* is under Settings, Driving and arms, *Wheelbase doesn't respond?*, with the wheelbase log.
 
 **Xbox controller:** the ESP32 is paired with one controller and connects to no other. To pair another, hold View and Menu on the present one for 5 seconds, then the pair button on the new one. If the present one is lost, plug the ESP32 into the TX1 and press *Pair a different controller* (Settings, Xbox controller).
 
@@ -284,7 +284,7 @@ An answer teaches him: it becomes a lesson of its index, is used as an example a
 
 ## Robolink, Wi-Fi, sharing maps
 
-**Robolink** (`robolink.py`): Settings, Robolink: the address of the app, his name, his password. From then on he connects whenever he starts. The first person who opens him there with the password owns him. Video, driving, his position and his whole page go through a Cloudflare quick tunnel that he opens outward, and only a pass signed by the app gets in. Without the tunnel commands still come through the app, but no video. The same rules hold as on his page, and he stops 0.6 seconds after the last sign that a button is held. In a mission he takes the spots that the app gives him and drives there; without the app he stops after 15 seconds. If Cloudflare refuses an address (error 429), he waits 5 to 30 minutes.
+**Robolink** (`robolink.py`): Settings, Robolink: the address of the app, his name, his password. From then on he connects whenever he starts. The first person who opens him there with the password owns him. Video, driving, his position and his whole page go through a Cloudflare quick tunnel that he opens outward, and only a pass signed by the app gets in. The tunnel and the sign-ins belong to a small program of their own, `robolink_door.py`, so an update or *Restart robot* does not disconnect anybody and needs no new address from Cloudflare: the open page waits and comes back, as at home. While he is away it says that nothing there can stop him. With autostart on it also stays through a crash. *Exit* and *Restart TX1* close it, and after those the address is a new one. Without the tunnel commands still come through the app, but no video. The same rules hold as on his page, and he stops 0.6 seconds after the last sign that a button is held. In a mission he takes the spots that the app gives him and drives there; without the app he stops after 15 seconds. If Cloudflare refuses an address (error 429), he waits 5 to 30 minutes.
 
 **Wi-Fi** (`wifi.py`): Settings, Wi-Fi: add, change, forget or connect networks. Saved keys are never shown. If a change fails he goes back to the network before. The card also says how to reach him by name, `http://<name>.local:8888` and `ssh <user>@<name>.local`. That is his name under Robolink, and follows it at the next *Restart TX1*.
 
@@ -339,7 +339,7 @@ Those with * are kept by `run.sh autostart on`.
 
 | | |
 | --- | --- |
-| Server and page | `agent_server.py`, `web_ui.html`, `robolink.py`, `sim_mode.py`, `update.py`, `run.sh`, `start_agent.sh` |
+| Server and page | `agent_server.py`, `web_ui.html`, `robolink.py`, `robolink_door.py`, `sim_mode.py`, `update.py`, `run.sh`, `start_agent.sh` |
 | Language | `robot_language.py` (commands), `agent_router.py` (index and answer), `local_agent.py`, `meaning.py`, `lookups.py`, `conversation_store.py`, `chat_turns.py`, `api_use.py` |
 | Base | `external/overlay/opt/agent/hardware/robot_base.py` (the USB packets), `robot_service.py`, `motion_priority.py`, `steering.py`, `creep.py`, `pid.py`, `xbox_link.py`, `usb_ports.py` |
 | Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `sensors.py`, `simulator.py` (his measurements) |
