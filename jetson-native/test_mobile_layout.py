@@ -148,5 +148,9 @@ check("full screen keeps E-stop", not re.search(r'body\.(full|driving)[^{]*(#est
 check("opening, closing and turning it let go of the stick", "robotStopHold();" in srv.split("function mapDriveShow(on) {", 1)[1].split("\n}", 1)[0] and "addListener(function() { robotStopHold();" in srv)
 check("the wait for an answer counts seconds", "waitTxt + ' ' + Math.round(" in srv)
 
+check("the floor camera or the expected view can stand beside the front and back cameras", "'+ Floor camera'" in srv and "'+ Expected'" in srv and 'id="camFloor"' in srv)
+check("and is only sent while it is shown", "viewFloorRun(flo && !document.hidden" in srv and "if (!on) { img.src = CAM_BLANK" in srv)
+check("the map can stand beside a camera or in its corner, and a touch on it there sends him nowhere", "'+ Map'" in srv and "'Map in the corner'" in srv and "if (viewMapBeside()) { if (ev === 'pointerup'" in srv)
+
 print("\n%d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

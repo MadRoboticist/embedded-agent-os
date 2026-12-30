@@ -309,7 +309,16 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #placeFoot { position: sticky; bottom: 0; padding: 8px 0; background: #12161b; }
 @media (max-width: 760px) { #placePic { max-height: 20vh; } }
 #placeNote.err { color: #ff9b9b; }
-#view.exp .video-stage, #view.exp #simView { position: absolute !important; display: block !important; margin: 0 !important; right: auto; bottom: auto; max-width: none; }
+#viewFloor { display: none; background: #0d1014; line-height: 0; }
+#viewFloor img { width: 100%; height: 100%; object-fit: contain; }
+#viewFloor span { position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; font-size: 12px; line-height: 1.3; color: #e6edf3; background: rgba(13,16,20,.75); }
+/* The map in a corner of the camera's picture */
+#view.cor #simView { display: block !important; position: absolute !important; margin: 0 !important; right: auto; bottom: auto; z-index: 3; border: 1px solid #5b6875; border-radius: 6px; overflow: hidden; }
+#view.cor #mapTags, #view.cor #simViews, #view.cor #simEyes, #view.cor #mapWay { display: none !important; }
+#view.exp.bmap #simCanvas { pointer-events: auto; }
+#view.exp.flo #simView { display: none !important; }
+#view.exp.flo #viewFloor { display: block; position: absolute; }
+#view.exp .video-stage, #view.exp:not(.flo) #simView { position: absolute !important; display: block !important; margin: 0 !important; right: auto; bottom: auto; max-width: none; }
 #view.exp .video-stage img { max-width: none; max-height: none; height: 100%; }
 #view.exp #simCanvas { pointer-events: none; }
 #view.exp #mapTags, #view.exp #simViews, #view.exp #simEyes, #view.exp #mapWay { display: none !important; }
@@ -331,6 +340,7 @@ body.driving #mapWay { bottom: 270px; }
 @media (orientation: portrait) { body.driving #view:not(.map) .video-stage { align-self: flex-start; margin-top: 44px; height: auto; } }
 #viewExpect { position: absolute; right: 8px; top: 8px; z-index: 5; padding: 6px 14px; background: rgba(18,22,27,.82); }
 #viewExpect.on { background: #2b4a6b; }
+#viewExpect { width: auto; margin: 0; color: #e6edf3; border: 1px solid #5b6875; border-radius: 6px; }
 #viewExpectWhy { display: none; }
 #mapDriveBtn { position: absolute; left: 8px; top: 8px; z-index: 5; padding: 6px 14px; background: rgba(18,22,27,.82); }
 .video.map #mapDriveBtn { top: 44px; }
@@ -502,7 +512,8 @@ body.help-open .wrap { display: none; }
       <div id="simEyes"></div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
-    <button class="mini" id="viewExpect" onclick="viewExpectTurn()" style="display:none;" title="What this camera should see by his map, beside what it sees">Expected</button>
+    <div id="viewFloor"><img id="camFloor" alt="Floor camera"><span>Floor camera</span></div>
+    <select id="viewExpect" onchange="viewBesideSet(this.value)" style="display:none;" aria-label="What is shown beside this camera" title="What is shown beside this camera: what it should see by his map, the floor camera, or the map"></select>
     <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
     <div id="mapDrive">
       <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
@@ -996,19 +1007,31 @@ function viewSet(v) {
   if (v !== 'map') viewCam = v;
   viewShow();
 }
-// Beside a camera's picture: what it should see by his map. On the Map tab and over the whole page, where there is room for it.
-var EXPECT_KEY = 'viewExpected', viewExpect = true;
-try { viewExpect = localStorage.getItem(EXPECT_KEY) !== 'off'; } catch (e) {}
+// Beside a camera's picture: what it should see by his map ('expect'), the floor camera ('floor'), the map ('map', or small in a corner: 'corner') or nothing (''). On the Map tab and over the whole page, where there is room for it.
+var BESIDE_KEY = 'viewBeside', viewBeside = 'expect', viewFloorOn = false, viewFloorAt = 0;
+try { viewBeside = localStorage.getItem(BESIDE_KEY); if (viewBeside === null) viewBeside = localStorage.getItem('viewExpected') === 'off' ? '' : 'expect'; } catch (e) {}
 function viewEye() {       // which of his cameras the picture is from, if there is a map to look at
   var v = viewIs(), k = {'': 'front', third: 'up', second: 'back'}[v];
   if (!k || viewFull === null && !onMapTab() || mapState && (!mapState.stitch || !mapState.stitch.views)) return '';
   return !mapState || simEyeList(mapState).indexOf(k) >= 0 ? k : '';
 }
-function viewExpects() { return viewExpect ? viewEye() : ''; }
-function viewExpectTurn() {
-  viewExpect = !viewExpect;
-  try { localStorage.setItem(EXPECT_KEY, viewExpect ? 'on' : 'off'); } catch (e) {}
+function viewExpects() { return viewBeside === 'expect' ? viewEye() : ''; }
+function viewHasFloor() { var v = viewIs(); return (v === 'third' || v === 'second') && camExtra.indexOf('third') >= 0 && (viewFull !== null || onMapTab()); }     // the main camera is the one for the floor if there is one for faces
+function viewHasMap() { return viewIs() !== 'map' && (viewFull !== null || onMapTab()) && !(mapState && (!mapState.stitch || !mapState.stitch.views)); }
+function viewMapBeside() { var c = document.getElementById('view').classList; return c.contains('bmap') || c.contains('cor'); }
+function viewBesideSet(v) {
+  viewBeside = v;
+  try { localStorage.setItem(BESIDE_KEY, v); } catch (e) {}
   viewFit();
+}
+// The second picture is only sent while it is shown
+function viewFloorRun(on) {
+  if (on === viewFloorOn) return;
+  viewFloorOn = on;
+  var img = document.getElementById('camFloor'), me = ++viewFloorAt;
+  if (!on) { img.src = CAM_BLANK; return; }
+  if (camFar) camFetch(img, 'front', function() { return me === viewFloorAt; });
+  else img.src = '/video_feed?main=' + Date.now();
 }
 function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
 // Over the whole page: what it shows then, or null. It stays the same when the phone is turned.
@@ -1039,25 +1062,39 @@ function viewFit() {
   var tabs = document.getElementById('phoneTabs');
   box.style.top = big ? document.getElementById('topBar').getBoundingClientRect().bottom + 'px' : '';
   box.style.bottom = big && getComputedStyle(tabs).position === 'fixed' ? tabs.offsetHeight + 'px' : '';
-  var sim = document.getElementById('simView'), eye = viewReady ? viewEye() : '', both = !!eye && viewExpect, btn = document.getElementById('viewExpect'), why = document.getElementById('viewExpectWhy');
+  var sim = document.getElementById('simView'), eye = viewReady ? viewEye() : '', floor = viewReady && viewHasFloor(), flo = floor && viewBeside === 'floor', map = viewReady && viewHasMap(), bmap = map && viewBeside === 'map', cor = map && viewBeside === 'corner', both = flo || bmap || !!eye && viewBeside === 'expect', btn = document.getElementById('viewExpect'), why = document.getElementById('viewExpectWhy');
   img.style.width = '';
-  btn.style.display = eye ? '' : 'none'; btn.className = both ? 'mini on' : 'mini'; btn.setAttribute('aria-pressed', both ? 'true' : 'false');
-  box.classList.toggle('exp', both);
-  [stage, sim].forEach(function(e) { ['left', 'top', 'width', 'height'].forEach(function(k) { e.style[k] = ''; }); });
+  btn.style.display = eye || floor || map ? '' : 'none'; btn.className = both || cor ? 'mini on' : 'mini';
+  var can = [['', 'One picture']].concat(eye ? [['expect', '+ Expected']] : [], floor ? [['floor', '+ Floor camera']] : [], map ? [['map', '+ Map'], ['corner', 'Map in the corner']] : []), sig = JSON.stringify(can);
+  if (btn.getAttribute('data-is') !== sig) {
+    btn.setAttribute('data-is', sig); btn.innerHTML = '';
+    can.forEach(function(c) { var o = document.createElement('option'); o.value = c[0]; o.innerText = c[1]; btn.appendChild(o); });
+  }
+  btn.value = both || cor ? viewBeside : '';
+  box.classList.toggle('exp', both); box.classList.toggle('flo', flo); box.classList.toggle('bmap', bmap); box.classList.toggle('cor', cor);
+  viewFloorRun(flo && !document.hidden && !agentStopped);
+  var second = document.getElementById('viewFloor');
+  [stage, sim, second].forEach(function(e) { ['left', 'top', 'width', 'height'].forEach(function(k) { e.style[k] = ''; }); });
   if (both) {
     // Side by side or one above the other, whatever makes them larger, in the room that the controls leave
     var drive = document.getElementById('mapDrive'), on = getComputedStyle(drive).display !== 'none', flat = on && getComputedStyle(drive).display === 'block';
     var l = flat ? 196 : 0, t = big && !flat ? 44 : 0, W = box.clientWidth - 2 * l, H = box.clientHeight - t - (on && !flat ? drive.offsetHeight + 44 : big ? 42 : 0);
     var r = img.naturalWidth > 1 ? img.naturalWidth / img.naturalHeight : 4 / 3, a = Math.min(W / 2, H * r), b = Math.min(W, H / 2 * r), w = Math.floor(Math.max(a, b)), h = Math.floor(w / r);
     var x = l + (W - (a > b ? 2 * w : w)) / 2, y = t + (a > b ? (H - h) / 2 : on ? 0 : (H - 2 * h) / 2);
-    [stage, sim].forEach(function(e, n) { e.style.left = x + (a > b ? n * w : 0) + 'px'; e.style.top = y + (a > b ? 0 : n * h) + 'px'; e.style.width = w + 'px'; e.style.height = h + 'px'; });
+    [stage, flo ? second : sim].forEach(function(e, n) { e.style.left = x + (a > b ? n * w : 0) + 'px'; e.style.top = y + (a > b ? 0 : n * h) + 'px'; e.style.width = w + 'px'; e.style.height = h + 'px'; });
     img.style.width = w + 'px';
-    why.innerText = !mapState ? 'Expected' : eye === 'back' && mapState.stitch.back_known === false ? 'Empty until a full turn has taught him how this camera sits' : simKeep(mapState) ? 'Expected by his map' : 'Expected, but he isn\u2019t sure where he is';
-    if (!simBusy) simPoll();
+    why.innerText = bmap ? 'His map' : !mapState ? 'Expected' : eye === 'back' && mapState.stitch.back_known === false ? 'Empty until a full turn has taught him how this camera sits' : simKeep(mapState) ? 'Expected by his map' : 'Expected, but he isn\u2019t sure where he is';
+    if (!flo && !simBusy) simPoll();
   } else if (big && viewFull !== 'map') {
     var side = getComputedStyle(stage).position === 'absolute' ? 392 : 0, rate = img.naturalWidth > 1 ? img.naturalWidth / img.naturalHeight : 4 / 3;
     var wide = Math.floor(Math.min(box.clientWidth - side, box.clientHeight * rate));
     img.style.width = wide + 'px';
+  }
+  if (cor) {        // at the top left, where it hides the least of the floor before him, and not under the button
+    var o = box.getBoundingClientRect(), p = img.getBoundingClientRect(), d = document.getElementById('mapDriveBtn').getBoundingClientRect(), cw = Math.round(Math.max(130, p.width * 0.34)), cx = p.left + 6, cy = p.top + 6;
+    if (cx < d.right && cy < d.bottom) cy = d.bottom + 6;
+    sim.style.left = cx - o.left + 'px'; sim.style.top = cy - o.top + 'px'; sim.style.width = cw + 'px'; sim.style.height = Math.round(cw * 0.75) + 'px';
+    if (!simBusy) simPoll();
   }
 }
 window.addEventListener('resize', viewFit);
@@ -2395,10 +2432,10 @@ function relTime(ts) {
 }
 // The browser does not reopen a video stream that broke off (phone asleep, agent restarted). A live
 // picture is never exactly the same twice, so one that is has stopped.
-(function() {
-  var cam = document.getElementById('cam'), c = document.createElement('canvas'), last = '', same = 0;
+function camWatch(cam, seen, open) {
+  var c = document.createElement('canvas'), last = '', same = 0;
   c.width = 64; c.height = 48;
-  var again = function() { if (agentStopped) return; last = ''; same = 0; if (!camFar) camShow(); };
+  var again = function() { if (agentStopped) return; last = ''; same = 0; if (!camFar) open(); };
   setInterval(function() {
     if (document.hidden || agentStopped) return;
     var now = '';
@@ -2410,15 +2447,17 @@ function relTime(ts) {
         now = c.toDataURL();
       }
     } catch (e) { now = ''; }
-    same = now === last && viewStream !== 'none' ? same + 1 : 0;
+    same = now === last && seen() ? same + 1 : 0;
     last = now;
     if (same >= 4) again();
   }, 2000);
   // A tab in the background gives its video connection back, see fetch above.
   document.addEventListener('visibilitychange', function() {
-    if (document.hidden) cam.src = CAM_BLANK; else again();
+    if (document.hidden) cam.src = CAM_BLANK; else if (seen()) again();
   });
-})();
+}
+camWatch(document.getElementById('cam'), function() { return viewStream !== 'none'; }, camShow);
+camWatch(document.getElementById('camFloor'), function() { return viewFloorOn; }, function() { viewFloorOn = false; viewFit(); });
 // The people he knows, see faces.py.
 var people = null, peopleSig = '', peopleBusy = false;
 function peopleDo(body) {
@@ -5558,12 +5597,15 @@ function camSource(url) {
   var cam = document.getElementById('cam');
   if (!camFar) { cam.src = url; return; }
   var me = ++camFarAt;
+  camFetch(cam, camSecond === 'third' ? 'up' : camSecond ? 'back' : 'front', function() { return me === camFarAt; });
+}
+function camFetch(cam, which, on) {
   (function next() {
-    if (me !== camFarAt || agentStopped) return;
+    if (!on() || agentStopped) return;
     if (document.hidden) { setTimeout(next, 500); return; }
     var began = Date.now();
-    fetch('/_robolink/frame?w=640&cam=' + (camSecond === 'third' ? 'up' : camSecond ? 'back' : 'front')).then(function(r) { if (!r.ok) throw 0; return r.blob(); }).then(function(b) {
-      if (me !== camFarAt) return;
+    fetch('/_robolink/frame?w=640&cam=' + which).then(function(r) { if (!r.ok) throw 0; return r.blob(); }).then(function(b) {
+      if (!on()) return;
       var old = cam.src;
       cam.src = URL.createObjectURL(b);
       if (old.indexOf('blob:') === 0) setTimeout(function() { URL.revokeObjectURL(old); }, 500);
@@ -6137,11 +6179,12 @@ function simFrame() {
   }
   var ratio = Math.min(2, window.devicePixelRatio || 1), W = Math.round(c.clientWidth * ratio), H = Math.round(c.clientHeight * ratio);
   // Nothing new to see: leave the picture as it is.
-  var as = viewExpects(), now = [as, W, H, simMode, simEye, simEyeList(st).join(), JSON.stringify((st.eyes || {}).up || 0), simOrbit.yaw, simOrbit.pitch, simOrbit.dist, s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
+  var as = viewExpects(), now = [as, viewMapBeside(), W, H, simMode, simEye, simEyeList(st).join(), JSON.stringify((st.eyes || {}).up || 0), simOrbit.yaw, simOrbit.pitch, simOrbit.dist, s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
   if (now === simDrawn) return;
   simDrawn = now;
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
   if (as) { simPicture('eyes', 0, 0, W, H, as, true); return; }
+  if (viewMapBeside()) { simPicture(simMode === 'eyes' ? 'follow' : simMode, 0, 0, W, H); return; }
   simPicture(simMode, 0, 0, W, H);
   var some = simEyeList(st), m = Math.round(8 * ratio);
   if (some.indexOf(simEye) < 0) simEye = 'front';
@@ -6180,6 +6223,7 @@ function simSetMode(mode) {
   ['pointerup', 'pointercancel'].forEach(function(ev) { c.addEventListener(ev, function(e) {
     var t = tap, some = Object.keys(down).length > 1;
     delete down[e.pointerId]; tap = null;
+    if (viewMapBeside()) { if (ev === 'pointerup' && t && !some && Date.now() - t[2] <= 600) viewSet('map'); return; }     // small as it is, a touch opens it and never sends him anywhere
     // Only a short touch of one finger, or every brush over the map would have him look for a way
     if (ev !== 'pointerup' || !t || some || !simGl || !simGl.eye || simMode === 'eyes' || Date.now() - t[2] > 600) return;
     var p = mapFloor(e);
