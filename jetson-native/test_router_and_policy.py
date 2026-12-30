@@ -178,7 +178,7 @@ check("reply is route JSON", json.loads(recs[0]["ideal_reply"]) == {"index": "vi
 agent_router.record_routing_example("Hello, there!", "general", False)
 recs = [r for r in weight_index.load_examples("router") if r.get("type") == "router_example"]
 check("dedup by normalized text", len(recs) == 10, str(len(recs)))
-agent_router.record_routing_example("hello there", "robot_control", False, source="correction:fix_model")
+agent_router.record_routing_example("hello there", "robot_control", False, source="correction:person")
 recs = [r for r in weight_index.load_examples("router") if r.get("type") == "router_example"]
 hello = [r for r in recs if r.get("norm") == "hello there"]
 check("correction replaces earlier route", len(recs) == 10 and len(hello) == 1 and hello[0]["target_index"] == "robot_control")
@@ -227,6 +227,10 @@ def fake_req(index_id, base_url=None, loaded=None):
 agent_router.llama_chat = fake_chat
 weight_index.lora_request_for = fake_req
 try:
+    agent_router.route("tell me a joke")
+    check("route() doesn't ask a router that has not proven itself", not calls)
+    import experts
+    experts._change("router", grade={"by": {"general": [9, 9]}, "tests": [5, 5], "left": 0})
     d = agent_router.route("tell me a joke")
 finally:
     agent_router.llama_chat = orig_chat

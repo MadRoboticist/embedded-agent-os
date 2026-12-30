@@ -654,7 +654,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
             return
         if path == "/api/train/experts":
-            self._json(experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
+            self._json(experts.tidy(data.get("ids")) if data.get("do") == "tidy" else experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
             return
         if path == "/api/train/exam":
             job = exam.start(idle=False)
@@ -1284,12 +1284,12 @@ class Handler(BaseHTTPRequestHandler):
                 if before:
                     rec["image_path"] = before[-1]
         path = None if skip else weight_index.record_example(index_id, rec)
-        if not skip and kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
+        if not skip and kind == "good" and rec["prompt"].strip() and index_id != "router":
             try:
                 agent_router.record_routing_example(
                     rec["prompt"], index_id,
                     index_id in ("vision_scene", "vision_overlay") or "camera" in (entry.get("tools") or []) if entry else False,
-                    source="correction:feedback" if kind == "correction" else "feedback")
+                    source="feedback")
             except Exception:
                 pass
         out = {"saved": True, "index": index_id, "path": path}

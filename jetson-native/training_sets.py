@@ -66,6 +66,11 @@ def _pairs(index_id):
     return _CACHE[index_id][1:]
 
 
+def lesson_count(index_id):
+    """How many different questions this index has a confirmed answer to."""
+    return len(_pairs(index_id)[0])
+
+
 def similar(index_id, text, limit=3, least=LIKE):
     """[(question, answer, likeness 0..1)] of the saved examples most like text, the closest last."""
     mine = words(text)

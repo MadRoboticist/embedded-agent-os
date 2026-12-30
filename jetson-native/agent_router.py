@@ -681,7 +681,7 @@ VISION_WORDS = [
 # Questions about what is in front of him that name nothing from VISION_WORDS.
 _SCENE_RE = re.compile(
     r"^(?:(?:hey|ok|okay|so|and|now|please|can you|could you) )*(?:"
-    r"describe (?:the|this|that|these|those|your surroundings|what|everything)\b"
+    r"what (?:do|can) you see\b|(?:do|can) you see (?:a|an|any|the|my|someone|somebody|something)\b|describe (?:the|this|that|these|those|your surroundings|what|everything)\b"
     r"|(?:is|are) there (?:a|an|any|anyone|anybody|anything|some|someone|somebody|something|people|more)\b"
     r"|(?:is|are) (?:the|that|this|those|these) .*\b(?:open|closed|on|off|empty|full|lit|there|here|dirty|clean)$"
     r"|(?:is|are) (?:anyone|anybody|someone|somebody|anything|something) (?:there|here|around|outside|home|in|at|on|near)\b"
@@ -695,7 +695,7 @@ def is_scene_question(text):
 
 
 OVERLAY_WORDS = [
-    "highlight", "point", "point out", "point to", "circle", "arrow",
+    "highlight", "point at", "point out", "point to", "circle", "arrow",
     "draw", "overlay", "mark", "label", "where is", "where's", "locate",
     "find the", "show where", "show me where", "where are", "box around", "put a box",
     "outline", "bounding box", "boxes around", "draw boxes", "detect objects",
@@ -1282,7 +1282,7 @@ def keyword_route(text):
 def catalog_lines():
     """[(index id, its line in the router prompt)]"""
     return [(e.get("id"), "- %s: %s" % (e.get("id"), e.get("description") or e.get("name")))
-            for e in weight_index.list_indices() if e.get("id") not in weight_index.UNROUTED]
+            for e in weight_index.list_indices() if can_answer(e)]
 
 
 def _catalog_text():
@@ -1305,7 +1305,7 @@ def _parse_route_json(reply):
     if not isinstance(idx, str):
         return None
     entry = weight_index.get_index(idx.strip())
-    if entry is None or entry.get("id") in weight_index.UNROUTED:
+    if entry is None or not can_answer(entry):
         return None
     uv = obj.get("use_vision", False)
     if isinstance(uv, str):
@@ -1313,51 +1313,61 @@ def _parse_route_json(reply):
     return {"index": entry["id"], "use_vision": bool(uv)}
 
 
+TOPIC_LESSONS = 3               # a topic he made himself answers only once it has so many lessons, or weights
+PROVEN_TESTS, PROVEN_ALL, PROVEN_LEAST = 0.75, 0.85, 3
+
+
+def can_answer(entry):
+    """Whether messages may go to this index. A topic he once made from a single sentence has learned nothing."""
+    if entry.get("id") in weight_index.UNROUTED:
+        return False
+    return not entry.get("auto_created") or weight_index._has_lora_file(entry) or training_sets.lesson_count(entry.get("id")) >= TOPIC_LESSONS
+
+
+def router_proven():
+    """Whether the trained router has shown that it chooses well: on questions it never trained on, and on all of them. Until
+    then the word rules choose, because a model this small guesses without training."""
+    if not _router_has_lora():
+        return False
+    import experts
+    g = experts.router_grade()
+    right, of = (g.get("tests") or [0, 0])[:2]
+    by = list((g.get("by") or {}).values())
+    return of >= PROVEN_LEAST and right >= PROVEN_TESTS * of and sum(b[0] for b in by) >= PROVEN_ALL * max(1, sum(b[1] for b in by))
+
+
 def route(text):
-    """Pass 1: master router on base weights (or a registered 'router' LoRA)."""
-    router_entry = weight_index.get_index("router")
-    if router_entry and router_entry.get("path"):
-        request, _ = weight_index.lora_request_for("router")
-    else:
-        request, _ = weight_index.lora_request_for(None)
-    system = router_system_prompt()
+    """Pass 1: the trained router chooses, once it has proven itself. Before that, the word rules, which take no time."""
+    if not router_proven():
+        return keyword_route(text)
+    request, _ = weight_index.lora_request_for("router")
     messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": "what do you see right now?"},
-        {"role": "assistant", "content": '{"index": "vision_scene", "use_vision": true}'},
+        {"role": "system", "content": router_system_prompt()},
+        {"role": "user", "content": ROUTER_FEWSHOT_USER},
+        {"role": "assistant", "content": ROUTER_FEWSHOT_REPLY},
         {"role": "user", "content": text},
     ]
-    reply = None
     try:
         reply = llama_chat(messages, lora=request, max_tokens=40, temperature=0.0, timeout=120)
     except Exception:
         reply = None
-    parsed = _parse_route_json(reply)
-    kw = keyword_route(text)
+    return routed(text, reply)
+
+
+def routed(text, reply):
+    """What the router's reply comes to: its choice, or the word rules if it makes no sense."""
+    kw, parsed = keyword_route(text), _parse_route_json(reply)
     if parsed is None:
         kw["router_reply"] = reply
         return kw
-    parsed["method"] = "model"
-    parsed["router_reply"] = reply
-    # The tiny model can miss obvious camera/overlay questions; trust clear keywords.
-    if kw["use_vision"] and not parsed["use_vision"]:
+    parsed.update(method="model", router_reply=reply)
+    if "camera" in ((weight_index.get_index(parsed["index"]) or {}).get("tools") or []) and parsed["index"] != "robot_control" \
+            or parsed["index"] == "robot_control" and kw["use_vision"]:
         parsed["use_vision"] = True
-        if parsed["index"] == "general" and kw["index"] in ("vision_scene", "vision_overlay"):
-            parsed["index"] = kw["index"]
-            parsed["method"] = "model+keywords"
-    if kw["index"] == "vision_overlay" and parsed["index"] in ("general", "vision_scene"):
-        parsed["index"] = "vision_overlay"
-        parsed["use_vision"] = True
-        parsed["method"] = "model+keywords"
     return parsed
 
 
-
-
-# ---------------------------------------------------------------- auto index creation
-# Deterministic, zero-latency classification so routing stays snappy on the TX1.
-# Optional: set AGENT_AUTO_INDEX_LLM=1 to let the local router suggest an id,
-# with this deterministic path as the fallback.
+# ---------------------------------------------------------------- which index answers
 
 STOPWORDS = set([
     "a", "an", "the", "and", "or", "but", "if", "then", "so", "to", "of", "in",
@@ -1402,50 +1412,6 @@ WEAK_NOUNS = set([
     "machine", "machines", "device", "part", "parts", "item", "items",
     "object", "objects", "area", "side", "top", "bottom", "left",
 ])
-
-# Everyday objects a camera question may name. These are not a new task domain
-# by themselves when the request already matches vision/overlay/robot.
-GENERIC_SCENE_OBJECTS = set([
-    "cup", "cups", "bottle", "bottles", "chair", "chairs", "person",
-    "people", "laptop", "phone", "book", "books", "keyboard", "mouse",
-    "dog", "cat", "car", "box", "boxes", "bag", "door", "window",
-    "screen", "monitor", "mug", "pen", "pencil", "hand", "hands",
-    "path", "ahead", "clear", "obstacle", "obstacles", "blocking", "blocked",
-    "way", "distance", "far", "close", "closer", "left", "right", "center",
-    "middle", "floor", "ground", "wall", "ceiling", "move", "moved", "moving",
-    "motion", "zoom", "corridor", "space", "free", "safe", "hazard", "changed",
-    "nearby", "nearest", "closest", "couch", "sofa", "bed", "lamp", "shelf",
-    "cabinet", "counter", "sink", "stove", "fridge", "tv", "remote", "fan",
-])
-
-TASK_LABELS = {
-    "inspect": "inspection",
-    "inspecting": "inspection",
-    "inspection": "inspection",
-    "calibrate": "calibration",
-    "calibrating": "calibration",
-    "calibration": "calibration",
-    "check": "check",
-    "checking": "check",
-    "diagnose": "diagnosis",
-    "diagnosing": "diagnosis",
-    "diagnosis": "diagnosis",
-    "measure": "measurement",
-    "measuring": "measurement",
-    "measurement": "measurement",
-    "align": "alignment",
-    "alignment": "alignment",
-    "tune": "tuning",
-    "tuning": "tuning",
-    "setup": "setup",
-    "configure": "setup",
-    "configuration": "setup",
-    "program": "programming",
-    "programming": "programming",
-    "solder": "soldering",
-    "soldering": "soldering",
-    "soldered": "soldering",
-}
 
 STARTER_KEYWORDS = {
     "general": [
@@ -1603,114 +1569,14 @@ def _similarity(tokens, entry):
     return float(hits) / float(len(tokens))
 
 
-def _best_existing(tokens, entries, auto_only=False):
-    best = None
-    best_score = 0.0
+def _best_existing(tokens, entries):
+    best, best_score = None, 0.0
     for entry in entries:
-        if entry.get("id") in weight_index.UNROUTED:
-            continue
-        if auto_only and not entry.get("auto_created"):
-            continue
         score = _similarity(tokens, entry)
         if score > best_score:
             best_score = score
             best = entry
     return best, best_score
-
-
-def _task_label(text):
-    for t in _tokens(text):
-        if t in TASK_LABELS:
-            return TASK_LABELS[t]
-    return ""
-
-
-def propose_index_id(text, tokens=None):
-    if tokens is None:
-        tokens = distinctive_tokens(text)
-    nouns = []
-    for t in tokens:
-        if t in TASK_LABELS and TASK_LABELS[t] == t:
-            # keep domain-like task words such as soldering as nouns too
-            nouns.append(t)
-        elif t not in TASK_LABELS:
-            nouns.append(_stem(t) if len(_stem(t)) >= 3 else t)
-    # Prefer original distinctive order, deduped.
-    clean_nouns = []
-    for n in nouns:
-        n = re.sub(r"[^a-z0-9]+", "", n.lower())
-        if n and n not in clean_nouns:
-            clean_nouns.append(n)
-    task = _task_label(text)
-    parts = []
-    if clean_nouns and task and task not in clean_nouns:
-        parts = clean_nouns[:2] + [task]
-    elif clean_nouns:
-        parts = clean_nouns[:3]
-    elif task:
-        parts = [task]
-    else:
-        parts = ["task"]
-    index_id = "_".join(parts)
-    index_id = weight_index.re_sub_underscores(index_id)
-    if len(index_id) > 32:
-        index_id = index_id[:32].rstrip("_")
-    return index_id or "task"
-
-
-def _visual_request(text):
-    return (
-        _has_word(text, VISION_WORDS)
-        or _has_word(text, OVERLAY_WORDS)
-        or _has_word(text, ["inspect", "inspection", "pcb", "board", "solder", "soldering", "camera"])
-    )
-
-
-def _system_prompt_for(index_id, visual):
-    topic = index_id.replace("_", " ")
-    prompt = (
-        "You are the %s specialist of a Jetson TX1 robot. "
-        "Answer briefly and practically about %s, in one to three sentences."
-        % (topic, topic)
-    )
-    if visual:      # short, see STARTER_INDICES
-        prompt += " Say only what you can see in the live camera picture."
-    return prompt
-
-
-def _maybe_llm_proposal(text):
-    """Optional local-LLM suggestion. Disabled unless AGENT_AUTO_INDEX_LLM=1."""
-    if os.environ.get("AGENT_AUTO_INDEX_LLM", "0") != "1":
-        return None
-    system = (
-        "Propose a new skill index for this user request. "
-        'Reply with only JSON: {"id": "snake_case", "description": "...", "keywords": ["..."]}'
-    )
-    try:
-        reply = llama_chat(
-            [{"role": "system", "content": system}, {"role": "user", "content": text}],
-            max_tokens=80,
-            temperature=0.0,
-            timeout=20,
-        )
-    except Exception:
-        return None
-    m = re.search(r"\{.*?\}", reply or "", re.S)
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-    except ValueError:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    idx = obj.get("id")
-    if not isinstance(idx, str) or not idx.strip():
-        return None
-    kws = obj.get("keywords") if isinstance(obj.get("keywords"), list) else []
-    desc = obj.get("description") if isinstance(obj.get("description"), str) else ""
-    return {"id": idx.strip(), "description": desc.strip(), "keywords": kws}
-
 
 
 FOLLOWUP_PHRASES = set([
@@ -1782,217 +1648,79 @@ def previous_conversation_index():
     return idx
 
 
-def apply_auto_index(text, decision):
-    """Decide existing match vs chitchat vs new auto index.
+# Words that always mean drawing on the video, whatever the router says.
+_DRAW_RE = re.compile(r"\b(?:draw|highlight|outline|overlays?|bounding box(?:es)?|box(?:es)? around|point (?:at|to|out))\b", re.I)
+_INSPECT = ["inspect", "inspection", "pcb"]
 
-    Mutates/returns a decision dict and adds:
-      auto_created_index, auto_created_id, auto_created_description
-    """
-    decision = dict(decision or {})
-    decision["auto_created_index"] = False
-    decision["auto_created_id"] = None
-    decision["auto_created_description"] = None
 
-    entries = weight_index.list_indices()
+def decide(text, decision, previous=None):
+    """The index that answers. decision: what route() chose. previous: the index of the turn before, for "try again".
+
+    Rules come first only where they are certain. Then the router's own choice counts, once it is proven, else the word
+    rules do. No index is ever made from a message: a person adds one, or asks him to learn a topic. Changes nothing, so
+    the exam asks this, too."""
+    decision = dict(decision or {}, auto_created_index=False, auto_created_id=None, auto_created_description=None)
+    entries = [e for e in weight_index.list_indices() if can_answer(e)]
     ids = [e.get("id") for e in entries]
-    distinctive = distinctive_tokens(text)
-    kw_early = keyword_route(text)
+    general = "general" if "general" in ids else (ids[0] if ids else "general")
+    chosen = decision.get("method") == "model" and decision.get("index") in ids       # by the trained router
+    kw = keyword_route(text)
+
+    def to(index, vision, method):
+        decision.update(index=index, use_vision=bool(vision), method=method)
+        return decision
+
     # What a person said belongs to an index they made goes there, whatever the words look like.
     mine = [e for e in entries if e.get("by_hand")]
     norm = normalize_route_text(text) if mine else ""
     said = [x.get("target_index") for x in _router_records() if x.get("corrected") and not x.get("excluded") and x.get("norm") == norm] if norm else []
     for e in mine:
         if said and said[-1] == e["id"]:
-            decision.update(index=e["id"], use_vision="camera" in (e.get("tools") or []) or bool(kw_early.get("use_vision")), method="taught")
-            weight_index.note_usage(e["id"])
-            return decision
-    # Explicit drawing / overlay requests always stay on vision_overlay instead of
-    # spawning bogus auto-indices like "produce_json_small".
-    if kw_early.get("index") == "vision_overlay":
-        decision["index"] = "vision_overlay"
-        decision["use_vision"] = True
-        if decision.get("method") not in ("model", "model+keywords", "manual"):
-            decision["method"] = "keywords"
-        weight_index.note_usage("vision_overlay")
-        return decision
-
+            return to(e["id"], "camera" in (e.get("tools") or []) or kw["use_vision"], "taught")
+    if "vision_overlay" in ids and (_DRAW_RE.search(text or "") or kw["index"] == "vision_overlay" and not chosen):
+        return to("vision_overlay", True, "keywords")
     # What he knows about himself.
     about = training_sets.ABOUT
-    if about in ids and not kw_early.get("use_vision") and not is_chitchat(text) and training_sets.about_question(text):
-        decision.update(index=about, use_vision=False, method="keywords")
-        weight_index.note_usage(about)
-        return decision
+    if about in ids and not chosen and not kw["use_vision"] and not is_chitchat(text) and training_sets.about_question(text):
+        return to(about, False, "keywords")
 
-    # A question about the picture gets the picture, and never a topic of its own: a new topic has
-    # learned nothing. Only a camera topic that has been trained is a better place for it.
-    if kw_early.get("index") == "vision_scene" and not is_followup(text):
-        topic, score = _best_existing(distinctive or content_tokens(text), [e for e in entries if e.get("auto_created") or e.get("by_hand")])
-        trained = topic is not None and score >= 0.34 and "camera" in (topic.get("tools") or []) and lora_trainer.current_lora(topic["id"])
-        decision.update(index=topic["id"] if trained else "vision_scene", use_vision=True)
-        if decision.get("method") not in ("model", "model+keywords", "manual"):
-            decision["method"] = "keywords"
+    words = distinctive_tokens(text) or content_tokens(text)
+    topics = [e for e in entries if e.get("auto_created") or e.get("by_hand")]
+    # A question about the picture gets the picture. Only a camera topic that has been trained is a better place for it.
+    follows = is_followup(text)
+    if not follows and (is_scene_question(text) or kw["index"] == "vision_scene" and not chosen):
+        topic, score = _best_existing(words, [e for e in topics if "camera" in (e.get("tools") or [])])
+        trained = topic is not None and score >= 0.34 and weight_index._has_lora_file(topic)
+        return to(topic["id"] if trained else "vision_scene", True, "keywords")
+    # "Try again" stays where the talk is, but never takes a question about the picture away from the camera.
+    if follows and previous in ids:
+        visual = previous in ("vision_overlay", "vision_scene")
+        if visual or not kw["use_vision"]:
+            return to(previous, visual or decision.get("use_vision"), "followup")
+    if is_chitchat(text) and not distinctive_tokens(text) and not chosen:
+        return to(general, False, decision.get("method") or "keywords")
+
+    # A topic of his, or one that a person made
+    others = [e for e in entries if e.get("id") not in weight_index.PROTECTED_INDICES and e.get("id") != about]
+    topic, score = _best_existing(words, others)
+    if topic is None or score < 0.5:            # the one that was chosen, if the words agree a little
+        topic = next((e for e in others if e["id"] == decision.get("index") and _similarity(words, e) > 0), None)
+    if topic is not None:
+        return to(topic["id"], "camera" in (topic.get("tools") or []) or kw["use_vision"], "model" if chosen and topic["id"] == decision["index"] else "keywords")
+    if chosen:
+        return decision
+    if kw["index"] == general and "vision_scene" in ids and _has_word(text, _INSPECT):
+        return to("vision_scene", True, "keywords")
+    return to(kw["index"], kw["use_vision"], "keywords")
+
+
+def apply_auto_index(text, decision):
+    """decide() for a message in the chat, and counts the use."""
+    decision = decide(text, decision, previous_conversation_index())
+    if decision["index"] != "general":
         weight_index.note_usage(decision["index"])
-        return decision
-
-    # Short follow-ups / refinements stay on the previous non-general index
-    # instead of minting something like "close_quite_try".
-    # Never let a clear visual question (e.g. "what is on the left?") be
-    # hijacked onto a non-visual index with use_vision=False.
-    prev = previous_conversation_index()
-    if prev and is_followup(text):
-        prev_entry = weight_index.get_index(prev) or {}
-        prev_visual = prev in ("vision_overlay", "vision_scene")
-        if not kw_early.get("use_vision") or prev_visual:
-            decision["index"] = prev
-            if prev_visual or kw_early.get("use_vision"):
-                decision["use_vision"] = True
-            decision["method"] = "followup"
-            weight_index.note_usage(prev)
-            return decision
-
-    starter_early = kw_early.get("index") in ("vision_scene", "vision_overlay", "robot_control")
-    if starter_early and distinctive and all(
-        t in GENERIC_SCENE_OBJECTS or _stem(t) in GENERIC_SCENE_OBJECTS for t in distinctive
-    ):
-        distinctive = []
-
-    # (b) chitchat / generic small talk stays in general, unless it clearly
-    # matched a non-general index already via keywords.
-    if is_chitchat(text) and not distinctive:
-        if decision.get("index") not in ("vision_scene", "vision_overlay", "robot_control"):
-            fallback = "general" if "general" in ids else (ids[0] if ids else "general")
-            decision["index"] = fallback
-            decision["use_vision"] = False
-            decision["method"] = decision.get("method") or "chitchat"
-        return decision
-
-    # Match against auto-created / custom indices first so later related
-    # requests reuse the minted index instead of creating duplicates.
-    best_auto, auto_score = _best_existing(distinctive or content_tokens(text), entries, auto_only=True)
-    if best_auto is not None and auto_score >= 0.34:
-        decision["index"] = best_auto["id"]
-        decision["method"] = "auto_index_reuse"
-        if "camera" in (best_auto.get("tools") or []) or _visual_request(text):
-            decision["use_vision"] = True
-        weight_index.note_usage(best_auto["id"], distinctive)
-        return decision
-
-    # Also reuse a custom (non-starter, non-auto) index on keyword overlap.
-    custom = []
-    starters = set(["general", "vision_scene", "vision_overlay", "robot_control"]) | set(weight_index.UNROUTED)
-    for e in entries:
-        if e.get("id") not in starters and not e.get("auto_created"):
-            custom.append(e)
-    best_custom, custom_score = _best_existing(distinctive or content_tokens(text), custom, auto_only=False)
-    if best_custom is None or custom_score < 0.5:       # the model chose one that a person made, and the words agree a little
-        best_custom = next((e for e in mine if e["id"] == decision.get("index") and _similarity(distinctive or content_tokens(text), e) > 0), None)
-    if best_custom is not None:
-        if best_custom["id"] != decision.get("index"):
-            decision["method"] = "keywords"
-        decision["index"] = best_custom["id"]
-        if "camera" in (best_custom.get("tools") or []):
-            decision["use_vision"] = True
-        weight_index.note_usage(best_custom["id"], None if best_custom.get("by_hand") else distinctive)
-        return decision
-
-    kw = keyword_route(text)
-    starter_hit = kw.get("index") in ("vision_scene", "vision_overlay", "robot_control")
-
-    # A camera/robot request that only names an everyday object stays on that
-    # starter index instead of minting something like "cup".
-    if starter_hit and distinctive and all(
-        t in GENERIC_SCENE_OBJECTS or _stem(t) in GENERIC_SCENE_OBJECTS for t in distinctive
-    ):
-        distinctive = []
-
-    # (a) strong starter match and no uncovered domain tokens.
-    if starter_hit and not distinctive:
-        decision["index"] = kw["index"]
-        decision["use_vision"] = bool(kw.get("use_vision")) or bool(decision.get("use_vision"))
-        if decision.get("method") not in ("model", "model+keywords", "manual"):
-            decision["method"] = "keywords"
-        weight_index.note_usage(decision["index"])
-        return decision
-
-    # If the model/keywords already picked a non-general index and there is
-    # no distinctive uncovered topic, keep that choice.
-    if not distinctive:
-        if decision.get("index") and decision.get("index") != "general":
-            weight_index.note_usage(decision.get("index"))
-            return decision
-        fallback = "general" if "general" in ids else (ids[0] if ids else "general")
-        decision["index"] = fallback
-        decision["method"] = decision.get("method") or "keywords"
-        return decision
-
-    # (c) real domain request not covered by existing indices.
-    # Guard: merge into a similar auto index even at a slightly lower score
-    # when any distinctive token overlaps.
-    if best_auto is not None and auto_score > 0.0:
-        decision["index"] = best_auto["id"]
-        decision["method"] = "auto_index_reuse"
-        if "camera" in (best_auto.get("tools") or []) or _visual_request(text):
-            decision["use_vision"] = True
-        weight_index.note_usage(best_auto["id"], distinctive)
-        return decision
-
-    if weight_index.count_auto_indices() >= weight_index.MAX_AUTO_INDICES:
-        # Cap reached: do not mint more. Prefer closest auto index, else general.
-        if best_auto is not None and auto_score > 0.0:
-            decision["index"] = best_auto["id"]
-            decision["method"] = "auto_index_cap"
-            return decision
-        fallback = "general" if "general" in ids else (ids[0] if ids else "general")
-        decision["index"] = fallback
-        decision["method"] = "auto_index_cap"
-        decision["auto_index_capped"] = True
-        return decision
-
-    proposed = propose_index_id(text, distinctive)
-    suggestion = _maybe_llm_proposal(text)
-    description = "Task requests about %s." % proposed.replace("_", " ")
-    keywords = list(distinctive)
-    task = _task_label(text)
-    if task and task not in keywords:
-        keywords.append(task)
-    if suggestion:
-        proposed = suggestion.get("id") or proposed
-        if suggestion.get("description"):
-            description = suggestion["description"]
-        for kwrd in suggestion.get("keywords") or []:
-            if isinstance(kwrd, str) and kwrd.strip():
-                keywords.append(kwrd.strip().lower())
-
-    # If proposed id already exists, reuse it.
-    existing = weight_index.get_index(weight_index._slug(proposed).replace("-", "_"))
-    if existing is not None:
-        decision["index"] = existing["id"]
-        decision["method"] = "auto_index_reuse"
-        weight_index.note_usage(existing["id"], keywords)
-        return decision
-
-    visual = _visual_request(text)
-    overlay_hint = ""
-    if visual:
-        overlay_hint = "Draw boxes, circles, arrows, or labels on the live video when pointing helps."
-    entry = weight_index.create_index(
-        proposed,
-        description=description,
-        keywords=keywords,
-        system_prompt=_system_prompt_for(proposed, visual),
-        overlay_hint=overlay_hint,
-        tools=["camera"] if visual else [],
-        auto_created=True,
-        source_prompt=text,
-    )
-    decision["index"] = entry["id"]
-    decision["use_vision"] = bool(visual) or bool(decision.get("use_vision"))
-    decision["method"] = "auto_index"
-    decision["auto_created_index"] = True
-    decision["auto_created_id"] = entry["id"]
-    decision["auto_created_description"] = entry.get("description") or description
-    weight_index.note_usage(entry["id"])
     return decision
+
 
 def _detections_text(detections):
     if isinstance(detections, dict) and detections.get("trt_context"):
@@ -3671,11 +3399,13 @@ def record_routing_example(user_text, target_index, use_vision, source="person")
         return {"saved": False}
     reply = json.dumps({"index": target_index, "use_vision": bool(use_vision)})
     correction = str(source or "").startswith("correction") or source in ("fix_model", "fix_output", "feedback")
-    with _ROUTER_LOG_LOCK:
+    with _ROUTER_LOG_LOCK, weight_index._LOCK:
         records = _router_records()
         replaced = False
         for r in records:
             if r.get("type") == "router_example" and r.get("norm") == norm:
+                if _own_choice({"source": source}) and not _own_choice(r):
+                    return {"saved": False, "reason": "kept what was confirmed"}
                 was_excluded = r.pop("excluded", False)      # said again, and not excluded this time
                 if r.get("corrected") and not correction and not was_excluded:
                     # Keep a user correction over a later automatic route.
@@ -3718,8 +3448,8 @@ def record_routing_example(user_text, target_index, use_vision, source="person")
 def _own_choice(r):
     """Whether this route was his own pick, which no one confirmed. Those are never trained on."""
     source = str(r.get("source") or "route")
-    # A fix corrects the answer. It does not say that the index was right.
-    return source.startswith(("route", "correction:fix"))
+    # A fix or a correction puts the answer right. It does not say that the index was right.
+    return source.startswith(("route", "correction:fix", "correction:feedback"))
 
 
 def router_training_pairs(limit=64):
@@ -3730,7 +3460,7 @@ def router_training_pairs(limit=64):
             and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     recs.sort(key=lambda r: float(r.get("updated") or 0.0), reverse=True)
     seen = set()
-    there = set(e.get("id") for e in weight_index.list_indices())       # not to one that was deleted
+    there = set(e.get("id") for e in weight_index.list_indices() if can_answer(e))       # not to one that was deleted
     for r in recs:
         norm = r.get("norm") or normalize_route_text(r.get("prompt"))
         tgt = r.get("target_index") or "general"
@@ -3759,7 +3489,7 @@ def router_pending_count():
 
 
 def mark_router_examples_trained():
-    with _ROUTER_LOG_LOCK:
+    with _ROUTER_LOG_LOCK, weight_index._LOCK:
         records = _router_records()
         for r in records:
             if r.get("type") == "router_example":
@@ -3828,7 +3558,7 @@ def router_catalog_signature():
     """Stable signature of the non-router index catalog."""
     import hashlib
     ids = sorted(set(str(e.get("id")) for e in weight_index.list_indices()
-                     if e.get("id") and e.get("id") not in weight_index.UNROUTED))
+                     if e.get("id") and can_answer(e)))
     return hashlib.sha1("|".join(ids).encode("utf-8")).hexdigest()[:16]
 
 
@@ -3859,13 +3589,13 @@ def _dataset_prompt_groups(exclude_norms):
     seen = set(exclude_norms)
     for entry in weight_index.list_indices():
         iid = entry.get("id")
-        if not iid or iid in weight_index.UNROUTED:
+        if not iid or not can_answer(entry):
             continue
         recs = weight_index.load_examples(iid)
         items = []
         for rec in reversed(recs):
             prompt = (rec.get("prompt") or "").strip()
-            if rec.get("type") not in ("good", "correction", "fix_model_example", "web_learn_example") or lora_trainer.own_guess(rec) \
+            if not (rec.get("type") in ("good", "fix_model_example", "web_learn_example") or rec.get("lesson")) or lora_trainer.own_guess(rec) \
                     or str(rec.get("source")).endswith("_fix_model_batch"):
                 continue       # no one confirmed that it belongs here
             if len(prompt) < 3:
@@ -3893,7 +3623,7 @@ def build_router_training_pairs(max_pairs=24):
               and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     logged.sort(key=lambda r: (0 if r.get("trained") else 1, 1 if r.get("corrected") else 0, float(r.get("updated") or 0.0)), reverse=True)
     logged_pairs = []
-    there = set(n for e in weight_index.list_indices() for n in (e.get("id"), e.get("name")))       # once, not for each of them: it is read from the disk
+    there = set(n for e in weight_index.list_indices() if can_answer(e) for n in (e.get("id"), e.get("name")))       # once, not for each of them: it is read from the disk
     for r in logged:
         norm = r.get("norm") or normalize_route_text(r.get("prompt"))
         if not norm or norm in seen:

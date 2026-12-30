@@ -230,12 +230,13 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 
 ## Learning
 
-**He never trains on his own guesses.** What he trains on was said, rated or typed by a person, given by an API you asked, or found on the web with a caption that names it. The router (which chooses the index for a message) learns from its corrections, answers rated Good and `training_sets_data/router.json`.
+**He never trains on his own guesses.** What he trains on was said, rated or typed by a person, given by an API you asked, or found on the web with a caption that names it. The router (which chooses the index for a message) learns from what a person taught it, answers rated Good and `training_sets_data/router.json`.
 
 **Weight indices** (`weight_index.py`, `experts.py`): small sets of trained weights (LoRA) beside the local model, one for each skill. The Training tab lists them with weights, lessons, hours and tests.
 
 - *Add an index*: name, what it is for, things you would say, and whether he has to look at something. *Add a lesson*: a question and its right answer, with a picture if it needs one. Until there are weights he goes by the lessons as examples.
 - *Reset* sets the weights aside, he learns again from the same lessons. *Delete* takes the lessons as well, and the index itself unless the software needs it. Files stay on the SSD, renamed to end in `.off`.
+- **Who answers:** a drawing request, a question about the picture and a sentence you gave an index go by fixed rules. For the rest the trained router chooses, once it got at least 3 in 4 right on questions it never trained on; until then word rules do. No index is made from a message. Topics he made that way earlier get no messages unless they have weights or 3 lessons; the Training tab lists the others with a button to delete them.
 - Once an hour, while idle, similar indices that he made by himself are merged, and those unused for 14 days with next to nothing in them are put away (`AGENT_INDEX_PRUNE_DAYS`).
 - One lesson in eight is never trained on, except what a person or an API taught him. The trainer stops when those get worse. A training that did harm is refused, and the next one is gentler or gets more room.
 - **First learn, then judge:** 100 hours (adjustable; the router 1) before any training can be thrown out. Driving is kept until he has once done better than guessing.

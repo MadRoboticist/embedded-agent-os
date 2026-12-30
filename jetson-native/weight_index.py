@@ -461,7 +461,6 @@ def few_shot_messages(index_id, limit=3, text=""):
 
 # ---------------------------------------------------------------- auto indices
 
-MAX_AUTO_INDICES = int(os.environ.get("AGENT_MAX_AUTO_INDICES", "32"))
 DEFAULT_MIN_EXAMPLES_FOR_LORA = 25
 MAX_INDEX_ID_LEN = 32
 
@@ -629,8 +628,8 @@ def record_example(index_id, record):
     return log_example(index_id, record)
 
 
-def note_usage(index_id, extra_keywords=None):
-    """Increment usage_count and optionally merge keywords on an existing index."""
+def note_usage(index_id):
+    """Increment usage_count on an existing index."""
     if not index_id:
         return None
     ensure_index()
@@ -647,10 +646,6 @@ def note_usage(index_id, extra_keywords=None):
             found["usage_count"] = int(found.get("usage_count") or 0) + 1
         except (TypeError, ValueError):
             found["usage_count"] = 1
-        if extra_keywords:
-            merged = _clean_keywords(list(found.get("keywords") or []) + list(extra_keywords))
-            # Keep keyword lists bounded so one index does not absorb everything.
-            found["keywords"] = merged[:24]
         _write(data)
         return found
 
@@ -687,13 +682,6 @@ def list_ready_for_training():
             ready.append(item)
     return ready
 
-
-def count_auto_indices():
-    n = 0
-    for entry in list_indices():
-        if entry.get("auto_created"):
-            n += 1
-    return n
 
 MAX_PROMPT_HISTORY = 20
 
@@ -925,6 +913,17 @@ def _mergeable(entry):
     return bool(entry.get("auto_created")) and not is_protected_index(entry)
 
 
+def _move_routes(old, new):
+    """What the router learned about an index that was merged now belongs to the one it went into. Caller holds _LOCK."""
+    records, n = load_examples("router", excluded=True), 0
+    for r in records:
+        if isinstance(r, dict) and r.get("target_index") == old:
+            r.update(target_index=new, ideal_reply=json.dumps({"index": new, "use_vision": bool(r.get("use_vision"))}), trained=False)
+            n += 1
+    if n:
+        rewrite_examples("router", records)
+
+
 def merge_similar_indices():
     """Merge near-duplicate auto-created indices into the larger/older survivor.
 
@@ -986,6 +985,7 @@ def merge_similar_indices():
                         data["active"] = sid
                     survivor["example_count"] = _count_examples_unlocked(sid)
                     _write(data)
+                    _move_routes(lid, sid)
                     src = _examples_path(lid)
                     if os.path.exists(src):
                         arch = os.path.join(DATASETS_DIR, "archive")

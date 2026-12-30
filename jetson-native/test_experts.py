@@ -273,7 +273,7 @@ go = lambda text, index="general": agent_router.apply_auto_index(text, {"index":
 check("what belongs to it goes there, also if it sounds like driving", go("How do I move forward with a swarm")["index"] == "bee_keeping" and go("When do I harvest honey?")["method"] == "taught")
 check("and what is like it", go("Is the honey in the hives ripe?")["index"] == "bee_keeping", go("Is the honey in the hives ripe?"))
 check("what the model chose stays when the words agree a little", go("Do hives need insulation against frost during winter storms?", "bee_keeping")["index"] == "bee_keeping")
-check("other things don't", go("what do you see")["index"] == "vision_scene" and go("move forward")["index"] == "robot_control" and go("tell me a joke")["index"] == "general")
+check("other things don't", go("what do you see")["index"] == "vision_scene" and go("move forward", "robot_control")["index"] == "robot_control" and go("tell me a joke")["index"] == "general")
 check("choosing learns from the examples", len([p for p in agent_router.router_training_pairs(500) if "bee_keeping" in p["reply"]]) == 2)
 r = experts.teach({"id": "bee_keeping", "question": "Which smoke is best?", "answer": "Pine."})
 r = experts.teach({"id": "bee_keeping", "question": "which smoke is  best?", "answer": "Cool, white smoke."})

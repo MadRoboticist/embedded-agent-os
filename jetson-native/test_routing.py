@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Which index answers a message (agent_router.decide), and what becomes of topics that he once made himself."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+W = tempfile.mkdtemp(prefix="routing_")
+os.environ["AGENT_WEIGHTS_ROOT"] = W
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_router
+import exam
+import experts
+import lora_trainer
+import training_sets
+import weight_index
+
+good = bad = 0
+
+
+def check(name, ok, got=""):
+    global good, bad
+    good, bad = good + bool(ok), bad + (not ok)
+    print("%s  %s%s" % ("ok  " if ok else "FAIL", name, "" if ok else "   " + str(got)[:900]))
+
+
+weight_index.get_lora_adapters = lambda *a, **k: []
+training_sets.install()
+asked, reply = [], [None]
+
+
+def model(messages, **k):
+    asked.append(messages[-1]["content"])
+    return reply[0]
+
+
+agent_router.llama_chat = model
+
+
+def go(text, says=None):
+    reply[0] = json.dumps({"index": says, "use_vision": False}) if says else None
+    return agent_router.apply_auto_index(text, agent_router.route(text))
+
+
+with open(exam.QUESTIONS, encoding="utf-8") as f:
+    questions = json.load(f)["choosing"]
+before = [e["id"] for e in weight_index.list_indices()]
+rules = sum(go(q)["index"] == a for q, a in questions)
+check("untrained: the word rules choose, and the model isn't asked", not asked and rules >= 36, (rules, len(asked)))
+for q in ("tell me about welding torches", "what do cats like to eat", "bring me a drink", "do you like pizza"):
+    go(q)
+check("no message makes an index", [e["id"] for e in weight_index.list_indices()] == before)
+check("a point is not always for drawing", go("what is the boiling point of water")["index"] == "general" and go("point at the cup")["index"] == "vision_overlay")
+
+lora = lora_trainer.lora_path_for("router")
+os.makedirs(os.path.dirname(lora), exist_ok=True)
+with open(lora, "wb") as f:
+    f.write(b"GGUF")
+data = weight_index._read()
+for e in data["adapters"]:
+    if e["id"] == "router":
+        e["path"] = lora
+weight_index._write(data)
+check("trained, but never tested: still the rules", not agent_router.router_proven())
+experts._change("router", grade={"by": {"general": [9, 10]}, "tests": [1, 5], "left": 1})
+check("bad at the test: still the rules", not agent_router.router_proven())
+experts._change("router", grade={"by": {"general": [9, 10]}, "tests": [4, 5], "left": 1})
+check("good at it: it chooses", agent_router.router_proven())
+wrong = [(q, a, go(q, a)["index"]) for q, a in questions if go(q, a)["index"] != a]
+print("     right with the rules %d, with a router that is always right %d, of %d" % (rules, len(questions) - len(wrong), len(questions)))
+check("a right choice is hardly ever overruled", len(wrong) <= 3, wrong)
+check("its choice decides", go("how do airplanes fly", "robot_control")["index"] == "robot_control" and go("how do airplanes fly", "general")["index"] == "general")
+check("but drawing and the camera are certain", go("draw a circle around the cup", "general")["index"] == "vision_overlay" and go("what do you see", "vision_scene")["use_vision"]
+      and go("is there a person in the room", "general")["index"] == "vision_scene")
+check("a reply that makes no sense: the rules", go("drive forward", "no_such_index")["index"] == "robot_control")
+was = open(weight_index.INDEX_FILE).read()
+agent_router.decide("how do airplanes fly", {"index": "general", "method": "model"})
+check("deciding alone changes nothing", open(weight_index.INDEX_FILE).read() == was)
+
+# ---- the exam: what answers in the end counts
+item = {"q": "draw a circle around the cup", "a": "vision_overlay"}
+reply[0] = '{"index": "general", "use_vision": false}'
+check("graded: the index that answers", exam.answer("choosing", item, True)[1])
+state = {"items": [{"id": "old", "q": "x", "a": "general"}], "version": 1, "plain": {"old": 1}, "runs": [{"version": 1}]}
+items, _ = exam._questions("choosing", state)
+check("results from before are not compared with these", state["version"] == 2 and not state["plain"] and len(items) > 50 and exam._questions("choosing", state)[0] == items and state["version"] == 2)
+
+# ---- topics from before
+for i in ("capital_japan", "welding"):
+    weight_index.create_index(i, auto_created=True, keywords=[i.split("_")[-1]])
+weight_index.record_example("capital_japan", {"type": "good", "prompt": "what is the capital of Japan", "response": "Tokyo."})
+for q in ("rod", "gas", "mask"):
+    weight_index.record_example("welding", {"type": "good", "prompt": "which %s for welding" % q, "response": q})
+lines = [i for i, _ in agent_router.catalog_lines()]
+check("one with a single lesson gets no messages and isn't in the router's list", "capital_japan" not in lines and go("what is the capital of Japan", "capital_japan")["index"] == "general")
+check("nor is the router taught to send anything there", not [p for p in agent_router.build_router_training_pairs(500) if p["target_index"] == "capital_japan"])
+check("one with three does", "welding" in lines and go("welding gloves", "general")["index"] == "welding", go("welding gloves", "general"))
+check("the page lists the first", [e["id"] for e in weight_index.list_indices() if experts.unused(e)] == ["capital_japan"])
+r = experts.tidy(["capital_japan", "welding", "general", "nope"])
+check("only what is of no use is deleted, and its lessons stay on the disk", r["deleted"] == ["capital_japan"] and weight_index.get_index("welding") and weight_index.get_index("general")
+      and any(f.startswith("capital_japan") and f.endswith(".off") for f in os.listdir(weight_index.DATASETS_DIR)), r)
+check("nothing to delete: it says so", not experts.tidy(None)["ok"])
+
+# ---- merging
+weight_index.create_index("weldings", auto_created=True)
+agent_router.record_routing_example("what rod for thin steel", "weldings", False, source="correction:person")
+weight_index.merge_similar_indices()
+got = [p for p in agent_router.router_training_pairs(500) if "thin steel" in p["prompt"]]
+check("what the router learned about a merged index goes along", weight_index.get_index("weldings") is None and [(p["target_index"], json.loads(p["reply"])["index"]) for p in got] == [("welding", "welding")], got)
+agent_router.record_routing_example("what rod for thin steel", "general", False, source="correction:feedback")
+check("a corrected answer doesn't change a confirmed route", [p["target_index"] for p in agent_router.router_training_pairs(500) if "thin steel" in p["prompt"]] == ["welding"])
+shutil.rmtree(W, ignore_errors=True)
+print("RESULT %d passed, %d failed" % (good, bad))
+sys.exit(1 if bad else 0)
