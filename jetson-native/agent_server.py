@@ -68,6 +68,7 @@ import custom_classes
 import scene_graph
 import drive_recorder
 import motion_priority
+import music
 import practice
 import study_log
 import terminal
@@ -318,6 +319,9 @@ class Handler(BaseHTTPRequestHandler):
             svc = robot_service.SERVICE
             self._json(svc.wheel_log() if svc else {"ok": False, "error": "The robot base is turned off."})
             return
+        if path == "/api/music":
+            self._json(music.MUSIC.state() if music.MUSIC else {"songs": [], "lists": [], "queue": [], "note": "It is not running."})
+            return
         if path == "/api/people":
             self._json(faces.PEOPLE.state() if faces.PEOPLE else {"ok": False, "error": "It is not running."})
             return
@@ -473,6 +477,9 @@ class Handler(BaseHTTPRequestHandler):
         if re.match(r"/sim(?:[/?]|$)", self.path) and sim_mode.serve(self):
             return
         path = self.path.split("?", 1)[0]
+        if path == "/api/music/upload":     # the body is the song itself
+            self._song()
+            return
         data = _json_body(self)
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
         if path.startswith("/api/robot/"):
@@ -540,6 +547,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/voice":
             self._json(voice.VOICE.configure(data) if voice.VOICE else {"ok": False, "error": "His voice is not running."})
+            return
+        if path == "/api/music":
+            ok = music.MUSIC and "application/json" in (self.headers.get("Content-Type") or "")
+            self._json(music.MUSIC.act(data) if ok else {"ok": False, "error": "It is not running."})
             return
         if path == "/api/speech":
             lis = speech.LISTENER
@@ -691,6 +702,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json({"error": "not found"}, 404)
 
+    def _song(self):
+        """A file for his music. Another web site open in the same browser can't send this header."""
+        self.close_connection = True        # what is left of a refused one is not read
+        if not music.MUSIC or not self.headers.get("X-Music"):
+            self._json({"ok": False, "error": "It is not running."})
+            return
+        name = parse_qs(self.path.partition("?")[2]).get("name", [""])[0]
+        try:
+            song = music.MUSIC.add_file(name, self.rfile, int(self.headers.get("Content-Length") or 0))
+            self._json({"ok": True, "song": song})
+        except (music.Problem, OSError, IOError, ValueError) as e:
+            self._json({"ok": False, "error": str(e)[:200]})
+
     def _robot(self, action, data):
         svc = robot_service.SERVICE
         if svc is None:
@@ -745,6 +769,8 @@ class Handler(BaseHTTPRequestHandler):
         data["stopped"], data["say"] = "", None
         rest = None if data.get("heard") else robot_language.stop_first(text)       # spoken: speech.py has stopped him already
         if rest is not None:
+            if music.MUSIC:
+                music.MUSIC.stop()
             data["stopped"], data["say"] = stop_by_chat(), chat_turns.correction(rest) if chat_turns.correction(rest) is not None else rest
         instead = chat_turns.correction(text) if chat_turns.waiting() else None
         if instead is not None:
@@ -778,9 +804,14 @@ class Handler(BaseHTTPRequestHandler):
         if cmd.get("cmd") == "chat":
             lis = speech.LISTENER
             reply = lis.chat_mode(cmd["on"]) if lis is not None and lis.on and lis.mic else "I have no microphone that listens now, so there is no chat mode."
+        if cmd.get("cmd") in ("halt", "estop") and music.MUSIC:
+            music.MUSIC.stop()
         if reply is None:
             if rest.asleep() and not data.get("heard"):
                 wake_up()
+            if cmd.get("cmd") == "music":
+                reply, how = music.MUSIC.play_intro() if music.MUSIC else "I can't play music now.", "his music"
+        if reply is None:
             reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
         if reply is None and faces.PEOPLE is not None and not api:
             reply, how = faces.PEOPLE.chat(text), "who is there"
@@ -1986,6 +2017,7 @@ def stop_everything(reset_base=False, stand_still=False):
         estop = svc.others_moving() is not None
         svc.stop_all(by_controls=True)
     speech.stop()
+    music.stop()
     voice.stop()
     sim_mode.stop()
     robot_service.stop(reset_base)
@@ -2217,6 +2249,7 @@ def _signal_shutdown(signum, frame):
     def _cleanup_and_exit():
         alive.stop()
         speech.stop()
+        music.stop()
         voice.stop()
         sim_mode.stop()
         robot_service.stop()
@@ -2660,6 +2693,10 @@ def _faces_wait():
 def _faces_slow():
     """While he trains he looks less often. Never not at all: he trains most of the time, and people come by."""
     return motion_priority.held() or lora_trainer.training_busy() and not trt_detector.is_user_active()
+
+
+def _drives_himself():
+    return robot_service.SERVICE is not None and robot_service.SERVICE.agent_moving()
 
 
 def _on_the_move():
@@ -3214,6 +3251,7 @@ def main():
         except Exception:
             pass
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
+    speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
     voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
     update.confirm_later()
     update.look_for_updates()
@@ -3225,6 +3263,7 @@ def main():
     finally:
         alive.stop()
         speech.stop()
+        music.stop()
         voice.stop()
         sim_mode.stop()
         robot_service.stop()

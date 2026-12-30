@@ -562,6 +562,7 @@ class Voice(object):
         self._wake, self._make, self._player, self._find, self._ready = wake, maker, player, find, ready
         self._moving, self._all = moving, all_
         self.chatting = lambda: False   # whether chat mode is on: then his voice stays loaded
+        self.music = None               # music.Music, which lets go of the speaker while he speaks
         self.first_s = 0.0              # how long it took from the answer to the first sound, the last time
         self.alone = False              # the microphone has to let go of the sound card for a moment (speech.py)
         self.facts, self._fault = "", None      # what the search for a fault found; the round it runs in
@@ -874,6 +875,8 @@ class Voice(object):
                 turn, self._fault = self._fault, None
                 if self.speaker is not None and turn == self._round:
                     try:
+                        if self.music is not None:
+                            self.music.stop()
                         self._find_fault(turn)
                     except Exception as e:
                         self.tested = "The search failed: %s" % str(e)[:150]
@@ -886,6 +889,9 @@ class Voice(object):
                 continue
             test = item[0] == self._test and bool(item[1])
             tones = False
+            quiet = self.music if item[1] else None
+            if quiet is not None:
+                quiet.hold(True)
             try:
                 if test:                        # tones first: they need no voice program, so they tell which of both is silent
                     open_up(self.speaker[0])    # something may have turned it down since
@@ -911,6 +917,8 @@ class Voice(object):
                 self._drop()
             finally:
                 self._busy = False
+                if quiet is not None:
+                    quiet.hold(False)
                 if test and item[0] == self._test:
                     self._test = None
                     if self.note:

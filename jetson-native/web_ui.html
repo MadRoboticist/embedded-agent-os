@@ -242,6 +242,9 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-people #voiceLine,
   body.phone-tab-people .right > :not(#peoplePane) { display: none !important; }
   body.phone-tab-people #peoplePane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  body.phone-tab-music #voiceLine,
+  body.phone-tab-music .right > :not(#musicPane) { display: none !important; }
+  body.phone-tab-music #musicPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   /* Map tab: the map is in the same place as the camera on the other tabs, so the tabs never move. */
   body.phone-tab-sim #voiceLine,
   body.phone-tab-sim .right > :not(#sim) { display: none !important; }
@@ -258,6 +261,8 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.desk-tab-chat #trainMonitor { display: none !important; }
   body.desk-tab-settings #settings { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-settings .right > :not(#settings):not(.desktabs) { display: none !important; }
+  body.desk-tab-music #musicPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  body.desk-tab-music .right > :not(#musicPane):not(.desktabs) { display: none !important; }
   body.desk-tab-people #peoplePane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-people .right > :not(#peoplePane):not(.desktabs) { display: none !important; }
   body.desk-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
@@ -293,7 +298,15 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 button.step { flex: 0 0 auto; min-width: 40px; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
-#settings, #sim, #peoplePane { display: none; }
+#settings, #sim, #peoplePane, #musicPane { display: none; }
+.song { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-top: 1px solid #202833; }
+.song:first-child { border-top: 0; }
+.song .what { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.song .what .small { display: block; margin: 0; }
+.song button, .song select { flex: 0 0 auto; }
+.song select { width: 40px; padding: 6px 0; text-align: center; text-align-last: center; -webkit-appearance: none; appearance: none; }
+#musBar { height: 5px; background: #202833; border-radius: 3px; overflow: hidden; margin: 8px 0; }
+#musBar span { display: block; height: 100%; width: 0; background: #8cc4ff; }
 #simView { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
 .video.map #simView { display: block; }
 #place { display: none; position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 55; background: #0d1014; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px; box-sizing: border-box; }
@@ -557,6 +570,7 @@ body.help-open .wrap { display: none; }
     <button type="button" class="phonetab" id="tabSim" role="tab" onclick="viewGrow(false); setPhoneTab('sim')">Map</button>
     <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="viewGrow(false); setPhoneTab('training')">Training</button>
     <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="viewGrow(false); setPhoneTab('people')">People</button>
+    <button type="button" class="phonetab" id="tabMusic" role="tab" onclick="viewGrow(false); setPhoneTab('music')">Music</button>
     <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="viewGrow(false); setPhoneTab('settings')">Settings</button>
   </div>
 </div>
@@ -566,6 +580,7 @@ body.help-open .wrap { display: none; }
     <button type="button" class="desktab" id="deskTabSim" role="tab" onclick="setDesktopTab('sim')">Map</button>
     <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
     <button type="button" class="desktab" id="deskTabPeople" role="tab" onclick="setDesktopTab('people')">People</button>
+    <button type="button" class="desktab" id="deskTabMusic" role="tab" onclick="setDesktopTab('music')">Music</button>
     <button type="button" class="desktab" id="deskTabSettings" role="tab" onclick="setDesktopTab('settings')">Settings</button>
   </div>
   <div id="trainMonitor">
@@ -739,6 +754,35 @@ body.help-open .wrap { display: none; }
       <datalist id="peopleNames"></datalist>
     </div>
     <div class="links"><button class="link" onclick="openSet('peopleSet')">Recognizing faces: settings</button></div>
+  </div>
+  <div id="musicPane">
+    <div class="setcard">
+      <strong id="musNow" style="overflow-wrap:anywhere;">Nothing is playing</strong>
+      <div class="small" id="musWhat" style="margin:2px 0 0;"></div>
+      <div id="musBar"><span></span></div>
+      <div class="row" style="margin:0; align-items:center;">
+        <button class="mini" onclick="musDo({do: 'again'})" aria-label="From the beginning" title="From the beginning">&#9198;&#xFE0E;</button>
+        <button class="mini good" id="musPlay" onclick="musDo({do: musState.playing ? 'pause' : 'resume'})">Play</button>
+        <button class="mini" onclick="musDo({do: 'next'})" aria-label="Next song" title="Next song">&#9197;&#xFE0E;</button>
+        <input type="range" id="musVolume" min="5" max="100" step="5" aria-label="Volume of the music" title="Volume" style="flex:1 1 auto; min-width:0;" onchange="this.blur(); musDo({do: 'volume', to: +this.value})">
+      </div>
+      <div class="small" id="musNote" style="color:#ffb74d;"></div>
+    </div>
+    <div class="setcard">
+      <div class="row" style="margin:0; align-items:center;"><strong style="flex:1;">Queue</strong><button class="mini" id="musMix" onclick="musDo({do: 'shuffle'})">Shuffle</button><button class="mini bad" id="musClear" onclick="musDo({do: 'clear'})">Clear</button></div>
+      <div id="musQueue"></div>
+    </div>
+    <div class="setcard">
+      <div class="row" style="margin:0; align-items:center;"><strong style="flex:1;">Playlists</strong><button class="mini" onclick="musNewList('')">New playlist</button></div>
+      <div id="musLists"></div>
+    </div>
+    <div class="setcard">
+      <div class="row" style="margin:0; align-items:center; flex-wrap:wrap;"><strong style="flex:1;">Songs <button type="button" class="q" aria-label="What is this?" data-h="Music files from this phone or computer, kept on his SSD. A link must lead straight to the sound, like an internet radio station. Say &quot;play your intro song&quot; for the one marked as intro. He pauses the music when he hears his name, and &quot;stop&quot; ends it">?</button></strong><button class="mini good" onclick="document.getElementById('musFile').click()">Add songs</button><button class="mini" onclick="musLink()">Add a link</button></div>
+      <input type="file" id="musFile" accept="audio/*,.mp3,.m4a,.flac,.ogg,.opus,.wav,.wma,.aac" multiple style="display:none;" onchange="musUpload(this)">
+      <div class="small" id="musUp"></div>
+      <input id="musFind" placeholder="Search" autocomplete="off" style="display:none; margin-top:8px;" oninput="musSig = ''; musShow(musState)">
+      <div id="musSongs"></div>
+    </div>
   </div>
   <div id="settings">
 <div class="setcard" id="powerCard"><div class="row" style="margin:0; flex-wrap:wrap;"><button class="mini" id="sleepBtn" onclick="sleepSet(true)" title="Cameras off. He only trains and listens for the wake-up phrase.">Sleep</button><button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button><button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button><button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button><button type="button" class="q" aria-label="What is this?" data-h="Sleep: cameras off, he only trains and listens for the wake-up phrase. Restart robot: his software and the base controller, the TX1 stays on. Shut the TX1 down before you switch its power off.">?</button></div></div>
@@ -4385,18 +4429,18 @@ var phoneTabCurrent = 'chat';
 function storedPhoneTab() {
   try {
     var v = localStorage.getItem(PHONE_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'people' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setPhoneTab(tab, save) {
-  if (tab !== 'training' && tab !== 'people' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   if (typeof robotHolds === 'object') robotStopHold();        // a stick that is not on the screen can't be held
   phoneTabCurrent = tab;
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-music ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
   b.className = (cls + 'phone-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'tabChat', training: 'tabTraining', people: 'tabPeople', sim: 'tabSim', settings: 'tabSettings'};
+  var ids = {chat: 'tabChat', training: 'tabTraining', people: 'tabPeople', music: 'tabMusic', sim: 'tabSim', settings: 'tabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -4447,16 +4491,16 @@ var DESK_TAB_KEY = 'tx1DesktopTab';
 function storedDesktopTab() {
   try {
     var v = localStorage.getItem(DESK_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'people' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setDesktopTab(tab, save) {
-  if (tab !== 'training' && tab !== 'people' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-people ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-people ', ' ').replace(' desk-tab-music ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
   b.className = (cls + 'desk-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', people: 'deskTabPeople', sim: 'deskTabSim', settings: 'deskTabSettings'};
+  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', people: 'deskTabPeople', music: 'deskTabMusic', sim: 'deskTabSim', settings: 'deskTabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -4961,6 +5005,146 @@ function sayShow(v) {
   document.getElementById('sayInfo').innerText = v.getting ? 'Downloading. ' + v.getting : v.tested || v.note || (v.ready ? '' : 'Not on him yet. It is a download of about 100 MB, once.');
 }
 var speechMicSig = '';
+var musState = {songs: [], lists: [], queue: []}, musSig = '', musOpen = {};
+function musSeen() {
+  var b = document.body.className;
+  return !document.hidden && (trainPaneIsPhone() ? b.indexOf('phone-tab-music') >= 0 : b.indexOf('desk-tab-music') >= 0);
+}
+function musDo(o) {
+  return postJSON('/api/music', o).then(function(s) {
+    if (s.songs) musShow(s);
+    if (s.error) alert(s.error);
+    return s;
+  }).catch(function(e) { alert('That did not reach him: ' + e.message); });
+}
+function musTime(t) { return Math.floor(t / 60) + ':' + ('0' + t % 60).slice(-2); }
+function musEl(tag, text, cls) {
+  var e = document.createElement(tag);
+  if (text) e.innerText = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function musButton(text, what, title, cls) {
+  var b = musEl('button', text, 'mini' + (cls ? ' ' + cls : ''));
+  b.onclick = function() { musDo(what); };
+  b.title = title; b.setAttribute('aria-label', title);
+  return b;
+}
+function musRow(song, buttons) {
+  var row = musEl('div', '', 'song'), what = musEl('div', song.name, 'what'), more = [];
+  if (musState.intro === song.id) more.push('his intro song');
+  more.push(song.url ? 'link' : musTime(song.seconds || 0));
+  what.appendChild(musEl('span', more.join(', '), 'small'));
+  row.appendChild(what);
+  buttons.forEach(function(b) { row.appendChild(b); });
+  return row;
+}
+function musMore(song) {
+  var pick = musEl('select');
+  pick.title = 'More for this song'; pick.setAttribute('aria-label', 'More for ' + song.name);
+  var add = function(value, text) { var o = musEl('option', text); o.value = value; pick.appendChild(o); };
+  add('', '\u22ef');
+  musState.lists.forEach(function(l) { if (l.songs.indexOf(song.id) < 0) add('list:' + l.id, 'Add to ' + l.name); });
+  add('new', 'Add to a new playlist');
+  add('intro', musState.intro === song.id ? 'No longer his intro song' : 'Make it his intro song');
+  add('rename', 'Rename');
+  add('delete', 'Delete');
+  pick.onchange = function() {
+    var v = pick.value;
+    pick.value = ''; pick.blur();
+    if (v.indexOf('list:') === 0) musDo({do: 'tolist', list: v.slice(5), id: song.id});
+    else if (v === 'new') musNewList(song.id);
+    else if (v === 'intro') musDo({do: 'intro', id: musState.intro === song.id ? '' : song.id});
+    else if (v === 'rename') { var name = prompt('What is it called?', song.name); if (name) musDo({do: 'rename', id: song.id, name: name}); }
+    else if (v === 'delete' && confirm('Delete \u201c' + song.name + '\u201d from him?')) musDo({do: 'delete', id: song.id});
+  };
+  return pick;
+}
+function musNewList(id) {
+  var name = prompt('What shall the playlist be called?');
+  if (name) musDo({do: 'newlist', name: name, id: id});
+}
+function musLink() {
+  var url = prompt('Link to the sound, like an internet radio station');
+  if (!url) return;
+  var name = prompt('What shall it be called?');
+  if (name !== null) musDo({do: 'link', url: url, name: name});
+}
+function musUpload(input) {
+  var files = [], n = 0, bad = [], note = document.getElementById('musUp');
+  for (var i = 0; i < input.files.length; i++) files.push(input.files[i]);
+  input.value = '';
+  var next = function() {
+    musPoll();
+    if (n >= files.length) { note.innerText = bad.join('\n'); return; }
+    var f = files[n++], x = new XMLHttpRequest();
+    x.open('POST', '/api/music/upload?name=' + encodeURIComponent(f.name));
+    x.setRequestHeader('X-Music', '1');
+    x.upload.onprogress = function(e) { note.innerText = 'Sending ' + n + ' of ' + files.length + ': ' + f.name + (e.total ? ', ' + Math.round(100 * e.loaded / e.total) + '%' : ''); };
+    x.onload = function() {
+      var r = {};
+      try { r = JSON.parse(x.responseText); } catch (e) { r.error = 'he gave no answer'; }
+      if (!r.ok) bad.push(f.name + ': ' + (r.error || 'it did not work'));
+      next();
+    };
+    x.onerror = function() { bad.push(f.name + ': the connection broke off'); next(); };
+    x.send(f);
+  };
+  if (files.length) next();
+}
+function musShow(s) {
+  musState = s;
+  var by = {}, id = function(n) { return document.getElementById(n); };
+  s.songs.forEach(function(x) { by[x.id] = x; });
+  id('musNow').innerText = s.now ? s.now.name : 'Nothing is playing';
+  id('musWhat').innerText = !s.now ? (s.speaker === null ? 'He has no speaker now' : '') : (s.now.url ? 'link' : musTime(s.at) + ' of ' + musTime(s.now.seconds || 0)) + (s.waits ? ', waits while you talk' : s.playing ? '' : ', paused');
+  id('musBar').firstChild.style.width = s.now && s.now.seconds ? Math.min(100, 100 * s.at / s.now.seconds) + '%' : '0';
+  id('musPlay').innerText = s.playing ? 'Pause' : 'Play';
+  if (document.activeElement !== id('musVolume')) id('musVolume').value = s.volume;
+  id('musNote').innerText = s.getting || s.note || '';
+  id('musFind').style.display = s.songs.length > 8 ? '' : 'none';
+  var sig = JSON.stringify([s.songs, s.lists, s.queue, s.intro]), old = document.activeElement;
+  if (sig === musSig || old && old.tagName === 'SELECT' && id('musicPane').contains(old)) return;
+  musSig = sig;
+  id('musMix').style.display = s.queue.length > 1 ? '' : 'none';
+  id('musClear').style.display = s.queue.length ? '' : 'none';
+  var box = id('musQueue');
+  box.innerHTML = '';
+  if (!s.queue.length) box.appendChild(musEl('div', 'Empty. Press + next to a song.', 'small'));
+  s.queue.forEach(function(q, n) { if (by[q]) box.appendChild(musRow(by[q], [musButton('\u2715', {do: 'unqueue', place: n, id: q}, 'Take it out of the queue')])); });
+  box = id('musLists');
+  box.innerHTML = '';
+  if (!s.lists.length) box.appendChild(musEl('div', 'None yet.', 'small'));
+  s.lists.forEach(function(l) {
+    var fold = musEl('details'), head = musEl('summary', l.name + ' (' + l.songs.length + ')'), row = musEl('div', '', 'row');
+    fold.open = !!musOpen[l.id];
+    fold.ontoggle = function() { musOpen[l.id] = fold.open; };
+    fold.appendChild(head);
+    row.style.flexWrap = 'wrap';
+    row.appendChild(musButton('Play', {do: 'playlist', list: l.id}, 'Play this playlist now', 'good'));
+    row.appendChild(musButton('Queue', {do: 'queuelist', list: l.id}, 'Put this playlist in the queue'));
+    var name = musEl('button', 'Rename', 'mini'), del = musEl('button', 'Delete', 'mini bad');
+    name.onclick = function() { var to = prompt('What shall it be called?', l.name); if (to) musDo({do: 'rename', list: l.id, name: to}); };
+    del.onclick = function() { if (confirm('Delete the playlist \u201c' + l.name + '\u201d? The songs stay.')) musDo({do: 'dellist', list: l.id}); };
+    row.appendChild(name); row.appendChild(del);
+    fold.appendChild(row);
+    l.songs.forEach(function(q) { if (by[q]) fold.appendChild(musRow(by[q], [musButton('\u25b6\uFE0E', {do: 'play', id: q}, 'Play it now'), musButton('\u2715', {do: 'fromlist', list: l.id, id: q}, 'Take it out of this playlist')])); });
+    box.appendChild(fold);
+  });
+  box = id('musSongs');
+  box.innerHTML = '';
+  var find = s.songs.length > 8 ? id('musFind').value.toLowerCase() : '';
+  if (!s.songs.length) box.appendChild(musEl('div', 'No songs yet.', 'small'));
+  s.songs.forEach(function(x) {
+    if (x.name.toLowerCase().indexOf(find) < 0) return;
+    box.appendChild(musRow(x, [musButton('\u25b6\uFE0E', {do: 'play', id: x.id}, 'Play it now'), musButton('+', {do: 'queue', id: x.id}, 'Put it in the queue'), musMore(x)]));
+  });
+}
+function musPoll() {
+  if (agentStopped) return;
+  fetch('/api/music').then(function(r) { return r.json(); }).then(function(s) { if (s.songs) musShow(s); }).catch(function() {});
+}
+setInterval(function() { if (musSeen()) musPoll(); }, 1500);
 function speechBetter(s) {
   var note = document.getElementById('speechBetterNote');
   document.getElementById('speechBetter').style.display = s.better && !s.getting ? 'none' : '';
@@ -5775,7 +5959,7 @@ function linkLoad() {
 }
 setInterval(linkLoad, 3000);
 // What comes into view is filled at once, not with the next round. Each of these looks for itself whether it can be seen.
-function loadNow() { setTimeout(function() { [cameraLoad, lessonsLoad, csLoad, resultsLoad, studyLoad, examLoad, expertLoad, methodLoad, drivesLoad, wifiLoad, linkLoad].forEach(function(f) { f(); }); }, 30); }
+function loadNow() { setTimeout(function() { [cameraLoad, lessonsLoad, csLoad, resultsLoad, studyLoad, examLoad, expertLoad, methodLoad, drivesLoad, wifiLoad, linkLoad, musPoll].forEach(function(f) { f(); }); }, 30); }
 document.addEventListener('toggle', function(e) { if (e.target.open) loadNow(); }, true);
 ['phoneTabs', 'deskTabs'].forEach(function(id) { document.getElementById(id).addEventListener('click', loadNow); });
 function linkSet(what) {

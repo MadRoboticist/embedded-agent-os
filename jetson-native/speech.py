@@ -93,7 +93,7 @@ W wave your right arm|and then turn left|then turn right|and then back up|then w
 for six seconds|for ten seconds|for half a second|W set your speed to eight|W go faster|W go slower|W slow down
 W speed up|W resume|W take control|W all clear|W release control|W release|at fifty percent speed|quarter speed|W reverse|a little|very slowly|seven|nine|W|[unk]
 W shut down|W shut yourself down|W power off|W restart|W restart yourself|W reboot|W reboot yourself|W restart the computer|W go to sleep|W sleep|W wake up
-W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
+W play your intro song|W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
 W shut up|W shut the door|W report|W remove it|W remember|W start|W are you asleep|W sit down|W what's up
 """
 
@@ -362,6 +362,7 @@ class Recognizer(object):
         self._audio = bytearray()
         self._last = ""
         self._pause, self._before = Pause(), ""
+        self.deaf = False               # what comes in is himself: only his name in it is worth writing down
         self._past = 0.0                # seconds that the command pass has heard so far: its clock goes on
         self.ear, self.trouble, self._retry = None, "", 0.0
         self._get_ear()
@@ -417,8 +418,11 @@ class Recognizer(object):
             self._before = ""
         if what != "end":
             return "partial", " ".join((self._before + " " + text).replace("[unk]", " ").split())
+        heard = self._before + " " + text
         audio, self._audio, self._before = bytes(self._audio), bytearray(), ""
         self._live.Reset()
+        if self.deaf and self._wake not in heard:
+            return "final", "", "", ""      # his own voice, or his music: nobody needs that in writing
         try:
             return self._cut_name(self.ear.words(self._pause.soften(audio)), audio, None)
         except hearing.Problem as e:
@@ -497,7 +501,7 @@ def post_chat(port, text, heard, unnamed=False):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "creep", "creepset", "speed", "resume", "halt", "take", "release", "clear", "power", "chat")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "creep", "creepset", "speed", "resume", "halt", "take", "release", "clear", "power", "chat", "music")
 
 
 # What a room is full of, and what the recognizer makes of noise.
@@ -521,7 +525,7 @@ def needs_name(text):
     Only "emergency stop" works without it."""
     import planner
     cmd = (robot_language.parse(text) or {}).get("cmd")
-    return cmd not in (None, "estop") and not _chat_off(text) or bool(_TEACHES.match(text)) or planner.destination(text) is not None
+    return cmd not in (None, "estop", "music") and not _chat_off(text) or bool(_TEACHES.match(text)) or planner.destination(text) is not None
 
 
 def _switches(text):
@@ -549,6 +553,7 @@ class Listener(object):
         self._chat_at = 0.0             # when somebody last talked to him, or he to them
         self._acted = False             # this sentence already stopped the robot
         self._beside_at = -99.0         # the sound in which a stop was heard beside the recognizer
+        self.music = None               # music.Music: what he plays himself is not somebody talking to him
         self._better = False            # the sentence was written down by the better ear
         self.late = 0.0                 # how many seconds the recognizer is behind
         self.lost = 0.0                 # seconds of sound it never got to, since he listens
@@ -670,14 +675,14 @@ class Listener(object):
                 self._beside_at = at
                 self._did("emergency stop", said)
                 self._robot.estop()
-            elif self._robot.agent_moving() or self._robot.others_moving():
+            elif self._robot.agent_moving() or self._robot.others_moving() or self.music is not None and self.music.playing:
                 self._beside_at = at
                 self._did("stopped", said)
                 self._robot.stop_all()
             else:
                 return
             if self.voice is not None:
-                self.voice.hush()
+                self._silence("")
         return each
 
     def get_better(self):
@@ -1120,15 +1125,17 @@ class Listener(object):
         texts = got[1:3] if got[0] == "final" else got[1:2]
         for text in texts:
             self.partial(text)
-            if self._stops(text) and (self.wake not in self.voice.words or _ESTOP.search(text)):
+            if self._stops(text) and (self.wake not in self._own_words() or _ESTOP.search(text)):
                 self._quiet = True          # also when he doesn't move: then it means his talking.
                                             # Not if he says his own name: his ear takes "Twisty at" for "Twisty stop".
                                             # While he moves it counts all the same, by partial().
             if self._acted or self._quiet:
-                self.voice.hush("he thought he heard \"%s\"" % text)
+                self._silence("he thought he heard \"%s\"" % text)
                 self._cut = False
-            elif not self._cut and self.wake not in self.voice.words and self._named(text):
+            elif not self._cut and self.wake not in self._own_words() and self._named(text):
                 self.voice.hush("he thought he heard \"%s\"" % text)
+                if self.music is not None:
+                    self.music.name_heard()
                 self._cut = True
         if got[0] == "final":
             m = _TELLS.search(got[1]) if self.voice.expects() else None
@@ -1146,7 +1153,7 @@ class Listener(object):
     def _cut_in(self, got):
         """The end of a sentence that began while he spoke."""
         self._cut, self.talking = False, ""
-        text = self._named(got[1])
+        text = self._named(got[1]) or (self.wake + " " + got[3] if self._better and got[3] else "")
         said = text[len(self.wake):].strip()
         if _QUIET.match(said):
             self._did("quiet", said)
@@ -1156,11 +1163,25 @@ class Listener(object):
             self.final(text or self.wake)
 
     def _own_voice(self, tail=True):
-        """Whether he spoke when this sound was recorded."""
+        """Whether he spoke, or played music, when this sound was recorded."""
+        if self.music is not None and self.music.heard_at(self._sound_at(), tail):
+            return True
         spoke = getattr(self.voice, "spoke_at", None)
         if spoke is None or self._at is None:
             return self.voice.speaking() if tail else self.voice.busy()
         return spoke(self._at, tail)
+
+    def _own_words(self):
+        """What he is saying himself. The words of a song nobody knows."""
+        spoke = getattr(self.voice, "spoke_at", None)
+        his = self.voice.speaking() if spoke is None or self._at is None else spoke(self._at)
+        return self.voice.words if his or self.music is None or not self.music.heard_at(self._sound_at()) else ""
+
+    def _silence(self, why):
+        """Somebody stopped him: no more words, and no more music."""
+        self.voice.hush(why)
+        if self.music is not None:
+            self.music.stop()
 
     def _chunk(self, data, recognizer, at=None):
         self._at, self._better = at, getattr(recognizer, "ear", None) is not None
@@ -1178,6 +1199,7 @@ class Listener(object):
         got = recognizer.feed(data)
         if self.voice is not None and self._own_voice():
             begin = not self._over
+            recognizer.deaf = True
             if begin:
                 self._over, self._attention, self.talking = True, 0.0, ""
             self._over_him(("partial", recognizer.stop_words(data, begin)))
@@ -1189,6 +1211,7 @@ class Listener(object):
                     self._own = ""
             self._over_him(got)
             return
+        recognizer.deaf = False
         if self._over:
             self._over_him(("partial", recognizer.stop_words(data)))
             new = got[1].split()[len(self._own.split()):]

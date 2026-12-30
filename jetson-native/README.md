@@ -137,6 +137,14 @@ With a USB speaker or speakerphone he says his answers out loud (`voice.py`, `me
 - **Listens with** (Settings, Voice) chooses the microphone when there is more than one, for example the one in the camera in place of the speakerphone's. While the chosen one is unplugged he uses another.
 - `AGENT_SPEAKER=plughw:2,0` picks a device. Tests: `test_voice.py`, `test_melody.py`
 
+## Music
+
+The **Music** tab plays songs through his USB speaker (`music.py`): upload music files, add a link that leads straight to the sound (internet radio, an MP3 file), queue them, put them in playlists, and mark one as his intro song. "Twisty, play your intro song" plays that one. With the first song he downloads a player once (ffmpeg, 25 MB, checked against its checksum). Songs are kept in `~/ssd-weights/music`.
+
+- The music lets go of the speaker while he speaks and goes on afterwards. When he hears his name it pauses until he has answered. "Twisty stop", "emergency stop" and a typed "stop" end it. While he drives by himself it is quieter, because he has to hear a stop: loud music next to the microphone makes that harder, so don't rely on your voice then.
+- While music plays, nothing else that the microphone hears counts as somebody talking to him.
+- YouTube, Spotify and the like don't let other programs play their music, so their links are refused.
+
 ## Speech to text
 
 Plug in a USB sound card or USB microphone and run `bash jetson-native/setup_speech.sh` once (without sudo). It works offline on the CPU. With no USB microphone it stays off and uses no memory; it can be plugged in or out at any time.

@@ -457,6 +457,8 @@ HELP = [
         ["restart", "His software and the base controller", ["restart your software", "restart yourself"]],
         ["reboot", "The whole TX1", ["restart the computer", "reboot the TX1"]],
         ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button", ["power off", "turn yourself off", "shut down the computer"]]]},
+    {"title": "Music", "note": "\"stop\" ends the music too. Songs, the queue and playlists are on the Music tab.", "rows": [
+        ["play your intro song", "The song that you made his intro on the Music tab", ["play your intro", "play the intro music"]]]},
     {"title": "Asking an API", "typed": True, "note": "Send stays on the TX1. These send your message, the recent conversation and usually a camera picture to a paid API, like the Ask button. What it answers becomes a lesson for him.", "rows": [
         ["/api what is this", "The API chosen in the settings"],
         ["/grok what is this", "One by name", ["/claude", "/openai", "/gemini", "/openrouter", "/base44"]]]},
@@ -544,6 +546,7 @@ _POWER = (          # the whole sentence must be one of these. "Please" at the e
 )
 
 _CHAT = re.compile(r"^(?:(?:turn on |start |enter |go into |go to |switch to |begin )?(?:the )?(?:chat|conversation|conversational) mode(?: on)?|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode on)$")
+_INTRO = re.compile(r"^play (?:your|the) intro(?: song| music)?$")
 _LETS = re.compile(r"^(?:%s[, ]+)?let's chat$" % _NAME)         # "let's" is not in what _core() leaves
 _CHAT_OFF = re.compile(r"^(?:(?:the )?(?:chat|conversation|conversational) mode (?:off|over)|(?:turn off|switch off|stop|end|exit|leave|quit) (?:the )?(?:chat|conversation|conversational) mode|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode off)$")
 _SET_CREEP = re.compile(r"^(?:set|change|make) (?:your |the )?(?:(ultra)[- ]?)?creep(?:ing)?(?: (?:mode|speed))?((?: (?:for |when |to )?(?:the )?(?:turns?|turning|forwards?|backwards?|back))?) to (\d+) ?(?:%|percent)?(?: stick)?$")
@@ -580,7 +583,7 @@ def stop_first(text):
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
     "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "creep" (find out how slowly he can turn), "creepset" (set such a speed by hand), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
-    "chat" (talking without his name, with "on"), "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
+    "chat" (talking without his name, with "on"), "music" (his intro song), "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
     if not text or text.startswith("/"):
@@ -622,6 +625,8 @@ def parse(text, custom=True):
     for what, words in _POWER:
         if words.match(core):
             return {"cmd": "power", "what": what}
+    if _INTRO.match(core):
+        return {"cmd": "music", "what": "intro"}
     if _CHAT.match(core) or _CHAT_OFF.match(core) or _LETS.match(text):
         return {"cmd": "chat", "on": not _CHAT_OFF.match(core)}
     m = _SET_CREEP.match(core)
