@@ -1,6 +1,6 @@
 # "Follow me" and "take this to (person)"
 
-A plan. Nothing in here is built yet. File names are in `jetson-native/`.
+A plan. Step 1, the tracker, is built (`people_track.py`) and passes with made-up people. It has yet to be tried with real ones. The rest isn't built. File names are in `jetson-native/`.
 
 ## What is there already
 
@@ -61,7 +61,7 @@ He can't open doors, use stairs or tell whether the basket is loaded.
 | Step | What | Moves him | Done when |
 |---|---|---|---|
 | 0 | Measure: time for one look, what the scanner sees ahead, stopping distance at settings 3 and 5 | with a person at the stop | numbers are in this file |
-| 1 | Tracker, only shown on the page: name, distance, how sure | no | he stays with the right one of two people who cross, turn and leave the picture, in 20 of 20 tries |
+| 1 | Tracker, only shown on the page: name, distance, how sure. Built, to be tried on him | no | he stays with the right one of two people who cross, turn and leave the picture, in 20 of 20 tries |
 | 2 | "Follow me" in the simulator, with people who walk, cross, stop and vanish | no | no touch, never the wrong person |
 | 3 | "Follow me" for real: at creep, then faster | yes | 10 rounds through the garage without help |
 | 4 | Last seen, "where is Eric", "find Eric", "come here" | yes | finds a person in another part of the map |

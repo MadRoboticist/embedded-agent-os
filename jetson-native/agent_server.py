@@ -49,6 +49,8 @@ import agent_router
 import api_use
 import local_agent
 import lookups
+import people_track
+import stitch
 import chat_turns
 import conversation_store
 import creep
@@ -327,6 +329,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lookups":
             self._json(lookups.state())
             return
+        if path == "/api/follow":
+            self._json(people_track.FOLLOW.state() if people_track.FOLLOW else {"ok": True, "on": False, "last": ""})
+            return
+        if path == "/api/follow/picture":       # what he sees now, or a photo of one of his questions
+            q, f = parse_qs(urlparse(self.path).query), people_track.FOLLOW
+            n = q.get("n", ["0"])[0]
+            img = None if f is None else f.photo(q["q"][0], int(n) if n.isdigit() else 0) if q.get("q") else f.picture()
+            if img is None:
+                self._json({"ok": False, "error": "picture not found"}, 404)
+            else:
+                self._send(200, img, "image/jpeg")
+            return
         if path == "/api/people":
             self._json(faces.PEOPLE.state() if faces.PEOPLE else {"ok": False, "error": "It is not running."})
             return
@@ -549,6 +563,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/commands":
             self._commands(data)
+            return
+        if path == "/api/follow":
+            self._json(self._follow(data))
             return
         if path == "/api/lookups":
             ok = "application/json" in (self.headers.get("Content-Type") or "")
@@ -811,6 +828,22 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             chat_turns.end(turn)
 
+    def _follow(self, data):
+        """The page: a tap on a photo of his question, or stop."""
+        f = people_track.FOLLOW
+        if "application/json" not in (self.headers.get("Content-Type") or ""):
+            return {"ok": False, "error": "JSON only"}
+        if f is None:
+            return {"ok": False, "error": "He is still starting."}
+        what, n = data.get("action"), data.get("n")
+        if what == "stop":
+            f.end("You told him to stop.")
+        elif what == "pick" and (n is None or isinstance(n, int) and not isinstance(n, bool)):
+            _follow_tell(f.answer(data.get("question"), n))
+        else:
+            return {"ok": False, "error": "unknown action"}
+        return f.state()
+
     def _robot_chat(self, data):
         """Answer the message here if it is about moving the robot. See robot_language.py."""
         svc = robot_service.SERVICE
@@ -826,6 +859,10 @@ class Handler(BaseHTTPRequestHandler):
             reply = lis.chat_mode(cmd["on"]) if lis is not None and lis.on and lis.mic else "I have no microphone that listens now, so there is no chat mode."
         if cmd.get("cmd") in ("halt", "estop") and music.MUSIC:
             music.MUSIC.stop()
+        if (cmd.get("cmd") in ("halt", "estop") or data.get("say") == "") and people_track.FOLLOW:
+            if people_track.FOLLOW.on and reply is None and svc is None:
+                reply = "OK, I don't follow you any more."
+            people_track.FOLLOW.end("You told him to stop.")
         if reply is None:
             if rest.asleep() and not data.get("heard"):
                 wake_up()
@@ -833,6 +870,10 @@ class Handler(BaseHTTPRequestHandler):
                 reply, how = music.MUSIC.command(cmd) if music.MUSIC else "I can't play music now.", "his music"
         if reply is None:
             reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
+        follows = False
+        if reply is None and people_track.FOLLOW is not None and not api:
+            reply, how = people_track.FOLLOW.chat(text, stopped=data.get("say") is not None), "who he follows"
+            follows = reply is not None
         if reply is None and faces.PEOPLE is not None and not api:
             reply, how = faces.PEOPLE.chat(text), "who is there"
         if reply is None and awareness.MAP is not None and not api:
@@ -850,13 +891,13 @@ class Handler(BaseHTTPRequestHandler):
         note_activity()
         reply, text = " ".join(t for t in (data.get("stopped"), reply) if t), typed
         result = {"reply": reply, "index": "robot_control",
-                  "route_method": how, "source": how if looked or how in ("his map", "who is there") else "robot base", "overlays": []}
+                  "route_method": how, "source": how if looked or follows or how in ("his map", "who is there") else "robot base", "overlays": []}
         try:
             conv = conversation_store.resolve(data.get("conversation_id") or None)
             if conv is not None:
                 if conv["id"] == conversation_store.active_id():
                     _remember_turn(text, result)
-                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"), no_training=looked or data.get("unnamed") is True)       # the weather of today is no lesson
+                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"), no_training=looked or follows or data.get("unnamed") is True)       # the weather of today is no lesson
                 if saved is not None:
                     result.update(conversation_id=saved["id"], conversation_version=saved["version"],
                                   user_message_id=umsg["id"], assistant_message_id=bmsg["id"],
@@ -1035,7 +1076,7 @@ class Handler(BaseHTTPRequestHandler):
         third = getattr(VISION, "third", None)
         above = third.jpeg() if third and not behind and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
         if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
-            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.is_available() and not lora_trainer.training_busy() else {}
+            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.training_busy() else {}
             img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
             sg_summary = dets["scene_graph"]
         around = awareness.MAP.summary() if awareness.MAP else ""
@@ -2290,6 +2331,7 @@ def _signal_shutdown(signum, frame):
         terminal.TERMINAL.stop()
         awareness.stop()
         faces.stop()
+        people_track.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
@@ -2588,6 +2630,7 @@ def idle_status_fields():
         "asleep": rest.asleep(),
         "idle_last": idle_learning.last().get("text") or "",
         "page": page_version(),
+        "following": bool(people_track.FOLLOW and people_track.FOLLOW.on),
         "faces_waiting": faces.PEOPLE.waiting() if faces.PEOPLE else 0,
         "idle_last_at": idle_learning.last().get("when") or 0,
         "idle_note": IDLE_STATE.get("last_note") or "",
@@ -2734,21 +2777,90 @@ def _on_the_move():
     return svc is not None and bool(svc.agent_moving() or svc.others_moving())
 
 
-def _ask_in_chat(text, face):
-    """A question of his own about a face, in the conversation that is open. Returns where it is, or None: not now."""
+def _may_ask():
+    """Whether a question of his own fits in now."""
     svc = robot_service.SERVICE
     wheels = svc.wheels() if svc is not None else None
-    if chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and max(abs(wheels[0]), abs(wheels[1])) > 6:         # a stick at rest isn't quite 0
+    return not (chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and max(abs(wheels[0]), abs(wheels[1])) > 6)         # a stick at rest isn't quite 0
+
+
+def _ask_in_chat(text, face):
+    """A question of his own about a face, in the conversation that is open. Returns where it is, or None: not now."""
+    if not _may_ask():
         return None
     conv, msg = conversation_store.append_assistant(None, text, {"source": "who is there", "face": face, "face_img": "face=" + face})
     voice.say(text.split(" Say \"")[0], asks=True)          # he listens for the name then, see speech.py
     return [conv["id"], msg["id"]] if msg else None
 
 
-def _tell_in_chat(text):
+def _tell_in_chat(text, source="his timers"):
     """Something he says by himself, such as that a timer is over."""
-    msg = conversation_store.append_assistant(None, text, {"source": "his timers"})[1]
+    msg = conversation_store.append_assistant(None, text, {"source": source})[1]
     return voice.say(text, anyway=True) or msg is not None
+
+
+def _follow_tell(text):
+    return _tell_in_chat(text, "who he follows")
+
+
+def _follow_ask(text, q):
+    """Which of these people, with their photos. See people_track.Follow."""
+    if not _may_ask():
+        return None
+    hint = " Say \"Twisty, yes\" or \"Twisty, no\", or tap below." if q["n"] == 1 else " Tap the photo, or say \"Twisty, the one on the left\"."
+    conv, msg = conversation_store.append_assistant(None, text + hint, {"source": "who he follows", "follow": q})
+    voice.say(text, asks=True)
+    return [conv["id"], msg["id"]] if msg else None
+
+
+def _follow_told(ref, text, n):
+    """That question is answered or over: the message shows what came of it."""
+    msg = conversation_store.update_message(ref[0], ref[1], {})[1]
+    if msg and msg.get("follow"):
+        conversation_store.update_message(ref[0], ref[1], {"follow": dict(msg["follow"], done=text or "Not answered.", pick=n)})
+
+
+def _follow_known(name):
+    p = faces.PEOPLE.named(name) if faces.PEOPLE is not None and faces.PEOPLE.set["on"] else None
+    return (p["id"], p["name"]) if p and p["pictures"] else None
+
+
+FOLLOW_FRAME = [None]
+
+
+def _follow_see(now):
+    """Who stands before him in a picture taken now, for people_track.py: by the camera that looks ahead, with all that measures distances."""
+    third = VISION.third if VISION is not None else None
+    ahead = simulator.TWO_AHEAD and third is not None and third.frame() is not None
+    got = third.frame() if ahead else _camera_frame()
+    if got is None:
+        return "my camera gives no picture"
+    if FOLLOW_FRAME[0] == (ahead, got[0]):
+        return None
+    mount = sensors.SENSORS.face_place()[0] if ahead and sensors.SENSORS is not None else None if ahead else simulator.mount()
+    if mount is None:
+        return "I don't know how my front camera sits"
+    if not trt_detector.available():
+        return "my object detector isn't installed"
+    if not trt_detector.running():
+        relief.NET.let_go()                 # its memory is needed here
+    found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85))
+    if found is None:
+        return "my object detector doesn't work: " + why
+    FOLLOW_FRAME[0] = ahead, got[0]
+    img, np = got[1], people_track.np
+    deep = depth.DEPTH.newest() if depth.DEPTH is not None else None
+    if deep is not None:
+        raw, lens, sits, at = deep
+        deep = depth.points(raw, lens, 6.5).dot(depth.axes(sits)) + np.array(depth.eye(sits)) if time.monotonic() - at < 0.6 and not sits["back"] else None
+    beams = [b[:3] for b in lidar.SCANNER.beams() if b[3]] if lidar.SCANNER is not None else []
+    known = []
+    if faces.PEOPLE is not None:
+        with faces.PEOPLE.lock:
+            known = [(s.who, faces.PEOPLE._name(s), list(s.box)) for s in faces.PEOPLE.here() if s.state == "known" and s.cam == ("up" if ahead else "")
+                     and time.time() - s.last < 0.4 + faces.PEOPLE.ms / 1000.0]
+    lens = stitch.Lens(mount, img.shape[1], img.shape[0])
+    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), tuple(awareness.MAP.odo) if awareness.MAP is not None else (0.0, 0.0, 0.0)
 
 
 def _face_told(ref, name, picture):
@@ -3233,6 +3345,7 @@ def main_virtual():
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
+    people_track.start(_follow_see, _follow_ask, _follow_told, _follow_tell, _follow_known)
     start_perception_loop()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     SERVER.serve_forever()
@@ -3270,6 +3383,7 @@ def main():
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
+    people_track.start(_follow_see, _follow_ask, _follow_told, _follow_tell, _follow_known)
     camera_set.start(lambda: _ahead_jpeg(512, 85)[0])
     try:
         idle_learning.undo_untested()
@@ -3313,6 +3427,7 @@ def main():
         terminal.TERMINAL.stop()
         awareness.stop()
         faces.stop()
+        people_track.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
