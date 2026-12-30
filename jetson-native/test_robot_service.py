@@ -995,5 +995,69 @@ agent_server.his_map({"action": "go", "do": "stop"})
 check("Stop does", not agent_server.around.AROUND.on)
 agent_server.around.AROUND = keep_around
 
+
+# ---- a Mega that restarts waits for new firmware first, and stays there as long as anything is sent to it
+class Booting(FakeMega):
+    """BOOT_S after a restart its program starts. A byte before that holds it until the line was quiet for QUIET_S. (Really about 1 s and 5 s.)"""
+    BOOT_S, QUIET_S = 0.3, 0.8
+
+    def __init__(self, port="fake"):
+        FakeMega.__init__(self, port)
+        self.said, self.last, self.at = None, 0.0, []
+        self.restart()
+
+    def restart(self):
+        self.up, self.starts = False, time.monotonic() + self.BOOT_S
+
+    def poll_status(self):
+        self.up = self.up or time.monotonic() >= self.starts
+        if self.up and not self.silent:
+            self.status_time, self.said = time.monotonic(), dict(self.st)
+        return self.said
+
+    def send_drive(self, *a, **k):
+        self.at.append(time.monotonic())
+        self.poll_status()
+        if not self.up:
+            self.starts = time.monotonic() + self.QUIET_S
+            return True
+        return FakeMega.send_drive(self, *a, **k)
+
+
+keep_mute, robot_service.MUTE_S = robot_service.MUTE_S, 0.4
+boards = []
+svc = robot_service.RobotService(lambda port: boards.append(Booting(port)) or boards[-1], lambda: "fake").start()
+
+
+def until(test, seconds=5.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not test():
+        time.sleep(0.02)
+    return bool(test())
+
+
+check("nothing is sent before the Mega has said something", until(lambda: boards and boards[0].at) and boards[0].up and boards[0].at[0] >= boards[0].starts)
+b = boards[0]
+b.restart()
+check("a Mega that restarts by itself comes back, although it was sent something at first", until(lambda: b.up) and until(lambda: svc.status()["fresh"], 1) and len(boards) == 1)
+n = len(b.at)
+check("then he sends again", until(lambda: len(b.at) > n, 1))
+b.silent = True
+time.sleep(0.6)
+n = len(b.at)
+time.sleep(0.3)
+check("a silent Mega is left alone", len(b.at) == n, len(b.at) - n)
+svc.estop()
+check("but a new E-stop is sent at once", b.st["estop"] == 1 and len(b.at) > n)
+time.sleep(0.2)
+n = len(b.at)
+time.sleep(0.3)
+check("not for ever", len(b.at) == n, len(b.at) - n)
+b.st.update(estop=0, estop_by="")
+b.silent = False
+check("and again when the Mega is back", until(lambda: b.st["estop"] == 1, 1))
+svc.stop()
+robot_service.MUTE_S = keep_mute
+
 print("RESULT {0} passed, {1} failed".format(PASS, FAIL))
 sys.exit(1 if FAIL else 0)
