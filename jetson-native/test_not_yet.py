@@ -184,14 +184,15 @@ def ears(sound, told=lambda: "Not yet.", speaking=lambda: False):
 
 real_mic = speech.open_mic
 got = ears(quiet(2) + loud(1.5) + quiet(2))
-check("somebody talks: he says it is too early, and keeps the sound", len(got) == 1 and got[0][1] == "Not yet." and 1.5 < len(got[0][0]) / 32000.0 < 3.5, [(len(a), b) for a, b in got])
+check("somebody talks: he says it is too early, and keeps the sound", len(got) == 1 and got[0][1] == "Not yet." and 1.5 < len(got[0][0]) / 32000.0 < 3.5, [(len(g[0]), g[1]) for g in got])
 check("not at a short bang, and not in a quiet room", ears(quiet(2) + loud(0.2) + quiet(2)) == [] and ears(quiet(6)) == [])
 got = ears(quiet(2) + (loud(1.5) + quiet(2)) * 5)
-check("seldom, when it goes on", [b for a, b in got] == [None] * not_yet.MOST, [b for a, b in got])
+check("seldom, when it goes on", [g[1] for g in got] == [None] * not_yet.MOST, [g[1] for g in got])
 check("never at himself", ears(quiet(2) + loud(1.5) + quiet(2), speaking=lambda: True) == [])
 speech.open_mic = real_mic
-not_yet.leave([(b"\1\2", "Not yet."), (b"\3\4", None)])
-check("the agent gets it from the program before it, once, and nobody else can read it", os.stat(not_yet.FILE).st_mode & 0o777 == 0o600 and not_yet.fetch() == [(b"\1\2", "Not yet."), (b"\3\4", None)] and not_yet.fetch() == [])
+two = [(b"\1\2", "Not yet.", 5.0), (b"\3\4", None, 6.0)]
+not_yet.leave(two)
+check("the agent gets it from the program before it, once, and nobody else can read it", os.stat(not_yet.FILE).st_mode & 0o777 == 0o600 and not_yet.fetch() == two and not_yet.fetch() == [])
 
 # ---- his hearing loads
 go, sounds = threading.Event(), []
@@ -210,12 +211,12 @@ class Slow(object):
 
 class Early(object):
     def stop(self):
-        return [(b"twisty drive forward", not_yet.lines()[4]), (b"pass me the salt", None), (b"twisty", None)]
+        return [(b"twisty drive forward", not_yet.lines()[4], 1002.0), (b"pass me the salt", None, 1003.0), (b"the", None, 1004.0)]
 
 
 speech.mics, speech.SCAN_S = lambda root="": [("plughw:3,0", "Speakerphone")], 0.05
 speech.MODEL, speech.Recognizer = TMP, Slow
-not_yet.leave([(b"twisty who are you", not_yet.lines()[0])])
+not_yet.leave([(b"twisty who are you", not_yet.lines()[0], 1001.0)])
 speech.Listener._listen = lambda self, device, r: (setattr(self, "state", "listening"), self._quit.wait(0.05))
 missed, sent = [], []
 lis = speech.Listener(lambda *a, **k: sent.append(a))
@@ -241,6 +242,10 @@ voice.VOICE, voice.say = None, lambda text, **how: said.append((text, how)) or T
 check("what was said to him meanwhile goes into the chat, the rest doesn't", wait(lambda: len(missed) == 2) and not time.sleep(0.2) and
       missed == [("who are you", "twisty who are you", not_yet.lines()[0]), ("drive forward", "twisty drive forward", not_yet.lines()[4])], missed)
 check("and is not carried out", sent == [])
+rows = [(r["time"], r["result"], r["heard"], r.get("said"), r.get("reply")) for r in reversed(lis.record.rows())]
+check("the voice log has all of it, with when it was said, what he said to it and that he did not act", rows == [
+    (1001.0, "early", "twisty who are you", "who are you", not_yet.lines()[0]), (1002.0, "early", "twisty drive forward", "drive forward", not_yet.lines()[4]),
+    (1003.0, "ignored", "pass me the salt", None, None)] and "before he was ready" in lis.record.text(), rows)
 lis.stop()
 n = len(saved())
 speech.post_chat(web.server_port, *missed[1][:2], missed=missed[1][2])

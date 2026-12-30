@@ -130,11 +130,11 @@ class Ears(object):
                 print("[not yet] %s" % e)
             if said:
                 self._last, self._times = now, self._times + 1
-        self._sentences.append((audio, said))
+        self._sentences.append((audio, said, time.time()))
         del self._sentences[:-MOST]
 
     def stop(self):
-        """Lets go of the microphone. Returns [(sound, what he said to it or None)]."""
+        """Lets go of the microphone. Returns [(sound, what he said to it or None, when)]."""
         self._end = True
         try:
             self._proc.terminate()
@@ -160,7 +160,7 @@ def leave(sentences):
         return
     try:
         with os.fdopen(os.open(FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-            json.dump([[base64.b64encode(a).decode("ascii"), said] for a, said in sentences], f)
+            json.dump([[base64.b64encode(a).decode("ascii"), said, at] for a, said, at in sentences], f)
     except (OSError, IOError) as e:
         print("[not yet] %s" % e)
 
@@ -173,7 +173,7 @@ def fetch():
         with open(FILE) as f:
             got = json.load(f)
         os.remove(FILE)
-        return [(base64.b64decode(a), str(said) if said else None) for a, said in got][-MOST:]
+        return [(base64.b64decode(a), str(said) if said else None, float(at)) for a, said, at in got][-MOST:]
     except (OSError, IOError, ValueError, TypeError):
         return []
 

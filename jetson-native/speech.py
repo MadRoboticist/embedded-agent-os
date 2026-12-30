@@ -29,7 +29,8 @@ Each bit of sound carries the time at which it was recorded. When the TX1 is bus
 clock alone he would take his own words for somebody else's. A stop is listened for beside that and never waits for it.
 
 Audio is never saved. Sentences meant for the robot are logged in speech_log.jsonl with their
-corrections and grades, and corrections a person asked to remember are applied from then on.
+corrections and grades, and corrections a person asked to remember are applied from then on. What he heard, also what was not
+for him, and what he did with it is in the voice log (voice_log.py). While he sleeps nothing is kept.
 Install: bash jetson-native/setup_speech.sh
 
 Environment: AGENT_SPEECH=0 disables it, AGENT_MIC names an ALSA device such as plughw:2,0,
@@ -58,6 +59,7 @@ import hearing
 import not_yet
 import rest
 import robot_language
+import voice_log
 import wake_word
 import weight_index
 
@@ -525,6 +527,7 @@ def post_chat(port, text, heard, unnamed=False, **more):
         res = json.loads(r.read().decode("utf-8", "replace"))
     if res.get("error") and not res.get("reply") and not res.get("canceled"):
         raise RuntimeError(res["error"])
+    return res
 
 
 def _is_command(text):
@@ -612,6 +615,8 @@ class Listener(object):
         self.talking = ""               # words of the sentence being spoken
         self.result = ""                # what was done with the last sentence, see self.heard
         self._result_at = 0.0
+        self.record = voice_log.Log()
+        self._raw = ""                  # the whole sentence as it was heard, for the log
         cfg = {}
         try:
             with open(SETTINGS) as f:
@@ -743,16 +748,20 @@ class Listener(object):
         t.start()
         return {"ok": True}
 
-    def _did(self, result, heard):
+    def _did(self, result, heard, raw="", why=""):
         """result: sent, check, name (only the wake word so far), ignored, failed (no answer),
-        stopped, emergency stop"""
+        stopped, emergency stop. For the log: raw is all that was heard, why a more exact result. Returns the id of the entry."""
         self.heard, self.result, self._result_at = heard, result, time.monotonic()
+        if result in ("ignored", "noise") and all(w in _NOISE or w == "[unk]" for w in heard.split()):
+            return None                 # a door, a cough
+        return self.record.add(why or result, raw or heard, heard)
 
     def final(self, text, command="", after=""):
         """A whole sentence, see Recognizer.feed(). Returns what was understood, or None."""
         text, command, after = tidy(text), tidy(command), tidy(after)
         if not text:
             return None
+        self._raw = text
         self.partial(text)
         self.partial(command)           # it may have caught the wake word where the other pass did not
         acted, self._acted = self._acted, False
@@ -761,7 +770,7 @@ class Listener(object):
             return None
         now = time.monotonic()
         if self._himself_again(text):
-            self._did("noise", text)
+            self._did("noise", text, why="own voice")
             return None
         if rest.asleep():
             self.chat = False
@@ -860,7 +869,7 @@ class Listener(object):
         name, rest = " ".join(words[:n]), " ".join(words[n:])
         if all(w in wake_word.COMMON for w in words[:n]):
             return {"ok": False, "error": "He heard \u201c%s\u201d. That is too common to react to. Try again, a bit slower or closer." % name}
-        self._missed = ""
+        self._raw, self._missed = self._missed, ""
         names = self.names.setdefault(self.wake, [])
         if name not in names:
             names.append(name)
@@ -879,30 +888,31 @@ class Listener(object):
         if instead is not None:             # "never mind", "no, I meant ..."
             while not self._out.empty():
                 try:
-                    self._out.get_nowait()
+                    self.record.change((self._out.get_nowait() + (None,) * 4)[3], result="canceled")
                 except queue.Empty:
                     break
             chat_turns.cancel()
             if not instead:
-                self._did("canceled", said)
+                self._did("canceled", said, self._raw)
                 return None
             said = instead
             if unnamed and needs_name(said):
-                self._did("needs name", said)
+                self._did("needs name", said, self._raw)
                 return None
         with self._lock:
             self._ids += 1
             guess = self.fixes.get(said, said)
             if unnamed and needs_name(guess):
                 guess = said
-            self._item = None if self.auto else {"id": self._ids, "heard": said, "text": guess, "at": now}
-        self._did("sent" if self.auto else "check", guess)
+            entry = self._did("sent" if self.auto else "check", guess, self._raw)
+            self._item = None if self.auto else {"id": self._ids, "heard": said, "text": guess, "at": now, "entry": entry}
         if self.auto:
             self.log("sent", said, guess, guess)
             try:
                 now = _is_command(guess) or (self._waiting() and robot_language.answer(guess) is not None)
-                (self._now if now else self._out).put_nowait((guess, said, unnamed))
+                (self._now if now else self._out).put_nowait((guess, said, unnamed, entry))
             except queue.Full:
+                self.record.change(entry, result="busy")
                 self.note = "Still busy with what you said before."
         return guess
 
@@ -911,12 +921,12 @@ class Listener(object):
         self._attention = 0.0
         for got in (wake_word.find(command, self.wake), wake_word.find(text, self.wake, self.names.get(self.wake, ()))):
             if got and _wakes(" ".join(got[1])):
-                self._did("sent", "wake up")
+                entry = self._did("sent", "wake up", text)
                 self.log("sent", text, "wake up", "wake up")
                 try:
-                    self._now.put_nowait(("wake up", text))
+                    self._now.put_nowait(("wake up", text, False, entry))
                 except queue.Full:
-                    pass
+                    self.record.change(entry, result="busy")
                 return "wake up"
         return None
 
@@ -955,6 +965,7 @@ class Listener(object):
             if what not in ("bad", "sent", "fix"):
                 return {"ok": False, "error": "what must be bad, sent or fix"}
             self._item = None
+        self.record.change(item["entry"], result="bad" if what == "bad" else "sent by hand", said=item["text"] if what == "bad" else data.get("text") or item["text"])
         if what == "fix":
             return self.learn(item["heard"], data.get("text"), True)
         self.log(what, item["heard"], item["text"], str(data.get("text") or ""))
@@ -1010,6 +1021,7 @@ class Listener(object):
     # ------------------------------------------------------------- threads
 
     def start(self):
+        self.record.start()
         for target, name in ((self._run, "speech"), (lambda: self._sender(self._out), "speech-send"),
                              (lambda: self._sender(self._now), "speech-command")):
             t = threading.Thread(target=target, name=name)
@@ -1022,12 +1034,14 @@ class Listener(object):
         self._quit.set()
         if self._thread is not None:
             self._thread.join(wait_s)
+        self.record.stop()
 
     def status(self):
         with self._lock:
             item = None if self._item is None else dict(self._item)
         if item:
             item["age"] = round(time.monotonic() - item.pop("at"), 1)
+            item.pop("entry")
         return {"on": self.on, "mic": self.mic, "mics": [m[1] for m in mics()], "pick": self.pick, "level": self.level, "heard": self.heard, "note": self.note,
                 "state": self.state, "talking": "" if rest.asleep() else self.talking, "result": self.result, "asleep": rest.asleep(), "speaking": self.voice is not None and self.voice.speaking(),
                 "late": round(self.late, 1), "lost": round(self.lost), "better": hearing.installed(), "getting": self.getting, "wrong": self.wrong,
@@ -1037,14 +1051,18 @@ class Listener(object):
     def _sender(self, lane):
         while not self._quit.is_set():
             try:
-                text, heard, unnamed = (lane.get(timeout=0.5) + (False,))[:3]
+                text, heard, unnamed, entry = lane.get(timeout=0.5)
             except queue.Empty:
                 continue
+            began = time.monotonic()
             try:
-                self._send(text, heard, **({"unnamed": True} if unnamed else {}))
+                res = self._send(text, heard, **({"unnamed": True} if unnamed else {}))
+                res = res if isinstance(res, dict) else {}
+                self.record.change(entry, result="canceled" if res.get("canceled") else "sent", reply=res.get("reply"), took=round(time.monotonic() - began, 1))
             except Exception as e:
                 print("[speech] no answer to %r: %s" % (text, e))
-                self._did("failed", text)
+                self.heard, self.result, self._result_at = text, "failed", time.monotonic()
+                self.record.change(entry, result="failed", error=str(e)[:200], took=round(time.monotonic() - began, 1))
 
     def _find_mic(self):
         """The microphone that was chosen, as long as it is there, or else the best one."""
@@ -1126,10 +1144,14 @@ class Listener(object):
             return
 
         def work():
-            for sound, reply in sounds:
+            for sound, reply, at in sounds:
                 try:
                     heard = tidy(recognizer.write_down(sound))
                     got = self._find(heard)
+                    if all(w in _NOISE for w in heard.split()):
+                        continue
+                    entry = self.record.add("ignored" if got is None else "early", heard, got[1] if got else "")
+                    self.record.change(entry, time=round(at, 1), **({"reply": reply} if reply else {}))
                     if got is not None and got[1]:      # else it was not for him, as far as he can tell
                         self.missed(got[1], heard, reply)
                 except Exception as e:
@@ -1200,6 +1222,8 @@ class Listener(object):
         for text in texts:
             self.partial(text)
             if self._stops(text) and (self.wake not in self._own_words() or _ESTOP.search(text)):
+                if not self._quiet and not self._acted:
+                    self.record.add("quiet", text)
                 self._quiet = True          # also when he doesn't move: then it means his talking.
                                             # Not if he says his own name: his ear takes "Twisty at" for "Twisty stop".
                                             # While he moves it counts all the same, by partial().
@@ -1217,6 +1241,8 @@ class Listener(object):
                 self._cut_in(got)
             elif m and not self._acted and not self._quiet:
                 self.final(m.group(0))      # an answer that came quickly, right after his question
+            elif not self._acted and not self._quiet and self.wake not in self._own_words() and self._find(got[1]):
+                self.record.add("unsure", got[1])
             self._acted = self._quiet = False
 
     def _named(self, text):
@@ -1230,7 +1256,7 @@ class Listener(object):
         text = self._named(got[1]) or (self.wake + " " + got[3] if self._better and got[3] else "")
         said = text[len(self.wake):].strip()
         if _QUIET.match(said):
-            self._did("quiet", said)
+            self._did("quiet", said, text)
         else:
             # The pass with command words makes orders of what is half drowned in his voice. So it has no say here,
             # and when only his name came through, the rest has to be said again.
