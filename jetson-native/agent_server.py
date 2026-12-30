@@ -633,7 +633,7 @@ class Handler(BaseHTTPRequestHandler):
             if "application/json" not in (self.headers.get("Content-Type") or ""):
                 self._json({"ok": False, "error": "JSON only"}, 415)
             else:
-                said = go_to_sleep() if data.get("on") is True else wake_up()
+                said = go_to_sleep() if data.get("on") is True else wake_up(True)
                 self._json({"ok": True, "asleep": rest.asleep(), "message": said})
             return
         if path == "/api/shutdown":
@@ -2132,8 +2132,8 @@ def go_to_sleep():
         ("" if agent_router.get_idle_auto_learn() or operator_queued() else " But nothing is queued, and learning in idle time is off on the Training tab.")
 
 
-def wake_up():
-    """Returns the answer."""
+def wake_up(aloud=False):
+    """Returns the answer. aloud: nobody else will say it."""
     with REST_LOCK:
         if not rest.asleep():
             return "I'm awake."
@@ -2146,7 +2146,9 @@ def wake_up():
     t = threading.Thread(target=note_user_input)     # training makes room. That can take seconds
     t.daemon = True
     t.start()
-    return "I'm awake. My cameras need a few seconds."
+    if aloud:
+        voice.greet(5.0)
+    return voice.greeting()
 
 
 def _sleeping():
@@ -2164,7 +2166,7 @@ def _sleeping():
         try:
             by = svc.human_control() if svc is not None else None
             if by and (max(abs(by["x"]), abs(by["y"])) > 10 or max(abs(by["left"]), abs(by["right"])) > 0.16) or svc is not None and svc.agent_moving():
-                wake_up()
+                wake_up(True)
                 return
         except Exception as e:
             print("[sleep] %r" % e)
@@ -3253,6 +3255,7 @@ def main():
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
     voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
+    voice.greet()
     update.confirm_later()
     update.look_for_updates()
     print("TX1 agent UI on port %d (%s)" % (PORT, MODEL_LABEL))

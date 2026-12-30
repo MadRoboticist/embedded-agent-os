@@ -68,7 +68,7 @@ class Solid(object):
                 return False
             with st.lock:
                 views = list(st.views)
-                map_, key = st.key, tuple((v.n, round(v.pose[0], 2), round(v.pose[1], 2), round(v.pose[2], 2), len(v.cloud)) for v in views)
+                map_, key = st.key, (tuple(sorted((k, v) for k, v in self._sits().items() if k != "on")),) + tuple((v.n, round(v.pose[0], 2), round(v.pose[1], 2), round(v.pose[2], 2), len(v.cloud)) for v in views)
             self._at = now
             if key == self._key and map_ is self._map:
                 return False

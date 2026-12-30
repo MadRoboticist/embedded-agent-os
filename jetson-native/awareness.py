@@ -646,6 +646,8 @@ class Awareness(object):
         if job is not None or not moment[4] or not self.placed() or not self.stitch.views or now - self._lined < (5.0 if still else 1.0):
             return False
         self._lined = now
+        if self.fusion is not None and self.fusion.doubts("laser"):     # the others show that it is wrong now
+            return False
         scan, at = moment[4]
         err, herr = self.m["pose"]["err"], self.m["pose"]["herr"]
         got = self.stitch.place_scan(scan, at, err, herr)
@@ -2757,6 +2759,8 @@ def scanner_sits(new, text):
     if MAP is not None:
         if MAP.stitch is not None:
             MAP.stitch.forget_scans()
+        MAP.near.clear()                        # what it hit until now may have been the floor
+        MAP.votes.clear()
         MAP.note = text
 
 

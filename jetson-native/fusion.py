@@ -11,6 +11,9 @@ driving cameras and the motion sensor.
     is worked out again.
   - What doesn't fit at all is left out. And whoever says that he stands while he is told to drive must have shown before that it sees him move
     (Proof): a camera above bare concrete is always very sure that he stands.
+  - Whoever sees only a part of a move, or too much, is no better: a scanner that follows the line where it meets the floor tells three quarters of it,
+    each time so little less that nothing seems odd. So they are compared with each other over longer pieces (Pairs), and who disagrees with
+    the others isn't counted until it agrees again. What it said in the last seconds is taken back.
 
 It only tells the map where he is. It has no say in how he drives.
 Python 3.6 compatible. Test: test_fusion.py
@@ -66,6 +69,86 @@ class Proof(object):
             for k in d:
                 d[k] = 0.0
         self.moved = {}
+
+
+class Pairs(object):
+    """Compares what two sensors saw of the same moments, for the way (0) or the turn (1), and says who must be wrong."""
+    ORDER = "depth", "back", "cameras", "laser", "gyro"         # the slowest first: the others are asked about its moments
+    LEAST, FADE = (0.15, 0.4), (0.4, 1.0)                       # metres and radians: from so much on it tells something; and what it forgets by
+    PART, BIT = {"cameras": 0.15, "back": 0.15}, (0.04, 0.02)     # how much of it they may differ: a camera guesses the distance
+    WAIT_S, LONELY_S = 1.2, 20.0
+
+    def __init__(self, c):
+        self.c, self.sums, self.open, self.bad, self.news = c, {}, [], set(), {}
+        self.logs = dict((k, collections.deque(maxlen=120)) for k in SENSORS)
+
+    def heard(self, name, was, at, did):
+        """This one moved by did since was. was None: nobody knows since when."""
+        log = self.logs[name]
+        if was is None or not log or abs(log[-1][0] - was) > 1e-6:
+            log.clear()
+            log.append((was if was is not None else at, 0.0))
+        if was is None:
+            return
+        log.append((at, log[-1][1] + did))
+        self.open += [(name, other, was, at, did) for other in self.ORDER[self.ORDER.index(name) + 1:]]
+
+    def _between(self, name, a, b):
+        """What this one has counted between two moments, None if it didn't watch all of it, False if that isn't known yet."""
+        log = self.logs[name]
+        if not log or log[0][0] > a + 1e-6:
+            return None
+        if log[-1][0] < b - 1e-6:
+            return False
+        out, (t0, v0) = [], log[0]
+        for t, v in log:
+            while len(out) < 2 and t >= (a, b)[len(out)] - 1e-6:
+                x = (a, b)[len(out)]
+                out.append(v if t <= t0 else v0 + (v - v0) * min(1.0, max(0.0, (x - t0) / (t - t0))))
+            t0, v0 = t, v
+        return out[1] - out[0]
+
+    def judge(self, now, wheels):
+        """wheels(a, b): how far they should have taken him. Returns those who are wrong and weren't before."""
+        keep = []
+        for name, other, was, at, did in self.open:
+            its = self._between(other, was, at)
+            if its is False and now - at < self.WAIT_S:
+                keep.append((name, other, was, at, did))
+            if its is None or its is False:
+                continue
+            s = self.sums.setdefault((name, other), [0.0, 0.0, 0.0, 1.0])
+            k = math.exp(-max(abs(did), abs(its)) / self.FADE[self.c])
+            w = wheels(was, at)                             # left and right must not make up for each other
+            s[3] = s[3] if abs(w) < 1e-4 else 1.0 if w > 0 else -1.0
+            s[:3] = [v * k + d * s[3] for v, d in zip(s, (did, its, w))]
+            self.news[name] = self.news[other] = now
+        self.open = keep
+        fits, not_ = {}, []
+        for (a, b), (x, y, w, _) in self.sums.items():
+            far = max(abs(x), abs(y))
+            part = 0.07 if b == "gyro" else max(self.PART.get(a, 0.1), self.PART.get(b, 0.1))
+            if abs(x - y) > part * far + self.BIT[self.c]:
+                if far >= self.LEAST[self.c]:
+                    not_.append((a, b, x, y, w))
+            elif far >= 0.6 * self.LEAST[self.c]:
+                fits.setdefault(a, set()).add(b)
+                fits.setdefault(b, set()).add(a)
+        bad = set()
+        for a, b, x, y, w in not_:
+            na, nb = len(fits.get(a, ())), len(fits.get(b, ()))
+            if b == "gyro":                     # that one feels his turns: nothing in view fools it
+                bad.add(a)
+            elif na != nb:
+                bad.add(a if na < nb else b)
+            elif min(abs(x - w), abs(y - w)) < 0.15 * abs(w) and max(abs(x - w), abs(y - w)) > 0.3 * abs(w):
+                bad.add(a if abs(x - w) > abs(y - w) else b)
+            else:                               # what is wrong mostly goes along with him, and so it sees less
+                bad.add(a if abs(x) < abs(y) else b)
+        # It counts again once it agrees with somebody, or when there is nobody left to compare it with
+        bad |= set(k for k in self.bad if not fits.get(k, set()) - self.bad and now - self.news.get(k, -99.0) < self.LONELY_S)
+        new, self.bad = bad - self.bad, bad
+        return new
 
 
 class Channel(object):
@@ -189,6 +272,8 @@ class Fusion(object):
         self.used = [{}, {}]                    # when each was counted last
         self.left_out = dict((k, 0) for k in SENSORS)
         self.proof = Proof(0.12, 0.04, 0.4, 0.5), Proof(0.12, 0.03, 0.4, 0.4)
+        self.pairs = Pairs(0), Pairs(1)
+        self.fooled = dict((k, 0) for k in SENSORS)             # how often the others have shown one to be wrong
         self._aim, self._turned_to, self._since = (0.0, 0.0), 0.0, 0.0
         self.odd = {}
 
@@ -226,6 +311,16 @@ class Fusion(object):
             for tap in self.taps:
                 i = self._heard(tap, now)
                 first = i if first is None or i is not None and i < first else first
+            for c, p in enumerate(self.pairs):
+                for name in p.judge(now, lambda a, b: self._by_wheels(c, a, b)):
+                    self.fooled[name] += 1
+                    self.on[c][name] = False
+                    for i, n in enumerate(self.nodes):          # what it has said lately, too
+                        some = [m for m in n.marks if not (m[0] == c and m[6] == name)]
+                        if len(some) != len(n.marks):
+                            n.marks, first = some, i if first is None else min(first, i)
+                        if c == 0:
+                            n.sides.pop(name, None)
             if first is not None:
                 self._again(first)
             while len(self.nodes) > 1 and self.nodes[0].t < now - KEEP_S:
@@ -254,19 +349,22 @@ class Fusion(object):
             if c == 0 and not sure:
                 self.on[0][name] = False
                 continue
+            self.pairs[c].heard(name, was, at, did)
             fine = True
             if was is not None and name != "gyro":      # that one feels it: nothing in view can fool it
                 want = self._expected(c, name, was, at)
                 fine = self.proof[c].step(name, did, want, at, bool(self.rolls()) if c == 0 else False)
             fine = fine or max(abs(node.aim[c]), abs(last.aim[c])) < 0.001 and abs((node.v, node.w)[c]) < (0.02, 0.04)[c]
-            if not fine:
+            if not fine or name in self.pairs[c].bad:
                 self.on[c][name] = False
                 continue
             node.marks.append([c, tap.i, z, noise, node.t - at, was is None or not self.on[c][name], name, 0])
             self.on[c][name] = True
             self.used[c][name] = at
             if c == 0 and name == "laser" and was is not None:
-                node.sides[name] = side
+                # His wheels don't go sideways. Only somebody who pushes him can do that
+                most = 0.15 * abs(ahead) + 0.03 * abs(turn) if last.known and max(abs(last.aim[0]), abs(last.aim[1])) > 0.001 else 1.0
+                node.sides[name] = max(-most, min(most, side))
         return i if node.marks else None
 
     def _expected(self, c, name, since, until):
@@ -276,6 +374,9 @@ class Fusion(object):
             got = tap.between(since, until) if tap is not None and hasattr(tap, "between") else None
             if got is not None:
                 return got
+        return self._by_wheels(c, since, until)
+
+    def _by_wheels(self, c, since, until):
         out = 0.0
         for n in self.nodes:
             if n.t > since and n.t - n.dt < until and n.known:
@@ -350,6 +451,10 @@ class Fusion(object):
                 was = n
             return motion.Motion._from(self.out, was.pose)
 
+    def doubts(self, name):
+        """Whether the others show that this one is wrong now."""
+        return name in self.pairs[0].bad or name in self.pairs[1].bad
+
     def speeds(self):
         """Metres and radians a second now."""
         with self._lock:
@@ -361,7 +466,7 @@ class Fusion(object):
             return {"way": [k for k in SENSORS if self.on[0][k] and now - self.used[0].get(k, -99.0) < LASTS_S],
                     "turn": [k for k in SENSORS if self.on[1][k] and now - self.used[1].get(k, -99.0) < LASTS_S],
                     "speed": [round(float(self.go.x[1]), 3), round(float(self.turn.x[1]), 3)], "wheels": [round(math.exp(f.x[2]), 2) for f in (self.go, self.turn)],
-                    "left_out": dict((k, v) for k, v in self.left_out.items() if v)}
+                    "wrong": sorted(self.pairs[0].bad | self.pairs[1].bad), "fooled": dict((k, v) for k, v in self.fooled.items() if v), "left_out": dict((k, v) for k, v in self.left_out.items() if v)}
 
 
 class GyroTap(Tap):

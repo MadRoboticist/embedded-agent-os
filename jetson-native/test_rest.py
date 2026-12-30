@@ -17,6 +17,7 @@ import numpy as np
 
 import agent_server
 import rest
+import voice
 import robot_language
 import speech
 import trt_detector
@@ -207,7 +208,7 @@ lis.auto = False
 check("\"Twisty, wake up\", also if he only checks what he heard", lis.final("please the wake up", "twisty wake up", "wake up") == "wake up" and lis._now.get_nowait()[0] == "wake up")
 check("and by a name that sounds close", lis.final("whiskey wake up", "[unk]", "") == "wake up" and lis._now.get_nowait()[0] == "wake up")
 lis.auto = True
-check("he wakes", "awake" in say("wake up", heard="twisty wake up") and not rest.asleep())
+check("he wakes", any(g % "Twisty" == say("wake up", heard="twisty wake up") for g in [voice.GREETINGS[0]]) or not rest.asleep() and voice._SAID[0] in voice.GREETINGS and not rest.asleep())
 check("both cameras run again", wait(both, 8) and sorted(map(str, Cap.open)) == ["1", "csi"], (Cap.open, V.camera_error))
 check("the detector may run", trt_detector.trt_should_pause(False) == (False, ""))
 

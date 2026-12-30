@@ -22,6 +22,7 @@ import json
 import os
 import platform
 import queue
+import random
 import re
 import shutil
 import subprocess
@@ -1004,6 +1005,31 @@ class Voice(object):
 
 
 VOICE = None
+
+
+GREETINGS = ("%s at your service.", "%s here, ready when you are.", "Hello! %s is up and running.", "%s reporting for duty.", "Rise and shine, %s is awake.", "%s is back. What shall we do?")
+_SAID = [None]
+
+
+def greeting():
+    """What he says when he has started or woken up: another one each time."""
+    _SAID[0] = random.choice([g for g in GREETINGS if g != _SAID[0]])
+    return _SAID[0] % ((VOICE._wake() if VOICE is not None else "") or "Twisty").title()
+
+
+def greet(wait_s=90.0):
+    """Says so as soon as his speaker is there: after a start that takes a while. Doesn't wait for it itself."""
+    def soon():
+        end = time.monotonic() + wait_s
+        while time.monotonic() < end and VOICE is not None and not VOICE._quit.is_set():
+            if say(greeting()):
+                return
+            if VOICE._quit.wait(1.0):
+                return
+    if VOICE is not None and VOICE.set["on"] and not os.environ.get("AGENT_SIM_FROM"):
+        t = threading.Thread(target=soon, name="greeting")
+        t.daemon = True
+        t.start()
 
 
 def start(wake, moving):

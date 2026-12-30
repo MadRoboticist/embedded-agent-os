@@ -282,17 +282,23 @@ class Own(object):
 
 
 class Floor(object):
-    """Whether the scanner is tipped as was said. Tipped, its beam meets the floor in a straight line that stays where it is, seen from him,
-    while he turns and all else moves by. No wall does that. How far away that line is and how high the scanner sits tell the angle.
+    """Whether the scanner is tipped as was said. Where its beam goes down, the floor ends it: whatever stands there may be nearer, but nothing is ever
+    farther, wherever he stands. So over many looks from other places the farthest that it saw in each direction lies on one plane.
+    In 1/distance that plane is a plain sine over the direction, and a floor that slopes by a degree is off by the same little everywhere: with
+    distances, a tilt of 5 degrees went unnoticed, as its floor lies 5 metres away and moves by a metre with each degree.
+    What tells it from the walls: from another side he sees through where the floor seemed to stand, through a wall never.
     feed() -> (tilt, lean) in degrees if it is otherwise, or None. It works with what the scanner measured, before anything is made of it."""
-    ROWS, STEP = 6, 0.21                # so many looks, so many radians apart
-    WORDS = 6                           # and so far beyond a floor in so many looks: there is none
+    LOOKS, STEP, WAY_S = 36, 0.2, 2.0   # so many are kept; one for so many radians, or for so many seconds of driving
+    FIRST, EACH = 7, 2                 # looks for the first answer, and between two
+    FINE, TOP = 0.01, 0.66              # steps of the sine of how far it goes down, and the most of it
+    NEAR, OVER = 0.02, 0.035            # that close to it is the floor; and so much beyond it can't be
 
     def __init__(self):
         self.clear()
 
     def clear(self):
-        self.rows, self.spun, self.at, self.free = [], 0.0, None, 0
+        self.rows, self.poses = [collections.deque(maxlen=self.LOOKS) for _ in range(2)]
+        self.spun, self.at, self.new, self.said, self.turned = 0.0, None, 0, None, 0.0
 
     @staticmethod
     def _row(turn, s):
@@ -303,80 +309,114 @@ class Floor(object):
         np.minimum.at(out, (a / (2 * math.pi) * BINS).astype(int) % BINS, q[:, 1])
         return np.where(out > 90, 0.0, out)
 
-    def feed(self, turn, s, told, at, felt, feels):
+    def feed(self, turn, s, told, at, felt, feels, stands=(0.0, 0.0, 0.0)):
         dt, self.at = min(0.5, at - self.at) if self.at is not None else 0.0, at
         x, y = told[:2] if told else (0, 0)
-        if abs(y) < 1 or abs(x) > 0.3 * abs(y):
-            if x:                       # along a wall that stays where it is, too
-                self.rows = []
+        if abs(x) < 1 and abs(y) < 1:
             return None
-        # How far he has turned: by the motion sensor, else as he slowly does at least
-        self.spun += abs(felt) if felt is not None else 0.0 if feels else 0.1 * dt
+        # How far he has turned: by the motion sensor, else as the scans say, or as he slowly does at least
+        by_scans, self.turned = abs(stands[2] - self.turned), stands[2]
+        self.spun += (abs(felt) if felt is not None else 0.0 if feels or abs(y) < 1 else max(0.1 * dt, min(by_scans, 1.0 * dt))) + (self.STEP * dt / self.WAY_S if abs(x) >= 1 else 0.0)
         if self.rows and self.spun < self.STEP:
             return None
         row, self.spun = self._row(turn, s), 0.0
         if self.rows:
             both = (row > 0) & (self.rows[-1] > 0)
-            if both.sum() < LEAST or (abs(row - self.rows[-1]) > 0.1 + 0.03 * row)[both].mean() < 0.3:      # nothing moves by: he stands
-                self.rows = [row]
+            if both.sum() < LEAST or (abs(row - self.rows[-1]) > 0.1 + 0.03 * row)[both].mean() < 0.2:      # nothing moves by: he stands
                 return None
-        self.rows = (self.rows + [row])[-self.ROWS:]
-        if len(self.rows) < self.ROWS:
+        self.rows.append(row)
+        self.poses.append(stands)
+        self.new += 1
+        if len(self.rows) < self.FIRST or self.new < self.EACH:
             return None
-        r = np.stack(self.rows)
-        k = np.nonzero((r > 0.5).all(0) & (np.ptp(r, 0) < 0.04 + 0.03 * r.min(0)))[0]
-        got = self._line((k + 0.5) * 2 * math.pi / BINS, np.median(r, 0)[k], s)
-        # Beside the end of a trailer he sees farther, but through a floor nowhere
-        if got is not None:
-            there, beyond = self._beyond(r, s, *got, more=1.6)      # a garage floor slopes a little, too
-            if beyond > 0.1 * there:
-                got = None
-        was = np.array(s.get("tilt", 0.0)), np.array(s.get("lean", 0.0))
-        if got is not None:
-            self.free = 0
-            return got if max(abs(got[0] - was[0]), abs(got[1] - was[1])) > 1.5 else None
-        # Nothing of it, though there should be: it sees through where the floor would be
-        there, beyond = self._beyond(row[None], s, *was)
-        self.free = self.free + 1 if there >= 8 and beyond > 0.5 * there else 0
-        return (0.0, 0.0) if self.free >= self.WORDS else None
+        self.new = 0
+        height, said = s.get("height", 0.45), self.said
+        (_, _, rz), (_, _, fz) = lidar.axes({"tilt": s.get("tilt", 0.0), "lean": s.get("lean", 0.0)})
+        was = -rz, -fz
+        got = self.plane(np.stack(self.rows), height, self.passed(np.stack(self.rows), list(self.poses), (s.get("right", 0.0), s.get("ahead", 0.0))))
+        if got is None and self._cut(np.stack(self.rows), height, was)[1] > 0.3:        # it sees through where the floor would be
+            got = 0.0, 0.0
+        self.said = got if got is not None and math.hypot(got[0] - was[0], got[1] - was[1]) > (0.03 if len(self.rows) > 0.8 * self.LOOKS else 0.05) else None      # a little otherwise isn't worth what he forgets then
+        if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:      # said twice, it is believed
+            return None
+        return lidar.tipped(math.atan2(got[0], got[1]), math.hypot(*got))
 
-    @staticmethod
-    def _beyond(rows, s, tilt, lean, more=1.25):
-        """(in how many directions the floor would be near, if it were tipped like that, in how many of them it sees farther)."""
-        (_, _, rz), (_, _, fz) = lidar.axes({"tilt": float(tilt), "lean": float(lean)})
+    def _cut(self, rows, height, plane):
+        """(share of all looks to where it goes down that end at this floor, share that goes on below it, how many looks that are)."""
         a = (np.arange(BINS) + 0.5) * 2 * math.pi / BINS
-        down = -(np.sin(a) * rz + np.cos(a) * fz)
-        ends = np.where(down > 0.02, s.get("height", 0.45) / np.maximum(down, 0.02), 99.0)
-        there = (rows > 0) & (ends < 6.0)
-        return int(there.sum()), int((there & (rows > more * ends)).sum())
+        down = np.sin(a) * plane[0] + np.cos(a) * plane[1]
+        with np.errstate(divide="ignore"):
+            u = np.where(rows > 0.5, height / rows, np.nan)[:, down > 0.05] - down[down > 0.05]
+        known = ~np.isnan(u)
+        n = max(1, int(known.sum()))
+        with np.errstate(invalid="ignore"):
+            return float((abs(u) < self.NEAR).sum()) / n, float((u < -self.OVER).sum()) / n, int(known.sum())
 
     @staticmethod
-    def _line(a, r, s):
-        """(tilt, lean) from the places that stay: the longest straight line that lies as far away as the floor may be, or None."""
-        p, best = np.stack([r * np.sin(a), r * np.cos(a)], 1), None
-        few = max(1, len(p) // 40)
-        for i in range(0, len(p), few):
-            for j in range(i + 6, len(p), few):
-                d = p[j] - p[i]
-                long = math.hypot(*d)
-                if long < 0.4:
-                    continue
-                n = np.array([d[1], -d[0]]) / long
-                ok = abs((p - p[i]).dot(n)) < 0.03
-                if best is None or ok.sum() > best.sum():
-                    best = ok
-        if best is None or best.sum() < 10:
+    def passed(rows, poses, eye):
+        """Which of all that ended a beam another look has seen through."""
+        a, out = (np.arange(BINS) + 0.5) * 2 * math.pi / BINS, np.zeros(rows.shape, bool)
+        at = np.stack([rows * np.sin(a) + eye[0], rows * np.cos(a) + eye[1]], 2)
+        free = np.min([np.roll(rows, i, 1) for i in (-1, 0, 1)], 0)
+        for i, p in enumerate(poses):
+            q = where(p, at[i])
+            for j, o in enumerate(poses):
+                if i != j:
+                    d = where(sub(o, (0.0, 0.0, 0.0)), q) - np.array(eye)
+                    far = np.hypot(d[:, 0], d[:, 1])
+                    out[i] |= free[j][(np.arctan2(d[:, 0], d[:, 1]) / (2 * math.pi) * BINS).astype(int) % BINS] > 1.06 * far + 0.25
+        return out & (rows > 0)
+
+    def plane(self, rows, height, passed):
+        """How far down the beam goes to his right and ahead (sines), by where the floor cuts it off, or None if that doesn't show."""
+        n = int(self.TOP / self.FINE)
+        with np.errstate(divide="ignore"):
+            u = np.where(rows > 0.5, height / rows, 9.0)
+        k = (u / self.FINE).astype(int)
+        hist = np.zeros((BINS, n + 8))
+        look, way = np.nonzero(k < n)
+        np.add.at(hist, (way, k[look, way]), 1.0)
+        some = np.zeros_like(hist)
+        look, way = np.nonzero((k < n) & passed)
+        np.add.at(some, (way, k[look, way]), 1.0)
+        total, loose = [np.concatenate([np.zeros((BINS, 1)), np.cumsum(v, 1)], 1) for v in (hist, some)]       # [direction, i]: looks with less than i
+        every = hist.sum(1) + 1e-9
+        a = (np.arange(BINS) + 0.5) * 2 * math.pi / BINS
+        g = np.arange(-n + 6, n - 5, 2) * self.FINE
+        r, f = [v.ravel() for v in np.meshgrid(g, g)]
+        steep = np.hypot(r, f)
+        r, f, steep = [v[(steep > 0.06) & (steep < self.TOP - 0.05)] for v in (r, f, steep)]
+        near, over = int(round(self.NEAR / self.FINE)), int(round(self.OVER / self.FINE))
+        hits, past, seen, wide = [np.zeros(len(r)) for _ in range(4)]
+        for d in range(BINS):
+            down = r * math.sin(a[d]) + f * math.cos(a[d])
+            i = np.clip(np.round(down / self.FINE).astype(int), 0, n)
+            t, there = total[d], down > 0.05
+            at = loose[d][np.minimum(i + near, n)] - loose[d][np.maximum(i - near, 0)]
+            hits += np.where(there, at, 0.0)
+            past += np.where(there, t[np.maximum(i - over, 0)], 0.0)
+            seen += np.where(there, every[d], 0.0)
+            wide += there & (at > 0.1 * len(rows))
+        score = (hits - 3 * past) / np.sqrt(seen + 1.0)
+        best = int(score.argmax())
+        b, turn = math.atan2(r[best], f[best]), np.arctan2(r, f)
+        other = np.cos(turn - b) < 0.5
+        rival = float(score[other].max()) if other.any() else 0.0
+        share = hits[best] / seen[best]
+        self.why = round(float(share), 2), round(float(past[best] / seen[best]), 2), int(wide[best]), round(float(score[best]), 1), round(rival, 1)
+        if share < 0.08 or past[best] > 0.08 * seen[best] or wide[best] < 12 or rival > 0.7 * score[best]:
             return None
-        q = p[best]
-        mid = q.mean(0)
-        n = np.linalg.svd(q - mid)[2][1]
-        far = float(mid.dot(n))
-        n, far = (n, far) if far > 0 else (-n, -far)
-        slope = s.get("height", 0.45) / max(far, 0.01)
-        # his own frame is close, and a line that far to one side is no floor below him
-        if not math.sin(math.radians(3)) < slope < math.sin(math.radians(lidar.TIPPED)) or np.ptp(q.dot(np.array([n[1], -n[0]]))) < 0.5 * far:
-            return None
-        return lidar.tipped(math.atan2(n[0], n[1]), slope)
+        p = np.array([r[best], f[best]])
+        for _ in range(3):                                  # as exactly as all that lies on it says
+            off = u - (np.sin(a) * p[0] + np.cos(a) * p[1])[None]
+            ok = passed & (abs(off) < self.NEAR) & ((np.sin(a) * p[0] + np.cos(a) * p[1]) > 0.04)[None]
+            way = np.nonzero(ok)[1]
+            if len(way) < 30:
+                return None
+            p = p + np.linalg.lstsq(np.stack([np.sin(a[way]), np.cos(a[way])], 1), off[ok], rcond=-1)[0]
+        return float(p[0]), float(p[1])
+
+    why = ()
 
 
 class Heading(object):
@@ -526,7 +566,7 @@ class Rider(object):
             self.speed = self.speed[:2] + (felt / (got[1] - self.at),)
         elif self._key is None and pushed and 0 < got[1] - self.at < 1.0:
             self.speed = 0.0, 0.0, self._spin                   # lost for a moment: he still turns, and this scan is as skewed by that as the others
-        new = self.floor.feed(got[2], s, told, got[1], felt, self.gyro is not None and self.gyro.live())
+        new = self.floor.feed(got[2], s, told, got[1], felt, self.gyro is not None and self.gyro.live(), self.pose[:2] + (self.total,))
         if new is not None:
             self._tip(s, *new)
             return True

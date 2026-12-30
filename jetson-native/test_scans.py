@@ -161,6 +161,12 @@ for bend in (.15, .3):
     s = dict(SITS)
     drive(spin, s, dict(SITS, tilt=17.0, bend=bend))
     check("a floor that slopes away on one side is still the floor", abs(s.get("tilt", 0) - 17) < 3, (bend, s))
+far = box(-6, 6, -7, 7) + box(1.5, 2, 3, 4)
+for t, l, said in ((6, 2, 0), (6, 1, 12), (0, 0, 0), (2, 0, 0)):
+    s = dict(SITS, tilt=said)
+    drive(lambda t_: None if t_ > 30 else (0, math.radians(9)), s, dict(SITS, tilt=t, lean=l), far)
+    want = (t, l) if t > 3 or said else (0, 0)
+    check("a small tilt of %d shows, too, if %d was said" % (t, said), abs(s.get("tilt", 0) - want[0]) < 1.5 and abs(s.get("lean", 0) - want[1]) < 1.5, s)
 s = dict(SITS)
 drive(spin, s, SITS, own=box(-.6, .6, -2.2, -1.2))
 check("the straight front of a trailer is no floor", not s.get("tilt"), s)

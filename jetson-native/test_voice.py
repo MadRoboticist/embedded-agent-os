@@ -50,6 +50,25 @@ check("a long answer ends early and says so", long_[-1] == "The rest is in the c
 check("one endless sentence too", len(sp("word " * 300)[0]) <= 320)
 check("nothing to say", sp("") == [] and sp("...") == [] and sp(None) == [])
 
+# ---- when he starts or wakes up
+said = [voice.greeting() for _ in range(40)]
+check("a greeting with his name, never the same twice in a row", all("Twisty" in s for s in said) and all(a != b for a, b in zip(said, said[1:])) and len(set(said)) == len(voice.GREETINGS), said)
+
+
+class Later(object):
+    set, _quit, asked = {"on": True}, threading.Event(), []
+    _wake = lambda self: "robo"
+
+    def say(self, text, **how):
+        self.asked.append(text)
+        return len(self.asked) > 1          # the first time his speaker isn't there yet
+
+
+voice.VOICE = Later()
+voice.greet(5.0)
+check("he waits for his speaker, and says it once", wait(lambda: len(Later.asked) == 2) and "Robo" in Later.asked[1] and not time.sleep(1.2) and len(Later.asked) == 2, Later.asked)
+voice.VOICE = None
+
 # ---- the speaker
 proc = os.path.join(TMP, "asound")
 

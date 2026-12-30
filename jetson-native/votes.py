@@ -63,7 +63,7 @@ class Votes(object):
 
     def _empty(self):
         self._cells, self._votes, self._look = np.zeros((0, 3), int), np.zeros(0, int), np.zeros(0, int)
-        self._key = self._pose = self._stood = None
+        self._key = self._pose = self._stood = self._how = None
         self._looks, self._shown = 0, np.zeros((0, 3), int)
 
     def clear(self):
@@ -79,14 +79,15 @@ class Votes(object):
         import lidar
         import solid
         b = np.asarray(beams, float).reshape(-1, 4)
+        how = tuple(sits.get(k) for k in ("turn", "ahead", "right", "height", "flip", "tilt", "lean"))
         with self._lock:
-            if key != self._key or self._leapt(pose, odo):
+            if key != self._key or self._leapt(pose, odo) or self._how not in (None, how):      # it sits otherwise than was thought: all of it was wrong
                 other = key != self._key
                 self._empty()
                 self._key = key
                 if other:
                     self._load()
-            self._pose = tuple(pose), tuple(odo) if odo is not None else None
+            self._pose, self._how = (tuple(pose), tuple(odo) if odo is not None else None), how
             if not len(b):
                 return
             if self._stood is None or math.hypot(pose[0] - self._stood[0], pose[1] - self._stood[1]) > MOVED_M or abs(self._turn(pose[2] - self._stood[2])) > MOVED_H:

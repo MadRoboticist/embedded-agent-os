@@ -87,6 +87,20 @@ def mean(make, **k):
     return tuple(sum(q[i] for q in r) / len(r) for i in range(3)) + (r[0][3], r[0][4])
 
 
+class Part(Sensor):
+    """Sees only a share of the way and of the turn, or too much."""
+    def feed(self, t, true, rnd):
+        if t - self.shot >= self.every - 1e-6:
+            d = motion.Motion._from(self.true, true)
+            self.true = motion.add(self.true, (0.0, 0.0, 0.0))
+            self.turned = getattr(self, "turned", 0.0) + d[2] * (self.scale[1] - 1)
+            keep, self.scale, self.drift = self.scale, 1.0, (self.scale[0] - 1, self.scale[1] - 1)
+            Sensor.feed(self, t, true, rnd)
+            self.scale = keep
+            return
+        Sensor.feed(self, t, true, rnd)
+
+
 show = lambda r: "%.3f m, %.1f degrees, at most %.3f of %.1f m" % (r[0], math.degrees(r[1]), r[2], r[4])
 r = mean(lambda: [], wheel=1.0)
 check("the wheels alone carry him", r[0] < 0.1, show(r))
@@ -119,6 +133,15 @@ check("somebody pushes him along", r[2] < 0.15, show(r))
 one = mean(lambda: [floor(drift=(0.05, 0.03))], wheel=0.7)
 two = mean(lambda: [floor(drift=(0.05, 0.03)), laser(), gyro()], wheel=0.7)
 check("exact ones count more than rough ones", two[0] < 0.5 * one[0], (show(one), show(two)))
+
+for a, b in ((.5, 1), (.7, .7), (.8, .85)):
+    bad_ = lambda: Part("laser", 0.1, 0.12, (0.008, 0.003), scale=(a, b))
+    r = mean(lambda: [bad_(), deep(), floor(), gyro()], wheel=0.8)
+    check("a scanner that sees %.1f of the way and %.2f of the turn doesn't hold him back" % (a, b), r[0] < 0.15 and r[1] < 0.03 and r[3].doubts("laser"), (show(r), r[3].state()))
+    r = mean(lambda: [bad_(), deep(), gyro()], wheel=0.8)
+    check("nor with only the depth camera to tell", r[0] < 0.2 and r[1] < 0.03, show(r))
+r = mean(lambda: [laser(), deep(), floor(), gyro()], wheel=0.8)
+check("nobody who is right is taken for wrong", not any(r[3].fooled.values()), r[3].fooled)
 
 # A picture of a while ago: where was he then?
 s = [laser(), gyro()]

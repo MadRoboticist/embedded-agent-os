@@ -1004,6 +1004,10 @@ class Stitch(object):
         with self.lock:
             for v in self.views:
                 v.scan = None
+                if v.cloud is not None and len(v.cloud):        # nor its points among those of the photo, which shape it
+                    keep = np.abs(v.cloud[:, 3:] - np.array(LASER)).max(1) > 2
+                    if not keep.all():
+                        v.cloud = v.cloud[keep]
             self.links = [l for l in self.links if l[4] != "laser"]
         self.save(True)
 
