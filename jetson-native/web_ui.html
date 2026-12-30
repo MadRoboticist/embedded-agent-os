@@ -858,6 +858,12 @@ body.help-open .wrap { display: none; }
         <div class="row" id="sayFault" style="display:none; justify-content:flex-end;"><button class="mini" onclick="saySet({fault: true})">Find the fault</button></div>
         <details id="sayFacts" style="display:none"><summary>Details of the sound device</summary><pre class="small" id="sayFactsText" style="white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;"></pre></details>
       </div>
+      <details id="heardLog" style="margin-top:8px;"><summary>What he heard</summary>
+        <div class="setrow"><label for="heardAll">Also what he ignored <button type="button" class="q" aria-label="What is this?" data-h="Words only, never sound. Kept on his SSD: the newest 500 that were for him and the newest 200 that he ignored. That can be other people talking or a TV. While he sleeps nothing is kept">?</button></label><input type="checkbox" id="heardAll" checked onchange="heardDraw()"></div>
+        <div class="small" id="heardNote" role="status"></div>
+        <div id="heardRows" style="max-height:50vh; overflow-y:auto; overflow-wrap:anywhere; user-select:text; -webkit-user-select:text;"></div>
+        <div class="row" style="justify-content:flex-end; align-items:center;"><a class="mini" href="/api/speech/log?text" download style="color:#58a6ff;">Download</a><button class="mini bad" onclick="heardClear()">Clear</button></div>
+      </details>
 </div></details>
 <details class="fold" id="lookCard" ontoggle="if (this.open) lookLoad()"><summary><strong>Looking things up</strong><button type="button" class="q" aria-label="What is this?" data-h="The time, sums and timers he works out by himself. For the weather Open-Meteo gets the name of the town, for facts Wikipedia gets the words of the question. No API key, no cost, and no pictures are sent. He never trains on these answers.">?</button><span class="sum"></span></summary><div class="in">
       <div class="setrow"><label for="lookWeb">Ask Wikipedia and Open-Meteo</label><input type="checkbox" id="lookWeb" onchange="lookSet({web: this.checked})"></div>
@@ -5365,6 +5371,50 @@ function speechPoll() {
     document.getElementById('speechInfo').innerText = !s.on ? '' : s.note || (s.heard ? '\u201c' + s.heard + '\u201d' : s.mic);
   }).catch(function() {});
 }
+// The log of what he heard, see voice_log.py
+var heard = null, heardSig = '';
+function heardLoad() {
+  var card = document.getElementById('heardLog');
+  if (document.hidden || agentStopped || !card.open || !card.offsetParent) return;
+  fetch('/api/speech/log').then(function(r) { return r.json(); }).then(function(s) { heard = s; heardDraw(); }).catch(function() {});
+}
+function heardDraw() {
+  if (!heard) return;
+  var box = document.getElementById('heardRows'), all = document.getElementById('heardAll').checked, now = Date.now() / 1000;
+  var rows = heard.rows.filter(function(r) { return all || heard.not_his.indexOf(r.result) < 0; });
+  document.getElementById('heardNote').innerText = heard.error || (rows.length ? '' : 'Nothing yet.');
+  var sig = all + JSON.stringify(rows);
+  if (sig === heardSig || String(window.getSelection()) && box.contains(window.getSelection().anchorNode)) return;     // somebody is copying from it
+  heardSig = sig;
+  box.innerHTML = '';
+  var day = '';
+  rows.forEach(function(r) {
+    var at = new Date(r.time * 1000), d = at.toLocaleDateString(), row = document.createElement('div');
+    function line(text, small) {
+      var e = document.createElement('div');
+      if (small) e.className = 'small';
+      e.innerText = text; row.appendChild(e);
+    }
+    if (d !== day) {
+      day = d;
+      var head = document.createElement('div');
+      head.className = 'subhead'; head.innerText = d; box.appendChild(head);
+    }
+    row.className = 'heardRow'; row.style.cssText = 'padding:6px 0; border-top:1px solid #263043;';
+    if (heard.not_his.indexOf(r.result) >= 0) row.style.opacity = '.65';
+    line(at.toLocaleTimeString() + '  \u201c' + r.heard + '\u201d');
+    if (r.said) line('Understood: \u201c' + r.said + '\u201d', true);
+    if (r.reply) line('He said: \u201c' + r.reply + '\u201d' + (r.took >= 1 ? ' after ' + Math.round(r.took) + ' s' : ''), true);
+    else if (r.result === 'sent') line(r.took !== undefined ? 'Passed on, he said nothing to it' : now - r.time < 300 ? 'Working on it...' : 'Passed on, no answer was noted', true);
+    else { var w = heard.words[r.result] || r.result; line(w.charAt(0).toUpperCase() + w.slice(1) + (r.error ? ': ' + r.error : ''), true); }
+    box.appendChild(row);
+  });
+}
+function heardClear() {
+  if (!confirm('Delete the log of what he heard?')) return;
+  postJSON('/api/speech', {what: 'clear log'}).then(function(res) { if (res && res.ok === false) alert(res.error); heardLoad(); }).catch(function(e) { alert(e.message); });
+}
+setInterval(heardLoad, 3000);
 setInterval(speechPoll, 1000);
 setInterval(robotPoll, 1000);
 
@@ -6145,7 +6195,7 @@ function linkLoad() {
 }
 setInterval(linkLoad, 3000);
 // What comes into view is filled at once, not with the next round. Each of these looks for itself whether it can be seen.
-function loadNow() { setTimeout(function() { [cameraLoad, lessonsLoad, csLoad, resultsLoad, studyLoad, examLoad, expertLoad, methodLoad, drivesLoad, wifiLoad, linkLoad, musPoll].forEach(function(f) { f(); }); }, 30); }
+function loadNow() { setTimeout(function() { [cameraLoad, lessonsLoad, csLoad, resultsLoad, studyLoad, examLoad, expertLoad, methodLoad, drivesLoad, wifiLoad, linkLoad, musPoll, heardLoad].forEach(function(f) { f(); }); }, 30); }
 document.addEventListener('toggle', function(e) { if (e.target.open) loadNow(); }, true);
 ['phoneTabs', 'deskTabs'].forEach(function(id) { document.getElementById(id).addEventListener('click', loadNow); });
 function linkSet(what) {
