@@ -14,6 +14,7 @@ import awareness
 import chat_turns
 import faces
 import local_agent
+import lookups
 import planner
 import robot_language as rl
 import simulator
@@ -81,6 +82,11 @@ def meaning(title, say):
         return "map", got
     if SENSORS.match(say):
         return "sensors"
+    asks = re.match(r"(?:set|start|remind)", say)
+    lookups._SET[0] = {"web": True, "home": None, "timers": [] if asks else [{"at": 4e9, "long": 60, "what": ""}]}
+    got, how = lookups.chat(say)
+    if got:
+        return how, re.sub(r"[\d,]+ (?:hour|minute|second)s?", "", got) if how == "his timers" and not asks else got
     got = local_agent.detect_direct_command(say)
     if got:
         return got["tool"], got["args"].get("topic", got["args"].get("query")), got["args"].get("include_images")
@@ -95,6 +101,14 @@ def meaning(title, say):
     return "overlay" if trt_detector.wants_overlay(say) else None
 
 
+def web(url, **query):
+    """What the internet would say, in short."""
+    if "geocoding" in url:
+        return {"results": [{"name": "Wichita", "admin1": "Kansas", "country_code": "US", "latitude": 37.7, "longitude": -97.3}]}
+    return {"query": {"pages": {"1": {"index": 1, "title": "Nikola Tesla", "extract": "Nikola Tesla was an engineer. He was born in 1856."}}}}
+
+
+lookups._get = web
 rows = [(g["title"], r) for g in rl.HELP for r in g["rows"]]
 phrase = lambda s: rl.TAKE[0] if s == "TAKE" else s
 known = dict((phrase(r[0]), meaning(t, phrase(r[0]))) for t, r in rows)

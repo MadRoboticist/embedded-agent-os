@@ -439,6 +439,17 @@ HELP = [
         ["how many chairs are there", "Counts what his detector sees", ["count the chairs"]],
         ["clear the overlay", "Takes the boxes away", ["remove the overlays"]],
         ["look closer", "Zooms in on it", ["zoom in", "what is that"]]]},
+    {"title": "Looking things up", "note": "He looks these up and doesn't guess. The weather and facts need the internet: Open-Meteo gets the town, Wikipedia the words of the question. The switch and the town are under Settings, Looking things up.", "rows": [
+        ["what time is it", "From his clock", ["what's the time"]],
+        ["what day is it", "Also \"tomorrow\" or \"yesterday\"", ["what's the date", "what is today's date"]],
+        ["what is 17 times 23", "Plus, minus, times, divided by, percent of, squared, square root", ["how much is 17 times 23", "seventeen times twenty three"]],
+        ["set a timer for 10 minutes", "He tells you when it is over, also after a restart", ["set a timer for ten minutes", "start a 10 minute timer"]],
+        ["remind me in 10 minutes to check the oven", "", ["remind me to check the oven in 10 minutes"]],
+        ["how much time is left", "On the timers that run", ["how long is left on the timer"]],
+        ["cancel the timer", "All of them", ["cancel all timers", "turn off the timer"]],
+        ["what's the weather", "Where you live. Also \"tomorrow\" or \"in Denver\"", ["how's the weather today", "is it going to rain"]],
+        ["you live in Wichita, Kansas", "The town for the weather", ["we live in Wichita, Kansas"]],
+        ["look up Nikola Tesla", "The first lines of Wikipedia", ["who was Nikola Tesla", "tell me about Nikola Tesla"]]]},
     {"title": "Learning from the web", "note": "Runs on the TX1 as a training job, without an API.", "rows": [
         ["learn about fireplaces", "Searches the web, trains on it with pictures", ["study fireplaces from the web", "research about fireplaces"]],
         ["learn about fireplaces without images", "Only text", ["learn about fireplaces text only"]]]},

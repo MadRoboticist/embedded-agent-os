@@ -34,6 +34,9 @@ wrong = [q for qs, a in rows for q in qs if ts.known_answer(q) != a or robot_lan
 check("every question gets its own answer, and none is a command", not wrong, wrong)
 others = ["what is the capital of France", "what do you see", "what is that", "can you see the helmet", "how many arms does the chair have", "who is that", "how are you",
           "can you see me", "what is the name of that tool", "how do I change a tire", "do you see my shoes", "tell me a joke", ""]
+others += ["how fast can a car go", "is the computer on", "how many arms does an octopus have", "how do I turn off the light", "what do I call this", "can you hear the birds", "how do I stop the bleeding", "what does a robot do", "do you have a girlfriend"]
+near = [(q, ts.known_answer(q), ts.known_answer(a)) for q, a in (("what should I call you", "What do I call you?"), ("how fast do you drive", "How fast can you go?"), ("which computer runs you", "What computer do you run on?"), ("What does the guide button do on you?", "What does the Guide button do?"))]
+check("asked in other words", all(g and g == w for _, g, w in near), near)
 check("other questions don't", not [q for q in others if ts.known_answer(q)], [q for q in others if ts.known_answer(q)])
 res = local_agent.handle_local_chat("How do I clear the e-stop?")
 check("answered without the model", "all clear" in res["reply"] and res["index"] == ts.ABOUT, res)
