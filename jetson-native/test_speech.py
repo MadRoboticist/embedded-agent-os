@@ -265,8 +265,21 @@ for t in ("drive forward", "turn left for two seconds", "go to the couch", "rais
 check("noise is dropped", all(say(t) is None for t in ("huh", "the", "uh yeah", "oh well", "chair")) and say("hello") == "hello")
 bot.moving, bot.calls = True, []
 lis.partial("oh no stop")
-check("while he moves, stop alone stops him", bot.calls == ["halt"], bot.calls)
 say("stop")
+check("chat mode or not, stop alone does nothing", bot.calls == [] and last()[0] == "needs name", (bot.calls, last()))
+for t in ("twisty drive forward and stop when you see a chair", "twisty don't stop", "twisty halt", "twisty freeze", "twisty whoa", "e stop", "we stop here"):
+    lis.partial(t)
+    lis._acted = False
+    check("no stop: %s" % t, bot.calls == [], bot.calls)
+for t in ("twisty stop", "twisty uh stop", "twisty stop right there"):
+    bot.calls = []
+    lis.partial(t)
+    lis._acted = False
+    check("a stop: %s" % t, bot.calls == ["halt"], bot.calls)
+bot.calls = []
+lis.partial("emergency stop")
+lis._acted = False
+check("emergency stop without his name", bot.calls == ["estop"], bot.calls)
 bot.moving, bot.calls = False, []
 class Mouth(object):
     words, _end, said, talks = "i see a motorcycle and a red cart", 0.0, [], False

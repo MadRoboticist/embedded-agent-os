@@ -94,7 +94,7 @@ class Problem(Exception):
 
 # ------------------------------------------------------------- what he says
 
-_STOPS = re.compile(r"\b(?:stop|halt|freeze|whoa)\b", re.I)
+_STOPS = re.compile(r"\bstop\b", re.I)
 
 
 def spoken(text, wake):

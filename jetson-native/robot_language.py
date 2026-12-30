@@ -33,13 +33,12 @@ _N = r"(\d+(?:\.\d+)?|\.\d+|%s)" % "|".join(sorted(_NUM, key=len, reverse=True))
 _NAME = r"(?:hey |ok |okay )?(?:twisty|robot)"
 _LEAD = re.compile(r"^(?:(?:%s|please|okay|ok|now|hey|just|(?:can|could|would|will) you(?: please)?"
                    r"|(?:i want|i need|i'd like) you to|let's|go ahead and|try to)[, ]+)+" % _NAME)
-_TAIL = re.compile(r"(?:(?<!\bthe)[, ]+(?:please|now|twisty|robot|for me))+$")      # "stop the robot" is not "stop the"
+_TAIL = re.compile(r"(?:(?<!\bthe)[, ]+(?:please|now|twisty|robot|for me))+$")      # "restart the robot" is not "restart the"
 _ASK = re.compile(r"^(?:%s[, ]+)?(?:please )?(?:can|could|would|will) you\b" % _NAME)
 
-_ESTOP = re.compile(r"^(?:e[- ]?stop|emergency stop)$")
+_ESTOP = re.compile(r"^emergency stop$")
 _CLEAR = re.compile(r"^all clear$")       # the words "emergency stop" only ever stop
-_HALT = re.compile(r"^(?:stop|halt|freeze|whoa)(?: (?:moving|driving|turning|the robot|right|it|everything"
-                   r"|(?:your |the )?(?:wheels|arms)))?$")
+_HALT = re.compile(r"^stop$")             # these two and no other words: the operator wants it so. By voice "stop" needs his name, see speech.py
 
 _RESUME = re.compile(r"^(?:resume|continue|carry on|start again|you (?:can|may) (?:move|drive)(?: again)?|resume (?:control|moving|driving))$")
 
@@ -89,7 +88,7 @@ _ARM_RAISE = re.compile(r"^(?:raise|lift|extend) (?:up )?%s$" % _WHICH)
 _ARM_LOWER = re.compile(r"^(?:lower|drop|retract|put down) %s$" % _WHICH)
 _ARM_TEST = re.compile(r"^(?:test|check|exercise|try|move|run|wave|wiggle|use)(?: out)? %s$" % _WHICH)
 _WAIT = re.compile(r"^(?:wait|pause|hold still)$")
-_END = re.compile(r"^(?:stop|halt)$")
+_END = re.compile(r"^stop$")
 
 _SPLIT = re.compile(r"\s*(?:[,;]|\.(?!\d)|\band then\b|\bthen\b|\band\b)\s*")
 _CONDITION = re.compile(r"\b(?:if|unless|until|till|when|while|before|after|once|as soon as|as long as)\b")
@@ -365,9 +364,9 @@ def describe(steps):
 # All that is understood word by word, without the language model, wherever that happens. A row is what to say, what it does, and other ways to say the
 # same. "typed" and "spoken" on a group: it only works that way. test_commands.py tries every one of them, so a new command belongs in here, too.
 HELP = [
-    {"title": "Stopping", "rows": [
-        ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop", ["halt", "freeze", "whoa", "stop moving", "stop the robot", "stop your arms"]],
-        ["emergency stop", "Latches the E-stop. Works without his name", ["e-stop"]],
+    {"title": "Stopping", "note": "By voice only two things stop him: his name with \"stop\" right after it, and \"emergency stop\". Also in chat mode.", "rows": [
+        ["stop", "Ends what he is doing. If the joystick or Xbox is moving him, it sets the E-stop"],
+        ["emergency stop", "Latches the E-stop. Works without his name"],
         ["all clear", "Clears an E-stop, if no Xbox is connected. He does not take control"]]},
     {"title": "Control", "rows": [
         ["TAKE", "Gives him control of the base. Also clears an E-stop, if no Xbox is connected", ["take over", "take back control", "you have control"]],
@@ -452,7 +451,7 @@ HELP = [
         ["go", "Yes, do what you proposed", ["yes", "go ahead", "do it"]],
         ["cancel", "No, or forget what I just asked", ["never mind", "no"]],
         ["no, I meant turn left", "Replaces the last command", ["actually, turn left"]]]},
-    {"title": "Sleeping and switching off", "note": "Before he restarts or shuts down he waits 6 seconds. Say \"cancel\" or \"stop\" to keep him on.", "rows": [
+    {"title": "Sleeping and switching off", "note": "Before he restarts or shuts down he waits 6 seconds. Say \"cancel\" to keep him on.", "rows": [
         ["go to sleep", "Cameras off. He only trains and listens for \"wake up\", nothing else. Stopping always works", ["sleep", "take a nap", "sleep mode"]],
         ["wake up", "Driving him or writing to him wakes him too", ["wake"]],
         ["restart", "His software and the base controller", ["restart your software", "restart yourself"]],

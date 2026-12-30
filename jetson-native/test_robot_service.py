@@ -268,11 +268,12 @@ time.sleep(0.5)
 import robot_language as rl
 
 P = rl.parse
-for t in ("stop", "Stop!", "please stop", "stop moving", "robot, stop now", "halt", "whoa", "Twisty stop",
-          "stop your wheels"):
+for t in ("stop", "Stop!", "please stop", "robot, stop now", "Twisty stop"):
     check("halt: %s" % t, (P(t) or {}).get("cmd") == "halt", P(t))
-for t in ("e-stop", "estop", "Emergency stop!"):
+for t in ("Emergency stop!", "Twisty, emergency stop"):
     check("estop: %s" % t, (P(t) or {}).get("cmd") == "estop", P(t))
+for t in ("e-stop", "estop", "halt", "freeze", "whoa", "stop moving", "stop the robot", "stop your wheels"):
+    check("only the two that were asked for, not %s" % t, P(t) is None, P(t))
 F, B, L, R = (1, 0), (-1, 0), (0, -1), (0, 1)
 for t, want in (
         ("drive forward", [F + (1,)]), ("move forward for 2 seconds", [F + (2,)]), ("back up", [B + (1,)]),
@@ -462,7 +463,7 @@ import agent_router
 old = [{"role": "user", "content": "drive"}, {"role": "assistant", "content": "E-stop is active.", "index": "robot_control"},
        {"role": "user", "content": "what is a lathe?"}, {"role": "assistant", "content": "A machine.", "index": "general"}, {"role": "user", "content": "and a mill?"}]
 check("what his software answered to a command is no example for the language model", [h["content"] for h in agent_router.history_messages(old)] == ["what is a lathe?", "A machine.", "and a mill?"])
-check("chat E-stop", post("/api/chat", {"message": "e-stop"})[1]["reply"] == "E-stop is active.")
+check("chat E-stop", post("/api/chat", {"message": "emergency stop"})[1]["reply"] == "E-stop is active.")
 check("E-stop accepts any content type", post("/api/robot/estop", {}, "text/plain")[1]["ok"])
 check("unknown action", post("/api/robot/nope", {})[0] == 404)
 check("and then he knows that it is on", "E-stop is ON" in svc.facts() and svc.put_right("The E-stop isn't active.") == "The E-stop is on.", svc.facts())
@@ -642,7 +643,6 @@ check("the help lists them", got["custom"] == [{"say": "spin around", "do": "tur
 import chat_turns
 rows = [r[0].replace("TAKE", got["take"]) for g in got["help"] for r in g["rows"] 
         if g["title"] in ("Stopping", "Control", "Driving", "How fast", "Driving until he sees something", "Arms", "Sleeping and switching off", "While he is thinking or asking")]      # test_commands.py checks all
-check("stop, however he is called", all(cmd(t) == "halt" for t in ("stop the robot", "Twisty, stop the robot please", "stop robot", "stop moving")))
 check("everything in the help works", len(rows) > 20 and all(cmd(t) not in (None, "ask", "refuse") or rl.answer(t) is not None or chat_turns.correction(t) for t in rows),
       [t for t in rows if cmd(t) in (None, "ask", "refuse")])
 svc.arm()

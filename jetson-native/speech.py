@@ -11,7 +11,8 @@ motion, and it can be corrected or excluded from training on the chat message af
 
   "Twisty, stop"     while he moves, whoever drives. If that is the joystick or the Xbox, it
                      latches the E-stop. Acts on the word itself, before the sentence is
-                     over. "stop" without the wake word does nothing
+                     over. "stop" must come right after the name, also in
+                     chat mode. Alone or later in a sentence it does nothing
   "emergency stop"   without the wake word, always
 
 While he speaks himself (voice.py), only those two and his name count, and each of them silences him.
@@ -84,8 +85,8 @@ W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
 W shut up|W shut the door|W report|W remove it|W remember|W start|W are you asleep|W sit down|W what's up
 """
 
-_STOP = re.compile(r"\b(?:stop|halt|freeze|whoa)\b")
-_ESTOP = re.compile(r"\b(?:emergency stop|e stop)\b")
+_STOP = re.compile(r"\bstop\b")
+_ESTOP = re.compile(r"\bemergency stop\b")
 
 _ONES = dict((w, i) for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
@@ -323,17 +324,22 @@ _ALONE = set("hello hi thanks why really goodbye bye".split())
 _TEACHES = re.compile(r"^(?:(?:please|can you|could you|go|now) )*(?:learn|study|research|train|teach yourself|forget|remove|delete|erase)\b")
 
 
+def _stop_first(text):
+    """Whether "stop" is what follows his name. Only an "uh" may come between."""
+    return next((w for w in text.split() if w not in _NOISE), "") == "stop"
+
+
 def _chat_off(text):
     got = robot_language.parse(text) or {}
     return got.get("cmd") == "chat" and not got["on"]
 
 
 def needs_name(text):
-    """Also in chat mode: what moves him, switches something or changes what he knows. Somebody else in the room, or the TV, could have said it.
-    Not to stop him."""
+    """Also in chat mode: what moves him, stops him, switches something or changes what he knows. Somebody else in the room, or the TV, could have said it.
+    Only "emergency stop" works without it."""
     import planner
     cmd = (robot_language.parse(text) or {}).get("cmd")
-    return cmd not in (None, "halt", "estop") and not _chat_off(text) or bool(_TEACHES.match(text)) or planner.destination(text) is not None
+    return cmd not in (None, "estop") and not _chat_off(text) or bool(_TEACHES.match(text)) or planner.destination(text) is not None
 
 
 def _switches(text):
@@ -415,7 +421,7 @@ class Listener(object):
 
     def _stops(self, text):
         got = self._find(text) if _STOP.search(text) else None
-        return got is not None and bool(_STOP.search(got[1]))
+        return got is not None and _stop_first(got[1])
 
     def _save(self):
         try:
@@ -437,7 +443,7 @@ class Listener(object):
             self._acted = True
             self._did("emergency stop", text)
             self._robot.estop()
-        elif (self._stops(text) or ((time.monotonic() < self._attention or self.chatting() and not (self.voice is not None and self.voice.speaking())) and _STOP.search(text))) \
+        elif (self._stops(text) or time.monotonic() < self._attention and _stop_first(text)) \
                 and (self._robot.agent_moving() or self._robot.others_moving()):
             self._acted = True
             self._did("stopped", text)
@@ -541,7 +547,7 @@ class Listener(object):
             return "noise"              # his own last words, from the other end of the room
         if needs_name(text):
             return "needs name"
-        if len(words) == 1 and words[0] not in _ALONE and not _STOP.search(text):
+        if len(words) == 1 and words[0] not in _ALONE:
             return "noise"
         return "busy" if not self._out.empty() else ""
 
