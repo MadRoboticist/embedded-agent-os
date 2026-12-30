@@ -551,10 +551,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/music/find":
             try:
-                if "application/json" not in (self.headers.get("Content-Type") or ""):
+                if not music.MUSIC or "application/json" not in (self.headers.get("Content-Type") or ""):
                     raise music_find.Problem("It is not running.")
-                self._json({"ok": True, "found": music_find.search(str(data.get("in") or ""), data.get("q"))})
-            except music_find.Problem as e:
+                self._json({"ok": True, "found": music.MUSIC.search(str(data.get("in") or ""), data.get("q"))})
+            except (music_find.Problem, music.Problem) as e:
                 self._json({"ok": False, "error": str(e)})
             return
         if path == "/api/music":

@@ -789,7 +789,7 @@ body.help-open .wrap { display: none; }
       <div id="musQueue"></div>
     </div>
     <div class="setcard">
-      <strong>Find music <button type="button" class="q" aria-label="What is this?" data-h="Free music from the internet, without an account. Radio: stations by name or by kind, like jazz. Audius: songs that musicians put there. Internet Archive: concerts and old recordings, a whole one at a time. Keep puts it among his songs, a recording becomes a playlist. You can also tell him: &quot;play some jazz&quot;. YouTube and Spotify don't let other programs play their music">?</button></strong>
+      <strong>Find music <button type="button" class="q" aria-label="What is this?" data-h="Free music from the internet, without an account. Radio: stations by name or by kind, like jazz. Audius: songs that musicians put there. Internet Archive: concerts and old recordings, a whole one at a time. Keep puts it among his songs, a recording becomes a playlist. You can also tell him: &quot;play some jazz&quot;. Spotify doesn't let other programs play its music. YouTube is an extra, below">?</button></strong>
       <form class="row" style="margin:8px 0 0; align-items:center;" onsubmit="musSearch(); return false;">
         <select id="musIn" aria-label="Where to look" style="flex:0 1 auto; min-width:0;"><option value="radio">Radio</option><option value="audius">Audius</option><option value="archive">Internet Archive</option></select>
         <input id="musWords" placeholder="Name or kind" autocomplete="off" style="flex:1 1 0; min-width:0;">
@@ -797,6 +797,7 @@ body.help-open .wrap { display: none; }
       </form>
       <div class="small" id="musFoundNote"></div>
       <div id="musFound"></div>
+      <div class="row" style="margin:10px 0 0; align-items:center; flex-wrap:wrap;"><span class="small" id="musTube" style="flex:1; margin:0;"></span><button class="mini" id="musTubeNew" onclick="musDo({do: 'youtube', to: 'update'})" title="Gets the newest yt-dlp. YouTube changes often, and then only that helps">Update</button><button class="mini" id="musTubeOn" onclick="musTube()"></button><button type="button" class="q" aria-label="What is this?" data-h="Plays the sound of YouTube videos with a program called yt-dlp, for listening only: nothing is saved. YouTube's rules don't allow it, it can stop working whenever YouTube changes something, and then an update may help. He has no sign-in there, so some videos won't play. Songs up to an hour long. The first time it is a download of about 45 MB">?</button></div>
     </div>
     <div class="setcard">
       <div class="row" style="margin:0; align-items:center;"><strong style="flex:1;">Playlists</strong><button class="mini" onclick="musNewList('')">New playlist</button></div>
@@ -5156,7 +5157,20 @@ function musButton(text, what, title, cls) {
   b.title = title; b.setAttribute('aria-label', title);
   return b;
 }
-function musFrom(song) { return {radio: 'radio', audius: 'Audius', archive: 'Internet Archive'}[song.src] || 'link'; }
+function musTube() {
+  var on = musState.youtube && musState.youtube.on;
+  if (on || confirm('YouTube\u2019s rules don\u2019t allow playing only the sound of a video. It can also stop working whenever YouTube changes something. Switch it on anyway?')) musDo({do: 'youtube', to: on ? 'off' : 'on'});
+}
+function musTubeShow(y) {
+  var id = function(n) { return document.getElementById(n); }, pick = id('musIn'), has = pick.querySelector('option[value=youtube]');
+  id('musTube').innerText = 'YouTube: ' + (y.getting ? 'downloading. ' + y.getting : (y.on ? 'on, version ' + y.version : 'off') + (y.note ? '. ' + y.note : ''));
+  id('musTubeOn').innerText = y.on ? 'Turn off' : 'Turn on';
+  id('musTubeOn').style.display = y.getting ? 'none' : '';
+  id('musTubeNew').style.display = y.on && !y.getting ? '' : 'none';
+  if (y.on && !has) { has = musEl('option', 'YouTube'); has.value = 'youtube'; pick.appendChild(has); }
+  if (!y.on && has) pick.removeChild(has);
+}
+function musFrom(song) { return {youtube: 'YouTube', radio: 'radio', audius: 'Audius', archive: 'Internet Archive'}[song.src] || 'link'; }
 var musAsked = 0;
 function musSearch() {
   var id = function(n) { return document.getElementById(n); }, note = id('musFoundNote'), box = id('musFound'), n = ++musAsked;
@@ -5247,6 +5261,7 @@ function musUpload(input) {
 }
 function musShow(s) {
   musState = s;
+  if (s.youtube) musTubeShow(s.youtube);
   var by = {}, id = function(n) { return document.getElementById(n); };
   s.songs.forEach(function(x) { by[x.id] = x; });
   id('musNow').innerText = s.now ? s.now.name : 'Nothing is playing';

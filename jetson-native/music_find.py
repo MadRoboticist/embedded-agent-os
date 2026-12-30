@@ -6,7 +6,7 @@ Music from the internet that other programs may play: free, without an account a
   audius    songs that musicians put on audius.co
   archive   concerts, net labels and old recordings on archive.org
 
-YouTube and Spotify are not here. YouTube's rules forbid taking the sound out of a video and playing from a player that nobody sees
+YouTube and Spotify are not here: YouTube is an extra of its own that is off (youtube.py). YouTube's rules forbid taking the sound out of a video and playing from a player that nobody sees
 (developers.google.com/youtube/terms/developer-policies, III.E.1, III.I.7 to 9), Spotify has no way without its own player and a paid account.
 
 What is found are plain dicts: {"src", "name", "url", "seconds"} is one song or station, {"src", "name", "album", "songs"} a whole
@@ -154,11 +154,11 @@ def words(text):
     return re.findall(r"\w+", str(text).lower().replace("'", "").replace(u"\u2019", ""))
 
 
-def best(found, q):
-    """The first one that has all the words in its name, else the first with at least half of them, or None."""
+def best(found, q, all_=False):
+    """The first one that has all the words in its name, else, unless it has to be all_, the first with at least half of them, or None."""
     want = set(words(q)) - {"the", "a", "by", "and", "of"} or set(words(q))
     have = [(len(want & set(words(f["name"]))), f) for f in found]
-    for n in (len(want), (len(want) + 1) // 2):
+    for n in (len(want), len(want) if all_ else (len(want) + 1) // 2):
         got = next((f for k, f in have if n and k >= n), None)
         if got:
             return got

@@ -457,7 +457,7 @@ HELP = [
         ["restart", "His software and the base controller", ["restart your software", "restart yourself"]],
         ["reboot", "The whole TX1", ["restart the computer", "reboot the TX1"]],
         ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button", ["power off", "turn yourself off", "shut down the computer"]]]},
-    {"title": "Music", "note": "It plays while he does other things, quieter while he drives. To end only the music, say \"pause the music\" or \"music off\". By voice \"stop\" right after his name always stops all of him, the music too. He looks among his own songs and playlists first, then in the free music on the internet. Uploads, the queue and playlists are on the Music tab. YouTube and Spotify don't let him play their music.", "rows": [
+    {"title": "Music", "note": "It plays while he does other things, quieter while he drives. To end only the music, say \"pause the music\" or \"music off\". By voice \"stop\" right after his name always stops all of him, the music too. He looks among his own songs and playlists first, then in the free music on the internet. Uploads, the queue and playlists are on the Music tab. YouTube is an extra to switch on there, Spotify doesn't let him play its music.", "rows": [
         ["play your intro song", "The song that you made his intro on the Music tab", ["play your intro", "play the intro music"]],
         ["play some music", "Goes on with the queue, or plays his songs in any order", ["play a song", "resume the music", "music on"]],
         ["play the playlist party", "One of his playlists", ["play my party playlist"]],
@@ -465,6 +465,7 @@ HELP = [
         ["play some jazz", "A kind of music: an internet radio station that plays it", ["play jazz music"]],
         ["play classical radio", "A station", ["play the station classical radio"]],
         ["play grateful dead from the internet archive", "A concert or an old recording. Also \"from Audius\"", ["play grateful dead on the internet archive"]],
+        ["play bohemian rhapsody from youtube", "If YouTube is switched on, on the Music tab. Then he also looks there when the others have nothing", ["play bohemian rhapsody on youtube"]],
         ["next song", "", ["skip this song", "play the next song"]],
         ["pause the music", "Only the music. He goes on with what he does", ["music off", "turn off the music", "turn the music off"]],
         ["turn the music up", "Or down", ["music louder", "turn up the music"]],
@@ -563,7 +564,7 @@ _NO_MUSIC = re.compile(r"^(?:(?:a |the |another )?(?:games?|chess|cards|hide and
 _PLAYLIST = re.compile(r"^(?:play|start) (?:(?:the |my |your )?(?:playlist|play list) (?:called |named )?(.+)|(?:the |my |your )?(.+) (?:playlist|play list))$")
 _PLAY = re.compile(r"^(?:play|put on) (.+)$")
 _WHERE = ((re.compile(r"^(?:the )?(?:radio station|station) (?:called )?(.+)$|^(.+?) (?:on|from) (?:the )?(?:internet )?radio$|^(?:some |a |an |the )?(.+?) (?:internet )?(?:radio station|station)$|^(?:some )?(.+? radio)$"), "radio"),
-          (re.compile(r"^(.+?) (?:on|from) audius$"), "audius"), (re.compile(r"^(.+?) (?:on|from) the internet archive$"), "archive"))
+          (re.compile(r"^(.+?) (?:on|from) audius$"), "audius"), (re.compile(r"^(.+?) (?:on|from|off) you ?tube$"), "youtube"), (re.compile(r"^(.+?) (?:on|from) the internet archive$"), "archive"))
 _ANY_MUSIC = re.compile(r"^(?:(?:some|the|my|your|any|more|a|another) )*(?:music|songs?|something|tunes?)$")
 _MUSIC = (
     ("next", re.compile(r"^(?:(?:play |go to )?(?:the )?next (?:song|track|one)|skip (?:(?:this|the) )?(?:song|track))$")),

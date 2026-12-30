@@ -33,6 +33,7 @@ import music_find
 import rest
 import voice
 import weight_index
+import youtube
 
 DIR = os.path.join(weight_index.INDEX_ROOT, "music")
 FFMPEG = os.path.join(weight_index.INDEX_ROOT, "models", "ffmpeg")
@@ -71,6 +72,8 @@ def check_link(url):
     p = urllib.parse.urlsplit(str(url).strip())
     if p.scheme not in ("http", "https") or not p.hostname:
         raise Problem("That is not a link. It begins with http:// or https://")
+    if youtube.link_id(url):
+        raise Problem("For a YouTube video switch YouTube on under Find music, and paste the link there.")
     if _CLOSED.search(p.hostname.lower()):
         raise Problem("That service doesn't let other programs play its music. Look for the song under Find music, or use a link that leads straight to the sound, like an MP3 file.")
     return p.geturl()
@@ -110,6 +113,8 @@ class Music(object):
         self.songs, self.lists = collections.OrderedDict(), []
         self.queue, self.now, self.playing = [], None, False
         self.intro, self.volume = "", 60
+        self.youtube = False                    # an extra that somebody has to switch on, see youtube.py
+        self.yt_getting, self.yt_note = "", ""
         self.at, self.note, self.getting = 0.0, "", ""
         self._turn = 0                          # goes up when something else shall play
         self._hold = 0                          # he speaks, and needs the speaker
@@ -138,6 +143,7 @@ class Music(object):
             self.queue = [i for i in got.get("queue", []) if i in self.songs]
             self.intro = got.get("intro") if got.get("intro") in self.songs else ""
             self.volume = max(1, min(100, int(got.get("volume", 60))))
+            self.youtube = got.get("youtube") is True
         except (OSError, IOError):
             pass
         except (ValueError, KeyError, TypeError, AttributeError) as e:
@@ -158,7 +164,7 @@ class Music(object):
             path = os.path.join(DIR, "music.json")
             with open(path + ".tmp", "w", encoding="utf-8") as f:
                 json.dump({"songs": list(self.songs.values()), "lists": self.lists, "queue": ([self.now] if self.now else []) + self.queue,
-                           "intro": self.intro, "volume": self.volume}, f)
+                           "intro": self.intro, "volume": self.volume, "youtube": self.youtube}, f)
             os.replace(path + ".tmp", path)
         except (OSError, IOError) as e:
             raise Problem("Could not save it: %s" % e)
@@ -261,7 +267,8 @@ class Music(object):
             speaker = getattr(self._his(), "speaker", None)
             return {"songs": sorted(self.songs.values(), key=lambda s: s["name"].lower()), "lists": self.lists, "queue": list(self.queue), "now": now, "at": int(self.at),
                     "playing": self.playing, "waits": self.playing and self._must_wait(), "intro": self.intro, "volume": self.volume,
-                    "note": self.note, "getting": self.getting, "speaker": speaker[1] if speaker else None}
+                    "note": self.note, "getting": self.getting, "speaker": speaker[1] if speaker else None,
+                    "youtube": {"on": self.youtube, "ready": youtube.ready(), "version": youtube.version(), "getting": self.yt_getting, "note": self.yt_note}}
 
     def act(self, data):
         """{"do": ...} from the page. Returns the new state, with "error" if it did not work."""
@@ -316,6 +323,8 @@ class Music(object):
             self.queue = []
         elif do == "shuffle":
             random.shuffle(self.queue)
+        elif do == "youtube":
+            self._youtube(data.get("to"))
         elif do == "volume":
             if type(data.get("to")) is not int or not 1 <= data["to"] <= 100:
                 raise Problem("The volume goes from 1 to 100.")
@@ -367,10 +376,66 @@ class Music(object):
         else:
             raise Problem("He doesn't know \"%s\"." % do[:30])
 
+    def _youtube(self, to):
+        """to: "on" (which installs it, the first time), "off" or "update"."""
+        if to == "off":
+            self.youtube, self.yt_note = False, ""
+            if self.now and self.songs[self.now].get("yt"):
+                self._next()
+            youtube.drop()
+            return
+        if to not in ("on", "update"):
+            raise Problem("It can be on or off.")
+        if to == "on" and youtube.ready():
+            self.youtube, self.yt_note = True, ""
+            return
+        if self.yt_getting:
+            raise Problem("He is already downloading it.")
+        self.yt_getting, self.yt_note = "Starting", ""
+
+        def told(text):
+            self.yt_getting = text
+
+        def work():
+            try:
+                had, is_ = youtube.version(), youtube.install(told)
+                with self._lock:
+                    if to == "on":
+                        self.youtube = True
+                        self._save()
+                    self.yt_note = "" if to == "on" else "It is the newest already." if had == is_ else "Updated."
+            except (Problem, youtube.Problem) as e:
+                self.yt_note = str(e)
+                print("[music] youtube: %s" % e)
+            except Exception as e:
+                self.yt_note = "It could not be installed: %s" % str(e)[:120]
+                print("[music] youtube: %s" % e)
+            finally:
+                self.yt_getting = ""
+        t = threading.Thread(target=work, name="youtube-install")
+        t.daemon = True
+        t.start()
+
+    def search(self, src, q):
+        """What the page looks for."""
+        if src != "youtube":
+            return music_find.search(src, q)
+        if not self.youtube:
+            raise Problem("YouTube is off. Switch it on on the Music tab.")
+        q = " ".join(str(q or "").split())[:200]
+        if not q:
+            raise Problem("Type what he shall look for.")
+        try:
+            return youtube.search(q)
+        except youtube.Problem as e:
+            raise Problem(str(e))
+
     def add_found(self, item, how):
         """Something that music_find.search() found. how: "play", "queue", or "keep" (among his songs, a whole recording as a playlist). Returns what it is called."""
-        if not isinstance(item, dict) or how not in ("play", "queue", "keep") or item.get("src") not in music_find.SOURCES:
+        if not isinstance(item, dict) or how not in ("play", "queue", "keep") or item.get("src") not in list(music_find.SOURCES) + ["youtube"]:
             raise Problem("He doesn't know that.")
+        if item["src"] == "youtube" and not self.youtube:
+            raise Problem("YouTube is off. Switch it on on the Music tab.")
         if how == "play":
             self._can_play()
         try:
@@ -380,10 +445,15 @@ class Music(object):
         with self._lock:
             ids = []
             for s in songs:
-                url = check_link(s.get("url"))
+                vid = youtube.link_id("https://youtu.be/%s" % s.get("yt")) if item["src"] == "youtube" else ""
+                if item["src"] == "youtube" and not vid:
+                    raise Problem("That is no video.")
+                url = "https://www.youtube.com/watch?v=" + vid if vid else check_link(s.get("url"))
                 old = next((x for x in self.songs.values() if x.get("url") == url), None)
                 if old is None:
                     old = {"id": self._new_id(), "url": url, "name": _clean(s.get("name")) or urllib.parse.urlsplit(url).hostname, "seconds": music_find.seconds(s.get("seconds")), "src": item["src"], "temp": True}
+                    if vid:
+                        old["yt"] = vid
                     self.songs[old["id"]] = old
                 if how == "keep" and not item.get("album"):
                     old.pop("temp", None)
@@ -515,6 +585,8 @@ class Music(object):
                 self._quiet_to = time.monotonic() + 1.5
                 self._save()
                 return "Playing %s." % own["name"]
+        if where == "youtube" or self.youtube and where is None:
+            return self._ask_youtube(q, where)
         why = ""
         for src in [where] if where in music_find.SOURCES else ["radio", "audius"] if where == "kind" else ["audius", "radio"]:
             try:
@@ -529,6 +601,26 @@ class Music(object):
                 self._quiet_to = time.monotonic() + 1.5
                 return "Playing %s, from %s." % (name, music_find.SOURCES[src])
         return why or "I found nothing called %s that I may play." % q
+
+    def _ask_youtube(self, q, where):
+        """With YouTube on, a song from the free sources has to have all the words in its name. Else YouTube is more likely to have what is meant."""
+        got, src = None, "youtube"
+        if where is None:
+            for src in ("audius", "radio"):
+                try:
+                    got = music_find.best(music_find.search(src, q), q, True)
+                except music_find.Problem:
+                    got = None
+                if got:
+                    break
+        if not got:
+            src, found = "youtube", self.search("youtube", q)
+            got = found[0] if found else None
+        if not got:
+            return "I found nothing called %s." % q
+        name = self.add_found(got, "play")
+        self._quiet_to = time.monotonic() + 1.5
+        return "Playing %s, from %s." % (name, music_find.SOURCES.get(src, "YouTube"))
 
     # ------------------------------------------------------------- for his voice and his ears
 
@@ -561,6 +653,7 @@ class Music(object):
         self._quit = True
         self.playing = False
         self._turn_off()
+        youtube.drop()
         self._wake.set()
 
     # ------------------------------------------------------------- playing
@@ -586,6 +679,8 @@ class Music(object):
         while not self._quit:
             if rest.asleep() and self.playing:
                 self.playing = False
+            if self.now is None and not self.playing:
+                youtube.drop()
             if not self.playing or self._must_wait():
                 self._wake.wait(0.2)
                 self._wake.clear()
@@ -614,14 +709,14 @@ class Music(object):
                         except Problem as e:
                             self.note = str(e)
 
-    def _decode(self, song, rate):
-        """ffmpeg, and what has to be closed with it."""
+    def _decode(self, song, rate, sound=None):
+        """ffmpeg, and what has to be closed with it. sound: a stream that is open already."""
         cmd = [self._program(), "-hide_banner", "-loglevel", "error", "-nostdin" if not song.get("url") else "-hide_banner"]
         if song.get("url"):
             cmd += ["-protocol_whitelist", "pipe", "-i", "pipe:0"]
             if song.get("seconds") and self.at:         # a song, not a station: it goes on where it was
                 cmd += ["-ss", "%.1f" % self.at]
-            src = open_link(song["url"])
+            src = sound or open_link(song["url"])
         else:
             cmd += ["-protocol_whitelist", "file", "-ss", "%.1f" % self.at, "-i", self._path(song)]
             src = None
@@ -656,7 +751,20 @@ class Music(object):
             raise Problem("There is no speaker any more")
         device = speaker[0]
         rate = voice.mic_rate(device) or 48000          # some speakerphones have one clock for both
-        dec, whole, why, begun = self._decode(song, rate), False, b"", self.at
+        sound = None
+        if song.get("yt"):
+            if not self.youtube:
+                raise Problem("YouTube is off")
+            self.getting = "Getting it from YouTube"
+            try:
+                sound = youtube.open_sound(song["yt"], lambda: turn == self._turn and self.playing and not self._must_wait())
+            except youtube.Problem as e:
+                raise Problem(str(e))
+            finally:
+                self.getting = ""
+            if sound is None:
+                return False
+        dec, whole, why, begun = self._decode(song, rate, sound), False, b"", self.at
         bits = queue.Queue(20)                          # the decoder goes ahead by 2 seconds
 
         def read():
