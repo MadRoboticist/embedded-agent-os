@@ -274,7 +274,7 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
 }
 /* Persistent top bar: the Exit button stays visible on every tab and screen size. */
 body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
-#topBar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px; background: #12161b; border-bottom: 1px solid #2c3642; min-height: 34px; }
+#topBar { position: relative; z-index: 7; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px; background: #12161b; border-bottom: 1px solid #2c3642; min-height: 34px; }
 #topBar .topTitle { font-size: 14px; font-weight: 600; color: #c7d0d9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #topBar .exit { margin-left: auto; flex: 0 0 auto; }
 .wrap { flex: 1 1 auto; min-height: 0; }
@@ -286,6 +286,9 @@ body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; ove
 @media (max-width: 719px) { #topBar { padding: 3px 6px; min-height: 30px; } #topBar .topTitle { font-size: 13px; } #topBar .exit { padding: 3px 12px; font-size: 13px; } }
 /* Robot base: E-stop is in the top bar on every tab; the panel is under the status pills. */
 #estopBtn { background: #c62828; border-color: #ff8a80; color: #fff; font-weight: 700; padding: 6px 16px; }
+#robotArmBtn, #robotReleaseBtn { flex: 0 0 auto; margin-left: 6px; white-space: nowrap; }
+#barSay { display: none; position: absolute; left: 6px; right: 6px; top: 100%; z-index: 60; margin-top: 4px; padding: 8px 12px; border-radius: 8px; background: #4a1f26; border: 1px solid #ff8a80; color: #fff; font-size: 14px; }
+@media (max-width: 719px) { #topBar .topTitle { display: none; } #topBar { gap: 6px; } }
 #estopBtn.latched { background: #fff; color: #c62828; }
 .stick { position: relative; width: 100%; max-width: 190px; aspect-ratio: 1; margin: 0 auto; border-radius: 50%; border: 2px solid #3b4754; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; box-sizing: border-box;
   background: linear-gradient(#2c3642, #2c3642) 50% 50% / 1px 84% no-repeat, linear-gradient(#2c3642, #2c3642) 50% 50% / 84% 1px no-repeat, #0d1014; }
@@ -352,6 +355,7 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 body.driving #mapDrive { display: flex; }
 body.full #view { position: fixed; left: 0; right: 0; top: 34px; bottom: 0; height: auto; max-height: none; border-radius: 0; z-index: 50; margin: 0; }
 body.full #topBar { position: relative; z-index: 51; }
+body.full #topBar { justify-content: flex-start; }
 body.full #view:not(.map) .video-stage img { max-height: none; }
 body.full #topBar .topTitle, body.full #helpBtn, body.full #simBtn, body.full #exitBtn { display: none; }
 @media (max-width: 719px) and (orientation: portrait) {
@@ -381,6 +385,9 @@ body.driving #mapWay { bottom: 270px; }
 #mapDriveSay { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
 #mapDriveGet { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 8px; }
 #mapDriveGet button:disabled { display: none; }
+#mapCubes { display: none; }
+#view.map #mapCubes, #view.bmap #mapCubes, #view.cor #mapCubes { display: inline-block; }
+#mapCubes.on { background: #2b4a6b; }
 #stickRange { padding: 4px 2px; font-size: 13px; width: 116px; margin: 2px 0; }
 @media (orientation: landscape) {
   body.full #phoneTabs { display: none; }
@@ -498,7 +505,7 @@ body.help-open .wrap { display: none; }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div id="sleepBar"><span id="sleepText"></span><button class="mini good" id="wakeBtn" onclick="sleepSet(false)">Wake up</button></div>
-<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini" id="simBtn" onclick="simGo()" title="A made-up Twisty in a made-up room. The real one is not affected">Sim</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
+<header id="topBar"><span class="topTitle">TX1 Local Agent</span><button class="mini" id="estopBtn" onclick="robotEstop()" title="Stop the robot base and latch E-stop">E-STOP</button><button class="mini good" id="robotArmBtn" onclick="robotArm()" disabled title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button><button class="mini" id="robotReleaseBtn" onclick="robotRelease()" style="display:none" title="The agent gives up control of the base">Release</button><span id="barSay" role="status"></span><button class="mini" id="simBtn" onclick="simGo()" title="A made-up Twisty in a made-up room. The real one is not affected">Sim</button><button class="mini" id="helpBtn" onclick="helpToggle()" title="What you can say to him">Help</button><button class="mini exit" id="exitBtn" onclick="exitAgent()" title="Stop the agent, llama-server, and any running training">Exit</button></header>
 <div id="help">
   <div class="row" style="margin:0 0 4px;"><strong style="font-size:16px; flex:1;">Commands</strong><button class="mini" onclick="helpToggle(false)">Close</button></div>
   <div class="small" id="helpIntro"></div>
@@ -533,7 +540,7 @@ body.help-open .wrap { display: none; }
       <canvas id="simCanvas"></canvas>
       <div id="mapTags"></div>
       <span id="viewExpectWhy"></span>
-      <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">Cameras</button><button class="mini" id="mapCubes" title="The cubes and tiles of what he measured, over the photos">Cubes</button></div>
+      <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">Cameras</button></div>
       <div id="simEyes"></div>
       <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
@@ -553,10 +560,9 @@ body.help-open .wrap { display: none; }
       <div id="mapDriveGet">
       <span class="pill" id="robotPill">...</span>
       <button class="mini good" id="robotFindBtn" onclick="robotFind()" style="display:none">Reconnect</button>
-      <button class="mini good" id="robotArmBtn" onclick="robotArm()" title="Hand control to the agent, until you press Release or someone uses the Xbox or joystick.">Take control</button>
-      <button class="mini" id="robotReleaseBtn" onclick="robotRelease()">Release</button>
       <button class="mini good" id="robotResumeBtn" onclick="robotPost('resume').then(robotPoll).catch(robotOffline)" style="display:none" title="Let the agent move again">Resume</button>
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
+      <button class="mini" id="mapCubes" title="The cubes and tiles of what he measured, over the photos">Cubes</button>
       </div>
       <div class="small" id="mapDriveSay"><div id="mapDriveMsg"></div><div id="robotReal" style="display:none"></div></div>
     </div>
@@ -4639,12 +4645,28 @@ function robotEstop() {
   }).catch(function() { fail('E-STOP NOT CONFIRMED: the TX1 did not answer. Use the Guide button or cut the power.'); });
 }
 function robotClear() { robotPost('clear_estop').then(robotPoll).catch(robotOffline); }
-function robotArm() {
-  robotPost('arm').then(function(res) {
-    robotPoll();
-  }).catch(robotOffline);
+// Take control and Release share a place in the bar at the top. The second tap of a double tap must not undo the first.
+var robotHas = null, robotSwapped = 0, barSayTimer = null;
+function robotHand(has) {
+  if (has !== robotHas) { if (robotHas !== null) robotSwapped = Date.now(); robotHas = has; }
+  document.getElementById('robotArmBtn').style.display = has ? 'none' : '';
+  document.getElementById('robotReleaseBtn').style.display = has ? '' : 'none';
 }
-function robotRelease() { robotPost('disarm').then(robotPoll).catch(robotOffline); }
+// Why it failed, when the controls that would say it aren't open.
+function barSay(text) {
+  var el = document.getElementById('barSay');
+  el.innerText = text || ''; el.style.display = text && !document.body.classList.contains('driving') ? 'block' : 'none';
+  clearTimeout(barSayTimer);
+  if (text) barSayTimer = setTimeout(function() { barSay(''); }, 7000);
+}
+function robotGive(action) {
+  if (Date.now() - robotSwapped < 700) return;
+  barSay('');
+  robotPost(action).then(function(res) { if (!res.ok) barSay(res.error || 'That did not work.'); return robotPoll(); })
+    .catch(function() { robotOffline(); barSay('No answer from the TX1.'); });
+}
+function robotArm() { robotGive('arm'); }
+function robotRelease() { robotGive('disarm'); }
 var robotArmPowerBusy = false;
 function robotArmPowerShow(v, dragging) { if (dragging) robotArmPowerBusy = true; document.getElementById('robotArmPct').innerText = v + '%'; }
 function robotArmDownShow(v, dragging) { if (dragging) robotArmPowerBusy = true; document.getElementById('robotArmDownPct').innerText = v + '%'; }
@@ -4706,6 +4728,8 @@ function renderRobot(s) {
   var off = s.link === 'disabled';
   document.getElementById('mapDriveBtn').style.display = off ? 'none' : '';
   document.getElementById('estopBtn').style.display = off ? 'none' : '';
+  robotHand(!!st.autonomy);
+  if (off) document.getElementById('robotArmBtn').style.display = document.getElementById('robotReleaseBtn').style.display = 'none';
   if (off) return;
   var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? (s.agent_paused ? 'you have control' : 'agent in control')
     : st.source === 'xbox' ? 'Xbox in control' : st.source === 'joy' ? 'joystick in control' : 'idle';

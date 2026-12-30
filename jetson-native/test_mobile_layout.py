@@ -92,7 +92,7 @@ check("the chat buttons sit above the input box", "body.phone-tab-chat #talkHead
 check("Training tab scrolls the monitor", "body.phone-tab-training #trainMonitor" in mobile and "overflow-y: auto" in mobile.split("body.phone-tab-training #trainMonitor", 1)[1].split("}", 1)[0])
 check("the Training tab only ever reads Training", not re.search(r"abTraining'\)\.innerText|innerText = 'Training' \+", srv) and "waitingBadge" not in srv)
 check("no Controls tab: Drive has it all, the rest is in Settings", "ontrols'" not in srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0] and "tabControls" not in srv and "robotPanel" not in srv
-      and srv.index('id="mapDrive"') < srv.index('id="robotPill"') < srv.index('id="robotArmBtn"') < srv.index('id="robotReal"') < srv.index('id="phoneTabs"') < srv.index('id="setDrive"') < srv.index('id="robotRecRow"') < srv.index('id="wheelLog"'))
+      and srv.index('id="mapDrive"') < srv.index('id="robotPill"') < srv.index('id="mapCubes"') < srv.index('id="robotReal"') < srv.index('id="phoneTabs"') < srv.index('id="setDrive"') < srv.index('id="robotRecRow"') < srv.index('id="wheelLog"'))
 tab_fn = srv.split("function setPhoneTab(", 1)[1].split("\n}\n", 1)[0]
 check("switching tabs never calls training APIs", "fetch(" not in tab_fn and "cancelTraining" not in tab_fn, tab_fn)
 check("opening Chats on a phone goes to the Chat tab", "phoneShowChatForDrawer" in srv)
@@ -132,6 +132,8 @@ check("exactly one Exit button", srv.count('id="exitBtn"') == 1, srv.count('id="
 _topbar = srv.split('<header id="topBar">', 1)[1].split('</header>', 1)[0] if '<header id="topBar">' in srv else ''
 check("Exit button is inside the persistent top bar", 'id="exitBtn"' in _topbar and 'onclick="exitAgent()"' in _topbar)
 check("top bar sits before the main layout", '<header id="topBar">' in srv and srv.index('<header id="topBar">') < srv.index('<div class="wrap">'))
+check("Take control and Release are beside the E-stop on every tab, also in full screen", _topbar.index('id="estopBtn"') < _topbar.index('id="robotArmBtn"') < _topbar.index('id="robotReleaseBtn"') and srv.count('id="robotArmBtn"') == 1
+      and not re.search(r'(body|tab)[^{}]*#robot(Arm|Release)Btn[^{]*\{[^}]*display:\s*none', style))
 check("Exit keeps red danger styling", 'button.exit { background: #4a1f26;' in style)
 check("Exit keeps shutdown confirmation", "window.confirm('Stop the agent, llama-server, and any running training?')" in srv)
 _talk = srv.split('id="talkHead"', 1)[1].split('</div>', 1)[0]
