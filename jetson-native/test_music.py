@@ -208,9 +208,11 @@ m.act({"do": "intro", "id": b["id"]})
 n = len(played)
 check("his intro song, after he announced it", m.play_intro() == "Here it comes." and m.playing and len(played) == n and wait(lambda: m._sounds, 3), m.note)
 m.stop()
-check("only those words", [bool((robot_language.parse(t) or {}).get("cmd") == "music") for t in ("play your intro song", "Twisty, please play your intro", "play the intro music", "play some music", "play your guitar", "what is your intro song?")]
-      == [True, True, True, False, False, False])
-check("also in chat mode without his name", not speech.needs_name("play your intro song") and speech._is_command("play your intro song"))
+what = lambda t: (robot_language.parse(t) or {}).get("what") if (robot_language.parse(t) or {}).get("cmd") == "music" else None
+check("only those words", [what(t) for t in ("play your intro song", "Twisty, please play your intro", "play the intro music", "play your guitar", "what do you play", "play a game", "play with the dog", "play dead")]
+      == ["intro"] * 3 + [None] * 5)
+check("also in chat mode without his name", not speech.needs_name("play your intro song") and speech._is_command("play your intro song") and not speech.needs_name("next song"))
+check("but not to play something: the TV says that, too", speech.needs_name("play some jazz"))
 
 
 # ---- his ears while it plays
@@ -273,6 +275,14 @@ check("and what follows is for him", got == ["what do you see"] and not ears.dea
 lis, ears, hear = scene()
 hear("partial", "twisty stop")
 check("twisty stop ends the music when he stands still", lis.music.stopped and Bot.calls == [])
+lis, ears, hear = scene()
+Bot.agent_moving = lambda self: True
+for t in ("pause the music", "music off", "turn off the music"):
+    hear("partial", "twisty " + t)
+    check("%s: only the music, he drives on" % t, hear("final", "twisty " + t, "twisty " + t, t) == [t] and Bot.calls == [] and robot_language.parse(t) == {"cmd": "music", "what": "pause"})
+hear("partial", "twisty stop the music")
+check("stop right after his name stops all of him, whatever follows", Bot.calls == ["halt"])
+Bot.agent_moving = lambda self: False
 lis, ears, hear = scene()
 hear("partial", "emergency stop")
 check("emergency stop does, and sets the E-stop", lis.music.stopped and Bot.calls == ["estop"])

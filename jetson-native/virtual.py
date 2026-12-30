@@ -482,7 +482,7 @@ class Mega(object):
         self.status_time = now
         WORLD.save()
         x, y, dial = self.told
-        return {"fw": 14, "arm_down": self.down, "connected": 1, "asleep": 0, "hold": 0, "xbox": 0, "joy": 1, "autonomy": int(self.auto), "estop": int(self.estop),
+        return {"fw": 15, "arm_down": self.down, "connected": 1, "asleep": 0, "hold": 0, "xbox": 0, "joy": 1, "autonomy": int(self.auto), "estop": int(self.estop),
                 "estop_by": "usb" if self.estop else "", "source": "usb" if self.auto else "idle", "dial": dial, "x": x, "y": y, "btns": 0, "lt": 0, "rt": 0,
                 "lh": 128, "lv": 128, "rh": 128, "rv": 128, "usb_bad": 0, "up": int(now - self.born), "drops": 0, "drop_idle": 0, "drop_after": 0, "tries": 1, "way": 1,
                 "ctl_ok": 1, "ctl_bad": 0, "reply": "00000000000000", "ctl_last": "0000000000000000"}

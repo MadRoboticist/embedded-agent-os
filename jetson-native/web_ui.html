@@ -789,6 +789,16 @@ body.help-open .wrap { display: none; }
       <div id="musQueue"></div>
     </div>
     <div class="setcard">
+      <strong>Find music <button type="button" class="q" aria-label="What is this?" data-h="Free music from the internet, without an account. Radio: stations by name or by kind, like jazz. Audius: songs that musicians put there. Internet Archive: concerts and old recordings, a whole one at a time. Keep puts it among his songs, a recording becomes a playlist. You can also tell him: &quot;play some jazz&quot;. YouTube and Spotify don't let other programs play their music">?</button></strong>
+      <form class="row" style="margin:8px 0 0; align-items:center;" onsubmit="musSearch(); return false;">
+        <select id="musIn" aria-label="Where to look" style="flex:0 1 auto; min-width:0;"><option value="radio">Radio</option><option value="audius">Audius</option><option value="archive">Internet Archive</option></select>
+        <input id="musWords" placeholder="Name or kind" autocomplete="off" style="flex:1 1 0; min-width:0;">
+        <button class="mini good" id="musGo" type="submit">Search</button>
+      </form>
+      <div class="small" id="musFoundNote"></div>
+      <div id="musFound"></div>
+    </div>
+    <div class="setcard">
       <div class="row" style="margin:0; align-items:center;"><strong style="flex:1;">Playlists</strong><button class="mini" onclick="musNewList('')">New playlist</button></div>
       <div id="musLists"></div>
     </div>
@@ -5157,10 +5167,37 @@ function musButton(text, what, title, cls) {
   b.title = title; b.setAttribute('aria-label', title);
   return b;
 }
+function musFrom(song) { return {radio: 'radio', audius: 'Audius', archive: 'Internet Archive'}[song.src] || 'link'; }
+var musAsked = 0;
+function musSearch() {
+  var id = function(n) { return document.getElementById(n); }, note = id('musFoundNote'), box = id('musFound'), n = ++musAsked;
+  var clean = function() { box.innerHTML = ''; };
+  id('musWords').blur();
+  clean(); note.innerText = 'Looking\u2026';
+  postJSON('/api/music/find', {'in': id('musIn').value, q: id('musWords').value}).then(function(r) {
+    if (n !== musAsked) return;
+    note.innerText = r.error || (r.found.length ? '' : 'Nothing found.');
+    (r.found || []).forEach(function(x) {
+      var act = function(text, how, title, cls) {
+        var b = musEl('button', text, 'mini' + (cls ? ' ' + cls : ''));
+        b.title = title; b.setAttribute('aria-label', title + ': ' + x.name);
+        b.onclick = function() {
+          b.disabled = true;
+          musDo({do: 'found', how: how, item: x}).then(function(s) { b.disabled = false; if (s && s.ok && how !== 'play') b.innerText = '\u2713'; });
+        };
+        return b;
+      };
+      box.appendChild(musRow(x, [act('\u25b6\uFE0E', 'play', 'Play it now'), act('+', 'queue', 'Put it in the queue'), act('Keep', 'keep', x.album ? 'Keep it as a playlist' : 'Keep it among his songs')]));
+    });
+    if (r.found && r.found.length) { var b = musEl('button', 'Close the results', 'mini'); b.style.marginTop = '8px'; b.onclick = clean; box.appendChild(b); }
+  }).catch(function(e) { if (n === musAsked) note.innerText = 'That did not reach him: ' + e.message; });
+}
 function musRow(song, buttons) {
   var row = musEl('div', '', 'song'), what = musEl('div', song.name, 'what'), more = [];
   if (musState.intro === song.id) more.push('his intro song');
-  more.push(song.url ? 'link' : musTime(song.seconds || 0));
+  if (song.url || song.src) more.push(musFrom(song));
+  if (!song.url && !song.src || song.seconds) more.push(musTime(song.seconds || 0));
+  if (song.more) more.push(song.more);
   what.appendChild(musEl('span', more.join(', '), 'small'));
   row.appendChild(what);
   buttons.forEach(function(b) { row.appendChild(b); });
@@ -5224,7 +5261,7 @@ function musShow(s) {
   var by = {}, id = function(n) { return document.getElementById(n); };
   s.songs.forEach(function(x) { by[x.id] = x; });
   id('musNow').innerText = s.now ? s.now.name : 'Nothing is playing';
-  id('musWhat').innerText = !s.now ? (s.speaker === null ? 'He has no speaker now' : '') : (s.now.url ? 'link' : musTime(s.at) + ' of ' + musTime(s.now.seconds || 0)) + (s.waits ? ', waits while you talk' : s.playing ? '' : ', paused');
+  id('musWhat').innerText = !s.now ? (s.speaker === null ? 'He has no speaker now' : '') : (s.now.url ? musFrom(s.now) + (s.now.seconds ? ', ' : '') : '') + (s.now.url && !s.now.seconds ? '' : musTime(s.at) + ' of ' + musTime(s.now.seconds || 0)) + (s.waits ? ', waits while you talk' : s.playing ? '' : ', paused');
   id('musBar').firstChild.style.width = s.now && s.now.seconds ? Math.min(100, 100 * s.at / s.now.seconds) + '%' : '0';
   id('musPlay').innerText = s.playing ? 'Pause' : 'Play';
   if (document.activeElement !== id('musVolume')) id('musVolume').value = s.volume;
@@ -5261,8 +5298,9 @@ function musShow(s) {
   box = id('musSongs');
   box.innerHTML = '';
   var find = s.songs.length > 8 ? id('musFind').value.toLowerCase() : '';
-  if (!s.songs.length) box.appendChild(musEl('div', 'No songs yet.', 'small'));
-  s.songs.forEach(function(x) {
+  var mine = s.songs.filter(function(x) { return !x.temp; });          // the others are only in the queue or in a playlist
+  if (!mine.length) box.appendChild(musEl('div', 'No songs yet.', 'small'));
+  mine.forEach(function(x) {
     if (x.name.toLowerCase().indexOf(find) < 0) return;
     box.appendChild(musRow(x, [musButton('\u25b6\uFE0E', {do: 'play', id: x.id}, 'Play it now'), musButton('+', {do: 'queue', id: x.id}, 'Put it in the queue'), musMore(x)]));
   });
