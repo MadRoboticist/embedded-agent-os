@@ -16,6 +16,7 @@ PID="$DATA/agent.pid"
 LOG="$DATA/agent.log"
 PORT="${AGENT_PORT:-8888}"
 UNIT="${AGENT_UNIT:-/etc/systemd/system/twisty-agent.service}"
+DOOR_UNIT="$(dirname "$UNIT")/twisty-door.service"
 
 # The process id stays the same through an update, see start_agent.sh and update.py.
 running() {
@@ -143,6 +144,7 @@ TimeoutStopSec=60
 WantedBy=multi-user.target
 EOF
 )"
+    door_on "${1:-}" "$user" "$home" "$envs" "$paths" || echo "Note: could not write $DOOR_UNIT. The agent opens the way to Robolink itself."
     [ -n "${1:-}" ] && [ "$unit" = "$(cat "$UNIT")" ] && return 0
     $SUDO tee "$UNIT.new" > /dev/null <<< "$unit" && $SUDO mv -f "$UNIT.new" "$UNIT" || return 1
     if [ -n "${1:-}" ]; then
@@ -155,12 +157,56 @@ EOF
     $SUDO systemctl daemon-reload && $SUDO systemctl enable "$(basename "$UNIT")" || return 1
     echo "The agent now starts when the TX1 powers on, as $user."
 }
+# The way in through Robolink, robolink_door.py, as a service of its own: whoever is connected there stays connected while the
+# agent restarts, also after a crash. Used by autostart_on, with its SUDO. Never a reason not to start.
+door_on() {
+    local name unit
+    name="$(basename "$DOOR_UNIT")"
+    unit="$(cat <<EOF
+# Written by jetson-native/run.sh autostart on
+[Unit]
+Description=Twisty, the way to him through Robolink
+RequiresMountsFor=$5
+After=local-fs.target network.target
+# A version of him without it opens the way itself
+ConditionPathExists=$SCRIPT_DIR/robolink_door.py
+StartLimitIntervalSec=0
+
+[Service]
+User=$2
+Environment="HOME=$3"
+Environment="PYTHONUNBUFFERED=1"
+${4}WorkingDirectory=$(dirname "$SCRIPT_DIR")
+ExecStart=/usr/bin/env python3 "$SCRIPT_DIR/robolink_door.py"
+# The tunnel stays when only this program breaks off. The next one takes it over
+KillMode=process
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+)"
+    if [ "$unit" = "$(cat "$DOOR_UNIT" 2> /dev/null)" ]; then
+        # He may have been stopped with Exit, which closes it too
+        $SUDO systemctl --no-block start "$name" 2> /dev/null
+        return 0
+    fi
+    $SUDO tee "$DOOR_UNIT.new" > /dev/null <<< "$unit" && $SUDO mv -f "$DOOR_UNIT.new" "$DOOR_UNIT" || return 1
+    # At power on a reload would come in between, as in autostart_on
+    if [ -n "$1" ] && [ -z "$SUDO" ] && systemd-run --on-active=15 /bin/sh -c "systemctl daemon-reload; systemctl enable $name; systemctl start $name" 2> /dev/null; then
+        return 0
+    fi
+    $SUDO systemctl daemon-reload && $SUDO systemctl enable "$name" && $SUDO systemctl --no-block start "$name"
+}
 autostart_off() {
     local SUDO=""
     [ "$(id -u)" -eq 0 ] || SUDO=sudo
     if [ -f "$UNIT" ]; then
         $SUDO systemctl disable "$(basename "$UNIT")" || return 1
         $SUDO rm -f "$UNIT"
+        # It goes on until the TX1 restarts
+        [ ! -f "$DOOR_UNIT" ] || { $SUDO systemctl disable "$(basename "$DOOR_UNIT")"; $SUDO rm -f "$DOOR_UNIT"; }
         $SUDO systemctl daemon-reload
     fi
     echo "The agent no longer starts by itself."
