@@ -411,7 +411,7 @@ try:
         check("root brings it up to date: " + how, open(T + "/twisty.service").read() == now)
     os.remove(T + "/bin/df")
     check("root also makes the service for Robolink", open(T + "/twisty-door.service").read() == door.replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%"))
-    done = lambda: [l for l in open(T + "/systemctl").read().splitlines() if "no-block" in l]
+    done = lambda: [l for l in open(T + "/systemctl").read().splitlines() if "no-block" in l and "twisty-door" not in l]
     power = lambda: sh(run + "power %s/weights" % T)
     power()
     write(T + "/weights/power", "rm -rf /")
