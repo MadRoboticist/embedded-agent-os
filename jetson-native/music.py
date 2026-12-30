@@ -43,7 +43,6 @@ PROGRAM = {
     "x86_64": (_PYPI + "a0/2d/43c8522a2038e9d0e7dbdf3a61195ecc31ca576fb1527a528c877e87d973/imageio_ffmpeg-0.6.0-py3-none-manylinux2014_x86_64.whl",
                "c7e46fcec401dd990405049d2e2f475e2b397779df2519b544b8aab515195282"),
 }
-TRIED = os.path.join(weight_index.INDEX_ROOT, "models", "youtube")      # yt-dlp of a test branch that was given up, about 100 MB
 MOST_MB = 300           # of one file
 FREE_MB = 2000          # that stay free on the SSD
 QUIET_S = 5.0           # so long after his name the music waits for the rest of the sentence
@@ -129,15 +128,10 @@ class Music(object):
     # ------------------------------------------------------------- what he has
 
     def _load(self):
-        if os.path.isdir(TRIED):
-            shutil.rmtree(TRIED, ignore_errors=True)
-            print("[music] removed what was left of the YouTube extra")
         try:
             with open(os.path.join(DIR, "music.json"), encoding="utf-8") as f:
                 got = json.load(f)
             for s in got["songs"]:
-                if s.get("src") == "youtube":
-                    continue                    # from that branch, too: he can't play it any more
                 if s.get("url") or os.path.isfile(self._path(s)):
                     self.songs[s["id"]] = s
             self.lists = [dict(id=str(l["id"]), name=_clean(l["name"]), songs=[i for i in l["songs"] if i in self.songs]) for l in got["lists"]]
