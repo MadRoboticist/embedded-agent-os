@@ -926,16 +926,16 @@ body.help-open .wrap { display: none; }
         
         <div class="row" style="flex-wrap:wrap;"><button class="mini" id="mapCreep" onclick="mapPost({action: 'go', do: 'creep'})">Let him find them</button><button class="mini" id="mapCreepReset" onclick="mapPost({action: 'creep', reset: true})">Use what he found</button></div>
       <div class="small" id="mapCreepNote" style="margin:4px 0 0;"></div>
-</div></details>
-<details class="fold" id="wheelLog" ontoggle="wheelLogLoad()"><summary><strong>He doesn’t respond?</strong><span class="sum"></span></summary><div class="in">
+<details class="fold" id="wheelLog" ontoggle="wheelLogLoad()"><summary><strong>Wheelbase doesn’t respond?</strong><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:0 0 6px;"><button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button><button type="button" class="q" aria-label="What is this?" data-h="If he is connected but doesn’t drive. Starts a new session with the wheelbase and takes about 3 seconds. Nothing else restarts.">?</button></div>
       <div class="small" id="robotPads"></div>
       <div class="small" id="robotButton" style="overflow-wrap:anywhere;"></div>
-      <div class="subhead">Wheelbase log <button type="button" class="q" aria-label="What is this?" data-h="Look here before a restart when he doesn’t respond. The first line is how it is now.">?</button></div>
+      <div class="subhead">Wheelbase log <button type="button" class="q" aria-label="What is this?" data-h="Look here before a restart when the wheelbase doesn’t respond. The first line is how it is now.">?</button></div>
       <pre class="small" id="wheelSleep" style="white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; padding:8px; background:#0d1014; border-radius:6px; user-select:text;"></pre>
       <pre class="small" id="wheelLogText" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; margin:6px 0; user-select:text;"></pre>
       <button class="mini" type="button" onclick="wheelLogLoad()">Refresh</button>
       <button class="mini" type="button" id="wheelLogCopy" onclick="wheelLogCopy()">Copy all of it</button>
+</div></details>
 </div></details>
 <details class="fold" id="setSensors"><summary><strong>Cameras and sensors</strong><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:0 0 6px;"><button class="mini good" onclick="placeOpen(true)">Place them on him</button><button type="button" class="q" aria-label="What is this?" data-h="Add a camera or sensor, or set where each one sits on him and where it points.">?</button></div>

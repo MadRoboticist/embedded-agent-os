@@ -353,6 +353,9 @@ try:
     check("as the same user with the same settings", all(w in unit for w in want), unit)
     check("access is put right at every start", "run.sh\" autostart refresh" in unit and "ExecStopPost=-+" in unit, unit)
     check("he comes back after a crash, not after he was stopped", all(l in unit.splitlines() for l in ("Restart=on-failure", "SuccessExitStatus=130 143", "StartLimitIntervalSec=0")), unit)
+    door = open(T + "/twisty-door.service").read()
+    check("the way in through Robolink is a service of its own, with the same settings", all(w in door for w in want) and "robolink_door.py" in door and "KillMode=process" in door
+          and "enable twisty-door.service" in open(T + "/systemctl").read() and "--no-block start twisty-door.service" in open(T + "/systemctl").read(), door)
     if os.geteuid() == 0:
         home = T + "/nohome"
         os.makedirs(home + "/data/sub")
@@ -384,6 +387,8 @@ try:
         shutil.copy(T + "/twisty.service", T + "/check.service")
         said = [l for l in sh("systemd-analyze verify %s/check.service" % T).splitlines() if "check.service" in l]
         check("systemd accepts it", said == [], said)
+        said = [l for l in sh("systemd-analyze verify %s/twisty-door.service" % T).splitlines() if "twisty-door.service" in l]
+        check("and the other one", said == [], said)
     check("stop", "Stopped" in sh(run + "stop") and not get() and "Not running" in sh(run + "status"), open(T + "/weights/agent.log").read()[-500:])
     # a service file of an older version, with settings of its own
     old = "\n".join(l for l in unit.splitlines() if "autostart refresh" not in l and "ExecStopPost" not in l).replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%") + "\n"
@@ -397,6 +402,7 @@ try:
     check("starts from the service file alone", wait(lambda: get().get("v") == "5"), open(T + "/weights/agent.log").read()[-600:])
     now = open(T + "/twisty.service").read()
     check("an old service file is brought up to date by itself", now == unit.replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%") and "daemon-reload" in open(T + "/systemctl").read(), now)
+    os.remove(T + "/twisty-door.service")           # he comes from a version that had none
     for how in ("setup_ssd_swap.sh", "run.sh access a b c", "run.sh autostart refresh"):       # as root at power on, from any version of the file
         write(T + "/twisty.service", old)
         shutil.copy(HERE + "/setup_ssd_swap.sh", R + "/jetson-native/setup_ssd_swap.sh")
@@ -404,7 +410,8 @@ try:
         sh("bash %s/jetson-native/%s" % (R, how))
         check("root brings it up to date: " + how, open(T + "/twisty.service").read() == now)
     os.remove(T + "/bin/df")
-    done = lambda: [l for l in open(T + "/systemctl").read().splitlines() if "no-block" in l]
+    check("root also makes the service for Robolink", open(T + "/twisty-door.service").read() == door.replace("ROBOT_DIAL=7", "ROBOT_DIAL=5%%"))
+    done = lambda: [l for l in open(T + "/systemctl").read().splitlines() if "no-block" in l and "twisty-door" not in l]
     power = lambda: sh(run + "power %s/weights" % T)
     power()
     write(T + "/weights/power", "rm -rf /")
@@ -419,7 +426,7 @@ try:
     check("run.sh sees it", "already running" in sh(run))
     boot.send_signal(signal.SIGTERM)
     check("and it ends cleanly when the TX1 shuts down", wait(lambda: boot.poll() is not None, 10) and not get())
-    check("switched off", "no longer" in sh(run + "autostart off") and not os.path.exists(T + "/twisty.service") and sh(run + "autostart") == "off")
+    check("switched off", "no longer" in sh(run + "autostart off") and not os.path.exists(T + "/twisty.service") and not os.path.exists(T + "/twisty-door.service") and sh(run + "autostart") == "off")
     write(R + "/jetson-native/agent_server.py", "import nothing_like_this\n")
     check("a failed start is shown", "did not start" in sh(run) and "nothing_like_this" in sh(run), sh(run)[-500:])
 finally:
