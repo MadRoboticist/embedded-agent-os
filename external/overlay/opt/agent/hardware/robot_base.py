@@ -12,7 +12,7 @@ dial is limited to 0..14.
 flags:
   bit 0  latch E-stop
   bit 1  enable: a rising edge asks for autonomy, with or without an Xbox connected.
-         Refused if the manual controls were used in the last 2 seconds.
+         Refused if the manual controls were used in the last 2 seconds (from firmware 15 on: changed, or held far over).
          Dropping it releases control.
   bit 2  clear: a rising edge clears an E-stop that USB latched, never a Guide one.
   bit 3  release: gives up autonomy, however it was granted
