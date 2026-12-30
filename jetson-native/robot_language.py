@@ -457,8 +457,19 @@ HELP = [
         ["restart", "His software and the base controller", ["restart your software", "restart yourself"]],
         ["reboot", "The whole TX1", ["restart the computer", "reboot the TX1"]],
         ["shut down", "Switches the TX1 off. No words can wake him then: he needs his power button", ["power off", "turn yourself off", "shut down the computer"]]]},
-    {"title": "Music", "note": "\"stop\" ends the music too. Songs, the queue and playlists are on the Music tab.", "rows": [
-        ["play your intro song", "The song that you made his intro on the Music tab", ["play your intro", "play the intro music"]]]},
+    {"title": "Music", "note": "\"stop\" ends the music too. He looks among his own songs and playlists first, then in the free music on the internet. Uploads, the queue and playlists are on the Music tab. YouTube and Spotify don't let him play their music.", "rows": [
+        ["play your intro song", "The song that you made his intro on the Music tab", ["play your intro", "play the intro music"]],
+        ["play some music", "Goes on with the queue, or plays his songs in any order", ["play a song", "resume the music"]],
+        ["play the playlist party", "One of his playlists", ["play my party playlist"]],
+        ["play blue danube", "A song of his, or one from the internet", ["play the song blue danube", "put on blue danube"]],
+        ["play some jazz", "A kind of music: an internet radio station that plays it", ["play jazz music"]],
+        ["play classical radio", "A station", ["play the station classical radio"]],
+        ["play grateful dead from the internet archive", "A concert or an old recording. Also \"from Audius\"", ["play grateful dead on the internet archive"]],
+        ["next song", "", ["skip this song", "play the next song"]],
+        ["pause the music", "", ["turn off the music", "stop the music"]],
+        ["turn the music up", "Or down", ["music louder", "turn up the music"]],
+        ["set the music volume to 40%", "", ["set the music to 40 percent"]],
+        ["what song is this", "", ["what's playing", "what song is playing"]]]},
     {"title": "Asking an API", "typed": True, "note": "Send stays on the TX1. These send your message, the recent conversation and usually a camera picture to a paid API, like the Ask button. What it answers becomes a lesson for him.", "rows": [
         ["/api what is this", "The API chosen in the settings"],
         ["/grok what is this", "One by name", ["/claude", "/openai", "/gemini", "/openrouter", "/base44"]]]},
@@ -547,6 +558,58 @@ _POWER = (          # the whole sentence must be one of these. "Please" at the e
 
 _CHAT = re.compile(r"^(?:(?:turn on |start |enter |go into |go to |switch to |begin )?(?:the )?(?:chat|conversation|conversational) mode(?: on)?|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode on)$")
 _INTRO = re.compile(r"^play (?:your|the) intro(?: song| music)?$")
+# Music. "play" with one of these is about something else.
+_NO_MUSIC = re.compile(r"^(?:(?:a |the |another )?(?:games?|chess|cards|hide and seek|tag|catch|fetch|dead|dumb|along|around|nice|fair|ball)\b|with\b|(?:your|his|her|their) (?!songs?\b|music\b))")
+_PLAYLIST = re.compile(r"^(?:play|start) (?:(?:the |my |your )?(?:playlist|play list) (?:called |named )?(.+)|(?:the |my |your )?(.+) (?:playlist|play list))$")
+_PLAY = re.compile(r"^(?:play|put on) (.+)$")
+_WHERE = ((re.compile(r"^(?:the )?(?:radio station|station) (?:called )?(.+)$|^(.+?) (?:on|from) (?:the )?(?:internet )?radio$|^(?:some |a |an |the )?(.+?) (?:internet )?(?:radio station|station)$|^(?:some )?(.+? radio)$"), "radio"),
+          (re.compile(r"^(.+?) (?:on|from) audius$"), "audius"), (re.compile(r"^(.+?) (?:on|from) the internet archive$"), "archive"))
+_ANY_MUSIC = re.compile(r"^(?:(?:some|the|my|your|any|more|a|another) )*(?:music|songs?|something|tunes?)$")
+_MUSIC = (
+    ("next", re.compile(r"^(?:(?:play |go to )?(?:the )?next (?:song|track|one)|skip (?:(?:this|the) )?(?:song|track))$")),
+    ("pause", re.compile(r"^(?:pause|stop|turn off|switch off) (?:the |your |this )?(?:music|song|radio)$")),
+    ("any", re.compile(r"^(?:resume|continue|turn on|switch on|unpause) (?:the |your )?(?:music|song)$")),
+    ("tell", re.compile(r"^(?:what|which) (?:song|music|station) is (?:this|that|playing)$|^what(?:'s| is) (?:playing|this song|that song)(?: now)?$")),
+)
+_LOUDER = re.compile(r"^(?:turn (?:the )?music (up|down)|turn (up|down) the music|(?:make )?(?:the )?music (louder|quieter)|play (?:it )?(louder|quieter))$")
+_MUSIC_AT = re.compile(r"^(?:set |turn )(?:the )?(?:music volume|volume of the music|music) to (\d+) ?(?:%|percent)?$")
+
+
+def _music(core):
+    """A sentence about his music, or None."""
+    if _INTRO.match(core):
+        return {"cmd": "music", "what": "intro"}
+    for what, words in _MUSIC:
+        if words.match(core):
+            return {"cmd": "music", "what": what}
+    m = _LOUDER.match(core)
+    if m:
+        return {"cmd": "music", "what": "volume", "by": 15 if set(m.groups()) & {"up", "louder"} else -15}
+    m = _MUSIC_AT.match(core)
+    if m:
+        return {"cmd": "music", "what": "volume", "to": int(m.group(1))}
+    m = _PLAYLIST.match(core)
+    if m:
+        return {"cmd": "music", "what": "list", "q": m.group(1) or m.group(2)}
+    m = _PLAY.match(core)
+    if m is None or _NO_MUSIC.match(m.group(1)):
+        return None
+    q, where = m.group(1), None
+    if _ANY_MUSIC.match(q):
+        return {"cmd": "music", "what": "any"}
+    for words, src in _WHERE:
+        got = words.match(q)
+        if got:
+            q, where = next(g for g in got.groups() if g), src
+            break
+    kind = re.match(r"^some (?!(?:songs?|music) (?:by|from)\b)(.+)$|^(.+) music$", q)
+    if kind and where is None:          # "some jazz": a kind of music, not the name of a song
+        where = "kind"
+    q = re.sub(r"^(?:(?:some|a|an) )?(?:(?:the )?song (?:called |named )?|(?:songs?|music|something|anything) (?:by|from) )", "", q)
+    q = re.sub(r"^some |(?<=.) (?:music|songs)$", "", q)
+    return {"cmd": "music", "what": "find", "q": q, "in": where} if q and q not in ("radio", "the radio") else {"cmd": "refuse", "why": "Tell me which station or what kind of music, like \"play jazz radio\"."}
+
+
 _LETS = re.compile(r"^(?:%s[, ]+)?let's chat$" % _NAME)         # "let's" is not in what _core() leaves
 _CHAT_OFF = re.compile(r"^(?:(?:the )?(?:chat|conversation|conversational) mode (?:off|over)|(?:turn off|switch off|stop|end|exit|leave|quit) (?:the )?(?:chat|conversation|conversational) mode|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode off)$")
 _SET_CREEP = re.compile(r"^(?:set|change|make) (?:your |the )?(?:(ultra)[- ]?)?creep(?:ing)?(?: (?:mode|speed))?((?: (?:for |when |to )?(?:the )?(?:turns?|turning|forwards?|backwards?|back))?) to (\d+) ?(?:%|percent)?(?: stick)?$")
@@ -583,11 +646,13 @@ def stop_first(text):
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
     "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "creep" (find out how slowly he can turn), "creepset" (set such a speed by hand), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
-    "chat" (talking without his name, with "on"), "music" (his intro song), "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
+    "chat" (talking without his name, with "on"), "music" (with "what": intro, find, list, any, next, pause, tell or volume), "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
     if not text or text.startswith("/"):
         return None
+    if _MUSIC[-1][1].match(_core(text.rstrip(".!? "))):         # a question
+        return {"cmd": "music", "what": "tell"}
     if "?" in text:
         if not _ASK.match(text) or not text.endswith("?"):
             return None
@@ -625,8 +690,9 @@ def parse(text, custom=True):
     for what, words in _POWER:
         if words.match(core):
             return {"cmd": "power", "what": what}
-    if _INTRO.match(core):
-        return {"cmd": "music", "what": "intro"}
+    about = _music(core)
+    if about:
+        return about
     if _CHAT.match(core) or _CHAT_OFF.match(core) or _LETS.match(text):
         return {"cmd": "chat", "on": not _CHAT_OFF.match(core)}
     m = _SET_CREEP.match(core)

@@ -222,7 +222,7 @@ Offline, with Vosk (`speech.py`). Without a USB microphone it is off.
 - After he asked for a name, an answer counts for 10 seconds without the wake word.
 - Voices: Northern from [OpenSLR 83](http://www.openslr.org/83/), Southern, Midlands and Surrey from [VCTK](https://datashare.ed.ac.uk/handle/10283/3443), Alan from Mycroft, which is for private use only.
 
-**Music** (`music.py`), the Music tab: upload songs, add a link that leads straight to the sound, queue, playlists, and one intro song ("Twisty, play your intro song"). The first song fetches ffmpeg, 25 MB. It pauses when he speaks or hears his name, a stop ends it, and it is quieter while he drives by himself. YouTube, Spotify and the like don't let other programs play their music, so their links are refused.
+**Music** (`music.py`), the Music tab: upload songs, add a link that leads straight to the sound, queue, playlists, and one intro song ("Twisty, play your intro song"). **Find music** (`music_find.py`) looks for free music without an account or key: internet radio (radio-browser.info), songs on Audius, and concerts and old recordings of the Internet Archive. Play it, queue it, or keep it: a whole recording becomes a playlist. In words: "play some jazz", "play *song*", "play the playlist *name*", "next song", "pause the music", "turn the music up". He looks among his own first. The first song fetches ffmpeg, 25 MB. It pauses when he speaks or hears his name, a stop ends it, and it is quieter while he drives by himself. YouTube, Spotify and the like don't let other programs play their music, so their links are refused. `python3 test_music_find.py real` asks the real services.
 
 ## People
 
@@ -342,7 +342,7 @@ Those with * are kept by `run.sh autostart on`.
 | Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |
 | Map | `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
 | Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py` |
-| Sound | `speech.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `rest.py` |
+| Sound | `speech.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
 | Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
 | Learning to drive | `drive_recorder.py`, `goals.py`, `reactions.py`, `sim_drives.py` |
 
