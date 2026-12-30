@@ -85,7 +85,7 @@ Who moves the base is decided in the Mega: built-in joystick first, then the Xbo
 
 **Clearing an E-stop:** **Clear E-stop** under Drive, or "Twisty, all clear" or "take control" while no Xbox is connected. The sticks must be centered. Guide on the Xbox latches one and clears any. One that Guide set needs Guide again while an Xbox is connected. "Emergency stop" never clears it, nor does a drive command.
 
-**Wheelbase asleep:** left unused it may go idle. With Mega firmware 12 it is left alone then, and woken when somebody drives or takes control; let the stick go once after that. *Wake wheelbase* is under Settings, *He doesn't respond?*, with the wheelbase log.
+**Wheelbase asleep:** left unused it may go idle. With Mega firmware 12 it is left alone then, and woken when somebody drives or takes control; let the stick go once after that. *Wake wheelbase* is under Settings, Driving and arms, *Wheelbase doesn't respond?*, with the wheelbase log.
 
 **Xbox controller:** the ESP32 is paired with one controller and connects to no other. To pair another, hold View and Menu on the present one for 5 seconds, then the pair button on the new one. If the present one is lost, plug the ESP32 into the TX1 and press *Pair a different controller* (Settings, Xbox controller).
 
