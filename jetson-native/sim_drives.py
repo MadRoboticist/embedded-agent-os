@@ -53,6 +53,27 @@ def _cast(eye, ways, things):
     return far
 
 
+def _seen(p, q, ok):
+    import numpy as np
+    p, q = p[ok], q[ok]
+    every, out = 360 // goals.SCAN, np.zeros(goals.SCAN)
+    k, d = (((np.degrees(np.arctan2(p, q)) + every / 2.0) % 360) // every).astype(int), np.round(100 * np.hypot(p, q))
+    for i, v in zip(k, d):
+        if not out[i] or v < out[i]:
+            out[i] = v
+    return out
+
+
+def deep(things, pose, rnd):
+    """The same of the depth camera on his head, which looks ahead and not so far."""
+    import numpy as np
+    a = np.radians(np.arange(-38, 38, 3) + rnd.uniform(0, 3))
+    x, y, h = pose
+    eye = x + 0.3 * math.sin(h), y + 0.3 * math.cos(h)
+    far = _cast(eye, a + h, things) * rnd.uniform(0.98, 1.02)
+    return _seen(far * np.sin(a), far * np.cos(a) + 0.3, (far > 0.3) & (far < 4.0))
+
+
 def scan(things, pose, rnd):
     """What drive_recorder.py keeps of a turn of the scanner: the nearest in each tenth of a right angle or so, in cm from his axle, 0 for nothing."""
     import numpy as np
@@ -62,13 +83,7 @@ def scan(things, pose, rnd):
     eye = x + SITS["ahead"] * math.sin(h), y + SITS["ahead"] * math.cos(h)
     far = _cast(eye, a + h, things) * rnd.uniform(0.99, 1.01)
     ok = ~post & (far < lidar.FAR_M)
-    p, q = far[ok] * np.sin(a[ok]), far[ok] * np.cos(a[ok]) + SITS["ahead"]
-    every, out = 360 // goals.SCAN, np.zeros(goals.SCAN)
-    k, d = (((np.degrees(np.arctan2(p, q)) + every / 2.0) % 360) // every).astype(int), np.round(100 * np.hypot(p, q))
-    for i, v in zip(k, d):
-        if not out[i] or v < out[i]:
-            out[i] = v
-    return out
+    return _seen(far * np.sin(a), far * np.cos(a) + SITS["ahead"], ok)
 
 
 def chair(rnd):
@@ -108,20 +123,18 @@ def drive(rnd, his=None, seconds=40.0, sloppy=0.08):
         me = planner.corners(x, y, h, *shape)
         if any(planner.overlap(me, planner.corners(t["x"], t["y"], t["turn"], t["l"] / 2, t["l"] / 2, t["w"] / 2)) for t in things):
             break                               # that is no example. What led there goes, too
-    n, out = int(goals.GOAL_S / DT), dict((k, []) for k in ("place", "dial", "stick", "scan", "spin", "t"))
+    n, out = int(max(goals.AHEAD_S) / DT), []
     for i in range(0, len(log) - 2 * n, int(goals.EVERY_S / DT)):
         x, y, h = log[i][:3]
-        dx, dy = log[i + n][0] - x, log[i + n][1] - y
-        out["place"].append((dx * math.cos(h) - dy * math.sin(h), dx * math.sin(h) + dy * math.cos(h), planner.turned(log[i + n][2] - h)))
-        out["dial"].append(dial)
-        out["stick"].append(np.mean([q[3:5] for q in log[i:i + 10]], 0))
-        out["scan"].append(scan(things, (x, y, h), rnd))
-        out["spin"].append(math.degrees(log[i][5]))
-        out["t"].append(i * DT)
-    if not out["t"]:
-        return None
-    out["look"] = np.full((len(out["t"]), goals.reactions.SIZE), np.nan)
-    return dict((k, np.array(v, np.float32)) for k, v in out.items())
+        row = {"scan": scan(things, (x, y, h), rnd).tolist(), "deep": deep(things, (x, y, h), rnd).tolist(), "spin": math.degrees(log[i][5]), "rolls": float(abs(log[i][3]) + abs(log[i][4]) > 0.05), "t": i * DT}
+        stick = np.mean([q[3:5] for q in log[i:i + 10]], 0)
+        for secs in goals.AHEAD_S:
+            to = log[i + int(secs / DT)]
+            dx, dy = to[0] - x, to[1] - y
+            there = dx * math.cos(h) - dy * math.sin(h), dx * math.sin(h) + dy * math.cos(h), planner.turned(to[2] - h)
+            if goals.tells(there, stick if np.hypot(*stick) >= goals.MOVES else None):
+                out.append(dict(goals.moment(row, there, secs, {}), dial=dial, stick=stick, row=i))
+    return goals.grids(out) if out else None
 
 
 def drives(n, seed=0, stop=lambda: False, his=None):

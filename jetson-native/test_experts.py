@@ -223,6 +223,51 @@ lora_trainer.wait_for_job(j["job_id"], 30)
 h = lora_trainer.history()[0]
 check("as a job in the results", h["kind"] == "router_train" and h["outcome"] == "trained" and "right now" in h["text"], h)
 
+# ---- the list on the page: every index, whatever is wrong with one of them
+import threading
+import time
+import study_log
+weight_index.create_index("welding", description="Welding", auto_created=True)
+weight_index.log_example("welding", {"type": "good", "prompt": "What is MIG?", "response": "A way of welding", "ideal_reply": "A way of welding"})
+rows = dict((x["id"], x) for x in experts.results()["rows"])
+check("all of them are there, also those without lessons", set(e["id"] for e in weight_index.list_indices()) <= set(rows) and "router" in rows, sorted(rows))
+check("whether it has weights of its own", rows["router"]["weights"]["at"] > 0 and rows["welding"]["weights"] is None and rows["welding"]["lessons"] == 1, rows["welding"])
+real_hours = experts.hours
+experts.hours = lambda i, *a: 1 / 0 if i == "welding" else real_hours(i, *a)
+rows = experts.results()["rows"]
+check("trouble with one doesn't hide the rest", [x["id"] for x in rows if x.get("error")] == ["welding"] and len(rows) > 3, rows)
+experts.hours = real_hours
+first = experts.shown()
+end = time.time() + 20
+while experts.shown().get("busy") and time.time() < end:
+    time.sleep(.05)
+check("the page gets an answer at once, and the list when it is ready", first.get("busy") and len(experts.shown()["rows"]) > 3, first)
+
+# ---- a person starts one over, or deletes it
+exec_, seen_ = lora_trainer.current_lora, []
+path = lora_trainer.lora_path_for("welding")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+for f in (path, path + ".bak"):
+    open(f, "wb").write(b"GGUFx")
+study_log.kept(study_log.ran("welding", [{"prompt": "a", "reply": "b"}], 3600))
+experts._change("welding", hours=7, strikes=2, proven=1)
+check("its hours count", experts.hours("welding")[0] == 1.0, experts.hours("welding"))
+r = experts.start_over("welding")
+check("reset: no weights, no hours, the same lessons", r["ok"] and not lora_trainer.current_lora("welding") and not os.path.exists(path + ".bak") and experts.hours("welding")[0] == 0 and experts._of("welding") == {"hours": 7}
+      and len(weight_index.load_examples("welding")) == 1, (r, experts._of("welding")))
+check("the old weights are still on the SSD", any("welding" in f and "off" in f for _, _, fs in os.walk(W) for f in fs))
+r = experts.start_over("welding", True)
+check("deleted: gone, and its lessons are not used", r["ok"] and weight_index.get_index("welding") is None and not weight_index.load_examples("welding"), r)
+r = experts.start_over("general", True)
+check("one that he needs stays, but empty", r["ok"] and weight_index.get_index("general") is not None and not weight_index.load_examples("general"), r)
+check("driving and the router can't be deleted, nor what isn't there", not experts.start_over("driving", True)["ok"] and not experts.start_over("router", True)["ok"] and not experts.start_over("nonsense")["ok"])
+check("the router can be reset", experts.start_over("router")["ok"] and not lora_trainer.current_lora("router"))
+
+# ---- he runs for months
+for i in range(100):
+    lora_trainer.new_job("general", "x").update(state="done", finished_ts=time.time() - 7200 + i)
+check("finished jobs don't pile up in memory", len(lora_trainer._JOBS) <= lora_trainer.KEEP_JOBS + 3, len(lora_trainer._JOBS))
+
 # ---- what is remembered on the SSD
 F = os.path.join(lora_trainer.TRAIN_DIR, "frozen")
 for i in range(5):

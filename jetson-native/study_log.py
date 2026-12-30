@@ -129,6 +129,11 @@ def taken_back(index_id):
     experts.taken_back(index_id)
 
 
+def forget(index_id):
+    """Its weights were set aside: none of its trainings is in use any more."""
+    _append({"forget": index_id})
+
+
 def runs():
     """All runs, oldest first, each with "kept"."""
     with _LOCK:
@@ -148,6 +153,11 @@ def runs():
                         elif "kept" in r and r["kept"] in by:
                             by[r["kept"]]["kept"] = True
                             last[by[r["kept"]]["index"]] = by[r["kept"]]
+                        elif "forget" in r:
+                            last.pop(r["forget"], None)
+                            for x in out:
+                                if x["index"] == r["forget"]:
+                                    x["kept"] = False
                         elif "back" in r and r["back"] in last:
                             last.pop(r["back"]).update(kept=False, back=True)
                     except (ValueError, KeyError, TypeError):

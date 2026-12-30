@@ -108,13 +108,15 @@ def _moments():
     if rec is None:
         return [], 0
     _, tests = rec._split([])
-    out = [{"id": _id([os.path.join(os.path.basename(os.path.dirname(f)), os.path.basename(f)) for f in frames]), "q": "Which way?", "a": drive_recorder.kind(reply), "frames": list(frames)}
-           for frames, reply in tests]
+    out = [{"id": _id([os.path.join(os.path.basename(os.path.dirname(f)), os.path.basename(f)) for f in frames]), "q": "Which way?", "ask": prompt, "a": drive_recorder.kind(reply), "frames": list(frames)}
+           for frames, reply, prompt in tests]
     return (out if len(set(o["a"] for o in out)) > 1 else []), len(out)
 
 
 def _there(item):
     """Drives and pictures can be deleted. Then they are not asked about any more."""
+    if item.get("frames") and not item.get("ask"):
+        return False                    # from when he wasn't told where to
     return all(os.path.isfile(f) for f in item.get("frames") or ([item["path"]] if item.get("path") else []))
 
 
@@ -168,7 +170,7 @@ def answer(part, item, trained):
         for f in item["frames"]:
             with open(f, "rb") as h:
                 jpegs.append(h.read())
-        said = drive_recorder.ask(jpegs, trained)
+        said = drive_recorder.ask(jpegs, trained, item["ask"])
         return said, drive_recorder.near(drive_recorder.kind(said), item["a"])
     if part == "choosing":
         catalog = "\n".join(line for i, line in agent_router.catalog_lines() if i in SKILLS)

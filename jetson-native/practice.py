@@ -116,6 +116,14 @@ def trained(index_id, pairs):
         _note(index_id, pairs, 1)
 
 
+def forget(index_id):
+    """He starts this one again: how well he knew each lesson says nothing any more."""
+    with _LOCK:
+        if _state().pop(index_id, None) is not None:
+            _save()
+        _WAIT.pop(index_id, None)
+
+
 def _mean(v):
     v = [x for x in v if x is not None]
     return sum(v) / len(v) if v else None

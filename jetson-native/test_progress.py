@@ -40,7 +40,7 @@ rows = study_log.summary()["rows"]
 check("what the results still know is the start", rows == [["seeing", "Things, from web pictures", "chair", 3600.0, 3600.0]] and study_log.summary()["about"], rows)
 a = study_log.ran("vision_scene", [{"prompt": idle_learning.NAME_IT, "reply": "This is a cup.", "topic": "cup"}] * 3 + [{"prompt": "What do you see?", "reply": "A desk.", "source": "camera_set"}], 400)
 study_log.kept(a)
-study_log.ran("driving", [{"prompt": drive_recorder.PROMPT, "reply": "turn left, speed 5"}, {"prompt": drive_recorder.WHAT, "reply": "Stuck on the rug"}], 100)
+study_log.ran("driving", [{"prompt": "x " + drive_recorder.GETS_THERE, "reply": "turn left, speed 5"}, {"prompt": drive_recorder.WHAT, "reply": "Stuck on the rug"}], 100)
 got = dict(((r[0], r[1], r[2]), r[3:]) for r in study_log.summary(7)["rows"])
 check("shared out over the lessons", got[("seeing", "Things, from web pictures", "cup")] == [300.0, 300.0] and got[("seeing", "His own pictures", "What do you see?")] == [100.0, 100.0], got)
 check("drives: moves and what is happening, and not kept", got[("driving", "Which way to move", "turn left")] == [50.0, 0.0] and got[("driving", "What is happening", "Stuck on the rug")] == [50.0, 0.0], got)
@@ -151,11 +151,11 @@ check("a deleted picture leaves the exam, the rest is still compared", s["n"] ==
 
 class Rec(object):
     def _split(self, sessions):
-        return [], [([os.path.join(P, "%d.jpg" % (i % 3)), os.path.join(P, "%d.jpg" % i)], "turn left, speed 5" if i % 2 else "drive forward, speed 5") for i in range(9) if i != 3]
+        return [], [([os.path.join(P, "%d.jpg" % (i % 3)), os.path.join(P, "%d.jpg" % i)], "turn left, speed 5" if i % 2 else "drive forward, speed 5", "to there") for i in range(9) if i != 3]
 
 
 drive_recorder.RECORDER = Rec()
-drive_recorder.ask = lambda jpegs, adapter=True: "drive forward, speed 3"
+drive_recorder.ask = lambda jpegs, adapter=True, prompt="": "drive forward, speed 3"
 exam.run(job, soon=True)
 d = dict((p["id"], p) for p in exam.results()["parts"])["driving"]
 check("driving: the move counts, not the speed", d["right"] == 5 == d["always"] and d["n"] == 8, (d["right"], d["always"], d["n"]))

@@ -144,9 +144,9 @@ def _lessons(index_id):
     return lora_trainer.training_pairs(index_id, limit=100000)
 
 
-def aside(index_id):
-    """The lessons to look at while he trains, or [] if the index has too few to spare any."""
-    got = _lessons(index_id)
+def aside(index_id, got=None):
+    """The lessons to look at while he trains, or [] if the index has too few to spare any. got: all its lessons, if they are at hand."""
+    got = _lessons(index_id) if got is None else got
     if len(got) < LEAST:
         return []
     out, seen = [], set()
@@ -302,22 +302,128 @@ def router_left():
 
 # ------------------------------------------------------------------------ results
 
+def _row(e, known):
+    """One index for the page."""
+    i = e.get("id")
+    s, k, got = _of(i), known.get(i), _lessons(i)
+    n, runs, g = len(got), s.get("runs") or [], s.get("grade") if i == "router" else None
+    share = sum(v[0] for v in g["by"].values()) / float(max(1, sum(v[1] for v in g["by"].values()))) if g else k["known"] / float(k["lessons"]) if k else None
+    state = "full" if n and s.get("rest") is not None and n - s["rest"] < NEW_LESSONS else "new" if not runs and not g else "careful" if s.get("strikes") else "expert" if share is not None and share >= 0.9 else "learning"
+    watched = [r for r in runs if r.get("aside") and None not in r["aside"][:2]]
+    file = lora_trainer.current_lora(i)
+    name = "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:]
+    return {"id": i, "name": name, "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
+            "stays": weight_index.is_protected_index(e), "weights": {"at": int(os.path.getmtime(file)), "mb": round(os.path.getsize(file) / 1048576.0, 1)} if file else None,
+            "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
+            "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
+            "grade": {"by": [[study_log._name(t)[:1].upper() + study_log._name(t)[1:]] + v for t, v in sorted(g["by"].items())], "tests": g["tests"], "left": g["left"]} if g else None}
+
+
 def results():
+    """Every index, those with lessons first. Takes seconds on the TX1, so the page asks for shown()."""
     import practice
     known = dict((r["index"], r) for r in practice.status()["indexes"])
     rows = []
-    for e in [{"id": "router"}] + [e for e in weight_index.list_indices() if e.get("id") != "router"]:
-        i = e.get("id")
-        n = len(_lessons(i)) if i else 0
-        if not n:
-            continue
-        s, k = _of(i), known.get(i)
-        runs, g = s.get("runs") or [], s.get("grade") if i == "router" else None
-        share = sum(v[0] for v in g["by"].values()) / float(max(1, sum(v[1] for v in g["by"].values()))) if g else k["known"] / float(k["lessons"]) if k else None
-        state = "full" if s.get("rest") is not None and n - s["rest"] < NEW_LESSONS else "new" if not runs and not g else "careful" if s.get("strikes") else "expert" if share is not None and share >= 0.9 else "learning"
-        watched = [r for r in runs if r.get("aside")]
-        rows.append({"id": i, "name": "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:], "lessons": n, "aside": len(aside(i)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
-                     "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
-                     "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
-                     "grade": {"by": [[study_log._name(t)[:1].upper() + study_log._name(t)[1:]] + v for t, v in sorted(g["by"].items())], "tests": g["tests"], "left": g["left"]} if g else None})
-    return {"ok": True, "rows": rows}
+    for e in [{"id": "router"}] + [e for e in weight_index.list_indices() if e.get("id") not in ("router", None)]:
+        try:
+            rows.append(_row(e, known))
+        except Exception as x:                  # something odd about one of them must not hide the others
+            print("[experts] %s: %r" % (e.get("id"), x))
+            rows.append({"id": e.get("id"), "name": study_log._name(e.get("id")), "error": "%s: %s" % (type(x).__name__, str(x)[:160])})
+    return {"ok": True, "rows": sorted(rows, key=lambda r: not r.get("error") and not r.get("lessons") and not r.get("weights"))}
+
+
+_SHOWN = {"mark": None, "res": None, "busy": False}
+
+
+def _mark():
+    """Changes when there is something else to show."""
+    import practice
+    out = []
+    for f in (_path(), study_log.path(), practice.PATH, weight_index.INDEX_FILE, weight_index.DATASETS_DIR, weight_index.ADAPTERS_DIR):
+        try:
+            st = os.stat(f)
+            out.append((st.st_mtime, st.st_size))
+        except OSError:
+            out.append(None)
+    try:
+        out += [(n, os.path.getsize(os.path.join(weight_index.DATASETS_DIR, n))) for n in sorted(os.listdir(weight_index.DATASETS_DIR))]
+    except OSError:
+        pass
+    return out
+
+
+def shown():
+    """results() for the page, at once: worked out beside everything else, by one thread however often it is asked for. "busy" while
+    there is nothing to show yet."""
+    mark = _mark()
+    with _LOCK:
+        begin = not _SHOWN["busy"] and mark != _SHOWN["mark"]
+        if begin:
+            _SHOWN["busy"] = True
+
+    def work():
+        try:
+            res = results()
+        except Exception as x:
+            print("[experts] %r" % x)
+            res = {"ok": False, "error": "The list of his weights can't be made: %s: %s" % (type(x).__name__, str(x)[:160])}
+        _SHOWN.update(res=res, mark=mark, busy=False)
+    if begin:
+        threading.Thread(target=work, name="skills", daemon=True).start()
+    return _SHOWN["res"] or {"ok": True, "rows": [], "busy": True}
+
+
+def forget(index_id):
+    """He starts this skill again from nothing. How long it may learn was set by a person, so that stays."""
+    with _LOCK:
+        data = _read()
+        had = data.pop(index_id, None) or {}
+        if had.get("hours") is not None:
+            data[index_id] = {"hours": had["hours"]}
+        os.makedirs(lora_trainer.TRAIN_DIR, exist_ok=True)
+        with open(_path() + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(_path() + ".tmp", _path())
+
+
+def start_over(index_id, delete=False):
+    """A person resets an index: its weights are set aside and he learns again from the same lessons. delete: the lessons go as well, and so does the index
+    itself unless his software needs one of that name. The files stay on the SSD, renamed to end in .off: some of these answers were paid for."""
+    import drive_recorder
+    import practice
+    e = weight_index.get_index(index_id)
+    i = (e or {}).get("id") or ("router" if index_id == "router" else None)
+    if not i:
+        return {"ok": False, "error": "There is no such index."}
+    if any(j.get("index") == i and j.get("state") == "running" for j in lora_trainer.active_jobs()):
+        return {"ok": False, "error": "He is training on that now. Cancel that training first."}
+    if i == drive_recorder.INDEX:
+        if delete:
+            return {"ok": False, "error": "What he learns driving from are your drives. Delete those one by one, or reset this."}
+        return drive_recorder.RECORDER.reset() if drive_recorder.RECORDER else {"ok": False, "error": "The recorder is not running."}
+    if delete and i == "router":
+        return {"ok": False, "error": "He needs this one to choose between the others. It can be reset."}
+    mark = time.strftime("%Y%m%d-%H%M%S")
+    lora_trainer.set_aside_lora(i)
+    old = lora_trainer.lora_path_for(i) + ".bak"
+    if os.path.isfile(old):                     # or a later step back would bring them in again
+        os.replace(old, "%s.%s.off" % (old, mark))
+    study_log.forget(i)
+    forget(i)
+    practice.forget(i)
+    if delete:
+        for j in lora_trainer.scheduler_snapshot()[1]:
+            if j.get("index") == i:
+                lora_trainer.remove_job(j["job_id"], "Its index was deleted")
+        with weight_index._LOCK:
+            path = weight_index._examples_path(weight_index._slug(i))
+            if os.path.exists(path):
+                os.replace(path, "%s.%s.off" % (path, mark))
+            if not weight_index.is_protected_index(e):
+                data = weight_index._read()
+                data["adapters"] = [a for a in data["adapters"] if a.get("id") != i]
+                if data.get("active") == i:
+                    data["active"] = "general"
+                weight_index._write(data)
+    return {"ok": True}

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Which stick gets him there? A small model that learns from every moment of his drives in seconds.
+Which stick gets him there? A small model that learns from every moment of his drives in seconds, with every sensor he has.
 
-A lesson is: from here he was to get to that place GOAL_S later, so how was the stick pushed in the next second? The place is where he
-really was then. That is the truth, and it takes away what no picture can tell: where the person wanted to go. Without it, left and right
-around a thing are both good answers, and to learn from that is to learn nothing.
+A lesson is: from here he was to get to that place AHEAD_S seconds later, so how was the stick pushed in the next second? The place is where
+he really was then. That is the truth, and it takes away what no picture can tell: where the person wanted to go. Without it, left and right
+around a thing are both good answers, and to learn from that is to learn nothing. The lessons of the big model ask the same (drive_recorder.py).
 
-How far he got is measured by the pictures of the drive (eyes.py), and how he turned by the motion sensor where it was recorded.
-Never by what the wheels were told: then the question would hold its answer. Where it can't be seen, there is no lesson.
+Where he was is in the recording, as his laser scanner, depth camera, cameras and motion sensor measured it together ("odo" in the log). Drives
+from before that are measured by their pictures (eyes.py). What only the wheels say about it is no truth, and is left out.
 
-He looks at the place, the speed setting, the camera, the laser scanner and the motion sensor. While he learns, each of these but the
-place and the setting is taken away now and then, so that he can still drive when one fails. The tests say how well he does without each.
+What he goes by: the front, floor and back camera, the laser scanner, the depth camera and the motion sensor. Any may be missing in a drive, and
+while he learns each is taken away now and then, so he learns to do without it.
 
 It has to do better than two others on drives that it never saw: always the same stick, and plain arithmetic, which steers to the place in
 an arc and knows of nothing in the way. Drives from made-up rooms (sim_drives.py) are offered to him as well. Real drives alone decide whether
@@ -28,15 +28,17 @@ import simulator
 
 DIR = os.path.join(reactions.DIR, "goals")
 RESULT = os.path.join(DIR, "result.json")
-FORMAT = 1
-GOAL_S = 3.0
+FORMAT = 2
+AHEAD_S = (3.0, 1.5)     # short drives teach something, too
 EVERY_S = 0.5           # one lesson for each half second
 LONGEST_S = 0.45        # between two rows; a longer gap and what happened isn't known
 SEES = 32               # numbers that are left of a picture
-PLACE, SCAN = 7, 36
-KINDS = (("camera", SEES), ("scanner", SCAN), ("motion sensor", 1))      # each with one number more: whether it is there
+PLACE, SCAN = 8, 36
+LOOKS = ("front", "floor", "back")
+KINDS = (("front camera", "front", SEES), ("floor camera", "floor", SEES), ("back camera", "back", SEES), ("laser scanner", "scan", SCAN), ("depth camera", "deep", SCAN),
+         ("motion sensor", "spin", 2))         # each with one number more: whether it is there
 AWAY = 0.3              # how often each is taken away while he learns
-HIDDEN, STEPS, BATCH = 48, 700, 256
+HIDDEN, STEPS, MOST_STEPS, BATCH = 48, 700, 4000, 256
 HOLD = (1e-4, 1e-3, 1e-2)
 FOLDS = 3
 SHARES = (0.0, 0.5, 0.85)               # of what he learns from may be made up, see sim_drives.py
@@ -44,6 +46,7 @@ MADE_UP = 60            # drives
 LEAST, LEAST_TESTS = 120, 20            # lessons, to begin; and moments of test drives
 RUN_S = 5.0             # moments of a drive this close together are one piece of evidence
 MOVES = 0.15            # of the stick: less is standing
+STANDS_M, STANDS_RAD = 0.15, 0.2        # farther than this he went somewhere
 CLOSE = 0.2             # so far from where the person pushed it is as good as the same
 
 
@@ -79,6 +82,61 @@ def steps(path, rows, stop=lambda: False, rest=0.0):
     return out
 
 
+def _by_odo(rows):
+    """The same from where his sensors said he was. None where only the wheels told it: that he went as far as he was told is no truth."""
+    out = []
+    for a, b in zip(rows, rows[1:]):
+        p, q = a.get("odo"), b.get("odo")
+        if not p or not q or b["t"] - a["t"] > LONGEST_S:
+            out.append(None)
+            continue
+        saw = b.get("saw") or ""
+        told = [max(abs(r.get(k) or 0) for r in (a, b)) >= 10 for k in ("x", "y")]
+        dx, dy, turn = q[0] - p[0], q[1] - p[1], q[2] - p[2]
+        turn = (turn + math.pi) % (2 * math.pi) - math.pi
+        h = p[2] + turn / 2
+        out.append(None if told[0] and "w" not in saw or told[1] and "t" not in saw else (dx * math.sin(h) + dy * math.cos(h), turn))
+    return out
+
+
+def went(path, rows, stop=lambda: False, rest=0.0, measure=True):
+    """steps(), from the recording or measured once by the pictures. None: stopped, or not measured yet and measure is off."""
+    if any(r.get("odo") for r in rows):
+        return _by_odo(rows)
+    keep, mark = os.path.join(path, "went.json"), "%s %d" % (_mount(), len(rows))
+    try:
+        with open(keep) as f:
+            got = json.load(f)
+        if got["stamp"] == mark:
+            return [s and tuple(s) for s in got["went"]]
+    except (OSError, IOError, ValueError, KeyError, TypeError):
+        pass
+    if not measure:
+        return None
+    try:
+        out = steps(path, rows, stop, rest) if len(rows) > 5 else []
+    except ImportError:                         # no OpenCV here
+        return None
+    if out is not None:
+        with open(keep + ".tmp", "w") as f:
+            json.dump({"stamp": mark, "went": [s and [round(float(v), 5) for v in s] for s in out]}, f)
+        os.replace(keep + ".tmp", keep)
+    return out
+
+
+def ahead(rows, moves, i, secs):
+    """Where he was so many seconds after row i, or None if that isn't known. moves: by went()."""
+    for end in range(i, len(rows)):
+        if rows[end]["t"] >= rows[i]["t"] + secs - 0.01:
+            return place(moves, i, end)
+    return None
+
+
+def tells(there, stick):
+    """Whether the stick of the next second has to do with that place. Who waits first and then goes there teaches nothing."""
+    return stick is not None or math.hypot(there[0], there[1]) < STANDS_M and abs(there[2]) < STANDS_RAD
+
+
 def place(went, a, b):
     """(right, forward, turn) of him at row b, as seen from where he was at row a, or None."""
     x = y = h = 0.0
@@ -95,9 +153,61 @@ def _mount():
     return "%d %s" % (FORMAT, " ".join("%.3f" % float(m.get(k) or 0.0) for k in ("camera", "tilt", "fov", "ahead", "side", "yaw")))
 
 
+def moment(row, there, secs, looks):
+    """One moment as Model wants it, in lists of one. looks: {"front", "floor", "back": what reactions.look() made of it, or None}"""
+    import numpy as np
+    grid = lambda v: v if v and len(v) == SCAN else [np.nan] * SCAN
+    out = {"place": there, "secs": secs, "dial": simulator.pace(row.get("dial") or 0), "scan": grid(row.get("scan")), "deep": grid(row.get("deep")),
+           "spin": np.nan if row.get("spin") is None else row["spin"], "rolls": np.nan if row.get("rolls") is None else row["rolls"], "t": row["t"]}
+    for k in LOOKS:
+        out[k] = np.full(reactions.SIZE, np.nan, np.float32) if looks.get(k) is None else looks[k]
+    return out
+
+
+SHAPE = {"place": (-1, 3), "stick": (-1, 2), "scan": (-1, SCAN), "deep": (-1, SCAN), "front": (-1, reactions.SIZE), "floor": (-1, reactions.SIZE), "back": (-1, reactions.SIZE)}
+PARTS = ("place", "secs", "dial", "stick", "front", "floor", "back", "scan", "deep", "spin", "rolls", "t", "row")
+
+
+def at(path, picture, prompt):
+    """The moment with this picture number, as Model wants it, for the time that the question names. None if it isn't known where he went."""
+    import re
+    import drive_recorder as dr
+    m = re.search(r"in ([\d.]+) seconds:", prompt)
+    rows = dr.read_log(path) if m else []
+    moves = went(path, rows, measure=False) if rows else None
+    for i, r in enumerate(rows if moves else ()):
+        if max([f[:5] for f in [dr.shot(rows, i, k) for k in LOOKS] if f] or [""]) == picture:
+            there = ahead(rows, moves, i, float(m.group(1)))
+            return there and grids([moment(r, there, float(m.group(1)), looks(path, rows, i))])
+    return None
+
+
+def grids(many):
+    """Many of moment() as one."""
+    import numpy as np
+    return dict((k, np.array([m[k] for m in many if k in m], np.float32).reshape(SHAPE.get(k, (-1,)))) for k in (PARTS if not many else [q for q in PARTS if q in many[0]]))
+
+
+def looks(path, rows, i):
+    """What each camera showed at that row, and what had changed in the second before."""
+    import drive_recorder as dr
+    out = {}
+    for k in LOOKS:
+        now = dr.shot(rows, i, k)
+        if not now:
+            continue
+        first = min((j for j in range(max(0, i - 8), i + 1) if dr.shots(rows[j]).get(k)), key=lambda j: abs(rows[i]["t"] - rows[j]["t"] - 1.0), default=i)
+        try:
+            out[k] = reactions.look(reactions._read([os.path.join(path, f) for f in (dr.shots(rows[first]).get(k) or now, now)]))
+        except (OSError, IOError):
+            pass
+    return out
+
+
 def lessons(path, stop=lambda: False, rest=0.0):
-    """What one drive teaches: {"place": n x 3, "dial": n, "stick": n x 2, "look": n x reactions.SIZE, "scan": n x 36, "spin": n, "t": n},
-    nan where something wasn't there. Remembered on the SSD, and measured again when it is known better how his camera sits. None: stopped."""
+    """What one drive teaches: {"place": n x 3, "secs", "dial", "stick": n x 2, "front", "floor", "back": n x reactions.SIZE, "scan", "deep": n x 36,
+    "spin", "rolls", "t", "row": which row of the log}, nan where something wasn't there. Remembered on the SSD, and measured again when it is
+    known better how his camera sits. None: stopped."""
     import numpy as np
     import drive_recorder as dr
     keep = os.path.join(DIR, os.path.basename(path) + ".npz")
@@ -108,45 +218,31 @@ def lessons(path, stop=lambda: False, rest=0.0):
                 return dict((k, z[k]) for k in z.files if k != "stamp")
     except (OSError, IOError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
         pass
-    out = dict((k, []) for k in ("place", "dial", "stick", "look", "scan", "spin", "t"))
-    data = dr.read_labels(path)
+    data, out, last = dr.read_labels(path), [], -99.0
     rows = [] if data["stuck"] else dr.read_log(path)
-    went = steps(path, rows, stop, rest) if len(rows) > 5 else []
-    if went is None:
+    moves = went(path, rows, stop, rest)
+    if moves is None:
         return None
-    frames = [r for r in rows if r.get("frame")]
-    bumps = [r["t"] for l in data["labels"] if l["frame"] and reactions.SHOCK.search(l["text"]) and not reactions.NOT.search(l["text"]) for r in frames if r["frame"] == l["frame"]]
-    last, end = -99.0, 0
+    bumps = [r["t"] for l in data["labels"] if l["frame"] and reactions.SHOCK.search(l["text"]) and not reactions.NOT.search(l["text"]) for r in rows if dr.picture(r) == l["frame"]]
     for i, r in enumerate(rows):
         if stop():
             return None
-        if not r.get("frame") or r["t"] - last < EVERY_S or any(-0.5 < b - r["t"] < GOAL_S for b in bumps):      # that way was no good example
+        if not dr.picture(r) or r["t"] - last < EVERY_S:
             continue
-        while end < len(rows) and rows[end]["t"] < r["t"] + GOAL_S - 0.01:
-            end += 1
-        if end >= len(rows):
-            break
-        there = place(went, i, end)
         now = rows[i:i + 12]
-        s, words = dr.main_stick(now, r["t"]), dr.main_move(now, r["t"]) or ""
-        if there is None or s is None and words != "wait":
-            continue                            # not seen, or he only moved his arms
-        seen = dr.views(rows[max(0, i - 12):i + 1], r["t"])
-        try:
-            v = reactions.look(reactions._read([os.path.join(path, q["frame"]) for q in seen])) if seen else None
-        except (OSError, IOError):
-            v = None
-        scan = r.get("scan")
-        out["place"].append(there)
-        out["dial"].append(simulator.pace(r.get("dial") or 0))
-        out["stick"].append(s or (0.0, 0.0))
-        out["look"].append(np.full(reactions.SIZE, np.nan, np.float32) if v is None else v)
-        out["scan"].append(scan if scan and len(scan) == SCAN else [np.nan] * SCAN)
-        out["spin"].append(np.nan if r.get("spin") is None else r["spin"])
-        out["t"].append(r["t"])
-        last = r["t"]
-    shape = {"place": (-1, 3), "stick": (-1, 2), "look": (-1, reactions.SIZE), "scan": (-1, SCAN)}
-    out = dict((k, np.array(v, np.float32).reshape(shape.get(k, (-1,)))) for k, v in out.items())
+        s, words, seen = dr.main_stick(now, r["t"]), dr.main_move(now, r["t"]) or "", None
+        if s is None and words != "wait":
+            continue                            # he only moved his arms
+        for secs in AHEAD_S:
+            there = None if any(-0.5 < b - r["t"] < secs for b in bumps) else ahead(rows, moves, i, secs)      # that way was no good example
+            if there is None or not tells(there, s):
+                continue
+            seen = looks(path, rows, i) if seen is None else seen
+            out.append(dict(moment(r, there, secs, seen), stick=s or (0.0, 0.0), row=i))
+            last = r["t"]
+        if rest and seen:
+            time.sleep(0.02 * rest)
+    out = grids(out)
     if not os.path.isdir(DIR):
         os.makedirs(DIR)
     with open(keep + ".tmp", "wb") as h:
@@ -164,16 +260,21 @@ def join(many):
     return out
 
 
+def moments(d):
+    """How many there are. One counts once, though it teaches two ways."""
+    return len(set(zip(d["of"].tolist(), [round(float(t), 2) for t in d["t"]]))) if len(d["t"]) else 0
+
+
 # ------------------------------------------------------------- the others that he has to beat
 
-def arithmetic(place, dial):
+def arithmetic(place, dial, secs):
     """The stick that leads there in an arc, by the speeds that are set for him."""
     import numpy as np
     r, f, h = place[:, 0], place[:, 1], place[:, 2]
     far, dial = np.hypot(r, f), np.maximum(dial, 0.05)
     way = np.where(f < 0, -1.0, 1.0)
     turn = np.where(far > 0.25, 2 * np.arctan2(r * way, np.abs(f) + 1e-6) * way, h)      # in an arc he ends up turned by twice that angle
-    out = np.stack([way * far * (far > 0.1) / (GOAL_S * simulator.size("speed") * dial), turn / (GOAL_S * math.radians(simulator.size("turn")) * dial)], 1)
+    out = np.stack([way * far * (far > 0.1) / (secs * simulator.size("speed") * dial), turn / (secs * math.radians(simulator.size("turn")) * dial)], 1)
     return out / np.maximum(1.0, np.abs(out).max(1))[:, None]
 
 
@@ -182,15 +283,15 @@ def arithmetic(place, dial):
 def _known(d):
     """What is there: n x 3, for KINDS."""
     import numpy as np
-    return np.stack([~np.isnan(d["look"][:, 0]), ~np.isnan(d["scan"][:, 0]), ~np.isnan(d["spin"])], 1)
+    return np.stack([~np.isnan(d[key].reshape(len(d["t"]), -1)[:, 0]) for _, key, _ in KINDS], 1)
 
 
-def _where(place, dial):
+def _where(place, dial, secs):
     import numpy as np
     r, f, h = place[:, 0], place[:, 1], place[:, 2]
     far = np.hypot(r, f)
     way = np.where(far > 0.1, far, 1.0)
-    return np.stack([r, f, np.where(far > 0.1, r / way, 0.0), np.where(far > 0.1, f / way, 0.0), np.sin(h), 1 - np.cos(h), dial], 1)
+    return np.stack([r, f, np.where(far > 0.1, r / way, 0.0), np.where(far > 0.1, f / way, 0.0), np.sin(h), 1 - np.cos(h), dial, secs / 3.0], 1)
 
 
 class Model(object):
@@ -201,17 +302,19 @@ class Model(object):
         import numpy as np
         self.ok = False
         n, s = len(d["t"]), d.get("stick")
-        if n < LEAST or len(set(d["of"].tolist())) < 2:
+        if moments(d) < LEAST or len(set(d["of"].tolist())) < 2:
             return
-        look = d["look"][~np.isnan(d["look"][:, 0])]
-        self.mean = look.mean(0) if len(look) else np.zeros(reactions.SIZE, np.float32)
-        some = (look - self.mean)[::1 + len(look) // 2000]
-        axes = np.linalg.svd(some, full_matrices=False)[2][:SEES] if len(some) > SEES else np.zeros((0, reactions.SIZE))
-        self.axes = np.zeros((SEES, reactions.SIZE), np.float32)
-        self.axes[:len(axes)] = axes
-        self.size = np.ones(SEES, np.float32)
-        if len(axes):
-            self.size = np.maximum(1e-3, some.dot(self.axes.T).std(0)).astype(np.float32)
+        self.eyes = {}                          # for each camera: what it sees usually, the SEES ways in which that differs most, and how much
+        for k in LOOKS:
+            look = d[k][~np.isnan(d[k][:, 0])]
+            mean = look.mean(0) if len(look) else np.zeros(reactions.SIZE, np.float32)
+            some = (look - mean)[::1 + len(look) // 2000]
+            found = np.linalg.svd(some, full_matrices=False)[2][:SEES] if len(some) > SEES else np.zeros((0, reactions.SIZE))
+            axes, size = np.zeros((SEES, reactions.SIZE), np.float32), np.ones(SEES, np.float32)
+            axes[:len(found)] = found
+            if len(found):
+                size = np.maximum(1e-3, some.dot(axes.T).std(0)).astype(np.float32)
+            self.eyes[k] = mean, axes, size
         x = self._inputs(d)
         # Every kind of move counts the same in all, or driving straight drowns out the rest
         self.names = [_name(a) for a in s]
@@ -234,7 +337,7 @@ class Model(object):
         self.made_up = best[2]
         self.net = self._fit(*self._mixed(x, s, w, more, best[2]) + (best[1],))
         self.same = (w[:, None] * s).sum(0) / w.sum()
-        self.moments, self.ok = n, True
+        self.moments, self.ok = moments(d), True
 
     @staticmethod
     def _even(names):
@@ -258,35 +361,43 @@ class Model(object):
         """n x what goes in. without: names of KINDS that he has to do without."""
         import numpy as np
         on = _known(d).astype(np.float32)
-        for i, (name, _) in enumerate(KINDS):
+        for i, (name, _, _) in enumerate(KINDS):
             if name in without:
                 on[:, i] = 0.0
-        look = np.nan_to_num(d["look"] - self.mean).dot(self.axes.T) / self.size / 2.0
-        far = np.nan_to_num(d["scan"]) / 100.0
-        near = np.where(far > 0.05, 1.0 / np.maximum(0.3, far), 0.0)
-        spin = np.nan_to_num(d["spin"])[:, None] / 45.0
-        parts = [_where(d["place"], d["dial"])]
-        for i, p in enumerate((look, near, spin)):
+        parts = [_where(d["place"], d["dial"], d["secs"])]
+        for i, (_, key, _) in enumerate(KINDS):
+            if key in self.eyes:
+                mean, axes, size = self.eyes[key]
+                p = np.nan_to_num(d[key] - mean).dot(axes.T) / size / 2.0
+            elif key == "spin":
+                p = np.stack([np.nan_to_num(d["spin"]) / 45.0, np.nan_to_num(d["rolls"])], 1)
+            else:
+                far = np.nan_to_num(d[key]) / 100.0
+                p = np.where(far > 0.05, 1.0 / np.maximum(0.3, far), 0.0)
             parts += [np.clip(p, -4, 4) * on[:, i:i + 1], on[:, i:i + 1]]
         return np.concatenate(parts, 1).astype(np.float32)
 
     @staticmethod
     def _spans():
         out, at = [], PLACE
-        for _, n in KINDS:
+        for _, _, n in KINDS:
             out.append((at, at + n + 1))
             at += n + 1
         return out
 
     @staticmethod
     def _mirrored(x, s):
-        """The same the other way around: to the left what was to the right. The picture can't be turned around here, so it is left out."""
+        """The same the other way around: to the left what was to the right. The pictures can't be turned around here, so they are left out."""
         import numpy as np
-        x, (look, scan, spin) = x.copy(), Model._spans()
+        x = x.copy()
         x[:, [0, 2, 4]] *= -1
-        x[:, look[0]:look[1]] = 0
-        x[:, scan[0]:scan[1] - 1] = x[:, scan[0]:scan[1] - 1][:, [(-k) % SCAN for k in range(SCAN)]]
-        x[:, spin[0]] *= -1
+        for (_, key, _), (lo, hi) in zip(KINDS, Model._spans()):
+            if key in LOOKS:
+                x[:, lo:hi] = 0
+            elif key == "spin":
+                x[:, lo] *= -1
+            else:
+                x[:, lo:hi - 1] = x[:, lo:hi - 1][:, [(-k) % SCAN for k in range(SCAN)]]
         return x, s * np.array([1.0, -1.0], np.float32)
 
     @staticmethod
@@ -309,7 +420,8 @@ class Model(object):
                np.zeros(2, np.float32), np.zeros((wide, 2), np.float32)]
         a, b = [np.zeros_like(p) for p in net], [np.zeros_like(p) for p in net]
         sums = None if often is None else np.cumsum(often)
-        for i in range(1, STEPS + 1):
+        last = min(MOST_STEPS, max(STEPS, 40 * n // BATCH))
+        for i in range(1, last + 1):
             k = rnd.randint(0, n, BATCH) if often is None else np.minimum(np.searchsorted(sums, rnd.rand(BATCH)), n - 1)
             xb, sb, wb = x[k].copy(), s[k], w[k][:, None]
             for lo, hi in Model._spans():
@@ -320,7 +432,7 @@ class Model(object):
             e = 2 * wb * (out - sb) / BATCH
             back = e.dot(net[2].T) * (1 - h * h)
             grads = [xb.T.dot(back) + hold * net[0], back.sum(0), h.T.dot(e) + hold * net[2], e.sum(0), xb.T.dot(e) + hold * net[4]]
-            rate = 0.01 * (1 - 0.95 * i / STEPS)
+            rate = 0.01 * (1 - 0.95 * i / last)
             for j, g in enumerate(grads):       # Adam
                 a[j], b[j] = 0.9 * a[j] + 0.1 * g, 0.99 * b[j] + 0.01 * g * g
                 net[j] = (net[j] - rate * (a[j] / (1 - 0.9 ** i)) / (np.sqrt(b[j] / (1 - 0.99 ** i)) + 1e-8)).astype(np.float32)
@@ -342,7 +454,7 @@ def test(model, d):
     """How he does on drives that he never learned from, beside the others. {"of", "blocks", "off", "right": {who: share}, ...}, or None."""
     import numpy as np
     import judge
-    if not model.ok or len(d["t"]) < LEAST_TESTS:
+    if not model.ok or moments(d) < LEAST_TESTS:
         return None
     s, names = d["stick"], [_name(a) for a in d["stick"]]
     kinds = sorted(set(names))
@@ -358,19 +470,19 @@ def test(model, d):
             return None
         off = np.hypot(*(p - s).T)
         return round(float((w * (off < CLOSE)).sum() / w.sum()), 3), round(float((w * off).sum() / w.sum()), 3)
-    his, plain, same = model.stick(d), arithmetic(d["place"], d["dial"]), np.tile(model.same, (len(s), 1))
+    his, plain, same = model.stick(d), arithmetic(d["place"], d["dial"], d["secs"]), np.tile(model.same, (len(s), 1))
     block = d["of"] * 100000 + (d["t"] // RUN_S).astype(int)
 
     def beats(other):
         gain = each * (np.hypot(*(other - s).T) - np.hypot(*(his - s).T))
         return float(gain.sum()) > 0 and judge._flips([float(gain[block == b].sum()) for b in sorted(set(block.tolist()))]) < judge.CLEAR
-    out = {"of": len(s), "drives": len(set(d["of"].tolist())), "kinds": len(kinds), "blocks": len(set(block.tolist())), "his": score(his), "arithmetic": score(plain), "same": score(same)}
+    out = {"of": moments(d), "drives": len(set(d["of"].tolist())), "kinds": len(kinds), "blocks": len(set(block.tolist())), "his": score(his), "arithmetic": score(plain), "same": score(same)}
     on = _known(d)
     out["without"] = {}
-    for i, (name, _) in enumerate(KINDS):
+    for i, (name, _, _) in enumerate(KINDS):
         if on[:, i].sum() >= LEAST_TESTS:
             out["without"][name] = {"with": score(his, on[:, i]), "without": score(model.stick(d, (name,)), on[:, i]), "of": int(on[:, i].sum())}
-    out["blind"] = score(model.stick(d, [k for k, _ in KINDS]))
+    out["blind"] = score(model.stick(d, [k[0] for k in KINDS]))
     out["unsafe"] = int(sum(reactions.on_where_he_should_stop(_name(a), b) for a, b in zip(his, names)))
     out["stops"] = int(sum(b == "wait" or b.startswith("drive backward") for b in names))
     out["better"] = {"same": beats(same), "arithmetic": beats(plain)}
@@ -414,16 +526,16 @@ def learn(paths, tests, stop=lambda: False, rest=0.0):
                 return None, None
             many[k].append(got)
     a, b = join(many[0]), join(many[1])
-    extra = made_up(stop, rest) if len(a["t"]) >= LEAST else None
+    extra = made_up(stop, rest) if moments(a) >= LEAST else None
     if stop():
         return None, None
     m = Model(a, stop, extra)
     if stop():
         return None, None
-    res = {"when": int(time.time()), "lessons": len(a["t"]), "drives": len(set(a["of"].tolist())), "tests": len(b["t"]), "need": [LEAST, LEAST_TESTS], "test": test(m, b)}
+    res = {"when": int(time.time()), "lessons": moments(a), "drives": len(set(a["of"].tolist())), "tests": moments(b), "need": [LEAST, LEAST_TESTS], "test": test(m, b)}
     if extra is not None and m.ok:
         res["made_up"] = {"lessons": len(extra["t"]), "share": m.made_up}
-    res["had"] = dict((name, int(_known(a)[:, i].sum()) if len(a["t"]) else 0) for i, (name, _) in enumerate(KINDS))
+    res["had"] = dict((name, int(_known(a)[:, i].sum()) if len(a["t"]) else 0) for i, (name, _, _) in enumerate(KINDS))
     return m, res
 
 
@@ -431,6 +543,12 @@ def stamp(paths, tests):
     """Changes when there is something new to learn from."""
     when = lambda p: [round(os.path.getmtime(os.path.join(p, n)), 1) for n in ("log.jsonl", "labels.json") if os.path.exists(os.path.join(p, n))]
     return "%s %08x" % (_mount(), zlib.crc32(json.dumps([[[os.path.basename(p), when(p)] for p in sorted(some)] for some in (paths, tests)]).encode()))
+
+
+def forget():
+    """He starts again. The scores of before stay in a file of their own. What was measured of the drives is still true."""
+    if os.path.exists(RESULT):
+        os.replace(RESULT, "%s.%s.off" % (RESULT, time.strftime("%Y%m%d-%H%M%S")))
 
 
 def kept():
@@ -463,7 +581,7 @@ def words(res):
     t = res.get("test")
     if not t:
         if res["lessons"] < res["need"][0]:
-            return "He needs more drives for this: %d moments could be used so far, and it takes %d from at least two drives." % (res["lessons"], res["need"][0])
+            return "He needs more drives for this: of %d moments it is known where he got to, and it takes %d from at least two drives." % (res["lessons"], res["need"][0])
         return "Not tested yet: his test drives have %d moments that could be used, and it takes %d." % (res["tests"], res["need"][1])
     pct = lambda v: "%d%%" % round(100 * v[0])
     out = "On %d moments of drives he never learned from, he pushed the stick nearly the way the person did %s of the time. Plain arithmetic: %s. Always the same: %s." % (t["of"], pct(t["his"]), pct(t["arithmetic"]), pct(t["same"]))
@@ -482,7 +600,7 @@ def words(res):
         out += " %d times of %d he would have driven on where the person stopped or backed up." % (t["unsafe"], t["stops"])
     for name, v in sorted(t["without"].items()):
         out += " Without his %s: %s (with it %s)." % (name, pct(v["without"]), pct(v["with"]))
-    missing = [name for name, _ in KINDS if not res["had"].get(name)]
+    missing = [name for name, _, _ in KINDS if not res["had"].get(name)]
     if missing:
         out += " None of the drives he learned from has the %s in it yet." % " or the ".join(missing)
     return out

@@ -106,6 +106,12 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .modelsel select { flex: 1 1 150px; min-width: 0; padding: 6px 8px; font-size: 14px; }
 .modelsel input { flex: 1 1 120px; padding: 6px 8px; font-size: 14px; }
 .modelsel button { padding: 6px 10px; font-size: 13px; }
+.drive { flex-wrap: wrap; }
+.drive > .driveSense { flex: 1 1 100%; }
+.drivePics { display: flex; gap: 6px; margin-top: 6px; }
+.drivePics div { position: relative; flex: 0 1 31%; min-width: 0; }
+.drive .drivePics img, .drivePics svg { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 6px; background: #0d1014; }
+.drivePics span { position: absolute; left: 4px; top: 3px; font-size: 11px; padding: 0 4px; border-radius: 4px; background: rgba(10, 14, 18, .7); }
 .keydrawer { max-height: 60vh; }
 .keyrow { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto auto; gap: 6px; align-items: center; padding: 6px 4px; border-top: 1px solid #222b35; }
 .keyrow .keyname { font-size: 14px; }
@@ -580,12 +586,12 @@ body.help-open .wrap { display: none; }
     </div>
 <details class="fold" id="queuePanel" open><summary><strong>Training queue</strong> <span class="n" id="tmQueueN"></span><button type="button" class="q" aria-label="What is this?" data-h="Everything he will train on, in this order. The one he is working on can’t be moved.">?</button><span class="sum"></span></summary><div class="in">
 <div id="tmQueue"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="queueClear" style="display:none;" onclick="queueClear()">Clear training queue</button></div>
 </div></details>
 <div class="group">Waiting for you</div>
 <details class="fold" id="drivesPanel"><summary><strong>New drives</strong> <span class="n" id="drivesN"></span><button type="button" class="q" aria-label="What is this?" data-h="Tap a picture to play it. He trains only on the drives you queue. A pause of more than 5 minutes begins a new one. One in four is kept to test him.">?</button><span class="sum"></span></summary><div class="in">
 <div id="drives"></div>
-<div class="small" id="drivesTest"></div>
-<div class="small" id="drivesGoals" style="margin-top:6px;"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="drivesClear" style="display:none;" onclick="drivesClear('new')">Clear new drives</button><button class="mini good" id="drivesAll" style="display:none;" onclick="drivesQueueAll()">Queue all new drives</button></div>
 </div></details>
 <details class="fold" id="reviewPanel"><summary><strong>Photos to review</strong> <span class="n" id="reviewN"></span><button type="button" class="q" aria-label="What is this?" data-h="Things he wasn’t sure about. Say what it is, and he learns it. Nothing is sent anywhere unless you press the button with the name of an API.">?</button><span class="sum" id="reviewStats"></span></summary><div class="in">
 <div class="small" id="reviewNote"></div>
@@ -594,16 +600,23 @@ body.help-open .wrap { display: none; }
 </div></details>
 <details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it.">?</button><span class="sum"></span></summary><div class="in">
 <div id="lessonsBad"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="lessonsBadClear" style="display:none;" onclick="lessonsBadClear()">Clear, no answers</button></div>
 </div></details>
 <div class="group">How he is doing</div>
 <details class="fold" id="resultPanel"><summary><strong>Results</strong><button type="button" class="q" aria-label="What is this?" data-h="What came of everything that left the queue, newest first.">?</button><span class="sum" id="resultSum"></span></summary><div class="in">
 <div id="tmResults"><div class="small">Nothing yet.</div></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="resultsClear" style="display:none;" onclick="resultsClear()">Clear results</button></div>
 </div></details>
 <details class="fold" id="examPanel"><summary><strong>Is he getting better?</strong><button type="button" class="q" aria-label="What is this?" data-h="The same questions every time, and he never trains on them. He takes this exam again while he is idle when his training has changed, at most once a day. No API is used.">?</button><span class="sum" id="examSum"></span></summary><div class="in">
 <div class="row" style="margin:0;"><button class="mini" id="examBtn" onclick="examStart()">Test him now</button><span class="small" id="examNote"></span></div>
 <div id="examParts"></div>
 </div></details>
-<details class="fold" id="expertPanel"><summary><strong>His skills</strong><button type="button" class="q" aria-label="What is this?" data-h="Each skill has weights of its own. Until a skill has had its hours to learn, no training is thrown out. You set the hours, 0 judges from the start. Driving is kept even longer: until he has once done better than guessing. After that he keeps only weights that are not worse on lessons he never trained on, one in eight, and stops when there is nothing more to gain. What you taught him is never set aside.">?</button><span class="sum" id="expertSum"></span></summary><div class="in">
+<details class="fold" id="driveSkill"><summary><strong>How well he drives</strong><button type="button" class="q" aria-label="What is this?" data-h="He learns: from here, with what every sensor says, I have to be at that place in 3 seconds, so how do I push the stick? The place is where he really got to when you drove. He is tested on drives he never trained on. Two models learn this: a small quick one, his reflexes, and the big one.">?</button><span class="sum" id="driveSkillSum"></span></summary><div class="in">
+<div class="small"><b>Reflexes.</b> <span id="drivesGoals"></span></div>
+<div class="small" id="drivesTestRow" style="margin-top:8px;"><b>Last training of the big model</b>, whichever drive that was: <span id="drivesTest"></span></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="driveReset" onclick="expertDo('driving', 'driving', 'reset')">Reset driving</button></div>
+</div></details>
+<details class="fold" id="expertPanel"><summary><strong>Weight indices (his skills)</strong><button type="button" class="q" aria-label="What is this?" data-h="Each index is a set of trained weights of its own, for one skill. All of them are here, also those that have nothing to learn from yet. Until a skill has had its hours to learn, no training is thrown out. You set the hours, 0 judges from the start. Driving is kept even longer: until he has once done better than guessing. After that he keeps only weights that are not worse on lessons he never trained on, one in eight, and stops when there is nothing more to gain. What you taught him is never set aside.">?</button><span class="sum" id="expertSum"></span></summary><div class="in">
 <div id="expertBox"></div>
 </div></details>
 <details class="fold" id="studyPanel"><summary><strong>Time spent learning</strong><button type="button" class="q" aria-label="What is this?" data-h="How long the TX1 computed on it. Getting ready and testing are not counted. Trainings from before this list was kept are included with their whole time.">?</button><span class="sum" id="studySum"></span></summary><div class="in">
@@ -649,9 +662,11 @@ body.help-open .wrap { display: none; }
 <details class="fold" id="customClassesSection"><summary><strong>Things he learned to spot</strong> <span class="n" id="customClassesN"></span><button type="button" class="q" aria-label="What is this?" data-h="Classes for his detector, made from photos you reviewed. Their boxes are amber with a star.">?</button><span class="sum"></span></summary><div class="in">
 <div class="small" id="customClassesNote"></div>
 <div id="customClassesList"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="customClassesClear" style="display:none;" onclick="customClassesClear()">Clear all</button></div>
 </div></details>
 <details class="fold" id="drivesDonePanel"><summary><strong>Older drives</strong> <span class="n" id="drivesDoneN"></span><button type="button" class="q" aria-label="What is this?" data-h="Trained on, or kept to test him.">?</button><span class="sum"></span></summary><div class="in">
 <div id="drivesDone"></div>
+<div class="row" style="justify-content:flex-end;"><button class="mini bad" id="drivesDoneClear" style="display:none;" onclick="drivesClear('done')">Clear older drives</button></div>
 </div></details>
   </div>
   <div id="sim">
@@ -719,7 +734,7 @@ body.help-open .wrap { display: none; }
       <strong>People he knows</strong>
       <div id="peopleList"></div>
       <div class="row" style="margin:10px 0 0; flex-wrap:wrap;"><input id="peopleNew" maxlength="40" autocomplete="off" placeholder="Name of somebody new" onkeydown="if (event.key === 'Enter') this.blur()"><button class="mini good" onclick="peopleAdd()">Add with photos</button></div>
-      <details id="peopleLately" style="display:none;"><summary>Other faces he saw lately</summary><div id="peopleSeen"></div></details>
+      <details id="peopleLately" style="display:none;"><summary>Other faces he saw lately</summary><div id="peopleSeen"></div><div class="row" style="justify-content:flex-end;"><button class="mini bad" id="peopleClear" onclick="peopleClear(false)">Clear these faces</button></div></details>
       <input type="file" id="peopleFile" accept="image/*" multiple style="display:none;">
       <datalist id="peopleNames"></datalist>
     </div>
@@ -1132,7 +1147,7 @@ function viewShow() {
   [].forEach.call(box.children, function(b) { b.setAttribute('aria-pressed', b.getAttribute('data-v') === v ? 'true' : 'false'); });
   document.getElementById('view').classList.toggle('map', v === 'map');
   camSecond = v !== 'map' ? v : camExtra.indexOf(viewCam) >= 0 ? viewCam : '';
-  document.getElementById('overlay').style.display = camSecond ? 'none' : '';     // the marks belong to the main picture
+  overlayShow();
   marksShow();
   viewFit();
   var want = v === 'map' && phone ? 'none' : camSecond || 'main';
@@ -1144,7 +1159,9 @@ function camShow() {
   else camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
 }
 var marksN = 0;
-function marksShow() { document.getElementById('marksOff').style.display = marksN && !camSecond ? '' : 'none'; }
+function marksShow() { document.getElementById('marksOff').style.display = marksN && marksCam === camSecond ? '' : 'none'; }
+var marksCam = '';                                   // whose picture the marks were drawn for: '' the main one, 'third' the front one beside it
+function overlayShow() { document.getElementById('overlay').style.display = marksCam === camSecond ? '' : 'none'; }
 
 var last = null;
 var manualIndex = "";
@@ -1349,6 +1366,8 @@ function renderOverlays(items) {
   var sig = JSON.stringify(items);
   if (sig === lastOverlaySig) return;
   lastOverlaySig = sig;
+  marksCam = items.length && items[0].camera === 'third' ? 'third' : '';
+  overlayShow();
   var svg = document.getElementById("overlay");
   while (svg.firstChild) svg.removeChild(svg.firstChild);
   var defs = svgEl("defs", {});
@@ -2009,6 +2028,8 @@ function lessonsLoad() {
     });
     document.getElementById('lessonsBadBox').style.display = p.bad.length ? '' : 'none';
     count('lessonsBadN', p.bad.length, true);
+    lessonsBadAll = p.bad;
+    document.getElementById('lessonsBadClear').style.display = p.bad.length > 1 ? '' : 'none';
     sum('lessonsShort', all.lessons ? 'knows ' + all.known + ' of ' + all.lessons : '');
     p.bad.forEach(function(b) {
       var d = document.createElement('div'), t = document.createElement('div'), no = document.createElement('button');
@@ -2635,6 +2656,7 @@ function peopleDraw() {
   if (waits) wait.appendChild(make('strong', 'Who is this?'));
   document.getElementById('peopleLately').style.display = p.faces.length > waits ? '' : 'none';
   if (!p.people.length) list.appendChild(make('div', 'Nobody yet. Name a face he saw, or type a name below and choose photos of that person.', 'small'));
+  if (waits > 1) { var all = button('Skip all', function() { peopleClear(true); }); all.style.marginLeft = '8px'; wait.appendChild(all); }
   p.faces.forEach(function(f) {
     var row = make('div', '', 'face'), img = make('img'), d = make('div'), r = make('div', '', 'row'), box = make('input');
     img.src = '/api/people/picture?face=' + f.id + '&n=' + Math.round(f.at / 20); img.alt = f.name || 'Unknown face';
@@ -2882,13 +2904,14 @@ function robotSuggest(box) {
   robotPost('suggest', {on: box.checked}).then(function(res) { if (res && res.ok === false) { box.checked = false; alert(res.error); } robotPoll(); }).catch(robotOffline);
 }
 // Recorded drives: the operator queues each session for training or deletes it. d.parts are its drives, oldest first.
-var resultSig = '';
+var resultSig = '', lessonsBadAll = [], customAll = [];
 function resultsLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/train/history').then(function(r) { return r.json(); }).then(function(res) {
     var sig = JSON.stringify(res.jobs), box = document.getElementById('tmResults');
     if (!res.ok || sig === resultSig) return;
     resultSig = sig;
+    document.getElementById('resultsClear').style.display = res.jobs.length ? '' : 'none';
     box.innerHTML = res.jobs.length ? '' : '<div class="small">Nothing yet.</div>';
     var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], unclear: ["Can't tell yet", '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
     res.jobs.forEach(function(j) {
@@ -3120,11 +3143,28 @@ setInterval(examLoad, 5000);
 
 // ---- His skills (experts.py)
 var expertSig = '';
+function expertDo(id, name, what, stays) {
+  var say = what === 'delete' ? 'Delete \u201c' + name + '\u201d? He forgets what he learned for it, and its lessons are not used any more.' + (stays ? ' He needs an index of this name, so an empty one stays.' : '')
+    : id === 'driving' ? 'Reset his driving? He starts again from nothing. Your drives are kept and go back to New drives, where you choose which ones he learns from.'
+    : 'Reset \u201c' + name + '\u201d? He forgets what he learned for it and starts again from nothing, with the same lessons.';
+  if (!confirm(say)) return;
+  postJSON('/api/train/experts', {id: id, do: what}).then(function(r) {
+    if (!r.ok) alert(r.error);
+    expertSig = ''; drivesSig = '';
+    expertLoad(); drivesLoad();
+  }).catch(function() { alert('Not done: he does not answer.'); });
+}
 function expertLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/train/experts').then(function(r) { return r.json(); }).then(function(res) {
     var sig = JSON.stringify(res), box = document.getElementById('expertBox');
-    if (!res.ok || sig === expertSig || box.contains(document.activeElement)) return;
+    if (!res.ok || !res.rows || res.busy) {
+      expertSig = ''; sum('expertSum', '');
+      box.innerHTML = '<div class="small"></div>';
+      box.firstChild.innerText = res.busy ? 'He is looking through all of his lessons. While he trains that can take a minute.' : res.error || 'He could not say.';
+      return;
+    }
+    if (sig === expertSig || box.contains(document.activeElement)) return;
     expertSig = sig; box.innerHTML = '';
     var words = {'new': 'not trained yet', learning: 'learning', expert: 'expert', careful: 'learning in smaller steps', full: 'needs other lessons'};
     var n = {};
@@ -3132,6 +3172,7 @@ function expertLoad() {
     sum('expertSum', [n.expert ? n.expert + ' expert' : '', (n.learning || 0) + (n.careful || 0) ? (n.learning || 0) + (n.careful || 0) + ' learning' : ''].filter(Boolean).join(', '));
     res.rows.forEach(function(e) {
       var say = [];
+      if (e.error) { box.appendChild(examBox(e.name, '', 'This one can\u2019t be shown: ' + e.error)); return; }
       if (e.grade) say.push(e.grade.by.map(function(b) { return b[0] + ' ' + b[1] + ' of ' + b[2]; }).join(', ') + '.' + (e.grade.left ? ' Still to put right: ' + e.grade.left + '.' : ''));
       else if (e.known) say.push('Knows ' + e.known[0] + ' of ' + e.known[1] + ' lessons.');
       else say.push(e.lessons + ' lessons.');
@@ -3140,7 +3181,12 @@ function expertLoad() {
       if (e.state === 'full') say.push('More training on the same lessons would only make him forget others, so he waits for new ones.');
       else if (e.why) say.push('Last time: ' + e.why + '. The next steps are smaller.');
       if (e.room > 8) say.push('His weights were given ' + e.room / 8 + ' times the usual room.');
-      var d = examBox(e.name, words[e.state], say.join(' '));
+      if (!e.lessons) say = ['Nothing to learn from yet.'];
+      var d = examBox(e.name, words[e.state], say.join(' ')), w = document.createElement('div');
+      w.className = 'small';
+      w.innerText = 'Index ' + e.id + ' \u00b7 ' + (e.weights ? 'weights of ' + new Date(e.weights.at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) + ', ' + e.weights.mb + ' MB' : 'no weights of its own, he uses the base model')
+        + ' \u00b7 ' + e.lessons + (e.lessons === 1 ? ' lesson' : ' lessons');
+      d.appendChild(w);
       var h = document.createElement('label'), n = document.createElement('input');
       h.className = 'small'; h.style.cssText = 'display:flex; align-items:center; gap:6px; margin-top:4px;';
       n.type = 'number'; n.min = 0; n.max = 5000; n.step = 'any'; n.value = e.hours[1]; n.style.cssText = 'flex:none; width:70px;';
@@ -3149,6 +3195,16 @@ function expertLoad() {
       };
       h.appendChild(document.createTextNode((e.hours[0] < e.hours[1] ? 'Learning, nothing is thrown out: ' : e.unproven ? 'Not better than guessing yet, so nothing is thrown out: ' : 'Judged by tests: ') + e.hours[0] + ' of'));
       h.appendChild(n); h.appendChild(document.createTextNode('hours')); d.appendChild(h);
+      var acts = document.createElement('div'), act = function(text, what) {
+        var b = document.createElement('button');
+        b.type = 'button'; b.className = 'mini bad'; b.innerText = text; b.setAttribute('aria-label', text + ' ' + e.name);
+        b.onclick = function() { expertDo(e.id, e.name, what, e.stays); };
+        acts.appendChild(b);
+      };
+      acts.className = 'fb';
+      if (e.weights || e.runs) act('Reset', 'reset');
+      if (e.id !== 'driving' && e.id !== 'router' && (!e.stays || e.lessons || e.weights)) act('Delete', 'delete');
+      if (acts.childNodes.length) d.appendChild(acts);
       if (e.watched.length > 1) {
         var a = e.watched[0][1], z = e.watched[e.watched.length - 1][2], pc = Math.round(100 * (a - z) / a), p = document.createElement('div');
         p.className = 'small'; p.innerText = 'Error on the lessons set aside: ' + (pc ? Math.abs(pc) + '% ' + (pc > 0 ? 'lower' : 'higher') + ' than on ' : 'the same as on ') + new Date(e.watched[0][0] * 1000).toLocaleDateString() + '.';
@@ -3206,13 +3262,15 @@ function methodLoad() {
   }).catch(function() {});
 }
 setInterval(methodLoad, 5000);
-var drivesSig = '', drivePlay = null, drivesOpen = {}, drivesQueued = [], queueLast = null, queueSig = '';
+var drivesSig = '', drivePlay = null, drivesOpen = {}, drivesNew = [], drivesAll = [], drivesSaid = {}, drivesQueued = [], queueLast = null, queueSig = '';
 function driveStop() { clearInterval(drivePlay); drivePlay = null; }
 function drivesLoad() {
   if (agentStopped || !trainingShown()) return;
   fetch('/api/drives?have=' + drivesSig).then(function(r) { return r.json(); }).then(function(res) {
     document.getElementById('drivesTest').innerText = res.test || '';
-    document.getElementById('drivesGoals').innerText = res.goals ? 'Which stick gets him to a place: ' + res.goals : '';
+    document.getElementById('drivesTestRow').style.display = res.test ? '' : 'none';
+    document.getElementById('drivesGoals').innerText = res.goals || 'Not tested yet.';
+    sum('driveSkillSum', res.learned ? '' : 'not trained yet');
     if (!res.drives || drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
     drivesSig = res.version;
     drivesDraw(res.drives);
@@ -3229,6 +3287,80 @@ function drivePost(o) {
 function driveAct(action, d) {
   if (action === 'delete' && !confirm('Delete this ' + (d.whole ? 'drive' : 'part') + (d.parts.length > 1 ? ' with its ' + d.parts.length + ' parts' : '') + ', and what training kept from it? This cannot be undone.')) return;
   drivePost({action: action, ids: d.parts.map(function(p) { return p.id; })});
+}
+// Clears a list by its own way of taking one thing out, one after the other. one(thing) gives a promise.
+function clearEach(things, one, done) {
+  var next = function(i) { if (i < things.length) one(things[i]).then(function() { next(i + 1); }, function() { alert('Not all of it is cleared: he does not answer.'); done(); }); else done(); };
+  next(0);
+}
+function drivesClear(list) {
+  var mine = drivesAll.filter(function(d) { return d.list === list; }), ids = [];
+  mine.forEach(function(d) { d.parts.forEach(function(p) { ids.push(p.id); }); });
+  if (ids.length && confirm('Delete ' + (mine.length === 1 ? 'this drive' : 'all ' + mine.length + (list === 'new' ? ' new' : ' older') + ' drives') + ' from his SSD? '
+    + (list === 'new' ? 'He has not learned from them yet.' : 'The lessons made from them go too, and so do the drives that he is tested on. What he learned stays in his weights.') + ' This cannot be undone.')) drivePost({action: 'delete', ids: ids});
+}
+function resultsClear() {
+  if (confirm('Clear the list of results? What he learned and the time he spent on it stay.')) postJSON('/api/train/queue', {action: 'clear_results'}).then(resultsLoad).catch(function() { alert('Not done: he does not answer.'); });
+}
+function lessonsBadClear() {
+  if (confirm('Clear all of these? He then never learns the right answers to them.')) clearEach(lessonsBadAll, function(b) { return postJSON('/api/feedback', {type: 'forget', prompt: b.prompt, response: b.response}); }, function() { lessonsSig = ''; lessonsLoad(); });
+}
+function customClassesClear() {
+  if (confirm('Delete all ' + customAll.length + ' things he learned to spot, with their photos? This cannot be undone.')) clearEach(customAll, function(c) { return fetch('/api/custom-classes/' + encodeURIComponent(c), {method: 'DELETE'}); }, loadCustomClasses);
+}
+function peopleClear(waits) {
+  var some = people ? people.faces.filter(function(f) { return !!f.waits === waits; }) : [];
+  if (some.length && confirm(waits ? 'Skip all of these faces? He does not ask about them again now.' : 'Clear these faces from the list? The people he knows stay.')) clearEach(some, function(f) { return postJSON('/api/people', {action: 'face', face: f.id, drop: true}); }, peopleLoad);
+}
+function drivesQueueAll() {
+  var ids = [];
+  drivesNew.forEach(function(d) { d.parts.forEach(function(p) { ids.push(p.id); }); });
+  drivePost({action: 'queue', ids: ids});
+}
+// What every sensor said at one picture: beside the cameras a small view from above, him in the middle, ahead is up.
+function driveSense(box, id, f) {
+  var o = (drivesSaid[id] || {})[f];
+  box.innerHTML = '';
+  if (!o) return;
+  var pics = document.createElement('div'), n = 0, ft = function(cm) { return (cm / 30.48).toFixed(1); };
+  pics.className = 'drivePics';
+  [['front', 'Front'], ['floor', 'Floor'], ['back', 'Back']].forEach(function(c) {
+    if (!o[c[0]] || o[c[0]] === f) return;
+    var d = document.createElement('div'), i = document.createElement('img'), t = document.createElement('span');
+    i.src = '/api/drives/frame?id=' + encodeURIComponent(id) + '&f=' + encodeURIComponent(o[c[0]]); i.alt = c[1] + ' camera'; t.innerText = c[1];
+    d.appendChild(i); d.appendChild(t); pics.appendChild(d); n++;
+  });
+  if (o.scan || o.deep) {
+    var svg = svgEl('svg', {viewBox: '-50 -50 100 100', role: 'img', 'aria-label': 'What the laser scanner and the depth camera measured around him, seen from above'});
+    [15, 30, 45].forEach(function(r) { svg.appendChild(svgEl('circle', {r: r, fill: 'none', stroke: '#263043'})); });
+    svg.appendChild(svgEl('path', {d: 'M0,-5 L4,5 L-4,5 z', fill: '#8ab4f8'}));
+    [[o.scan, '#ff6b5e'], [o.deep, '#ffb347']].forEach(function(g) {
+      (g[0] || []).forEach(function(cm, k) {
+        if (!cm) return;
+        var a = k * Math.PI / 18, r = Math.min(48, cm / 10);
+        svg.appendChild(svgEl('circle', {cx: (r * Math.sin(a)).toFixed(1), cy: (-r * Math.cos(a)).toFixed(1), r: 1.9, fill: g[1]}));
+      });
+    });
+    var d = document.createElement('div'), t = document.createElement('span');
+    t.innerText = 'Around'; d.appendChild(svg); d.appendChild(t); pics.appendChild(d); n++;
+  }
+  if (n) box.appendChild(pics);
+  var near = function(g) { var m = g.filter(function(v) { return v; }); return m.length ? 'nearest ' + ft(Math.min.apply(null, m)) + ' ft' : 'nothing near'; }, say = [];
+  if (o.scan) say.push('Laser scanner (red): ' + near(o.scan));
+  if (o.deep) say.push('depth camera (orange): ' + near(o.deep));
+  if (o.spin !== undefined) say.push('motion sensor: ' + (Math.abs(o.spin) < 2 ? 'not turning' : 'turning ' + (o.spin > 0 ? 'right ' : 'left ') + Math.round(Math.abs(o.spin)) + '\u00b0 a second') + (o.rolls ? ', rolling' : ''));
+  say.push('stick: ' + Math.round(o.x || 0) + '% ahead, ' + Math.round(o.y || 0) + '% right');
+  var words = document.createElement('div');
+  words.className = 'small'; words.innerText = say.join(' \u00b7 ');
+  box.appendChild(words);
+}
+function driveSaid(id, then) {
+  if (drivesSaid[id]) { then(); return; }
+  fetch('/api/drives/rows?id=' + encodeURIComponent(id)).then(function(r) { return r.json(); }).then(function(res) {
+    if (Object.keys(drivesSaid).length > 20) drivesSaid = {};
+    drivesSaid[id] = res.rows || {};
+    then();
+  }).catch(function() {});
 }
 function driveTime(s) { s = Math.round(s); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min' + (s % 60 ? ' ' + s % 60 + ' s' : ''); }
 function driveWhen(d) {
@@ -3252,6 +3384,10 @@ function drivesDraw(drives) {
     mine.forEach(function(d) { box.appendChild(driveRow(d)); });
     if (mine.length) listCut(box, 4);
   });
+  drivesAll = order;
+  ['new', 'done'].forEach(function(l) { document.getElementById(l === 'new' ? 'drivesClear' : 'drivesDoneClear').style.display = order.some(function(d) { return d.list === l; }) ? '' : 'none'; });
+  drivesNew = order.filter(function(d) { return d.list === 'new' && d.parts.some(function(p) { return p.frames.length; }); });
+  document.getElementById('drivesAll').style.display = drivesNew.length > 1 ? '' : 'none';
   drivesQueued = order.filter(function(d) { return d.list === 'queue'; });
   queueSig = '';
   if (queueLast) queueShow(queueLast);
@@ -3314,8 +3450,12 @@ function queueShow(t) {
   jobs.forEach(add);
   left.slice().forEach(function(d, n) { left = [d]; add({kind: 'drive_learn', 'package': [d.parts[0].id], waits: true}, jobs.length + n); });
   count('tmQueueN', box.children.length);
+  document.getElementById('queueClear').style.display = jobs.length || left.length ? '' : 'none';
   if (!box.children.length) box.innerHTML = '<div class="small">Nothing is queued.</div>';
   else listCut(box, 6);
+}
+function queueClear() {
+  if (confirm('Take everything out of the training queue? What he is working on now goes on. Drives go back to New drives, nothing is deleted.')) queuePost({action: 'clear'});
 }
 function queuePost(o) {
   postJSON('/api/train/queue', o).then(function(res) {
@@ -3328,7 +3468,8 @@ function queuePost(o) {
 }
 function driveRow(d) {
   var who = {xbox: 'Xbox', joy: 'joystick', web: 'web controls'};
-  var many = d.parts.length > 1, frames = [], did = {}, by = [], seconds = 0, dial = 0, reply = '', still = 0, count = {};
+  var many = d.parts.length > 1, frames = [], did = {}, by = [], seconds = 0, dial = 0, reply = '', still = 0, count = {}, sense = document.createElement('div'), has = [], knows = 0, unknown = 0;
+  sense.className = 'driveSense';
   d.parts.forEach(function(p, n) {
     p.frames.forEach(function(f) { frames.push({part: n, id: p.id, f: f}); });
     Object.keys(p.did).forEach(function(m) { did[m] = (did[m] || 0) + p.did[m]; });
@@ -3337,6 +3478,8 @@ function driveRow(d) {
     dial = Math.max(dial, p.dial);
     reply = p.reply || reply;
     still += p.still && !p.stuck ? 1 : 0;
+    (p.has || []).forEach(function(n) { if (has.indexOf(n) < 0) has.push(n); });
+    if (p.moments === null || p.moments === undefined) unknown++; else knows += p.moments;
     count[p.state] = (count[p.state] || 0) + 1;
   });
   var row = document.createElement('div'), info = document.createElement('div'), shown = null;      // shown: the picture on screen, once it was played or paused
@@ -3348,10 +3491,12 @@ function driveRow(d) {
   where.onchange = function() { if (where.checked && shown === null) { where.checked = false; alert('Tap the picture to play the drive, then tap again at the moment you mean.'); } };
   var src = function(i) { return '/api/drives/frame?id=' + encodeURIComponent(frames[i].id) + '&f=' + encodeURIComponent(frames[i].f); };
   if (frames.length) {
-    var img = document.createElement('img'), mine = null;
+    var img = document.createElement('img'), mine = null, at = Math.floor(frames.length / 2);
+    var tell = function(i) { driveSaid(frames[i].id, function() { if (i === at) driveSense(sense, frames[i].id, frames[i].f); }); };
     img.loading = 'lazy';
+    img.onload = function() { if (sense.childNodes.length === 0) tell(at); };      // only of drives that are looked at
     img.title = 'Tap to play or pause';
-    img.src = src(Math.floor(frames.length / 2));
+    img.src = src(at);
     img.onclick = function() {
       var on = drivePlay !== null && drivePlay === mine;
       driveStop();
@@ -3363,6 +3508,8 @@ function driveRow(d) {
         shown = i;
         where.checked = true;
         if (many) img.title = 'Part ' + (frames[i].part + 1) + ' of ' + d.parts.length;
+        at = i;
+        if (i % 2 === 0) tell(i);
         img.src = src(i++);
       }, 200);
     };
@@ -3370,8 +3517,11 @@ function driveRow(d) {
   }
   var moves = Object.keys(did).sort(function(a, b) { return did[b] - did[a]; }).slice(0, 4).map(function(m) { return m + ' ' + driveTime(Math.max(1, did[m])); });
   var state = count.training ? 'training now' : count.queued || count['new'] ? '' : !count.trained ? 'kept for testing him' : count.test ? count.test + (count.test === 1 ? ' part' : ' parts') + ' kept for testing him' : '';
-  info.innerText = (d.whole ? '' : 'Part ' + d.number + ', ') + driveWhen(d) + ' \u00b7 ' + driveTime(seconds) + (many ? ' in ' + d.parts.length + ' parts' : '') + (by.length ? ' \u00b7 ' + by.join(', ') : '')
+  var about = (d.whole ? '' : 'Part ' + d.number + ', ') + driveWhen(d) + ' \u00b7 ' + driveTime(seconds) + (many ? ' in ' + d.parts.length + ' parts' : '') + (by.length ? ' \u00b7 ' + by.join(', ') : '')
     + (state ? ' \u00b7 ' + state : '') + '\n' + moves.join(', ') + (moves.length ? '\nSpeed setting ' + dial + ' of 14' + (reply ? ' \u00b7 wheelbase said ' + reply : '') : '') + (frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
+  if (has.length) about += '\nRecorded with: ' + has.join(', ') + '.';
+  if (frames.length) about += '\n' + (unknown ? 'Where he got to was not recorded. He works it out from the pictures when he trains, which doesn\u2019t always succeed.' : knows ? knows + (knows === 1 ? ' moment' : ' moments') + ' to learn from.' : 'No moment to learn from: it is not known where he got to, or the drive is too short.');
+  info.innerText = about;
   var bar = document.createElement('div');
   bar.className = 'fb';
   var button = function(text, cls, act) {
@@ -3429,6 +3579,7 @@ function driveRow(d) {
     info.appendChild(form); info.appendChild(pick);
   }
   row.appendChild(info);
+  row.appendChild(sense);
   if (!many) return row;
   // The parts, for when one of them is no good
   var out = document.createElement('div'), parts = document.createElement('div');
@@ -4058,6 +4209,8 @@ function renderCustomClasses(res) {
   if (!list || !res) return;
   var classes = res.classes || [];
   count('customClassesN', classes.length);
+  customAll = classes.map(function(c) { return c.label || c.name || c; });
+  document.getElementById('customClassesClear').style.display = classes.length > 1 ? '' : 'none';
   while (list.firstChild) list.removeChild(list.firstChild);
   if (!classes.length) {
     var e = document.createElement('div');
@@ -4453,9 +4606,8 @@ function renderRobot(s) {
     document.getElementById('robotRec').checked = rec.on;
     document.getElementById('robotSug').checked = rec.suggest;
     var sg = rec.suggestion || {};
-    document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive to see it'
-      : 'He: ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : sg.how === 'shock' ? ', because he bumped into something here' : ''))
-      + (rec.suggest && rec.reflexes ? ' \u00b7 reflexes: ' + (rec.reflexes.in_use ? 'in use' : 'not good enough yet') + ', learned from ' + rec.reflexes.moments + ' moments' + (rec.reflexes.asked ? ', on test drives he reacted at once ' + rec.reflexes.fired + ' of ' + rec.reflexes.asked + ' times, ' + rec.reflexes.right + ' right' : '') : '');
+    document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive for a few seconds to see it'
+      : '3 s ago, to get here: he ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : ''));
     document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }

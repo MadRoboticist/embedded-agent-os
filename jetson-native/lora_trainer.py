@@ -43,6 +43,7 @@ SERVER_PID_FILE = os.path.join(INDEX_ROOT, "llama_server.pid")
 
 TRAIN_LOCK = threading.RLock()
 _JOBS = {}
+KEEP_JOBS = 40
 _JOB_SEQ = [0]
 _ACTIVE_JOB = [None]
 
@@ -535,7 +536,7 @@ def train_max_tokens(index_id):
     """Longest training sample, picture included. The router needs more for its list of skills, the camera for the picture."""
     n = _env_int("AGENT_TRAIN_MAX_TOKENS", 192)
     if index_id == "driving":
-        n = max(n, 320)             # several pictures
+        n = max(n, 384)             # several pictures, and what the other sensors say
     long_one = index_id == "router" or "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or [])
     return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 256)) if long_one else n
 
@@ -971,6 +972,11 @@ def new_job(index_id, kind, source=None):
             "result": None,
             "error": None,
         }
+        # Finished ones are only asked for by the page that started them. He runs for months, so the oldest go. What came of them is in history()
+        over = sorted((j.get("finished_ts") or 0, i) for i, j in _JOBS.items() if j.get("state") not in ("queued", "running"))
+        for when, i in over[:-KEEP_JOBS]:
+            if time.time() - when > 3600 and i != _ACTIVE_JOB[0]:
+                del _JOBS[i]
         _JOBS[jid] = job
         _ACTIVE_JOB[0] = jid
         return job
@@ -2325,6 +2331,15 @@ def history():
             return [h for h in json.load(f) if isinstance(h, dict)]
     except (OSError, IOError, ValueError):
         return []
+
+
+def clear_history():
+    """A person clears the list of results. Weights, lessons and the time he spent are not touched."""
+    try:
+        os.remove(_history_path())
+    except OSError:
+        pass
+    return {"ok": True}
 
 
 def _remember_job(job):

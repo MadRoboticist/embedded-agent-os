@@ -44,8 +44,10 @@ def note_motion():
         return
     with _LOCK:
         _LAST[0] = time.monotonic()
+        new = not _HELD.is_set()
         _HELD.set()
-    _WAKE.set()
+    if new:                 # the watcher itself says this 10 times a second while he moves: woken by that, it would never pause
+        _WAKE.set()
 
 
 def end_hold():

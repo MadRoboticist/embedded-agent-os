@@ -105,6 +105,7 @@ HISTORY_MAX = 200
 LAST_CONTEXT = {"context_messages": 0, "history_messages_used": 0}
 # questions for the camera that looks backward
 UPWARD = re.compile(r"\b(?:face|upper|top|third|upward) (?:facing )?camera\b", re.I)
+DOWNWARD = re.compile(r"\b(?:floor|ground|main) (?:facing )?camera\b|\b(?:on|at) the (?:floor|ground)\b", re.I)
 BEHIND = re.compile(r"\b(?:behind (?:you|him|twisty)|in back of (?:you|him)|(?:back|rear|native|built-?in|second|backward) (?:facing )?camera)\b", re.I)
 SENSORS = re.compile(r"^(?:(?:hey |ok )?twisty,? )?(?:what|which) (?:sensors?|cameras?)(?: and (?:sensors?|cameras?))? (?:do|can|are|does)\b[a-z ]*\??$", re.I)
 OVERLAYS = []
@@ -158,13 +159,14 @@ def _json_body(handler):
     return data if isinstance(data, dict) else {}
 
 
-def set_overlays(items):
+def set_overlays(items, camera=""):
+    """camera: whose picture they were drawn for, "" for the main one, "third" for the front one beside it."""
     norm = []
     if isinstance(items, list):
         for it in items:
             n = agent_router._normalize_overlay_item(it)
             if n is not None:
-                norm.append(n)
+                norm.append(dict(n, camera="third") if camera == "third" or it.get("camera") == "third" else n)
     with OVERLAY_LOCK:
         OVERLAYS[:] = norm
         return list(OVERLAYS)
@@ -204,7 +206,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, obj, code=200):
-        self._send(code, json.dumps(obj), "application/json")
+        try:
+            text = json.dumps(obj, allow_nan=False)
+        except ValueError:                      # no browser can read NaN, and one such number would hide everything else
+            text = json.dumps(json.loads(json.dumps(obj), parse_constant=lambda c: None))
+        self._send(code, text, "application/json")
 
     def do_GET(self):
         if re.match(r"/sim(?:[/?]|$)", self.path) and sim_mode.serve(self):
@@ -329,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
             drives = rec.list() if rec else []
-            out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None, "goals": rec.status()["goals"] if rec else ""}
+            out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None, "goals": rec.status()["goals"] if rec else "", "learned": rec.status()["learned"] if rec else False}
             if parse_qs(urlparse(self.path).query).get("have", [""])[0] != out["version"]:      # the page asks every 3 seconds
                 out["drives"] = drives
             self._json(out)
@@ -345,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(exam.results())
             return
         if path == "/api/train/experts":
-            self._json(experts.results())
+            self._json(experts.shown())
             return
         if path == "/api/train/methods":
             self._json(methods.results())
@@ -364,6 +370,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/camera_set":
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
+            return
+        if path == "/api/drives/rows":
+            rec = drive_recorder.RECORDER
+            rows = rec.rows(parse_qs(urlparse(self.path).query).get("id", [""])[0]) if rec else None
+            self._json({"ok": rows is not None, "rows": rows or {}})
             return
         if path == "/api/drives/frame":
             rec, q = drive_recorder.RECORDER, parse_qs(urlparse(self.path).query)
@@ -629,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(methods.act(data))
             return
         if path == "/api/train/experts":
-            self._json(experts.set_hours(data))
+            self._json(experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
             return
         if path == "/api/train/exam":
             job = exam.start(idle=False)
@@ -637,6 +648,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/train/queue":
             job = str(data.get("job") or "")
+            if data.get("action") == "clear":
+                self._json(clear_training_queue())
+                return
+            if data.get("action") == "clear_results":
+                self._json(lora_trainer.clear_history())
+                return
             self._json(lora_trainer.move_job(job, data.get("before")) if data.get("action") == "move" else lora_trainer.remove_job(job)
                        if data.get("action") == "remove" else {"ok": False, "error": "action must be move or remove"})
             return
@@ -957,9 +974,10 @@ class Handler(BaseHTTPRequestHandler):
             img, dets = behind, {"detections": [], "scene_graph": "This picture is from the camera that looks backward: it shows what is behind the robot."}
             sg_summary = dets["scene_graph"]
         third = getattr(VISION, "third", None)
-        above = third.jpeg() if third and not behind and UPWARD.search(text) else None
-        if above:
-            img, dets = above, {"detections": [], "scene_graph": "This picture is from the camera that looks up in front of the robot, at faces."}
+        above = third.jpeg() if third and not behind and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
+        if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
+            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.is_available() and not lora_trainer.training_busy() else {}
+            img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
             sg_summary = dets["scene_graph"]
         around = awareness.MAP.summary() if awareness.MAP else ""
         close = awareness.MAP.close_words() if awareness.MAP else ""
@@ -1017,7 +1035,7 @@ class Handler(BaseHTTPRequestHandler):
         if result.get("clear_overlay"):
             set_overlays([])
         elif result.get("overlays") and not behind:
-            set_overlays(result["overlays"])
+            result["overlays"] = set_overlays(result["overlays"], "third" if above else "")
         if result.get("reply"):
             voice.say(result["reply"], typed=not data.get("heard"))
             if is_active:
@@ -1305,10 +1323,9 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "The picture this answer was about is no longer kept, so nothing was sent. Ask him the question again and fix that answer."})
                 return
         elif VISION is not None:
-            try:
-                img = VISION.get_latest_raw_jpeg(max_width=512, quality=80)
-            except Exception:
-                img = None
+            img, other = _ahead_jpeg()
+            if other:
+                dets = None         # the boxes belong to the other picture
         chosen = data.get("grok_model") if provider == "grok" else (
             data.get("claude_model") if provider == "claude" else None)
         if chosen in (None, ""):
@@ -2525,6 +2542,30 @@ def _grab_camera_jpeg():
     return jpg or None
 
 
+def clear_training_queue():
+    """Takes out all that waits. What he works on now goes on. The drives are back under New drives."""
+    rec, n = drive_recorder.RECORDER, 0
+    for j in lora_trainer.scheduler_snapshot()[1]:
+        n += bool(lora_trainer.remove_job(j["job_id"]).get("ok"))
+    drives = rec.clear_queue() if rec else 0
+    return {"ok": True, "removed": max(n, drives)}
+
+
+def _ahead_jpeg(width=512, quality=80):
+    """(picture, whether it is not the main one) to recognize and describe things in. With a camera beside the main one that looks ahead it is that one: the
+    main one then sees little but floor."""
+    v = VISION
+    third = getattr(v, "third", None)
+    if v is not None and third is not None and simulator.TWO_AHEAD:
+        jpg = third.jpeg(width, quality)
+        if jpg:
+            return jpg, True
+    try:
+        return (v.get_latest_raw_jpeg(max_width=width, quality=quality) or None) if v is not None else None, False
+    except Exception:
+        return None, False
+
+
 def _sensors():
     """What he can sense with at this moment, in words."""
     out = []
@@ -2560,14 +2601,31 @@ def _wheels_since(since):
 
 
 def _sensors_now():
-    """For the drives that are recorded: what is around him by the laser scanner, how fast he turns by the motion sensor. What isn't there is left out."""
-    out, s = {}, lidar.SCANNER
+    """For the drives that are recorded, all that he measures: around him by the laser scanner ("scan") and the depth camera ("deep"), how fast he turns ("spin") and
+    whether he feels that he rolls ("rolls") by the motion sensor, and where he is by all of them together ("odo": metres and radians from anywhere), with what of
+    that was really measured, not only taken from the wheels ("saw": w the way, t the turn). What isn't there is left out."""
+    out, s, m = {}, lidar.SCANNER, awareness.MAP
     if s is not None and s.set["on"]:
         dots = s.dots()
         if dots:
             out["scan"] = drive_recorder.around(dots)
     if gyro.GYRO.live():
         out["spin"] = round(math.degrees(gyro.GYRO.rate), 1)
+        rolls = gyro.GYRO.rolls()
+        if rolls is not None:
+            out["rolls"] = int(rolls)
+    if m is not None:
+        if not simulator.TWO_AHEAD:
+            out["main"] = "front"
+        deep = m._deep
+        if deep and not deep[2] and time.monotonic() - deep[3] < 1.0:
+            out["deep"] = drive_recorder.around((x / 100.0, y / 100.0) for x, y, top in deep[0].tolist() if top)
+        out["odo"] = [round(float(v), 4) for v in m.odo]
+        if m.fusion is not None:
+            by = m.fusion.state()
+            out["saw"] = ("w" if by["way"] else "") + ("t" if by["turn"] else "")
+        else:
+            out["saw"] = {"gyro": "t", "wheels": "", "": ""}.get(m.by, "wt")
     return out
 
 
@@ -2733,7 +2791,7 @@ def _map_lesson(provider, jpeg, words):
 def operator_queued():
     """Whether anything trains or waits for it, drives that are queued but have no job yet included."""
     rec = drive_recorder.RECORDER
-    return lora_trainer.training_busy() or bool(rec is not None and rec.queued())
+    return lora_trainer.training_busy() or bool(rec is not None and rec.waits())
 
 
 def idle_learn_tick(now=None):
@@ -2758,7 +2816,7 @@ def idle_learn_tick(now=None):
         return "training"
     if not weight_index.llama_health():
         return "llama_down"
-    jpeg = _grab_camera_jpeg()
+    jpeg = _ahead_jpeg()[0] or _grab_camera_jpeg()
     if not jpeg:
         return "no_frame"
     IDLE_STATE["last_look_ts"] = now
@@ -2854,7 +2912,6 @@ def maybe_more_of_drives(now=None):
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health():
         return False
-    rec.reflexes_ready(idle=True)      # needs no training
     return rec.more() or rec.start_contest() is not None
 
 
@@ -3080,6 +3137,7 @@ def start_senses(record=True):
     awareness.MAP.told = _wheels_since
     if drive_recorder.RECORDER is not None:
         drive_recorder.RECORDER.ahead = _view_ahead
+        drive_recorder.RECORDER.cameras = {"front": lambda: third.jpeg(512, 80) if simulator.TWO_AHEAD else None, "back": lambda: second.jpeg(512, 80) if second.behind() else None}
     for user in (robot_service.SERVICE, drive_recorder.RECORDER):
         if user is not None:
             user.steering = awareness.MAP.steering
@@ -3137,7 +3195,7 @@ def main():
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
-    camera_set.start(lambda: VISION.get_latest_raw_jpeg(max_width=512, quality=85))
+    camera_set.start(lambda: _ahead_jpeg(512, 85)[0])
     try:
         idle_learning.undo_untested()
     except Exception as e:

@@ -3878,6 +3878,7 @@ def build_router_training_pairs(max_pairs=24):
               and (r.get("prompt") or "").strip() and (r.get("ideal_reply") or "").strip()]
     logged.sort(key=lambda r: (0 if r.get("trained") else 1, 1 if r.get("corrected") else 0, float(r.get("updated") or 0.0)), reverse=True)
     logged_pairs = []
+    there = set(n for e in weight_index.list_indices() for n in (e.get("id"), e.get("name")))       # once, not for each of them: it is read from the disk
     for r in logged:
         norm = r.get("norm") or normalize_route_text(r.get("prompt"))
         if not norm or norm in seen:
@@ -3886,7 +3887,7 @@ def build_router_training_pairs(max_pairs=24):
             tgt = json.loads(r["ideal_reply"]).get("index")
         except (ValueError, AttributeError):
             tgt = r.get("target_index")
-        if not tgt or tgt in weight_index.UNROUTED or weight_index.get_index(tgt) is None:
+        if not tgt or tgt in weight_index.UNROUTED or tgt not in there:
             continue
         seen.add(norm)
         logged_pairs.append({"prompt": r["prompt"].strip(), "reply": r["ideal_reply"].strip(),

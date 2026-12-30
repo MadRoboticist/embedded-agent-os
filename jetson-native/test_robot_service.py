@@ -422,6 +422,11 @@ check("taking over ends the hold at once", wait(lambda: not motion_priority.held
 svc.resume()
 svc.halt()
 motion_priority.stop()
+asked = []
+motion_priority.start(lambda: asked.append(1) or True)
+time.sleep(1.0)
+check("the watcher pauses while he moves, and leaves the processor to the rest", 5 <= len(asked) <= 15 and motion_priority.held(), len(asked))
+motion_priority.stop()
 check("stopping releases the hold", not motion_priority.held())
 svc.disarm()
 time.sleep(0.5)
