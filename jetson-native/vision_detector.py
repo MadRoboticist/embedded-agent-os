@@ -485,7 +485,7 @@ class VisionSystem(object):
         self.engine_path = engine_path
         self.lock = threading.Lock()
         self.latest_frame = None
-        self.latest_jpeg = None
+        self._jpeg, self._jpeg_lock = (None, None), threading.Lock()        # (number, JPEG) of the last picture that somebody looked at
         self.frame_at = 0.0
         self.detections = []
         self.frame_seq = 0
@@ -519,12 +519,12 @@ class VisionSystem(object):
 
     def start(self):
         self.running = True
-        t1 = threading.Thread(target=self._capture_loop)
+        t1 = threading.Thread(target=self._capture_loop, name="camera")
         t1.daemon = True
         t1.start()
         threads = [t1]
         if self.yolo_enabled:
-            t2 = threading.Thread(target=self._detect_loop)
+            t2 = threading.Thread(target=self._detect_loop, name="detect")
             t2.daemon = True
             t2.start()
             threads.append(t2)
@@ -654,7 +654,7 @@ class VisionSystem(object):
         self.camera_ok = False
         self.capture_fps = 0.0
         with self.lock:
-            self.latest_frame = self.latest_jpeg = None
+            self.latest_frame = None
             self.detections = []
 
     def fresh_frame(self):
@@ -756,14 +756,7 @@ class VisionSystem(object):
                 last_t = now
             with self.lock:
                 self.latest_frame, self.frame_at = frame, time.monotonic()
-                dets = list(self.detections)
-                seq = self.frame_seq + 1
-            annotated = self._draw(frame, dets)
-            ok, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
-            if ok:
-                with self.lock:
-                    self.latest_jpeg = jpg.tobytes()
-                    self.frame_seq = seq
+                self.frame_seq += 1
         self._release_cap(cap)
         self.camera_ok = False
 
@@ -836,8 +829,20 @@ class VisionSystem(object):
                 t0 = now
 
     def get_latest_jpeg(self):
-        with self.lock:
-            return self.latest_jpeg if time.monotonic() - self.frame_at < FRESH_S else None
+        """The newest picture with boxes and names on it, for the page. Made when somebody asks, once for all who look."""
+        got = self.fresh_frame()
+        if got is None:
+            return None
+        import cv2
+        with self._jpeg_lock:
+            if self._jpeg[0] != got[0]:
+                with self.lock:
+                    dets = list(self.detections)
+                ok, jpg = cv2.imencode(".jpg", self._draw(got[1], dets), [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                if not ok:
+                    return None
+                self._jpeg = got[0], jpg.tobytes()
+            return self._jpeg[1]
 
     def get_latest_raw_jpeg(self, max_width=512, quality=80):
         """Return a clean, resized JPEG of the newest raw camera frame for VLM input."""
