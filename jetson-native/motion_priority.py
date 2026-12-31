@@ -14,7 +14,11 @@ llama-server keeps running because it plans motion. The camera stream keeps runn
 While somebody talks with him in chat mode, training stands back in the same way, so that he answers quickly. The object
 detector goes on then: he may be asked what he sees.
 
-ROBOT_TRAIN_HOLD sets HOLD_S (seconds, default 15).
+Training also waits while a person uses him: from a message, a command, music, or a drive from the page until USE_S
+after the last one. Looking at the page is no use, and the joystick and the Xbox need no TX1. Everything else goes on then. A drive
+that is recorded comes before training too, see Recorder._make_room() in drive_recorder.py.
+
+ROBOT_TRAIN_HOLD sets HOLD_S (seconds, default 15), TRAIN_AFTER_USE sets USE_S (default 90).
 
 Python 3.6 compatible.
 """
@@ -27,6 +31,12 @@ try:
 except ValueError:
     HOLD_S = 15.0
 
+try:
+    USE_S = max(0.0, float(os.environ.get("TRAIN_AFTER_USE", 90)))
+except ValueError:
+    USE_S = 90.0
+
+USE_MESSAGE = "Waiting while you use him. He goes on by himself after %d quiet seconds" % USE_S
 MESSAGE = "Stopped while he moves by himself or talks in chat mode. Continues from its last step afterwards"
 
 _LOCK = threading.Lock()
@@ -35,6 +45,8 @@ _WAKE = threading.Event()
 _QUIT = threading.Event()
 _LAST = [0.0]
 TALKS = [lambda: False]           # whether chat mode is on. agent_server.py puts it here
+ANSWERS = [lambda: False]         # whether he is still at an answer. agent_server.py puts it here
+_USED = [None]                    # when a person last used him
 _THREAD = [None]
 
 
@@ -59,6 +71,20 @@ def note_motion():
         _WAKE.set()
 
 
+def note_use():
+    """A person uses him now."""
+    _USED[0] = time.monotonic()
+
+
+def use_over():
+    """A person wants the training now, although he was just used. The next use makes it wait again."""
+    _USED[0] = None
+
+
+def in_use():
+    return ANSWERS[0]() or _USED[0] is not None and time.monotonic() - _USED[0] < USE_S
+
+
 def end_hold():
     """A person took over: let training continue now."""
     with _LOCK:
@@ -74,7 +100,7 @@ def wait_until_clear(stop):
     return time.time() - t0
 
 
-def _watch(is_moving):
+def _watch(is_moving, by_hand):
     import lora_trainer
     import trt_detector
     applied = False
@@ -82,7 +108,10 @@ def _watch(is_moving):
         try:
             if is_moving():
                 note_motion()
+                note_use()
             talks = TALKS[0]()
+            if talks or by_hand():
+                note_use()
             with _LOCK:
                 motion = time.monotonic() - _LAST[0] <= HOLD_S
                 if talks:
@@ -90,7 +119,7 @@ def _watch(is_moving):
                 elif _HELD.is_set() and not motion:
                     _HELD.clear()
                 hold = _HELD.is_set()
-            if hold:
+            if hold or in_use():
                 # Repeated, because a trainer may have been starting when the hold began.
                 if lora_trainer.stop_for_motion():
                     print("[motion] training stopped")
@@ -99,7 +128,7 @@ def _watch(is_moving):
                     trt_detector.pause_daemon()
             if applied and not motion:
                 applied = False
-                trt_detector.apply_trt_policy(lora_trainer.training_busy())
+                trt_detector.apply_trt_policy(lora_trainer.working())
                 print("[motion] training may continue")
         except Exception as e:
             print("[motion] %s" % e)
@@ -108,11 +137,11 @@ def _watch(is_moving):
     _HELD.clear()
 
 
-def start(is_moving):
-    """is_moving() is polled 10 times a second."""
+def start(is_moving, by_hand=lambda: False):
+    """Both are polled 10 times a second. by_hand: whether a person drives him from the page."""
     if _THREAD[0] is None:
         _QUIT.clear()
-        t = threading.Thread(target=_watch, args=(is_moving,), name="motion-priority")
+        t = threading.Thread(target=_watch, args=(is_moving, by_hand), name="motion-priority")
         t.daemon = True
         _THREAD[0] = t
         t.start()
