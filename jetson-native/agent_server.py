@@ -3012,6 +3012,13 @@ def _wheels_idle():
     return True
 
 
+def _feels_moving():
+    """Whether the motion sensor feels that he turns or rolls, None if it can't tell."""
+    if not gyro.GYRO.live():
+        return None
+    return abs(gyro.GYRO.rate) > 0.03 or gyro.GYRO.rolls()
+
+
 def _view_ahead():
     """JPEG of the camera that looks ahead, "" if it has no picture now, None if the main camera is the one that looks ahead."""
     third = VISION.third if VISION else None
@@ -3695,7 +3702,7 @@ def main():
             signal.signal(sig, _signal_shutdown)
         except Exception:
             pass
-    brake_ear.start(robot_service.SERVICE)
+    brake_ear.start(robot_service.SERVICE, _feels_moving)
     brake_sound.start(lambda: robot_service.SERVICE)
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting, _early_ears).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)

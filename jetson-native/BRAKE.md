@@ -34,6 +34,9 @@ December 31, 2026, 55 seconds, stick of the page, speed 0, 15 pushes and 30 clic
 The stick is known only 5 times a second from the page, so the times are good to about 0.2 s.
 
 `brake_ear.py` hears the clicks live, with the microphone that he listens with anyway: 30 of 30 in that recording, on either microphone, and nothing else.
+Where he can't rely on that he knows it: while he plays music or talks, while the room is loud, and when a click should have come and didn't. Then he
+goes by movement and the stick: open if he moves or is driven, else most likely closed. With drums, house music and talk mixed into that recording he
+was sure and wrong for at most 2% of the time.
 The page shows it on the camera picture and the map (Brake on, Brake off), and he writes each opening to the log (`[brake] open at stick ...`). Nothing that drives him uses it yet.
 
 ## What the wheelbase says
