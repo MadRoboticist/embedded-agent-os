@@ -5,6 +5,7 @@ One line of JSON a minute in performance.log, which "Download his log" on the pa
   cpu       percent of one core, by thread of this program. A "+" is a thread that a library started, with the name of the thread it started from. "other": page requests
   programs  the others that belong to him, each [percent of one core, MB]
   late      for what has to come regularly: [how often it came, longest gap in ms, how many gaps were longer than they may be]
+  took      the longest that each part of one such round took, in ms. "wheels": [reading from the Mega, waiting for others, working it out, sending]
   python    ms that a thread waited too long for its turn: [the usual, one in a hundred, longest]
   tx1       GPU load in percent, warmest part in degrees, MHz of the processor, cores that are on
   map       [whether he knows his place, what his map is busy with, searches of the whole map, searches that were not needed]
@@ -25,6 +26,7 @@ PROGRAMS = ("llama-server", "tx1-detect", "tx1-lora-train", "tx1-img-embed", "he
 TICK = os.sysconf("SC_CLK_TCK")
 
 _NAMES = {}                 # number of a thread in the system -> its name here
+_TOOK = {}                  # what -> [longest of each part]
 _BEATS = {}                 # what -> [when last, how often, longest gap, too long]
 _LOCK = threading.Lock()
 
@@ -64,6 +66,19 @@ def beat(what, most_s):
             b[2] = max(b[2], gap)
             b[3] += gap > most_s
         b[0] = now
+
+
+def took(what, parts):
+    """Seconds that each part of a round took."""
+    with _LOCK:
+        _TOOK[what] = [max(p) for p in zip(parts, _TOOK.get(what) or parts)]
+
+
+def _longest():
+    with _LOCK:
+        out = dict((k, [int(s * 1000) for s in v]) for k, v in _TOOK.items())
+        _TOOK.clear()
+    return out
 
 
 def pause(what):
@@ -180,7 +195,7 @@ class Performance(object):
         waits, self._waits = sorted(self._waits), []
         out = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "s": int(round(t1 - t0)),
                "mem": {"agent": _own_mb("self"), "free": m.get("MemAvailable", 0), "swap": m.get("SwapTotal", 0) - m.get("SwapFree", 0)},
-               "cpu": dict((n, int(round(t * k))) for n, t in sorted(cpu.items(), key=lambda c: -c[1]) if t * k >= 0.5), "programs": programs, "late": _late(),
+               "cpu": dict((n, int(round(t * k))) for n, t in sorted(cpu.items(), key=lambda c: -c[1]) if t * k >= 0.5), "programs": programs, "late": _late(), "took": _longest(),
                "python": [round(waits[int(p * (len(waits) - 1))], 1) for p in (0.5, 0.99, 1.0)] if waits else [], "tx1": _tx1()}
         for get in self.more:
             try:
