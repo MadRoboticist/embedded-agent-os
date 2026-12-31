@@ -28,7 +28,7 @@ words and for the end of a sentence, and the better ear writes the sentence down
 Each bit of sound carries the time at which it was recorded. When the TX1 is busy the recognizer runs late, and by the
 clock alone he would take his own words for somebody else's. A stop is listened for beside that and never waits for it.
 
-Audio is never saved. Sentences meant for the robot are logged in speech_log.jsonl with their
+Audio is never saved. Somebody can listen in on the page (listen_in.py). Sentences meant for the robot are logged in speech_log.jsonl with their
 corrections and grades, and corrections a person asked to remember are applied from then on. What he heard, also what was not
 for him, and what he did with it is in the voice log (voice_log.py). While he sleeps nothing is kept.
 Install: bash jetson-native/setup_speech.sh
@@ -76,6 +76,7 @@ KEEP_S = 10.0                   # of sound that waits for the recognizer. What i
 EARLY_S, EAR_EARLY_S = 0.1, 0.2 # see Recognizer._cut_name(), for Vosk and for the better ear
 SILENT_S = 15.0
 SILENT_PEAK = 40                # of 32767. An open microphone is always louder than this
+TAPS = []                       # each(sound, when) also gets what the microphone hears, in its thread. See brake_sound.py
 MODEL = os.path.expanduser(os.environ.get("AGENT_STT_MODEL") or
                            os.path.join(weight_index.INDEX_ROOT, "models", "vosk-model-small-en-us-0.15"))
 COMPAT = os.path.join(weight_index.INDEX_ROOT, "models", "vosk_compat.so")
@@ -229,6 +230,11 @@ class Tape(object):
             except (OSError, IOError, ValueError):
                 data = b""
             at = time.monotonic()
+            for tap in TAPS[:] if len(data) == CHUNK else ():
+                try:
+                    tap(data, at)
+                except Exception as e:          # his hearing goes on without it
+                    print("[speech] a listener failed: %r" % e)
             if len(data) == CHUNK and self._each is not None:
                 try:
                     self._each(data, at)
