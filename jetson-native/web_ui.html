@@ -7074,7 +7074,6 @@ function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera
   if (boxes) simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
   gl.depthMask(false);
   simDrawMesh('trail', id, 0.8);
-  if (mode !== 'eyes') { gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 0.9); gl.enable(gl.DEPTH_TEST); }       // on his map, also through what is before it
   var me = simMul(simMove(s.x, s.y, 0), simTurnZ(s.heading));
   simDrawMesh('shadow', me, 0.35);
   gl.depthMask(true);
@@ -7095,6 +7094,12 @@ function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera
   if (mode !== 'eyes') { if (mapLayer('laser')) simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('nearup', me, 0.6); }
   gl.depthMask(false);
   simGl.things.forEach(function(t, n) { if (!boxes) { if (!plain && mapSel !== null && n < mapState.things.length && mapState.things[n].id === mapSel) simDrawMesh(t.key, id, 0.45); return; } if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
+  if (mode !== 'eyes' && (simGl.buf.way || {}).n) {        // the way he will drive lies on top of the floor, the free squares and the cubes. Only he himself stands on it
+    gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 1); gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true); gl.depthFunc(gl.LEQUAL);
+    simDrawMesh('body', me); simDrawMesh('head', me); simLimbs(me, s, size);
+    gl.depthFunc(gl.LESS);
+  }
   gl.depthMask(true);
 }
 function simTurned(from, to, k) { var d = (to - from) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return from + d * k; }
