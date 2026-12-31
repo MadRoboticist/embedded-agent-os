@@ -76,6 +76,9 @@ def meaning(title, say):
         return None
     f = people_track.Follow(None, None, None, None, lambda name: None)
     f.on = say != "follow me" and not say.endswith(" follow me")
+    if re.search("8 feet (behind me|away)|closer|farther", say):              # said while he drives after somebody
+        f.track = people_track.Track(people_track.Look([0, 0, 1, 1], (0.0, 2.0)), (0.0, 2.0), 0.0)
+        f.driver = types.SimpleNamespace(keep=2.0, drives=lambda: True, stop=lambda: None)
     got = f.chat(say)
     if got:
         return "follow", got, f.on

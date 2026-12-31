@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keeps hold of one person: who he should follow, how far away they are, and how sure he is that it is still the same one.
 
-This is the first step of "follow me". He only watches: nothing in here moves him. See docs/follow-and-deliver.md.
+Nothing in here moves him: follow.py drives after whom this one has found. See docs/follow-and-deliver.md.
 
 The detector says "a person", new in every picture. Here each of them gets a track: a place on the floor, a speed, the colors of the
 clothes (upper and lower half) and maybe a name. Each new picture is matched to the tracks by all of that together.
@@ -26,6 +26,7 @@ except ImportError:
     cv2 = np = None
 
 import rest
+import simulator
 
 FOOT = 0.3048
 MOST = 6                    # people in one picture, the largest
@@ -40,7 +41,8 @@ SPREAD = 0.13               # how much the same clothes differ from picture to p
 WALK_M = 2.2                # metres a second
 EVERY_S = 0.2
 ASK_S = 90.0                # so long he waits for an answer
-WORDS_NOW = "For now I only watch, I don't drive after anybody yet."
+CLOSEST, FARTHEST = 4 * FOOT, 12 * FOOT          # that he can be told to keep, from his front
+STEP = 2 * FOOT             # "closer"
 
 
 # ------------------------------------------------------------- clothes
@@ -353,6 +355,12 @@ _STOP = re.compile(r"^(?:please )?(?:(?:stop|quit|don't|do not) (?:following|fol
 _ASKS = re.compile(r"^(?:who(?:m)? are you (?:following|tracking)|who's that you(?:'re| are) following|are you (?:still )?(?:following|tracking)(?: me)?|do you (?:still )?(?:have|see|follow) me|can you (?:still )?see me|how far (?:away )?am i(?: away)?(?: from you)?)(?: now| right now)?$")
 _YES = re.compile(r"^(?:yes|yeah|yep|yup|correct|right|sure|that's right|yes i am|that's me|that is me|it's me|yes that's me|yes it is|it is)$")
 _NO = re.compile(r"^(?:no|nope|that's not me|not me|no that's not me|no it isn't|wrong|wrong person|no wrong person)$")
+_WATCH = re.compile(r"^(?:(?:please|now|just|only|can you|could you) )*(?:track|tracking|keep an eye on|watch) ")
+_APART = re.compile(r"(?:^| )(?:(?:at|from|with|keep|of|to) )*(?:a )?(?:distance (?:of )?)?(?:about |around )?(\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty) ?"
+                    r"(feet|foot|ft|meters?|metres?|m|yards?)(?: (?:of )?(?:behind|back|away|apart|distance|space))*(?: (?:from|of|behind))?(?: (?:me|us|him|her|them))?(?= |$)")
+_COUNT = dict(zip("one two three four five six seven eight nine ten eleven twelve fifteen twenty".split(), list(range(1, 13)) + [15, 20]))
+_KEEP = re.compile(r"^(?:(?:please|now|and|ok|okay|can you|could you) )*(?:stay|keep|remain|follow|hold|make it|i said|behind me|back|come|go|get)?(?: (?:back|away|behind|within|to))*(?: (?:please|now|instead))*$")
+_NEARER = re.compile(r"^(?:(?:please|now|can you|could you|you can|a) )*(?:(?:come|get|stay|follow|keep|move|be) )?(?:me )?(?:(?:a )?(?:little|bit|little bit) |much )?(closer|nearer|farther|further|more distance|more space)(?: (?:to|from|than that|back|away|behind|me|please|now))*$")
 _OFF = re.compile(r"^(?:cancel|never ?mind|none|none of them|nobody|no one|neither|neither of them|forget it)$")
 _WHICH = re.compile(r"^(?:(?:i am|i'm|it's|it is|that's|follow|me)[, ]+)*(?:the )?(?:one |person |number |photo |picture )*(?:on |in )?(?:the |your )*(far left|far right|left|right|middle|center|first|second|third|fourth|fifth|one|two|three|four|five|[1-9])(?: one| person| photo| picture| side)?$")
 _NUM = {"first": 1, "one": 1, "second": 2, "two": 2, "third": 3, "three": 3, "fourth": 4, "four": 4, "fifth": 5, "five": 5}
@@ -361,6 +369,20 @@ _NUM = {"first": 1, "one": 1, "second": 2, "two": 2, "third": 3, "three": 3, "fo
 def feet(m):
     f = max(1, int(round(m / FOOT)))
     return "%d %s" % (f, "foot" if f == 1 else "feet")
+
+
+def far(at):
+    """From his front to somebody, given (right, forward)."""
+    return max(0.0, math.hypot(at[0], at[1]) - simulator.shape()[0])
+
+
+def distance(s):
+    """(the sentence without the distance in it, that distance in metres or None)"""
+    m = _APART.search(s)
+    if not m:
+        return re.sub(r" (?:at|from) a (?:safe |little )?distance$", "", s), None
+    n, unit = float(_COUNT.get(m.group(1), 0) or m.group(1)), m.group(2)
+    return re.sub(r"\s+", " ", s[:m.start()] + " " + s[m.end():]).strip(), n * (FOOT if unit[0] == "f" else 0.9144 if unit[0] == "y" else 1.0)
 
 
 def side(at):
@@ -378,27 +400,36 @@ class Follow(object):
         self.lock, self._go, self._quit, self._thread = threading.RLock(), threading.Event(), threading.Event(), None
         self.photos = {}                        # {question: [jpeg]}: of the question that is open and the last answered one
         self.last, self.shot, self._n = "", None, 0
+        self.driver, self.arm = None, lambda: None              # follow.Chase, and what takes control for a spoken order: why not, or None
+        self.now = None                         # what the driver needs, without waiting for the lock, see _tell_now()
         self._clear()
 
     def _clear(self):
         self.on, self.want, self.track, self.open, self.not_ = False, None, None, None, []
         self.people, self.why, self.since, self.said, self.ms, self.pose, self.stood = Tracker(), "", 0.0, "", 0, (0.0, 0.0, 0.0), None
         self.shot, self.missed_at, self.starting, self.looked = None, None, False, False
+        self.drives, self.keep, self.spoken, self.cant, self.now, self.seen_at = True, None, False, "", None, 0.0
 
     # --------------------------------------------------------- orders
 
-    def begin(self, want=None):
-        """want: (who, name) of a known face, or None for the one who says "follow me"."""
+    def begin(self, want=None, keep=None, drives=True, spoken=False):
+        """want: (who, name) of a known face, or None for the one who says "follow me". keep: how far from them, None: as usual.
+        drives: whether he goes after them, or only watches. spoken: said aloud, so he may take control for it."""
+        if self.driver is not None:
+            self.driver.stop()
         with self.lock:
             self._close("")
             people = self.people if self.on else Tracker()
             people.hold = None
             self._clear()
             self.people, self.on, self.want, self.since = people, True, want, self.clock()
+            self.keep, self.drives, self.spoken = keep, drives, spoken
             self.last = ""
             self._go.set()
 
     def end(self, why="", say=False):
+        if self.driver is not None:
+            self.driver.stop()
         with self.lock:
             if not self.on:
                 return
@@ -424,10 +455,32 @@ class Follow(object):
         self.not_, self.missed_at = [], None
         if self.want and t.who is None:
             t.who, t.name = self.want
-        return "%s %s" % (self.words(), WORDS_NOW)
+        self._tell_now(now)
+        return "%s %s" % (self.words(False), self._go_along())
 
-    def words(self):
-        """Whom he follows, in words."""
+    def _go_along(self):
+        """Drive after them from now on. Returns what to say about it."""
+        d = self.driver
+        if d is None or not self.drives:
+            return "I only watch, I don't drive."
+        if not d.drives():
+            why = (self.arm() if self.spoken else None) or d.begin(self.keep)
+            self.cant = why or ""
+            if why:
+                return "I only watch, because I can't drive now: %s Say \"follow me\" again when that is solved." % (why.rstrip(".") + ".")
+        return "I come along, %s behind. Say \"Twisty, stop\" to stop me." % feet(d.keep)
+
+    def _tell_now(self, now):
+        """For the driver: where they are, whether it is sure that it is them, and where everybody else is."""
+        t = self.track
+        if not self.on or t is None:
+            self.now = None
+            return
+        self.now = {"at": self.seen_at, "place": t.at, "speed": t.v, "last": t.last, "sure": self.open is None and t.doubt_at is None and not self.why,
+                    "id": t.id, "others": [o.at + (o.id,) for o in self.people.here(now) if o is not t and o.looks >= 2]}
+
+    def words(self, more=True):
+        """Whom he follows, in words. more: and what he does about it"""
         now, t = self.clock(), self.track
         if self.on and self.starting:
             return "My object detector is still starting. That can take up to a minute."
@@ -442,40 +495,64 @@ class Follow(object):
         if self.open is not None:
             return "I'm not sure who %s. I asked in the chat." % ("is " + t.name if t.name else "you are")
         if now - t.last > HERE_S:
-            return "I don't see %s now. I last saw %s %s, %s." % (who, "them" if t.name else "you", feet(math.hypot(*rel)), side(rel))
+            return "I don't see %s now. I last saw %s %s, %s." % (who, "them" if t.name else "you", feet(far(rel)), side(rel))
         if t.doubt_at is not None:
             return "I'm not sure which one %s." % ("is " + t.name if t.name else "you are")
-        return "I'm keeping my eyes on %s, %s %s." % (who, feet(math.hypot(*rel)), side(rel))
+        d = self.driver
+        on = d is not None and d.drives()
+        return "I'm keeping my eyes on %s, %s %s.%s" % (who, feet(far(rel)), side(rel), "" if not more or not on else " " + d.waits if d.waits else " I stay %s behind." % feet(d.keep))
 
     def _rel(self, t):
         x, y, h = self.pose
         dx, dy = t.at[0] - x, t.at[1] - y
         return dx * math.cos(h) - dy * math.sin(h), dx * math.sin(h) + dy * math.cos(h)
 
-    def chat(self, text, stopped=False):
-        """Answer a message about following, or None. stopped: it began with "stop", which was done already."""
-        raw = re.sub(r"\s+", " ", re.sub(r"[,.!?]", " ", str(text or "").replace(u"\u2019", "'"))).strip()
+    def _apart(self, keep):
+        """He is told another distance on the way. Returns what to say."""
+        d = self.driver
+        if d is None or not d.drives():
+            return "I'm only watching now. Say \"follow me at %s\" and I come along." % feet(max(CLOSEST, min(FARTHEST, keep)))
+        d.keep = self.keep = max(CLOSEST, min(FARTHEST, keep))
+        return "OK, I stay %s behind.%s" % (feet(d.keep), self._limit(keep))
+
+    @staticmethod
+    def _limit(keep):
+        return " I don't come closer than that." if keep is not None and keep < CLOSEST - 0.01 else " Farther away I could lose you." if keep is not None and keep > FARTHEST + 0.01 else ""
+
+    def chat(self, text, stopped=False, spoken=False):
+        """Answer a message about following, or None. stopped: it began with "stop", which was done already. spoken: he heard it."""
+        raw = re.sub(r"\s+", " ", re.sub(r"[,!?]|\.(?!\d)", " ", str(text or "").replace(u"\u2019", "'"))).strip()
         s = re.sub(r"^(?:(?:hey|ok|okay) )?twisty ", "", raw.lower()).strip()
+        whole = s
+        s, keep = distance(s)
         with self.lock:
             if _STOP.match(s) or stopped and re.match(r"^(?:following|tracking|watching)(?: (?:me|us|him|her|them))?$", s):
                 was = self.on
                 self.end("You told him to stop.")
                 return "OK, I don't follow you any more." if was or stopped else "I'm not following anybody."
-            if _ME.match(s) and not stopped:
-                self.begin()
-                return "OK, let me see who is in front of me. " + WORDS_NOW
+            how = {"keep": keep, "drives": not _WATCH.match(s), "spoken": spoken}
+            sees = "OK, let me see who is in front of me." + self._limit(keep)
+            if self.on and self.track is not None and self.drives:
+                if keep is not None and (_ME.match(s) and self.driver is not None and self.driver.drives() or _KEEP.match(s)):
+                    return self._apart(keep)
+                m = _NEARER.match(s)
+                if m and keep is None and self.driver is not None:
+                    return self._apart(self.driver.keep + (-STEP if m.group(1) in ("closer", "nearer") else STEP))
+            if (_ME.match(s) or s == "watch me") and not stopped:
+                self.begin(**how)
+                return sees
             m = _WHOM.match(s)
             if m and not stopped and not _WHICH.match(m.group(1)):
                 got = self.known(m.group(1))
                 if got:
-                    self.begin(got)
-                    return "OK, I look for %s's face. %s" % (got[1], WORDS_NOW)
+                    self.begin(got, **how)
+                    return "OK, I look for %s's face.%s" % (got[1], self._limit(keep))
                 if m.group(1) in ("him", "her", "them", "this person", "that person", "the person", "somebody", "someone", "anybody", "anyone"):
-                    self.begin()
-                    return "OK, let me see who is in front of me. " + WORDS_NOW
+                    self.begin(**how)
+                    return sees
             if _ASKS.match(s) and (self.on or "follow" in s or "track" in s):
                 return self.words()
-            q = self.open
+            q, s = self.open, whole
             if q is None:
                 return None
             n = len(q["tracks"])
@@ -569,9 +646,10 @@ class Follow(object):
                 if not self.looked:             # until now he could not see anybody
                     self.looked, self.since = True, now
                 self.people.take(now, got[2], got[3])
-                self.shot = got[1]
+                self.shot, self.seen_at = got[1], now
                 self.ms = int((time.monotonic() - t0) * 1000)
             say = self._think(now)
+            self._tell_now(now)
         if say:
             self.tell(say)
 
@@ -655,8 +733,9 @@ class Follow(object):
             rel = self._rel(t) if t is not None else None
             return {"ok": True, "on": True, "say": self.words(), "asks": self.open is not None, "why": self.why, "starting": self.starting, "ms": self.ms,
                     "name": t.name if t else "", "seen": bool(t and now - t.last <= HERE_S), "unsure": bool(t and (self.open is not None or t.doubt_at is not None)),
-                    "feet": round(math.hypot(*rel) / FOOT, 1) if t else None, "by": t.how if t else "", "sure": int(round(100 * self.people.sure(t, now))) if t else None,
-                    "gone": round(now - t.last, 1) if t else None, "people": len(self.people.here(now))}
+                    "feet": round(far(rel) / FOOT, 1) if t else None, "by": t.how if t else "", "sure": int(round(100 * self.people.sure(t, now))) if t else None,
+                    "gone": round(now - t.last, 1) if t else None, "people": len(self.people.here(now)),
+                    "keeps": round(self.driver.keep / FOOT, 1) if self.driver is not None and self.driver.drives() else None}
 
     def picture(self, wide=480):
         """What he saw last, with a box around everybody: green the one he follows, yellow when he isn't sure, gray the others."""
@@ -664,14 +743,14 @@ class Follow(object):
             if self.shot is None:
                 return None
             now, img = self.clock(), self.shot
-            marks = [(t.box, t is self.track, t.doubt_at is not None, t.name, feet(math.hypot(*self._rel(t)))) for t in self.people.here(now) if now - t.last < 0.6]
+            marks = [(t.box, t is self.track, t.doubt_at is not None, t.name, feet(far(self._rel(t)))) for t in self.people.here(now) if now - t.last < 0.6]
         k = float(wide) / img.shape[1]
         img = cv2.resize(img, (wide, int(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
-        for box, mine, doubt, name, far in sorted(marks, key=lambda m: m[1]):
+        for box, mine, doubt, name, away in sorted(marks, key=lambda m: m[1]):
             x, y, w, h = [int(v * k) for v in box]
             color = (60, 200, 250) if mine and doubt else (90, 220, 90) if mine else (170, 170, 170)
             cv2.rectangle(img, (x, y), (x + w, y + h), color, 3 if mine else 1)
-            label = ("%s %s" % (name.encode("ascii", "replace").decode(), far)).strip()
+            label = ("%s %s" % (name.encode("ascii", "replace").decode(), away)).strip()
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 1)
             x, y = min(max(0, x), wide - tw - 8), min(y + h, img.shape[0]) - th - 10            # at the feet, not over the face
             cv2.rectangle(img, (x, y), (x + tw + 8, y + th + 10), (20, 20, 20), -1)

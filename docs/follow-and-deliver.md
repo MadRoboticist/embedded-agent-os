@@ -1,6 +1,6 @@
 # "Follow me" and "take this to (person)"
 
-A plan. Step 1, the tracker, is built (`people_track.py`) and passes with made-up people. Dave tried it on him on December 30, 2026. The rest isn't built: driving after somebody comes once navigation works. File names are in `jetson-native/`.
+A plan. Step 1, the tracker, is built (`people_track.py`) and passes with made-up people. Dave tried it on him on December 30, 2026. Steps 2 and 3, driving after somebody (`follow.py`), are built and pass with made-up people; he has yet to try them for real. The rest isn't built. File names are in `jetson-native/`.
 
 ## What is there already
 
@@ -36,10 +36,12 @@ A plan. Step 1, the tracker, is built (`people_track.py`) and passes with made-u
 - A name comes only from a known face, or from the person who said "follow me" and was in front of him alone. It stays with the track, not with the clothes for the next day.
 - If two tracks could be the one, the answer is "not sure", never the likelier one.
 
-**Follow (`follow.py`, new).**
+**Follow (`follow.py`).** Built so, with one change: 3 ft is kept from people, 1.5 ft from things, or he would get around no corner in a hall.
 - He keeps about 5 ft away unless he is told another distance ("follow me at 8 feet"), stops at 4 ft, and never backs up to keep the distance.
 - He drives where the person walked, not straight at them: that floor was just walked on.
 - The followed person is taken out of the obstacles for finding the way, but not for the stop: nothing, nobody, closer than 3 ft ahead.
+- Around a corner the way that the person walked counts as the distance, so that he gets there before he loses sight of them.
+- At setting 0 he makes about 1 ft/s at most. People have to walk slowly, and he asks them to wait.
 - Not seen for 1 s: he stops. Then he turns once toward the side where they went. Still nothing: "I lost you", and he waits. He goes on only after a face he knows or "Twisty, follow me" again.
 - Somebody steps between: he stops.
 - Speed is raised in steps, each only after his stopping distance was measured at it.
@@ -62,8 +64,8 @@ He can't open doors, use stairs or tell whether the basket is loaded.
 |---|---|---|---|
 | 0 | Measure: time for one look, what the scanner sees ahead, stopping distance at settings 3 and 5 | with a person at the stop | numbers are in this file |
 | 1 | Tracker, only shown on the page: name, distance, how sure. Built; the 20 tries with real people aren't counted yet | no | he stays with the right one of two people who cross, turn and leave the picture, in 20 of 20 tries |
-| 2 | "Follow me" in the simulator, with people who walk, cross, stop and vanish | no | no touch, never the wrong person |
-| 3 | "Follow me" for real: at creep, then faster | yes | 10 rounds through the garage without help |
+| 2 | (built) "Follow me" in the simulator, with people who walk, cross, stop and vanish | no | no touch, never the wrong person |
+| 3 | (to be tried) "Follow me" for real: at creep, then faster | yes | 10 rounds through the garage without help |
 | 4 | Last seen, "where is Eric", "find Eric", "come here" | yes | finds a person in another part of the map |
 | 5 | "Take this to Eric" | yes | 5 of 5 deliveries |
 | 6 | Several tasks in a row, and other robots through Robolink | yes | |
