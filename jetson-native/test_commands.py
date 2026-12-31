@@ -100,6 +100,8 @@ def meaning(title, say):
         return "clear"
     if local_agent.wants_zoom_inspect(say):
         return "zoom"
+    if agent_router.is_reading_question(say):
+        return "read"
     if trt_detector.wants_all_objects(say):
         return "all"
     if re.search(r"\bhow many\b|\bcount the\b", say):

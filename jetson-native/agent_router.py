@@ -699,6 +699,23 @@ _KIND_RE = re.compile(
 _AT_HAND_RE = re.compile(r"\b(?:here|there|this|that|these|those|my|your|you see|wearing|holding|now|in front|behind|(?:on|in|under|near|beside|next to|by|at) (?:the|his|her|our|their))\b")
 
 
+# "What does this label say": he reads what somebody holds up to him or what a sign says. "Label the cup" is for drawing.
+_PRINTED = (r"(?:[a-z]+ ){0,2}(?:labels?|signs?|stickers?|tags?|notes?|papers?|pages?|screens?|displays?|books?|cards?|posters?|plates?|text|writing|letters|words|numbers?|print"
+            r"|bottles?|jugs?|cans?|box|boxes|packages?|containers?|cups?|mugs?|shirts?|hats?|caps?)")
+_READ_RE = re.compile(
+    r"^(?:(?:hey|ok|okay|so|and|now|please|twisty|can you|could you|can you tell me|tell me) )*(?:"
+    r"what (?:does|do|is|s) (?:it|(?:this|that|these|those)(?: [a-z]+){0,3}|(?:the|my) " + _PRINTED + r") (?:say|says|saying|read)(?: (?:here|there|now|on (?:it|the|this|that|my)\b.*))?"
+    r"|what (?:it|(?:this|that|these|those)(?: [a-z]+){0,3}|(?:the|my) " + _PRINTED + r") says?"
+    r"|what(?: is|'s|s) (?:written|printed)\b.*"
+    r"|what(?: is|'s|s) on (?:the|this|that|my) (?:[a-z]+ )?(?:label|sign|sticker|tag)"
+    r"|read (?:me )?(?:it|(?:this|that|these|those)\b.*|(?:the|my) " + _PRINTED + r"\b.*)"
+    r")(?: (?:please|to me|for me|out loud|aloud))*$")
+
+
+def is_reading_question(text):
+    return bool(_READ_RE.match(" ".join(re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower().replace(u"\u2019", "'")).split())))
+
+
 def is_kind_question(text):
     s = re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower())
     s = " ".join(s.split())
@@ -711,7 +728,7 @@ def names_view(text):
 
 
 def is_scene_question(text):
-    return not is_kind_question(text) and bool(_SCENE_RE.match(re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower()).strip()))
+    return is_reading_question(text) or not is_kind_question(text) and bool(_SCENE_RE.match(re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower()).strip()))
 
 
 OVERLAY_WORDS = [

@@ -1207,6 +1207,9 @@ class Handler(BaseHTTPRequestHandler):
             seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
             img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
             sg_summary = dets["scene_graph"]
+        sharp = None
+        if agent_router.is_reading_question(text) and VISION:       # small print needs every pixel there is
+            sharp = (second if behind else third).jpeg(0, 92) if behind or above else VISION.get_latest_raw_jpeg(max_width=0, quality=92)
         around = awareness.MAP.summary() if awareness.MAP else ""
         close = awareness.MAP.close_words() if awareness.MAP else ""
         if close:
@@ -1254,6 +1257,7 @@ class Handler(BaseHTTPRequestHandler):
                 detections=dets,
                 history=hist,
                 image_jpeg=img,
+                **({"sharp_jpeg": sharp} if sharp else {})
             )
         if result.get("error") and result.get("source") == "local" and result.get("route_method") != "local_tool":
             state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL)

@@ -407,6 +407,35 @@ finally:
 box = local_agent.trt_zoom_box("zoom in on the bracket", JPG)
 check("zoom on unknown named object -> fallback", box is None, box)
 
+# Somebody holds up a bottle to be read, with the phone in the other hand, a TV on the bench and a chair behind
+stage = [{"label": "person", "conf": 0.9, "box": [30.0, 0.0, 42.0, 100.0]}, {"label": "cell phone", "conf": 0.95, "box": [43.0, 25.0, 6.0, 9.0]},
+         {"label": "bottle", "conf": 0.5, "box": [61.0, 41.0, 11.0, 28.0]}, {"label": "tv", "conf": 0.9, "box": [1.0, 25.0, 13.0, 18.0]}, {"label": "chair", "conf": 0.97, "box": [80.0, 60.0, 15.0, 30.0]}]
+SHARP, crops, first = JPG, [], {"reply": "A man.", "raw_reply": "A man.", "overlays": [], "source": "local", "use_vision": True}
+real_detect, trt_detector.detect_jpeg = trt_detector.detect_jpeg, lambda j, **k: {"ok": True, "detections": list(stage)}
+
+
+def read(q="what does this label say", says="Peak motor oil."):
+    del crops[:]
+    return local_agent.maybe_zoom_inspect(q, dict(first), JPG, locate=lambda j: "draw_box(1, 1, 5, 5)", describe_zoom=lambda j: crops.append(j) or says, sharp_jpeg=SHARP)
+
+
+try:
+    res = read()
+    check("he zooms in on the bottle in the hand", len(crops) == 1 and 55 < res["zoom_box"][0] < 61 and res["reply"] == "Peak motor oil.", res)
+    check("named: that one", read("read the phone screen")["zoom_box"][0] < 44, res)
+    check("too blurry: he says what helps", read(says="It is too blurry.")["reply"] == local_agent.HOLD_CLOSER)
+    stage[2]["box"] = [20.0, 5.0, 45.0, 90.0]
+    res = read()
+    check("held close: the whole picture is good enough", not crops and res["reply"] == "A man." and not res["overlays"], res)
+    del stage[1:]
+    check("only the person found: he looks at the person", 25 < read()["zoom_box"][0] < 30.1, res)
+    del stage[:]
+    first["reply"] = first["raw_reply"] = "It is hard to see."
+    res = read()
+    check("nothing found: no guess", not crops and res["reply"] == local_agent.HOLD_CLOSER and not res["overlays"], res)
+finally:
+    trt_detector.detect_jpeg = real_detect
+
 loc_calls = []
 
 

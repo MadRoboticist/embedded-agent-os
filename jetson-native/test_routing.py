@@ -117,6 +117,16 @@ check("one about a thing in front of him gets the picture", all(went[q]["index"]
 went = [agent_router.decide(q, {"index": "vision_scene", "use_vision": True, "method": "model"}) for q in kinds]
 check("also if the trained router picks the camera", all(d["index"] == "general" and not d["use_vision"] for d in went), went)
 
+# ---- "What does this label say" was sent to drawing, because of the word "label"
+reads = ["what does this label say", "What does the label say?", "Twisty, what does this say", "what does it say on the bottle", "can you read this", "read the label", "read that to me please", "what's written on it",
+         "what do these words say", "what is on the label", "tell me what this says", "what does my shirt say"]
+others = ["label the cup", "put a label on the chair", "draw a label", "what does the bible say about love", "read me a story", "what did you say", "what does the weather say", "how do I read music", "what does a cat say"]
+went = {q: go(q) for q in reads + others}
+check("reading gets the picture, not the pen", all(agent_router.is_reading_question(q) and went[q]["index"] == "vision_scene" and went[q]["use_vision"] for q in reads), {q: went[q]["index"] for q in reads})
+check("nor does a router that picks drawing change that", all(go(q, "vision_overlay")["index"] == "vision_scene" for q in reads), {q: go(q, "vision_overlay")["index"] for q in reads})
+check("other sentences aren't taken for it", not [q for q in others if agent_router.is_reading_question(q)], [q for q in others if agent_router.is_reading_question(q)])
+check("he still draws labels", all(went[q]["index"] == "vision_overlay" for q in others[:3]), {q: went[q]["index"] for q in others[:3]})
+
 # ---- Wikipedia is not asked what he can see, what he shall draw, or what belongs to an index of yours
 experts.add({"name": "Bee keeping", "about": "Bees", "sayings": ["when is honey harvested in autumn"]})
 own = ["what is on the table", "what color is the door", "draw a box around the chair", "is the door open", "When is honey harvested in autumn?"]

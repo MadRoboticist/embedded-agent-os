@@ -442,7 +442,8 @@ HELP = [
         ["detect everything", "Boxes around all he knows", ["show boxes around everything"]],
         ["how many chairs are there", "Counts what his detector sees", ["count the chairs"]],
         ["clear the overlay", "Takes the boxes away. They also go by themselves after a minute", ["remove the overlays"]],
-        ["look closer", "Zooms in on it", ["zoom in", "what is that"]]]},
+        ["look closer", "Zooms in on it", ["zoom in", "what is that"]],
+        ["what does this label say", "Reads what you hold up to him. Close to his camera works best", ["read this", "what's written on it"]]]},
     {"title": "Looking things up", "note": "He looks these up and doesn't guess. The weather and facts need the internet: Open-Meteo gets the town, Wikipedia the words of the question. The switch and the town are under Settings, Looking things up.", "rows": [
         ["what time is it", "From his clock", ["what's the time"]],
         ["what day is it", "Also \"tomorrow\" or \"yesterday\"", ["what's the date", "what is today's date"]],

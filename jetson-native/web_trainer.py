@@ -691,6 +691,12 @@ ZOOM_NAME_PROMPT = (
 )
 
 
+READ_PROMPT = (
+    "This is a zoomed-in close-up of part of the camera view. Read the words printed on it, exactly as they are written. "
+    "Say only words that you can really read. If you can't read any, reply: It is too blurry."
+)
+
+
 def _local_image_question(image_jpeg, prompt, max_tokens=32, timeout=90):
     """Ask ONLY the local llama-server (SmolVLM) on base weights. Never calls a cloud API."""
     if not image_jpeg:
@@ -714,7 +720,9 @@ def locate_camera_object(image_jpeg, timeout=90):
 def describe_zoomed_crop(image_jpeg, timeout=90, question=None):
     """Ask the local SmolVLM to name the object in a zoomed-in crop."""
     prompt = ZOOM_NAME_PROMPT
-    if question:
+    if question and agent_router.is_reading_question(question):
+        prompt = READ_PROMPT
+    elif question:
         prompt = ("This is a zoomed-in close-up of part of the camera view. "
                   "Look closely and answer the user's question in one or two short sentences. "
                   "User's question: %s" % str(question).strip()[:300])
