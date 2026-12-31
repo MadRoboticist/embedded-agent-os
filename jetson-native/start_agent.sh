@@ -289,8 +289,8 @@ echo "Local LLM log: $LLAMA_LOG"
 echo "Press Ctrl-C to stop."
 echo
 
-# Else every thread gets a pool of memory of its own, and what is freed in one stays there.
-MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}" python3 "$HERE/agent_server.py" &
+# Else every thread gets a pool of memory of its own, and what is freed in one stays there. Pieces of a megabyte and more go back at once.
+MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}" MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-1048576}" python3 "$HERE/agent_server.py" &
 AGENT_PID=$!
 wait "$AGENT_PID"
 AGENT_STATUS=$?

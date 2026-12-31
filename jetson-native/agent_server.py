@@ -3262,6 +3262,8 @@ def main_virtual():
 def main():
     global VISION, SERVER
     performance.name_threads()
+    for k in ("MALLOC_ARENA_MAX", "MALLOC_MMAP_THRESHOLD_"):       # from start_agent.sh, for this program and not for the ones it starts
+        os.environ.pop(k, None)
     try:
         import cv2
         cv2.setNumThreads(2)        # by itself it takes all four cores for each small step, which costs more than it saves
