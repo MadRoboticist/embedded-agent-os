@@ -98,6 +98,7 @@ import sensors
 import alive
 import planner
 import speech
+import stick_line
 import voice
 import voice_log
 import update
@@ -323,6 +324,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/wifi":
             self._json(wifi.WIFI.state())
+            return
+        if path == "/api/robot/stick":
+            self._stick_line()
             return
         if path == "/api/robot/log":
             svc = robot_service.SERVICE
@@ -757,6 +761,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "song": song})
         except (music.Problem, OSError, IOError, ValueError) as e:
             self._json({"ok": False, "error": str(e)[:200]})
+
+    def _stick_line(self):
+        """What a person holds on the page, see stick_line.py."""
+        svc = robot_service.SERVICE
+        if svc is None or not stick_line.wanted(self):
+            self._json({"ok": False, "error": "The robot base is disabled (ROBOT_BASE=0)." if svc is None else "This is the line of the drive stick."}, 503 if svc is None else 400)
+            return
+        does = {"move": lambda d: svc.move(d.get("forward", 0), d.get("turn", 0), d.get("seconds", 0.5), by="the page's direct line"),
+                "arms": lambda d: svc.arms(d.get("left"), d.get("right"), d.get("seconds", 0.5)),
+                "halt": lambda d: svc.stop_all(by_controls=True) if d.get("all") is True else svc.halt(by_controls=True),
+                "estop": lambda d: svc.estop()}
+        stick_line.serve(self, lambda what, d: does[what](d))
 
     def _robot(self, action, data):
         svc = robot_service.SERVICE

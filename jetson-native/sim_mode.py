@@ -21,6 +21,8 @@ import sys
 import threading
 import time
 
+import stick_line
+
 ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights")
 DIR = os.path.join(ROOT, "sim")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -303,6 +305,15 @@ def serve(handler):
             handler._json(SIM.status(agent_server.status()))
         except (OSError, http.client.HTTPException, ValueError):
             handler._json({"ok": False, "error": SIM.error or "The simulator is starting."}, 503)
+        return True
+    if path == "/api/robot/stick" and up and stick_line.wanted(handler):
+        def do(what, said):
+            SIM.ensure()
+            try:
+                return SIM._ask("POST", "/api/robot/" + what, json.dumps(said), timeout=4)
+            except (OSError, http.client.HTTPException, ValueError):
+                return {"ok": False, "error": "The simulator doesn't answer."}
+        stick_line.serve(handler, do)
         return True
     if not OURS.match(path):
         handler.path = handler.path[len("/sim"):]
