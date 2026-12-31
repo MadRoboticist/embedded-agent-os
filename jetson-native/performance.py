@@ -2,12 +2,13 @@
 
 One line of JSON a minute in performance.log, which "Download his log" on the page gives, too. The words in it:
   mem       MB: "agent" is this program (without what it shares with others), "free" of the TX1, "swap" that is used
-  cpu       percent of one core, by thread of this program. "other" are the threads of OpenCV and the like, and page requests that are over
+  cpu       percent of one core, by thread of this program. A "+" is a thread that a library started, with the name of the thread it started from. "other": page requests
   programs  the others that belong to him, each [percent of one core, MB]
   late      for what has to come regularly: [how often it came, longest gap in ms, how many gaps were longer than they may be]
   took      the longest that each part of one such round took, in ms. "wheels": [reading from the Mega, waiting for others, working it out, sending]
   python    ms that a thread waited too long for its turn: [the usual, one in a hundred, longest]
   tx1       GPU load in percent, warmest part in degrees, MHz of the processor, cores that are on
+  map       [whether he knows his place, what his map is busy with, searches of the whole map, searches that were not needed]
 Nothing here changes what he does. Python 3.6 compatible, only the standard library. Test: test_performance.py
 """
 import glob
@@ -122,6 +123,8 @@ def _threads():
     for tid in os.listdir("/proc/self/task"):
         t = _ticks("/proc/self/task/%s/stat" % tid)
         name = "main" if int(tid) == os.getpid() else _NAMES.get(int(tid))
+        if not name:                # a library started it. It has the name of the thread that did, or one that the library gave it
+            name = "+" + _text("/proc/self/task/%s/comm" % tid).strip()
         if t is not None and name and not name.startswith("Thread-"):
             out[int(tid)] = name, t
     return out
@@ -133,8 +136,9 @@ def _programs():
         if pid.isdigit() and int(pid) != os.getpid():
             words = [w for w in _text("/proc/%s/cmdline" % pid).split("\0") if w]
             name = os.path.basename(words[0]) if words else ""
-            if name.startswith("python") and any(w.startswith("import relief") for w in words):
-                name = "relief"
+            apart = [w for w in words if w in ("import relief; relief.work()", "import goals; goals.work()")]
+            if name.startswith("python") and apart:
+                name = apart[0].split()[1].rstrip(";")
             elif name.startswith("python") and any(w.endswith("virtual.py") for w in words):
                 name = "simulator"
             elif name not in PROGRAMS:

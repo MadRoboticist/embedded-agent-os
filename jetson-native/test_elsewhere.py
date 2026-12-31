@@ -23,9 +23,13 @@ def check(name, ok, detail=""):
 
 class Map(object):
     """Its find() says what the test wants."""
-    views, says, out = [1], None, None
+    views, says, out, same, finds = [1], None, None, True, 0
 
-    def find(self, v):
+    def alike(self, a, v):
+        return self.same
+
+    def find(self, v, but=()):
+        self.finds += 1
         return self.says
 
     def facing(self, v, pose):
@@ -40,6 +44,7 @@ def him():
     m.now, m.at, m.put = 100.0, (0.0, 0.0, 0.0), []
     m._clock, m._pose, m._lock, m.odo = lambda: m.now, lambda: m.at, threading.RLock(), (0.0, 0.0, 0.0)
     m._search, m._other, m._sees, m._odd, m._missed, m.stitch = {}, None, {}, {7}, [], Map()
+    m._still_since = 50.0
     m._corrected = lambda was, is_, e, eh, how: m.put.append(is_)
     return m
 
@@ -71,6 +76,23 @@ m = him()
 look(m, True, None, details=3)
 look(m, False, (0.1, -2.0, 0.0))
 check("and if it isn't that sure, he stays", look(m, False, (0.1, -2.0, 0.0)) == "maybe" and not m.put)
+m = him()
+for _ in range(5):
+    look(m, False, None)
+check("he stands and sees the same that his map doesn't know: it isn't searched for over and over", m.stitch.finds == 1 and (m.searched, m.spared) == (1, 4), (m.stitch.finds, m.searched, m.spared))
+look(m, False, None, wait=60.0)
+check("but once a minute", m.stitch.finds == 2, m.stitch.finds)
+m.stitch.same = False
+look(m, False, None)
+check("and at once when he sees something else, because somebody carried him", m.stitch.finds == 3, m.stitch.finds)
+m.stitch.same, m._still_since = True, m.now
+look(m, False, None)
+check("and when he has moved", m.stitch.finds == 4, m.stitch.finds)
+m.stitch.views = [1, 2]
+look(m, False, None)
+check("and when his map has grown", m.stitch.finds == 5, m.stitch.finds)
+look(m, True, None)
+check("each camera for itself", m.stitch.finds == 6, m.stitch.finds)
 m = him()
 check("it is where he believes: nothing to do", look(m, False, (0.1, 0.1, 0.05)) is False and look(m, True, (0.1, 0.1, 0.05)) is False)
 m = him()

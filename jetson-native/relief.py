@@ -135,8 +135,8 @@ class Apart(object):
     """The heavy work, in a process of its own that comes last when others need the processor. In this one it would hold up
     everything else, above all the noticing of how he moves."""
 
-    def __init__(self):
-        self.proc, self.used, self.lock = None, 0.0, threading.Lock()
+    def __init__(self, run="import relief; relief.work()", threads=2, nice=15):
+        self.proc, self.used, self.lock, self.run, self.threads, self.nice = None, 0.0, threading.Lock(), run, str(threads), str(nice)
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -147,8 +147,8 @@ class Apart(object):
             try:
                 if not self.running():
                     here = os.path.dirname(os.path.abspath(__file__))
-                    self.proc = subprocess.Popen(["nice", "-n", "15", sys.executable, "-c", "import relief; relief.work()"], cwd=here, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                 env=dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2"))
+                    self.proc = subprocess.Popen(["nice", "-n", self.nice, sys.executable, "-c", self.run], cwd=here, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                 env=dict(os.environ, OMP_NUM_THREADS=self.threads, OPENBLAS_NUM_THREADS=self.threads))
                 data = pickle.dumps(job, 4)
                 self.proc.stdin.write(struct.pack("<Q", len(data)) + data)
                 self.proc.stdin.flush()
@@ -171,10 +171,10 @@ class Apart(object):
                 self.used = time.monotonic()
                 ok, out = pickle.loads(b"".join(parts))
                 if not ok:
-                    print("[relief] %s" % out)
+                    print("[%s] %s" % (self.run.split()[-1].split(".")[0], out))
                 return out if ok else None
             except (OSError, ValueError, pickle.PickleError, EOFError) as e:
-                print("[relief] the process for it: %s" % e)
+                print("[%s] the process for it: %s" % (self.run.split()[-1].split(".")[0], e))
                 self._kill()
                 return None
 
@@ -210,18 +210,24 @@ APART = Apart()
 
 
 def work():
-    """What the other process does: jobs from the standard input, one after the other."""
+    """What the other process does."""
+    cv2.setNumThreads(2)
+    net = Net()
+    serve(lambda job: net.measure(job[1]) if job[0] == "near" else build(*job[1:]))
+
+
+def serve(do):
+    """Jobs from the standard input, one after the other."""
     out = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)                       # nothing that is printed may get in between
-    cv2.setNumThreads(2)
-    read, net = sys.stdin.buffer.read, Net()
+    read = sys.stdin.buffer.read
     while True:
         head = read(8)
         if len(head) < 8:
             return
         job = pickle.loads(read(struct.unpack("<Q", head)[0]))
         try:
-            got = True, net.measure(job[1]) if job[0] == "near" else build(*job[1:])
+            got = True, do(job)
         except Exception as e:
             got = False, repr(e)
         data = pickle.dumps(got, 4)

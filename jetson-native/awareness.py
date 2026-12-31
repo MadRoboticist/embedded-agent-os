@@ -54,6 +54,7 @@ import trt_detector
 
 PATH = os.path.join(simulator.ROOT, "awareness.json")
 TURN_SPOT_M, TURN_STEP, TURN_FULL, TURN_MOST = 0.35, math.radians(8), math.radians(385), 60     # a turn that tells how the back camera sits: from one spot, a photo each so far, all of it and a little more
+AGAIN_S = 60.0                      # seconds until he looks again on his whole map for something that wasn't there
 LEAP_M = 1.0                        # metres: moved by more at once on his map, that is written down
 BLINDLY_M = 6.0                 # so far he counts by what his wheels are told alone, while nothing sees how far he really goes
 try:
@@ -471,6 +472,11 @@ class Awareness(object):
 
     # ------------------------------------------------------------- stitching
 
+    def at_work(self):
+        """For performance.log: whether he knows his place, what his map is busy with, how often he searched all of it since the last time and how often not."""
+        got, self.searched, self.spared = [self.searched, self.spared], 0, 0
+        return ["lost" if self.m["lost"] else "unsure" if self.unsure else "strange" if self.strange else "placed", self.doing] + got
+
     def placed(self):
         """Whether he knows where he is on his map. If not, nothing is added to it, and he doesn't drive by it."""
         return not self.m["lost"] and not self.unsure
@@ -855,6 +861,25 @@ class Awareness(object):
         self._glances, self._looked_at, self._search = [now + 45.0, 0], -99.0, {}
         return True
 
+    _nowhere, searched, spared = {}, 0, 0       # see _anywhere(); how often he went through his whole map, and how often there was no need to
+
+    def _anywhere(self, v, back, search, how="", but=()):
+        """What search() finds for the photo v on the whole map, or None. On a large map that takes the TX1 many seconds, and if he stands and sees
+        the same as when it found nothing, it finds nothing again: then only once a minute. If somebody carries him he sees something else."""
+        key = how, back
+        about = self.stitch, len(self.stitch.views), self._still_since, frozenset(but)
+        was = self._nowhere.get(key)
+        if was is not None and was[1] == about and self._clock() - was[2] < AGAIN_S and self.stitch.alike(was[0], v):
+            self.spared += 1
+            return None
+        self.searched += 1
+        got = search()
+        self._nowhere = dict(self._nowhere)
+        self._nowhere.pop(key, None)
+        if got is None:
+            self._nowhere[key] = v, about, self._clock()
+        return got
+
     def _seen_elsewhere(self, v, cam, pose, back):
         """Nothing that his map shows from here looks like this photo. Does another part of the map? Two photos, of different cameras or taken in
         different directions, must say the same place. If the other camera sees nothing, say a wall right before it, the same one may say it again, but then
@@ -866,7 +891,7 @@ class Awareness(object):
         if now < self._search.get(key, -99.0):
             return False
         begun = time.monotonic()
-        got = self.stitch.find(v) or self.stitch.facing(v, cam)
+        got = self._anywhere(v, back, lambda: self.stitch.find(v) or self.stitch.facing(v, cam), "elsewhere")
         # On a large map that takes the TX1 a while: at most a third of the time
         self._search = dict((k, t) for k, t in self._search.items() if t > now)
         self._search[key] = self._clock() + max(8.0, 3.0 * (time.monotonic() - begun))
@@ -905,7 +930,7 @@ class Awareness(object):
             got = self.stitch.place(v, cam, max(err, 0.3), max(herr, 0.2), False)
         at, off = (got[0], got[1:]) if got else (None, (0.12, 0.05))
         if at is None:
-            got = self.stitch.find(v, self._odd)
+            got = self._anywhere(v, back, lambda: self.stitch.find(v, self._odd), but=self._odd)
             at = got[0] if got else None
         if at is None and any(self.stitch.alike(a, v) for a in self.stitch.near_views(cam, 1.2, 0.7)[:4] if a.n not in self._odd):
             self.unsure, self._odd, self.note, self.carried, self.strange = False, set(), "", False, False       # it is there, only how far away can't be told now
@@ -947,7 +972,7 @@ class Awareness(object):
     def _find_myself(self, img, cam, pose, stuck, back, own=None):
         """He is somewhere on this map and doesn't know where."""
         v = self.stitch.look(img, back, None, stuck, cam=own)
-        got = self.stitch.find(v)
+        got = self._anywhere(v, back, lambda: self.stitch.find(v))
         if got is None:
             self.note = "He is looking for his place on this map. Drive or turn him a little, or tap his name to put him where he is."
             return v

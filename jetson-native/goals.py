@@ -539,6 +539,32 @@ def learn(paths, tests, stop=lambda: False, rest=0.0):
     return m, res
 
 
+_APART = []
+
+
+def learn_apart(paths, tests, stop=lambda: False, rest=0.0):
+    """learn() in a process of its own that lets him go first, and that gives its memory back when it is done."""
+    import relief
+    if not _APART:
+        _APART.append(relief.Apart("import goals; goals.work()", 1, 5))        # behind him, but not so far behind that a trainer on all cores leaves it nothing
+    got = _APART[0].call((paths, tests, rest, simulator.LENS, simulator.TWO_AHEAD), stop, 6 * 3600.0)
+    _APART[0]._kill()
+    return got or (None, None)
+
+
+def work():
+    """What that process does. It ends with the one that started it."""
+    import cv2
+    import relief
+    cv2.setNumThreads(1)
+    parent = os.getppid()
+
+    def do(job):
+        paths, tests, rest, simulator.LENS, simulator.TWO_AHEAD = job
+        return learn(paths, tests, lambda: os.getppid() != parent, rest)
+    relief.serve(do)
+
+
 def stamp(paths, tests):
     """Changes when there is something new to learn from."""
     when = lambda p: [round(os.path.getmtime(os.path.join(p, n)), 1) for n in ("log.jsonl", "labels.json") if os.path.exists(os.path.join(p, n))]
