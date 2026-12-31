@@ -554,7 +554,7 @@ body.help-open .wrap { display: none; }
       <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
       <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
         <div><select id="stickRange" aria-label="How far the stick goes" title="What the wheels get with the stick pushed all the way" onchange="stickRangeSet(this.value)"><option value="100">Stick 0–100%</option><option value="50">Stick 0–50%</option><option value="25">Stick 0–25%</option></select></div>
-        <button class="mini bad" id="mapDriveStop" onclick="robotPost('halt', {all: true}).catch(robotOffline)">Stop</button></div>
+        <button class="mini bad" id="mapDriveStop" onclick="robotStopNow('halt', {all: true}).catch(robotOffline)">Stop</button></div>
       <div id="mapDriveArms">
         <span class="small">Left arm</span><button class="hold" data-arm="left" data-v="up" aria-label="Left arm up">&#9650;</button><button class="hold" data-arm="left" data-v="down" aria-label="Left arm down">&#9660;</button>
         <span class="small">Right arm</span><button class="hold" data-arm="right" data-v="up" aria-label="Right arm up">&#9650;</button><button class="hold" data-arm="right" data-v="down" aria-label="Right arm down">&#9660;</button>
@@ -4721,7 +4721,7 @@ function mapDriveShow(on) {
   robotStopHold();
   document.body.classList.toggle('driving', on);
   btn.className = on ? 'mini on' : 'mini'; btn.innerText = on ? 'Hide controls' : 'Drive'; btn.setAttribute('aria-expanded', on ? 'true' : 'false');
-  if (on) viewGrow(true);
+  if (on) { viewGrow(true); stickLineOpen(); }
   viewFit();
 }
 function robotPost(action, body) {
@@ -4741,7 +4741,7 @@ function robotEstop() {
     robotMsg(msg, true);
     window.alert(msg);
   };
-  robotPost('estop').then(function(res) {
+  robotStopNow('estop').then(function(res) {
     if (!res.ok) fail(res.error);
     robotPoll();
   }).catch(function() { fail('E-STOP NOT CONFIRMED: the TX1 did not answer. Use the Guide button or cut the power.'); });
@@ -4961,6 +4961,56 @@ function robotPoll() {
   if (agentStopped) return;
   return fetch('/api/robot/status').then(function(r) { return r.json(); }).then(renderRobot).catch(robotOffline);
 }
+// The direct line for what is held (stick_line.py). The requests of this page share about six connections with the video and the map, so a
+// command that is a request waits while they are busy, and he stops. While there is no line, the commands go as requests.
+var stickLine = null, stickLineUp = false, stickLineAt = 0, stickLineWait = [];
+function stickLineClose() {
+  var ws = stickLine, waits = stickLineWait;
+  stickLine = null; stickLineUp = false; stickLineWait = [];
+  if (ws) { ws.onopen = ws.onmessage = ws.onclose = null; try { ws.close(); } catch (e) {} }
+  waits.forEach(function(w) { w.lost(); });
+}
+function stickLineOpen() {
+  if (stickLine || agentStopped || !window.WebSocket || Date.now() - stickLineAt < 2000) return;
+  stickLineAt = Date.now();
+  var path = '/api/robot/stick', ws;
+  try { ws = new WebSocket(location.protocol.replace('http', 'ws') + '//' + location.host + path); } catch (e) { return; }
+  stickLine = ws;
+  ws.onopen = function() { stickLineUp = true; };
+  ws.onclose = stickLineClose;
+  ws.onmessage = function(e) {              // the answers come in the order of the commands
+    var w = stickLineWait.shift(), res = {ok: false, error: 'Failed'};
+    try { res = JSON.parse(e.data); } catch (x) {}
+    if (w) w.done(res);
+  };
+}
+function stickLineSend(what, body) {
+  return new Promise(function(done, lost) {
+    stickLineWait.push({at: Date.now(), done: done, lost: lost});
+    stickLine.send(JSON.stringify(Object.assign({'do': what}, body)));
+  });
+}
+setInterval(function() {
+  if (stickLineWait.length ? Date.now() - stickLineWait[0].at > 1500 : stickLine && !stickLineUp && Date.now() - stickLineAt > 4000) stickLineClose();      // it is dead, though the browser doesn't know yet
+  if (document.hidden || !document.body.classList.contains('driving')) return;
+  if (!stickLine) stickLineOpen();
+  else if (stickLineUp && !stickLineWait.length && Date.now() - stickLineAt > 5000) { stickLineAt = Date.now(); stickLineSend(undefined, {}).catch(function() {}); }
+}, 250);
+function robotHeld(what, body) {
+  if (!stickLineUp) return robotPost(what, body);
+  return stickLineSend(what, body).then(function(res) {
+    if (!res.ok) robotMsg(res.error || 'Failed', true);
+    return res;
+  }, function() {               // it broke. A stop goes as a request now; a push is old already, and the next one is on its way while it is held
+    var push = body && Object.keys(body).some(function(k) { return k !== 'seconds' && body[k]; });
+    return push ? {ok: true} : robotPost(what, body);
+  });
+}
+// Stop and E-stop take both ways, whichever is faster.
+function robotStopNow(what, body) {
+  if (stickLineUp) stickLineSend(what, body || {}).catch(function() {});
+  return robotPost(what, body);
+}
 // Hold to move: short commands are renewed while a button is down, so letting go or
 // losing the connection ends the motion within half a second. Each finger is separate,
 // so the wheels and both arms can move together.
@@ -4970,11 +5020,11 @@ function robotSend(btn, on) {
   var body = {seconds: 0.5};
   if (arm) {
     body[arm] = on ? btn.getAttribute('data-v') : 0;
-    return robotPost('arms', body);
+    return robotHeld('arms', body);
   }
   body.forward = on ? btn.push[0] : 0;
   body.turn = on ? btn.push[1] : 0;
-  return robotPost('move', body);
+  return robotHeld('move', body);
 }
 function robotStopHold(id) {
   var ids = id == null ? Object.keys(robotHolds) : [id];
@@ -4987,13 +5037,13 @@ function robotStopHold(id) {
     if (btn.letGo) btn.letGo();
   });
   if (!btn) return;
-  (Object.keys(robotHolds).length ? robotSend(btn, false) : robotPost('halt')).catch(robotOffline);
+  (Object.keys(robotHolds).length ? robotSend(btn, false) : robotHeld('halt')).catch(robotOffline);
 }
 function robotStartHold(btn, id) {
   robotStopHold(id);
   var waiting = 0;
   var go = function() {
-    if (waiting > 1) return;            // slow Wi-Fi: more of them would only queue up
+    if (stickLineUp ? stickLine.bufferedAmount : waiting > 1) return;            // slow Wi-Fi: more of them would only queue up
     waiting++;
     robotSend(btn, true).then(function(res) { waiting--; if (!res.ok) robotStopHold(id); })
       .catch(function() { waiting--; robotStopHold(id); robotMsg('No answer from the TX1, so that did nothing.', true); });

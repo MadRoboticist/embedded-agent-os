@@ -93,7 +93,7 @@ def log():
     """A zip for whoever looks for what went wrong."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in ("alive.log", "agent.log", "agent.log.old"):        # .old: the time before this start
+        for name in ("alive.log", "agent.log", "agent.log.old", "performance.log"):        # .old: the time before this start
             path = os.path.join(ROOT, name)
             if os.path.exists(path):
                 with open(path, "rb") as f:
