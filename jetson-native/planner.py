@@ -77,7 +77,7 @@ class Space(object):
         self._inside = set(i for i in self._touching if overlap(body, self._rects[i]))       # that can't be: it was measured or placed wrong
         self._near = {}
         # Of small measured pieces there may be hundreds: they count as round, and are looked up by the square they are in
-        self._dots, self._large, self._known, self._some = {}, [], {}, {}
+        self._dots, self._large, self._known, self._some, self._sides = {}, [], {}, {}, {}
         for i, t in enumerate(things):
             if t.get("dot"):
                 self._dots.setdefault((int(t["x"] // SQUARE), int(t["y"] // SQUARE)), []).append((t["x"], t["y"], t["w"] / 2.0, self._may(t) if i in self._touching else 0.0))
@@ -105,12 +105,21 @@ class Space(object):
         r = (self.reach + 0.12) ** 2
         return [d for d in some if (d[0] - x) ** 2 + (d[1] - y) ** 2 < r]
 
+    def _beside(self, x, y):
+        """Those of the large things that may be near enough to touch him, for all places in the same square."""
+        key = int(x // SQUARE), int(y // SQUARE)
+        got = self._sides.get(key)
+        if got is None:
+            a, b, far = (key[0] + 0.5) * SQUARE, (key[1] + 0.5) * SQUARE, self.reach + 0.03 + SQUARE * 0.71
+            got = self._sides[key] = [i for i in self._large if math.hypot(self.things[i]["x"] - a, self.things[i]["y"] - b) < far + math.hypot(self.things[i]["w"], self.things[i]["l"]) / 2]
+        return got
+
     def _around(self, x, y):
         """The things he could touch there, facing any way."""
         key = (int(round(x * 50)), int(round(y * 50)))
         got = self._near.get(key)
         if got is None:
-            got = [i for i in self._large if away(x, y, self.things[i]) < self.reach + 0.02]
+            got = [i for i in self._beside(x, y) if away(x, y, self.things[i]) < self.reach + 0.02]
             dots = self._close(x, y) if self._dots else []
             if math.hypot(x - self._start[0], y - self._start[1]) < 0.4:
                 got = [i for i in got if i not in self._inside]
@@ -207,8 +216,11 @@ def route(shape, things, start, target=None, place=None, limit=MAX_S):
     # The grid lies along the longest wall or thing, because gaps do too. A door can be hardly wider than
     # he is and fall between two rows of it, so it is shifted a little when no way is found.
     longest = max(things, key=lambda t: max(t["w"], t["l"])) if things else {}
-    grid = _Grid(space, start, longest.get("turn", 0.0), (low, high), rest, there, goal)
-    for shift in (0.0, CELL / 3, CELL * 2 / 3):
+    turn = longest.get("turn", 0.0)
+    if longest.get("dot") or max(longest.get("w", 0.0), longest.get("l", 0.0)) < 1.0:
+        turn = lines([(t["x"], t["y"]) for t in things if t.get("dot")], turn)
+    grid = _Grid(space, start, turn, (low, high), rest, there, goal)
+    for shift in (0.0, CELL / 3, CELL * 2 / 3, CELL / 6, CELL / 2, CELL * 5 / 6):
         if place and grid.shut_in(shift, place):
             continue
         points = grid.search(shift, begun + limit, target)
@@ -218,6 +230,27 @@ def route(shape, things, start, target=None, place=None, limit=MAX_S):
             points = _shorter(space, points, start[2])
             return {"points": points[1:], "face": face(points[-1][0], points[-1][1]) if target else None}
     return {"why": "I see no way to get there."}
+
+
+def lines(spots, else_=0.0):
+    """Along which direction most of the small measured pieces lie in rows (radians, 0 to a quarter turn), as they do along walls. His map is
+    turned as he stood when he began it, and a door that lies across the grid would seem too narrow for him."""
+    if np is None or len(spots) < 20:
+        return else_
+    p = np.array(spots, float)
+    p = p - p.mean(0)
+
+    def rows(a):
+        """Many in few rows, seen along that direction and across it."""
+        n = 0.0
+        for u in (p[:, 0] * math.cos(a) - p[:, 1] * math.sin(a), p[:, 0] * math.sin(a) + p[:, 1] * math.cos(a)):
+            u = u / 0.05
+            i = np.floor(u).astype(int)
+            low, f = i.min(), u - i                         # each counts in the two rows beside it, so it doesn't matter where they begin
+            n += ((np.bincount(i - low, 1 - f, i.max() - low + 2) + np.bincount(i - low + 1, f, i.max() - low + 2)) ** 2).sum()
+        return n
+    best = max((math.radians(2 * k) for k in range(45)), key=rows)
+    return max((best + math.radians(0.5 * k) for k in range(-3, 4)), key=rows)
 
 
 class _Grid(object):
@@ -507,6 +540,9 @@ def _shorter(space, points, h):
     return out
 
 
+AIM = 0.1                   # radians, 6 degrees: so far off the line he may set off
+
+
 def follow(way, pose, top, turn):
     """(forward, turn), -1..1, for now, from where he is. Drops the points he has reached from way["points"].
     None when he is there. top, turn: what 1 means now, in metres and radians a second."""
@@ -520,10 +556,15 @@ def follow(way, pose, top, turn):
         if d < 0.03 or ahead < 0.02:
             way["points"].pop(0)
             way.pop("aim", None)
-            way.pop("rolling", None)
+            for k in ("rolling", "past", "off"):
+                way.pop(k, None)
             continue
         off = turned((heading((x, y), p) if d > 0.25 else aim) - h)
-        if not way.get("rolling") and abs(off) > 0.03:
+        # He goes on aiming only until he looks about there: the rest he steers while he drives. He turns on a little after the stick is let go,
+        # so whoever wants it exact turns left and right without end. Once he has turned past it, he is close enough
+        way["past"] = way.get("past") or off * way.get("off", off) < 0
+        way["off"] = off
+        if not way.get("rolling") and abs(off) > (0.3 if way["past"] else AIM):
             return 0.0, _gently(off, turn, 0.06)
         way["rolling"] = abs(off) < 0.35
         go = _gently(ahead, top, 0.05)

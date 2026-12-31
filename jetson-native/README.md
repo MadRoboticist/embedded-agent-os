@@ -50,6 +50,7 @@ He looks on GitHub when he starts, when somebody opens the page or comes back to
 - **Check for updates** shows what is new. **Update and restart** stops him, pulls, runs the setup scripts you ticked and starts him again, with the progress on the page. If only the page, tests, documentation or files of the robot base changed, it is **Update without a restart**.
 - A version that can't be loaded, or stops with an error in its first minute, is replaced by the one before. Files you changed on the robot are never overwritten.
 - **Version of his software** and **Version of the robot base** choose the branch of each repository, `main` or another one to try something. The boards keep their firmware until you flash them.
+- **Finished branches on GitHub** are listed after *Check for updates* when all their work is in `main`. *Delete* asks first, and nothing is deleted by itself. The branch he is on is not listed, nor one that unfinished work builds on. Only on the network at home, not through Robolink. This uses the SSH key on the TX1, also when only the address of `robot-base-controller` goes by SSH. The key must be allowed to push.
 - **Mega firmware** and **Xbox receiver firmware** (while the ESP32 is plugged into the TX1; the laser scanner can stay plugged in) are compiled and flashed from there, with `arduino-cli`. If compiling fails, the board keeps what it has. Afterwards the wheelbase may have to be unplugged and plugged back in.
 - Setup scripts that need `sudo` only run from there if it asks for no password; else the page shows the command. Only the fixed list `SCRIPTS` in `update.py` can run.
 
@@ -114,13 +115,15 @@ The **?** beside the chat box, or **Help** at the top, lists every hardwired com
 - **Until he sees something** (`seek.py`): "turn right until you see a motorcycle", "look for a dog". The detector decides, so it must be one of its 80 kinds or one you taught it. He looks again while standing before he believes it, and gives up after one full turn or 45 seconds of turning, after 20 seconds of driving, or where something is in the way.
 - **Other wording** goes to the local model, which may only answer with phrases that he knows. He says how he understood it and waits for "go", 30 seconds.
 - **What a message means** (`meaning.py`): when he couldn't do what he was told, the next message may ask for it again in any words. The model guesses, he asks, and what a person confirmed is kept in `meanings.json`.
-- **Looking things up** (`lookups.py`): the time and date, sums and timers on the robot; the weather from [Open-Meteo](https://open-meteo.com/en/terms) (free, no key, not for commercial use) and facts from Wikipedia. The answer is said as it was found, without the language model, and is never a lesson. A question with "you", "my", "this" or the name of somebody he knows is not sent. The town and a switch for the internet part are under Settings, *Looking things up*. If nothing fits, the local model answers as before.
+- **Looking things up** (`lookups.py`): the time and date, sums and timers on the robot; the weather from [Open-Meteo](https://open-meteo.com/en/terms) (free, no key, not for commercial use) and facts from Wikipedia. The answer is said as it was found, without the language model, and is never a lesson. A question with "you", "my", "this" or the name of somebody he knows is not sent, and neither is one that is clearly for his camera ("what color is the door", "what is on the table") or a request to draw. Start with "look up" to send it anyway. The town and a switch for the internet part are under Settings, *Looking things up*. If nothing fits, the local model answers as before.
 - **Not supported:** distances, angles and conditions other than seeing something. He says so and does not move.
 - **Your own commands:** at the end of the list. A phrase that stands for driving, arm and speed commands. It can't replace a built-in one or contain a word for stopping. Kept in `commands.json`.
 - While he is thinking, *Cancel* and *Edit* under a message, "never mind" or "no, I meant turn left" take it back.
 - "Restart", "reboot" and "shut down" wait 6 seconds for a "cancel".
 
-"Follow me" and bringing things to somebody are only a plan: [docs/follow-and-deliver.md](../docs/follow-and-deliver.md).
+**"Follow me"** (`people_track.py`) is begun: he keeps hold of one person and shows under the picture who it is, how far away and how sure he is. He doesn't drive after anybody yet. Each picture of the camera that looks ahead is matched to the people he saw before by place, movement and the colors of their clothes. The distance comes from the depth camera, else the laser scanner, else the picture. One person whose face he knows is taken at once; otherwise he asks in the chat with a photo of everybody he sees. If two could be the one he says that he isn't sure and asks again, and after 8 seconds out of sight only a known face or your "yes" counts. Photos and clothes stay in memory until he stops; no API is asked. The object detector stays on meanwhile and training waits. It needs up to a minute to start, and ends when nobody has asked it for 90 seconds.
+
+The rest of it, and bringing things to somebody, is still a plan: [docs/follow-and-deliver.md](../docs/follow-and-deliver.md).
 
 ## Cameras and sensors
 
@@ -190,11 +193,11 @@ The file in which robots exchange maps (`.rmap`) is described at the top of `map
 
 ## Going to a place
 
-Tap the floor on his map, or a thing and *Go there*, or say "go to the couch". He shows the way and drives it when you press **Go** or say "go" (`drive_to.py`).
+Tap the floor on his map, or a thing and *Go there*, or say "go to the couch". He shows the way and drives it when you press **Go** or say "go" (`drive_to.py`). After a start he first has to recognize something on his map. Until then he drives only to spots within 10 feet of him, by what the laser scanner and the cameras see around him. He sets off as soon as you press **Go** and doesn't check the floor right in front of him first: that is up to you. His wheelchair base brakes whenever he stands, and opens the brake only while the stick is held for about 2 seconds without a gap ([BRAKE.md](BRAKE.md)). So he begins with little stick and winds up slowly, for 3 to 5 seconds, until his sensors see him roll. If nothing moves him in 20 seconds he stops and says how hard he pushed. He steers ten times a second, whatever his cameras are busy with. Low things that the laser scanner has hit are remembered when he comes too close to see them. Each try, and why it ended, is in his log.
 
-- **The way** (`planner.py`): an A* search over places and headings that knows how long and wide he is.
+- **The way** (`planner.py`): an A* search over places and headings that knows how long and wide he is. He keeps 2 inches free on each side. In the simulator he drives through a 36 inch opening; through one of 34 or less a way exists only when everything was measured well, and he mostly refuses it. What stands somewhere counts only as large as it was measured (`solid.spots`, `Near.spots`), not as the whole cube that the map shows.
 - **On the way** he looks ten times a second whether any part of him, also his tail in a turn, would come too close to what is on the map, close to him, or seen by the laser. He goes slowly where nobody has seen the floor, looks for another way when something is in it, and gives up after a few.
-- **Speed** (`pid.py`): keeps him at the speed that was asked for, going and turning apart. Only here, never when a person drives.
+- **Speed** (`pid.py`): keeps him at the speed that was asked for, going and turning apart. A PI control, slow on purpose, so that he doesn't overshoot although his eyes are late. Only here, never when a person drives.
 - He stops by himself when nothing measures how he moves, when he gets nowhere, or when he doesn't know where he is.
 - He can miss glass, plain walls, what is lower or higher than his sensors look, and people who step in front of him. No sensor looks for stairs or edges. Stay near.
 
@@ -235,17 +238,25 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 
 ## Learning
 
-**He never trains on his own guesses.** What he trains on was said, rated or typed by a person, given by an API you asked, or found on the web with a caption that names it. The router (which chooses the index for a message) learns from its corrections, answers rated Good and `training_sets_data/router.json`.
+**He never trains on his own guesses.** What he trains on was said, rated or typed by a person, given by an API you asked, or found on the web with a caption that names it. The router (which chooses the index for a message) learns from what a person taught it, answers rated Good and `training_sets_data/router.json`.
 
 **Weight indices** (`weight_index.py`, `experts.py`): small sets of trained weights (LoRA) beside the local model, one for each skill. The Training tab lists them with weights, lessons, hours and tests.
 
 - *Add an index*: name, what it is for, things you would say, and whether he has to look at something. *Add a lesson*: a question and its right answer, with a picture if it needs one. Until there are weights he goes by the lessons as examples.
 - *Reset* sets the weights aside, he learns again from the same lessons. *Delete* takes the lessons as well, and the index itself unless the software needs it. Files stay on the SSD, renamed to end in `.off`.
+- **Who answers:** a drawing request, a question about the picture and a sentence you gave an index go by fixed rules. For the rest the trained router chooses, once it got at least 3 in 4 right on questions it never trained on; until then word rules do. No index is made from a message. Topics he made that way earlier get no messages unless they have weights or 3 lessons; the Training tab lists the others with a button to delete them.
 - Once an hour, while idle, similar indices that he made by himself are merged, and those unused for 14 days with next to nothing in them are put away (`AGENT_INDEX_PRUNE_DAYS`).
 - One lesson in eight is never trained on, except what a person or an API taught him. The trainer stops when those get worse. A training that did harm is refused, and the next one is gentler or gets more room.
 - **First learn, then judge:** 100 hours (adjustable; the router 1) before any training can be thrown out. Driving is kept until he has once done better than guessing.
 
-**The queue** comes first, in the order you give it: corrections, topics, camera pictures, drives. It survives a restart. Training stops while he moves by himself and until 15 seconds after, and in chat mode; a person who drives him doesn't stop it. Every list on the tab has a button that clears it.
+**The queue** comes first, in the order you give it: corrections, topics, camera pictures, drives. It survives a restart. Every list on the tab has a button that clears it.
+
+**When training waits.** He always goes on after the last finished step, also after a restart.
+
+- *Pause all training* holds everything until *Resume training*: what runs, the queue and what he does with nothing queued. It survives a restart and leaves the *Idle learning* switch as it is.
+- While you use him (messages, commands, music, driving from the page, "follow me") and until 90 seconds after (`TRAIN_AFTER_USE`). *Go on now* ends that wait. So do *Fix* and *Learn*, which ask for training.
+- While he moves by himself, and in chat mode.
+- The Xbox and the joystick don't stop it, because the Mega does that driving. The recording of the drive comes first: the trainer gets only what is left of the processor, and waits if fewer than 3.75 new pictures a second are recorded.
 
 **With nothing queued** these take turns, also across restarts. *Idle learning: Off* on the Training tab stops all of them, and the exam.
 
@@ -254,7 +265,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 - **The web** (`idle_learning.py`, `web_trainer.py`): he guesses what he sees, looks that name up at Wikipedia, Wikimedia and DuckDuckGo, and trains on pictures whose own caption says it. His own picture is not sent or used. Kept only if he does better on pictures that were held out.
 - **Better ways to train** (`methods.py`), once a day: the same lessons learned in up to three ways. A clear winner after at least 3 trials is used from then on, and undone if the exam gets worse.
 
-**Good and Bad:** Good makes a lesson of an answer, Bad takes it out. Under a bad one: type the right answer, *Correct this answer (API)* for one right answer, or *Make a training set (API)* for several lessons to train on next.
+**Good and Bad:** Good makes a lesson of an answer, Bad takes it out. Under a bad one: type the right answer, *Correct this answer (API)* for one right answer, or *Make a training set (API)* for several lessons to train on next. The right answer takes the place of the wrong one in the chat, also for the model, with what he said first below it. The lesson goes to the skill that answers that question now. *Train now* under a corrected answer, or one rated Good, trains on it before everything else that waits, *Queue for training* after it (`practice.py`). What runs is finished first, and he doesn't train while he drives. The chat then says whether the new weights were kept. He reads only the last two exchanges of a chat, without failed answers and those rated Bad. *Topic* beside the right answer says where it goes; the one that fits is picked already, and the question goes there from then on. *Delete this topic* under a message that he once made a topic of moves your ratings and right answers to where they belong.
 
 **Pictures from his camera** (`camera_set.py`): up to 30 pictures while you move him around; the API you chose describes them and checks each description, and every fifth is only for testing. *Photos to review* are things he wasn't sure about; what you say teaches the detector, too (`custom_classes.py`).
 
@@ -262,7 +273,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 
 **The trainer** (`lora/tx1_lora_train.cpp`, `lora_trainer.py`) runs on the CPU, trains the top 8 layers, and remembers what the lower ones make of each lesson in `training/frozen` (up to 3 GB). After an update that changes it, tick *Trainer (rebuild)*.
 
-What he knows about himself is `training_sets_data/about_twisty.json`; raise `VERSION` in `training_sets.py` after changing it.
+What he knows about himself is `training_sets_data/about_twisty.json`; raise `VERSION` in `training_sets.py` after changing it. Small talk (greetings, goodbyes, thanks, jokes, passing remarks) is `small_talk.json`, with `SMALL_VERSION`: he answers the usual ones at once, for others the closest ones are his examples, and a correction counts at once.
 
 ## Learning to drive
 
@@ -346,7 +357,7 @@ Those with * are kept by `run.sh autostart on`.
 | Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `sensors.py`, `simulator.py` (his measurements) |
 | Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |
 | Map | `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
-| Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py` |
+| Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py`, `people_track.py` (whom he follows) |
 | Sound | `speech.py`, `not_yet.py`, `voice_log.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
 | Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
 | Learning to drive | `drive_recorder.py`, `goals.py`, `reactions.py`, `sim_drives.py` |

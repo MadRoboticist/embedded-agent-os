@@ -69,6 +69,7 @@ def off(a, b):
 
 ROUND = [((80, 0, 4), 40), ((0, 0, 4), 10), ((0, 70, 4), 25), ((0, 0, 4), 10), ((60, 20, 6), 40), ((0, 0, 4), 10), ((-70, 0, 4), 40), ((0, 0, 4), 10)]
 m, body = motion.Motion(steering.Steering()), Body()
+m.opens = 0.0                                # this one has no brake
 a, b, _ = drive(m, body, ROUND)
 first = off(a, b)
 check("at first the wheels alone are far off", first > 0.4, "%.2f m" % first)
@@ -108,7 +109,7 @@ again = motion.Motion(steering.Steering())
 check("it is kept", again.fits == m.fits and again.compared == m.compared)
 # ---- his brake, and what the stick does at each speed setting
 class Braked(object):
-    """Really: the brake opens after 0.7 s and closes after half a second at a stop. Setting 0 is half as fast as expected, 6 is faster."""
+    """Really: the brake opens after 1.2 s at half of the stick, sooner with more, and closes after half a second at a stop. Setting 0 is half as fast as expected, 6 is faster."""
     gears = {0: 0.5, 6: 1.3}
 
     def __init__(self):
@@ -120,8 +121,8 @@ class Braked(object):
         if not told[0] and not told[1]:
             self.rest, self.push = self.rest + dt if abs(self.v) < 0.03 and abs(self.w) < 0.05 else 0.0, 0.0
         else:
-            self.push += dt
-            if self.rest >= 0.5 and self.push <= 0.7:
+            self.push += dt * 2.0 / simulator.opens_s(*told)
+            if self.rest >= 0.5 and self.push <= 1.2:
                 x = y = 0.0
             else:
                 self.rest = 0.0
@@ -159,7 +160,7 @@ for _ in range(4):
                 m.step(told, part_ + (True,) if see else None, 0.1, not see)
 m.save()
 after = off_by(m, taps)
-check("he learns how long his brake takes to open", 0.45 < m.opens < 0.95, m.opens)
+check("he learns how long his brake takes to open", 0.75 < m.opens < 1.6, m.opens)
 check("and what the stick does at each speed setting", m.gear("turn", 0) < 0.75 < 1.1 < m.gear("turn", 6) and m.gear("go", 0) < m.gear("go", 6), [round(m.gear(k, d), 2) for k in ("go", "turn") for d in (0, 6)])
 check("so he is closer to the truth when his cameras can't tell", after[0] < 0.5 * before[0] and after[1] < 0.5 * before[1], (before, after))
 m2 = motion.Motion(m.steering, path=m.path)

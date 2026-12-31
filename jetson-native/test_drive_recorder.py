@@ -64,6 +64,16 @@ svc.move(0.5, 0, 1)
 c = stat(x=100)
 check("web takeover is recorded as such", (c["by"], c["x"], c["took_over"]) == ("web", 50, True), c)
 
+check("driving from the page makes training wait", svc.driven_by_page())
+svc.halt()
+svc.move(0.5, 0, 1, by="the page's direct line")
+check("over the direct line as well", svc.driven_by_page())
+svc.halt()
+stat(source="xbox", x=80)
+check("the Xbox doesn't", not svc.driven_by_page() and svc.others_moving() == "xbox")
+stat(source="joy", y=50)
+check("nor the joystick", not svc.driven_by_page() and svc.others_moving() == "joy")
+
 # ---- words
 row = lambda **k: dict({"x": 0, "y": 0, "dial": 14, "left": 0, "right": 0}, **k)
 for r, want in ((row(x=100), "drive forward with 100% stick"), (row(x=-60, y=20, dial=7), "drive backward bearing right with 50% stick"),
@@ -333,6 +343,37 @@ spec = lora_trainer.job_to_spec(jobs()[-1])
 check("a queued job survives a restart", lora_trainer.rebuild_persisted_job(spec) is not None)
 check("turning it off stops recording", rec.set_on(False)["ok"] and (drive(0.8, x=100) or not rec.status()["recording"]))
 check("the setting is remembered", not dr.DriveRecorder(None, None).on)
+
+# ---- the recording comes before training
+import motion_priority
+fast, grabs = dr.DriveRecorder(lambda: {"by": "xbox", "x": 90, "y": 0, "dial": 7, "left": 0.0, "right": 0.0}, None), [0]
+had, fast.on, trains, lower = fast._paths(), True, [True], []
+was = lora_trainer.trains_now, lora_trainer.yield_running_trainer_to_user
+lora_trainer.trains_now, lora_trainer.yield_running_trainer_to_user = lambda: trains[0], lambda: lower.append(1)
+
+
+def drives(rows, every, pictures):
+    """So many rows of a new drive, that many seconds apart, with a new picture at each n-th."""
+    fast._close()
+    motion_priority.use_over()
+    t = time.monotonic()
+    for i in range(rows):
+        fast._grab = lambda: b"\xff\xd8%d" % (i // pictures)
+        fast._tick(t + i * every)
+    return motion_priority.in_use()
+
+
+check("pictures come in time: he trains on while the Xbox drives him", not drives(60, 0.2, 1))
+check("but the trainer gets only what is left of the processor", len(lower) >= 3, lower)
+check("rows come late: training waits", drives(40, 0.4, 1))
+check("the camera is late: training waits", drives(40, 0.2, 3))
+trains[0] = False
+check("nothing trains: nothing to wait for", not drives(40, 0.4, 1))
+fast._close()
+motion_priority.use_over()
+lora_trainer.trains_now, lora_trainer.yield_running_trainer_to_user = was
+for p in [p for p in fast._paths() if p not in had]:
+    shutil.rmtree(p)
 rec.set_on(True)
 now["jpg"], ahead = None, rec.cameras
 rec.cameras = {}

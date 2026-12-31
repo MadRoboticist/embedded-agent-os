@@ -152,7 +152,7 @@ def popen(cmd, **kw):
 
 lora_trainer.subprocess.Popen = popen
 moving = [False]
-motion_priority.HOLD_S = 0.5
+motion_priority.HOLD_S = motion_priority.USE_S = 0.5
 motion_priority.start(lambda: moving[0])
 STEPS = max(100, min(1000, int(60 * 6 / full_s)))      # about 6 s of training
 result = {}
@@ -184,7 +184,7 @@ check("training starts again", wait(lambda: len(started) == 3, 4))
 check("it did not start over", wait(lambda: progress() != at[-1], 10) and progress() > at[-1], (at, progress()))
 check("the job finishes", wait(lambda: job["state"] == "done", 60) and result.get("ok"), result)
 check("all steps ran", result.get("steps") == STEPS and progress() == STEPS, (result.get("steps"), progress()))
-check("no state is left behind", not os.path.exists(os.path.join(TMP, "training", "general_state.bin")))
+check("no state is left behind", not [n for n in os.listdir(os.path.join(TMP, "training")) if n.endswith("_state.bin")])
 
 n = len(started)
 job, _, _ = lora_trainer.submit_job("general", "fix_model", runner)

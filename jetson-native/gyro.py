@@ -32,6 +32,7 @@ LASTS_S = 30.0
 QUIET = 0.3                     # degrees a second at rest that are none
 LESSON = 2.0                    # radians to compare with the laser scanner
 ROUGH, FINE = 0.03, 0.006       # share of the turn that it may be off, before and after that
+OPENS_S = 2.8                   # his brake is open for certain after so long, see BRAKE.md
 SHAKE_N = 16                    # lines that tell how much he shakes: 0.8 s
 SHAKE_LESSONS = 200             # lines at rest and as many driving, until it says anything
 SHAKE_TIMES = 2.0               # so many times more must he shake when he drives
@@ -70,7 +71,7 @@ class Shake(object):
         if self._since is None or self._since[0] != driven:
             self._since = driven, when
         now = self.now()
-        if now is None or when - self._since[1] < (1.2 if driven else REST_S + 0.7):
+        if now is None or when - self._since[1] < (OPENS_S if driven else REST_S + 0.7):
             return                              # the brake, and coming to rest
         self.lessons[driven] += 1
         was, k = self.level.get(driven), max(0.01, 1.0 / self.lessons[driven])

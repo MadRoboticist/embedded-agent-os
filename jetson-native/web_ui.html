@@ -38,7 +38,7 @@ body[data-sim] .video { box-shadow: inset 0 0 0 3px #d28e05; }
 /* A question mark that explains the thing beside it, and parts that open and close. */
 .q { flex: none; position: relative; display: inline-block; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; background: #1b2531; border-color: #45586c; color: #a9c6e4; vertical-align: middle; }
 .q::after { content: ''; position: absolute; left: -10px; right: -10px; top: -11px; bottom: -11px; }
-body[data-sim] #termPanel { display: none; }
+body[data-sim] #termPanel, body[data-far] #termPanel { display: none; }        /* only on the network at home */
 #termOut { height: 300px; margin: 8px 0 0; padding: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #06080a; border: 1px solid #2c3642; border-radius: 8px; font: 12px/1.35 monospace; color: #dfe7ee; }
 #tip { position: fixed; z-index: 70; display: none; max-width: 330px; padding: 10px 12px; background: #263445; border: 1px solid #5a7a9c; border-radius: 10px; font-size: 14px; line-height: 1.4; color: #eef3f8; box-shadow: 0 6px 24px rgba(0,0,0,.6); white-space: pre-line; }
 .fold { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
@@ -99,6 +99,8 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .you { background: #1d2a3a; margin-left: 18%; }
 .bot { background: #1a1f26; margin-right: 12%; }
 .meta { font-size: 12px; color: #9aa7b4; margin-top: 4px; }
+.corrected { font-size: 13px; color: #7ee2a8; margin-top: 6px; }
+.corrected .small { color: #9aa7b4; margin-top: 2px; }
 .fb { display: flex; gap: 6px; margin-top: 6px; }
 .small { font-size: 12px; color: #8b98a5; }
 .modelsel { flex-wrap: wrap; gap: 4px 6px; margin-top: 0; }
@@ -452,6 +454,18 @@ body.help-open .wrap { display: none; }
 .askface img { display: block; width: 150px; height: 150px; object-fit: cover; border-radius: 8px; margin: 8px 0; background: #000; }
 .askface .row { margin: 0; flex-wrap: wrap; }
 .askface input { flex: 1 1 120px; min-width: 0; width: auto; padding: 8px; }
+#followCard { display: none; align-items: center; gap: 10px; margin: 4px 0 0; padding: 6px 8px; background: #171c22; border: 1px solid #2e7d4f; border-radius: 10px; }
+#followCard.on { display: flex; }
+#followCard.doubt { border-color: #8a6d1f; }
+#followCard img { width: 128px; height: 72px; object-fit: contain; background: #000; border-radius: 6px; flex: none; cursor: pointer; }
+#followCard.big { flex-wrap: wrap; }
+#followCard.big img { width: 100%; height: auto; }
+#followCard > div { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.askfollow { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; align-items: flex-end; }
+.askfollow button.shot { padding: 3px; }
+.askfollow button.shot img, .askfollow > img { display: block; height: 150px; max-width: 130px; object-fit: contain; border-radius: 6px; background: #000; }
+.askfollow button.shot span { display: block; font-size: 13px; padding: 3px 0 1px; }
+.askfollow .acts2 { flex-basis: 100%; display: flex; gap: 8px; }
 #facePick { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 60; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; padding: 16px; }
 #facePick > div { background: #171c22; border-radius: 10px; padding: 14px; max-width: 420px; max-height: 80vh; overflow-y: auto; }
 #facePick img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; display: block; }
@@ -573,6 +587,7 @@ body.help-open .wrap { display: none; }
     <button class="mini" id="viewBig" onclick="viewGrow()" aria-label="Full screen" title="Full screen, or back">&#x2922;</button>
     <div id="viewPick" role="group" aria-label="What is shown here"></div>
   </div>
+  <div id="followCard"><img id="followImg" style="display:none" alt="What he sees, with a box around the one he follows" title="Larger or smaller" onclick="document.getElementById('followCard').classList.toggle('big')"><div><div id="followSay"></div><div class="small" id="followHow"></div></div><button class="mini bad" onclick="followDo({action: 'stop'})">Stop</button></div>
   <div class="phonetabs" id="phoneTabs" role="tablist">
     <button type="button" class="phonetab" id="tabChat" role="tab" onclick="viewGrow(false); setPhoneTab('chat')">Chat</button>
     <button type="button" class="phonetab" id="tabSim" role="tab" onclick="viewGrow(false); setPhoneTab('sim')">Map</button>
@@ -596,6 +611,8 @@ body.help-open .wrap { display: none; }
     <div class="row tmhead" style="margin:0; flex-wrap:wrap;">
       <span class="pill" id="tmState">Idle</span>
       <span id="tmJob" style="flex:1; min-width:120px; font-size:14px;">No training yet</span>
+      <button class="mini good" id="tmGoBtn" style="display:none;" onclick="pauseTraining(this, false)">Go on now</button>
+      <button class="mini" id="tmPauseBtn" title="Holds everything: what runs, the queue and what he learns on his own. Nothing is lost" onclick="pauseTraining(this, !(TRAIN_PANE_STATUS || {}).paused_by_you)">Pause all training</button>
       <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel training</button>
     </div>
     <div id="tmBody">
@@ -621,7 +638,7 @@ body.help-open .wrap { display: none; }
 <div id="reviewList"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button></div>
 </div></details>
-<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it.">?</button><span class="sum"></span></summary><div class="in">
+<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it. The topic is where the answer goes, and where he looks for it when you say this again. The one that fits best is picked already.">?</button><span class="sum"></span></summary><div class="in">
 <div id="lessonsBad"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="lessonsBadClear" style="display:none;" onclick="lessonsBadClear()">Clear, no answers</button></div>
 </div></details>
@@ -1700,6 +1717,7 @@ function tmKind(j) {
     return 'Web training';
   }
   if (k === 'auto_incremental') return j.source === 'practice' ? 'Practice of what you taught him' : 'Auto incremental training';
+  if (k === 'lesson') return 'One answer from the chat';
   if (k === 'drive_learn') return 'Your driving';
   if (k === 'drive_contest') return 'Driving, learned again from nothing';
   if (k === 'camera_set') return 'Camera photos';
@@ -1800,6 +1818,12 @@ function renderTrainingMonitor(t) {
     label = j.state === 'done' ? 'Done' : (j.state === 'canceled' ? 'Canceled' : 'Failed');
     cls = j.state === 'done' ? 'pill ok' : 'pill warn';
   }
+  var rests = t.paused_by_you, pb = document.getElementById('tmPauseBtn');
+  var used = !rests && !t.paused && t.in_use && (act || queued.length);
+  if (rests) { label = 'Paused'; cls = 'pill warn'; }
+  else if (used) { label = 'Waiting: you use him'; cls = 'pill warn'; }
+  document.getElementById('tmGoBtn').style.display = used ? '' : 'none';
+  if (!pb.disabled) { pb.innerText = rests ? 'Resume training' : 'Pause all training'; pb.className = rests ? 'mini good' : 'mini'; }
   pill.className = cls;
   pill.innerText = label;
   var jobTxt = document.getElementById('tmJob');
@@ -1843,7 +1867,7 @@ function renderTrainingMonitor(t) {
   tmSpark(j ? j.loss_history : null);
   queueShow(t);
   var log = document.getElementById('tmLog');
-  log.innerText = j && j.message ? j.message : '';
+  log.innerText = used && !act ? 'He starts by himself when nobody has used him for a while.' : rests && !act ? 'Paused. He trains nothing and learns nothing on his own until you tap Resume training' + (j && j.was_running && j.step ? '. The first one stopped after step ' + j.step + ' of ' + j.steps + '.' : '.') : j && j.message ? j.message : '';
   TRAIN_PANE_STATUS = t;
   updateTrainPaneLabel();
 }
@@ -1881,6 +1905,11 @@ function learnTopic() {
     .catch(function(e){ if (note) note.innerText = 'Could not start learning: ' + e; });
 }
 
+function pauseTraining(b, on) {
+  var was = b.innerText, done = function() { b.disabled = false; b.innerText = was; refresh(); };
+  b.disabled = true; b.innerText = on ? 'Pausing...' : 'Going on...';
+  postJSON('/api/train/pause', {on: on}).then(function(r) { if (!r.ok) alert(r.error || 'That did not work.'); done(); }).catch(done);
+}
 function cancelTraining() {
   var cb = document.getElementById('tmCancelBtn'), done = function() { cb.disabled = false; cb.innerText = 'Cancel training'; };
   cb.disabled = true; cb.innerText = 'Canceling...';
@@ -1913,6 +1942,7 @@ function refresh() {
     trainingPageLoad();
     updateDot(s.updates);
     peopleDot(s.faces_waiting);
+    if (s.following) followLoad();
     sleepShow(s.asleep);
     updateAuto(s.updates);
     if (s.context_messages != null) setContextPill(s.context_messages);
@@ -2026,6 +2056,7 @@ function send(target, voiceWhat) {
         badge.innerText = 'New index created: ' + nid;
         if (res.auto_created_description) badge.title = res.auto_created_description;
         pending.appendChild(badge);
+        topicBin(pending, nid);
       }
       var item = {prompt: stripCmd(t), response: res.reply || '', index: res.index || '',
         message_id: res.assistant_message_id || null, conversation_id: res.conversation_id || sendConv || null};
@@ -2106,10 +2137,40 @@ function rate(kind, item, g, b, status, div) {
       g.className = 'mini good' + (kind === 'good' ? ' on' : '');
       b.className = 'mini bad' + (kind === 'bad' ? ' on' : '');
       status.innerText = (kind === 'good' ? 'Saved as good' : 'Saved as bad') + (res.note ? '. ' + res.note : '');
+      if (kind === 'good' && !(res.note || '').match(/not used|gone/)) trainRow(div, {id: res.message_id}, res.conversation_id);
+      if (kind === 'bad' && div._train) { div.removeChild(div._train); div._train = null; }
       if (kind === 'bad') showFixStrip(div, item);
       else if (div && div._strip) { div._strip.parentNode.removeChild(div._strip); div._strip = null; }
     })
     .catch(function(e){ status.innerText = 'Feedback failed: ' + e; });
+}
+// "Delete this topic" under a message that he once made one of. Nothing is there when it is gone already, or when he needs it.
+var topicsMade = null;
+function topicBin(div, id) {
+  topicsMade = topicsMade || fetch('/api/topics').then(function(r) { return r.json(); }).catch(function() { topicsMade = null; return {}; });
+  topicsMade.then(function(t) {
+    if ((t.made || []).indexOf(id) < 0) return;
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'mini bad topicBin'; b.innerText = 'Delete this topic'; b.style.marginLeft = '6px';
+    b.setAttribute('data-topic', id);
+    b.onclick = function() {
+      if (!confirm('Delete the topic \u201c' + id + '\u201d? Your ratings and right answers in it move to the topics where they belong. Its own weights are set aside.')) return;
+      b.disabled = true;
+      postJSON('/api/topics/delete', {id: id}).then(function(r) {
+        topicsMade = null;
+        if (!r.ok && !r.gone) { b.disabled = false; alert(r.error || 'That did not work.'); return; }
+        document.querySelectorAll('.topicBin').forEach(function(x) {
+          if (x.getAttribute('data-topic') !== id) return;
+          var say = document.createElement('span');
+          say.className = 'small'; say.style.marginLeft = '6px';
+          say.innerText = 'Topic deleted' + (r.moved ? ', ' + r.moved + (r.moved === 1 ? ' lesson' : ' lessons') + ' moved' : '') + '.';
+          x.parentNode.replaceChild(say, x);
+        });
+      }).catch(function(e) { b.disabled = false; alert('That did not work: ' + e); });
+    };
+    var badge = div.querySelector('.newidx');
+    if (badge) badge.parentNode.insertBefore(b, badge.nextSibling); else div.appendChild(b);
+  });
 }
 // Your own right answer for a bad one: the best lesson there is, and nothing is sent anywhere.
 function rightAnswer(item, done) {
@@ -2119,10 +2180,26 @@ function rightAnswer(item, done) {
   box.style.cssText = 'flex:1 1 160px; min-width:0; width:auto; padding:8px;';
   box.oninput = function() { editingMine = !!box.value.trim(); };
   save.type = 'button'; save.className = 'mini good'; save.innerText = 'Teach him'; say.className = 'small';
+  var pick = document.createElement('select'), where = document.createElement('label');
+  where.className = 'small'; where.style.cssText = 'flex:1 1 100%; display:none; align-items:center; gap:6px;';
+  where.appendChild(document.createTextNode('Topic')); pick.style.cssText = 'flex:1 1 auto; min-width:0; width:auto; max-width:260px; padding:6px;';
+  pick.setAttribute('aria-label', 'The topic this answer goes to'); where.appendChild(pick);
+  row._topics = function() {              // where it goes, with the one that fits already picked
+    if (row._asked) return;
+    row._asked = true;
+    fetch('/api/topics?prompt=' + encodeURIComponent(item.prompt || '') + '&index=' + encodeURIComponent(item.index || '')).then(function(r) { return r.json(); }).then(function(t) {
+      if (!t.topics || !t.picked) return;
+      t.topics.forEach(function(x) { var o = document.createElement('option'); o.value = x.id; o.innerText = x.name; o.title = x.about; pick.appendChild(o); });
+      pick.value = t.picked;
+      where.style.display = 'flex';
+    }).catch(function() { row._asked = false; });
+  };
+  box.onfocus = row._topics;
+  row._topic = function() { return pick.value || null; };
   save.onclick = function() {
     if (!box.value.trim()) return;
     save.disabled = true;
-    postJSON('/api/feedback', {type: 'correction', correction: box.value.trim(), prompt: item.prompt, response: item.response, index: item.index,
+    postJSON('/api/feedback', {type: 'correction', correction: box.value.trim(), prompt: item.prompt, response: item.response, index: item.index, topic: pick.value || null,
       message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null}).then(function(r) {
       save.disabled = false;
       say.innerText = r.saved ? 'Saved. ' + (r.note || '') : r.error || 'Not saved';
@@ -2130,9 +2207,13 @@ function rightAnswer(item, done) {
     }).catch(function(e) { save.disabled = false; say.innerText = 'Not saved: ' + e; });
   };
   box.onkeydown = function(e) { if (e.key === 'Enter') save.onclick(); };
-  row.appendChild(box); row.appendChild(save); row.appendChild(say);
+  row.appendChild(box); row.appendChild(save); row.appendChild(where); row.appendChild(say);
   return row;
 }
+// The topics of a bad answer are asked for when it comes into view, not for a whole long list at once.
+var badSeen = window.IntersectionObserver ? new IntersectionObserver(function(all) {
+  all.forEach(function(x) { if (x.isIntersecting) { badSeen.unobserve(x.target); x.target._topics(); } });
+}) : null;
 var lessonsSig = '';
 function lessonsLoad() {
   if (agentStopped || !trainingShown()) return;
@@ -2143,6 +2224,7 @@ function lessonsLoad() {
     lessonsSig = sig;
     p.indexes.forEach(function(x) { for (var k in all) all[k] += x[k]; });
     document.getElementById('lessonsSum').innerText = all.lessons ? all.lessons + ' lessons: he knows ' + all.known + ', ' + all.left + ' to practice' + (all.stopped ? ', ' + all.stopped + ' practiced often enough' : '') + '.' : 'No lessons yet. Rate his answers, or teach him the right ones.';
+    if (badSeen) badSeen.disconnect();
     box.innerHTML = bad.innerHTML = '';
     p.indexes.forEach(function(x) {
       var d = document.createElement('div');
@@ -2162,8 +2244,9 @@ function lessonsLoad() {
       var row = rightAnswer(b, function() { lessonsSig = ''; if (document.activeElement) document.activeElement.blur(); lessonsLoad(); });
       no.type = 'button'; no.className = 'mini'; no.innerText = 'Skip';
       no.onclick = function() { postJSON('/api/feedback', {type: 'forget', prompt: b.prompt, response: b.response}).then(function() { lessonsSig = ''; no.blur(); lessonsLoad(); }); };
-      row.insertBefore(no, row.lastChild);
+      row.insertBefore(no, row.children[2]);
       d.appendChild(t); d.appendChild(row); bad.appendChild(d);
+      if (badSeen) badSeen.observe(row); else row._topics();
     });
     listCut(bad, 3);
   }).catch(function() {});
@@ -2174,6 +2257,7 @@ function showFixStrip(div, item) {
   var strip = document.createElement('div');
   strip.className = 'fixstrip';
   strip.appendChild(rightAnswer(item, null));
+  strip.firstChild._topics();
   var note = document.createElement('span'), name = providerLabel(apiSel.provider), buttons = [];
   note.className = 'small';
   [['output', 'Correct this answer'], ['model', 'Make a training set']].forEach(function(k) {
@@ -2183,7 +2267,7 @@ function showFixStrip(div, item) {
     btn.onclick = function(){ runFix(k[0], apiSel.provider, item, strip, buttons, note); };
     buttons.push(btn); strip.appendChild(btn);
   });
-  strip.appendChild(helpDot('Both send your message, his answer and a camera picture to ' + name + ' (' + apiSel.model + '), once. "Correct this answer" gets the one right answer, which he keeps as one lesson. "Make a training set" gets 6 to 10 lessons like it, and he trains on them next. If the answer was corrected before, by you or by ' + name + ', the training set is built on that. What was answered once is on his SSD and is not asked again.'));
+  strip.appendChild(helpDot('Both send your message and his answer to ' + name + ' (' + apiSel.model + '), once, with the camera picture only if it is about what he sees. The lessons go to the topic chosen above. "Correct this answer" gets the one right answer, which he keeps as one lesson. "Make a training set" gets 6 to 10 lessons like it, and he trains on them next. If the answer was corrected before, by you or by ' + name + ', the training set is built on that. What was answered once is on his SSD and is not asked again.'));
   strip.appendChild(note);
   div.appendChild(strip);
   div._strip = strip;
@@ -2255,11 +2339,11 @@ function runFix(mode, provider, item, strip, buttons, note) {
   note.className = 'small';
   note.innerText = 'Asking ' + label + (mode === 'output' ? ' for the right answer...' : ' for a training set...');
   chatBusy++;
-  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index,
+  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index, topic: strip.firstChild._topic ? strip.firstChild._topic() : null,
     message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });
-      noteConv(res);
+      if (!res.in_place) noteConv(res);         // else the chat is drawn again, with the right answer in it
       if (!res.ok) {
         note.className = 'small fixerr';
         note.innerText = (res.error || 'Fix failed') + (res.raw ? (' Reply preview: ' + res.raw) : '');
@@ -2275,6 +2359,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
       chatDone();
       if (mode === 'output') {
         note.innerText = 'Kept as one lesson' + (res.reused ? '. It was on his SSD already, nothing was sent.' : '.') + (res.training ? ' ' + res.training : '');
+        if (res.in_place) { if (res.overlays && res.overlays.length) renderOverlays(res.overlays); refresh(); return; }
         var m = addMsg('bot', res.reply || ''), meta = document.createElement('div');
         m.className += ' fixmsg'; meta.className = 'meta';
         meta.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-');
@@ -2706,6 +2791,57 @@ function askFace(div, m) {
   }
   div.appendChild(wrap);
 }
+// Whom he should follow: his question in the chat with a photo of everybody he sees, and the card under the picture while he follows.
+function askFollow(div, m) {
+  var q = m.follow;
+  if (!q) return;
+  var wrap = document.createElement('div'), pick = function(n) { return function() { followDo({action: 'pick', question: q.id, n: n}); }; };
+  wrap.className = 'askfollow';
+  var photo = function(n) {
+    var i = document.createElement('img');
+    i.src = '/api/follow/picture?q=' + encodeURIComponent(q.id) + '&n=' + n; i.alt = 'Person ' + (n + 1);
+    i.onerror = function() { i.style.display = 'none'; };          // the photos are not kept
+    return i;
+  };
+  if (q.done) {
+    if (q.pick != null) wrap.appendChild(photo(q.pick));
+    var t = document.createElement('div'); t.className = 'small'; t.innerText = q.done; wrap.appendChild(t);
+  } else {
+    for (var n = 0; n < q.n; n++) {
+      var b = document.createElement('button'), s = document.createElement('span');
+      b.type = 'button'; b.className = 'shot'; s.innerText = (q.names || [])[n] || (q.n > 1 ? String(n + 1) : ''); b.onclick = pick(n);
+      b.appendChild(photo(n)); if (s.innerText) b.appendChild(s); wrap.appendChild(b);
+    }
+    var row = document.createElement('div'), no = document.createElement('button');
+    row.className = 'acts2'; no.type = 'button'; no.className = 'mini'; no.innerText = q.n > 1 ? 'None of them' : 'No'; no.onclick = pick(null);
+    if (q.n === 1) { var yes = document.createElement('button'); yes.type = 'button'; yes.className = 'mini good'; yes.innerText = 'Yes'; yes.onclick = pick(0); row.appendChild(yes); }
+    row.appendChild(no); wrap.appendChild(row);
+  }
+  div.appendChild(wrap);
+}
+var followTimer = null;
+function followDo(body) {
+  return postJSON('/api/follow', body).then(function(s) { if (!s.ok) alert(s.error); else followShow(s); convVersion = null; refresh(); }).catch(function() { alert('That did not reach him. Try again.'); });
+}
+function followShow(s) {
+  var c = document.getElementById('followCard');
+  c.className = (s.on ? 'on' : '') + (s.on && (s.unsure || !s.seen) ? ' doubt' : '') + (c.classList.contains('big') ? ' big' : '');
+  if (!s.on) return;
+  document.getElementById('followSay').innerText = s.say;
+  document.getElementById('followHow').innerText = s.why || s.starting ? '' : s.feet == null ? (s.people === 1 ? 'He sees 1 person' : 'He sees ' + s.people + ' people') :
+    s.seen ? s.feet.toFixed(1) + ' ft by the ' + s.by + ', ' + s.sure + '% sure. He only watches.' : 'Not seen for ' + Math.round(s.gone) + ' s';
+  var i = document.getElementById('followImg');
+  if (!i.busy) {
+    i.busy = true;
+    i.onload = i.onerror = function(e) { i.busy = false; i.style.display = e.type === 'load' ? '' : 'none'; };        // none before the first look
+    i.src = '/api/follow/picture?t=' + Date.now();
+  }
+}
+function followLoad() {
+  if (followTimer || agentStopped) return;
+  followTimer = setTimeout(function() { followTimer = null; if (document.getElementById('followCard').classList.contains('on') && !document.hidden) followLoad(); }, 600);
+  fetch('/api/follow').then(function(r) { return r.json(); }).then(followShow).catch(function() {});
+}
 function peopleLoad() {
   return fetch('/api/people').then(function(r) { return r.json(); }).then(function(p) { if (p.ok) { people = p; peopleDraw(); } }).catch(function() {});
 }
@@ -2942,9 +3078,43 @@ function updateCheck(known) {
     body.appendChild(go);
     if (n) line(s.page_only ? 'Only the web page changes, so he keeps running.' : 'His own code changes too, so he has to restart.');
     if (!s.can_apply) line('Start the agent with "bash jetson-native/run.sh" to update from here.');
+    updateFinished(s, body);
   }).catch(function(e) { body.innerText = 'Could not check: ' + e; }).then(function() {
     updBusy = false; btn.disabled = false; btn.innerText = 'Check for updates';
   });
+}
+// Branches on GitHub whose work is all in main. Nothing is deleted until somebody ticks them and says yes.
+// Only on the network at home, like the terminal.
+function updateFinished(s, body) {
+  if (camFar || simOn()) return;
+  var boxes = [], box = document.createElement('div'), go = document.createElement('button');
+  box.id = 'updFinished'; box.style.marginTop = '12px';
+  var head = document.createElement('div');
+  head.className = 'small'; box.appendChild(head);
+  [['agent', '', s.finished], ['base', 'Robot base: ', (s.base || {}).finished]].forEach(function(p) {
+    Object.keys(p[2] || {}).sort().forEach(function(n) {
+      var l = document.createElement('label'), c = document.createElement('input');
+      c.type = 'checkbox'; c.checked = true; c.repo = p[0]; c.name = n; c.commit = p[2][n]; c.shown = p[1] + n;
+      l.appendChild(c); l.appendChild(document.createTextNode(' ' + p[1] + n)); box.appendChild(l); boxes.push(c);
+    });
+  });
+  if (!boxes.length) return;
+  head.innerText = 'Finished branches on GitHub. All their work is in main, so they can go:';
+  var on = function() { return boxes.filter(function(c) { return c.checked; }); };
+  var label = function() { var k = on().length; go.innerText = 'Delete ' + (k === 1 ? '1 branch' : k + ' branches') + '...'; go.disabled = !k; };
+  boxes.forEach(function(c) { c.onchange = label; });
+  go.className = 'mini'; label();
+  go.onclick = function() {
+    var some = on(), names = {agent: {}, base: {}};
+    if (!confirm('Delete ' + (some.length === 1 ? 'this branch' : 'these ' + some.length + ' branches') + ' on GitHub?\n\n' + some.map(function(c) { return c.shown; }).join('\n') + '\n\nTheir work stays in main.')) return;
+    some.forEach(function(c) { names[c.repo][c.name] = c.commit; });
+    go.disabled = true; go.innerText = 'Deleting...';
+    postJSON('/api/update', {action: 'delete_finished', branches: names}).then(function(res) {
+      if (!res.ok) alert(res.error);
+      updateCheck(true);
+    }).catch(function(e) { alert('Could not delete: ' + e); label(); });
+  };
+  box.appendChild(go); body.appendChild(box);
 }
 function updateBranch() {
   var pick = document.getElementById('updBranch'), to = pick.value;
@@ -3352,6 +3522,17 @@ function expertLoad() {
     var n = {};
     res.rows.forEach(function(e) { n[e.state] = (n[e.state] || 0) + 1; });
     sum('expertSum', [n.expert ? n.expert + ' expert' : '', (n.learning || 0) + (n.careful || 0) ? (n.learning || 0) + (n.careful || 0) + ' learning' : ''].filter(Boolean).join(', '));
+    var unused = res.rows.filter(function(e) { return e.unused; });
+    if (unused.length) {
+      var u = examBox('Topics he made and does not use', '', 'He once made ' + (unused.length === 1 ? 'an index' : 'these ' + unused.length + ' indices') + ' from a single message and has too little to go on in ' + (unused.length === 1 ? 'it' : 'them')
+        + ', so no message goes there: ' + unused.map(function(e) { return e.name + ' (' + e.lessons + ')'; }).join(', ') + '. In brackets: lessons.'), ub = document.createElement('button');
+      ub.type = 'button'; ub.className = 'mini bad'; ub.innerText = unused.length === 1 ? 'Delete it' : 'Delete all ' + unused.length;
+      ub.onclick = function() {
+        if (!confirm('Delete ' + unused.map(function(e) { return e.name; }).join(', ') + '? Your ratings and right answers in them move to the topics where they belong. The files stay on the SSD, renamed to end in .off.')) return;
+        postJSON('/api/train/experts', {do: 'tidy', ids: unused.map(function(e) { return e.id; })}).then(function(r) { if (!r.ok) alert(r.error); expertSig = ''; expertLoad(); }).catch(function() { alert('Not done: he does not answer.'); });
+      };
+      u.appendChild(ub); box.appendChild(u);
+    }
     res.rows.forEach(function(e) {
       var say = [];
       if (e.error) { box.appendChild(examBox(e.name, '', 'This one can\u2019t be shown: ' + e.error)); return; }
@@ -3592,7 +3773,7 @@ function queueShow(t) {
   queueLast = t;
   if (drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
   var jobs = t.queued || [], act = t.active, note = function(j) {
-    return j.message && j.message.indexOf('Paused') === 0 ? 'Paused, goes on by itself' : j.message && j.message.indexOf('Waiting') === 0 ? 'Starts when you are not using him' : j.restored && t.queue_held ? 'From before the restart, goes on when you are not using him' : '';
+    return j.message && j.message.indexOf('Paused') === 0 ? 'Paused, goes on by itself' : j.message && j.message && j.message.indexOf('Waiting') === 0 ? 'Starts when you are not using him' : j.restored && t.queue_held ? 'From before the restart, goes on when you are not using him' : '';
   };
   var sig = JSON.stringify([act && [act.job_id, act.package], jobs.map(function(j) { return [j.job_id, j.package, note(j)]; }), drivesSig]);
   if (sig === queueSig) return;
@@ -3892,7 +4073,7 @@ function renderConversation(conv) {
   var nearBottom = (chat.scrollHeight - chat.scrollTop - chat.clientHeight) < 60;
   while (chat.firstChild) chat.removeChild(chat.firstChild);
   var msgs = conv.messages || [];
-  var lastUser = '';
+  var lastUser = '', lastOff = false;
   if (!msgs.length) {
     var empty = document.createElement('div');
     empty.className = 'small';
@@ -3902,22 +4083,26 @@ function renderConversation(conv) {
   }
   msgs.forEach(function(m) {
     if (m.role === 'user') {
-      lastUser = stripCmd(m.content);
+      lastUser = stripCmd(m.content); lastOff = !!m.no_training;
       attachMine(addMsg('you', m.content || ''), m, conv.id);
       return;
     }
-    var div = addMsg('bot', m.content || '');
+    if (m.in_place) return;             // it stands in the place of the wrong answer
+    var div = addMsg('bot', m.corrected || m.content || '');
+    if (m.corrected) correctedBy(div, m, {prompt: lastUser, response: m.content || '', index: m.index || '', message_id: m.id, conversation_id: conv.id});
     if (m.kind === 'fix') div.className += ' fixmsg';
     var meta = document.createElement('div');
     meta.className = 'meta';
     meta.innerText = metaLine(m);
     div.appendChild(meta);
     askFace(div, m);
+    askFollow(div, m);
     if (m.auto_created_index) {
       var badge = document.createElement('span');
       badge.className = 'newidx';
       badge.innerText = 'New index created: ' + (m.auto_created_id || m.index || '');
       div.appendChild(badge);
+      topicBin(div, m.auto_created_id || m.index || '');
     }
     if (m.kind === 'fix' && m.fix_note && !m.content) {
       var fn = document.createElement('div');
@@ -3925,13 +4110,14 @@ function renderConversation(conv) {
       fn.innerText = m.fix_note;
       div.appendChild(fn);
     }
-    if ((m.kind !== 'fix' || m.content) && !m.no_answer && !m.face_img && !m.face_name) {
+    if ((m.kind !== 'fix' || m.content) && !m.corrected && !m.no_answer && !m.face_img && !m.face_name && !m.follow) {
       var item = {prompt: lastUser, response: m.content || '', index: m.index || '',
                   message_id: m.id, conversation_id: conv.id};
       attachFeedback(div, item);
       applyRating(div, m.rating, item);
     }
-    if (m.fix_note && m.kind !== 'fix') {
+    if ((m.corrected || m.rating === 'good') && !m.no_answer && !lastOff) trainRow(div, m, conv.id);
+    if (m.fix_note && m.kind !== 'fix' && !m.corrected) {
       var note = document.createElement('div');
       note.className = 'meta fixnote';
       note.innerText = m.fix_note;
@@ -3943,6 +4129,49 @@ function renderConversation(conv) {
   convVersion = conv.version;
   var btn = document.getElementById('chatsBtn');
   if (btn && conv.title) btn.title = 'Current chat: ' + conv.title;
+}
+// Under a corrected answer: who put it right, what he said first, and a way to change it once more.
+function correctedBy(div, m, item) {
+  var d = document.createElement('div'), b = document.createElement('button'), was = document.createElement('div');
+  d.className = 'corrected'; d.innerText = 'Corrected by ' + (m.corrected_by || 'you');
+  was.className = 'small'; was.style.overflowWrap = 'anywhere'; was.innerText = 'He said: \u201c' + (m.content || '') + '\u201d';
+  b.type = 'button'; b.className = 'mini'; b.innerText = 'Change'; b.style.marginLeft = '8px';
+  b.onclick = function() { b.disabled = true; var row = rightAnswer(item, null); div.appendChild(row); row.firstChild.value = m.corrected; row.firstChild.focus(); };
+  d.appendChild(b); d.appendChild(was); div.appendChild(d);
+}
+// Train now and Queue for training, under an answer that he can learn from: one that was corrected or rated Good.
+var chatTraining = {};
+function trainRow(div, m, conv) {
+  if (div._train || !m.id) return;
+  var row = document.createElement('div'), say = document.createElement('span'), now = document.createElement('button'), queue = document.createElement('button');
+  row.className = 'row trainrow'; row.style.cssText = 'margin:6px 0 0; flex-wrap:wrap; align-items:center;';
+  say.className = 'small'; say.style.flex = '1 1 100%';
+  now.type = queue.type = 'button'; now.className = 'mini good'; queue.className = 'mini';
+  now.innerText = 'Train now'; queue.innerText = 'Queue for training';
+  var go = function(first) {
+    now.disabled = queue.disabled = true;
+    postJSON('/api/train/lesson', {conversation_id: conv, message_id: m.id, now: first}).then(function(r) {
+      now.disabled = queue.disabled = false;
+      row._error = r.ok ? '' : r.error || 'That did not work.';
+      if (r.ok) chatTraining[m.id] = 'Queued for training.';
+      row._draw(); refresh();
+    }).catch(function(e) { now.disabled = queue.disabled = false; row._error = 'That did not work: ' + e; row._draw(); });
+  };
+  now.onclick = function() { go(true); };
+  queue.onclick = function() { go(false); };
+  row._draw = function() {
+    var waits = chatTraining[m.id], done = m.trained || {};
+    say.innerText = waits || row._error || done.text || '';
+    say.style.display = say.innerText ? '' : 'none';
+    now.style.display = waits && waits.indexOf('Queued') !== 0 || !waits && done.known ? 'none' : '';
+    queue.style.display = waits || done.known ? 'none' : '';
+  };
+  row.appendChild(now); row.appendChild(queue); row.appendChild(say);
+  row._draw(); div.appendChild(row); div._train = row;
+}
+function trainRows(s) {
+  chatTraining = s.chat_training || {};
+  document.querySelectorAll('#chat .trainrow').forEach(function(r) { r._draw(); });
 }
 function applyRating(div, rating, item) {
   if (!div || !div._fb || !rating) return;
@@ -4024,6 +4253,7 @@ function drawWaiting(list) {
   if (!down) chat.scrollTop = top;
 }
 function syncConversation(s) {
+  if (s) trainRows(s);
   if (!s || s.active_conversation_id == null) return;
   if (convId === null) { loadConversation(null); return; }
   if (s.active_conversation_id !== convId || s.conversation_version !== convVersion) {
@@ -4559,14 +4789,14 @@ function updateTrainPaneLabel() {
     var el = document.getElementById(id), d = trainDot();
     if (el.getAttribute('data-dot') === d) return;
     el.setAttribute('data-dot', d);
-    el.title = {idle: 'Idle', training: 'Training now', stopped: 'Training is stopped'}[d];
+    el.title = {idle: 'Idle', training: 'Training now', stopped: TRAIN_PANE_STATUS && TRAIN_PANE_STATUS.paused_by_you ? 'Training is paused' : TRAIN_PANE_STATUS && TRAIN_PANE_STATUS.in_use ? 'Training waits while you use him' : 'Training is stopped'}[d];
   });
 }
 function trainDot() {
   var t = TRAIN_PANE_STATUS;
   if (!t) return 'idle';
   var waits = (t.queued || []).length > 0;
-  if ((t.active || waits) && (t.paused || (t.queue_held && !t.active))) return 'stopped';
+  if (t.paused_by_you || (t.active || waits) && (t.paused || t.in_use || (t.queue_held && !t.active))) return 'stopped';
   if (t.active || waits) return 'training';
   return t.last_done && t.last_done.state !== 'done' ? 'stopped' : 'idle';
 }
@@ -6279,6 +6509,7 @@ function linkSave() {
 }
 // ---- Through Robolink a video stream may be held back on the way, so pictures are fetched one by one.
 var camFar = location.protocol === 'https:', camFarAt = 0;
+if (camFar) document.body.setAttribute('data-far', '');
 // The way through Robolink ends a request after 100 seconds, and he may think for longer. So answers are fetched in parts.
 if (camFar) (function() {
   var plain = window.fetch.bind(window);

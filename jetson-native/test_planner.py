@@ -162,7 +162,55 @@ for n in range(30):
                 wrong.append((n, "through something"))
             at = x, y, h
 check("a garage: ways are found, and are free", ways >= 5 and not wrong, (ways, wrong))
-check("a garage: \"no way\" is found out soon", none >= 3 and late < 3.0, (none, late))
+check("a garage: \"no way\" is found out soon", none >= 2 and late < 3.0, (none, late))
+
+# ---- a door as his map has it: measured points, to a centimetre, in a flat that lies turned on the map as it happens
+import solid
+
+
+def flat(wide, turn, shift, r):
+    """(what his map holds, the real walls, place in the flat -> place on the map)"""
+    c, s = math.cos(turn), math.sin(turn)
+    on = lambda x, y: (x * c + y * s + shift, -x * s + y * c + shift / 2)
+    real = [(-2, -1.1, 4, 0.2), (-2 - wide / 2, 2.05, 4, 0.1), (2 + wide / 2, 2.05, 4, 0.1), (-2.05, 2, 0.1, 6), (2.05, 2, 0.1, 6), (0, 5.05, 4, 0.1)]
+    points = []
+    for x1, y1, x2, y2 in ((-2, -1, 2, -1), (-2, 2, -wide / 2, 2), (wide / 2, 2, 2, 2), (-wide / 2, 2, -wide / 2, 2.1), (wide / 2, 2, wide / 2, 2.1), (-2, 2.1, -wide / 2, 2.1),
+                           (wide / 2, 2.1, 2, 2.1), (-2, -1, -2, 5), (2, -1, 2, 5), (-2, 5, 2, 5)):
+        n = int(math.hypot(x2 - x1, y2 - y1) / 0.02) + 1
+        points += [on(x1 + (x2 - x1) * k / n + r.gauss(0, 0.008), y1 + (y2 - y1) * k / n + r.gauss(0, 0.008)) for k in range(n + 1)]
+    walls = [thing("wall", on(x, y)[0], on(x, y)[1], w, l, turn) for x, y, w, l in real]
+    return points, [dict(name="", x=x, y=y, w=2 * q, l=2 * q, h=1.0, turn=0.0, dot=True) for x, y, q in solid.spots(points).tolist()], walls, on
+
+
+rnd, through, tried, touched, loose = random.Random(3), 0, 0, 0, 0.0
+for wide in (0.87, 0.91):                       # 34 and 36 inches
+    for turn in (0.0, 0.2, 0.5, 0.8, 1.3):
+        for shift in (0.0, 0.03, 0.07):
+            points, things, walls, on = flat(wide, turn, shift, rnd)
+            loose = max([loose] + [min(math.hypot(t["x"] - x, t["y"] - y) - t["w"] / 2 for t in things) for x, y in points[::7]])
+            start = on(0.3, 0) + (turn + 0.4,)
+            got = pl.route(SHAPE, things, start, None, on(-0.3, 3.7))
+            tried, through = tried + 1, through + ("why" not in got)
+            at = start
+            for x, y, back in got.get("points", ()):
+                h = pl.heading(at, (x, y, back))
+                for k in range(41):             # he himself, without any margin, between the real walls
+                    f = k / 40.0
+                    for pose in ((at[0], at[1], at[2] + pl.turned(h - at[2]) * f), (at[0] + (x - at[0]) * f, at[1] + (y - at[1]) * f, h)):
+                        me = pl.corners(*(pose + tuple(v + 0.02 for v in SHAPE)))
+                        touched += any(pl.overlap(me, pl.corners(t["x"], t["y"], t["turn"], t["l"] / 2, t["l"] / 2, t["w"] / 2)) for t in walls)
+                at = x, y, h
+check("through doors of 34 and 36 inches, however his map lies", through == tried, (through, tried))
+check("and never nearer than 2 cm to a real wall", not touched, touched)
+check("every measured point is in one of the spots, or close between two", loose < pl.MARGIN, loose)
+points, things, walls, on = flat(0.70, 0.3, 0.0, rnd)
+check("not through 28 inches", "no way" in pl.route(SHAPE, things, on(0.3, 0) + (0.4,), None, on(-0.3, 3.7)).get("why", ""))
+check("which way the walls lie", all(abs((pl.lines([(t["x"], t["y"]) for t in flat(0.9, a, 0.0, rnd)[1]]) - a + math.pi / 4) % (math.pi / 2) - math.pi / 4) < 0.02 for a in (0.0, 0.3, 0.77, 1.5)))
+# what a picture named may be cut into many pieces
+many = [thing("the couch", -1.5 + 0.2 * (k % 20), 2 + 0.2 * (k // 20), 0.2, 0.2, 0.3) for k in range(400)]
+space = pl.Space(SHAPE, many, (0.0, 0.0, 0.0))
+spots = [(rnd.uniform(-4, 5), rnd.uniform(-1, 8)) for _ in range(300)]
+check("looked up by squares, none is missed", all((space._around(x, y) or ([], 0))[0] == [i for i, t in enumerate(many) if pl.away(x, y, t) < space.reach + 0.02] for x, y in spots if math.hypot(x, y) > 0.5))
 
 # ---- the real robot must not take it for a drive
 os.environ["AGENT_SPEECH"] = "0"

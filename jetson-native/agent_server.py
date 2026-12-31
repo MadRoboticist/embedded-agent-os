@@ -50,6 +50,8 @@ import agent_router
 import api_use
 import local_agent
 import lookups
+import people_track
+import stitch
 import chat_turns
 import conversation_store
 import creep
@@ -338,6 +340,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lookups":
             self._json(lookups.state())
             return
+        if path == "/api/follow":
+            self._json(people_track.FOLLOW.state() if people_track.FOLLOW else {"ok": True, "on": False, "last": ""})
+            return
+        if path == "/api/follow/picture":       # what he sees now, or a photo of one of his questions
+            q, f = parse_qs(urlparse(self.path).query), people_track.FOLLOW
+            n = q.get("n", ["0"])[0]
+            img = None if f is None else f.photo(q["q"][0], int(n) if n.isdigit() else 0) if q.get("q") else f.picture()
+            if img is None:
+                self._json({"ok": False, "error": "picture not found"}, 404)
+            else:
+                self._send(200, img, "image/jpeg")
+            return
         if path == "/api/people":
             self._json(faces.PEOPLE.state() if faces.PEOPLE else {"ok": False, "error": "It is not running."})
             return
@@ -469,6 +483,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lessons":
             self._json(practice.status())
             return
+        if path == "/api/topics":
+            q = parse_qs(self.path.partition("?")[2])
+            self._json(experts.topics(q.get("prompt", [""])[0][:2000], q.get("index", [None])[0]))
+            return
         if path == "/api/api_use":
             self._json({"ok": True, "sent": api_use.recent()})
             return
@@ -577,6 +595,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/commands":
             self._commands(data)
             return
+        if path == "/api/follow":
+            self._json(self._follow(data))
+            return
         if path == "/api/lookups":
             ok = "application/json" in (self.headers.get("Content-Type") or "")
             self._json(lookups.configure(data) if ok else {"ok": False, "error": "JSON only"})
@@ -594,6 +615,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/music":
             ok = music.MUSIC and "application/json" in (self.headers.get("Content-Type") or "")
+            if ok:
+                note_use()
             self._json(music.MUSIC.act(data) if ok else {"ok": False, "error": "It is not running."})
             return
         if path == "/api/speech":
@@ -610,6 +633,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/chat":
             self._chat_turn(path, data)
             return
+        if path in TRAIN_NOW_PATHS and data.get("now", True):
+            motion_priority.use_over()
         if path in USER_INPUT_PATHS or path.startswith("/api/review-queue/"):
             note_user_input(path)
         if path == "/api/overlay":
@@ -691,6 +716,11 @@ class Handler(BaseHTTPRequestHandler):
             label = unquote(path[len("/api/custom-classes/"):-len("/enrich")]).strip("/")
             self._json(*custom_class_enrich(label, data))
             return
+        if path == "/api/topics/delete":
+            # Another web site open in the same browser can send a form here, but not this type.
+            ok = "application/json" in (self.headers.get("Content-Type") or "")
+            self._json(experts.delete_topic(data.get("id"), data.get("to") or None) if ok else {"ok": False, "error": "JSON only"})
+            return
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
@@ -698,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
             return
         if path == "/api/train/experts":
-            self._json(experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
+            self._json(experts.tidy(data.get("ids")) if data.get("do") == "tidy" else experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
             return
         if path == "/api/train/exam":
             job = exam.start(idle=False)
@@ -714,6 +744,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(lora_trainer.move_job(job, data.get("before")) if data.get("action") == "move" else lora_trainer.remove_job(job)
                        if data.get("action") == "remove" else {"ok": False, "error": "action must be move or remove"})
+            return
+        if path == "/api/train/lesson":
+            self._json(practice.train_lesson(data.get("conversation_id") or conversation_store.active_id(), str(data.get("message_id") or ""), bool(data.get("now"))))
+            return
+        if path == "/api/train/pause":
+            self._json(lora_trainer.pause_training() if data.get("on") else lora_trainer.resume_training())
             return
         if path == "/api/train/cancel":
             clear_all = bool(data.get("all")) or bool(data.get("clear_queue"))
@@ -851,6 +887,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             data["message"] = instead
             text = instead
+        note_use()
         turn = chat_turns.begin(text, data.get("heard"), data.get("conversation_id") or conversation_store.active_id(), data.get("turn"))
         try:
             if self._robot_chat(data):
@@ -873,6 +910,23 @@ class Handler(BaseHTTPRequestHandler):
             self._no_answer(not_yet.FAILED, data)
         finally:
             chat_turns.end(turn)
+            note_use()
+
+    def _follow(self, data):
+        """The page: a tap on a photo of his question, or stop."""
+        f = people_track.FOLLOW
+        if "application/json" not in (self.headers.get("Content-Type") or ""):
+            return {"ok": False, "error": "JSON only"}
+        if f is None:
+            return {"ok": False, "error": "He is still starting."}
+        what, n = data.get("action"), data.get("n")
+        if what == "stop":
+            f.end("You told him to stop.")
+        elif what == "pick" and (n is None or isinstance(n, int) and not isinstance(n, bool)):
+            _follow_tell(f.answer(data.get("question"), n))
+        else:
+            return {"ok": False, "error": "unknown action"}
+        return f.state()
 
     def _not_ready(self, data):
         """What he says if only the language model could answer this and it is loading, or None."""
@@ -880,7 +934,7 @@ class Handler(BaseHTTPRequestHandler):
         if not text.strip() or not (lora_trainer.RELOADING[0] or weight_index.llama_state(agent_router.LLAMA_URL, 1) == "loading"):
             return None
         if agent_router.explicit_external_provider(text, *[data.get(k) for k in ("ask_grok", "ask_claude", "ask_api", "provider")]) is not None \
-                or local_agent.detect_direct_command(text) or training_sets.known_answer(text):
+                or local_agent.detect_direct_command(text) or training_sets.known_index(text)[1]:
             return None
         return not_yet.answer("model")
 
@@ -921,6 +975,10 @@ class Handler(BaseHTTPRequestHandler):
             reply = lis.chat_mode(cmd["on"]) if lis is not None and lis.on and lis.mic else "I have no microphone that listens now, so there is no chat mode."
         if cmd.get("cmd") in ("halt", "estop") and music.MUSIC:
             music.MUSIC.stop()
+        if (cmd.get("cmd") in ("halt", "estop") or data.get("say") == "") and people_track.FOLLOW:
+            if people_track.FOLLOW.on and reply is None and svc is None:
+                reply = "OK, I don't follow you any more."
+            people_track.FOLLOW.end("You told him to stop.")
         if reply is None:
             if rest.asleep() and not data.get("heard"):
                 wake_up()
@@ -928,6 +986,10 @@ class Handler(BaseHTTPRequestHandler):
                 reply, how = music.MUSIC.command(cmd) if music.MUSIC else "I can't play music now.", "his music"
         if reply is None:
             reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
+        follows = False
+        if reply is None and people_track.FOLLOW is not None and not api:
+            reply, how = people_track.FOLLOW.chat(text, stopped=data.get("say") is not None), "who he follows"
+            follows = reply is not None
         if reply is None and faces.PEOPLE is not None and not api:
             reply, how = faces.PEOPLE.chat(text), "who is there"
         if reply is None and awareness.MAP is not None and not api:
@@ -936,7 +998,7 @@ class Handler(BaseHTTPRequestHandler):
             reply, how = _sensors(), "his sensors"
         looked = False
         if reply is None and not api:
-            reply, how = lookups.chat(text)
+            reply, how = lookups.chat(text, facts=not agent_router.no_fact(text))
             looked = reply is not None
             if looked and chat_turns.current() is not None:
                 chat_turns.current().commit()
@@ -945,13 +1007,13 @@ class Handler(BaseHTTPRequestHandler):
         note_activity()
         reply, text = " ".join(t for t in (data.get("stopped"), reply) if t), typed
         result = {"reply": reply, "index": "robot_control",
-                  "route_method": how, "source": how if looked or how in ("his map", "who is there") else "robot base", "overlays": []}
+                  "route_method": how, "source": how if looked or follows or how in ("his map", "who is there") else "robot base", "overlays": []}
         try:
             conv = conversation_store.resolve(data.get("conversation_id") or None)
             if conv is not None:
                 if conv["id"] == conversation_store.active_id():
                     _remember_turn(text, result)
-                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"), no_training=looked or data.get("unnamed") is True)       # the weather of today is no lesson
+                saved, umsg, bmsg = conversation_store.append_turn(conv["id"], text, result, heard=data.get("heard"), no_training=looked or follows or data.get("unnamed") is True)       # the weather of today is no lesson
                 if saved is not None:
                     result.update(conversation_id=saved["id"], conversation_version=saved["version"],
                                   user_message_id=umsg["id"], assistant_message_id=bmsg["id"],
@@ -1008,8 +1070,14 @@ class Handler(BaseHTTPRequestHandler):
         if data.get("action") == "base":
             self._json(update.switch_base(data.get("branch")))
             return
+        if data.get("action") == "delete_finished":
+            if self.headers.get(robolink.THROUGH) or os.environ.get("AGENT_SIM_FROM"):
+                self._json({"ok": False, "error": "Branches can only be deleted on the network at home, not through Robolink or in Sim. Nothing was deleted."}, 403)
+                return
+            self._json(update.delete_finished(data.get("branches")))
+            return
         if data.get("action") != "apply":
-            self._json({"ok": False, "error": "action must be check, look, page, base or apply"}, 400)
+            self._json({"ok": False, "error": "action must be check, look, page, base, delete_finished or apply"}, 400)
         else:
             res = update.request(data.get("pull") is True, data.get("scripts"), data.get("branch"))
             if res["ok"]:
@@ -1130,7 +1198,7 @@ class Handler(BaseHTTPRequestHandler):
         third = getattr(VISION, "third", None)
         above = third.jpeg() if third and not behind and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
         if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
-            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.training_busy() else {}
+            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
             img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
             sg_summary = dets["scene_graph"]
         around = awareness.MAP.summary() if awareness.MAP else ""
@@ -1185,6 +1253,8 @@ class Handler(BaseHTTPRequestHandler):
             state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL)
             if state:
                 result = not_yet.result(not_yet.answer("model") if state == "loading" else not_yet.NOT_RUNNING)
+            elif str(result.get("reply") or "").startswith(conversation_store.MODEL_ERROR):
+                result["no_answer"] = True      # shown, but neither read by the model later nor used for training
         if not result.get("reply") and text.strip():        # else the question would vanish from the chat
             print("[chat] no answer to %r: %s" % (text[:200], result.get("error") or "empty"))
             result.update(no_answer=True, reply="That didn't work: %s" % str(result["error"])[:300] if result.get("error") else not_yet.NOTHING)
@@ -1390,6 +1460,15 @@ class Handler(BaseHTTPRequestHandler):
             rec["message_id"] = str(data["message_id"])
         if kind in ("good", "bad"):
             rec["rating"] = kind
+        moved = False
+        if kind == "correction" and not self._no_training(data):
+            chosen = str(data.get("topic") or "")
+            if chosen and chosen not in [t["id"] for t in experts.topics()["topics"]]:
+                self._json({"saved": False, "error": "That topic is gone. Choose another one."}, 400)
+                return
+            was = index_id
+            index_id, moved = (chosen, chosen != was) if chosen else _where_it_belongs(rec["prompt"], index_id)
+            entry = weight_index.get_index(index_id)
         if kind == "bad":
             rec["bad_reply"] = rec["response"]
             if index_id == "robot_control":
@@ -1411,12 +1490,17 @@ class Handler(BaseHTTPRequestHandler):
                 if before:
                     rec["image_path"] = before[-1]
         path = None if skip else weight_index.record_example(index_id, rec)
-        if not skip and kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
+        if not skip and kind == "correction" and chosen:
+            try:
+                _choose_topic(rec, index_id, entry)
+            except Exception as e:
+                print("[feedback] %s" % e)
+        if not skip and kind == "good" and rec["prompt"].strip() and index_id != "router":
             try:
                 agent_router.record_routing_example(
                     rec["prompt"], index_id,
                     index_id in ("vision_scene", "vision_overlay") or "camera" in (entry.get("tools") or []) if entry else False,
-                    source="correction:feedback" if kind == "correction" else "feedback")
+                    source="feedback")
             except Exception:
                 pass
         out = {"saved": True, "index": index_id, "path": path}
@@ -1424,6 +1508,8 @@ class Handler(BaseHTTPRequestHandler):
             out["note"] = "This message is not used for training."
         elif kind != "bad":
             out["note"] = "The picture of this answer is gone, so he can't learn from it." if visual and not rec.get("image_path") else "He practices it when he is idle."
+            if moved:
+                out["note"] = "Saved under %s, which answers this from now on. " % index_id + out["note"]
         if kind == "good" and not skip:
             try:
                 job = lora_trainer.maybe_auto_train(index_id)
@@ -1439,9 +1525,18 @@ class Handler(BaseHTTPRequestHandler):
                     rec["response"], rec["prompt"])
                 if msg is not None and msg.get("role") == "assistant":
                     conv, msg = conversation_store.rate_message(conv["id"], msg["id"], kind, path)
+                    _history_changed(conv)
                     out["conversation_id"] = conv["id"]
                     out["conversation_version"] = conv["version"]
                     out["message_id"] = msg["id"]
+            except Exception as e:
+                out["conversation_save_error"] = str(e)
+        else:
+            try:
+                conv, msg = conversation_store.find_assistant_message(data.get("conversation_id") or None, data.get("message_id") or None, rec["response"], rec["prompt"])
+                if msg is not None:
+                    conv, msg = conversation_store.correct_message(conv["id"], msg["id"], rec["correction"], "you")
+                    _history_changed(conv)
             except Exception as e:
                 out["conversation_save_error"] = str(e)
         self._json(out)
@@ -1471,10 +1566,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "mode": mode, "provider": provider,
                         "error": "This message is excluded from training."})
             return
-        index_id = data.get("index") or None
+        index_id, chosen_topic = data.get("index") or None, str(data.get("topic") or "")
+        if chosen_topic in [t["id"] for t in experts.topics()["topics"]]:       # the lessons go where the page says, not to the one that got it wrong
+            index_id = chosen_topic
+        about = weight_index.get_index(index_id) if index_id else None
         dets = VISION.get_latest_detections() if VISION else None
         img = frame_of(data.get("message_id"))
-        if img:
+        if about and not agent_router._index_is_visual(about, prompt):
+            img = dets = None       # not about what he sees: a picture costs money, and the answer would tell of it
+        elif img:
             dets = None      # it is what he was looking at, not what is in front of him now
         elif data.get("message_id"):
             dets = None      # never the picture of now for an answer about another one: he would learn something false
@@ -1521,15 +1621,11 @@ class Handler(BaseHTTPRequestHandler):
             result = {"ok": False, "mode": mode, "provider": provider, "error": "Fix failed: %s" % e}
         if result.get("ok") and mode == "output" and result.get("overlays"):
             set_overlays(result["overlays"])
-        if result.get("ok") and mode == "output" and result.get("reply"):
-            with HISTORY_LOCK:
-                HISTORY.append({"role": "assistant", "text": result["reply"], "index": result.get("index"), "ts": time.time()})
-                if len(HISTORY) > HISTORY_MAX:
-                    del HISTORY[:-HISTORY_MAX]
         if skip:
             agent_router.exclude_from_training(prompt, bad_reply, skip.get("ts") or 0)
         try:
             _record_fix(data, mode, provider, result)
+            _history_changed(conversation_store.get(result.get("conversation_id")))
         except Exception as e:
             if isinstance(result, dict):
                 result["conversation_save_error"] = str(e)
@@ -1846,6 +1942,46 @@ def _load_history_from_store(conv=None):
     return conv
 
 
+def _where_it_belongs(question, index_id):
+    """(index, whether it is another one): the skill that answers this question now. A right answer taught to the one that wrongly
+    got it ("What color is an apple" went to the camera) would never be used."""
+    try:
+        if agent_router.is_followup(question) or index_id == "robot_control":
+            return index_id, False
+        now = agent_router.decide(question, agent_router.route(question))["index"]
+        if weight_index.get_index(now) and now not in (index_id, "robot_control", "vision_overlay"):
+            return now, True
+    except Exception as e:
+        print("[feedback] %s" % e)
+    return index_id, False
+
+
+def _choose_topic(rec, index_id, entry):
+    """A person said where this right answer goes. The question goes there as well from now on, and an earlier right answer to it that is
+    somewhere else doesn't count any more."""
+    q = rec["prompt"]
+    if agent_router.is_followup(q) or not q.strip():
+        return
+    agent_router.record_routing_example(q, index_id, "camera" in (entry.get("tools") or []), source=agent_router.CHOSEN)
+    same = agent_router.normalize_route_text(q)
+    for e in weight_index.list_indices():
+        if e["id"] == index_id or e["id"] == "router":
+            continue
+        with weight_index._LOCK:
+            rows, n = weight_index.load_examples(e["id"], excluded=True), 0
+            for r in rows:
+                if r.get("type") == "correction" and not r.get("excluded") and agent_router.normalize_route_text(r.get("prompt")) == same:
+                    r["excluded"], n = True, n + 1
+            if n:
+                weight_index.rewrite_examples(e["id"], rows)
+
+
+def _history_changed(conv):
+    """After a reply of this chat was rated or corrected."""
+    if conv and conv.get("id") == conversation_store.active_id():
+        _load_history_from_store(conv)
+
+
 def _restore_overlays_for(conv):
     """Show the overlays from the conversation's last drawing reply."""
     last = None
@@ -1890,10 +2026,15 @@ def _record_fix(data, mode, provider, result):
         return
     if target is not None:
         note = ("Fixed output from %s" if mode == "output" else "Model fix from %s applied") % label
-        conv, target = conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
+        if mode == "output" and result.get("reply"):
+            conv, target = conversation_store.correct_message(conv_id, target["id"], result["reply"], label)
+            conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
+            result["in_place"] = True
+        else:
+            conv, target = conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
     if mode == "output" and result.get("reply"):
         meta = conversation_store.assistant_meta(result)
-        meta.update({"kind": "fix", "fix_mode": "output", "fix_provider": provider})
+        meta.update({"kind": "fix", "fix_mode": "output", "fix_provider": provider, "in_place": target is not None})
         conv, msg = conversation_store.append_assistant(conv_id, result["reply"], meta)
         if msg is not None:
             result["assistant_message_id"] = msg["id"]
@@ -2072,6 +2213,8 @@ def status():
             held = lora_trainer.queue_held()
             out["training"]["queue_held"] = held
             out["training"]["paused"] = motion_priority.held()
+            out["training"]["paused_by_you"] = lora_trainer.paused()
+            out["training"]["in_use"] = motion_priority.in_use()
             out["training"]["pending_restored"] = lora_trainer.restored_pending_count() if held else 0
         except Exception:
             out["training"]["queue_held"] = False
@@ -2095,6 +2238,7 @@ def status():
     except Exception:
         pass
     out.update(review_queue.status_fields())
+    out["chat_training"] = practice.waiting()
     try:
         out.update(custom_classes.status_fields())
     except Exception:
@@ -2285,6 +2429,7 @@ def _sleeping():
     """Until he wakes: makes room for training, and wakes him when somebody drives him or something moves him."""
     try:
         motion_priority.end_hold()
+        motion_priority.use_over()
         trt_detector.reset_user_activity()
         LAST_ACTIVITY_TS[0] = 0.0
         trt_detector.apply_trt_policy(True)
@@ -2392,6 +2537,7 @@ def _signal_shutdown(signum, frame):
         terminal.TERMINAL.stop()
         awareness.stop()
         faces.stop()
+        people_track.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:
@@ -2639,9 +2785,25 @@ USER_INPUT_PATHS = set([
 ])
 
 
+# Buttons that ask for training: he doesn't wait first because he was just used. Looking after his training is no use of him.
+TRAIN_NOW_PATHS = ("/api/fix", "/api/learn", "/api/train/lesson")
+
+
+def note_use():
+    """A person uses him: training waits. See motion_priority.py."""
+    if not rest.asleep():
+        motion_priority.note_use()
+
+
+def _no_idle_work():
+    return motion_priority.held() or lora_trainer.paused()
+
+
 def note_user_input(path=""):
     """User provided input: enter active mode, yield/free RAM, then wake TRT if RAM allows."""
     note_activity()
+    if path in ("", "/api/chat", "/api/detect"):
+        note_use()
     try:
         trt_detector.note_user_activity()
     except Exception:
@@ -2662,7 +2824,7 @@ def note_user_input(path=""):
         pass
     # 3) Then apply the TRT wake/pause policy with whatever RAM is now free.
     try:
-        busy = lora_trainer.training_busy()
+        busy = lora_trainer.working()
         trt_detector.apply_trt_policy(busy, start=True)
     except Exception:
         pass
@@ -2690,6 +2852,7 @@ def idle_status_fields():
         "asleep": rest.asleep(),
         "idle_last": idle_learning.last().get("text") or "",
         "page": page_version(),
+        "following": bool(people_track.FOLLOW and people_track.FOLLOW.on),
         "faces_waiting": faces.PEOPLE.waiting() if faces.PEOPLE else 0,
         "idle_last_at": idle_learning.last().get("when") or 0,
         "idle_note": IDLE_STATE.get("last_note") or "",
@@ -2824,7 +2987,7 @@ def _faces_wait():
 
 def _faces_slow():
     """While he trains he looks less often. Never not at all: he trains most of the time, and people come by."""
-    return motion_priority.held() or lora_trainer.training_busy() and not trt_detector.is_user_active()
+    return motion_priority.held() or lora_trainer.working() and not trt_detector.is_user_active()
 
 
 def _drives_himself():
@@ -2836,21 +2999,97 @@ def _on_the_move():
     return svc is not None and bool(svc.agent_moving() or svc.others_moving())
 
 
-def _ask_in_chat(text, face):
-    """A question of his own about a face, in the conversation that is open. Returns where it is, or None: not now."""
+def _may_ask():
+    """Whether a question of his own fits in now."""
     svc = robot_service.SERVICE
     wheels = svc.wheels() if svc is not None else None
-    if chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and max(abs(wheels[0]), abs(wheels[1])) > 6:         # a stick at rest isn't quite 0
+    return not (chat_turns.waiting() or CHAT_INFLIGHT[0] or robot_plan_waiting() or wheels and max(abs(wheels[0]), abs(wheels[1])) > 6)         # a stick at rest isn't quite 0
+
+
+def _ask_in_chat(text, face):
+    """A question of his own about a face, in the conversation that is open. Returns where it is, or None: not now."""
+    if not _may_ask():
         return None
     conv, msg = conversation_store.append_assistant(None, text, {"source": "who is there", "face": face, "face_img": "face=" + face})
     voice.say(text.split(" Say \"")[0], asks=True)          # he listens for the name then, see speech.py
     return [conv["id"], msg["id"]] if msg else None
 
 
-def _tell_in_chat(text):
+def _tell_in_chat(text, source="his timers"):
     """Something he says by himself, such as that a timer is over."""
-    msg = conversation_store.append_assistant(None, text, {"source": "his timers"})[1]
+    msg = conversation_store.append_assistant(None, text, {"source": source})[1]
     return voice.say(text, anyway=True) or msg is not None
+
+
+def _follow_tell(text):
+    return _tell_in_chat(text, "who he follows")
+
+
+def _follow_ask(text, q):
+    """Which of these people, with their photos. See people_track.Follow."""
+    if not _may_ask():
+        return None
+    hint = " Say \"Twisty, yes\" or \"Twisty, no\", or tap below." if q["n"] == 1 else " Tap the photo, or say \"Twisty, the one on the left\"."
+    conv, msg = conversation_store.append_assistant(None, text + hint, {"source": "who he follows", "follow": q})
+    voice.say(text, asks=True)
+    return [conv["id"], msg["id"]] if msg else None
+
+
+def _follow_told(ref, text, n):
+    """That question is answered or over: the message shows what came of it."""
+    msg = conversation_store.update_message(ref[0], ref[1], {})[1]
+    if msg and msg.get("follow"):
+        conversation_store.update_message(ref[0], ref[1], {"follow": dict(msg["follow"], done=text or "Not answered.", pick=n)})
+
+
+def _follow_known(name):
+    p = faces.PEOPLE.named(name) if faces.PEOPLE is not None and faces.PEOPLE.set["on"] else None
+    return (p["id"], p["name"]) if p and p["pictures"] else None
+
+
+FOLLOW_FRAME = [None]
+
+
+def _follow_see(now):
+    """Who stands before him in a picture taken now, for people_track.py: by the camera that looks ahead, with all that measures distances."""
+    note_use()                              # training waits
+    third = VISION.third if VISION is not None else None
+    ahead = simulator.TWO_AHEAD and third is not None and third.frame() is not None
+    got = third.frame() if ahead else _camera_frame()
+    if got is None:
+        return "my camera gives no picture"
+    if FOLLOW_FRAME[0] == (ahead, got[0]):
+        return None
+    mount = sensors.SENSORS.face_place()[0] if ahead and sensors.SENSORS is not None else None if ahead else simulator.mount()
+    if mount is None:
+        return "I don't know how my front camera sits"
+    if not trt_detector.available():
+        return "my object detector isn't installed"
+    if trt_detector.too_old():
+        why = trt_detector.rebuild()
+        if why:
+            return why
+    if not trt_detector.running():
+        relief.NET.let_go()                 # its memory is needed here
+        people_track.FOLLOW.starting = True
+    found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85), 10.0)
+    people_track.FOLLOW.starting = False
+    if found is None:
+        return "my object detector doesn't work: " + why
+    FOLLOW_FRAME[0] = ahead, got[0]
+    img, np = got[1], people_track.np
+    deep = depth.DEPTH.newest() if depth.DEPTH is not None else None
+    if deep is not None:
+        raw, lens, sits, at = deep
+        deep = depth.points(raw, lens, 6.5).dot(depth.axes(sits)) + np.array(depth.eye(sits)) if time.monotonic() - at < 0.6 and not sits["back"] else None
+    beams = [b[:3] for b in lidar.SCANNER.beams() if b[3]] if lidar.SCANNER is not None else []
+    known = []
+    if faces.PEOPLE is not None:
+        with faces.PEOPLE.lock:
+            known = [(s.who, faces.PEOPLE._name(s), list(s.box)) for s in faces.PEOPLE.here() if s.state == "known" and s.cam == ("up" if ahead else "")
+                     and time.time() - s.last < 0.4 + faces.PEOPLE.ms / 1000.0]
+    lens = stitch.Lens(mount, img.shape[1], img.shape[0])
+    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), tuple(awareness.MAP.odo) if awareness.MAP is not None else (0.0, 0.0, 0.0)
 
 
 def _face_told(ref, name, picture):
@@ -2977,7 +3216,7 @@ def idle_learn_tick(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
-    if motion_priority.held():
+    if _no_idle_work():
         return "motion"
     if not agent_router.get_idle_auto_learn():
         return "disabled"
@@ -2997,7 +3236,7 @@ def idle_learn_tick(now=None):
     IDLE_STATE["last_look_ts"] = now
     rec = drive_recorder.RECORDER
     subject = idle_learning.guess(jpeg, rec.any_picture if rec else None,
-                                  lambda: time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or motion_priority.held() or operator_queued())
+                                  lambda: time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or _no_idle_work() or operator_queued())
     if not subject:
         return "nothing_new"
     if operator_queued() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
@@ -3046,7 +3285,7 @@ def maybe_idle_maintenance(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or lora_trainer.shutdown_requested():
         return None
-    if trt_detector.is_user_active(now) or lora_trainer.training_busy() or motion_priority.held():
+    if trt_detector.is_user_active(now) or lora_trainer.training_busy() or _no_idle_work():
         return None
     res = weight_index.idle_maintenance(now=now)
     if res and (res.get("merged") or res.get("pruned")):
@@ -3060,7 +3299,7 @@ def maybe_idle_router_training(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work():
         return False
     if not agent_router.get_idle_auto_learn():
         return False
@@ -3083,7 +3322,7 @@ def maybe_more_of_drives(now=None):
     rec = drive_recorder.RECORDER
     if rec is None or SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health():
         return False
@@ -3095,7 +3334,7 @@ def maybe_practice(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health() or not practice.start(now):
         return False
@@ -3107,7 +3346,7 @@ def maybe_exam(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     return now - LAST_ACTIVITY_TS[0] >= idle_learn_seconds() and bool(weight_index.llama_health()) and exam.start(now=now) is not None
 
@@ -3117,7 +3356,7 @@ def maybe_trial(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     return now - LAST_ACTIVITY_TS[0] >= idle_learn_seconds() and bool(weight_index.llama_health()) and methods.start(now=now) is not None
 
@@ -3221,7 +3460,7 @@ def perception_tick(grab_frame=None, detect_fn=None):
     if rest.asleep():
         trt_detector.apply_trt_policy(True)
         return "asleep"
-    if lora_trainer.training_busy():
+    if lora_trainer.working():
         try:
             pol = trt_detector.apply_trt_policy(True)
         except Exception:
@@ -3346,6 +3585,7 @@ def main_virtual():
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
+    people_track.start(_follow_see, _follow_ask, _follow_told, _follow_tell, _follow_known)
     start_perception_loop()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     SERVER.serve_forever()
@@ -3391,6 +3631,7 @@ def main():
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
+    people_track.start(_follow_see, _follow_ask, _follow_told, _follow_tell, _follow_known)
     camera_set.start(lambda: _ahead_jpeg(512, 85)[0])
     try:
         idle_learning.undo_untested()
@@ -3414,6 +3655,7 @@ def main():
             pass
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting, _early_ears).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
+    motion_priority.ANSWERS[0] = lambda: CHAT_INFLIGHT[0] > 0
     voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
     voice.VOICE.keep = not_yet.lines()
     voice.greet(loading=speech.LISTENER.loading)
@@ -3439,6 +3681,7 @@ def main():
         terminal.TERMINAL.stop()
         awareness.stop()
         faces.stop()
+        people_track.stop()
         stop_perception_loop(wait_s=1.0)
         stop_idle_watcher(wait_s=1.0)
         try:

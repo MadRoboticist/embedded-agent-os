@@ -426,6 +426,13 @@ def pace(dial):
     return SLOWEST + (1.0 - SLOWEST) * max(0, min(MAX_DIAL, dial or 0)) / float(MAX_DIAL)
 
 
+def opens_s(x, y, dial):
+    """How long the stick must be held like this, x and y in percent, from a stop until his brake is open: about 2 seconds at half of it at the slowest
+    setting, less with more, and very long close to the least that moves him. For the made-up wheelbases, see BRAKE.md"""
+    push = max(abs(x), abs(y)) / 100.0 * pace(dial) / pace(0)
+    return min(8.0, max(0.4, 2.0 * 0.3 / max(0.01, push - 0.2)))
+
+
 def size(key):
     """One of his measurements, in metres, or as it is on the page for angles."""
     return _get().size(key)

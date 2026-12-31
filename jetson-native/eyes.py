@@ -30,6 +30,7 @@ NEAR_M, FLOOR_M = 0.5, 6.0      # nothing above the floor is taken to be nearer;
 BELOW = 0.05                    # radians that his camera may lean more than he knows
 CELL = 24
 STALE_S = 0.2                   # at 15 pictures a second the next one should long be there
+BUSY_S = 1.5                    # so long he may be at one picture
 GAP_S = 0.5                     # a longer pause between pictures and it starts afresh
 
 
@@ -338,7 +339,11 @@ class Eyes(object):
         self.back = back
         self.frame, self.moving = frame, moving     # () -> (number, picture) or None; whether he may be moving
         self.m = Moves(lambda: simulator.mount(back)) if cv2 is not None else None
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()   # only for a moment: whoever steers him waits for it
+        self._work = threading.Lock()   # a picture is being worked on. On a busy TX1 that takes a second
+        self._begun = None              # since when
+        self._is = (0.0, 0.0, 0.0), False, 0    # what m said after the last whole picture: where he is, whether it is good, the breaks
+        self._places = []
         self._stop = threading.Event()
         self._taken, self._at, self._way = (0.0, 0.0, 0.0), 0.0, True
         self._new, self._breaks = False, 0      # whether a picture was measured since the last take(), and the breaks until then
@@ -375,7 +380,7 @@ class Eyes(object):
                 got = self.frame() if now < until else None
                 if got is None:
                     if self.m.key is not None:
-                        self.m.lost()
+                        self._lost()
                     self._stop.wait(0.03)
                     continue
                 if got[0] == seen:
@@ -387,15 +392,33 @@ class Eyes(object):
                 self.busy_ms += 0.1 * ((time.monotonic() - now) * 1000 - self.busy_ms)
             except Exception as e:
                 print("[eyes] %s" % e)
-                self.m.lost()
+                self._lost()
                 self._stop.wait(5)
+
+    def _lost(self):
+        with self._work:
+            self.m.lost()
+            self._tell()
+
+    def _tell(self, more=lambda: None):
+        """What came of a picture, all at once."""
+        with self._lock:
+            self._is = (self.m.x, self.m.y, self.m.h), self.m.good, self.m.breaks
+            self._places, self.m.places = (self._places + self.m.places)[-40:], []
+            more()
+
+    def _fresh(self):
+        """Whether what he saw last still tells where he is. The time that he has been at the next picture doesn't count against it."""
+        now = time.monotonic()
+        begun = self._begun
+        return (begun if begun is not None and now - begun < BUSY_S else now) - self._at <= GAP_S
 
     def places(self):
         """[(right, forward, up, error)] measured since the last call, from where he stood at the last take()."""
         if self.m is None:
             return []
         with self._lock:
-            got, self.m.places = self.m.places, []
+            got, self._places = self._places, []
             x0, y0, h0 = self._taken
             out = []
             for (x, y, h), spots in got:
@@ -407,20 +430,28 @@ class Eyes(object):
             return out
 
     def see(self, img, afresh=False):
-        with self._lock:
-            if afresh:
-                self.m.lost()
-                self.level.key = None
-            color = img
-            if img.ndim == 3:
-                img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            self._shot, self._plain = None, (color, time.monotonic())
-            if self.measure_level:
-                self.level.feed(img, simulator.mount(self.back)["fov"], self.m.stuck)
-            if self.m.feed(img):
-                self._at, self._way, self._new = time.monotonic(), self.m.good_way, True
-                if self._way:
-                    self._shot = color, (self.m.x, self.m.y, self.m.h), self._at
+        with self._work:
+            begun = self._begun = time.monotonic()
+            try:
+                if afresh:
+                    self.m.lost()
+                    self.level.key = None
+                color = img
+                if img.ndim == 3:
+                    img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                if self.measure_level:
+                    self.level.feed(img, simulator.mount(self.back)["fov"], self.m.stuck)
+                fed = self.m.feed(img)
+
+                def more():
+                    self._shot, self._plain = None, (color, begun)
+                    if fed:
+                        self._at, self._way, self._new = time.monotonic(), self.m.good_way, True
+                        if self._way:
+                            self._shot = color, self._is[0], self._at
+                self._tell(more)
+            finally:
+                self._begun = None
 
     def shot(self):
         """(picture, where it was taken: right, forward and turn of him since the last take(), parts of it that show himself), or None."""
@@ -440,12 +471,12 @@ class Eyes(object):
     def newest(self):
         """(picture, when, parts of it that show himself) of the newest one that was looked at, or None. For who knows his moves otherwise."""
         with self._lock:
-            return self._plain + (self.m.stuck,) if self._plain and time.monotonic() - self._plain[1] < GAP_S else None
+            return self._plain + (self.m.stuck,) if self._plain and time.monotonic() - self._plain[1] < GAP_S + BUSY_S else None
 
     def waiting(self):
         """Nothing new since the last take(), but the next picture will tell what happened since then."""
         with self._lock:
-            return self.m is not None and self.m.good and not self._new and self.m.breaks == self._breaks and time.monotonic() - self._at <= GAP_S
+            return self.m is not None and self._is[1] and not self._new and self._is[2] == self._breaks and self._fresh()
 
     def count(self):
         """As scans.Rider.count()."""
@@ -453,7 +484,8 @@ class Eyes(object):
             return None
         with self._lock:
             side = -1 if self.back else 1
-            return (self._at, (side * self.m.x, side * self.m.y, self.m.h), self._way, self.m.breaks) if self.m.good and time.monotonic() - self._at < GAP_S else None
+            (x, y, h), good, breaks = self._is
+            return (self._at, (side * x, side * y, h), self._way, breaks) if good and self._fresh() else None
 
     def take(self):
         """(right, forward, turn, whether forward was seen) since the last call, from his place then. None while it is not known."""
@@ -461,10 +493,10 @@ class Eyes(object):
             return None
         with self._lock:
             x, y, h = self._taken
-            self._taken = (self.m.x, self.m.y, self.m.h)
-            whole, self._breaks, self._new = self.m.breaks == self._breaks, self.m.breaks, False
-            if not whole or not self.m.good or time.monotonic() - self._at > GAP_S:
+            self._taken, good, breaks = self._is
+            whole, self._breaks, self._new = breaks == self._breaks, breaks, False
+            if not whole or not good or not self._fresh():
                 return None                     # a part of it was not seen, so the rest doesn't tell where he is
-            dx, dy = self.m.x - x, self.m.y - y
+            dx, dy = self._taken[0] - x, self._taken[1] - y
             side = -1 if self.back else 1
-            return side * (dx * math.cos(h) - dy * math.sin(h)), side * (dx * math.sin(h) + dy * math.cos(h)), self.m.h - h, self._way
+            return side * (dx * math.cos(h) - dy * math.sin(h)), side * (dx * math.sin(h) + dy * math.cos(h)), self._taken[2] - h, self._way

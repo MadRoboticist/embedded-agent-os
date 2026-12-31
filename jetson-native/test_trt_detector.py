@@ -507,13 +507,15 @@ FAKE = tempfile.mkdtemp()
 with open(os.path.join(FAKE, "tx1-detect"), "w") as f:
     f.write("""#!%s
 import json, os, sys, time
-if "--help" in sys.argv: print("--daemon"); sys.exit()
+if "--help" in sys.argv: print("as the real one, says nothing about staying running"); sys.exit()
 open(%r, "a").write("x")
 time.sleep(float(os.environ["FAKE_START"]))
 if "--daemon" not in sys.argv: sys.exit(3)
 print(json.dumps({"ready": True})); sys.stdout.flush()
 for line in iter(sys.stdin.readline, ""):
     if line.startswith("QUIT"): break
+    time.sleep(float(os.environ.get("FAKE_FIRST", 0))); os.environ["FAKE_FIRST"] = "0"
+    if os.environ.get("FAKE_HANGS"): sys.stderr.write("out of GPU memory\\n"); sys.stderr.flush(); time.sleep(60)
     print(json.dumps({"ok": True, "detections": [{"label": "motorcycle", "conf": 0.9, "box": [40, 40, 20, 20]}]})); sys.stdout.flush()
 """ % (sys.executable, os.path.join(FAKE, "starts")))
 os.chmod(os.path.join(FAKE, "tx1-detect"), 0o755)
@@ -556,6 +558,52 @@ check("too little memory: he says so", T.look_moving(b"jpeg") == (None, "it need
 T.mem_available_mb = lambda *a: 900.0
 T.START_S = 0.5
 check("a start that takes too long: he says so", "didn't start" in T.look_moving(b"jpeg")[1])
+T.need(0)
+T.stop_daemon()
+os.environ.update(FAKE_START="0", FAKE_FIRST="2")
+T.START_S, T.FIRST_S = 40.0, 8.0
+T.reset_daemon_support()
+got = T.look_moving(b"jpeg", 1.0)
+check("a slow first answer: he waits, and it stays running", got[0] and T.running() and not T.too_old(), got)
+os.environ["FAKE_HANGS"] = "1"
+T.stop_daemon()
+T.FIRST_S, before = 1.0, len(open(os.path.join(FAKE, "starts")).read())
+os.environ["FAKE_FIRST"] = "0"
+got = T.look_moving(b"jpeg", 1.0)
+check("no answer at all: he says what the detector said, and doesn't start a second one for it", got[0] is None and "within 1 seconds" in got[1] and "out of GPU memory" in got[1]
+      and len(open(os.path.join(FAKE, "starts")).read()) == before + 1, got)
+os.environ.pop("FAKE_HANGS")
+T.FIRST_S = 8.0
+T.look_moving(b"jpeg")
+T.need(0)
+T.IDLE_S = 0.4
+T.stop_daemon()
+T.look_moving(b"jpeg")
+T.need(0)
+time.sleep(1.5)
+check("nobody asks any more: it ends and frees its memory, and isn't paused", not T.running() and not T.daemon_paused())
+check("and starts again when it is asked", T.look_moving(b"jpeg")[0] and T.running())
+T.stop_daemon()
+T.IDLE_S = 90.0
+src = open(os.path.join(os.path.dirname(os.path.abspath(T.__file__)), "detector", "tx1_detect.cpp")).read()
+check("the real one has the word in it that he looks for", '"--daemon"' in src)
+
+# An old build: he builds it again by himself
+old, new = os.path.join(FAKE, "old"), os.path.join(FAKE, "tx1-detect")
+with open(old, "w") as f:
+    f.write("#!/bin/sh\nexit 1\n")
+os.chmod(old, 0o755)
+now_, T.SETUP = [old], os.path.join(FAKE, "setup.sh")
+T.find_binary = lambda: now_[0]
+T.reset_daemon_support()
+with open(T.SETUP, "w") as f:
+    f.write("sleep 1; echo No compiler found\n")
+check("an old build is noticed", T.too_old())
+check("he builds it again, once", "building it again" in T.rebuild() and "5 minutes" in T.rebuild(), T.rebuild())
+T._BUILD[0].wait()
+check("it fails: he says why", "No compiler found" in T.rebuild(), T.rebuild())
+now_[0] = new
+check("it works: he goes on", T.rebuild() == "" and not T.too_old())
 T.need(0)
 _mp._HELD.clear()
 T.stop_daemon()

@@ -262,7 +262,7 @@ def train_router(job, reason):
         done()
         return {"ok": True, "index": "router", "text": "Choosing the right skill: all %d questions right already, so nothing was trained." % len(learn)}
     keep = [p for p, r in zip(learn, known) if r]
-    random.shuffle(keep)
+    lora_trainer.dice(job).shuffle(keep)
     keep.sort(key=lambda p, seen={}: seen.setdefault(p.get("target_index"), []).append(1) or len(seen[p.get("target_index")]))      # of every skill some
     batch = wrong[:WRONG]
     held = keep[:RIGHT]
@@ -297,6 +297,11 @@ def train_router(job, reason):
     return res
 
 
+def router_grade():
+    """How well the router's weights in use did when they were last tested."""
+    return _of("router").get("grade") or {}
+
+
 def router_left():
     """Questions that he still sends to the wrong skill, if more training may help."""
     return 0 if resting("router") else ((_of("router").get("grade") or {}).get("left") or 0)
@@ -314,7 +319,7 @@ def _row(e, known):
     watched = [r for r in runs if r.get("aside") and None not in r["aside"][:2]]
     file = lora_trainer.current_lora(i)
     name = "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:]
-    return {"id": i, "name": name, "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
+    return {"id": i, "name": name, "unused": unused(e), "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
             "stays": weight_index.is_protected_index(e), "camera": "camera" in (e.get("tools") or []), "teach": i not in weight_index.UNROUTED and i != "vision_overlay", "about": (e.get("description") or "") if e.get("by_hand") else "", "weights": {"at": int(os.path.getmtime(file)), "mb": round(os.path.getsize(file) / 1048576.0, 1)} if file else None,
             "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
             "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
@@ -474,6 +479,79 @@ def teach(data):
         agent_router.record_routing_example(q, i, camera, source="correction:person")
     _LOOK.clear()
     return {"ok": True, "lessons": len(_lessons(i))}
+
+
+def unused(e):
+    """A topic that he once made from a message and that has too few lessons to answer anything."""
+    import agent_router
+    return bool(e.get("auto_created")) and not weight_index.is_protected_index(e) and not agent_router.can_answer(e)
+
+
+def topics(prompt="", index_id=None):
+    """{"topics": where a right answer can go, "picked": where this question belongs, "made": the topics he once made himself}."""
+    import agent_router
+    entries = [e for e in weight_index.list_indices() if e.get("id") not in weight_index.UNROUTED]
+    rows = [{"id": e["id"], "name": str(e.get("name") or e["id"]).replace("_", " "), "about": e.get("description") or "", "camera": "camera" in (e.get("tools") or [])}
+            for e in entries if e["id"] != "vision_overlay" and agent_router.can_answer(e)]
+    ids, picked = [r["id"] for r in rows], None
+    if prompt and not agent_router.is_followup(prompt) and index_id != "robot_control":
+        picked = agent_router.decide(prompt, agent_router.keyword_route(prompt))["index"]        # without the model, which may be busy
+        picked = None if picked == "robot_control" else picked
+    return {"ok": True, "topics": rows, "picked": next((i for i in (picked, index_id, "general") if i in ids), None), "made": [e["id"] for e in entries if made(e)]}
+
+
+def made(e):
+    """A topic he once made himself, which a person may delete from the chat."""
+    return bool(e.get("auto_created")) and not e.get("by_hand") and not weight_index.is_protected_index(e)
+
+
+def move_lessons(records, to=None):
+    """Ratings and right answers of a topic that is gone: each goes to where its question belongs now, or all to one topic. How many."""
+    import agent_router
+    n = 0
+    for r in records:
+        q = str(r.get("prompt") or "").strip()
+        if not q:
+            continue
+        r = dict((k, v) for k, v in r.items() if k != "index")
+        i = to or agent_router.decide(q, agent_router.keyword_route(q))["index"]
+        e = weight_index.get_index(i) or {}
+        if "camera" in (e.get("tools") or []):
+            if not r.get("image_path") and not r.get("image_emb"):          # without its picture it can't be learned there
+                i = "general"
+        else:
+            for k in ("image_path", "image_emb", "image_embs"):
+                r.pop(k, None)
+        weight_index.record_example(i, r)
+        n += 1
+    return n
+
+
+def delete_topic(index_id, to=None):
+    """A person deletes a topic that he made himself. What they taught him there is kept. The files stay on the SSD, as with start_over()."""
+    e = weight_index.get_index(index_id)
+    if not e:
+        return {"ok": False, "gone": True, "error": "That topic is gone already."}
+    if not made(e):
+        return {"ok": False, "error": "He needs this one, or you made it yourself. The Training tab can reset or delete it."}
+    if to and (to == e["id"] or to not in [t["id"] for t in topics()["topics"]]):
+        return {"ok": False, "error": "There is no such topic to move the lessons to."}
+    records = [r for r in weight_index.load_examples(e["id"]) if r.get("type") in KEPT]
+    res = start_over(e["id"], True)
+    return dict(res, id=e["id"], moved=move_lessons(records, to)) if res.get("ok") else res
+
+
+KEPT = ("good", "bad", "correction", "teacher_correction", "fix_model_example", "api_answer")       # what a person or an API said, not what he found on the web
+
+
+def tidy(ids):
+    """A person deletes the topics that they were shown. One that has become useful meanwhile stays."""
+    gone = []
+    for i in ids if isinstance(ids, list) else []:
+        e = weight_index.get_index(i)
+        if e and unused(e) and (delete_topic(e["id"]) if made(e) else start_over(e["id"], True)).get("ok"):
+            gone.append(e["id"])
+    return {"ok": bool(gone), "deleted": gone, "error": None if gone else "None of them could be deleted."}
 
 
 def start_over(index_id, delete=False):

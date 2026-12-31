@@ -207,6 +207,9 @@ class Awareness(object):
             self.m["map"], self._changed = maps.new(), True
         self.recheck = False
         self.front = lambda: None       # (number, picture) of the first camera that gives one
+        self.now = None                 # what whoever steers him needs, without waiting for the lock: see _tell_now()
+        self.taps = None                # () -> [fusion.Tap] of his own for each sensor that sees how far he goes, for drive_to.py
+        self.moves = None               # () -> whether he is seen to move, while he drives by himself: what nobody saw doesn't count then
         self.looks = None               # () -> [(name, frame() of a camera, its mount)]
         self.rider = None               # scans.Rider, which follows him by the laser scanner
         self.felt = None                # gyro.Gyro, the motion sensor
@@ -310,6 +313,7 @@ class Awareness(object):
                     self._watch_turn()
                 except Exception as e:
                     print("[awareness] turn: %r" % e)
+            self._tell_now()
             for spots, view in self.places() if self.places and not waiting else []:
                 if spots and self.stitch is not None and self.m["mapping"]:
                     p = self.m["pose"]
@@ -328,8 +332,10 @@ class Awareness(object):
                 self._swept, beam = now, self.laser()
                 if len(beam):
                     s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
-                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))])
-                self._vote()
+                    floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
+                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
+                if self.moves is None:          # that is only for the page, and takes a busy TX1 a while
+                    self._vote()
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
                 if gone and not th["told"] and now - th["seen"] > gone:
@@ -555,10 +561,16 @@ class Awareness(object):
             self.trip[0], math.degrees(self.trip[1]), math.hypot(d[0], d[1]), math.degrees(abs(d[2])), self.by or "nothing", each or "-",
             ", ".join("%s %dx %.2f m" % (k, v[0], v[1]) for k, v in self.pulls.items()) or "never", "; trouble: %s" % self.trouble["what"] if self.trouble else ""))
 
+    def _tell_now(self):
+        """One thing that is put there whole, so nobody needs the lock to read it. The lock may be taken for longer than a step of his drive."""
+        self.now = {"at": time.monotonic(), "pose": self._pose(), "odo": tuple(self.odo), "by": self.by, "lost": not self.trusted(), "err": self.m["pose"]["err"]}
+
     def _believed(self, side, way, saw):
         """(side, way) to count. With an empty battery or a caught wheel he is told to drive and doesn't: while nothing sees how far he
         goes, that must not carry him off his map. Then he looks for his place."""
         far = math.hypot(side, way)
+        if not saw and self.moves is not None and not self.moves():
+            return 0.0, 0.0                     # his brake may still be closed, or he stands: a command alone takes him nowhere
         if saw or not self.seen:
             self._blindly = 0.0
             return side, way
@@ -2434,7 +2446,7 @@ class Trust(object):
     """Who may say that he stands while he is told to drive. A camera above bare concrete, or a scanner that sees what goes along with him, always says
     so, and his place on the map would never change. So only one that has just shown that it sees him move is believed, and for longer if the laser and
     the depth camera both say it. From the others it is as if they saw nothing: the wheels carry on, or who does see him move."""
-    AFTER_S, LEAST_M, SEEN_M, FADE_M, SHARE, PATIENCE_M = 0.8, 0.12, 0.04, 0.4, 0.35, 0.5
+    AFTER_S, LEAST_M, SEEN_M, FADE_M, SHARE, PATIENCE_M = 2.0, 0.12, 0.04, 0.4, 0.35, 0.5
 
     def __init__(self):
         self.want, self.was, self.since = 0.0, None, None        # metres that he should have gone, fading; when it was last asked; when the push began
@@ -2471,7 +2483,8 @@ class Trust(object):
         sure = [who for who in self.did if self.heard[who] >= self.LEAST_M]
         moves = [who for who in self.did if self.did[who] >= max(self.SEEN_M, self.SHARE * self.heard[who])]        # that shows sooner
         stands = [who for who in sure if who not in moves]
-        self.both = "laser" in stands and "depth" in stands and (self.proven["laser"] or self.proven["depth"]) and not moves and not rolls
+        # Also if none of them has seen him move since the start: his wheels may need more to get going than he believes
+        self.both = not moves and not rolls and ("laser" in stands and "depth" in stands or rolls is False and bool(stands))
         for who in moves:
             self.proven[who], self.alone[who] = True, 0.0
         for who in stands:
@@ -2482,7 +2495,7 @@ class Trust(object):
                     who, " and the %s see(s) him move" % moves[0] if moves else " and shakes" if rolls else ""))
 
     def sees(self, who):
-        return not self.driving or self.proven[who] or self.both
+        return not self.driving or self.proven[who] or self.both and self.heard[who] >= self.LEAST_M
 
 
 def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda: None):
@@ -2557,7 +2570,7 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda
         laser, got = alone(laser, got, went)
         back = (told() or (0,))[0] < 0          # the depth camera's path has no direction
         trust.step(told(), clock(), {"laser": laser[1] if laser is not None and laser[3] else None, "cameras": got[1] if got is not None and got[3] else None,
-                                     "depth": (-went[0] if back else went[0]) if went is not None and deep.way else None}, felt is not None and bool(felt.rolls()))
+                                     "depth": (-went[0] if back else went[0]) if went is not None and deep.way else None}, felt.rolls() if felt is not None else None)
         if laser is not None and laser[3] and not trust.sees("laser"):
             laser = tuple(laser[:3]) + (False, (None, laser[4][1])) + tuple(laser[5:])
         if got is not None and got[3] and not trust.sees("cameras"):
@@ -2731,6 +2744,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     MAP.front = lambda: next((f for f in (e.frame() for e in both) if f and f[1] is not None), None)
     forget_angles()
     MAP.waits, MAP.rider, MAP.felt = waits, RIDER, gyro.GYRO
+    MAP.taps = lambda: [fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both]
     MAP.looks = lambda: [("back camera" if e.back else "front camera", e.frame, simulator.mount(e.back)) for e in both]
     for e in both:
         e.start()
