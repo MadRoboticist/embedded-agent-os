@@ -269,8 +269,10 @@ b.update(things=hand["things"] + [seen], walls=hand["walls"] + [dict(hand["walls
 maps._write(os.path.join(maps.folder(i), "by_hand.json"), {})
 maps.beliefs(i, b)
 check("opened", m.map_action({"do": "open", "id": i}) is None)
+check("on his own drives what was placed by eye doesn't count", len(m.for_simulator()[0]) > len(m.for_simulator(None, False)[0]) == 2)
 check("one that was read in before is put right when he opens it, and what he measured stays", [t["id"] for t in m.m["things"]] == [99] and [w["id"] for w in m.m["walls"]] == [100] and len(maps.by_hand(i)["things"]) == 4, (m.m["things"], m.m["walls"]))
 m.m.update(things=hand["things"] + [seen], walls=hand["walls"])
+m.m["things"][1].update(x=0.7, err=0.12)           # and one that was moved to where something was measured
 m._changed = True
 m._save(True)
 n = awareness.Awareness(shots=lambda: [])

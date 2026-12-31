@@ -216,7 +216,17 @@ def _floor(img, stuck):
     return _judge[0].judged(img, stuck)
 
 
-JOBS = {"floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
+def _solid(*args):
+    import solid
+    return solid.apart_make(*args)
+
+
+def _solid_rest(*args):
+    import solid
+    return solid.apart_rest(*args)
+
+
+JOBS = {"solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
 
 
 def work():

@@ -1449,8 +1449,8 @@ class Awareness(object):
         while not self._stop.wait(0.05):
             try:
                 st = self.stitch
-                if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep():
-                    self._stop.wait(1.0)
+                if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self.moves is not None:
+                    self._stop.wait(1.0)                    # when he drives himself the TX1 is left to that
                     continue
                 got = self.welder.step(st)
                 if got is not None and got != "more":
@@ -1743,7 +1743,7 @@ class Awareness(object):
                 # after a move of his own the rest is held up for a while, but what he saw on the way should show
                 stop = lambda: self._stop.is_set() or self._photos_wait() or rest.asleep() or trt_detector.needed() or motion_priority.held() and self._clock() - self._still_since < 1.5
                 # Also while he looks for his place, but then only while he stands: without them nobody can tell whether it is the right map
-                if self.stitch is None or self.m["lost"] and not still or stop() or not relief.RELIEF.step(self.stitch, stop, still):
+                if self.stitch is None or self.m["lost"] and not still or self.moves is not None or stop() or not relief.RELIEF.step(self.stitch, stop, still):
                     self._stop.wait(0.4)
             except Exception as e:
                 print("[awareness] painting: %r" % e)
@@ -2627,13 +2627,14 @@ class Awareness(object):
         name = next((m["name"] for m in maps.every() if m["id"] == self.m["map"]), "")
         return ([{"id": self.m["map"], "name": name}] if self.m["map"] and (self.m["things"] or self.m["walls"] or maps.by_hand(self.m["map"])["things"]) else []) + self.resting()
 
-    def for_simulator(self, i=None):
-        """(things, pose) to practice in: what stands in his way, walls as thin things. i: of a map that rests."""
+    def for_simulator(self, i=None, hand=True):
+        """(things, pose) to practice in: what stands in his way, walls as thin things. i: of a map that rests.
+        hand: with what was placed by eye for practice. On his own drives it doesn't count, for he never measured it."""
         if i and i != self.m["map"]:
             m = dict({"things": [], "walls": [], "pose": {"x": 0.0, "y": 0.0, "h": 0.0}}, **maps.beliefs(i))
         else:
             m = self.m
-        hand = maps.by_hand(i or self.m["map"]) if i or self.m["map"] else {"things": [], "walls": []}
+        hand = maps.by_hand(i or self.m["map"]) if hand and (i or self.m["map"]) else {"things": [], "walls": []}
         with self._lock:
             out = [{"name": "the " + t["name"], "x": t["x"], "y": t["y"], "w": t["w"], "l": t["l"], "h": t["h"], "z": t["z"], "turn": t["turn"], "sure": t["sure"], "told": t.get("told") or []}
                    for t in m["things"] + hand["things"] if t["sure"] >= 0.3 and t["name"] not in MOVERS]
@@ -3052,6 +3053,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
     MAP.welder, MAP.glance = weld.Welder(apart.Apart(nice=10)), weld.Glance(apart.Apart(nice=2))
+    MAP.solid.apart = MAP.glance.other
     MAP.fusion = fusion.Fusion([fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count), fusion.GyroTap(gyro.GYRO)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both],
                                gyro.GYRO.rolls, lambda who: MAP.motion.off["cameras"] if who in ("cameras", "back") else (None, gyro.GYRO.exact()) if who == "gyro" else None)
     if lidar.SCANNER is not None:

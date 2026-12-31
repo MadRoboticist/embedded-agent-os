@@ -117,7 +117,7 @@ def by_hand(i):
 def set_apart(i, m):
     """Takes what was placed by eye off the beliefs m of a map that came from a file. True if there was any. Nothing that he measures is known exactly so well."""
     shared = [t for t in m.get("things") or [] if t.get("by") == "shared" and t.get("told") == ["name"]]
-    if sum(t["err"] == 0.4 and t["sure"] == 0.6 for t in shared) < 3:
+    if len(shared) < 3 or not any(t["err"] == 0.4 or t["sure"] == 0.6 for t in shared):      # some may have been moved to where something was measured since
         return False
     ids, k, walls = [t["id"] for t in shared], max(t["id"] for t in shared) + 1, []
     for w in sorted(m.get("walls") or [], key=lambda w: w["id"]):
