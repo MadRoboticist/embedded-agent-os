@@ -5774,7 +5774,7 @@ setInterval(robotPoll, 1000);
 setDesktopTab(storedDesktopTab(), false);
 // ---- Simulator. simulator.py moves the model, this draws it with plain WebGL, without any library. ----
 var simState = null, simShown = null, simTrail = [], simMode = 'follow', simBusy = false;
-var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 4.6}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', mapState = null, mapSel = null, mapDrag = null, mapSig = '', mapLayers = {}, mapWent = '';
+var simOrbit = {yaw: -2.5, pitch: 0.42, dist: 4.6, pan: [0, 0]}, simGl = null, simTimer = null, simFieldSig = '', simBuilt = '', simDrawn = '', simWay = '', simLaser = '', simNear = '', mapState = null, mapSel = null, mapDrag = null, mapSig = '', mapLayers = {}, mapWent = '';
 function simSeen() { return shown('simView'); }
 function simVisible() { return simSeen() || shown('sim') || shown('settings'); }        // the settings show some of it too
 function simTake(st) {
@@ -7054,7 +7054,7 @@ function simEyesPlace(list, w, h, m, ratio) {
   });
 }
 function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera, for a small picture. plain: as a camera would see it, without cubes and boxes
-  var gl = simGl.gl, s = simShown, size = simNow().size, eye, view, lens, aspect = w / h, id = simMove(0, 0, 0);
+  var gl = simGl.gl, s = simShown, size = simNow().size, eye, view, lens, mid, aspect = w / h, id = simMove(0, 0, 0);
   gl.viewport(x, y, w, h); gl.scissor(x, y, w, h); gl.enable(gl.SCISSOR_TEST);
   gl.clearColor(0.07, 0.08, 0.10, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   if (mode === 'eyes') {
@@ -7075,13 +7075,15 @@ function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera
       at = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2, 0]; pitch = 1.5; yaw = Math.PI;
       d = Math.max(a[3] - a[1], (a[2] - a[0]) / aspect) * 1.12 / (2 * 0.45) * simOrbit.dist / 3.4;
     }
+    at[0] += simOrbit.pan[0]; at[1] += simOrbit.pan[1];
+    if (!look) mid = {at: at, d: d, pitch: pitch, yaw: yaw};
     eye = [at[0] + d * Math.cos(pitch) * Math.sin(yaw), at[1] + d * Math.cos(pitch) * Math.cos(yaw), Math.max(0.1, at[2] + d * Math.sin(pitch))];
     view = simLook(eye, at, [0, 0, 1]);
     lens = simLens(0.45 * aspect, 0.45, d);
   }
   var cam = simMul(lens, view);
   gl.uniformMatrix4fv(simGl.un.cam, false, new Float32Array(cam));
-  if (!look) simGl.eye = {cam: cam, at: eye, view: view, tan: [1 / lens[0], 1 / lens[5]]};
+  if (!look) simGl.eye = {cam: cam, at: eye, view: view, mid: mid, tan: [1 / lens[0], 1 / lens[5]]};
   simDrawMesh('floor', id);
   if (mapLayer('floor')) senseDraw('floor', 'TRIANGLES', cam, id, 2, 1);
   if (mapShaped()) {       // seen from behind a wall is left out, so that one can look into the room
@@ -7094,7 +7096,6 @@ function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera
   if (boxes) simGl.things.forEach(function(t) { if (t.alpha >= 0.99) simDrawMesh(t.key, id); });
   gl.depthMask(false);
   simDrawMesh('trail', id, 0.8);
-  if (mode !== 'eyes') { gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 0.9); gl.enable(gl.DEPTH_TEST); }       // on his map, also through what is before it
   var me = simMul(simMove(s.x, s.y, 0), simTurnZ(s.heading));
   simDrawMesh('shadow', me, 0.35);
   gl.depthMask(true);
@@ -7115,6 +7116,12 @@ function simPicture(mode, x, y, w, h, look, plain) {       // look: which camera
   if (mode !== 'eyes') { if (mapLayer('laser')) simDrawMesh('laser', id, 0.85); if (mapLayer('near')) simDrawMesh('nearup', me, 0.6); }
   gl.depthMask(false);
   simGl.things.forEach(function(t, n) { if (!boxes) { if (!plain && mapSel !== null && n < mapState.things.length && mapState.things[n].id === mapSel) simDrawMesh(t.key, id, 0.45); return; } if (t.alpha < 0.99) simDrawMesh(t.key, id, mode === 'eyes' ? Math.max(0.6, t.alpha) : t.alpha); });
+  if (mode !== 'eyes' && (simGl.buf.way || {}).n) {        // the way he will drive lies on top of the floor, the free squares and the cubes. Only he himself stands on it
+    gl.disable(gl.DEPTH_TEST); simDrawMesh('way', id, 1); gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true); gl.depthFunc(gl.LEQUAL);
+    simDrawMesh('body', me); simDrawMesh('head', me); simLimbs(me, s, size);
+    gl.depthFunc(gl.LESS);
+  }
   gl.depthMask(true);
 }
 function simTurned(from, to, k) { var d = (to - from) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return from + d * k; }
@@ -7195,7 +7202,7 @@ function simFrame() {
   }
   var ratio = Math.min(2, window.devicePixelRatio || 1), W = Math.round(c.clientWidth * ratio), H = Math.round(c.clientHeight * ratio);
   // Nothing new to see: leave the picture as it is.
-  var as = viewExpects(), now = [as, viewMapBeside(), W, H, simMode, simEye, simEyeList(st).join(), JSON.stringify((st.eyes || {}).up || 0), simOrbit.yaw, simOrbit.pitch, simOrbit.dist, s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
+  var as = viewExpects(), now = [as, viewMapBeside(), W, H, simMode, simEye, simEyeList(st).join(), JSON.stringify((st.eyes || {}).up || 0), simOrbit.yaw, simOrbit.pitch, simOrbit.dist, simOrbit.pan.join(), s.x.toFixed(4), s.y.toFixed(4), s.heading.toFixed(4), s.arms.left.toFixed(1), s.arms.right.toFixed(1), s.roll.left.toFixed(2), s.roll.right.toFixed(2), simTrail.length].join();
   if (now === simDrawn) return;
   simDrawn = now;
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
@@ -7212,6 +7219,7 @@ function simFrame() {
 }
 function simSetMode(mode) {
   simMode = mode;
+  simOrbit.pan = [0, 0];        // the button of a view also brings back what was pushed aside
   if (mode === 'top') simOrbit.dist = 3.4;       // all of the map
   else if (mode === 'follow') simOrbit.dist = 4.6;
   [].forEach.call(document.querySelectorAll('#simViews button[data-v]'), function(b) { b.className = b.getAttribute('data-v') === mode ? 'mini on' : 'mini'; });
@@ -7220,19 +7228,31 @@ function simSetMode(mode) {
 (function() {
   [].forEach.call(document.querySelectorAll('#simViews button[data-v]'), function(b) { b.onclick = function() { simSetMode(b.getAttribute('data-v')); }; });
   simSetMode('follow');
-  // Drag to look around, pinch or use the wheel to come closer.
+  // Drag to look around, pinch or use the wheel to come closer. Two fingers or the right mouse button push the map aside.
   var c = document.getElementById('simCanvas'), down = {};
   function zoom(k) { simOrbit.dist = Math.min(simMode === 'top' ? 12 : simFarthest(), Math.max(1.2, simOrbit.dist * k)); }
   function spread() { var k = Object.keys(down); return k.length < 2 ? 0 : Math.sqrt(Math.pow(down[k[0]][0] - down[k[1]][0], 2) + Math.pow(down[k[0]][1] - down[k[1]][1], 2)); }
-  var tap = null;
-  c.addEventListener('pointerdown', function(e) { tap = Object.keys(down).length ? null : [e.clientX, e.clientY, Date.now()]; down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
+  function pan(dx, dy) {        // the floor in the middle of the picture goes along with the fingers
+    var m = simGl && simGl.eye && simGl.eye.mid, a = simGl && simGl.area;
+    if (!m || simMode === 'eyes') return;
+    var k = 2 * 0.45 * m.d / c.clientHeight, sn = Math.sin(m.yaw), cs = Math.cos(m.yaw), up = dy * k / Math.max(0.3, Math.sin(m.pitch));
+    [dx * k * cs - up * sn, -dx * k * sn - up * cs].forEach(function(by, n) {
+      var to = m.at[n] + by;
+      if (a) to = Math.min(Math.max(to, Math.min(a[n], m.at[n])), Math.max(a[n + 2], m.at[n]));       // not so far that nothing of the map is left to see
+      simOrbit.pan[n] += to - m.at[n]; m.at[n] = to;
+    });
+  }
+  var tap = null, right = false;
+  c.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+  c.addEventListener('pointerdown', function(e) { right = e.pointerType === 'mouse' && e.button === 2; tap = right || Object.keys(down).length ? null : [e.clientX, e.clientY, Date.now()]; down[e.pointerId] = [e.clientX, e.clientY]; try { c.setPointerCapture(e.pointerId); } catch (x) {} });
   c.addEventListener('pointermove', function(e) {
     var p = down[e.pointerId];
     if (!p) return;
     var was = spread(), dx = e.clientX - p[0], dy = e.clientY - p[1];
     down[e.pointerId] = [e.clientX, e.clientY];
     if (tap && Math.abs(e.clientX - tap[0]) + Math.abs(e.clientY - tap[1]) > 8) tap = null;      // he looks around, also when the finger comes back
-    if (was) { if (spread()) zoom(was / spread()); return; }
+    if (was) { if (Object.keys(down).length === 2) pan(dx / 2, dy / 2); if (spread()) zoom(was / spread()); return; }
+    if (right) { pan(dx, dy); return; }
     simOrbit.yaw += dx * 0.008;
     simOrbit.pitch = Math.min(1.5, Math.max(-0.1, simOrbit.pitch + dy * 0.008));
   });

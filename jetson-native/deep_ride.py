@@ -14,6 +14,7 @@ try:
 except ImportError:
     np = None
 
+import apart
 import stitch
 from motion import add
 
@@ -26,12 +27,36 @@ CHANGED = 0.006                 # of the distance: so much must change for a new
 SHARE = 0.03                    # how exact it is: of the way
 
 
+_shapes = []
+
+
+def _st():
+    if not _shapes:
+        _shapes.append(stitch.Stitch(folder="/nonexistent"))    # only for what it knows about shapes
+    return _shapes[0]
+
+
+def view(raw, lens, mount):
+    """The picture of distances as something that by_shape() can lay over another one, or None."""
+    import depth
+    v = stitch.View()
+    v.back, v.cam, v.size, v.at = False, dict(mount, known=True, own=stitch.UP), (360, 480), np.zeros((0, 2), np.float32)
+    q = depth.points(raw, lens, depth.PHOTO_M, depth.fine(raw.shape[1])).dot(depth.axes(mount)) + np.array(depth.eye(mount))
+    _st().measured(v, q)
+    return v if v.far is not None else None
+
+
+def laid(key, v, rel, felt):
+    """How v lies from the key: (pose, information, "depth") or None. felt: whether the motion sensor told how far he turned."""
+    return _st().by_shape(key, v, rel, 0.12, 0.02 if felt else 0.08) or _st().by_shape(key, v, rel, 0.3, 0.04 if felt else 0.15)
+
+
 class DeepRider(object):
     """source() -> (picture, lens, how the camera sits, when), or None. gyro: gyro.Gyro. moving(): whether he is told to go somewhere."""
 
     def __init__(self, source, gyro=None, moving=lambda: False, clock=time.monotonic):
         self.source, self.gyro, self.moving, self._clock = source, gyro, moving, clock
-        self._st = stitch.Stitch(folder="/nonexistent")         # only for what it knows about shapes
+        self.apart, self._number = None, 0                      # apart.Apart: works it out where nothing holds it up
         self._lock, self._stop = threading.RLock(), threading.Event()
         self._key, self._key_pose, self._thumb, self._sits = None, (0.0, 0.0, 0.0), None, None
         self.pose, self.at, self.speed, self.way = (0.0, 0.0, 0.0), -99.0, (0.0, 0.0, 0.0), False
@@ -66,12 +91,25 @@ class DeepRider(object):
             self.breaks += 1
 
     def _view(self, raw, lens, mount):
-        import depth
-        v = stitch.View()
-        v.back, v.cam, v.size, v.at = False, dict(mount, known=True, own=stitch.UP), (360, 480), np.zeros((0, 2), np.float32)
-        q = depth.points(raw, lens, depth.PHOTO_M, depth.fine(raw.shape[1])).dot(depth.axes(mount)) + np.array(depth.eye(mount))
-        self._st.measured(v, q)
-        return v if v.far is not None else None
+        """The picture, or its number where the other program has it. None if it is no use."""
+        if self.apart is not None:
+            try:
+                self._number += 1
+                return self._number if self.apart.ask("look", self._number, raw, lens, mount) else None
+            except apart.Gone:
+                pass
+        return view(raw, lens, mount)
+
+    def _laid(self, v, rel, felt):
+        """As laid(), or "gone": the two aren't in the same place, so there is nothing to compare."""
+        if isinstance(v, int) != isinstance(self._key, int):
+            return "gone"
+        if not isinstance(v, int):
+            return laid(self._key, v, rel, felt)
+        try:
+            return self.apart.ask("compare", self._key, v, rel, felt)
+        except apart.Gone:
+            return "gone"
 
     @staticmethod
     def _small(raw):
@@ -126,7 +164,10 @@ class DeepRider(object):
         k = min(dt, 0.6)
         guess = add(self.pose, (self.speed[0] * k, self.speed[1] * k, felt if felt is not None else self.speed[2] * k))
         rel = stitch.sub(self._key_pose, guess)
-        res = self._st.by_shape(self._key, v, rel, 0.12, 0.02 if felt is not None else 0.08) or self._st.by_shape(self._key, v, rel, 0.3, 0.04 if felt is not None else 0.15)
+        res = self._laid(v, rel, felt is not None)
+        if res == "gone":
+            self._lose()
+            return True
         self.looks += 1
         self.ms += 0.2 * ((time.monotonic() - begun) * 1000 - self.ms)
         sure = False

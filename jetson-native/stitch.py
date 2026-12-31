@@ -48,6 +48,7 @@ SLACK = 0.12, 0.1               # metres and radians: landmarks may correct him 
 ACROSS = 1e-4                   # metres: marks a link between his two cameras at one spot
 AGREE = 16                      # landmarks that must fit when he knows about where he is
 SURE = 24                       # and when he has no idea
+LASER = 60, 60, 230         # the color that awareness.py gives points of the laser among those of a photo
 FAR_N = 64                      # squares of a photo, across and down, for which a depth camera's distances are kept
 POINTS = 400                    # of a view
 SHOW = 7000                     # points sent to the page
@@ -1484,11 +1485,11 @@ class Stitch(object):
             links = [l for l in self.links if l[0] in by and l[1] in by]
         gone = lambda: stop() or self.key is not key
         out = []
-        real = set(l[:2] for l in links if l[4] not in ("moves", "laser", "depth"))
+        real = set(l[:2] for l in links if l[4] not in ("moves", "laser", "depth", "weld"))
         for a, b, p, info, how in links:
             if gone():
                 return False
-            if how in ("laser", "depth"):       # the cameras have nothing to do with it
+            if how in ("laser", "depth", "weld"):       # the cameras have nothing to do with it
                 out.append((a, b, p, info, how))
                 continue
             if how == "moves" and (a, b) not in real:       # perhaps the pictures tell more now

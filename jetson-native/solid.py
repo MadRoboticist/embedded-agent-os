@@ -35,7 +35,6 @@ LOOKS, LOOK_M = 3, 4.0      # so many later photos from this near, and what one 
 # The beam goes under or through these while he would not. But they have legs, and among many looks one of those would have been hit
 HOLLOW = ("table", "desk", "chair", "bench", "stool", "shelf", "rack", "ladder", "cycle", "bike", "cart", "trailer", "tripod")
 MANY = 4
-LASER = (60, 60, 230)       # the color that awareness.py gives points of the laser among those of a photo
 
 
 def heights(p, s):
@@ -131,7 +130,7 @@ class Solid(object):
                     keep.append(np.column_stack([q[ok], z[ok], np.full(int(ok.sum()), order)]))
             c = v.cloud
             if c is not None and len(c):
-                c = c[(np.abs(c[:, 3:] - np.array(LASER)).max(1) > 2) & (np.hypot(c[:, 0], c[:, 1]) < SEEN_M)]
+                c = c[(np.abs(c[:, 3:] - np.array(stitch.LASER)).max(1) > 2) & (np.hypot(c[:, 0], c[:, 1]) < SEEN_M)]
                 q = stitch.where(v.pose, c[:, :2]) if len(c) else np.zeros((0, 2))
                 tall = (c[:, 2] > LOW_M) & (c[:, 2] < top)
                 seen.append(np.column_stack([q[tall], c[tall, 2], np.full(int(tall.sum()), order), np.hypot(c[tall, 0], c[tall, 1])]))

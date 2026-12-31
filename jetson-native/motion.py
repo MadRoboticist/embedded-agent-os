@@ -191,7 +191,7 @@ class Motion(object):
         gone, rate = 0.0, 1.0
         if moved:
             gone, rate = (abs(seen[1]), abs(push)) if x and seen[3] else (abs(seen[2]), abs(self.turning(x, y) * about))
-        dt_all, dt = dt, dt * self._brake(bool(x or y), moved, dt, waiting, gone, rate, 2.0 / simulator.opens_s(*told) if x or y else 1.0)
+        dt_all, dt = dt, dt * self._brake(bool(x or y), moved, dt, waiting, gone, rate, max(OPENS[0] / OPENS[1], 2.0 / simulator.opens_s(*told)) if x or y else 1.0)
         k = 1.0 - math.exp(-dt / TAU_S) if dt > 0 else 0.0
         v0, w0 = self.v, self.w
         self.aim = (push, self.turning(x, y) * about if x or y else 0.0), k, bool(told)
