@@ -383,7 +383,7 @@ class Follow(object):
     def _clear(self):
         self.on, self.want, self.track, self.open, self.not_ = False, None, None, None, []
         self.people, self.why, self.since, self.said, self.ms, self.pose, self.stood = Tracker(), "", 0.0, "", 0, (0.0, 0.0, 0.0), None
-        self.shot, self.missed_at = None, None
+        self.shot, self.missed_at, self.starting, self.looked = None, None, False, False
 
     # --------------------------------------------------------- orders
 
@@ -429,6 +429,8 @@ class Follow(object):
     def words(self):
         """Whom he follows, in words."""
         now, t = self.clock(), self.track
+        if self.on and self.starting:
+            return "My object detector is still starting. That can take up to a minute."
         if not self.on:
             return "I'm not following anybody."
         if t is None:
@@ -559,9 +561,13 @@ class Follow(object):
             if not self.on:
                 return
             if isinstance(got, str):
+                if got != self.why:
+                    print("[people] %s" % got)
                 self.why = got
             elif got is not None:
                 self.why, self.pose = "", got[3]
+                if not self.looked:             # until now he could not see anybody
+                    self.looked, self.since = True, now
                 self.people.take(now, got[2], got[3])
                 self.shot = got[1]
                 self.ms = int((time.monotonic() - t0) * 1000)
@@ -647,7 +653,7 @@ class Follow(object):
             if not self.on:
                 return {"ok": True, "on": False, "last": self.last}
             rel = self._rel(t) if t is not None else None
-            return {"ok": True, "on": True, "say": self.words(), "asks": self.open is not None, "why": self.why, "ms": self.ms,
+            return {"ok": True, "on": True, "say": self.words(), "asks": self.open is not None, "why": self.why, "starting": self.starting, "ms": self.ms,
                     "name": t.name if t else "", "seen": bool(t and now - t.last <= HERE_S), "unsure": bool(t and (self.open is not None or t.doubt_at is not None)),
                     "feet": round(math.hypot(*rel) / FOOT, 1) if t else None, "by": t.how if t else "", "sure": int(round(100 * self.people.sure(t, now))) if t else None,
                     "gone": round(now - t.last, 1) if t else None, "people": len(self.people.here(now))}
@@ -700,7 +706,7 @@ class Follow(object):
                 self.tick()
             except Exception as e:
                 print("[people] %r" % e)
-                self.why = "something went wrong with a picture"
+                self.why, self.starting = "something went wrong with a picture", False
                 self._quit.wait(1.0)
             took = time.monotonic() - t0
             self._quit.wait(max(0.02, EVERY_S - took, 0.3 * took))      # the rest of him needs the processor too

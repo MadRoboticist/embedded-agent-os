@@ -90,7 +90,8 @@ class Vision(object):
 S.sensors.SENSORS = types.SimpleNamespace(face_place=lambda: (dict(SITS), None))
 depth.DEPTH = types.SimpleNamespace(newest=raw_depth)
 trt_detector.available = trt_detector.running = lambda: True
-trt_detector.look_moving = lambda jpeg: (picture()[1], "")
+trt_detector.look_moving = lambda jpeg, timeout=5.0: (picture()[1], "")
+trt_detector.too_old = lambda: False
 trt_detector.detect_jpeg = lambda *a, **k: {"ok": True, "detections": []}
 local_agent.handle_local_chat = lambda *a, **k: {"reply": "MODEL", "overlays": [], "index": "general", "source": "local"}
 stay = len(sys.argv) > 1

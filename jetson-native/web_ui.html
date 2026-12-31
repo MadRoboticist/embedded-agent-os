@@ -585,7 +585,7 @@ body.help-open .wrap { display: none; }
     <button class="mini" id="viewBig" onclick="viewGrow()" aria-label="Full screen" title="Full screen, or back">&#x2922;</button>
     <div id="viewPick" role="group" aria-label="What is shown here"></div>
   </div>
-  <div id="followCard"><img id="followImg" alt="What he sees, with a box around the one he follows" title="Larger or smaller" onclick="document.getElementById('followCard').classList.toggle('big')"><div><div id="followSay"></div><div class="small" id="followHow"></div></div><button class="mini bad" onclick="followDo({action: 'stop'})">Stop</button></div>
+  <div id="followCard"><img id="followImg" style="display:none" alt="What he sees, with a box around the one he follows" title="Larger or smaller" onclick="document.getElementById('followCard').classList.toggle('big')"><div><div id="followSay"></div><div class="small" id="followHow"></div></div><button class="mini bad" onclick="followDo({action: 'stop'})">Stop</button></div>
   <div class="phonetabs" id="phoneTabs" role="tablist">
     <button type="button" class="phonetab" id="tabChat" role="tab" onclick="viewGrow(false); setPhoneTab('chat')">Chat</button>
     <button type="button" class="phonetab" id="tabSim" role="tab" onclick="viewGrow(false); setPhoneTab('sim')">Map</button>
@@ -2757,12 +2757,12 @@ function followShow(s) {
   c.className = (s.on ? 'on' : '') + (s.on && (s.unsure || !s.seen) ? ' doubt' : '') + (c.classList.contains('big') ? ' big' : '');
   if (!s.on) return;
   document.getElementById('followSay').innerText = s.say;
-  document.getElementById('followHow').innerText = s.feet == null ? (s.people === 1 ? 'He sees 1 person' : 'He sees ' + s.people + ' people') :
+  document.getElementById('followHow').innerText = s.why || s.starting ? '' : s.feet == null ? (s.people === 1 ? 'He sees 1 person' : 'He sees ' + s.people + ' people') :
     s.seen ? s.feet.toFixed(1) + ' ft by the ' + s.by + ', ' + s.sure + '% sure. He only watches.' : 'Not seen for ' + Math.round(s.gone) + ' s';
   var i = document.getElementById('followImg');
   if (!i.busy) {
     i.busy = true;
-    i.onload = i.onerror = function() { i.busy = false; };
+    i.onload = i.onerror = function(e) { i.busy = false; i.style.display = e.type === 'load' ? '' : 'none'; };        // none before the first look
     i.src = '/api/follow/picture?t=' + Date.now();
   }
 }

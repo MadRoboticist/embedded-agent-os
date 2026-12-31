@@ -507,13 +507,15 @@ FAKE = tempfile.mkdtemp()
 with open(os.path.join(FAKE, "tx1-detect"), "w") as f:
     f.write("""#!%s
 import json, os, sys, time
-if "--help" in sys.argv: print("--daemon"); sys.exit()
+if "--help" in sys.argv: time.sleep(float(os.environ.get("FAKE_HELP", 0))); print("--daemon"); sys.exit()
 open(%r, "a").write("x")
 time.sleep(float(os.environ["FAKE_START"]))
 if "--daemon" not in sys.argv: sys.exit(3)
 print(json.dumps({"ready": True})); sys.stdout.flush()
 for line in iter(sys.stdin.readline, ""):
     if line.startswith("QUIT"): break
+    time.sleep(float(os.environ.get("FAKE_FIRST", 0))); os.environ["FAKE_FIRST"] = "0"
+    if os.environ.get("FAKE_HANGS"): sys.stderr.write("out of GPU memory\\n"); sys.stderr.flush(); time.sleep(60)
     print(json.dumps({"ok": True, "detections": [{"label": "motorcycle", "conf": 0.9, "box": [40, 40, 20, 20]}]})); sys.stdout.flush()
 """ % (sys.executable, os.path.join(FAKE, "starts")))
 os.chmod(os.path.join(FAKE, "tx1-detect"), 0o755)
@@ -556,6 +558,22 @@ check("too little memory: he says so", T.look_moving(b"jpeg") == (None, "it need
 T.mem_available_mb = lambda *a: 900.0
 T.START_S = 0.5
 check("a start that takes too long: he says so", "didn't start" in T.look_moving(b"jpeg")[1])
+T.need(0)
+T.stop_daemon()
+os.environ.update(FAKE_START="0", FAKE_HELP="2", FAKE_FIRST="2")
+T.START_S, T.HELP_S, T.FIRST_S = 40.0, 0.5, 8.0
+T.reset_daemon_support()
+got = T.look_moving(b"jpeg", 1.0)
+check("a disk so slow that even --help takes too long, and a slow first answer: he waits", got[0] and T.running() and not T.too_old(), got)
+os.environ["FAKE_HANGS"] = "1"
+T.stop_daemon()
+T.FIRST_S, before = 1.0, len(open(os.path.join(FAKE, "starts")).read())
+os.environ["FAKE_FIRST"] = "0"
+got = T.look_moving(b"jpeg", 1.0)
+check("no answer at all: he says what the detector said, and doesn't start a second one for it", got[0] is None and "within 1 seconds" in got[1] and "out of GPU memory" in got[1]
+      and len(open(os.path.join(FAKE, "starts")).read()) == before + 1, got)
+os.environ.pop("FAKE_HANGS")
+T.HELP_S = 3.0
 T.need(0)
 _mp._HELD.clear()
 T.stop_daemon()

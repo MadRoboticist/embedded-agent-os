@@ -11,7 +11,7 @@ From the moment a motion is asked for until HOLD_S after the last movement:
   - the object detector and idle camera learning are paused.
 llama-server keeps running because it plans motion. The camera stream keeps running.
 
-While somebody talks with him in chat mode, training stands back in the same way, so that he answers quickly. The object
+While somebody talks with him in chat mode, or he follows somebody with his eyes (people_track.py), training stands back in the same way, so that he answers quickly. The object
 detector goes on then: he may be asked what he sees.
 
 ROBOT_TRAIN_HOLD sets HOLD_S (seconds, default 15).
@@ -27,14 +27,14 @@ try:
 except ValueError:
     HOLD_S = 15.0
 
-MESSAGE = "Stopped while he moves by himself or talks in chat mode. Continues from its last step afterwards"
+MESSAGE = "Stopped while he moves by himself, follows somebody or talks in chat mode. Continues from its last step afterwards"
 
 _LOCK = threading.Lock()
 _HELD = threading.Event()
 _WAKE = threading.Event()
 _QUIT = threading.Event()
 _LAST = [0.0]
-TALKS = [lambda: False]           # whether chat mode is on. agent_server.py puts it here
+TALKS = [lambda: False]           # whether chat mode is on, or he follows somebody. agent_server.py puts it here
 _THREAD = [None]
 
 

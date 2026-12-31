@@ -2946,7 +2946,11 @@ def _follow_see(now):
         return "my object detector isn't installed"
     if not trt_detector.running():
         relief.NET.let_go()                 # its memory is needed here
-    found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85))
+        people_track.FOLLOW.starting = True
+    found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85), 10.0)
+    people_track.FOLLOW.starting = False
+    if trt_detector.too_old():
+        return "my object detector is an old build that takes seconds for each picture. It has to be built again: bash jetson-native/setup_detector.sh"
     if found is None:
         return "my object detector doesn't work: " + why
     FOLLOW_FRAME[0] = ahead, got[0]
@@ -3526,7 +3530,9 @@ def main():
             pass
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting, _early_ears).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
-    voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
+    voice.VOICE.chatting = speech.LISTENER.chatting
+    # Training stands back while he talks or follows somebody. The object detector goes on
+    motion_priority.TALKS[0] = lambda: speech.LISTENER.chatting() or people_track.FOLLOW is not None and people_track.FOLLOW.on
     voice.VOICE.keep = not_yet.lines()
     voice.greet(loading=speech.LISTENER.loading)
     update.confirm_later()

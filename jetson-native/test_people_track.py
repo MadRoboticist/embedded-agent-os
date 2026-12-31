@@ -358,6 +358,13 @@ a.busy = False; a.go(1)
 check("and comes when he can", a.f.open is not None and len(a.asked) == 1)
 a.go(pt.ASK_S + 2)
 check("no answer: he stops", not a.f.on and a.told[-1][2] is None)
+a = Talk([Person(RED, JEANS, still(0.0))])
+a.f.chat("follow me")
+a.f.starting, a.t = True, 70.0
+check("the detector still starts: he says so", "still starting" in a.f.state()["say"], a.f.state())
+a.f.starting = False
+a.go(5)
+check("and that time doesn't count", a.f.on and len(a.asked) == 1 and not a.says, a.says)
 a = Talk([]); a.why = "my camera gives no picture"
 a.f.chat("follow me"); a.go(2)
 check("no camera: he says why", "gives no picture" in a.f.state()["say"], a.f.state())

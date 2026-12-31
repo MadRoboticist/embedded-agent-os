@@ -195,6 +195,7 @@ _DAEMON_BINARY = [""]
 _DAEMON_ENGINE = [""]
 _DAEMON_SUPPORTED = [True]   # Flipped to False if binary rejects --daemon
 _DAEMON_HELP_CACHE = {}      # binary path -> bool
+HELP_S = 3.0
 _DAEMON_PAUSED = [False]
 _DAEMON_FRAMES = [0]
 _DAEMON_LAST_MS = [None]
@@ -284,12 +285,18 @@ def _binary_supports_daemon(binary):
         return False
     if binary in _DAEMON_HELP_CACHE:
         return _DAEMON_HELP_CACHE[binary]
-    ok = False
+    ok, p = False, None
     try:
         p = subprocess.Popen([binary, "--help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        out, err = p.communicate(timeout=3.0)
+        out, err = p.communicate(timeout=HELP_S)
         txt = ((out or b"") + b"\n" + (err or b"")).decode("utf-8", "replace")
         ok = "--daemon" in txt
+    except subprocess.TimeoutExpired:
+        # Even this loads all of CUDA from the disk first, which takes long while he trains. That says nothing about the build, and must
+        # not be remembered as "too old", or each later look would start the detector anew.
+        p.kill()
+        p.communicate()
+        return True
     except Exception:
         ok = False
     _DAEMON_HELP_CACHE[binary] = ok
@@ -373,7 +380,10 @@ def pause_daemon():
 
 
 _NEEDED_UNTIL = [0.0]
-START_S = 25.0                  # the first start after a while: CUDA and the engine come from the disk
+START_S = 40.0                  # the first start after a while: CUDA and the engine come from the disk
+
+
+FIRST_S = 20.0                  # its first answer after a start, for which it still has to get memory on the GPU
 
 
 def need(seconds):
@@ -390,15 +400,22 @@ def running():
     return proc is not None and proc.poll() is None
 
 
-def look_moving(jpeg):
+def too_old():
+    """Whether the installed detector can only start anew for each picture, which takes seconds."""
+    return available() and not (daemon_enabled() and _DAEMON_SUPPORTED[0] and _DAEMON_HELP_CACHE.get(find_binary(), True))
+
+
+def look_moving(jpeg, timeout=5.0):
     """(detections, "") or (None, why not), for a robot that waits for the answer before he moves on."""
     if not running():                   # when it runs it already has its memory
         free = mem_available_mb()
         if not ram_ok_for_trt(free):
             return None, "it needs %d MB of free memory to start, and only %d are free" % (trt_min_free_mb(), free)
-    need(START_S + 10)
+    need(START_S + FIRST_S + 10)
     resume_daemon()
-    res = detect_jpeg(jpeg, timeout=5.0, start_timeout=START_S)
+    res = detect_jpeg(jpeg, timeout=timeout, start_timeout=START_S)
+    if not res.get("ok"):
+        print("[detector] %s" % res.get("error"))
     need(10)
     return (res["detections"], "") if res.get("ok") else (None, str(res.get("error") or "it gave no answer"))
 
@@ -495,12 +512,18 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
             data = None
             used_daemon = False
             if daemon_enabled() and not _DAEMON_PAUSED[0] and _DAEMON_SUPPORTED[0]:
+                before = _DAEMON_PROC[0]
                 dproc = _ensure_daemon_locked(binary, engine, conf=conf, iou=iou, max_det=max_det,
                                               start_timeout=start_timeout or min(15.0, float(timeout)))
                 if dproc is not None:
-                    data = _detect_via_daemon_locked(dproc, tmp_path, conf, iou, max_det, timeout)
+                    wait = max(float(timeout), FIRST_S) if start_timeout and dproc is not before else float(timeout)
+                    data = _detect_via_daemon_locked(dproc, tmp_path, conf, iou, max_det, wait)
                     if data is not None:
                         used_daemon = True
+                    elif start_timeout:         # starting another one for this picture alone would take even longer
+                        dproc.reader.join(0.5)
+                        said = dproc.said.decode("utf-8", "replace").strip().splitlines()
+                        return _fail("it gave no answer within %d seconds%s" % (wait, ". It said: " + said[-1][:160] if said else ""))
                 elif start_timeout and _DAEMON_SUPPORTED[0] and _binary_supports_daemon(binary):
                     return _fail("it didn't start within %d seconds, or ended while starting" % start_timeout)
             if data is None:
@@ -512,7 +535,7 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
                 except OSError as e:
                     return _fail("could not start tx1-detect: %s" % e)
                 try:
-                    out, err = proc.communicate(timeout=timeout)
+                    out, err = proc.communicate(timeout=max(float(timeout), start_timeout or 0))      # it has to start first
                 except TypeError:
                     # Python < 3.3 has no timeout argument; not expected on the TX1.
                     out, err = proc.communicate()
