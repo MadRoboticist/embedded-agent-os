@@ -540,6 +540,9 @@ def _shorter(space, points, h):
     return out
 
 
+AIM = 0.1                   # radians, 6 degrees: so far off the line he may set off
+
+
 def follow(way, pose, top, turn):
     """(forward, turn), -1..1, for now, from where he is. Drops the points he has reached from way["points"].
     None when he is there. top, turn: what 1 means now, in metres and radians a second."""
@@ -553,10 +556,15 @@ def follow(way, pose, top, turn):
         if d < 0.03 or ahead < 0.02:
             way["points"].pop(0)
             way.pop("aim", None)
-            way.pop("rolling", None)
+            for k in ("rolling", "past", "off"):
+                way.pop(k, None)
             continue
         off = turned((heading((x, y), p) if d > 0.25 else aim) - h)
-        if not way.get("rolling") and abs(off) > 0.03:
+        # He goes on aiming only until he looks about there: the rest he steers while he drives. He turns on a little after the stick is let go,
+        # so whoever wants it exact turns left and right without end. Once he has turned past it, he is close enough
+        way["past"] = way.get("past") or off * way.get("off", off) < 0
+        way["off"] = off
+        if not way.get("rolling") and abs(off) > (0.3 if way["past"] else AIM):
             return 0.0, _gently(off, turn, 0.06)
         way["rolling"] = abs(off) < 0.35
         go = _gently(ahead, top, 0.05)

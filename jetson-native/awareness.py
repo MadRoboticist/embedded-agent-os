@@ -328,7 +328,8 @@ class Awareness(object):
                 self._swept, beam = now, self.laser()
                 if len(beam):
                     s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
-                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))])
+                    floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
+                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
                 self._vote()
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
@@ -2471,7 +2472,8 @@ class Trust(object):
         sure = [who for who in self.did if self.heard[who] >= self.LEAST_M]
         moves = [who for who in self.did if self.did[who] >= max(self.SEEN_M, self.SHARE * self.heard[who])]        # that shows sooner
         stands = [who for who in sure if who not in moves]
-        self.both = "laser" in stands and "depth" in stands and (self.proven["laser"] or self.proven["depth"]) and not moves and not rolls
+        # Also if none of them has seen him move since the start: his wheels may need more to get going than he believes
+        self.both = not moves and not rolls and ("laser" in stands and "depth" in stands or rolls is False and bool(stands))
         for who in moves:
             self.proven[who], self.alone[who] = True, 0.0
         for who in stands:
@@ -2482,7 +2484,7 @@ class Trust(object):
                     who, " and the %s see(s) him move" % moves[0] if moves else " and shakes" if rolls else ""))
 
     def sees(self, who):
-        return not self.driving or self.proven[who] or self.both
+        return not self.driving or self.proven[who] or self.both and self.heard[who] >= self.LEAST_M
 
 
 def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda: None):
@@ -2557,7 +2559,7 @@ def by_all(rider, eyes_, felt=None, clock=time.monotonic, deep=None, told=lambda
         laser, got = alone(laser, got, went)
         back = (told() or (0,))[0] < 0          # the depth camera's path has no direction
         trust.step(told(), clock(), {"laser": laser[1] if laser is not None and laser[3] else None, "cameras": got[1] if got is not None and got[3] else None,
-                                     "depth": (-went[0] if back else went[0]) if went is not None and deep.way else None}, felt is not None and bool(felt.rolls()))
+                                     "depth": (-went[0] if back else went[0]) if went is not None and deep.way else None}, felt.rolls() if felt is not None else None)
         if laser is not None and laser[3] and not trust.sees("laser"):
             laser = tuple(laser[:3]) + (False, (None, laser[4][1])) + tuple(laser[5:])
         if got is not None and got[3] and not trust.sees("cameras"):

@@ -206,5 +206,37 @@ n = near.Near(lambda: 5.0)
 n.swept((0.0, -0.35, 0.44), [(0.02 * i - 1.0, 0.7, 0.44) for i in range(100)])
 check("nor what is behind the thing that it hit", not n.knows())
 
+# A scanner 11 inches up and tipped 8 degrees down toward his back, and a box of 6 inches behind him: from close by the beam passes over it
+import math
+import lidar
+high, down = 0.28, math.sin(math.radians(8))
+eye = 0.0, -0.35, high
+
+
+def sweep(n, box):
+    """One turn of it, to 4 m behind him. box: how far behind the scanner, or None if there is none."""
+    things, floor = [], []
+    for i in range(-40, 41):
+        a = i * 0.02
+        far = box / math.cos(a) if box else 99.0
+        if box and abs(far * math.sin(a)) < 0.2 and high - far * down < 0.15:
+            things.append((far * math.sin(a), eye[1] - far * math.cos(a), high - far * down))
+        else:
+            floor.append((high / down * math.sin(a), eye[1] - high / down * math.cos(a), 0.0))
+    n.swept(eye, things, floor)
+    return len(things)
+
+
+n = near.Near(lambda: 5.0)
+check("he sees it from some way off", sweep(n, 1.3) and sweep(n, 1.3) and len(n.spots()) > 1, len(n.spots()))
+n.moved(0.0, -0.5, 0.0)
+check("close to it the beam passes over it, and he still knows", not sweep(n, 0.8) and not sweep(n, 0.8) and any(abs(f + 0.35 + 0.8) < 0.05 for _, f, _, _ in n.spots()) and n.things(), n.spots())
+n.moved(0.0, 0.5, 0.0)
+for i in range(4):
+    sweep(n, None)
+check("somebody took it away: the beam goes down through where it was", not n.spots(), n.spots())
+sweep(n, 1.3)
+check("hit once is not enough", not n.spots())
+
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

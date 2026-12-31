@@ -34,6 +34,7 @@ class World(object):
         self.x = self.y = self.h = self.v = self.w = 0.0
         self.rest, self.pushed = 9.0, 0.0          # his brake closes at a stop, and takes a moment to open
         self.told, self.at, self.stuck, self.person = (0, 0, 0), time.monotonic(), False, None
+        self.sticky = 0.0
         self.lock, self.truth = threading.Lock(), {}
         self.frame, self.dark, self.quit = (0, None), False, False
         threading.Thread(target=self.see, daemon=True).start()
@@ -51,6 +52,9 @@ class World(object):
                     self.rest = 0.0
                 else:
                     ahead = side = 0
+            stands = abs(self.v) < 0.01 and abs(self.w) < 0.02
+            if max(abs(ahead), abs(side)) / 100.0 * simulator.pace(dial) / simulator.pace(0) < self.sticky * (1.0 if stands else 0.4):
+                ahead = side = 0            # it takes more to get him going than to keep him going
             v = 0 if self.stuck else ahead / 100.0 * simulator.pace(dial) * simulator.size("speed") * 0.92
             w = 0 if self.stuck else side / 100.0 * simulator.pace(dial) * math.radians(simulator.size("turn")) * 0.95 + 0.03 * v
             k = min(1.0, dt / 0.25)
@@ -149,9 +153,21 @@ if __name__ == "__main__":
     check("nothing moves until Go", not svc.agent_moving() and off(0, 0) < 0.01)
     check("not where he doesn't fit, or nowhere", ask(do="plan", x="a") and ask(do="fly") and ask(do="plan", x=500, y=0))
 
+    at0 = WORLD.x, WORLD.y
     ask(do="plan", x=0.3, y=1.4)
     ask(do="go")
-    check("not onto floor right in front of him that nothing has looked at", wait(lambda: d.state == "", 5) and "hasn't seen the floor right in front of him" in d.note and "from 3.6 feet on" in d.note and off(0, 0) < 0.03, d.note)
+    notes = []
+    check("he sets off straight away, without turning aside or backing up to look at the floor first", wait(lambda: notes.append((WORLD.y, WORLD.h)) or WORLD.y > at0[1] + 0.15, 12) and min(n[0] for n in notes) > at0[1] - 0.02
+          and all(-0.1 < n[1] < 0.45 for n in notes), (d.note, WORLD.y, min(n[1] for n in notes), max(n[1] for n in notes)))
+    ask(do="stop")
+    wait(lambda: abs(WORLD.v) + abs(WORLD.w) < 0.01, 3)
+    with WORLD.lock:
+        WORLD.x = WORLD.y = WORLD.h = 0.0
+    time.sleep(1.0)                                     # he saw that, too
+    awareness.request({"action": "map", "do": "new"})
+    m.near.clear()
+    time.sleep(1.5)
+    check("a new map begins where he stands", math.hypot(*m._pose()[:2]) < 0.02 and abs(m._pose()[2]) < 0.02, m._pose())
     m.near.viewed({"back": False, "fov": 90, "tilt": 60, "camera": 1.1, "ahead": 0.4})      # as if he had been driven there
     m.near.viewed({"back": True, "fov": 90, "tilt": 60, "camera": 1.1, "ahead": 0.4})
 
@@ -231,7 +247,6 @@ if __name__ == "__main__":
         why = ask(do="plan", x=spot[0], y=spot[1])
         shown = d.show()["way"][-1]
         check("but to a spot close to him, and it is shown where it was tapped", why is None and d.free and math.hypot(shown[0] - spot[0], shown[1] - spot[1]) < 0.15, (why, spot, shown))
-        knows, m.near.knows = m.near.knows, lambda *a, **k: True        # as if the laser scanner had looked at the floor around him
         ask(do="go")
         wait(lambda: abs(WORLD.v) + abs(WORLD.w) > 0.05, 6)
         with m._lock:                                   # he recognizes something on the way
@@ -248,12 +263,33 @@ if __name__ == "__main__":
         m.m["lost"] = True
         done = wait(lambda: d.state == "", 60)
         check("unsure on the way: he does the rest without his map", why is None and done and "Done" in d.note and off(true[0], true[1]) < 0.25, (why, d.note, round(off(true[0], true[1]), 2)))
-        m.m["lost"], m.near.knows = False, knows
+        m.m["lost"] = False
         m.correct({"action": "pose", "x": WORLD.x, "y": WORLD.y, "h": WORLD.h})
         m.correct({"action": "add", "name": "crate", "x": WORLD.x, "y": WORLD.y + 1.3})
         t = m.find_thing("crate")
         m.correct({"action": "set", "id": t, "w": 6.0, "l": 0.3})
         check("no way through a thing on his map", ask(do="plan", x=WORLD.x, y=WORLD.y + 1.3) is not None, d.note)
+    if part in ("", "sticky"):
+        svc.resume()
+        m.felt.rolls = lambda: abs(WORLD.v) + abs(WORLD.w) > 0.02            # what his motion sensor feels on the real wheels
+        for sticky in (0.9, 1.2):
+            with WORLD.lock:
+                WORLD.x = WORLD.y = WORLD.h = WORLD.v = WORLD.w = 0.0
+                WORLD.sticky, WORLD.rest = sticky, 9.0
+            awareness.request({"action": "map", "do": "new"})
+            m.near.clear()
+            time.sleep(1.5)
+            d.took, dials = {}, [0]
+            why = ask(do="plan", x=0.35, y=0.95) or ask(do="go")
+            fast = [0.0]
+            done = wait(lambda: dials.append(WORLD.told[2] if any(WORLD.told[:2]) else 0) or fast.append(abs(WORLD.v)) or d.state == "", 60)
+            check("wheels that need %d%% of the stick at speed setting 0 to get going: 3 feet, all the same" % (100 * sticky), why is None and done and "Done" in d.note and off(0.35, 0.95) < 0.5,          # one camera alone tells the start badly
+                  (why, d.note, round(WORLD.x, 2), round(WORLD.y, 2), round(WORLD.h, 2)))
+            check("with a higher speed setting where it takes one, and no jump", (max(dials) > 0 or sticky < 1) and max(dials) <= drive_to.POWER and max(fast) < 0.5, (max(dials), max(fast)))
+        check("and he remembers what it took", max(d.took.values() or [0]) > 0.8 and drive_to._took() == d.took, d.took)
+        WORLD.sticky = 0.0
+        del m.felt.rolls
+
     if part in ("", "blocked"):
         # Somebody has put a thing in his way that isn't on the map
         WORLD.person = (-0.35, 0.35, 2.0, 2.4, 1.2)

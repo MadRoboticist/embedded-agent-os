@@ -11,15 +11,18 @@ He is careful in these ways:
   - when something is in the way he stops, looks for another way, and gives up after a few
   - ten times a second he looks whether any part of him, also his tail in a turn, would come too close to something with the next bit of his way
   - when neither cameras nor laser can tell how he moves he stops after BLIND_M: the wheels alone are not good enough
-  - he doesn't drive onto floor right in front of him that nothing has looked at: he backs up a little until his floor camera sees it, or
-    turns aside to look with the laser, or stops
+  - what stands in his way counts only when something has measured it. Whoever sends him has looked at the floor right in front of him:
+    he doesn't turn aside or back up first to look at it himself
   - he keeps to a speed, not to a stick: pid.py pushes more on a rough floor, and less where he gets too fast
-  - when he is told to move and doesn't, he stops
+  - when he is told to move and doesn't, he gets more and more stick, then a higher speed setting (POWER at most), and eases off as soon as
+    he moves. He remembers what it took. If all of that doesn't move him, he stops
   - a command lives for a moment only (robot_service.steer), so if this program hangs he stands still
 Every way of stopping or taking over that ends a plan ends this too. A camera can't see everything: a plain wall, glass
 or somebody who steps in front of him from the side may not be noticed. Test: test_drive_to.py
 """
+import json
 import math
+import os
 import threading
 import time
 
@@ -39,16 +42,36 @@ STOP_S = 0.6                # how long he goes on after a command to stop, with 
 ROOM_M = 0.15               # kept free ahead of him
 SLOW = 0.3                  # metres a second where he doesn't know the floor
 BLIND_M = 0.8
+TOOK = os.path.join(simulator.ROOT, "power.json")
 STUCK_S = 5.0
+FULL_S, TRIES_S = 1.5, 12.0 # he gives up once he has pushed as hard as he may for so long, and after so long in any case
+POWER = 4                   # the highest speed setting he uses to get going where the stick at setting 0 doesn't move him
+WIDE_M = 0.5                # and only with so much room ahead
 TOUCH_M = 0.03              # closer than this to anything he doesn't go
 SWING = 0.12                # radians that he turns on at least after a command to stop
 WAYS = 4                    # so many without getting anywhere
 SPARE_M = 0.08
 CLOSE_M = 3.2               # so near a spot he needs no map for it: about 10 feet
 BESIDE_M = 0.06             # so far apart, seen from him, two places are in the same direction
-BACK_M = 0.1               # and so far beyond what his floor camera can't see he backs up, to look at the floor right in front of him
-LOOK, LOOK_S = 1.6, 30.0  # so far he turns aside to look, radians: his seat post hides a third of a circle from the laser
 OTHERS = [lambda: []]       # the other robots on this map: [(name, x, y)], see robolink.py
+
+
+def _took():
+    try:
+        with open(TOOK) as f:
+            got = json.load(f)
+        return dict((k, min(3.0, max(0.0, float(got[k])))) for k in ("go", "turn") if k in got)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _keep(took):
+    try:
+        with open(TOOK + ".tmp", "w") as f:
+            json.dump(took, f)
+        os.replace(TOOK + ".tmp", TOOK)
+    except OSError as e:
+        print("[drive_to] not saved: %s" % e)
 
 
 def sharper(spots, well):
@@ -78,6 +101,7 @@ class DriveTo(object):
         self._thread, self._token = None, None
         self._well = []                         # what was measured well on his map, near him: [(x, y)]
         self.rate, self._map = 0.0, []          # how often a second he steered on the last drive; what his map has near him
+        self.took, self.gave = _took(), (0.0, 0.0, 0)       # how much stick it took to get him going, 1 = all of it at speed setting 0; stick, turn and setting now
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
 
     # ------------------------------------------------------------- without his map
@@ -344,16 +368,11 @@ class DriveTo(object):
         svc, w = self.service(), self.world()
         ways, checked, near_enough, since = 1, 0.0, 0, self._here()
         x, y, h = since
-        looking, looked_at, looks, backing, backed = None, 0.0, [], None, False
-        going, turning, kind = pid.Speed(), pid.Speed(), None
+        going, turning, kind = pid.Speed(self.took.get("go", 0.0)), pid.Speed(self.took.get("turn", 0.0)), None
+        full_at, stood, room, went_at = None, None, 9.0, self._clock()
         moved_at, last, blind, held = self._clock(), (x, y, h), 0.0, None
         began, rounds, due = self._clock(), 0, self._clock()
         seen = w.steering.way, w.steering.turn          # what was measured. His place on the map also moves a little with what the wheels were told
-
-        def near_back(far=0.1):
-            """Whether he can go so far back: nothing stands there, and it is seen now."""
-            room, free = self._room(True)
-            return bool(room > far + ROOM_M and w.near.knows(True, far + 0.1) and (len(w.laser()) or w.watches_back()))
 
         while True:
             due = max(due + STEP_S, self._clock())          # what a round costs is not added to the pause
@@ -369,7 +388,7 @@ class DriveTo(object):
                 self._free(self.goal, way)              # the rest of it he can do without
                 print("[drive_to] not sure any more where he is on his map: the last %.1f m without it" % math.hypot(self.goal["x"] - w.odo[0], self.goal["y"] - w.odo[1]))
                 pose = last = since = self._here()
-                looks, looking, backing, checked = [], None, None, 0.0
+                checked = 0.0
                 self.note = "He isn't sure any more where he is on his map, so he goes the rest by what he sees around him."
                 continue
             if not self.free and (lost or err > 1.5):
@@ -381,8 +400,8 @@ class DriveTo(object):
                 if by != "wheels" and (went or spun):
                     seen = w.steering.way if went else seen[0], w.steering.turn if spun else seen[1]
                     moved_at = now
-                blind = 0.0 if by != "wheels" and went else blind + step
-                last = pose
+                blind = 0.0 if by != "wheels" and went else blind + step * (0.5 if w.felt is not None and w.felt.rolls() is False else 1.0)      # by the shaking of his wheels he stands
+                last, went_at = pose, now
             if blind > BLIND_M:
                 return "He stopped, because nothing can tell him how he moves here."
             if now - checked > 0.5:
@@ -418,53 +437,6 @@ class DriveTo(object):
                         continue
                 return "Done: he is at %s." % self.name
             forward, side = want
-            if backing is not None:                 # he backs up until his floor camera has the floor before him in its picture
-                gone = math.hypot(pose[0] - backing[0][0], pose[1] - backing[0][1])
-                if gone < backing[1] and now - backing[2] < LOOK_S / 2 and near_back():
-                    forward, side = -1.0, 0.0
-                else:
-                    backing = None
-                    if not svc.steer(token, 0.0, 0.0):
-                        return self._ended(svc, token)
-                    got = self._find(self.goal)         # from here it may be another way
-                    if "why" in got:
-                        return "He stopped: something is in the way. " + got["why"]
-                    with self._lock:
-                        self.way = way = got
-                    checked = moved_at = self._clock()
-                    self.note = "On his way to %s." % self.name
-                    print("[drive_to] backed up %.2f m, floor ahead seen: %s" % (gone, w.near.knows()))
-                    continue
-            elif looking is not None:                 # he turns aside to see what is right in front of him, then goes on
-                left = planner.turned(looking - pose[2])
-                if abs(left) > 0.1 and now - looked_at < LOOK_S:
-                    forward, side = 0.0, planner._gently(left, turn, 0.06)
-                else:
-                    looking = None
-                    self.note = "On his way to %s." % self.name
-                    with self._lock:
-                        way.pop("rolling", None)
-                    continue
-            elif forward and not w.near.knows(forward < 0):
-                # Too close for his cameras, and his seat post stands in the way of the laser: nobody has looked there yet
-                if not svc.steer(token, 0.0, 0.0):
-                    return self._ended(svc, token)
-                far = w.near.blind(simulator.mount(False))
-                if forward > 0 and not backed and far is not None and far < 0.6 and near_back(far + BACK_M):
-                    backing, backed, moved_at = (pose, far + BACK_M, now), True, now
-                    self.note = "He backs up a little first, to see the floor right in front of him."
-                    print("[drive_to] nothing has looked at the floor right in front of him: backs up %.2f m" % (far + BACK_M))
-                    continue
-                space = planner.Space(simulator.shape(), self._obstacles()[0], pose)
-                to = next((pose[2] + a for a in (LOOK, -LOOK) if space.turns(pose[0], pose[1], pose[2], pose[2] + a)), None) if len(w.laser()) else None
-                if to is None or looks and math.hypot(pose[0] - looks[-1][0], pose[1] - looks[-1][1]) < 0.3 and len(looks) > 1:
-                    if len(w.laser()):
-                        return "He stopped: he can't see what is right %s him. Drive him a little by hand, then he knows." % ("behind" if forward < 0 else "in front of")
-                    return self._blind(w.near, forward < 0)
-                looks.append(pose)
-                looking, looked_at, moved_at = to, now, now
-                self.note = "He looks at what is right in front of him first."
-                continue
             some = self._around()
             if forward:
                 room, free = self._room(forward < 0, some)
@@ -487,8 +459,10 @@ class DriveTo(object):
             if w.steering.turned() is None and now - moved_at > 0.7:
                 most /= 2.0
             side = max(-most, min(most, side))
-            if now - moved_at > STUCK_S:
-                return "He stopped, because he was told to drive and doesn't move, as far as he can tell. Is something blocking his wheels?"
+            if now - moved_at > STUCK_S and (full_at is not None and now - full_at > FULL_S or now - moved_at > TRIES_S):
+                self._log("stuck", "stick %d%% and turn %d%% at speed setting %d, told by %s, shakes: %s" % (self.gave[0] * 100, self.gave[1] * 100, self.gave[2], by, w.felt.rolls() if w.felt else None))
+                return "He stopped, because he was told to drive and doesn't move, as far as he can tell, not even with the stick at %d%% at speed setting %d. Is something blocking his wheels?" % (
+                    round(100 * max(abs(self.gave[0]), abs(self.gave[1]))), self.gave[2])
             going.saw(now, w.steering.way)
             turning.saw(now, w.steering.turn)
             hit = self._close_call(forward * top, side * turn, pose, some)
@@ -513,9 +487,22 @@ class DriveTo(object):
                 kind = doing
                 going.rest(), turning.rest()
             # The speed that was asked for, whatever the floor: more stick where he is held up, less where he runs away
-            ahead = going.stick(now, forward, top, by != "wheels" and not w.steering.gaps_now(), gear["least"]["forward" if forward > 0 else "backward"] if forward else 0.0)
-            across = turning.stick(now, side, turn, w.steering.turned() is not None, 0.0 if forward else gear["least"]["turn"])
-            if not svc.steer(token, ahead, across, dial=0, life=1.0 if forward else robot_service.CREEP_S):
+            # Where that doesn't move him, more and more until he moves, at last with a higher speed setting
+            shakes = w.felt.rolls() if w.felt is not None else None
+            still = not shakes if shakes is not None else True if by not in ("wheels", "gyro") and now - went_at > 0.7 else None
+            limit = simulator.pace(POWER) / simulator.pace(0) if not forward or room > WIDE_M else 1.0
+            ahead = going.stick(now, forward, top, by != "wheels" and not w.steering.gaps_now(), gear["least"]["forward" if forward > 0 else "backward"] if forward else 0.0, limit, still)
+            across = turning.stick(now, side, turn, w.steering.turned() is not None, 0.0 if forward else gear["least"]["turn"], 1.0 if forward else limit, still, not forward)
+            it, name = (going, "go") if forward else (turning, "turn")
+            if stood is not None and it.stood is None and it is stood[0]:
+                print("[drive_to] it took %d%% of the stick at speed setting 0 to %s" % (stood[1] * 100, "get him going" if forward else "turn him"))
+                if it.took and it.took != self.took.get(name):
+                    self.took[name] = it.took
+                    _keep(self.took)
+            stood = (it, abs(it.push)) if it.stood is not None else None
+            full_at = None if stood is None or stood[1] < (limit if it.fast is not None or still else pid.UNSEEN) - 0.01 else full_at if full_at is not None else now
+            self.gave = pid.gear(ahead, across, simulator.pace, POWER)
+            if not svc.steer(token, self.gave[0], self.gave[1], dial=self.gave[2], life=1.0 if forward or self.gave[2] else robot_service.CREEP_S):
                 return self._ended(svc, token)
             time.sleep(max(0.0, due + STEP_S - self._clock()))
 
@@ -524,16 +511,6 @@ class DriveTo(object):
         end = "in front of him" if hit[1] > front else "behind him" if hit[1] < -back else ""
         side = "on his right" if hit[0] > half else "on his left" if hit[0] < -half else ""
         return ", ".join(p for p in (end, side) if p) or "right beside him"
-
-    @staticmethod
-    def _blind(near, back):
-        """Without the laser scanner he only knows the floor that a camera saw before he came close to it."""
-        far = near.blind(simulator.mount(back))
-        out = "He stopped: his laser scanner gives nothing, and he hasn't seen the floor right %s him. " % ("behind" if back else "in front of")
-        if far is None or far > 0.3:
-            out += "The camera %s sees it only from %s on. Pointed down more, it would show him the way without the laser. " % (
-                "behind" if back else "in front", "far away" if far is None else "%.1f feet" % (far / simulator.FOOT))
-        return out + "Drive him by hand here."
 
     def _last_bit(self, pose):
         """Straight to the spot, forward or back, whichever is the smaller turn. None if something is there."""
