@@ -37,12 +37,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "external", "overlay", "o
 import drive_recorder
 import gyro
 import motion_priority
+import performance
 import robot_base
 import robot_language
 import simulator
 import usb_ports
 import weight_index
 
+LATE_S = 0.2                # between two commands: half of the time after which the Mega lets go
 PERIOD_S = 0.05
 STAT_STALE_S = 1.0
 # Without a word from the Mega for this long, nothing is sent to it. It may have restarted: then it first waits for new firmware, and any byte
@@ -196,6 +198,7 @@ class RobotService(object):
                     self._quit.wait(REOPEN_S)
                     continue
                 self._step()
+                performance.beat("wheels", LATE_S)
             except Exception as e:
                 print("[robot] %s" % e)
                 self._disconnect("error: %s" % str(e)[:100])
@@ -241,6 +244,7 @@ class RobotService(object):
         return True
 
     def _disconnect(self, why):
+        performance.pause("wheels")
         with self._lock:
             base, self._base = self._base, None
             self._release("Lost the Mega")

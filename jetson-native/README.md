@@ -293,7 +293,7 @@ An answer teaches him: it becomes a lesson of its index, is used as an example a
 
 Settings, *When something goes wrong*:
 
-- **The last note** (`alive.py`): once a minute he writes down Wi-Fi, address, Robolink, camera, load and memory. After a hard switch-off the page shows the last one. *Download his log* gives that and the end of `agent.log`. It can hold what was said to him.
+- **The last note** (`alive.py`): once a minute he writes down Wi-Fi, address, Robolink, camera, load and memory. After a hard switch-off the page shows the last one. *Download his log* gives that, the end of `agent.log`, and `performance.log`: once a minute how much each of his threads and programs worked, their memory, and whether the wheels got their commands in time (`performance.py`). It can hold what was said to him.
 - **Memory and drives** (`memory_use.py`, `drives.py`): how full the drives are, what runs, and what he doesn't need, such as the desktop. What you tick is off from the next restart of the TX1. The desktop comes back by itself if he has no network then.
 - **Terminal** (`terminal.py`): a command line like SSH, with the TX1's own password. Not through Robolink, closed for ten minutes after five wrong passwords. Text only, no `nano` or `top`. **Copy all** copies its text and nothing else of the page. **Clear** empties it, and what runs goes on.
 
