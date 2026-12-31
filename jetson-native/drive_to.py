@@ -61,6 +61,7 @@ WIDE_M = 0.5                # and only with so much room ahead
 LIFE_S = 1.5                # so long a command lasts if no other one follows
 LOOK_S, OLD_S = 0.3, 3.0    # he looks around so often at best; older than that he doesn't drive by it
 PLACE_S = 2.0               # and by his place no older than that
+WAITS_S = 6.0               # until he rolls both may be so old: he is still where he was, and a pause would close his brake again
 GONE_S = 8.0                # and after so long without it he gives up
 ROLLS_M, ROLLS_S = 0.04, 1.2        # seen to go so far in that time, he rolls
 TOUCH_M = 0.03              # closer than this to anything he doesn't go
@@ -522,7 +523,8 @@ class DriveTo(object):
                     return "Stopped."
                 way = self.way
             here, seen = w.now, self._seen
-            if here is None or seen is None or now - here["at"] > PLACE_S or now - seen["at"] > OLD_S:
+            stands = rolled_at is None
+            if here is None or seen is None or now - here["at"] > (WAITS_S if stands else PLACE_S) or now - seen["at"] > (WAITS_S if stands else OLD_S):
                 # Until he sees it again he stands. Only one step of his program may take that long, not each
                 if not svc.steer(token, 0.0, 0.0):
                     return self._ended(svc, token)
