@@ -73,6 +73,7 @@ import motion_priority
 import music
 import music_find
 import not_yet
+import performance
 import practice
 import study_log
 import terminal
@@ -97,6 +98,7 @@ import sensors
 import alive
 import planner
 import speech
+import stick_line
 import voice
 import voice_log
 import update
@@ -322,6 +324,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/wifi":
             self._json(wifi.WIFI.state())
+            return
+        if path == "/api/robot/stick":
+            self._stick_line()
             return
         if path == "/api/robot/log":
             svc = robot_service.SERVICE
@@ -757,6 +762,27 @@ class Handler(BaseHTTPRequestHandler):
         except (music.Problem, OSError, IOError, ValueError) as e:
             self._json({"ok": False, "error": str(e)[:200]})
 
+    @staticmethod
+    def _let_go(svc, data):
+        """Stop, or a stick that was let go. Whether the phone took the finger away can't be told from his side, so the page says it, for the log."""
+        if data.get("all") is True:
+            return svc.stop_all(by_controls=True)
+        if data.get("why") == "swipe":
+            svc.note("the phone took the touch away while the stick was held, so he stops")
+        return svc.halt(by_controls=True)
+
+    def _stick_line(self):
+        """What a person holds on the page, see stick_line.py."""
+        svc = robot_service.SERVICE
+        if svc is None or not stick_line.wanted(self):
+            self._json({"ok": False, "error": "The robot base is disabled (ROBOT_BASE=0)." if svc is None else "This is the line of the drive stick."}, 503 if svc is None else 400)
+            return
+        does = {"move": lambda d: svc.move(d.get("forward", 0), d.get("turn", 0), d.get("seconds", 0.5), by="the page's direct line"),
+                "arms": lambda d: svc.arms(d.get("left"), d.get("right"), d.get("seconds", 0.5)),
+                "halt": lambda d: self._let_go(svc, d),
+                "estop": lambda d: svc.estop()}
+        stick_line.serve(self, lambda what, d: does[what](d))
+
     def _robot(self, action, data):
         svc = robot_service.SERVICE
         if svc is None:
@@ -795,7 +821,7 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "dial":
             res = svc.set_dial(data.get("dial"))
         elif action == "halt":
-            res = svc.stop_all(by_controls=True) if data.get("all") is True else svc.halt(by_controls=True)
+            res = self._let_go(svc, data)
         elif action == "resume":
             res = svc.resume()
         elif action == "move":
@@ -3363,6 +3389,14 @@ def main_virtual():
 
 def main():
     global VISION, SERVER
+    performance.name_threads()
+    for k in ("MALLOC_ARENA_MAX", "MALLOC_MMAP_THRESHOLD_"):       # from start_agent.sh, for this program and not for the ones it starts
+        os.environ.pop(k, None)
+    try:
+        import cv2
+        cv2.setNumThreads(2)        # by itself it takes all four cores for each small step, which costs more than it saves
+    except ImportError:
+        pass
     weight_index.ensure_index()
     weight_index.ensure_router_index()
     try:
@@ -3403,6 +3437,8 @@ def main():
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
                  lambda: simulator.called("front") + (" ok" if VISION.camera_ok else ": %s" % (VISION.camera_error or "no picture"))])
+    performance.start([lambda: {"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
+                                "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())}])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     not_yet.hand_over()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
@@ -3425,6 +3461,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        performance.stop()
         alive.stop()
         speech.stop()
         music.stop()
