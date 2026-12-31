@@ -1,7 +1,8 @@
 """What is close around him: where the floor was seen to be free, where something stands, and what he has not seen.
 
 It needs no names and no trained model, so it works on anything with some pattern on it, indoors or out. It is
-filled with places measured by the cameras while he drives (eyes.py), and by the laser scanner if there is one.
+filled with places measured by the cameras while he drives (eyes.py), by the laser scanner if there is one, and by what his floor
+camera sees standing on the floor ahead (floor_cam.py).
 It keeps its own count of his position, because corrections of the big map must not shift what is next to him.
 Only what was measured is claimed: a part nobody looked at is "not seen", never "free".
 Python 3.6 compatible, no other packages needed. Metres; right and forward from the middle of the big wheels' axle.
@@ -25,6 +26,10 @@ BEAM_M = 0.85               # a beam of the laser this low or lower tells whethe
 EXACT_M = 0.02              # so exact is a measured place at best
 SAME_M = 0.15               # a place measured from pictures is off by so much easily, one by the laser scanner by a centimetre
 LOW_CELL = 0.1              # squares of what the laser scanner hit low down
+SAME_LOOK_M = 0.15          # what the floor camera sees so close to where it saw something before is that thing
+BARE_M = 0.1                # and so close to a piece of bare floor nothing stands
+KEEPS_S = 120.0             # so long it is remembered where the camera can't see it: right ahead of his front the picture ends
+LOW_TOP = 0.15              # how high it is shown, for nobody measured that
 LAYER = 0.3                 # a sight that passes at one height says nothing about what stands lower or higher in the same square
 SIDES = ("ahead", "ahead to the right", "on the right", "behind me to the right", "behind me", "behind me to the left", "on the left", "ahead to the left")
 
@@ -40,6 +45,7 @@ class Near(object):
             self.x = self.y = self.h = 0.0
             self._parts = {}                    # cell -> [least x, most x, least y, most y, whether it was measured well] of what stands in it
             self.low = {}                       # square of LOW_CELL -> [how often, height, when, x, y], see swept()
+            self.ahead = []                     # what the floor camera sees: [x, y, radius, how often, when], see saw()
             self._levels = {}                   # cell -> {which LAYER: [how sure, height of its top]}
             self.stands, self.free = {}, {}     # cell -> [how sure, height of its top, when], cell -> when
             self.looked, self._viewed = {}, {}  # cell -> when a camera or the laser last looked there, and what stood there would have been noticed
@@ -95,6 +101,11 @@ class Near(object):
                     c = self._cell(*self._at(-half + 2 * half * i / n, -back + (front + back) * k / m))
                     self.free[c] = now
                     self._drop(c)
+            self.ahead = [v for v in self.ahead if not self._under(v, half, front, back)]
+
+    def _under(self, v, half, front, back):
+        r, f = self._from(v[0], v[1])
+        return abs(r) < half - 0.05 and 0.05 - back < f < front - 0.05
 
     def _drop(self, c):
         self.stands.pop(c, None)
@@ -206,6 +217,33 @@ class Near(object):
             if self.low[c][0] <= 0:
                 del self.low[c]
 
+    def saw(self, spots, bare, stands=False):
+        """One picture of the floor camera, see floor_cam.py. spots: [(right, forward, radius)] where something stands on the floor, bare: [(right, forward)]
+        of the floor in it where nothing does. stands: he hasn't been told to move since the picture before. Then what is no longer seen is gone, also
+        at the edge of the picture. Else it may only have left the picture, and he is about to run into it."""
+        with self._lock:
+            now, left, new = self._clock(), list(self.ahead), []
+            for r, f, q in spots:
+                x, y = self._at(r, f)
+                was = min(left, key=lambda v: math.hypot(v[0] - x, v[1] - y)) if left else None
+                if was is not None and math.hypot(was[0] - x, was[1] - y) < SAME_LOOK_M:
+                    left = [v for v in left if v is not was]
+                    was[:] = (was[0] + x) / 2, (was[1] + y) / 2, q, min(5, was[3] + 1), now
+                else:
+                    new.append([x, y, q, 1, now])
+            floor = [self._at(r, f) for r, f in bare]
+            for v in left:
+                if stands or any(math.hypot(v[0] - x, v[1] - y) < BARE_M for x, y in floor):
+                    v[3] -= 1
+            self.ahead = [v for v in self.ahead if v[3] > 0 and now - v[4] < KEEPS_S and math.hypot(v[0] - self.x, v[1] - self.y) < REACH_M] + new
+
+    def seen_ahead(self, box=None):
+        """[(right, forward, radius)] of what the floor camera saw, more than once."""
+        with self._lock:
+            box, now = box or self._box(), self._clock()
+            out = [self._from(v[0], v[1]) + (v[2],) for v in self.ahead if v[3] >= 2 and now - v[4] < KEEPS_S]
+        return [p for p in out if self.gap(p[0], p[1], box) > 0]
+
     def swept(self, eye, points, floor=()):
         """The beam of the laser scanner went from eye (right, forward, up) to these places (right, forward, up), and to these on the floor. Where it
         passes higher than BEAM_M it says too little about what stands on the floor.
@@ -285,7 +323,7 @@ class Near(object):
                         r, f = self._from((x0 + x1) / 2 + (off if wide > long_ else 0.0), (y0 + y1) / 2 + (0.0 if wide > long_ else off))
                         if self.gap(r, f, box) > 0:
                             out.append((r, f, radius, well))
-            return out + [(r, f, EXACT_M, True) for r, f, _ in self._low_ones(box)]
+            return out + [(r, f, EXACT_M, True) for r, f, _ in self._low_ones(box)] + [p + (True,) for p in self.seen_ahead(box)]
 
     def things(self, laser=()):
         """[(right, forward, top or None)] of what stands there."""
@@ -297,7 +335,7 @@ class Near(object):
                     r, f = self._from((i + 0.5) * CELL, (k + 0.5) * CELL)
                     if self.gap(r, f, box) > 0:          # else it is himself, or what is attached to him
                         out.append((r, f, v[1]))
-            return out + self._low_ones(box) + [(r, f, None) for r, f in laser if 0.05 < self.gap(r, f, box) <= REACH_M]
+            return out + self._low_ones(box) + [(r, f, LOW_TOP) for r, f, _ in self.seen_ahead(box)] + [(r, f, None) for r, f in laser if 0.05 < self.gap(r, f, box) <= REACH_M]
 
     def around(self, laser=()):
         """For each of the eight SIDES: {"side", "state": "thing" | "free" | "unknown", "gap", "right", "forward"}.
