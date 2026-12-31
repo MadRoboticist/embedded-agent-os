@@ -162,6 +162,9 @@ if __name__ == "__main__":
     check("straight on along it he may", d._close_call(0.2, 0.0, here) is None and d._close_call(-0.2, 0.0, here) is None)
     d.world().laser = lambda: [(0.0, front + 0.12)]
     check("not ahead into something, but away from it", d._close_call(0.3, 0.0, here) is not None and d._close_call(-0.3, 0.0, here) is None)
+    d.world().laser = lambda: [(np.float64(0.0), np.float64(front + 0.3))]
+    room_ = d._room(False)[0]
+    check("the room ahead of him is a plain number, also when the laser measured it", type(room_) is float and 0.1 < room_ < 0.3, repr(room_))
     d.world().laser = lambda: [(-half - 0.06, -back + 0.1)]
     check("nor his tail into something in a turn to the right", d._close_call(0.0, 0.3, here) is not None and d._close_call(0.0, -0.3, here) is None)
     d.world().laser = laser

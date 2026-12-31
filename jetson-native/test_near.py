@@ -54,6 +54,31 @@ check("after a while he doesn't claim it any more", side(0)["state"] != "thing")
 now[0] += near.FREE_S
 check("nor that the floor is free", all(a["state"] == "unknown" for a in n.around()))
 
+# for finding a way: only as large as it was measured. A post to each side of a passage, in the worst corners of their squares
+for wide in (0.75, 0.86):
+    q = near.Near(lambda: now[0])
+    for x in (-wide / 2, wide / 2):
+        q.add([(x, front + 1.0 + k * 0.01, 0.4, 0.0) for k in range(5)], EYE)
+    gap = min(abs(r) - w for r, f, w, _ in q.spots())
+    check("a passage of %d cm stays that wide" % round(wide * 100), 0 <= wide / 2 - gap < 0.03, gap)
+q = near.Near(lambda: now[0])
+q.add([(0.40, front + 1.0 + k * 0.01, 0.4, 0.0) for k in range(5)] + [(-0.9, front + 1.0, 0.4, 0.0)] * 5, EYE)
+import drive_to
+sharp = lambda well: set(round(r, 1) for r, f, w in drive_to.sharper(q.spots(), well))
+check("the laser knows better where the same thing is, and says nothing about others", sharp([(0.47, front + 1.0)]) == {-0.9} and sharp([]) == {0.4, -0.9} and sharp([(0.47, front + 1.3)]) == {0.4, -0.9}, sharp([]))
+k = (front + 0.85) / (front + 1.0)
+check("on the same line of sight the distance may be off", sharp([(0.40 * k, front + 0.8)]) == {-0.9}, sharp([(0.40 * k, front + 0.8)]))
+q.add([(0.40, front + 1.02, 0.4, 0.0)] * 5, EYE, through=True)
+check("but the depth camera measures as well as that", 0.4 in sharp([(0.47, front + 1.0)]))
+q = near.Near(lambda: now[0])
+q.moved(0, 0, 0.3)
+wall = [(-1.0 + 0.02 * k, front + 1.03, 0.4, 0.0) for k in range(100)]
+q.add(wall, EYE)
+far = max(min(math.hypot(r - x, f - y) - w for x, y, w, _ in q.spots()) for r, f, _, _ in wall)
+check("no part of a wall is left out", far < 0.05, far)
+q.add([(0.0, front + 2.0, 0.4, 0.0)], EYE)
+check("one point alone is no spot either", not any(f > front + 1.6 for r, f, w, _ in q.spots()))
+
 # in the map
 m = aw.Awareness(clock=lambda: now[0])
 check("asked, he says that he doesn't know", "I don't know" in m.chat("is it clear behind you?") and "while I drive" in m.chat("is there anything to your left?"), m.chat("is it clear behind you?"))

@@ -43,9 +43,28 @@ TOUCH_M = 0.03              # closer than this to anything he doesn't go
 SWING = 0.12                # radians that he turns on at least after a command to stop
 WAYS = 4                    # so many without getting anywhere
 SPARE_M = 0.08
+BESIDE_M = 0.06             # so far apart, seen from him, two places are in the same direction
 BACK_M = 0.1               # and so far beyond what his floor camera can't see he backs up, to look at the floor right in front of him
 LOOK, LOOK_S = 1.6, 30.0  # so far he turns aside to look, radians: his seat post hides a third of a circle from the laser
 OTHERS = [lambda: []]       # the other robots on this map: [(name, x, y)], see robolink.py
+
+
+def sharper(spots, well):
+    """What stands close to him, without what the pictures only show a second time and worse. spots: see Near.spots(), well: [(right, forward)] that
+    were measured well. From two pictures the direction is right, but the distance may be off by an eighth: such a spot beside a well measured
+    place, or on the same line of sight a little behind or before it, is that place. A door would be closed by its own frame otherwise."""
+    np = stitch.np
+    rough, some = [p for p in spots if not p[3]], [p[:3] for p in spots if p[3]]
+    well = np.array(list(well) + [p[:2] for p in some], float).reshape(-1, 2)
+    if not rough or not len(well):
+        return some + [p[:3] for p in rough]
+    p = np.array([p[:2] for p in rough], float)
+    far = np.maximum(np.hypot(p[:, 0], p[:, 1]), 0.1)
+    d = p[:, None] - well[None]
+    along = np.abs(d[..., 0] * (p[:, 0] / far)[:, None] + d[..., 1] * (p[:, 1] / far)[:, None])
+    across = np.abs(d[..., 0] * (p[:, 1] / far)[:, None] - d[..., 1] * (p[:, 0] / far)[:, None])
+    same = (np.hypot(along, across) < near.SAME_M) | (across < BESIDE_M) & (along < 0.1 + 0.125 * far[:, None])
+    return some + [q[:3] for q, s in zip(rough, same.any(1)) if not s]
 
 
 class DriveTo(object):
@@ -54,6 +73,7 @@ class DriveTo(object):
         self._lock = threading.RLock()
         self.goal, self.way, self.name, self.note, self.state = None, None, "", "", ""         # state: "" | "ready" | "going"
         self._thread, self._token = None, None
+        self._well = []                         # what was measured well on his map, near him: [(x, y)]
         self.rate, self._map = 0.0, []          # how often a second he steered on the last drive; what his map has near him
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
 
@@ -72,15 +92,16 @@ class DriveTo(object):
         c, s = math.cos(pose[2]), math.sin(pose[2])
         with w._lock:
             people = [t for t in w.m["things"] if t["name"] in awareness.MOVERS and t["sure"] >= 0.3]
-            close, beam = w.near.things(), [p for p in w.near.things(w.laser()) if p[2] is None]
+            close, beam = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None]
+        self._well = [(t["x"], t["y"]) for t in out if t.get("well") and abs(t["x"] - pose[0]) < near.REACH_M + 1 and abs(t["y"] - pose[1]) < near.REACH_M + 1]
+        close = self._sharper(close, beam, pose)
         out += [{"name": "a " + t["name"], "x": t["x"], "y": t["y"], "w": 0.7, "l": 0.7, "h": 1.7, "turn": 0.0} for t in people]
         out += [{"name": n, "x": x, "y": y, "w": 1.0, "l": 1.0, "h": 1.2, "turn": 0.0} for n, x, y in OTHERS[0]()]
-        for r, f, _ in close:
-            out.append({"name": "something", "x": pose[0] + r * c + f * s, "y": pose[1] - r * s + f * c, "w": near.CELL, "l": near.CELL, "h": 1.0, "turn": 0.0, "dot": True, "by": "cameras"})
-        # One tile for many points of the laser. They lie on the map and not on him, or they would jump to and fro while he turns
-        k = solid.CELL
-        for i, j in set((int(math.floor((pose[0] + r * c + f * s) / k)), int(math.floor((pose[1] - r * s + f * c) / k))) for r, f, _ in beam):
-            out.append({"name": "something", "x": (i + 0.5) * k, "y": (j + 0.5) * k, "w": k, "l": k, "h": 1.0, "turn": 0.0, "dot": True, "by": "laser"})
+        for r, f, q in close:
+            out.append({"name": "something", "x": pose[0] + r * c + f * s, "y": pose[1] - r * s + f * c, "w": 2 * q, "l": 2 * q, "h": 1.0, "turn": 0.0, "dot": True, "by": "cameras"})
+        # A spot or two for many points of the laser, in squares that lie on the map and not on him, or they would jump to and fro while he turns
+        for x, y, r in solid.spots([(pose[0] + r * c + f * s, pose[1] - r * s + f * c) for r, f, _ in beam]).tolist():
+            out.append({"name": "something", "x": x, "y": y, "w": 2 * r, "l": 2 * r, "h": 1.0, "turn": 0.0, "dot": True, "by": "laser"})
         return [t for t in out if not (t.get("by") in ("map", "cameras") and self._is_him(t, pose))], pose
 
     @staticmethod
@@ -180,7 +201,7 @@ class DriveTo(object):
         half, front, behind = w.near._box()
         sign, end = (-1, behind) if back else (1, front)
         with w._lock:
-            stands = [f * sign - end for r, f, _ in (w.near.things(w.laser()) if some is None else some) if abs(r) < half + 0.08 and f * sign > end - 0.1]
+            stands = [f * sign - end for r, f, q in (self._around() if some is None else some) if abs(r) < half + max(0.08, 0.05 + q) and f * sign > end - 0.1]
             free = 0.0
             while free < near.REACH_M:
                 f = sign * (end + free + near.CELL / 2)
@@ -188,13 +209,19 @@ class DriveTo(object):
                 if sum(c in w.near.free for c in cells) < 2:
                     break
                 free += near.CELL
-        return max(0.0, min(stands) - near.CELL / 2) if stands else 99.0, free
+        # float: the laser's places are numpy's, and with those Python can't take one yes or no from another, as _drive() does to tell his direction
+        return max(0.0, float(min(stands)) - near.CELL / 2) if stands else 99.0, free
 
     def _around(self):
         """What stands close to him now, for one look: [(right, forward, half its size)]."""
         w = self.world()
         with w._lock:
-            return [(r, f, 0.0 if top is None else near.CELL / 2) for r, f, top in w.near.things(w.laser())]
+            close, beam, pose = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], w._pose()
+        return self._sharper(close, beam, pose) + [(r, f, 0.0) for r, f, _ in beam]
+
+    def _sharper(self, close, beam, pose):
+        known = stitch.where(stitch.sub(pose, (0.0, 0.0, 0.0)), stitch.np.array(self._well, float).reshape(-1, 2)).tolist()
+        return sharper(close, known + [p[:2] for p in beam])
 
     def _close_call(self, ahead, turning, pose, some=None):
         """What he would come too close to if he went on so for as long as he needs to stop: (right, forward), or None. ahead, turning: metres and

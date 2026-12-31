@@ -17,6 +17,8 @@ REACH_M = 4.0               # what is farther away is not kept
 LOW_M, HIGH_M = 0.08, 0.15  # lower than the first is floor; he fits under what hangs this much above his cap
 STANDS_S, FREE_S = 300.0, 600.0     # then it may have changed and he doesn't know any more
 BEAM_M = 0.85               # a beam of the laser this low or lower tells whether something stands there
+EXACT_M = 0.02              # so exact is a measured place at best
+SAME_M = 0.15               # a place measured from pictures is off by so much easily, one by the laser scanner by a centimetre
 LAYER = 0.3                 # a sight that passes at one height says nothing about what stands lower or higher in the same square
 SIDES = ("ahead", "ahead to the right", "on the right", "behind me to the right", "behind me", "behind me to the left", "on the left", "ahead to the left")
 
@@ -30,6 +32,7 @@ class Near(object):
     def clear(self):
         with self._lock:
             self.x = self.y = self.h = 0.0
+            self._parts = {}                    # cell -> [least x, most x, least y, most y, whether it was measured well] of what stands in it
             self._levels = {}                   # cell -> {which LAYER: [how sure, height of its top]}
             self.stands, self.free = {}, {}     # cell -> [how sure, height of its top, when], cell -> when
             self.looked, self._viewed = {}, {}  # cell -> when a camera or the laser last looked there, and what stood there would have been noticed
@@ -89,6 +92,7 @@ class Near(object):
     def _drop(self, c):
         self.stands.pop(c, None)
         self._levels.pop(c, None)
+        self._parts.pop(c, None)
 
     def _sum(self, c, now):
         """All layers of a square together."""
@@ -111,6 +115,11 @@ class Near(object):
                     level = self._levels.setdefault(c, {}).setdefault(int(up / LAYER), [0.0, 0.0])
                     level[0], level[1] = min(6.0, level[0] + 1.0), max(level[1], up)
                     self._sum(c, now)
+                    p, e = self._parts.get(c), max(EXACT_M, min(CELL / 2, err))
+                    if p is None or through and not p[4]:
+                        p = self._parts[c] = [at[0], at[0], at[1], at[1], through]
+                    if through or not p[4]:             # the rough one has nothing to say where a better one has measured
+                        p[:4] = min(p[0], at[0] - e), max(p[1], at[0] + e), min(p[2], at[1] - e), max(p[3], at[1] + e)
                     if through:
                         sights.append((at[0], at[1], up))
                 elif abs(up) < LOW_M and err < 0.05:
@@ -204,16 +213,42 @@ class Near(object):
                 del what[c]
                 if what is self.stands:
                     self._levels.pop(c, None)
+                    self._parts.pop(c, None)
 
     # ------------------------------------------------------------- what he makes of it
 
+    def _believed(self, c):
+        """One or two points alone are not believed: edges in front of each other can look like one."""
+        i, k = c
+        return self.stands[c][0] + sum(self.stands[n][0] for n in ((i + a, k + b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b) if n in self.stands) >= 3
+
+    def spots(self):
+        """[(right, forward, radius, whether it was measured well)]: round spots that cover what was measured to stand there. For finding a way,
+        where a whole square for one point would close every narrow passage. Not well: from pictures alone, see drive_to.sharper()."""
+        with self._lock:
+            self._forget()
+            out, box = [], self._box()
+            for c in self.stands:
+                if self._believed(c):
+                    i, k = c
+                    x0, x1, y0, y1, well = self._parts.get(c) or (i * CELL, (i + 1) * CELL, k * CELL, (k + 1) * CELL, False)
+                    wide, long_ = x1 - x0, y1 - y0
+                    radius, rest = min(wide, long_) / 2, abs(wide - long_)
+                    n = int(math.ceil(rest / CELL * 2 - 0.01))          # one beside the other along the longer side, 10 cm apart at most
+                    for m in range(n + 1):
+                        off = rest * (m / float(n) - 0.5) if n else 0.0
+                        r, f = self._from((x0 + x1) / 2 + (off if wide > long_ else 0.0), (y0 + y1) / 2 + (0.0 if wide > long_ else off))
+                        if self.gap(r, f, box) > 0:
+                            out.append((r, f, radius, well))
+            return out
+
     def things(self, laser=()):
-        """[(right, forward, top or None)] of what stands there. One or two points alone are not believed: edges in front of each other can look like one."""
+        """[(right, forward, top or None)] of what stands there."""
         with self._lock:
             self._forget()
             out, box = [], self._box()
             for (i, k), v in self.stands.items():
-                if v[0] + sum(self.stands[n][0] for n in ((i + a, k + b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b) if n in self.stands) >= 3:
+                if self._believed((i, k)):
                     r, f = self._from((i + 0.5) * CELL, (k + 0.5) * CELL)
                     if self.gap(r, f, box) > 0:          # else it is himself, or what is attached to him
                         out.append((r, f, v[1]))

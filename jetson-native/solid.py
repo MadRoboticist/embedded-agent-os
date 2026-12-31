@@ -19,10 +19,12 @@ except ImportError:
     np = None
 
 import lidar
+import near
 import simulator
 import stitch
 
 CELL = 0.1
+LEAST_M = 0.02              # radius of a single measured point, for planner.py: that is how exact the laser scanner and his place are
 FAR_M = 6.0                 # a hit farther away than this is too rough
 SEEN_M = 3.5                # and what the cameras measured from farther than this
 LOW_M = 0.15                # lower than this and it may be the floor, measured a little wrong
@@ -43,6 +45,33 @@ def heights(p, s):
     return s["height"] + u * rz + (p[:, 1] - s["ahead"] - u * ry) / fy * fz
 
 
+def spots(p, least=LEAST_M):
+    """What was measured, as round spots that cover it: [(x, y, radius)]. For p, places (x, y), a row each.
+    A whole square of CELL for it would make every door up to 20 cm narrower than it is. So of the places in one square there are two spots at
+    most, at the ends of the line that they lie along, as thick as they are scattered across it. What lies between the two is less than CELL,
+    and planner.MARGIN is more than a corner of his could get in there."""
+    p = np.asarray(p, float).reshape(-1, 2)
+    if not len(p):
+        return np.zeros((0, 3))
+    cells, which, n = np.unique(np.floor(p / CELL).astype(int), axis=0, return_inverse=True, return_counts=True)
+    which = which.ravel()
+    mean = np.column_stack([np.bincount(which, p[:, k]) / n for k in (0, 1)])
+    q = p - mean[which]
+    a, b, c = [np.bincount(which, v) for v in (q[:, 0] ** 2, q[:, 1] ** 2, q[:, 0] * q[:, 1])]
+    turn = 0.5 * np.arctan2(2 * c, a - b)                   # along the line
+    along = np.column_stack([np.cos(turn), np.sin(turn)])
+    u, v = (q * along[which]).sum(1), q[:, 1] * along[which, 0] - q[:, 0] * along[which, 1]
+    lo, hi, left, right = [np.zeros(len(cells)) for _ in range(4)]
+    for out, x, how in ((lo, u, np.minimum), (hi, u, np.maximum), (left, v, np.minimum), (right, v, np.maximum)):
+        how.at(out, which, x)
+    r = np.maximum(least, (right - left) / 2 + least / 2)
+    middle = mean + np.column_stack([-along[:, 1], along[:, 0]]) * ((left + right) / 2)[:, None]
+    two = hi - lo > least
+    ends = [middle + along * np.where(two, e, (lo + hi) / 2)[:, None] for e in (lo, hi)]
+    r = np.where(two, r, np.maximum(r, (hi - lo) / 2 + least / 2))
+    return np.concatenate([np.column_stack([ends[0], r]), np.column_stack([ends[1], r])[two]])
+
+
 class Solid(object):
     def __init__(self, sits=None):
         self._sits = sits or (lambda: lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS)
@@ -52,6 +81,8 @@ class Solid(object):
     def clear(self):
         self._map, self._key, self._at = None, None, -99.0
         self.cells = np.zeros((0, 3)) if np is not None else []     # x, y and how high it is at least
+        self._spots = np.zeros((0, 3)) if np is not None else []    # what was measured in those, see spots()
+        self._well = 0                                              # so many of them, the first ones, by the laser scanner or a depth camera
         self.cubes = np.zeros((0, 3), int) if np is not None else []        # the same for looking at, see _stack()
         self._rays, self._floor = [], set()
         self.version = 0
@@ -159,6 +190,14 @@ class Solid(object):
         self._vote(views, (hits, stood, seen), out)
         self._floor = set(k for k in ground if k not in out)
         self.cubes = self._stack(hits, stood, seen, out)
+        some = []
+        for which in (hits + stood, seen):
+            p = np.concatenate([p[:, :2] for p in which] or [np.zeros((0, 2))])
+            some.append(spots(p[[k in out for k in map(tuple, np.floor(p / CELL).astype(int).tolist())]] if len(p) else p))
+        well, rough = some
+        if len(well) and len(rough):            # what the pictures show so close to what was measured well is the same surface, measured worse
+            rough = rough[(np.hypot(rough[:, None, 0] - well[None, :, 0], rough[:, None, 1] - well[None, :, 1]) - well[None, :, 2]).min(1) > near.SAME_M]
+        self._spots, self._well = np.concatenate([well, rough]), len(well)
         self.cells = np.array([[(k[0] + 0.5) * CELL, (k[1] + 0.5) * CELL, z] for k, z in sorted(out.items())]).reshape(-1, 3)
 
     def _vote(self, views, sensors, out):
@@ -278,8 +317,8 @@ class Solid(object):
     def things(self):
         """As things for planner.py."""
         with self._lock:
-            cells = self.cells
-        return [{"name": "something", "x": float(x), "y": float(y), "z": 0.0, "w": CELL, "l": CELL, "h": float(z), "turn": 0.0, "dot": True} for x, y, z in cells]
+            some, well = self._spots.tolist(), self._well
+        return [{"name": "something", "x": x, "y": y, "z": 0.0, "w": 2 * r, "l": 2 * r, "h": 1.0, "turn": 0.0, "dot": True, "well": i < well} for i, (x, y, r) in enumerate(some)]
 
     def picture(self):
         """For the page: x, y and height in centimetres, one after the other, and the cubes: which one along x, y and up."""
