@@ -295,7 +295,7 @@ Settings, *When something goes wrong*:
 
 - **The last note** (`alive.py`): once a minute he writes down Wi-Fi, address, Robolink, camera, load and memory. After a hard switch-off the page shows the last one. *Download his log* gives that and the end of `agent.log`. It can hold what was said to him.
 - **Memory and drives** (`memory_use.py`, `drives.py`): how full the drives are, what runs, and what he doesn't need, such as the desktop. What you tick is off from the next restart of the TX1. The desktop comes back by itself if he has no network then.
-- **Terminal** (`terminal.py`): a command line like SSH, with the TX1's own password. Not through Robolink, closed for ten minutes after five wrong passwords. Text only, no `nano` or `top`.
+- **Terminal** (`terminal.py`): a command line like SSH, with the TX1's own password. Not through Robolink, closed for ten minutes after five wrong passwords. Text only, no `nano` or `top`. **Copy all** copies its text and nothing else of the page.
 
 **Internal disk full:** `sudo python3 jetson-native/move_to_ssd.py` shows which big folders can move to the SSD, `--go` copies them and switches over but deletes nothing, `--check` tests all links again, `--finish` (after a restart) deletes the originals and refuses if a link is broken, `--undo` puts them back. Paths stay the same. Stop the agent first.
 
