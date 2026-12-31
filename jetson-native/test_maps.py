@@ -286,7 +286,7 @@ for way, turn in [(0.0, 0.0)] + OUT[:20]:
 st, p = m.stitch, m.m["pose"]
 old = st.views[3]
 clear, n = stitch.cv2.imdecode(np.frombuffer(old.jpeg, np.uint8), 1), len(st.views)
-smear = stitch.cv2.blur(clear, (9, 1))
+smear = stitch.cv2.blur(clear, (15, 1))
 v = st.look(smear, old.back, cam=old.cam)
 old.at, old.what, old.spot, old.sure = v.at, v.what, v.spot, v.sure
 old.jpeg = stitch.cv2.imencode(".jpg", smear)[1].tobytes()
