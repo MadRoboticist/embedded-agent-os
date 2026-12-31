@@ -247,7 +247,14 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 - One lesson in eight is never trained on, except what a person or an API taught him. The trainer stops when those get worse. A training that did harm is refused, and the next one is gentler or gets more room.
 - **First learn, then judge:** 100 hours (adjustable; the router 1) before any training can be thrown out. Driving is kept until he has once done better than guessing.
 
-**The queue** comes first, in the order you give it: corrections, topics, camera pictures, drives. It survives a restart. Training stops while he moves by himself and until 15 seconds after, and in chat mode; a person who drives him doesn't stop it. Every list on the tab has a button that clears it.
+**The queue** comes first, in the order you give it: corrections, topics, camera pictures, drives. It survives a restart. Every list on the tab has a button that clears it.
+
+**When training waits.** He always goes on after the last finished step, also after a restart.
+
+- *Pause all training* holds everything until *Resume training*: what runs, the queue and what he does with nothing queued. It survives a restart and leaves the *Idle learning* switch as it is.
+- While you use him (messages, commands, music, driving from the page) and until 90 seconds after (`TRAIN_AFTER_USE`). *Go on now* ends that wait. So do *Fix* and *Learn*, which ask for training.
+- While he moves by himself, and in chat mode.
+- The Xbox and the joystick don't stop it, because the Mega does that driving. The recording of the drive comes first: the trainer gets only what is left of the processor, and waits if fewer than 3.75 new pictures a second are recorded.
 
 **With nothing queued** these take turns, also across restarts. *Idle learning: Off* on the Training tab stops all of them, and the exam.
 

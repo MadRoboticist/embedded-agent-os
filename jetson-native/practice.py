@@ -17,7 +17,6 @@ makes him forget it, step 1 of a later round notices and it is due again, within
 How far each lesson is: practice.json. Test: test_practice.py"""
 import json
 import os
-import random
 import threading
 import time
 
@@ -136,7 +135,7 @@ def run(index_id, job):
         return {"ok": True, "index": index_id, "text": "Nothing is due for practice in %s." % index_id}
     mine = set(key(p) for p in todo)
     rest = [p for p in lessons(index_id) if key(p) not in mine]
-    random.shuffle(rest)
+    lora_trainer.dice(job).shuffle(rest)
     tests, replay = rest[:OTHERS], rest[OTHERS:OTHERS + REPLAY]
     lora_trainer.wait_for_motion(job)
     lora_trainer.rebuild_if_changed(job)

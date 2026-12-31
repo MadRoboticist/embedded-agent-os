@@ -594,6 +594,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/music":
             ok = music.MUSIC and "application/json" in (self.headers.get("Content-Type") or "")
+            if ok:
+                note_use()
             self._json(music.MUSIC.act(data) if ok else {"ok": False, "error": "It is not running."})
             return
         if path == "/api/speech":
@@ -610,6 +612,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/chat":
             self._chat_turn(path, data)
             return
+        if path in TRAIN_NOW_PATHS and data.get("now", True):
+            motion_priority.use_over()
         if path in USER_INPUT_PATHS or path.startswith("/api/review-queue/"):
             note_user_input(path)
         if path == "/api/overlay":
@@ -714,6 +718,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(lora_trainer.move_job(job, data.get("before")) if data.get("action") == "move" else lora_trainer.remove_job(job)
                        if data.get("action") == "remove" else {"ok": False, "error": "action must be move or remove"})
+            return
+        if path == "/api/train/pause":
+            self._json(lora_trainer.pause_training() if data.get("on") else lora_trainer.resume_training())
             return
         if path == "/api/train/cancel":
             clear_all = bool(data.get("all")) or bool(data.get("clear_queue"))
@@ -851,6 +858,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             data["message"] = instead
             text = instead
+        note_use()
         turn = chat_turns.begin(text, data.get("heard"), data.get("conversation_id") or conversation_store.active_id(), data.get("turn"))
         try:
             if self._robot_chat(data):
@@ -873,6 +881,7 @@ class Handler(BaseHTTPRequestHandler):
             self._no_answer(not_yet.FAILED, data)
         finally:
             chat_turns.end(turn)
+            note_use()
 
     def _not_ready(self, data):
         """What he says if only the language model could answer this and it is loading, or None."""
@@ -1136,7 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
         third = getattr(VISION, "third", None)
         above = third.jpeg() if third and not behind and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
         if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
-            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.training_busy() else {}
+            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
             img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
             sg_summary = dets["scene_graph"]
         around = awareness.MAP.summary() if awareness.MAP else ""
@@ -2116,6 +2125,8 @@ def status():
             held = lora_trainer.queue_held()
             out["training"]["queue_held"] = held
             out["training"]["paused"] = motion_priority.held()
+            out["training"]["paused_by_you"] = lora_trainer.paused()
+            out["training"]["in_use"] = motion_priority.in_use()
             out["training"]["pending_restored"] = lora_trainer.restored_pending_count() if held else 0
         except Exception:
             out["training"]["queue_held"] = False
@@ -2329,6 +2340,7 @@ def _sleeping():
     """Until he wakes: makes room for training, and wakes him when somebody drives him or something moves him."""
     try:
         motion_priority.end_hold()
+        motion_priority.use_over()
         trt_detector.reset_user_activity()
         LAST_ACTIVITY_TS[0] = 0.0
         trt_detector.apply_trt_policy(True)
@@ -2683,9 +2695,25 @@ USER_INPUT_PATHS = set([
 ])
 
 
+# Buttons that ask for training: he doesn't wait first because he was just used. Looking after his training is no use of him.
+TRAIN_NOW_PATHS = ("/api/fix", "/api/learn", "/api/train/lesson")
+
+
+def note_use():
+    """A person uses him: training waits. See motion_priority.py."""
+    if not rest.asleep():
+        motion_priority.note_use()
+
+
+def _no_idle_work():
+    return motion_priority.held() or lora_trainer.paused()
+
+
 def note_user_input(path=""):
     """User provided input: enter active mode, yield/free RAM, then wake TRT if RAM allows."""
     note_activity()
+    if path in ("", "/api/chat", "/api/detect"):
+        note_use()
     try:
         trt_detector.note_user_activity()
     except Exception:
@@ -2706,7 +2734,7 @@ def note_user_input(path=""):
         pass
     # 3) Then apply the TRT wake/pause policy with whatever RAM is now free.
     try:
-        busy = lora_trainer.training_busy()
+        busy = lora_trainer.working()
         trt_detector.apply_trt_policy(busy, start=True)
     except Exception:
         pass
@@ -2868,7 +2896,7 @@ def _faces_wait():
 
 def _faces_slow():
     """While he trains he looks less often. Never not at all: he trains most of the time, and people come by."""
-    return motion_priority.held() or lora_trainer.training_busy() and not trt_detector.is_user_active()
+    return motion_priority.held() or lora_trainer.working() and not trt_detector.is_user_active()
 
 
 def _drives_himself():
@@ -3021,7 +3049,7 @@ def idle_learn_tick(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
-    if motion_priority.held():
+    if _no_idle_work():
         return "motion"
     if not agent_router.get_idle_auto_learn():
         return "disabled"
@@ -3041,7 +3069,7 @@ def idle_learn_tick(now=None):
     IDLE_STATE["last_look_ts"] = now
     rec = drive_recorder.RECORDER
     subject = idle_learning.guess(jpeg, rec.any_picture if rec else None,
-                                  lambda: time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or motion_priority.held() or operator_queued())
+                                  lambda: time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or _no_idle_work() or operator_queued())
     if not subject:
         return "nothing_new"
     if operator_queued() or time.time() - LAST_ACTIVITY_TS[0] < idle_learn_seconds():
@@ -3090,7 +3118,7 @@ def maybe_idle_maintenance(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or lora_trainer.shutdown_requested():
         return None
-    if trt_detector.is_user_active(now) or lora_trainer.training_busy() or motion_priority.held():
+    if trt_detector.is_user_active(now) or lora_trainer.training_busy() or _no_idle_work():
         return None
     res = weight_index.idle_maintenance(now=now)
     if res and (res.get("merged") or res.get("pruned")):
@@ -3104,7 +3132,7 @@ def maybe_idle_router_training(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work():
         return False
     if not agent_router.get_idle_auto_learn():
         return False
@@ -3127,7 +3155,7 @@ def maybe_more_of_drives(now=None):
     rec = drive_recorder.RECORDER
     if rec is None or SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health():
         return False
@@ -3139,7 +3167,7 @@ def maybe_practice(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     if now - LAST_ACTIVITY_TS[0] < idle_learn_seconds() or not weight_index.llama_health() or not practice.start(now):
         return False
@@ -3151,7 +3179,7 @@ def maybe_exam(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     return now - LAST_ACTIVITY_TS[0] >= idle_learn_seconds() and bool(weight_index.llama_health()) and exam.start(now=now) is not None
 
@@ -3161,7 +3189,7 @@ def maybe_trial(now=None):
     now = time.time() if now is None else now
     if SHUTTING_DOWN.is_set() or IDLE_STOP.is_set() or lora_trainer.shutdown_requested():
         return False
-    if trt_detector.is_user_active(now) or operator_queued() or motion_priority.held() or not agent_router.get_idle_auto_learn():
+    if trt_detector.is_user_active(now) or operator_queued() or _no_idle_work() or not agent_router.get_idle_auto_learn():
         return False
     return now - LAST_ACTIVITY_TS[0] >= idle_learn_seconds() and bool(weight_index.llama_health()) and methods.start(now=now) is not None
 
@@ -3265,7 +3293,7 @@ def perception_tick(grab_frame=None, detect_fn=None):
     if rest.asleep():
         trt_detector.apply_trt_policy(True)
         return "asleep"
-    if lora_trainer.training_busy():
+    if lora_trainer.working():
         try:
             pol = trt_detector.apply_trt_policy(True)
         except Exception:
@@ -3456,6 +3484,7 @@ def main():
             pass
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting, _early_ears).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
+    motion_priority.ANSWERS[0] = lambda: CHAT_INFLIGHT[0] > 0
     voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
     voice.VOICE.keep = not_yet.lines()
     voice.greet(loading=speech.LISTENER.loading)
