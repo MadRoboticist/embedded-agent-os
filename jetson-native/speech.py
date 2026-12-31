@@ -73,6 +73,7 @@ ECHO_S = 3.0
 TIDY_S = 30.0
 LATE_S = 0.6                    # so far behind, a stop is not left to the recognizer
 KEEP_S = 10.0                   # of sound that waits for the recognizer. What is older is dropped
+EARLY_S, EAR_EARLY_S = 0.1, 0.2 # see Recognizer._cut_name(), for Vosk and for the better ear
 SILENT_S = 15.0
 SILENT_PEAK = 40                # of 32767. An open microphone is always louder than this
 MODEL = os.path.expanduser(os.environ.get("AGENT_STT_MODEL") or
@@ -343,18 +344,6 @@ class Pause(object):
         return np.clip(noise, -32768, 32767).astype("<i2").tobytes()
 
 
-# His name written down as two words, such as "what's the" or "was to". The second can begin late enough to look like the start of what follows.
-_SPLIT_NAME = (set("what's whats who's where's was".split()), set("the to".split()))
-
-
-def _after_name(words, cut):
-    """The words that begin after his name ended, at cut. words: [(word, when it begins)]. Only for a sentence in which the command pass heard his name."""
-    n = next((i for i, w in enumerate(words) if w[1] >= cut), len(words))
-    if 0 < n < len(words) and words[n - 1][0] in _SPLIT_NAME[0] and words[n][0] in _SPLIT_NAME[1]:
-        n += 1
-    return " ".join(w[0] for w in words[n:])
-
-
 class Recognizer(object):
     """Open vocabulary while the sentence runs, then a second pass with command words only."""
 
@@ -386,6 +375,7 @@ class Recognizer(object):
         self._ages = {}                 # bytes that each recognizer has heard since it was tidied
         self.deaf = False               # what comes in is himself: only his name in it is worth writing down
         self._past = 0.0                # seconds that the command pass has heard so far: its clock goes on
+        self._open_s = 0.0              # the same for the open vocabulary
         self.ear, self.trouble, self._retry = None, "", 0.0
         self._get_ear()
 
@@ -464,30 +454,31 @@ class Recognizer(object):
         if self.deaf and self._wake not in heard:
             return "final", "", "", ""      # his own voice, or his music: nobody needs that in writing
         try:
-            return self._cut_name(self.ear.words(self._pause.soften(audio)), audio, None)
+            return self._cut_name(self.ear.words(self._pause.soften(audio)), audio, EAR_EARLY_S)
         except hearing.Problem as e:
             print("[speech] %s" % e)
             self.close()
             self.trouble = str(e)
             self._open.Reset()
+            began, self._open_s = self._open_s, self._open_s + len(audio) / 2.0 / RATE
             self._open.AcceptWaveform(audio)
-            words = [(w["word"], w["start"]) for w in json.loads(self._open.FinalResult()).get("result") or []]
+            words = [(w["word"], w["start"] - began) for w in json.loads(self._open.FinalResult()).get("result") or []]
             self._open.Reset()
-            return self._cut_name(words, audio, words[0][1] if words else 0.0)
+            return self._cut_name(words, audio, EARLY_S)
 
-    def _cut_name(self, words, audio, first):
-        """What feed() returns for a sentence. first: when its first word began, if its clock is not the sound's own."""
+    def _cut_name(self, words, audio, early):
+        """What feed() returns for a sentence. words: [(word, second in the sound at which it begins)].
+        early: what begins so many seconds before the end of his name is still the first word after it, as the two passes don't agree to the last bit.
+        By time and not by the words, so that it doesn't matter what his name is, or what it was taken for: "what's the" for "twisty", "who but" for "robot"."""
         if not words:
             return "final", "", "", ""
         said, com = self._command_pass(audio)
-        name = self._wake.split()
+        name, after = self._wake.split(), ""
         heard = [w["word"] for w in com]
         at = [i for i in range(len(heard)) if heard[i:i + len(name)] == name][:1]
-        after = ""
         if at:
-            # In the middle of the name's end, as the two don't agree to the last bit on when a word begins.
-            cut = com[at[0] + len(name) - 1]["end"] - 0.15 + (first - com[0]["start"] if first is not None else 0.0)
-            after = _after_name(words, cut)
+            cut = com[at[0] + len(name) - 1]["end"] - early
+            after = " ".join(w for w, t in words if t >= cut)
         return "final", " ".join(w for w, t in words), said, after
 
     def reset(self):
@@ -505,6 +496,7 @@ class Recognizer(object):
             self._get_ear()
         if self.ear is not None:
             return self._feed_light(data)
+        self._open_s += len(data) / 2.0 / RATE
         if not self._open.AcceptWaveform(data):
             text = json.loads(self._open.PartialResult()).get("partial", "")
             if text != self._last and _STOP.search(text) and self._wake not in text:
@@ -520,15 +512,9 @@ class Recognizer(object):
         self._tidy(self._open, audio, True)
         if not text:
             return "final", "", "", ""
-        said, words = self._command_pass(audio)
-        name, after = self._wake.split(), ""
-        heard = [w["word"] for w in words]
-        at = [i for i in range(len(heard)) if heard[i:i + len(name)] == name][:1]
-        if at and res.get("result"):
-            # Times of the two passes differ by an offset; both start at the first word heard.
-            cut = res["result"][0]["start"] + words[at[0] + len(name) - 1]["end"] - words[0]["start"] - 0.1
-            after = _after_name([(w["word"], w["start"]) for w in res["result"]], cut)
-        return "final", text, said, after
+        # Both passes count from the start of the sound. Not from their first word: noise before a sentence can stretch that by a second.
+        began = self._open_s - len(audio) / 2.0 / RATE
+        return self._cut_name([(w["word"], w["start"] - began) for w in res["result"]], audio, EARLY_S)
 
 
 def post_chat(port, text, heard, unnamed=False, **more):
