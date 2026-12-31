@@ -35,6 +35,7 @@ except ImportError:
 
 import near
 import rest
+import bag
 import simulator
 
 PATH = os.path.join(simulator.ROOT, "depth.json")
@@ -485,7 +486,10 @@ class Depth(object):
                 now = self._clock()
                 if raw is not None:
                     last = now
-                    self.take_in(raw, s.lens, self.sits(which), getattr(s, "at", now))
+                    at = getattr(s, "at", now)
+                    if bag.wants_depth(at):
+                        bag.put("depth", at, {"w": raw.shape[1], "h": raw.shape[0], "lens": s.lens}, raw.tobytes())
+                    self.take_in(raw, s.lens, self.sits(which), at)
                 if now - checked > 5.0:
                     checked, again = now, self.find()
                     if not again or again[0] != which or self.sits(which) is None:

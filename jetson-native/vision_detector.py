@@ -543,6 +543,20 @@ def draw_faces(img, faces):
             cv2.putText(img, name, (x, max(14, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, thick, cv2.LINE_AA)
 
 
+class Jpeg(bytes):
+    """A picture as a file. at: when it was taken, or None."""
+    at = None
+
+
+def dated(jpg, got):
+    """The same with the time of the Shot that it was made of."""
+    if jpg is None:
+        return None
+    out = Jpeg(jpg)
+    out.at = getattr(got, "at", None)
+    return out
+
+
 def small_jpeg(frame, max_width=512, quality=80):
     try:
         import cv2
@@ -977,7 +991,7 @@ class VisionSystem(object):
     def get_latest_raw_jpeg(self, max_width=512, quality=80):
         """Return a clean, resized JPEG of the newest raw camera frame for VLM input."""
         got = self.fresh_frame()
-        return small_jpeg(got[1], max_width, quality) if got else None
+        return dated(small_jpeg(got[1], max_width, quality), got) if got else None
 
     def get_latest_detections(self):
         with self.lock:
@@ -1186,7 +1200,7 @@ class SecondCamera(object):
         if names and self.faces[1]:
             img = img.copy()
             draw_faces(img, self.faces)
-        return small_jpeg(img, max_width, quality)
+        return dated(small_jpeg(img, max_width, quality), got)
 
 
 class ThirdCamera(SecondCamera):

@@ -39,6 +39,7 @@ recordings: the oldest are deleted, trained ones first, ROBOT_LESSONS (default 2
 
 Python 3.6 compatible.
 """
+import bisect
 import collections
 import json
 import math
@@ -50,6 +51,7 @@ import threading
 import time
 import zlib
 
+import bag
 import camera_set
 import lora_trainer
 import motion_priority
@@ -155,9 +157,103 @@ def around(dots, every=10):
 
 
 def read_log(path):
+    """The rows of a finished drive. In each, everything is from the moment of its picture: see synced()."""
+    clock = None
+    try:
+        with open(os.path.join(path, "clock.json")) as f:
+            clock = json.load(f)
+    except (OSError, IOError, ValueError):
+        pass
+    if clock is None:                           # an older one, or not finished
+        return _rows(path, "log.jsonl")
+    if not os.path.exists(os.path.join(path, "synced.jsonl")):
+        rows = synced(_rows(path, "log.jsonl"), clock)
+        try:
+            with open(os.path.join(path, "synced.jsonl.tmp"), "w") as f:
+                f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
+            os.replace(f.name, os.path.join(path, "synced.jsonl"))
+        except (OSError, IOError):
+            pass
+        return rows
+    return _rows(path, "synced.jsonl")
+
+
+def _between(times, values, t, most):
+    """values at t, on the line between the two around it, or None if those are farther apart than that."""
+    i = bisect.bisect_left(times, t)
+    if i < len(times) and abs(times[i] - t) < 1e-4:
+        return values[i]
+    if i == 0 or i == len(times) or times[i] - times[i - 1] > most:
+        return None
+    k = (t - times[i - 1]) / (times[i] - times[i - 1])
+    return [a + (b - a) * k for a, b in zip(values[i - 1], values[i])]
+
+
+def _nearest(times, t, most):
+    i = bisect.bisect_left(times, t)
+    some = [j for j in (i - 1, i) if 0 <= j < len(times)]
+    j = min(some, key=lambda j: abs(times[j] - t)) if some else None
+    return j if j is not None and abs(times[j] - t) <= most else None
+
+
+def synced(rows, clock):
+    """Each row again, for the moment when its picture was taken. As it was written, it has the newest of everything, and each is late by another time: the picture by
+    a tenth of a second, that of another camera by up to two, the stick not at all. While he turns, they don't belong together.
+    clock: {"began", "boot"}: the zero of the times in the rows. What the Mega was told and where he was is known more closely from bag.py."""
+    began, bags = clock["began"], []
+    if rows:
+        for path in bag.find(began, began + rows[-1]["t"], clock.get("boot")):
+            try:
+                bags.append(bag.Bag(path, ("stat", "pose")))
+            except (OSError, IOError):
+                pass
+    stats = sorted(((t - began, v) for b in bags for t, v in zip(*b.of("stat")) if v), key=lambda q: q[0])
+    poses = sorted(((t - began, v["odo"]) for b in bags for t, v in zip(*b.of("pose")) if v.get("odo")), key=lambda q: q[0])
+    if not poses:
+        poses = [(r["t"], r["odo"]) for r in rows if r.get("odo")]
+    s_at, p_at, p_is = [q[0] for q in stats], [q[0] for q in poses], [q[1] for q in poses]
+    series = {}
+    for k in ("scan", "deep", "spin"):
+        have = sorted(((r["t"] - (r.get("ages") or {}).get(k, 0.0), r[k]) for r in rows if r.get(k) is not None), key=lambda q: q[0])
+        series[k] = [q[0] for q in have], [q[1] for q in have]
+    for k in ("front", "back"):
+        have = sorted((((r.get("taken") or {}).get(k, r["t"]), r[k]) for r in rows if r.get(k)), key=lambda q: q[0])
+        series[k] = [q[0] for q in have], [q[1] for q in have]
+    r_at, hand = [r["t"] for r in rows], [[r.get(k) or 0 for k in ("x", "y", "left", "right")] for r in rows]
+    out, last = [], None
+    for n, r in enumerate(rows):
+        new = dict((k, v) for k, v in r.items() if k not in ("taken", "ages"))
+        t = (r.get("taken") or {}).get("frame", r["t"])
+        t = t if last is None or t > last else last + 0.001         # the same picture once more: the camera was late
+        new["t"], last = round(t, 3), t
+        i = bisect.bisect_right(s_at, t) - 1
+        if n and t < r["t"] and rows[n - 1].get("by") == r.get("by"):
+            x, y, left, right = _between(r_at, hand, t, 1.0) or hand[n]
+            new.update(x=int(round(x)), y=int(round(y)), left=round(left, 2), right=round(right, 2))
+        if i >= 0 and t - s_at[i] < 0.5 and r.get("by") in ("xbox", "joy") and stats[i][1].get("source") == r["by"]:
+            new.update((k, stats[i][1].get(k) or 0) for k in ("x", "y", "dial"))
+        odo = _between(p_at, p_is, t, 1.0)
+        if odo is not None:
+            new["odo"] = [round(v, 4) for v in odo]
+        spin = _between(series["spin"][0], [[v] for v in series["spin"][1]], t, 1.0)
+        if spin is not None:
+            new["spin"] = round(spin[0], 1)
+        for k in ("scan", "deep"):
+            j = _nearest(series[k][0], t, 0.5)
+            if j is not None:
+                new[k] = series[k][1][j]
+        for k in ("front", "back"):                         # only in rows that have one: the others find it as before
+            j = _nearest(series[k][0], t, 0.3) if r.get(k) and r.get("frame") else None
+            if j is not None:
+                new[k] = series[k][1][j]
+        out.append(new)
+    return out
+
+
+def _rows(path, name):
     rows = []
     try:
-        with open(os.path.join(path, "log.jsonl")) as f:
+        with open(os.path.join(path, name)) as f:
             for line in f:
                 try:
                     rows.append(json.loads(line))
@@ -694,15 +790,25 @@ class DriveRecorder(object):
     def _write(self, row, jpg):
         row["t"] = round(row["at"] - self._began, 3)
         self._count += 1
+        row["taken"] = {}
         if jpg:
             row["frame"] = "%05d.jpg" % self._count
             with open(os.path.join(self._path, row["frame"]), "wb") as f:
                 f.write(jpg)
+            self._dated(row, "frame", jpg, row["frame"])
         for k, more in (row.get("pics") or {}).items():
             row[k] = "%05d-%s.jpg" % (self._count, k)
             with open(os.path.join(self._path, row[k]), "wb") as f:
                 f.write(more)
+            self._dated(row, k, more, row[k])
         self._log.write(json.dumps(dict((k, v) for k, v in row.items() if k not in ("at", "pics")), sort_keys=True) + "\n")
+
+    def _dated(self, row, key, jpg, name):
+        """When that picture was taken, if its camera tells, for the row and for bag.py."""
+        at = getattr(jpg, "at", None)
+        if at is not None:
+            row["taken"][key] = round(at - self._began, 3)
+            bag.put("pic", at, {"cam": "main" if key == "frame" else key, "file": "%s/%s" % (os.path.basename(self._path), name)})
 
     def _open(self, now):
         st = os.statvfs(ROOT)
@@ -726,6 +832,8 @@ class DriveRecorder(object):
             return
         path, self._path = self._path, None
         self._log.close()
+        with open(os.path.join(path, "clock.json"), "w") as f:
+            json.dump({"began": self._began, "boot": bag.boot()}, f)
         if self._stills is not None:        # the pictures of the floor that were recorded don't say it later either
             with open(os.path.join(path, "still.json"), "w") as f:
                 json.dump(sum(self._stills) > len(self._stills) / 2.0 if len(self._stills) >= 3 else None, f)
@@ -1023,6 +1131,7 @@ class DriveRecorder(object):
                 self._infos.pop(os.path.basename(p), None)
                 if action == "delete":
                     shutil.rmtree(p, ignore_errors=True)
+                    bag.forget([os.path.basename(p)])
                     self._forget(p)
                 else:
                     self._mark(p, "QUEUED", action == "queue")

@@ -282,6 +282,8 @@ What he knows about himself is `training_sets_data/about_twisty.json`; raise `VE
 
 **Recording** (`drive_recorder.py`): while a person drives, five times a second: the pictures of all cameras, what the laser scanner and the depth camera measure in 36 directions, how fast he turns, whether he rolls, where he is, and the stick. His own motion is not recorded. Kept in `~/ssd-weights/driving`, up to 12 GB, then the oldest go, trained ones first. *Record my driving* is under Settings, Driving and arms.
 
+**Full recordings** (`bag.py`): whenever his wheels or arms move, whoever steers, every reading and every command to the Mega goes into one recording, each with the time when it was measured or sent, on one clock. Training reads a drive through it: picture, stick, place and distances of a lesson are from the same moment (`drive_recorder.synced`). `python3 bag.py <folder>` says what is in one and lets the laser scanner and the motion sensor find his way anew from it. Up to 4 GB, then the oldest go. The page lists them under *Full recordings*.
+
 **New drives** on the Training tab: tap a picture to play one, then *Queue for training* or *Delete*. Nothing is trained on before that. Drives with less than 5 minutes between them are one package. You can say what happened in a drive or at a moment of it. One drive in four is kept for testing.
 
 Two models learn the same question: from here, with what every sensor says, he has to be *there* in 3 seconds, so how is the stick pushed? *There* is where he really was 3 seconds later, as his sensors measured it.
@@ -329,6 +331,8 @@ Settings, *When something goes wrong*:
 | `ROBOT_TRAIN_HOLD` | 15 | seconds that training waits after his last movement |
 | `ROBOT_RECORD` * | 1 | 0: no recording of drives |
 | `ROBOT_RECORD_MAX_MB` | 12000 | room for recordings |
+| `ROBOT_BAG` | 1 | 0: no full recordings, see `bag.py` |
+| `ROBOT_BAG_MAX_MB` | 4000 | room for full recordings |
 | `ROBOT_LESSONS` | 24 | moments of drives in one training |
 | `LIDAR_PORT` * | found | port of the laser scanner |
 | `AGENT_SPEECH` | 1 | 0: no speech to text |
@@ -363,7 +367,7 @@ Those with * are kept by `run.sh autostart on`.
 | Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py`, `people_track.py` (whom he follows) |
 | Sound | `speech.py`, `not_yet.py`, `voice_log.py`, `wake_word.py`, `hearing.py`, `listen_in.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
 | Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
-| Learning to drive | `drive_recorder.py`, `goals.py`, `reactions.py`, `sim_drives.py` |
+| Learning to drive | `drive_recorder.py`, `bag.py`, `goals.py`, `reactions.py`, `sim_drives.py` |
 
 Each of them says at its top what it does. `agent_gui*.py`, `camera_gui*.py`, `camera_chat*.py`, `agent_core.py`, `robot_chat.py`, `light_detect.py`, `local_vision.py`, `real_local_detect.py`, `ask_grok_adapter.py` and the `*deepstream*` files are earlier experiments that nothing here uses.
 

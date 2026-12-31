@@ -72,6 +72,7 @@ import trt_detector
 import custom_classes
 import scene_graph
 import drive_recorder
+import bag
 import brake_ear
 import brake_sound
 import motion_priority
@@ -435,6 +436,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/camera_set":
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
+            return
+        if path == "/api/bags":
+            self._json({"ok": True, "bags": bag.listed(), "note": bag.BAG.note if bag.BAG is not None else "It is turned off."})
+            return
+        if path == "/api/bags/file":
+            name = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+            if name not in bag.names() or bag.BAG is not None and name == bag.BAG.name:
+                self._json({"ok": False, "error": "There is no such recording."}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-tar")
+            self.send_header("Content-Disposition", 'attachment; filename="twisty-drive-%s.tar"' % name)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                bag.send(name, self.wfile)
+            except (BrokenPipeError, ConnectionResetError, socket.error):
+                pass
             return
         if path == "/api/drives/rows":
             rec = drive_recorder.RECORDER
@@ -3066,6 +3086,26 @@ def _sensors_now():
     return out
 
 
+def _about_him():
+    """What a recording of bag.py needs to be understood later: how he is built and set."""
+    m, g, d = awareness.MAP, gyro.GYRO, depth.DEPTH
+    out = {"commit": update.START, "sizes": simulator.sizes(), "mounts": {"main": simulator.mount(), "back": simulator.mount(True)}, "two_ahead": bool(simulator.TWO_AHEAD),
+           "cameras": dict((k, c) for k, c in (("main", VISION.camera_source), ("back", VISION.second and VISION.second.camera), ("front", VISION.third and VISION.third.camera))),
+           "lenses": simulator.LENS, "map": m.m.get("map") if m is not None else None, "lidar": dict(lidar.SCANNER.set) if lidar.SCANNER is not None else None,
+           "gyro": {"zero": g.zero, "up": g.up, "scale": g.scale, "lessons": g.lessons}}
+    if sensors.SENSORS is not None:
+        out["mounts"]["front"] = sensors.SENSORS.face_place()[0]
+    deep = d.newest() if d is not None else None
+    if deep:
+        out["depth"] = {"lens": deep[1], "sits": deep[2], "size": d.size}
+    try:
+        with open(awareness._turn_file(), encoding="utf-8") as f:
+            out["camera_turn"] = json.load(f)
+    except (OSError, IOError, ValueError):
+        pass
+    return out
+
+
 def _ages():
     """How many seconds ago each of his sensors measured what it says now."""
     now, at, s, d = time.monotonic(), {}, lidar.SCANNER, depth.DEPTH
@@ -3704,6 +3744,9 @@ def start_senses(record=True):
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
     awareness.MAP.told = _wheels_since
+    if record or os.environ.get("ROBOT_BAG") == "sim":          # in the simulator only if it is asked for
+        bag.start(on=lambda: drive_recorder.RECORDER is None or drive_recorder.RECORDER.on, about=_about_him, pose=lambda: awareness.MAP.now,
+                  cameras={"main": VISION.fresh_frame, "back": second.frame, "front": third.frame})
     if drive_recorder.RECORDER is not None:
         drive_recorder.RECORDER.ahead = _view_ahead
         drive_recorder.RECORDER.cameras = {"front": lambda: third.jpeg(512, 80) if simulator.TWO_AHEAD else None, "back": lambda: second.jpeg(512, 80) if second.behind() else None}
@@ -3814,6 +3857,7 @@ def main():
         pass
     finally:
         performance.stop()
+        bag.stop()
         alive.stop()
         speech.stop()
         music.stop()
