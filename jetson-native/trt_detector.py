@@ -231,7 +231,7 @@ def _stop_daemon_locked():
                         pass
     except Exception:
         pass
-    for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+    for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None)):
         if stream is not None:
             try:
                 stream.close()
@@ -254,12 +254,29 @@ def _read_line_timeout(proc, timeout):
             if proc.poll() is not None:
                 return (buf if buf else None), False
             continue
-        ch = os.read(fd, 1)
-        if not ch:
+        # All that is there at once: byte by byte each one had to wait for its turn among his other threads
+        got = os.read(fd, 65536)
+        if not got:
             return (buf if buf else None), False
-        buf += ch
-        if ch == b"\n":
-            return buf, False
+        buf += got
+        if b"\n" in got:
+            return buf[:buf.index(b"\n") + 1], False       # it only speaks when it is asked, so nothing comes after that
+
+
+def _empty_stderr(proc):
+    """Reads what the detector complains about, or it would stand still once the pipe is full. The end of it stays in proc.said."""
+    proc.said = b""
+
+    def read():
+        try:
+            for got in iter(lambda: os.read(proc.stderr.fileno(), 4096), b""):
+                proc.said = (proc.said + got)[-4096:]
+        except (OSError, ValueError):
+            pass
+        proc.stderr.close()
+    proc.reader = threading.Thread(target=read, name="detector-errors")
+    proc.reader.daemon = True
+    proc.reader.start()
 
 
 def _binary_supports_daemon(binary):
@@ -295,12 +312,14 @@ def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         return None
+    _empty_stderr(proc)
     line, timed_out = _read_line_timeout(proc, start_timeout)
     if timed_out or not line:
         err_tail = ""
         try:
-            if proc.poll() is not None and proc.stderr:
-                err_tail = proc.stderr.read().decode("utf-8", "replace")
+            if not timed_out:
+                proc.reader.join(1.0)
+                err_tail = proc.said.decode("utf-8", "replace")
         except Exception:
             pass
         _DAEMON_PROC[0] = proc
