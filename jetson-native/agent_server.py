@@ -1104,7 +1104,7 @@ class Handler(BaseHTTPRequestHandler):
         third = getattr(VISION, "third", None)
         above = third.jpeg() if third and not behind and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
         if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
-            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.is_available() and not lora_trainer.training_busy() else {}
+            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.training_busy() else {}
             img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
             sg_summary = dets["scene_graph"]
         around = awareness.MAP.summary() if awareness.MAP else ""
