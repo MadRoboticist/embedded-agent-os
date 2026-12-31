@@ -135,6 +135,8 @@ def _programs():
             name = os.path.basename(words[0]) if words else ""
             if name.startswith("python") and any(w.startswith("import relief") for w in words):
                 name = "relief"
+            elif name.startswith("python") and any(w.startswith("import apart") for w in words):
+                name = "follows his moves"
             elif name.startswith("python") and any(w.endswith("virtual.py") for w in words):
                 name = "simulator"
             elif name not in PROGRAMS:
