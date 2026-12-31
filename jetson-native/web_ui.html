@@ -2029,6 +2029,7 @@ function send(target, voiceWhat) {
         badge.innerText = 'New index created: ' + nid;
         if (res.auto_created_description) badge.title = res.auto_created_description;
         pending.appendChild(badge);
+        topicBin(pending, nid);
       }
       var item = {prompt: stripCmd(t), response: res.reply || '', index: res.index || '',
         message_id: res.assistant_message_id || null, conversation_id: res.conversation_id || sendConv || null};
@@ -2116,6 +2117,34 @@ function rate(kind, item, g, b, status, div) {
     })
     .catch(function(e){ status.innerText = 'Feedback failed: ' + e; });
 }
+// "Delete this topic" under a message that he once made one of. Nothing is there when it is gone already, or when he needs it.
+var topicsMade = null;
+function topicBin(div, id) {
+  topicsMade = topicsMade || fetch('/api/topics').then(function(r) { return r.json(); }).catch(function() { topicsMade = null; return {}; });
+  topicsMade.then(function(t) {
+    if ((t.made || []).indexOf(id) < 0) return;
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'mini bad topicBin'; b.innerText = 'Delete this topic'; b.style.marginLeft = '6px';
+    b.setAttribute('data-topic', id);
+    b.onclick = function() {
+      if (!confirm('Delete the topic \u201c' + id + '\u201d? Your ratings and right answers in it move to the topics where they belong. Its own weights are set aside.')) return;
+      b.disabled = true;
+      postJSON('/api/topics/delete', {id: id}).then(function(r) {
+        topicsMade = null;
+        if (!r.ok && !r.gone) { b.disabled = false; alert(r.error || 'That did not work.'); return; }
+        document.querySelectorAll('.topicBin').forEach(function(x) {
+          if (x.getAttribute('data-topic') !== id) return;
+          var say = document.createElement('span');
+          say.className = 'small'; say.style.marginLeft = '6px';
+          say.innerText = 'Topic deleted' + (r.moved ? ', ' + r.moved + (r.moved === 1 ? ' lesson' : ' lessons') + ' moved' : '') + '.';
+          x.parentNode.replaceChild(say, x);
+        });
+      }).catch(function(e) { b.disabled = false; alert('That did not work: ' + e); });
+    };
+    var badge = div.querySelector('.newidx');
+    if (badge) badge.parentNode.insertBefore(b, badge.nextSibling); else div.appendChild(b);
+  });
+}
 // Your own right answer for a bad one: the best lesson there is, and nothing is sent anywhere.
 function rightAnswer(item, done) {
   var row = document.createElement('div'), box = document.createElement('input'), save = document.createElement('button'), say = document.createElement('span');
@@ -2124,10 +2153,25 @@ function rightAnswer(item, done) {
   box.style.cssText = 'flex:1 1 160px; min-width:0; width:auto; padding:8px;';
   box.oninput = function() { editingMine = !!box.value.trim(); };
   save.type = 'button'; save.className = 'mini good'; save.innerText = 'Teach him'; say.className = 'small';
+  var pick = document.createElement('select'), where = document.createElement('label');
+  where.className = 'small'; where.style.cssText = 'flex:1 1 100%; display:none; align-items:center; gap:6px;';
+  where.appendChild(document.createTextNode('Topic')); pick.style.cssText = 'flex:1 1 auto; min-width:0; width:auto; max-width:260px; padding:6px;';
+  pick.setAttribute('aria-label', 'The topic this answer goes to'); where.appendChild(pick);
+  row._topics = function() {              // where it goes, with the one that fits already picked
+    if (row._asked) return;
+    row._asked = true;
+    fetch('/api/topics?prompt=' + encodeURIComponent(item.prompt || '') + '&index=' + encodeURIComponent(item.index || '')).then(function(r) { return r.json(); }).then(function(t) {
+      if (!t.topics || !t.picked) return;
+      t.topics.forEach(function(x) { var o = document.createElement('option'); o.value = x.id; o.innerText = x.name; o.title = x.about; pick.appendChild(o); });
+      pick.value = t.picked;
+      where.style.display = 'flex';
+    }).catch(function() { row._asked = false; });
+  };
+  box.onfocus = row._topics;
   save.onclick = function() {
     if (!box.value.trim()) return;
     save.disabled = true;
-    postJSON('/api/feedback', {type: 'correction', correction: box.value.trim(), prompt: item.prompt, response: item.response, index: item.index,
+    postJSON('/api/feedback', {type: 'correction', correction: box.value.trim(), prompt: item.prompt, response: item.response, index: item.index, topic: pick.value || null,
       message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null}).then(function(r) {
       save.disabled = false;
       say.innerText = r.saved ? 'Saved. ' + (r.note || '') : r.error || 'Not saved';
@@ -2135,7 +2179,7 @@ function rightAnswer(item, done) {
     }).catch(function(e) { save.disabled = false; say.innerText = 'Not saved: ' + e; });
   };
   box.onkeydown = function(e) { if (e.key === 'Enter') save.onclick(); };
-  row.appendChild(box); row.appendChild(save); row.appendChild(say);
+  row.appendChild(box); row.appendChild(save); row.appendChild(where); row.appendChild(say);
   return row;
 }
 var lessonsSig = '';
@@ -2179,6 +2223,7 @@ function showFixStrip(div, item) {
   var strip = document.createElement('div');
   strip.className = 'fixstrip';
   strip.appendChild(rightAnswer(item, null));
+  strip.firstChild._topics();
   var note = document.createElement('span'), name = providerLabel(apiSel.provider), buttons = [];
   note.className = 'small';
   [['output', 'Correct this answer'], ['model', 'Make a training set']].forEach(function(k) {
@@ -3364,7 +3409,7 @@ function expertLoad() {
         + ', so no message goes there: ' + unused.map(function(e) { return e.name + ' (' + e.lessons + ')'; }).join(', ') + '. In brackets: lessons.'), ub = document.createElement('button');
       ub.type = 'button'; ub.className = 'mini bad'; ub.innerText = unused.length === 1 ? 'Delete it' : 'Delete all ' + unused.length;
       ub.onclick = function() {
-        if (!confirm('Delete ' + unused.map(function(e) { return e.name; }).join(', ') + '? The lessons in them are not used any more. The files stay on the SSD, renamed to end in .off.')) return;
+        if (!confirm('Delete ' + unused.map(function(e) { return e.name; }).join(', ') + '? Your ratings and right answers in them move to the topics where they belong. The files stay on the SSD, renamed to end in .off.')) return;
         postJSON('/api/train/experts', {do: 'tidy', ids: unused.map(function(e) { return e.id; })}).then(function(r) { if (!r.ok) alert(r.error); expertSig = ''; expertLoad(); }).catch(function() { alert('Not done: he does not answer.'); });
       };
       u.appendChild(ub); box.appendChild(u);
@@ -3937,6 +3982,7 @@ function renderConversation(conv) {
       badge.className = 'newidx';
       badge.innerText = 'New index created: ' + (m.auto_created_id || m.index || '');
       div.appendChild(badge);
+      topicBin(div, m.auto_created_id || m.index || '');
     }
     if (m.kind === 'fix' && m.fix_note && !m.content) {
       var fn = document.createElement('div');
