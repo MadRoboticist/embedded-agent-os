@@ -18,7 +18,8 @@ What this means for a program that drives him:
 
 The made-up wheelbases have this brake, too: `simulator.opens_s()`.
 
-The brake clicks when it opens and when it closes. Whether he can hear that is being looked into: `brake_sound.py` records all microphones
+Dave hears it click open soon after the stick leaves the dead band, and closed at once when it is let go from slow driving; quick taps click it on and
+off. So the brake itself may be much faster than the 2 seconds above, and the rest of that wait something else. Not measured yet. Whether he can hear that is being looked into: `brake_sound.py` records all microphones
 together with the stick.
 
 Whether the wheelbase tells when the brake opens isn't known yet. Its answers are in his log once a second while he drives by himself

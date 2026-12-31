@@ -3,7 +3,8 @@
 Records his brakes: what every microphone hears, together with the stick, so that it can be found out whether he could hear them.
 
 His brake clicks when it opens and when it closes, and the wheelbase doesn't tell either (BRAKE.md). A person presses Record under Settings,
-Driving and arms, drives a few short moves and downloads one file. In it:
+Driving and arms, drives a few short moves and downloads one file. Best with the Xbox: the Mega tells each change of its stick at once, but that
+of the page and of the built-in joystick only 5 times a second, too rarely for quick taps. In it:
   1.wav, 2.wav ...   16 kHz, 16 bit, one for each USB microphone
   log.jsonl          {"t", "mic", "n"}: when that microphone's next n samples had come in. The sound itself is up to about 0.2 s older
                      {"t", "stick": [x, y, dial], "by", "reply"}: what the wheels were told, and the wheelbase's answer
