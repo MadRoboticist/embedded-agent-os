@@ -168,6 +168,29 @@ check("he may roll on for a moment", r._goes((0, 0, 0), 11.0) and not r._goes((0
 r._slides((0.0, 0.0, 0.0), True)
 check("a little way beside the spot is his", not r._slides((0.2, 0.1, 0.0), False))
 check("more is not, until he is told to drive", r._slides((0.5, 0.1, 0.0), False) and not r._slides((0.5, 0.1, 0.0), True) and not r._slides((0.6, 0.1, 0.0), False))
+# Level, in a garage, and he turns fast: walls that he looks along seem to be seen through. That was taken for a floor, and then a wall may be missing
+def tour(places, w=.06):
+    """He turns once around at each place, then drives to the next: (x, y, h, how far he turned in this tenth of a second)."""
+    (x, y), h = places[0], 0.0
+    for to in places[1:]:
+        d = scans.turned(math.atan2(to[0] - x, to[1] - y) - h - 105 * w)
+        for k in range(105 + int(abs(d) / w)):
+            v = w if k < 105 else math.copysign(w, d)
+            h += v
+            yield x, y, h, v
+        n = int(math.hypot(to[0] - x, to[1] - y) / .035)
+        x0, y0 = x, y
+        for k in range(1, n + 1):
+            x, y = x0 + (to[0] - x0) * k / n, y0 + (to[1] - y0) * k / n
+            yield x, y, h, 0.0
+
+
+F, s, t, some = scans.Floor(), dict(SITS, tilt=0.0, lean=0.0, height=.46), 0.0, []
+room = box(-4, 5, -4.5, 5) + box(-3.6, -2.8, 1.3, 3.7) + box(4.35, 4.85, -.2, 2.3) + box(2.8, 3.6, -3.6, -2.8)
+for x, y, h, v in tour([(0, 0), (-1.5, -3), (1.5, 3.5), (3.3, .5), (0, 0)]):
+    t += 0.1                                    # the scan is a little older than the place that he believes to have it from
+    some.append(F.feed(scan((x, y, h - 1.5 * v), room, s), s, (0, 40) if v else (50, 0), t, v, True, (x, y, h)))
+check("a level scanner is not taken for tipped when he turns fast", not any(some), [q for q in some if q][:2])
 for bend in (.15, .3):
     s = dict(SITS)
     drive(spin, s, dict(SITS, tilt=17.0, bend=bend))
