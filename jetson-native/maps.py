@@ -107,6 +107,29 @@ def beliefs(i, data=None):
     _write(path, data)
 
 
+def by_hand(i):
+    """{"things", "walls"} that somebody placed on this map by eye, from its photos. Only for practice in the simulator: he measured none of it, on the map
+    it would lie beside what he did measure, and a few sightings later he would take his place from it."""
+    d = _read(os.path.join(folder(i), "by_hand.json"))
+    return {"things": d.get("things") or [], "walls": d.get("walls") or []}
+
+
+def set_apart(i, m):
+    """Takes what was placed by eye off the beliefs m of a map that came from a file. True if there was any. Nothing that he measures is known exactly so well."""
+    shared = [t for t in m.get("things") or [] if t.get("by") == "shared" and t.get("told") == ["name"]]
+    if sum(t["err"] == 0.4 and t["sure"] == 0.6 for t in shared) < 3:
+        return False
+    ids, k, walls = [t["id"] for t in shared], max(t["id"] for t in shared) + 1, []
+    for w in sorted(m.get("walls") or [], key=lambda w: w["id"]):
+        if w["id"] == k:                        # they got the numbers after the things, see from_photos()
+            walls, k = walls + [w], k + 1
+    had = by_hand(i)
+    _write(os.path.join(folder(i), "by_hand.json"), {"things": had["things"] + shared, "walls": had["walls"] + walls})
+    m["things"] = [t for t in m["things"] if t["id"] not in ids]
+    m["walls"] = [w for w in m["walls"] if w not in walls]
+    return True
+
+
 def every():
     """All maps, the last used first: [{"id", "name", "changed", "used", "views", "things", "shared"}]"""
     out = []
@@ -433,9 +456,11 @@ def from_photos(path, name="", mount=simulator.mount, say=lambda n, of: None):
         raise ValueError("That is not a file with the photos of a map (%s)." % str(e)[:80])
     mine, now = [], time.time()
     n = add_things(mine, things, lambda a, b: False, 1, now)
-    beliefs(i, {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 5.0, "herr": 3.0}, "things": mine, "next": n + len(walls),
-                "walls": [dict(w, id=n + k, count=1) for k, w in enumerate(walls)], "wrong": []})
-    change(i, name=clean_name(told.get("name") or name) or "From a file", made=now, changed=now, views=len(st.views), things=len(things))
+    data = {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 5.0, "herr": 3.0}, "things": mine, "next": n + len(walls),
+            "walls": [dict(w, id=n + k, count=1) for k, w in enumerate(walls)], "wrong": []}
+    set_apart(i, data)
+    beliefs(i, data)
+    change(i, name=clean_name(told.get("name") or name) or "From a file", made=now, changed=now, views=len(st.views), things=len(data["things"]))
     return i
 
 

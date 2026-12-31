@@ -14,6 +14,7 @@ import numpy as np
 
 import apart
 import scans
+import spots
 import stitch
 import weld
 
@@ -129,7 +130,13 @@ now = off(st, true)
 check("now each of them lies where it belongs", now[0] < 0.12 and now[1] < 1.5, before, now)
 st.solve()
 check("and stays there when the map is fitted together again", off(st, true)[0] < 0.12, off(st, true))
-check("then there is nothing more to do", join(st)[1] is None or w.step(st) is None)
+again = next(q for q in (w.step(st) for _ in range(50)) if q != "more")
+if again is not None:
+    was = st.poses()
+    weld.put(st, again)
+    check("comparing once more moves nothing", all(math.hypot(p[0] - was[n][0], p[1] - was[n][1]) < 0.03 for n, p in st.poses().items()))
+    again = next(q for q in (w.step(st) for _ in range(50)) if q != "more")
+check("then there is nothing more to do", again is None, again)
 
 st, true = garage(SPOTS, SPOTS)
 w, got = join(st)
@@ -154,6 +161,45 @@ weld.put(st, got)
 check("one pair that lies is outvoted", off(st, true)[0] < 0.12 and not got["fits"][-1], off(st, true))
 got = weld.lay(photos, spot, st.links, [(photos[1].n, photos[14].n, dict(lie))])
 check("and by itself it ties nothing", got is None, got and got["tied"])
+
+# On Dave's map a wrong turn on one spot had put a garage door there twice: his cameras saw him turn, his count of it was 50 degrees off
+st, true = garage(SPOTS[:2], SPOTS[:2])
+for v in st.views:
+    v.pose = true[v.n]
+for v in st.views[18:]:
+    v.pose = (v.pose[0], v.pose[1], stitch.turned(v.pose[2] + 0.9))
+at = st.poses()
+st.links = [(a, b, stitch.sub(at[a], at[b]), i, how) for a, b, p, i, how in st.links]
+before = off(st, true)
+w, got = join(st)
+check("a wrong turn on one spot is found and put right", isinstance(got, dict) and weld.put(st, got) and before[1] > 45 and off(st, true)[1] < 2.0, before, off(st, true), got and got["agree"])
+
+# Two photos lie where they don't belong. He looked there again, and again, and nothing of it was there
+st, true = garage([(0.0, 0.0, 0.0), (0.05, 0.0, 0.1), (0.0, 0.05, 0.05)], [(0.0, 0.0, 0.0)] * 3)
+for v in st.views:
+    v.pose = true[v.n]
+st.links = [(a, b, stitch.sub(true[a], true[b]), i * 30 if how == "moves" else i, how) for a, b, p, i, how in st.links]
+odd = []
+for h in (0.05, 0.5):
+    v = photo(st, (0.8, 2.6, h + 1.5))
+    v.pose = (0.0, 0.0, h)
+    odd.append(v.n)
+    st.links.append((st.views[-1].n, v.n, stitch.sub(st.views[-1].pose, v.pose), np.diag([3.0, 3.0, 5.0]), "moves"))
+    st.views.append(v)
+alone = photo(st, (0.8, 2.6, 0.0))
+alone.pose = (2.5, 2.6, 0.0)                    # nobody looked here again: that proves nothing
+st.links.append((st.views[-1].n, alone.n, stitch.sub(st.views[-1].pose, alone.pose), np.diag([3.0, 3.0, 5.0]), "moves"))
+st.views.append(alone)
+photos = [weld.Photo(st, v) for v in st.views]
+pairs = [(a.n, b.n, weld.pair(a, b)) for i, b in enumerate(photos[:36]) for a in photos[:i] if abs(stitch.turned(a.pose[2] - b.pose[2])) < 0.7]
+spins = [(a, b, weld.spin(*[next(p for p in photos if p.n == n) for n in (a, b)])) for a, b in weld.turned_here(photos[:36])]
+got = weld.spare(photos, [s for s in spins if s[2]], [p for p in pairs if p[2]])
+check("what isn't there when he looks again comes off, the rest stays", sorted(got["unseen"]) == sorted(odd), len(got["unseen"]))
+st.take_out(set(got["unseen"]), True)
+check("he still knows where the others lie", len(st.views) == 37 and len(spots.shown(st.views, st.links)) >= 36 and set(n for l in st.links for n in l[:2]) == set(v.n for v in st.views), len(spots.shown(st.views, st.links)))
+inner = st.views[5].n
+st.take_out({inner}, True)
+check("one out of the middle leaves no gap", len(spots.shown(st.views, st.links)) >= 35, len(spots.shown(st.views, st.links)))
 
 # In the other program, and a photo that comes meanwhile
 other = apart.Apart(nice=5)

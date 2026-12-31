@@ -379,31 +379,35 @@ class Stitch(object):
 
     # ------------------------------------------------------------- the folder
 
-    def open(self, folder):
-        """Go on with the map in another folder."""
+    def open(self, folder, got=None):
+        """Go on with the map in another folder. got: what read() said about it, so that nobody has to wait for that."""
+        got = self.read(folder) if got is None and on() else got
         with self.lock:
             self.clear(False)
             self.folder = folder
-            if on():
-                self._load()
+            self.views, self.links = got or ([], [])
+            self._last_floor()
 
     def _load(self):
-        self.views, self.links = [], []
+        self.views, self.links = self.read(self.folder)
         self._last_floor()
+
+    def read(self, folder):
+        """(views, links) of the map in a folder. With 300 photos that takes half a minute on a busy TX1."""
         try:
-            with open(os.path.join(self.folder, "views.json"), encoding="utf-8") as f:
+            with open(os.path.join(folder, "views.json"), encoding="utf-8") as f:
                 got = json.load(f)
         except (OSError, IOError):
-            return
+            return [], []
         except ValueError as e:
             print("[stitch] could not be read: %s" % e)
-            return
+            return [], []
         views = []
         for d in got.get("views") or []:
             try:                            # one that is broken must not cost him the others
                 v = View()
                 v.n, v.pose, v.back, v.size, v.named, v.cam = d["n"], tuple(d["pose"]), d["back"], tuple(d["size"]), d["named"], d.get("cam")
-                path = os.path.join(self.folder, "%d" % v.n)
+                path = os.path.join(folder, "%d" % v.n)
                 if os.path.exists(path + ".jpg"):
                     with open(path + ".jpg", "rb") as f:
                         v.jpeg = f.read()
@@ -428,7 +432,7 @@ class Stitch(object):
                 except Exception as e:
                     print("[stitch] points not checked: %r" % e)
         here = set(v.n for v in views)
-        self.views, self.links = views, [(l[0], l[1], tuple(l[2]), np.array(l[3], float), l[4]) for l in got.get("links") or [] if l[0] in here and l[1] in here]
+        return views, [(l[0], l[1], tuple(l[2]), np.array(l[3], float), l[4]) for l in got.get("links") or [] if l[0] in here and l[1] in here]
 
     def save(self, all_=False):
         """The picture and the details of a view are written when it is kept; this writes the rest."""
@@ -1254,9 +1258,20 @@ class Stitch(object):
             except OSError:
                 pass
 
-    def take_out(self, numbers):
-        """These views don't belong here."""
+    def take_out(self, numbers, bridge=False):
+        """These views don't belong here. bridge: what hung together through them still does, as it lies now."""
         with self.lock:
+            for n in numbers if bridge else ():
+                at, mine = dict((v.n, v.pose) for v in self.views), {}
+                for l in self.links:
+                    if n in l[:2]:              # the surest link to each of the others
+                        o, off = l[1] if l[0] == n else l[0], np.linalg.inv(np.asarray(l[3], float) + np.eye(3) * 1e-6)
+                        if o in at and o != n and (o not in mine or np.trace(off) < np.trace(mine[o])):
+                            mine[o] = np.diag(np.maximum(np.diag(off), 1e-6))
+                others = [v.n for v in self.views if v.n in mine]
+                self.links = [l for l in self.links if n not in l[:2]]
+                for a, b in zip(others, others[1:]):
+                    self.links.append((a, b, sub(at[a], at[b]), np.linalg.inv(mine[a] + mine[b]), "moves"))
             self.views = [v for v in self.views if v.n not in numbers]
             self.links = [l for l in self.links if l[0] not in numbers and l[1] not in numbers]
             self.last = dict((k, v) for k, v in self.last.items() if v.n not in numbers)

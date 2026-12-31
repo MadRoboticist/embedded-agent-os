@@ -251,5 +251,51 @@ end = time.time() + 30
 while not m.coming["done"] and time.time() < end:
     time.sleep(0.05)
 check("then he uses it and looks for his place", m.coming["done"] and not m.coming["error"] and m.m["map"] == m.coming["id"] and m.m["lost"] and not os.path.exists(file_), m.coming)
+# What somebody placed by eye is for the simulator only: it lay beside what he measured, and he could have taken his place from it
+look = dict((k, 0.5) for k in ("x", "y", "z", "w", "l", "h", "turn"))
+eye = {"name": "By eye", "things": [dict(look, name=n, x=k, err=0.4, sure=0.6, told=["name"]) for k, n in enumerate(("hopper", "tank", "bench", "bike"))], "walls": [{"x1": 0, "y1": 0, "x2": 3, "y2": 0}]}
+blob3 = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(blob)) as z, zipfile.ZipFile(blob3, "w") as w:
+    for n in z.namelist():
+        w.writestr(n, json.dumps(eye) if n == "things.json" else z.read(n))
+i = maps.from_photos(as_file(blob3.getvalue()))
+b = maps.beliefs(i)
+check("placed by eye: not on his map", not b["things"] and not b["walls"] and maps.info(i)["views"], b)
+out, _ = m.for_simulator(i)
+check("but in the simulator", sorted(t["name"] for t in out) == ["the bench", "the bike", "the hopper", "the tank", "the wall"], out)
+hand = maps.by_hand(i)
+seen = dict(hand["things"][0], id=99, by="detector", told=[], name="chair", err=0.2)
+b.update(things=hand["things"] + [seen], walls=hand["walls"] + [dict(hand["walls"][0], id=100)])        # as a version before had stored it, and what he measured since
+maps._write(os.path.join(maps.folder(i), "by_hand.json"), {})
+maps.beliefs(i, b)
+check("opened", m.map_action({"do": "open", "id": i}) is None)
+check("one that was read in before is put right when he opens it, and what he measured stays", [t["id"] for t in m.m["things"]] == [99] and [w["id"] for w in m.m["walls"]] == [100] and len(maps.by_hand(i)["things"]) == 4, (m.m["things"], m.m["walls"]))
+m.m.update(things=hand["things"] + [seen], walls=hand["walls"])
+m._changed = True
+m._save(True)
+n = awareness.Awareness(shots=lambda: [])
+check("also when he starts with it", [t["id"] for t in n.m["things"]] == [99] and not n.m["walls"], (n.m["walls"], n.m["things"]))
+# A smeared photo makes way for a clear one of the same
+m = awareness.Awareness(clock=lambda: now[0], shots=lambda: [(t.seen(*at[0]), (0.0, 0.0, 0.0), None, False)])
+m.map_action({"do": "new"})
+pose = (0.0, 0.0, 0.0)
+for way, turn in [(0.0, 0.0)] + OUT[:20]:
+    pose = stitch.add(pose, (way * math.sin(turn / 2), way * math.cos(turn / 2), turn))
+    m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.1, herr=0.05)
+    look_from(m, pose)
+st, p = m.stitch, m.m["pose"]
+old = st.views[3]
+clear, n = stitch.cv2.imdecode(np.frombuffer(old.jpeg, np.uint8), 1), len(st.views)
+smear = stitch.cv2.blur(clear, (9, 1))
+v = st.look(smear, old.back, cam=old.cam)
+old.at, old.what, old.spot, old.sure = v.at, v.what, v.spot, v.sure
+old.jpeg = stitch.cv2.imencode(".jpg", smear)[1].tobytes()
+stood = old.pose
+p.update(x=stood[0], y=stood[1], h=stood[2], err=0.05, herr=0.03)
+look_from(m, stood, 3)
+beside = [v for v in st.views if math.hypot(v.pose[0] - stood[0], v.pose[1] - stood[1]) < 0.1 and abs(stitch.turned(v.pose[2] - stood[2])) < 0.05]
+check("a smeared photo makes way for a clear one", old not in st.views and len(beside) == 1 and len(st.views) == n, (old in st.views, len(beside), len(st.views), n))
+look_from(m, stood, 3)
+check("and that one stays", beside[0] in st.views and len(st.views) == n)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)
