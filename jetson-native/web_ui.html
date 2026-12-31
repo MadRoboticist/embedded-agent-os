@@ -39,6 +39,7 @@ body[data-sim] #simBtn { background: #ffd23f; color: #111; border-color: #ffd23f
 body[data-sim] #exitBtn, body[data-sim] #padCard { display: none !important; }
 #mapVirtual { display: none; }
 body[data-sim] #mapVirtual { display: block; }
+body:not([data-sim]) #mapExploreRow { display: none; }
 body[data-sim] .video { box-shadow: inset 0 0 0 3px #d28e05; }
 /* A question mark that explains the thing beside it, and parts that open and close. */
 .q { flex: none; position: relative; display: inline-block; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; background: #1b2531; border-color: #45586c; color: #a9c6e4; vertical-align: middle; }
@@ -745,6 +746,7 @@ body.help-open .wrap { display: none; }
       <div class="setcard" id="mapCard" style="display:none;"></div>
       <div class="setcard acts">
         <div><button id="mapAround" onclick="mapPost({action: 'go', do: 'around'})">Take photos all around</button><button type="button" class="q" aria-label="What is this?" data-h="He turns very slowly without stopping, takes photos with each camera, and goes on until he sees again what he saw at first. Do it at a few places. Keep people and things out of his reach. Or say “Twisty, look around”.">?</button></div>
+        <div id="mapExploreRow"><button id="mapExplore" onclick="mapPost({action: 'go', do: 'explore'})">Explore on his own</button><button type="button" class="q" aria-label="What is this?" data-h="He drives to wherever he hasn’t looked yet, only over floor that he has seen, and takes photos all around on the way. He goes on until nothing is left, and no farther than 26 feet from where he began. Stop or E-STOP ends it at any time. Only in Sim so far. Or say “Twisty, explore”.">?</button></div>
         <div><button id="mapRebuild" onclick="mapPost({action: 'rebuild', do: mapState && mapState.stitch && mapState.stitch.building ? 'stop' : 'start'})">Put the photos together</button><button type="button" class="q" aria-label="What is this?" data-h="Works out from the pictures alone where each one was taken and how his cameras see, and lays his map out by that. He does it himself, nothing is sent to an API. Best after he turned around once with both cameras. It takes a while. The first time he fetches the program for it (310 MB).">?</button></div>
         <div class="small" id="mapRebuildNote"></div>
         <div id="mapLook"><button id="mapGo" onclick="mapPost({action: 'look'})">Ask API to look around</button><button type="button" class="q" id="mapGoHelp" aria-label="What is this?" data-h="">?</button></div>
@@ -6445,7 +6447,7 @@ function mapTravel(go) {
   if (mapSaidAt && Date.now() - mapSaidAt > 300000) mapSay('');
   document.getElementById('mapWay').style.display = on ? '' : 'none';
   if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note + (go.rate ? ' He corrected his steering ' + go.rate + ' times a second on the way.' : '');
-  document.getElementById('mapAround').disabled = document.getElementById('mapCreep').disabled = !!on && go.state === 'going';
+  document.getElementById('mapAround').disabled = document.getElementById('mapExplore').disabled = document.getElementById('mapCreep').disabled = !!on && go.state === 'going';
   if (!on) return;
   mapWent = '';
   document.getElementById('mapWayNote').innerText = go.note;

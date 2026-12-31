@@ -93,6 +93,7 @@ import rest
 import around
 import depth
 import drive_to
+import explore
 import map_share
 import robolink
 import wifi
@@ -2393,6 +2394,7 @@ def stop_everything(reset_base=False, stand_still=False):
     voice.stop()
     sim_mode.stop()
     robot_service.stop(reset_base)
+    explore.stop()
     drive_to.stop()
     around.stop()
     map_share.stop()
@@ -2487,6 +2489,7 @@ def go_to_sleep():
     with REST_LOCK:
         if not rest.asleep():
             ROBOT_PENDING[0] = None
+            explore.stop()
             drive_to.stop()
             around.stop()
             if svc is not None:
@@ -2628,6 +2631,7 @@ def _signal_shutdown(signum, frame):
         voice.stop()
         sim_mode.stop()
         robot_service.stop()
+        explore.stop()
         drive_to.stop()
         around.stop()
         map_share.stop()
@@ -2747,6 +2751,8 @@ def _seek_told(text):
 
 
 def _around_told(text):
+    if explore.busy():                          # one of many turns, and he tells at the end
+        return
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
     voice.say(text)
 
@@ -2829,9 +2835,16 @@ def _robot_chat_reply(svc, text, for_api=False, spoken=False):
         if reply is not None:
             return reply, "direct command"
         cmd = None
+    if cmd is not None and cmd["cmd"] == "explore":
+        if for_api or explore.EXPLORE is None:
+            return None, None
+        drive_to.stop()
+        return (explore.allowed() or (svc.arm_by_voice() if spoken else None) or explore.EXPLORE.start() or
+                "I explore: I drive to wherever I haven't looked yet, over floor that I have seen, and take photos for my map. Say \"Twisty stop\" to stop me."), "his map"
     if cmd is not None and cmd["cmd"] in ("around", "creep"):
         if for_api or around.AROUND is None:
             return None, None
+        explore.stop()
         return ((svc.arm_by_voice() if spoken else None) or around.AROUND.start(cmd["cmd"])
                 or ("I find out how slowly I can turn. That takes a few minutes. I may turn around twice, and I drive a little forward and back." if cmd["cmd"] == "creep" else
                     "I turn slowly once around and take photos for my map. That takes a few minutes.") + " Say \"Twisty stop\" to stop me."), "his map"
@@ -2839,6 +2852,7 @@ def _robot_chat_reply(svc, text, for_api=False, spoken=False):
     if where and awareness.MAP is not None and drive_to.DRIVE is not None:
         hits = awareness.MAP.find_thing(where)
         if hits:
+            explore.stop()
             why = svc.arm_by_voice() if spoken else None
             res = {"ok": False, "error": why} if why else drive_to.DRIVE.plan(thing=hits)
             if not res["ok"]:
@@ -3087,7 +3101,7 @@ def _camera_frame():
 def _faces_wait():
     """Driving by himself needs all the processor time. While a person drives he looks now and then: that is when he meets people."""
     drive = drive_to.DRIVE
-    return drive is not None and drive.state == "going" or around.busy()
+    return drive is not None and drive.state == "going" or around.busy() or explore.busy()
 
 
 def _faces_slow():
@@ -3230,7 +3244,12 @@ def his_map(data=None):
     if data.get("action") == "go":
         if rest.asleep() and data.get("do") != "stop":
             wake_up()
-        if data.get("do") in ("around", "creep"):
+        if data.get("do") == "explore":
+            drive_to.stop()
+            why = explore.EXPLORE.start() if explore.EXPLORE else "It is not running."
+        elif explore.busy() and data.get("do") != "stop":
+            why = "He is exploring. Press Stop first."
+        elif data.get("do") in ("around", "creep"):
             drive_to.stop()
             why = around.AROUND.start(data["do"]) if around.AROUND else "It is not running."
         elif data.get("do") != "stop" and around.AROUND is not None and around.AROUND.busy():
@@ -3238,6 +3257,7 @@ def his_map(data=None):
         else:
             if around.AROUND is not None and around.AROUND.busy():
                 print("[around] stopped with the button on the page")
+            explore.stop()
             around.stop()
             why = drive_to.request(data)
         out = awareness.request()
@@ -3255,6 +3275,7 @@ def his_map(data=None):
             out.update(ok=False, error=why)
     else:
         if data.get("action") in ("map", "clear", "pose", "restitch") and data.get("do") != "mapping":
+            explore.stop()
             drive_to.stop()                 # the way was found on the map as it was
             if around.AROUND is not None and around.AROUND.busy():
                 print("[around] stopped by a change of the map: %s %s" % (data.get("action"), data.get("do") or ""))
@@ -3265,6 +3286,9 @@ def his_map(data=None):
         turn = around.AROUND
         if turn is not None and not out["go"]["state"] and (turn.busy() or time.monotonic() - turn.ended < 300):
             out["go"] = turn.show()
+        tour = explore.EXPLORE
+        if tour is not None and (tour.busy() or not out["go"]["state"] and time.monotonic() - tour.ended < 300):
+            out["go"] = tour.show()
     if robot_service.SERVICE is not None:
         out["arms"] = dict(robot_service.SERVICE.arms_at)
     out["creep"] = creep.words(creep.known())
@@ -3671,6 +3695,7 @@ def start_senses(record=True):
             user.steering = awareness.MAP.steering
     drive_to.start(lambda: robot_service.SERVICE, lambda: awareness.MAP)
     around.start(lambda: robot_service.SERVICE, lambda: awareness.MAP, _around_told)
+    explore.start(lambda: robot_service.SERVICE, lambda: awareness.MAP, tell=_around_told)
     seek.start(lambda: robot_service.SERVICE, _seek_look, _seek_told, lambda: drive_to.DRIVE._room(False), lambda: awareness.MAP, lambda: SEEK_WHY[0])
 
 
@@ -3779,6 +3804,7 @@ def main():
         voice.stop()
         sim_mode.stop()
         robot_service.stop()
+        explore.stop()
         drive_to.stop()
         around.stop()
         map_share.stop()

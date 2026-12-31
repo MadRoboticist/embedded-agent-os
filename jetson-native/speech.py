@@ -535,7 +535,7 @@ def post_chat(port, text, heard, unnamed=False, **more):
 
 
 def _is_command(text):
-    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "creep", "creepset", "speed", "resume", "halt", "take", "release", "clear", "power", "chat", "music")
+    return (robot_language.parse(text) or {}).get("cmd") in ("plan", "until", "around", "explore", "creep", "creepset", "speed", "resume", "halt", "take", "release", "clear", "power", "chat", "music")
 
 
 # What a room is full of, and what the recognizer makes of noise.

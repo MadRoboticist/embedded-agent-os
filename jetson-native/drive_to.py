@@ -189,6 +189,7 @@ class DriveTo(object):
         self.rate, self._map = 0.0, []          # how often a second he steered on the last drive; what his map has near him
         self.goes, self.gave = GOES, (0.0, 0.0, 0)          # the push that he goes on with, 1 = the whole stick at speed setting 0; stick, turn and setting now
         self._seen = None                       # what the last look around found, see _look()
+        self.fence = None           # further things that he keeps away from, see explore.py
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
 
     # ------------------------------------------------------------- without his map
@@ -242,7 +243,7 @@ class DriveTo(object):
         out += [{"name": "a " + t["name"], "x": t["x"], "y": t["y"], "w": 0.7, "l": 0.7, "h": 1.7, "turn": 0.0} for t in people]
         out += [{"name": n, "x": x, "y": y, "w": 1.0, "l": 1.0, "h": 1.2, "turn": 0.0} for n, x, y in OTHERS[0]()]
         out += self._seen_now(close, beam, pose)
-        return [t for t in out if not (t.get("by") in ("map", "cameras") and self._is_him(t, pose))], pose
+        return [t for t in out if not (t.get("by") in ("map", "cameras") and self._is_him(t, pose))] + (self.fence or []), pose
 
     @staticmethod
     def _seen_now(close, beam, pose):
