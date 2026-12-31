@@ -115,7 +115,7 @@ The **?** beside the chat box, or **Help** at the top, lists every hardwired com
 - **Until he sees something** (`seek.py`): "turn right until you see a motorcycle", "look for a dog". The detector decides, so it must be one of its 80 kinds or one you taught it. He looks again while standing before he believes it, and gives up after one full turn or 45 seconds of turning, after 20 seconds of driving, or where something is in the way.
 - **Other wording** goes to the local model, which may only answer with phrases that he knows. He says how he understood it and waits for "go", 30 seconds.
 - **What a message means** (`meaning.py`): when he couldn't do what he was told, the next message may ask for it again in any words. The model guesses, he asks, and what a person confirmed is kept in `meanings.json`.
-- **Looking things up** (`lookups.py`): the time and date, sums and timers on the robot; the weather from [Open-Meteo](https://open-meteo.com/en/terms) (free, no key, not for commercial use) and facts from Wikipedia. The answer is said as it was found, without the language model, and is never a lesson. A question with "you", "my", "this" or the name of somebody he knows is not sent. The town and a switch for the internet part are under Settings, *Looking things up*. If nothing fits, the local model answers as before.
+- **Looking things up** (`lookups.py`): the time and date, sums and timers on the robot; the weather from [Open-Meteo](https://open-meteo.com/en/terms) (free, no key, not for commercial use) and facts from Wikipedia. The answer is said as it was found, without the language model, and is never a lesson. A question with "you", "my", "this" or the name of somebody he knows is not sent, and neither is one that is clearly for his camera ("what color is the door", "what is on the table") or a request to draw. Start with "look up" to send it anyway. The town and a switch for the internet part are under Settings, *Looking things up*. If nothing fits, the local model answers as before.
 - **Not supported:** distances, angles and conditions other than seeing something. He says so and does not move.
 - **Your own commands:** at the end of the list. A phrase that stands for driving, arm and speed commands. It can't replace a built-in one or contain a word for stopping. Kept in `commands.json`.
 - While he is thinking, *Cancel* and *Edit* under a message, "never mind" or "no, I meant turn left" take it back.
@@ -238,12 +238,13 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 
 ## Learning
 
-**He never trains on his own guesses.** What he trains on was said, rated or typed by a person, given by an API you asked, or found on the web with a caption that names it. The router (which chooses the index for a message) learns from its corrections, answers rated Good and `training_sets_data/router.json`.
+**He never trains on his own guesses.** What he trains on was said, rated or typed by a person, given by an API you asked, or found on the web with a caption that names it. The router (which chooses the index for a message) learns from what a person taught it, answers rated Good and `training_sets_data/router.json`.
 
 **Weight indices** (`weight_index.py`, `experts.py`): small sets of trained weights (LoRA) beside the local model, one for each skill. The Training tab lists them with weights, lessons, hours and tests.
 
 - *Add an index*: name, what it is for, things you would say, and whether he has to look at something. *Add a lesson*: a question and its right answer, with a picture if it needs one. Until there are weights he goes by the lessons as examples.
 - *Reset* sets the weights aside, he learns again from the same lessons. *Delete* takes the lessons as well, and the index itself unless the software needs it. Files stay on the SSD, renamed to end in `.off`.
+- **Who answers:** a drawing request, a question about the picture and a sentence you gave an index go by fixed rules. For the rest the trained router chooses, once it got at least 3 in 4 right on questions it never trained on; until then word rules do. No index is made from a message. Topics he made that way earlier get no messages unless they have weights or 3 lessons; the Training tab lists the others with a button to delete them.
 - Once an hour, while idle, similar indices that he made by himself are merged, and those unused for 14 days with next to nothing in them are put away (`AGENT_INDEX_PRUNE_DAYS`).
 - One lesson in eight is never trained on, except what a person or an API taught him. The trainer stops when those get worse. A training that did harm is refused, and the next one is gentler or gets more room.
 - **First learn, then judge:** 100 hours (adjustable; the router 1) before any training can be thrown out. Driving is kept until he has once done better than guessing.
@@ -264,7 +265,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 - **The web** (`idle_learning.py`, `web_trainer.py`): he guesses what he sees, looks that name up at Wikipedia, Wikimedia and DuckDuckGo, and trains on pictures whose own caption says it. His own picture is not sent or used. Kept only if he does better on pictures that were held out.
 - **Better ways to train** (`methods.py`), once a day: the same lessons learned in up to three ways. A clear winner after at least 3 trials is used from then on, and undone if the exam gets worse.
 
-**Good and Bad:** Good makes a lesson of an answer, Bad takes it out. Under a bad one: type the right answer, *Correct this answer (API)* for one right answer, or *Make a training set (API)* for several lessons to train on next.
+**Good and Bad:** Good makes a lesson of an answer, Bad takes it out. Under a bad one: type the right answer, *Correct this answer (API)* for one right answer, or *Make a training set (API)* for several lessons to train on next. The right answer takes the place of the wrong one in the chat, also for the model, with what he said first below it. The lesson goes to the skill that answers that question now. *Train now* under a corrected answer, or one rated Good, trains on it before everything else that waits, *Queue for training* after it (`practice.py`). What runs is finished first, and he doesn't train while he drives. The chat then says whether the new weights were kept. He reads only the last two exchanges of a chat, without failed answers and those rated Bad. *Topic* beside the right answer says where it goes; the one that fits is picked already, and the question goes there from then on. *Delete this topic* under a message that he once made a topic of moves your ratings and right answers to where they belong.
 
 **Pictures from his camera** (`camera_set.py`): up to 30 pictures while you move him around; the API you chose describes them and checks each description, and every fifth is only for testing. *Photos to review* are things he wasn't sure about; what you say teaches the detector, too (`custom_classes.py`).
 
@@ -272,7 +273,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 
 **The trainer** (`lora/tx1_lora_train.cpp`, `lora_trainer.py`) runs on the CPU, trains the top 8 layers, and remembers what the lower ones make of each lesson in `training/frozen` (up to 3 GB). After an update that changes it, tick *Trainer (rebuild)*.
 
-What he knows about himself is `training_sets_data/about_twisty.json`; raise `VERSION` in `training_sets.py` after changing it.
+What he knows about himself is `training_sets_data/about_twisty.json`; raise `VERSION` in `training_sets.py` after changing it. Small talk (greetings, goodbyes, thanks, jokes, passing remarks) is `small_talk.json`, with `SMALL_VERSION`: he answers the usual ones at once, for others the closest ones are his examples, and a correction counts at once.
 
 ## Learning to drive
 

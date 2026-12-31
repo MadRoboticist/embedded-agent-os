@@ -58,6 +58,9 @@ weight_index.log_example("vision_scene", {"type": "good", "prompt": "what do you
 weight_index.log_example("cnc_machining", {"type": "good", "prompt": "feed rate for aluminum", "response": "..."})
 weight_index.log_example("cnc_machining", {"type": "good", "prompt": "spindle speed tips", "response": "..."})
 weight_index.log_example("electronics", {"type": "good", "prompt": "which resistor is burnt", "response": "..."})
+for i in ("cnc_machining", "electronics"):      # enough lessons to answer anything
+    for q in ("first", "second"):
+        weight_index.log_example(i, {"type": "good", "prompt": "%s thing about %s" % (q, i), "response": "..."})
 weight_index.log_example("robot_control", {"type": "good", "prompt": "move arm left", "response": "...",
                                            "image_path": "x.jpg"})
 
@@ -115,7 +118,7 @@ need, why = agent_router.router_needs_idle_training()
 check("(b) >=2 new logged routes -> due", need and why == "new_routes", why)
 agent_router.mark_router_examples_trained()
 
-weight_index.create_index("woodworking", auto_created=True)
+weight_index.create_index("woodworking", auto_created=False)
 need, why = agent_router.router_needs_idle_training()
 check("(c) catalog changed -> due", need and why == "catalog_changed", why)
 
@@ -154,7 +157,7 @@ need, why = agent_router.router_needs_idle_training()
 check("no loop after training: nothing changed", not need, why)
 
 # failure cooldown
-weight_index.create_index("plumbing", auto_created=True)
+weight_index.create_index("plumbing", auto_created=False)
 need, why = agent_router.router_needs_idle_training()
 check("new index makes router due again", need, why)
 
@@ -188,7 +191,7 @@ check("examples left over from a failed run do not repeat it at once", not need 
 orig_tok = lora_trainer.tokenize
 lora_trainer.tokenize = lambda text, base_url=None, timeout=30: [text[i:i + 4] for i in range(0, len(text), 4)]
 for i in range(25):
-    weight_index.create_index("hobby%d" % i, description="questions about hobby number %d and everything around it" % i, auto_created=True)
+    weight_index.create_index("hobby%d" % i, description="questions about hobby number %d and everything around it" % i, auto_created=False)
 lines = agent_router.catalog_lines()
 many = [{"prompt": "tell me about %s" % iid, "reply": json.dumps({"index": iid, "use_vision": False}), "target_index": iid} for iid, _l in lines]
 got = lora_trainer.build_samples("router", many, max_tokens=lora_trainer.train_max_tokens("router"))

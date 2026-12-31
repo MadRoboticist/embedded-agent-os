@@ -483,6 +483,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lessons":
             self._json(practice.status())
             return
+        if path == "/api/topics":
+            q = parse_qs(self.path.partition("?")[2])
+            self._json(experts.topics(q.get("prompt", [""])[0][:2000], q.get("index", [None])[0]))
+            return
         if path == "/api/api_use":
             self._json({"ok": True, "sent": api_use.recent()})
             return
@@ -712,6 +716,11 @@ class Handler(BaseHTTPRequestHandler):
             label = unquote(path[len("/api/custom-classes/"):-len("/enrich")]).strip("/")
             self._json(*custom_class_enrich(label, data))
             return
+        if path == "/api/topics/delete":
+            # Another web site open in the same browser can send a form here, but not this type.
+            ok = "application/json" in (self.headers.get("Content-Type") or "")
+            self._json(experts.delete_topic(data.get("id"), data.get("to") or None) if ok else {"ok": False, "error": "JSON only"})
+            return
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
@@ -719,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
             return
         if path == "/api/train/experts":
-            self._json(experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
+            self._json(experts.tidy(data.get("ids")) if data.get("do") == "tidy" else experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
             return
         if path == "/api/train/exam":
             job = exam.start(idle=False)
@@ -735,6 +744,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(lora_trainer.move_job(job, data.get("before")) if data.get("action") == "move" else lora_trainer.remove_job(job)
                        if data.get("action") == "remove" else {"ok": False, "error": "action must be move or remove"})
+            return
+        if path == "/api/train/lesson":
+            self._json(practice.train_lesson(data.get("conversation_id") or conversation_store.active_id(), str(data.get("message_id") or ""), bool(data.get("now"))))
             return
         if path == "/api/train/pause":
             self._json(lora_trainer.pause_training() if data.get("on") else lora_trainer.resume_training())
@@ -922,7 +934,7 @@ class Handler(BaseHTTPRequestHandler):
         if not text.strip() or not (lora_trainer.RELOADING[0] or weight_index.llama_state(agent_router.LLAMA_URL, 1) == "loading"):
             return None
         if agent_router.explicit_external_provider(text, *[data.get(k) for k in ("ask_grok", "ask_claude", "ask_api", "provider")]) is not None \
-                or local_agent.detect_direct_command(text) or training_sets.known_answer(text):
+                or local_agent.detect_direct_command(text) or training_sets.known_index(text)[1]:
             return None
         return not_yet.answer("model")
 
@@ -986,7 +998,7 @@ class Handler(BaseHTTPRequestHandler):
             reply, how = _sensors(), "his sensors"
         looked = False
         if reply is None and not api:
-            reply, how = lookups.chat(text)
+            reply, how = lookups.chat(text, facts=not agent_router.no_fact(text))
             looked = reply is not None
             if looked and chat_turns.current() is not None:
                 chat_turns.current().commit()
@@ -1241,6 +1253,8 @@ class Handler(BaseHTTPRequestHandler):
             state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL)
             if state:
                 result = not_yet.result(not_yet.answer("model") if state == "loading" else not_yet.NOT_RUNNING)
+            elif str(result.get("reply") or "").startswith(conversation_store.MODEL_ERROR):
+                result["no_answer"] = True      # shown, but neither read by the model later nor used for training
         if not result.get("reply") and text.strip():        # else the question would vanish from the chat
             print("[chat] no answer to %r: %s" % (text[:200], result.get("error") or "empty"))
             result.update(no_answer=True, reply="That didn't work: %s" % str(result["error"])[:300] if result.get("error") else not_yet.NOTHING)
@@ -1446,6 +1460,15 @@ class Handler(BaseHTTPRequestHandler):
             rec["message_id"] = str(data["message_id"])
         if kind in ("good", "bad"):
             rec["rating"] = kind
+        moved = False
+        if kind == "correction" and not self._no_training(data):
+            chosen = str(data.get("topic") or "")
+            if chosen and chosen not in [t["id"] for t in experts.topics()["topics"]]:
+                self._json({"saved": False, "error": "That topic is gone. Choose another one."}, 400)
+                return
+            was = index_id
+            index_id, moved = (chosen, chosen != was) if chosen else _where_it_belongs(rec["prompt"], index_id)
+            entry = weight_index.get_index(index_id)
         if kind == "bad":
             rec["bad_reply"] = rec["response"]
             if index_id == "robot_control":
@@ -1467,12 +1490,17 @@ class Handler(BaseHTTPRequestHandler):
                 if before:
                     rec["image_path"] = before[-1]
         path = None if skip else weight_index.record_example(index_id, rec)
-        if not skip and kind in ("good", "correction") and rec["prompt"].strip() and index_id != "router":
+        if not skip and kind == "correction" and chosen:
+            try:
+                _choose_topic(rec, index_id, entry)
+            except Exception as e:
+                print("[feedback] %s" % e)
+        if not skip and kind == "good" and rec["prompt"].strip() and index_id != "router":
             try:
                 agent_router.record_routing_example(
                     rec["prompt"], index_id,
                     index_id in ("vision_scene", "vision_overlay") or "camera" in (entry.get("tools") or []) if entry else False,
-                    source="correction:feedback" if kind == "correction" else "feedback")
+                    source="feedback")
             except Exception:
                 pass
         out = {"saved": True, "index": index_id, "path": path}
@@ -1480,6 +1508,8 @@ class Handler(BaseHTTPRequestHandler):
             out["note"] = "This message is not used for training."
         elif kind != "bad":
             out["note"] = "The picture of this answer is gone, so he can't learn from it." if visual and not rec.get("image_path") else "He practices it when he is idle."
+            if moved:
+                out["note"] = "Saved under %s, which answers this from now on. " % index_id + out["note"]
         if kind == "good" and not skip:
             try:
                 job = lora_trainer.maybe_auto_train(index_id)
@@ -1495,9 +1525,18 @@ class Handler(BaseHTTPRequestHandler):
                     rec["response"], rec["prompt"])
                 if msg is not None and msg.get("role") == "assistant":
                     conv, msg = conversation_store.rate_message(conv["id"], msg["id"], kind, path)
+                    _history_changed(conv)
                     out["conversation_id"] = conv["id"]
                     out["conversation_version"] = conv["version"]
                     out["message_id"] = msg["id"]
+            except Exception as e:
+                out["conversation_save_error"] = str(e)
+        else:
+            try:
+                conv, msg = conversation_store.find_assistant_message(data.get("conversation_id") or None, data.get("message_id") or None, rec["response"], rec["prompt"])
+                if msg is not None:
+                    conv, msg = conversation_store.correct_message(conv["id"], msg["id"], rec["correction"], "you")
+                    _history_changed(conv)
             except Exception as e:
                 out["conversation_save_error"] = str(e)
         self._json(out)
@@ -1527,10 +1566,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "mode": mode, "provider": provider,
                         "error": "This message is excluded from training."})
             return
-        index_id = data.get("index") or None
+        index_id, chosen_topic = data.get("index") or None, str(data.get("topic") or "")
+        if chosen_topic in [t["id"] for t in experts.topics()["topics"]]:       # the lessons go where the page says, not to the one that got it wrong
+            index_id = chosen_topic
+        about = weight_index.get_index(index_id) if index_id else None
         dets = VISION.get_latest_detections() if VISION else None
         img = frame_of(data.get("message_id"))
-        if img:
+        if about and not agent_router._index_is_visual(about, prompt):
+            img = dets = None       # not about what he sees: a picture costs money, and the answer would tell of it
+        elif img:
             dets = None      # it is what he was looking at, not what is in front of him now
         elif data.get("message_id"):
             dets = None      # never the picture of now for an answer about another one: he would learn something false
@@ -1577,15 +1621,11 @@ class Handler(BaseHTTPRequestHandler):
             result = {"ok": False, "mode": mode, "provider": provider, "error": "Fix failed: %s" % e}
         if result.get("ok") and mode == "output" and result.get("overlays"):
             set_overlays(result["overlays"])
-        if result.get("ok") and mode == "output" and result.get("reply"):
-            with HISTORY_LOCK:
-                HISTORY.append({"role": "assistant", "text": result["reply"], "index": result.get("index"), "ts": time.time()})
-                if len(HISTORY) > HISTORY_MAX:
-                    del HISTORY[:-HISTORY_MAX]
         if skip:
             agent_router.exclude_from_training(prompt, bad_reply, skip.get("ts") or 0)
         try:
             _record_fix(data, mode, provider, result)
+            _history_changed(conversation_store.get(result.get("conversation_id")))
         except Exception as e:
             if isinstance(result, dict):
                 result["conversation_save_error"] = str(e)
@@ -1902,6 +1942,46 @@ def _load_history_from_store(conv=None):
     return conv
 
 
+def _where_it_belongs(question, index_id):
+    """(index, whether it is another one): the skill that answers this question now. A right answer taught to the one that wrongly
+    got it ("What color is an apple" went to the camera) would never be used."""
+    try:
+        if agent_router.is_followup(question) or index_id == "robot_control":
+            return index_id, False
+        now = agent_router.decide(question, agent_router.route(question))["index"]
+        if weight_index.get_index(now) and now not in (index_id, "robot_control", "vision_overlay"):
+            return now, True
+    except Exception as e:
+        print("[feedback] %s" % e)
+    return index_id, False
+
+
+def _choose_topic(rec, index_id, entry):
+    """A person said where this right answer goes. The question goes there as well from now on, and an earlier right answer to it that is
+    somewhere else doesn't count any more."""
+    q = rec["prompt"]
+    if agent_router.is_followup(q) or not q.strip():
+        return
+    agent_router.record_routing_example(q, index_id, "camera" in (entry.get("tools") or []), source=agent_router.CHOSEN)
+    same = agent_router.normalize_route_text(q)
+    for e in weight_index.list_indices():
+        if e["id"] == index_id or e["id"] == "router":
+            continue
+        with weight_index._LOCK:
+            rows, n = weight_index.load_examples(e["id"], excluded=True), 0
+            for r in rows:
+                if r.get("type") == "correction" and not r.get("excluded") and agent_router.normalize_route_text(r.get("prompt")) == same:
+                    r["excluded"], n = True, n + 1
+            if n:
+                weight_index.rewrite_examples(e["id"], rows)
+
+
+def _history_changed(conv):
+    """After a reply of this chat was rated or corrected."""
+    if conv and conv.get("id") == conversation_store.active_id():
+        _load_history_from_store(conv)
+
+
 def _restore_overlays_for(conv):
     """Show the overlays from the conversation's last drawing reply."""
     last = None
@@ -1946,10 +2026,15 @@ def _record_fix(data, mode, provider, result):
         return
     if target is not None:
         note = ("Fixed output from %s" if mode == "output" else "Model fix from %s applied") % label
-        conv, target = conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
+        if mode == "output" and result.get("reply"):
+            conv, target = conversation_store.correct_message(conv_id, target["id"], result["reply"], label)
+            conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
+            result["in_place"] = True
+        else:
+            conv, target = conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
     if mode == "output" and result.get("reply"):
         meta = conversation_store.assistant_meta(result)
-        meta.update({"kind": "fix", "fix_mode": "output", "fix_provider": provider})
+        meta.update({"kind": "fix", "fix_mode": "output", "fix_provider": provider, "in_place": target is not None})
         conv, msg = conversation_store.append_assistant(conv_id, result["reply"], meta)
         if msg is not None:
             result["assistant_message_id"] = msg["id"]
@@ -2153,6 +2238,7 @@ def status():
     except Exception:
         pass
     out.update(review_queue.status_fields())
+    out["chat_training"] = practice.waiting()
     try:
         out.update(custom_classes.status_fields())
     except Exception:

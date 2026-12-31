@@ -31,6 +31,8 @@ ASSISTANT_META_KEYS = ("seconds",
     "kind", "fix_mode", "fix_provider", "fix_note", "no_answer",
 )
 
+MODEL_ERROR = "Local model error: "
+
 LOCK = threading.RLock()
 
 
@@ -472,8 +474,35 @@ def rate_message(conv_id, message_id, rating, feedback_id=None):
     return update_message(conv_id, message_id, fields)
 
 
+def correct_message(conv_id, message_id, text, by):
+    """The right answer to a reply. The model reads it in place of the wrong one from now on, also where he said the same
+    to the same question before. by: "you", or the name of the API. Returns (conv, message)."""
+    with LOCK:
+        conv = _load(conv_id) if conv_id else ensure_active()
+        asked, turns, target = "", [], None
+        for m in (conv or {}).get("messages") or []:
+            if m.get("role") == "user":
+                asked = " ".join(str(m.get("content") or "").lower().split()).rstrip("?.! ")
+            elif m.get("role") == "assistant":
+                turns.append((asked, str(m.get("content") or "").strip(), m))
+                target = turns[-1] if m.get("id") == message_id else target
+        if target is None:
+            return conv, None
+        for t in turns:
+            if t[:2] == target[:2] or target[2].get("in_place") and t[2].get("corrected") == target[1]:      # or it was put right by an API, wrongly
+                t[2].update(corrected=str(text).strip(), corrected_by=by, trained=None)
+        _save(conv)
+        return conv, target[2]
+
+
+def _useless(m):
+    """A reply that the model shall not read: none at all, an error, or one that was rated Bad and has no right answer yet."""
+    return bool(m.get("no_answer") or str(m.get("content") or "").startswith(MODEL_ERROR) or m.get("rating") == "bad" and not m.get("corrected"))
+
+
 def history_for_model(conv_id=None, max_turns=200):
-    """[{"role", "content", "text", "index", "ts"}] for agent_router / pack_history()."""
+    """[{"role", "content", "text", "index", "ts"}] for agent_router / pack_history(). Without questions that got no useful
+    answer, and with what a person or an API put right in place of what he said."""
     with LOCK:
         conv = _load(str(conv_id)) if conv_id else ensure_active()
         if conv is None:
@@ -483,6 +512,14 @@ def history_for_model(conv_id=None, max_turns=200):
             if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
                 continue
             txt = str(m.get("content") or "")
+            if m["role"] == "assistant":
+                if _useless(m):
+                    if out and out[-1]["role"] == "user" and not m.get("no_answer"):
+                        out.pop()                   # its question
+                    continue
+                if m.get("kind") == "fix" and (m.get("fix_mode") != "output" or m.get("in_place")):
+                    continue                        # news about his training, or the right answer that stands in the place of the wrong one
+                txt = str(m.get("corrected") or txt)
             if not txt.strip() or m.get("no_answer"):
                 continue
             out.append({"role": m["role"], "content": txt, "text": txt,
