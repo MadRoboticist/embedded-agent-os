@@ -883,7 +883,7 @@ class Handler(BaseHTTPRequestHandler):
         if not text.strip() or not (lora_trainer.RELOADING[0] or weight_index.llama_state(agent_router.LLAMA_URL, 1) == "loading"):
             return None
         if agent_router.explicit_external_provider(text, *[data.get(k) for k in ("ask_grok", "ask_claude", "ask_api", "provider")]) is not None \
-                or local_agent.detect_direct_command(text) or training_sets.known_answer(text):
+                or local_agent.detect_direct_command(text) or training_sets.known_index(text)[1]:
             return None
         return not_yet.answer("model")
 

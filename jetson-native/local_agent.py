@@ -482,9 +482,9 @@ def _handle_local_chat_core(text, index_override=None, detections=None, history=
                 "error": None if tres.get("ok") else tres.get("error"),
             }
 
-    known = training_sets.known_answer(clean) if index_override in (None, "", training_sets.ABOUT) else None
-    if known:
-        return {"reply": known, "raw_reply": known, "overlays": [], "source": "local", "index": training_sets.ABOUT, "route_method": "known_answer", "error": None}
+    known_in, known = training_sets.known_index(clean) if index_override in (None, "", training_sets.ABOUT, training_sets.SMALL) else (None, None)
+    if known and index_override in (None, "", known_in):
+        return {"reply": known, "raw_reply": known, "overlays": [], "source": "local", "index": known_in, "route_method": "known_answer", "error": None}
 
     # 1b. On-demand TensorRT for overlay / locate / count questions only.
     trt_info = None

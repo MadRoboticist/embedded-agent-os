@@ -57,6 +57,18 @@ STARTER_INDICES = [
         "scale": 1.0,
     },
     {
+        "id": "small_talk",
+        "name": "small_talk",
+        "description": "Small talk: greetings, goodbyes, thanks, jokes, praise and passing remarks.",
+        "path": "",
+        "system_prompt": (
+            "You are Twisty, a friendly robot. Somebody says something in passing. "
+            "Reply in one short, friendly sentence."
+        ),
+        "tools": [],
+        "scale": 1.0,
+    },
+    {
         "id": "vision_scene",
         "name": "vision_scene",
         "description": "Questions about what the camera sees: objects, people, tools, parts, text, or the scene.",
@@ -791,7 +803,7 @@ if __name__ == "__main__":
 
 # ------------------------------------------------------------------ router index + index hygiene
 
-PROTECTED_INDICES = set(["general", "vision_scene", "vision_overlay", "robot_control", "router", "driving"])
+PROTECTED_INDICES = set(["general", "small_talk", "vision_scene", "vision_overlay", "robot_control", "router", "driving"])
 UNROUTED = ("router", "driving")     # never picked to answer a chat message
 
 ROUTER_INDEX_SPEC = {
