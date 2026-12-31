@@ -262,7 +262,7 @@ def train_router(job, reason):
         done()
         return {"ok": True, "index": "router", "text": "Choosing the right skill: all %d questions right already, so nothing was trained." % len(learn)}
     keep = [p for p, r in zip(learn, known) if r]
-    random.shuffle(keep)
+    lora_trainer.dice(job).shuffle(keep)
     keep.sort(key=lambda p, seen={}: seen.setdefault(p.get("target_index"), []).append(1) or len(seen[p.get("target_index")]))      # of every skill some
     batch = wrong[:WRONG]
     held = keep[:RIGHT]

@@ -52,6 +52,7 @@ import zlib
 
 import camera_set
 import lora_trainer
+import motion_priority
 import robot_language
 import trt_detector
 import weight_index
@@ -76,6 +77,7 @@ WAYS = ("drive forward", "drive forward bearing right", "turn right", "drive bac
 STRAIGHT, TURNING = 12, 55      # degrees off straight: less is straight, more is turning on the spot
 TEST_EVERY, TESTS = 4, 24       # one drive in four is for testing, and the moments asked about
 PERIOD_S = 0.2
+SOME = 15                       # rows that tell whether the pictures come often enough
 TAIL_S = 2.0             # keep recording this long after the last movement, to capture stops
 MAX_SESSION_S = 600.0
 PAUSE_S = 300.0          # a longer pause than this begins a new session
@@ -397,6 +399,7 @@ class DriveRecorder(object):
         self._checked = 0.0
         self._first = None          # the drives of a job that was interrupted: they go first
         self._busy = ()             # drives being trained on now
+        self._slow = False          # training makes this drive's pictures come late
         self._recent = collections.deque(maxlen=75)     # the last rows, with their pictures
         self._suggesting = threading.Event()
         self._goals_lock = threading.Lock()
@@ -612,8 +615,23 @@ class DriveRecorder(object):
             self._write(*self._recent[-1])
         self._log.flush()
         self._moving += moving
+        self._make_room()
         if self._count % 5 == 0:
             self._watch_view(now)
+
+    def _make_room(self):
+        """Training goes on while the joystick or the Xbox drives him, but the recording comes first: the trainer gets what is left of the
+        processor, and waits until the drive is over if the pictures come too slowly all the same."""
+        if self._count % SOME == 0:
+            lora_trainer.yield_running_trainer_to_user()
+        last = list(self._recent)[-SOME - 1:]
+        if not self._slow and len(last) > SOME and self._count > SOME and lora_trainer.trains_now():
+            new = sum(1 for a, b in zip(last, last[1:]) if b[1] and b[1] != a[1])       # the same one twice: the camera is late
+            if new / max(0.1, last[-1][0]["at"] - last[0][0]["at"]) < 0.75 / PERIOD_S:
+                self._slow = True
+                print("[record] %d new pictures in %.1f s, so training waits" % (new, last[-1][0]["at"] - last[0][0]["at"]))
+        if self._slow:
+            motion_priority.note_use()
 
     def _feel(self, row):
         """Add how he pulls to one side by himself, and how far the cameras saw him move and turn since the last row."""
@@ -690,6 +708,7 @@ class DriveRecorder(object):
         os.makedirs(path)
         self._log = open(os.path.join(path, "log.jsonl"), "w")
         self._path, self._began, self._count, self._moving = path, now, 0, 0
+        self._slow = False
         self.note = ""
         return True
 
@@ -1309,7 +1328,7 @@ class DriveRecorder(object):
             return {"ok": False, "error": "could not encode any camera frame: %s" % list(bad.values())[0]}
         # So that earlier drives are not forgotten: some of all he has learned, other ones each time, of every move
         old = [(p, p["reply"]) for p in lora_trainer.training_pairs(INDEX, limit=100000)]
-        random.shuffle(old)
+        lora_trainer.dice(job).shuffle(old)
         old = [p for p, _ in pick_lessons(old, MAX_LESSONS)]
         exam, verdict = self._exam(job, tests, old + new) if tests else None, {}
         began = time.time()
@@ -1551,7 +1570,6 @@ class DriveRecorder(object):
         """goals.py: beside everything else, and only while nobody drives. What was measured is kept, so it goes on where it stopped."""
         try:
             import goals
-            import motion_priority
             began = self._settings.get("reset")
             with self._lock:
                 tests = [p for p in self._paths() if self._state(p) == "test"]
@@ -1560,7 +1578,7 @@ class DriveRecorder(object):
             had = goals.kept()
             if self.goals is not None and had.get("stamp") == stamp:
                 return
-            model, res = goals.learn(paths, tests, lambda: self._quit.is_set() or self._path is not None or motion_priority.held(), 1.0)
+            model, res = goals.learn(paths, tests, lambda: self._quit.is_set() or self._path is not None or motion_priority.held() or lora_trainer.waits(), 1.0)
             if res is None:
                 self._goals_at = time.monotonic() + 60.0
                 return
