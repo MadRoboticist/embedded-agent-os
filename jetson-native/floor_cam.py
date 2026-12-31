@@ -165,15 +165,15 @@ class FloorCam(object):
 
     def _run(self):
         while not self._quit.wait(0.02):
-            began = self._clock()
+            began, used = self._clock(), time.clock_gettime(time.CLOCK_THREAD_CPUTIME_ID)
             try:
                 self.look()
             except Exception as e:
                 print("[floor camera] %r" % e)
                 self._quit.wait(1.0)
-            # At most a third of a core, however slow it is
-            took = self._clock() - began
-            self._quit.wait(max(2 * took, (FAST_S if self.busy() else SLOW_S) - took))
+            # At most a third of a core, however slow it is. Time that it only waited for its turn on a busy computer doesn't count
+            took, used = self._clock() - began, time.clock_gettime(time.CLOCK_THREAD_CPUTIME_ID) - used
+            self._quit.wait(max(2 * used, (FAST_S if self.busy() else SLOW_S) - took))
 
     def look(self):
         """One picture. True if it told something."""

@@ -7,6 +7,8 @@ He keeps APART from them, or what he was told ("follow me at 8 feet"), measured 
   - nobody whom he sees is closer than NEAR_M ahead of him, and nothing else closer than THING_M: with more he would get around no corner in a
     hall. He slows down before either. And no part of him comes too close to anything in a turn (drive_to._close_call)
   - around a corner the way that they walked counts as the distance, so that he gets there before he loses sight of them. LEAST always stays
+  - when nothing measures how far he goes, he goes straight to them by each new picture, and only with a floor camera that sees what is ahead
+  - without a fresh picture of the floor ahead (floor_cam.py) he doesn't go forward
   - he never backs up to keep his distance
   - out of sight he turns once toward the side where they went, and then waits. He never drives on to look for somebody
   - only speed setting 0, about a foot a second at most. If they get far ahead he asks them to wait
@@ -37,6 +39,7 @@ FIRST_TURN = 0.7            # more than this aside he turns before he goes
 AHEAD_M = 0.7               # he aims at a place of theirs so far ahead
 SLOWEST = 0.45              # of the stick: with less his brake takes very long
 START, TURN = 0.5, 0.7        # of the stick from a stop, going and turning: they walk on while his brake opens, see simulator.opens_s
+OPEN_S = 1.0                # sooner after a push begins his shaking isn't rolling
 SEARCH = 1.3                # radians
 SEARCH_S = 12.0
 GHOST_M, GHOST_S, GHOSTS_S = 0.45, 1.5, 300.0
@@ -70,9 +73,9 @@ class Chase(drive_to.DriveTo):
         self.walks = self.faces = self.lost = False
         self.takes, self.fresh = 0.3, SEEN_S            # from one look at a picture to the next; how old it may be
         self.gap = 0.0                  # straight to them
-        self.at, self.turns_to, self.hold, self.doing = None, None, None, None
+        self.at, self.turns_to, self.hold, self.shut, self.doing = None, None, None, None, None
         self.going, self.turning = pid.Speed(), pid.Speed()
-        self.rolled_at, self.pushed, self.late, self.blind, self.told_at = None, None, None, 0.0, 0.0
+        self.rolled_at, self.pushed, self.late, self.blind, self.told_at, self.unmeasured = None, None, None, 0.0, 0.0, False
         self.moved_at = self.line = self.began = self._clock()
         self.rounds, self.gave, self._seen, self.waits = 0, (0.0, 0.0, 0), None, ""
 
@@ -166,6 +169,16 @@ class Chase(drive_to.DriveTo):
                 out.append(p)
         return out
 
+    def _floor_seen(self):
+        cam = self.world().floor_cam
+        return cam is not None and cam.on() and not self._shut()
+
+    def _crept(self, now, got):
+        """How much nearer than he believes they may be by now, while nothing measures how far he goes."""
+        if not self.unmeasured or got is None:
+            return 0.0
+        return self.gave[0] * simulator.pace(0) * simulator.size("speed") * min(LATEST_S, max(0.0, now - got["last"]))
+
     def _note(self, now, odo):
         """Where everybody is, from the newest picture."""
         got = self.who().now if self.who() is not None else None
@@ -219,7 +232,9 @@ class Chase(drive_to.DriveTo):
             return 0.0, 0.0
         p = got["place"]
         r, f = stitch.sub(odo, (p[0], p[1], 0.0))[:2]
-        off, gap = math.atan2(r, f), math.hypot(r, f) - front
+        off, gap = math.atan2(r, f), math.hypot(r, f) - front - self._crept(now, got)
+        if self.unmeasured:
+            self.trail = []                         # where that was from here he can't tell: straight to them
         if now - got["last"] > self.fresh:
             self.walks = self.faces = False
             return 0.0, self._search(now, odo, got, turn)
@@ -317,9 +332,13 @@ class Chase(drive_to.DriveTo):
             self.moved_at = self.rolled_at = now
         elif self.rolled_at is not None and now - self.rolled_at > 1.5:
             self.rolled_at = None
+        # Nothing measures how far he goes, which is often so on bare concrete. Then he goes by what he sees of them and of the floor
+        self.unmeasured = rolls is None and self.gave[0] > 0
+        if self.unmeasured and self._floor_seen() and w.felt is not None and w.felt.rolls() and now - self.pushed > OPEN_S:
+            self.moved_at = self.rolled_at = now                        # he shakes as he does on his wheels
         if rolls:
             self.blind = 0.0
-        elif self.gave[0] and self.pushed is not None and now - self.pushed > drive_to.OPENS_S and rolls is None:
+        elif self.gave[0] and self.pushed is not None and now - self.pushed > drive_to.OPENS_S and rolls is None and not self._floor_seen():
             self.blind += abs(self.gave[0]) * top * min(0.3, now - self.told_at)
         self.told_at = now
         if self.blind > drive_to.BLIND_M:
@@ -334,9 +353,17 @@ class Chase(drive_to.DriveTo):
         clear = min(self._stands(False, some) - THING_M, self._stands(False, people) - NEAR_M)          # so far he may go on
         if people:
             some = stitch.np.concatenate([some.reshape(-1, 3), stitch.np.array(people, float)])
+        clear -= self._crept(now, got)
         old = drive_to.STOP_S + max(0.0, now - seen["at"] - drive_to.LOOK_S)
         held = None
-        if forward:
+        if forward and self._shut():
+            forward = side = 0.0
+            self.waits = "I can't see the floor in front of me, so I wait."
+            self.shut = self.shut or now
+            if now - self.shut > drive_to.GONE_S:
+                self._once("floor", "I can't see the floor in front of me, so I can't come along. " + (w.floor_cam.note or "My floor camera gives no picture."), now)
+        elif forward:
+            self.shut = None
             if clear <= 0:
                 forward, held = 0.0, "ahead of me"
                 if abs(side) < drive_to.TURNS:

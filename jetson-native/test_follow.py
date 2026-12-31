@@ -61,8 +61,10 @@ class Walker(object):
 class Room(object):
     """All that is made up. walls: [(x0, y0, x1, y1)], boxes that stand there."""
 
-    def __init__(self, people, walls=(), seed=0, late=0.35, every=0.35, sense=0.0):
+    def __init__(self, people, walls=(), seed=0, late=0.35, every=0.35, sense=0.0, floor=False, deep=True, frozen=False):
         self.t, self.people, self.walls, self.rnd = 0.0, people, walls, np.random.RandomState(seed)
+        self.floor, self.deep, self.floor_at, self.frozen = floor, deep, 1000.0, frozen       # frozen: nothing measures how far he goes
+        self.floor_cam = types.SimpleNamespace(on=lambda: self.floor, age=lambda: 1000.0 + self.t - self.floor_at, note="", nearest=None)
         self.sense, self.queue = sense, []              # so many seconds late is what the depth camera measured
         self.x = self.y = self.h = self.v = self.w = 0.0
         self.told, self.until, self.rest, self.pushed, self.late, self.every = (0, 0), 0.0, 9.0, 0.0, late, every
@@ -78,8 +80,10 @@ class Room(object):
         self.c = follow.Chase(lambda: self, lambda: self, lambda: self.f, self.says.append, clock=clock)
         self.c._begin = lambda token: None                      # its threads are run by go()
         self.f.driver = self.c
-        self.watch = types.SimpleNamespace(rolls=lambda: None if self.blindfold else abs(self.v) > 0.04, words=lambda: "", seen={}, sign=1)
+        self.watch = types.SimpleNamespace(rolls=lambda: None if self.blindfold or self.frozen else abs(self.v) > 0.04, words=lambda: "", seen={}, sign=1)
         self.now = {"at": clock(), "odo": self.odo}
+        if frozen:
+            self.felt = types.SimpleNamespace(rolls=lambda: abs(self.v) + abs(self.w) > 0.04)
 
     # the wheelbase
     def why_blocked(self):
@@ -147,8 +151,23 @@ class Room(object):
     def _laser(self):
         return [(r, f) for r, f, hit in self._places(math.pi, 6.0) if hit and abs(math.atan2(r, f)) > 0.8]       # his own body hides what is ahead
 
+    def _look_down(self):
+        """The floor camera, for near.py: where something meets the floor, from 0.25 to 2.5 m ahead of his front, 0.3 s ago."""
+        front, spots, bare = simulator.shape()[0], [], []
+        for r, f, hit in self._places(0.5, 5.0):
+            far = math.hypot(r, f)
+            for k in np.arange(0.1, 1.0, 0.03):
+                if front + 0.25 < f * k < front + 2.5 and k * far < far - 0.05:
+                    bare.append((r * k, f * k))
+            if hit and f < front + 2.5:
+                spots.append((r, max(f, front + 0.19), 0.05))
+        self.near.saw(spots, bare, abs(self.v) + abs(self.w) < 0.01)
+        self.floor_at = 1000.0 + self.t
+
     def _measure(self):
         """The depth camera, for near.py."""
+        if not self.deep:
+            return
         self.queue.append((self.t + self.sense, self._places(0.55, 4.5), self.odo))
         while self.queue and self.queue[0][0] <= self.t:
             _, got, then = self.queue.pop(0)
@@ -174,9 +193,10 @@ class Room(object):
         self.v += (ahead * 0.2 * simulator.size("speed") * 0.92 - self.v) * k
         self.w += (side * 0.2 * math.radians(simulator.size("turn")) * 0.95 + 0.03 * self.v - self.w) * k
         self.x, self.y, self.h = stitch.add((self.x, self.y, self.h), (0.0, self.v * dt, self.w * dt))
-        self.near.moved(0.0, self.v * dt, self.w * dt)
-        self.steering.way, self.steering.turn = self.steering.way + self.v * dt, self.steering.turn + self.w * dt
-        self.odo = self.x, self.y, self.h
+        way = 0.0 if self.frozen else self.v * dt
+        self.near.moved(0.0, way, self.w * dt)
+        self.steering.way, self.steering.turn = self.steering.way + way, self.steering.turn + self.w * dt
+        self.odo = stitch.add(self.odo, (0.0, way, self.w * dt))
         self.now = {"at": 1000 + self.t, "odo": self.odo}
 
     def gap(self, q):
@@ -194,6 +214,8 @@ class Room(object):
                 self.f.tick()
             if rounds % 8 == 0:
                 self._measure()
+            if self.floor and rounds % 10 == 0:
+                self._look_down()
             if self.c.state and rounds % 6 == 0:
                 self.c._look_once()
                 self.says += self.c._say
@@ -276,6 +298,26 @@ def steps_in(seed):
     return a.y - y, a.least, a.v
 
 
+def concrete(seed, frozen=False):
+    """Bare concrete: neither the depth camera nor the picture's changes tell anything of what is ahead, only his floor camera. The floor shows feet, too"""
+    a = Room([Walker([(0, 0, 2.2), (7, 0, 2.2), (27, 0, 7.2), (99, 0, 7.2)])], seed=seed, floor=True, deep=False, frozen=frozen).start()
+    a.go(40)
+    b = Room([Walker([(0, 0, 2.2), (7, 0, 2.2), (25, 0, 7.0), (99, 0, 7.0)])], [(-0.5, 2.9, 0.5, 3.3)], seed=seed, floor=True, deep=False, frozen=frozen).start()
+    b._hidden = lambda *k: False
+    b.go(25)
+    c = Room([Walker([(0, 0, 2.2), (12, 0, 2.2), (30, 0, 6.5), (99, 0, 6.5)]), Walker([(0, None, 0), (17.5, None, 0), (17.55, 1.5, 2.9), (19, 0.1, 2.9), (99, 0.1, 2.9)], BLUE)], seed=seed, floor=True, deep=False, frozen=frozen).start()
+    c.go(30)
+    if frozen:
+        d = Room([Walker([(0, 0, 2.2), (7, 0, 2.2), (20, 0, 4.6), (40, 3.0, 6.5), (99, 3.0, 6.5)])], seed=seed, floor=True, deep=False, frozen=True).start()
+        d.go(50)
+        return a.far(), a.least, a.says, 2.9 - b.y - simulator.shape()[0], b.touched, c.least, d.far(), d.says
+    return a.far(), a.least, a.says, 2.9 - b.y - simulator.shape()[0], b.touched, c.least
+
+
+def unmeasured(seed):
+    return concrete(seed, True)
+
+
 def slow(seed):
     a = Room([Walker([(0, 0, 2.2), (13, 0, 2.2), (38, 0, 6.0), (99, 0, 6.0)])], seed=seed, late=0.8, every=1.0).start()
     a.go(60)
@@ -334,6 +376,23 @@ if __name__ == "__main__":
     check("they walk around him: he turns to them where he stands", math.hypot(a.x, a.y) < 0.7 and abs(math.atan2(1.8 - a.x, 1.8 - a.y) - a.h) < 0.35, (a.x, a.y, a.h))
     got = many(steps_in)
     check("somebody steps in front of him while his eyes are 0.8 s late: he stands within 2.5 feet, and stays", max(g[0] for g in got) < 0.75 and min(g[1] for g in got) > FOOT and all(abs(g[2]) < 0.01 for g in got), got)
+    got = many(concrete, 8)
+    check("on bare concrete, by his floor camera: he comes along, and nobody's feet hold him up", all(1.15 < g[0] < 1.95 and not g[2] for g in got), [(round(g[0], 2), g[2]) for g in got])
+    check("he stops in front of a box there", all(0.3 < g[3] < 1.2 and not g[4] for g in got), [round(g[3], 2) for g in got])
+    check("and for somebody who steps in front of him", min(g[5] for g in got) > FOOT, [round(g[5], 2) for g in got])
+    got = many(unmeasured, 8)
+    check("and nothing measures how far he goes: he comes along by what he sees of them", all(1.0 < g[0] < 1.95 and not g[2] for g in got), [(round(g[0], 2), g[2]) for g in got])
+    check("also when they walk off to a side", all(1.0 < g[6] < 2.2 and not g[7] for g in got), [(round(g[6], 2), g[7]) for g in got])
+    check("he stops in front of a box then, too", all(0.25 < g[3] < 1.3 and not g[4] for g in got), [round(g[3], 2) for g in got])
+    check("and for somebody who steps in front of him then", min(g[5] for g in got) > FOOT, [round(g[5], 2) for g in got])
+    a = Room([Walker([(0, 0, 2.2), (7, 0, 2.2), (27, 0, 6.0), (99, 0, 6.0)])], floor=True).start()
+    a.go(5)
+    a._look_down, y = lambda: None, a.y
+    a.go(15)
+    check("no picture of the floor: he stands and says so", a.v < 0.01 and a.y - y < 0.9 and any("can't see the floor" in s for s in a.says) and a.f.on, (a.y - y, a.says))
+    del a._look_down
+    a.go(20)
+    check("it is back: he goes on", a.far() < 1.95, a.far())
     got = many(slow, 8)
     check("a busy computer that looks once a second and tells it 0.8 s late: he comes along all the same, in bits", all(g[0] < 2.2 and g[1] > 3 * FOOT and g[2] for g in got), got)
     a = Room([Walker([(0, 0, 2.2), (7, 0, 2.2), (12, 0, 7.0), (99, 0, 7.0)])], [(-0.5, 2.6, 0.5, 3.0)]).start()
