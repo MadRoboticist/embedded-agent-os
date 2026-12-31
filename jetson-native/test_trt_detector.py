@@ -392,6 +392,18 @@ box = local_agent.trt_zoom_box("zoom in on the mug", JPG)
 check("chat zoom uses matched TRT box", box and abs(box["x"] - 12.3) < 0.01 and box.get("label") == "cup", box)
 box = local_agent.trt_zoom_box("what is that?", JPG)
 check("what is that picks a TRT detection", box is not None and box.get("label") in ("laptop", "cup", "person"), box)
+real_detect, garage = trt_detector.detect_jpeg, [{"label": "chair", "conf": 0.95, "box": [72.0, 8.0, 26.0, 90.0]}]
+trt_detector.detect_jpeg = lambda j, **k: {"ok": True, "detections": garage}
+try:
+    check("asked about somebody, but nobody found: not the chair", local_agent.trt_zoom_box("who am I?", JPG) is None)
+    garage.append({"label": "person", "conf": 0.6, "box": [51.0, 34.0, 12.0, 50.0]})
+    for s in ("who am I?", "Who is that?", "can you see me", "look at me", "what am I holding?", "I\u2019m Dave"):
+        box = local_agent.trt_zoom_box(s, JPG)
+        check("%r looks at the person" % s, box is not None and box.get("label") == "person", box)
+    box = local_agent.trt_zoom_box("tell me what that is", JPG)
+    check("asked about a thing: the surest one", box is not None and box.get("label") == "chair", box)
+finally:
+    trt_detector.detect_jpeg = real_detect
 box = local_agent.trt_zoom_box("zoom in on the bracket", JPG)
 check("zoom on unknown named object -> fallback", box is None, box)
 
