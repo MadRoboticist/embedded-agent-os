@@ -35,6 +35,7 @@ SENSORS = "laser", "depth", "cameras", "back", "gyro"
 EXACT = {"laser": (0.012, 0.02, 0.004, 0.015), "depth": (0.02, 0.03, 0.006, 0.03), "cameras": (0.012, 0.06, 0.01, 0.04),
          "back": (0.012, 0.06, 0.01, 0.04), "gyro": (None, None, 0.003, 0.01)}
 
+HELD_H, HELD_FADE = 0.1, 1.0     # radians that all together may differ from what the motion sensor has felt; and the turn after which a difference counts a third
 LATER = "laser", "depth"        # those measure the way: once they are seen to follow him, what they said right before counts, too
 
 
@@ -289,6 +290,9 @@ class Fusion(object):
         self.fooled = dict((k, 0) for k in SENSORS)             # how often the others have shown one to be wrong
         self._aim, self._turned_to, self._since = (0.0, 0.0), 0.0, 0.0
         self.odd = {}
+        self.held = 0                           # how often the motion sensor has put his direction right, see _hold()
+        self._felt = None                       # (its breaks, what it had counted then), and how far what was told differs from it since
+        self._beside = 0.0
         self.late = dict((k, []) for k in LATER)    # what each said while it wasn't believed yet: (when, what it counted)
 
     def _node(self, t):
@@ -339,7 +343,7 @@ class Fusion(object):
                 self._again(first)
             while len(self.nodes) > 1 and self.nodes[0].t < now - KEEP_S:
                 self.base = self.nodes.popleft()
-            return self._answer(now)
+            return self._hold(now, self._answer(now))
 
     def _heard(self, tap, now):
         """Something new from one sensor. Returns the first step that has to be worked out again."""
@@ -451,6 +455,28 @@ class Fusion(object):
             x, y, h = motion.add((x, y, h), (math.sin(turn / 2) * way + sum(n.sides.values()), math.cos(turn / 2) * way, turn))
             n.pose, n.kept = (x, y, h), (self.go.keep(), self.turn.keep())
 
+    def _gyro(self):
+        return next((q for q in self.taps if q.name == "gyro" and hasattr(q, "counted")), None)
+
+    def _hold(self, now, got):
+        """A turn that the motion sensor didn't feel wasn't one, and what it felt he has turned: also when this program came too late to count it (then
+        what was measured meanwhile is lost), or when the shape of the room fitted turned away and nothing else told. Only small differences are left
+        to the others: they know better how much it drifts."""
+        tap = self._gyro()
+        felt = tap.counted(now) if tap is not None else None
+        if felt is None or self._felt is None or felt[0] != self._felt[0]:
+            self._felt, self._beside = felt, 0.0
+            return got
+        d, off, hoff = got[0], got[1], got[2]
+        went, self._felt = felt[1] - self._felt[1], felt
+        self._beside = self._beside * math.exp(-abs(went) / HELD_FADE) + d[2] - went
+        if abs(self._beside) <= HELD_H:
+            return got
+        right, self._beside = self._beside, 0.0
+        self.held += 1
+        share = (self.exact("gyro") or EXACT["gyro"][2:])[1] or EXACT["gyro"][3]
+        return ((d[0], d[1], d[2] - right), off, share * abs(d[2] - right) + 0.02) + tuple(got[3:])
+
     def _share(self, c, now, wheels):
         """How much of a move may be wrong, by all that count now together."""
         got = [self.exact(k)[c] if self.exact(k) else EXACT[k][2 * c + 1] for k, on in self.on[c].items() if on and now - self.used[c].get(k, -99.0) < LASTS_S]
@@ -475,6 +501,12 @@ class Fusion(object):
 
     def rel(self, at):
         """How he stood at that time, from the place that was told last, or None."""
+        with self._lock:
+            got, tap = self._rel(at), self._gyro()
+            felt = tap.between(at, self.nodes[-1].t) if got is not None and tap is not None and self.nodes and at < self.nodes[-1].t else None
+            return got if felt is None or abs(got[2] + felt) <= HELD_H / 2 else (got[0], got[1], -felt)
+
+    def _rel(self, at):
         with self._lock:
             if self.base.t is None or at < self.base.t - 0.05:
                 return None
@@ -508,4 +540,4 @@ class Fusion(object):
 class GyroTap(Tap):
     def __init__(self, gyro):
         Tap.__init__(self, "gyro", gyro.count)
-        self.between = gyro.turned
+        self.between, self.counted = gyro.turned, gyro.counted
