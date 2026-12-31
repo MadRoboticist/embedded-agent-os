@@ -23,7 +23,7 @@ import weight_index
 
 MOST_TEXT = 1000
 KEEP_S, MOST_TALKS, MOST_LINES = 3600.0, 20, 8
-NO_ORDERS = "You are here as a guest, so I don't do what I'm told, but I like to talk. In an emergency press E-STOP."
+NO_ORDERS = "You are here as a guest, so I don't do what I'm told, but I like to talk."
 BUSY = "I am still thinking about another guest's question. Ask me again in a moment."
 # Orders that others than robot_language.py understand, or that only the model would answer, as if he did it
 ORDER = re.compile(r"^(?:(?:hey|ok|okay|please|now|twisty|just|can you|could you|will you|would you|i want you to)[, ]+)*"

@@ -358,7 +358,7 @@ class Visitor(http.server.BaseHTTPRequestHandler):
         return self.command not in ("GET", "HEAD") and (not origin or origin.split("://")[-1] != self.headers.get("Host"))
 
     def _guest(self, path, q, body):
-        """Somebody with the guest password: sees him, talks with him, and can stop him in an emergency. Nothing else."""
+        """Somebody with the guest password: sees him and talks with him. Nothing else: no command at all, not even an E-stop, which the owner would have to clear each time."""
         post = self.command == "POST"
         if len(body) > GUEST_BODY:
             return self._out(413, {"error": "Too big."})
@@ -368,17 +368,13 @@ class Visitor(http.server.BaseHTTPRequestHandler):
             return self._app(path, q, b"")
         if path == "/_robolink/job" and not post:
             return self._job(q, b"")
-        if post and path in ("/_robolink/do", "/_robolink/job"):
+        if post and path == "/_robolink/job" and q.get("path") == ["/api/chat"]:
             try:
                 data = json.loads(body.decode("utf-8"))
-                if path == "/_robolink/do":
-                    if data["commands"] and all(c["command_type"] == "emergency_stop" for c in data["commands"]):
-                        return self._app(path, q, b'{"commands": [{"command_type": "emergency_stop", "payload": {}}]}')
-                elif q.get("path") == ["/api/chat"]:
-                    said = {"message": str(data.get("message") or ""), "conversation_id": data.get("conversation_id")}
-                    return self._job({"path": [GUEST_CHAT]}, json.dumps(said).encode("utf-8"))
-            except (ValueError, KeyError, TypeError, AttributeError):
-                return self._out(400, {"error": "Not a command."})
+                said = {"message": str(data.get("message") or ""), "conversation_id": data.get("conversation_id")}
+            except (ValueError, AttributeError):
+                return self._out(400, {"error": "Not a message."})
+            return self._job({"path": [GUEST_CHAT]}, json.dumps(said).encode("utf-8"))
         self._out(403, {"ok": False, "error": "A guest can't do that."})
 
     def _job(self, q, body):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Somebody with the guest password, from the door (robolink_door.py) to the real agent_server.py: sees him, talks with him, can press
-E-STOP, and moves or changes nothing. The Mega and the language model are made up here."""
+"""Somebody with the guest password, from the door (robolink_door.py) to the real agent_server.py: sees him, talks with him, and
+moves, stops or changes nothing. The Mega and the language model are made up here."""
 import hashlib
 import hmac
 import http.client
@@ -156,16 +156,17 @@ try:
     # ---- nothing else is open
     svc.arm()
     wait(lambda: svc.status()["stat"].get("autonomy"))
-    for kind in ("take_control", "release", "resume", "stop", "clear_stop", "drive", "left_arm", "right_arm", "arm_power", "camera"):
+    for kind in ("emergency_stop", "take_control", "release", "resume", "stop", "clear_stop", "drive", "left_arm", "right_arm", "arm_power", "camera"):
         check("no %s" % kind, do(kind)[0] == 403, do(kind))
-    check("not hidden behind an E-stop either", do("emergency_stop", "drive")[0] == 403 and not svc.status()["stat"].get("estop"))
+    time.sleep(0.3)
+    check("an E-stop of a guest never reaches him", not svc.status()["stat"].get("estop") and svc.status()["stat"].get("autonomy"))
     check("no way to his own page", ask("POST", "/_robolink/ticket", {}, GUEST)[0] == 403 and ask("GET", "/", key=GUEST)[0] == 401 and ask("POST", "/_robolink/mission", {}, GUEST)[0] == 403)
     shut = ["/api/robot/move", "/api/robolink", "/api/update", "/api/reboot", "/api/voice", "/api/music", "/api/drives", "/api/commands", "/api/learn", "/api/chat/cancel", "/api/terminal", "/sim/api/chat", "/api/chat/", "/api/guest/chat"]
     check("nor to anything of it", all(ask("POST", "/_robolink/job?path=" + p, {}, GUEST)[0] == 403 and ask("POST", p, {}, GUEST)[0] == 401 for p in shut))
     check("nor to what he hears", ask("GET", "/api/ears", key=GUEST)[0] == 401 and ask("GET", "/_robolink/ears", key=GUEST)[0] == 403)
     visit = "twisty_visit=" + gate.enter(gate.ticket())
     check("a guest stays one in a browser that was let in before", ask("POST", "/_robolink/do", {"commands": [{"command_type": "drive"}]}, GUEST, Cookie=visit)[0] == 403)
-    check("nonsense", ask("POST", "/_robolink/do", b"x", GUEST)[0] == 400 and ask("POST", "/_robolink/do", {"commands": "x"}, GUEST)[0] == 400 and ask("POST", "/_robolink/do", {"commands": []}, GUEST)[0] == 403 and ask("POST", CHAT, b"x" * 30000, GUEST)[0] == 413)
+    check("nonsense", ask("POST", "/_robolink/do", b"x", GUEST)[0] == 403 and ask("POST", CHAT, b"x", GUEST)[0] == 400 and ask("POST", CHAT, b"[]", GUEST)[0] == 400 and ask("POST", CHAT, b"x" * 30000, GUEST)[0] == 413)
 
     # ---- talking
     before = json.dumps(conversation_store.list_conversations()), list(agent_server.HISTORY)
@@ -208,9 +209,17 @@ try:
     # ---- the same words with the full password, to know that this test would notice
     check("somebody with the full password does move him", "drive" in say("drive forward for 1 second", key=FULL).get("reply", "").lower() and wait(lambda: Mega.moves), Mega.moves)
 
-    # ---- an E-stop
-    check("a guest can stop him in an emergency", do("emergency_stop")[1].get("ok") is True and wait(lambda: svc.status()["stat"].get("estop")))
-    check("and can't undo it", do("clear_stop")[0] == 403 and say("all clear").get("reply") == guest_chat.NO_ORDERS and svc.status()["stat"].get("estop"))
+    # ---- "stop" in the chat, while he drives for somebody else
+    stops = ["stop", "Twisty stop", "Twisty, stop!", "stop now please", "STOP", "e-stop", "estop", "emergency stop", "Twisty emergency stop", "halt", "freeze", "stop driving", "cancel", "never mind", "stop, turn left"]
+    say("drive forward for 5 seconds", key=FULL)
+    check("he drives for the owner", wait(svc.agent_moving))
+    for t in stops:
+        say(t)
+    check("nothing a guest writes stops him", svc.agent_moving() and not svc.status()["stat"].get("estop") and svc.status()["stat"].get("autonomy"), svc.status())
+    say("stop", key=FULL)
+    check("the owner's stop does", wait(lambda: not svc.agent_moving()))
+    check("the owner's E-stop works, and a guest can't clear it", do("emergency_stop", key=FULL)[1].get("ok") is True and wait(lambda: svc.status()["stat"].get("estop"))
+          and do("clear_stop")[0] == 403 and say("all clear").get("reply") == guest_chat.NO_ORDERS and svc.status()["stat"].get("estop"))
 finally:
     gate.stop()
     svc.stop()
