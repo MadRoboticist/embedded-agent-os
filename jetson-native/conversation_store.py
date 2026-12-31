@@ -28,7 +28,7 @@ ASSISTANT_META_KEYS = ("seconds",
     "source", "provider", "model", "index", "route_method", "weights", "lora_status",
     "context_messages", "overlays", "clear_overlay", "tool_used", "train_job_id",
     "auto_created_index", "auto_created_id", "auto_created_description", "error",
-    "kind", "fix_mode", "fix_provider", "fix_note",
+    "kind", "fix_mode", "fix_provider", "fix_note", "no_answer",
 )
 
 LOCK = threading.RLock()
@@ -350,6 +350,8 @@ def append_turn(conv_id, user_text, result, user_index=None, heard=None, no_trai
             umsg["heard"] = str(heard)[:500]      # spoken; what the microphone picked up
         if no_training:
             umsg["no_training"] = True
+        if isinstance(result, dict) and result.get("no_answer"):
+            umsg["no_answer"] = True              # see not_yet.py
         bmsg = {
             "id": _new_msg_id(),
             "role": "assistant",
@@ -481,7 +483,7 @@ def history_for_model(conv_id=None, max_turns=200):
             if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
                 continue
             txt = str(m.get("content") or "")
-            if not txt.strip():
+            if not txt.strip() or m.get("no_answer"):
                 continue
             out.append({"role": m["role"], "content": txt, "text": txt,
                         "index": m.get("index"), "ts": m.get("ts")})
