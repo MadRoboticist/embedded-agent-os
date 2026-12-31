@@ -30,6 +30,7 @@ import numpy as np
 import deep_ride
 import depth
 import eyes
+import floor_cam
 import fusion
 import gyro
 import lidar
@@ -183,6 +184,7 @@ class Awareness(object):
         self.depth, self._deep, self._own = None, None, depth.Own()        # take() of depth.Depth; the newest: (packed, his moves then, back, when)
         self._beam = None                       # what the laser scanner saw when the picture at hand was taken [(right, forward, up)]. None: it sees it now
         self.near, self._swept = near.Near(clock), 0.0
+        self.floor_cam = None                   # floor_cam.FloorCam: what stands on the floor ahead, by each picture alone
         self.steering = steering.Steering()
         self.motion = motion.Motion(self.steering)
         self.odo, self.odo_off = (0.0, 0.0, 0.0), [0.0, 0.0]    # his moves added up, whatever landmarks say; how far off that may be by now
@@ -442,6 +444,18 @@ class Awareness(object):
             self.votes.feed(s.beams(), s.set, self._pose(), self.m.get("map"), (self.near.x, self.near.y, self.near.h), close["free"], close["stands"])
         except Exception as e:
             print("[awareness] votes: %r" % e)
+
+    def floor_seen(self, at, spots, bare):
+        """What the floor camera saw in the picture from that moment (time.monotonic), see floor_cam.py. He has moved on meanwhile. Without the lock:
+        somebody may hold it for a second, and this has to stop him."""
+        age = time.monotonic() - at
+        rel = self.fusion.rel(at) if self.fusion is not None and self.m["watch"] else None
+        rel = stitch.sub((0.0, self.motion.v * age, self.motion.w * age), (0.0, 0.0, 0.0)) if rel is None else rel
+        w = self.wheels() if self.wheels else None
+        stands = not (w and max(abs(w[0]), abs(w[1])) > 6) and self._clock() - self._told_at > 2.0
+        p = np.array([s[:2] for s in spots] + list(bare), float).reshape(-1, 2)
+        p = stitch.where(rel, p).tolist() if len(p) else []
+        self.near.saw([(r, f, s[2]) for (r, f), s in zip(p, spots)], p[len(spots):], stands)
 
     def _distances(self, deep, now):
         """What the depth camera measured a moment ago. He has moved on meanwhile."""
@@ -2556,7 +2570,7 @@ class Awareness(object):
         return out
 
 
-MAP = EYES = BACK_EYES = RIDER = DEEP = None
+MAP = EYES = BACK_EYES = RIDER = DEEP = FLOOR = None
 
 
 def one_move(front, back):
@@ -2823,7 +2837,7 @@ def forget_angles():
 
 def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=None, detect=None):
     """frame() and behind() -> (number, picture) of the cameras that look ahead and backward, or None. back() -> JPEG of the latter."""
-    global MAP, EYES, BACK_EYES, RIDER, DEEP
+    global MAP, EYES, BACK_EYES, RIDER, DEEP, FLOOR
 
     def moving():
         w = wheels()
@@ -2882,6 +2896,9 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     MAP.waits, MAP.rider, MAP.felt = waits, RIDER, gyro.GYRO
     MAP.taps = lambda: [fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both]
     MAP.looks = lambda: [("back camera" if e.back else "front camera", e.frame, simulator.mount(e.back)) for e in both]
+    if frame:
+        FLOOR = MAP.floor_cam = floor_cam.FloorCam(frame, MAP.floor_seen, lambda: MAP.moves is not None or moving(), lambda: EYES.m.stuck if EYES.m else None)
+        FLOOR.start()
     for e in both:
         e.start()
     lidar.start()
@@ -2920,6 +2937,8 @@ def stop():
     for e in (EYES, BACK_EYES):
         if e is not None:
             e.stop()
+    if FLOOR is not None:
+        FLOOR.stop()
     if RIDER is not None:
         RIDER.stop()
     if DEEP is not None:
