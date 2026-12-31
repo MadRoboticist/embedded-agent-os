@@ -35,6 +35,7 @@ import time
 import socket
 import subprocess
 import socketserver
+import tempfile
 import threading
 import traceback
 from urllib.parse import parse_qs, unquote, urlparse
@@ -99,6 +100,7 @@ import faces
 import gyro
 import lidar
 import listen_in
+import maps
 import sensors
 import alive
 import planner
@@ -559,6 +561,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/music/upload":     # the body is the song itself
             self._song()
             return
+        if path == "/api/map/raw":          # the body is a file with the photos of a map
+            self._map_file()
+            return
         if path.startswith("/_robolink/"):
             robolink.answer(self)
             return
@@ -833,6 +838,36 @@ class Handler(BaseHTTPRequestHandler):
             song = music.MUSIC.add_file(name, self.rfile, int(self.headers.get("Content-Length") or 0))
             self._json({"ok": True, "song": song})
         except (music.Problem, OSError, IOError, ValueError) as e:
+            self._json({"ok": False, "error": str(e)[:200]})
+
+    def _map_file(self):
+        """A map from a file, see maps.from_photos(). Another web site open in the same browser can't send this header."""
+        self.close_connection = True
+        size = int(self.headers.get("Content-Length") or 0)
+        if not awareness.MAP or awareness.MAP.stitch is None or not self.headers.get("X-Map"):
+            self._json({"ok": False, "error": "His map is not running."})
+            return
+        if not 0 < size <= maps.MAX_PHOTOS:
+            self._json({"ok": False, "error": "A map can have up to %d MB." % (maps.MAX_PHOTOS >> 20)})
+            return
+        if not os.path.isdir(maps.ROOT):
+            os.makedirs(maps.ROOT)
+        got, name = tempfile.mkstemp(suffix=".zip", prefix="map-", dir=maps.ROOT)
+        try:
+            with os.fdopen(got, "wb") as f:     # beside his maps, on the SSD
+                while size:
+                    part = self.rfile.read(min(size, 1 << 16))
+                    if not part:
+                        raise ValueError("The connection broke off before the map was there.")
+                    f.write(part)
+                    size -= len(part)
+            why = awareness.MAP.from_file(name, re.sub(r"\.zip$", "", parse_qs(self.path.partition("?")[2]).get("name", [""])[0])[:60])
+            if why:
+                raise ValueError(why)
+            self._json({"ok": True})
+        except (OSError, IOError, ValueError) as e:
+            if os.path.exists(name):
+                os.remove(name)
             self._json({"ok": False, "error": str(e)[:200]})
 
     @staticmethod

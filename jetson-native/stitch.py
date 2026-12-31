@@ -471,6 +471,8 @@ class Stitch(object):
                     z.writestr("%d.scan.json" % v.n, json.dumps({"mm": pts.tolist(), "at": at.tolist()}))
             if about is not None:
                 about = dict(about)
+                if about.get("things") is not None:
+                    z.writestr("things.json", json.dumps(about.pop("things")))      # what has a name, and the walls: see maps.from_photos()
                 z.writestr("rides.json", json.dumps(about.pop("rides", None)), zipfile.ZIP_DEFLATED)        # see scans.Rider.rides()
                 z.writestr("now.json", json.dumps(about, default=str))
             path = os.path.join(folder, "restitch.json")

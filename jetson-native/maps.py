@@ -366,6 +366,79 @@ def store(head, views, links, things, walls, came_from="", rev=None):
     change(head["id"], name=head["name"], used=now, made=head["made"], changed=head["changed"], views=len(views), things=len(things), rev=rev, **{"from": came_from})
 
 
+MAX_PHOTOS = 160 * 1024 * 1024  # of a file with the photos of a map
+MAX_PHOTO = 1024 * 1024
+
+
+def from_photos(path, name="", mount=simulator.mount, say=lambda n, of: None):
+    """A new map from the file that "Save the photos of this map" writes (stitch.raw()): that of another robot, one kept from before, or one that was laid
+    out on a stronger computer. Nothing in it is taken for granted. say(photos done, of how many): it takes a while. Returns its id. Raises ValueError."""
+    i = None
+    try:
+        with zipfile.ZipFile(path) as z:
+            sizes = dict((e.filename, e.file_size) for e in z.infolist())
+            if sum(sizes.values()) > MAX_WHOLE + MAX_PHOTOS or sizes.get("views.json", 1 << 30) > 32 << 20:
+                raise ValueError("The map is too big.")
+            read = lambda n: json.loads(z.read(n).decode("utf-8")) if sizes.get(n, 1 << 30) < 4 << 20 else None
+            data = json.loads(z.read("views.json").decode("utf-8"))
+            told = read("things.json") if "things.json" in sizes else {}
+            if not 0 < len(data["views"]) <= stitch.MOST:
+                raise ValueError("There are no photos in it, or too many.")
+            i = new()
+            st = load(i, mount)
+            for k, d in enumerate(data["views"]):
+                n, back = int(d["n"]), bool(d["back"])
+                if n < 0 or len(d["pose"]) != 3 or not 0 < sizes.get("%d.jpg" % n, 0) < MAX_PHOTO:
+                    raise ValueError("A photo is missing.")
+                jpeg, cam = z.read("%d.jpg" % n), None
+                img = stitch.cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1)
+                if img is None or max(img.shape[:2]) > 2000 or min(img.shape[:2]) < 50:
+                    raise ValueError("A photo is damaged.")
+                if d.get("cam"):
+                    cam = dict((q, _num(d["cam"].get(q) or 0.0, 180)) for q in ("camera", "tilt", "fov", "ahead", "side", "yaw", "lean", "bend"))
+                    if cam["fov"] < 5 or not 0.02 < cam["camera"] < 5:
+                        raise ValueError("The map is damaged.")
+                    cam.update(back=back, own=stitch.UP)
+                v = st.look(img, back, cam=cam)
+                v.n, v.pose, v.jpeg, v.flat = n, tuple(_num(p) for p in d["pose"]), jpeg, None
+                if "%d.scan.json" % n in sizes:
+                    s = read("%d.scan.json" % n)
+                    pts, at = np.array(s["mm"], np.int16).reshape(-1, 2), np.array(s["at"], np.int16)
+                    if len(pts) <= 4000 and at.shape == (4,):
+                        v.scan = stitch.unpack_scan(pts, at)
+                st.views.append(v)
+                with open(os.path.join(st.folder, "%d.jpg" % n), "wb") as f:
+                    f.write(jpeg)
+                say(k + 1, len(data["views"]))
+            here = set(v.n for v in st.views)
+            if len(here) != len(st.views):
+                raise ValueError("The map is damaged.")
+            for a, b, p, info, kind in data["links"][:20000]:
+                if a in here and b in here and a != b:
+                    st.links.append((int(a), int(b), tuple(_num(q) for q in p), np.array([_num(q, 1e9) for q in np.ravel(info)]).reshape(3, 3), str(kind)[:12]))
+            st.save(True)
+            things = []
+            for t in (told.get("things") or [])[:200]:
+                t = dict(dict((q, _num(t[q])) for q in THING[1:-1]), name=re.sub(r"[^a-z0-9 '-]", "", str(t["name"]).lower())[:40], told=[q for q in ("name", "place", "size") if q in t["told"]])
+                if t["name"]:
+                    things.append(t)
+            walls = [dict((q, _num(w[q])) for q in ("x1", "y1", "x2", "y2")) for w in (told.get("walls") or [])[:100]]
+    except ValueError:
+        if i:
+            remove(i)
+        raise
+    except Exception as e:                      # whatever a damaged file may lead to
+        if i:
+            remove(i)
+        raise ValueError("That is not a file with the photos of a map (%s)." % str(e)[:80])
+    mine, now = [], time.time()
+    n = add_things(mine, things, lambda a, b: False, 1, now)
+    beliefs(i, {"pose": {"x": 0.0, "y": 0.0, "h": 0.0, "err": 5.0, "herr": 3.0}, "things": mine, "next": n + len(walls),
+                "walls": [dict(w, id=n + k, count=1) for k, w in enumerate(walls)], "wrong": []})
+    change(i, name=clean_name(told.get("name") or name) or "From a file", made=now, changed=now, views=len(st.views), things=len(things))
+    return i
+
+
 _RESTING = {}
 
 

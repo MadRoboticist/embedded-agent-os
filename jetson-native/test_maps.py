@@ -191,5 +191,65 @@ with open(awareness.PATH, "w") as f:           # as the version before the maps 
     json.dump({"pose": {"x": 1.0, "y": 2.0, "h": 0.5, "err": 0.2}, "things": m.m["things"][:0], "walls": [], "wrong": [], "ratios": [], "watch": True, "next": 7}, f)
 old = awareness.Awareness(clock=lambda: now[0])
 check("a map from the version before goes on", old.state()["x"] == 1.0 and old.state()["stitch"]["herr"] > 0 and maps.good_id(old.m["map"]) and old.m["next"] == 7)
+# A file with the photos of a map, as "Save the photos of this map" writes it, becomes a map of its own
+m = awareness.Awareness(clock=lambda: now[0], shots=lambda: [(t.seen(*at[0]), (0.0, 0.0, 0.0), None, False)])
+m.map_action({"do": "new", "name": "Garage"})
+pose = (0.0, 0.0, 0.0)
+look_from(m, pose)
+for way, turn in OUT[:12]:
+    pose = stitch.add(pose, (0.0, way, turn))
+    m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.05, herr=0.03)
+    look_from(m, pose)
+m.m["things"] = [dict(name="red cart", x=1.0, y=2.0, z=0.0, w=0.5, l=0.8, h=1.0, turn=0.1, err=0.2, sure=0.9, told=["name"], id=1, by="told", count=1, missed=0, seen=0)]
+m.m["walls"] = [dict(x1=0.0, y1=4.0, x2=3.0, y2=4.0, id=2, count=1)]
+blob = m.raw_file()
+file_ = os.path.join(tempfile.mkdtemp(), "a.zip")
+
+
+def as_file(b):
+    with open(file_, "wb") as f:
+        f.write(b)
+    return file_
+
+
+said = []
+new = maps.from_photos(as_file(blob), say=lambda *a: said.append(a))
+st = maps.load(new)
+check("a map from a file with photos: all views where they were", len(st.views) == len(m.stitch.views) > 3 and all(np.allclose(a.pose, b.pose) and a.n == b.n and len(a.at) for a, b in zip(st.views, m.stitch.views)), len(st.views))
+check("its links, things and walls, and its name", len(st.links) == len(m.stitch.links) and maps.beliefs(new)["things"][0]["name"] == "red cart" and len(maps.beliefs(new)["walls"]) == 1 and maps.info(new)["name"] == "Garage", maps.info(new))
+check("he says how far he is", said[-1] == (len(st.views), len(st.views)), said[-1:])
+check("the simulator can take that as its room", len(m.for_simulator(new)[0]) == 2, m.for_simulator(new))
+before = len(maps.every())
+
+
+def without(b, drop=None, **change):
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(b)) as z, zipfile.ZipFile(out, "w") as w:
+        for n in z.namelist():
+            d = z.read(n)
+            if n == "views.json":
+                d = json.loads(d.decode())
+                for k, f in change.items():
+                    d[k] = f(d[k])
+                d = json.dumps(d).encode()
+            if not (drop and n.endswith(drop)):
+                w.writestr(n, d)
+    return out.getvalue()
+
+
+nan = lambda v: [dict(v[0], pose=[float("nan"), 0, 0])] + v[1:]
+for what, b in (("no zip at all", b"hello"), ("no photos", without(blob, ".jpg")), ("no list of them", without(blob, "views.json")), ("a place that is no number", without(blob, None, views=nan)),
+                ("the same photo twice", without(blob, None, views=lambda v: v + v[:1])), ("a path as its number", without(blob, None, views=lambda v: [dict(v[0], n="../../x")])), ("an empty list", without(blob, None, views=lambda v: []))):
+    try:
+        maps.from_photos(as_file(b))
+        why = ""
+    except ValueError as e:
+        why = str(e)
+    check("refused: " + what, why and len(maps.every()) == before, why)
+check("opened from the page", m.from_file(as_file(blob)) is None)
+end = time.time() + 30
+while not m.coming["done"] and time.time() < end:
+    time.sleep(0.05)
+check("then he uses it and looks for his place", m.coming["done"] and not m.coming["error"] and m.m["map"] == m.coming["id"] and m.m["lost"] and not os.path.exists(file_), m.coming)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

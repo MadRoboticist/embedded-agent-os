@@ -571,6 +571,44 @@ def settled(st, v, pose, pairs, err, herr, turns=()):
     return (float(at[0]), float(at[1]), h), float(e), s, len(use)
 
 
+def anywhere(st, said):
+    """Where he is on this map, without any idea before. said: [(photo a of the map, what pair(a, v) says, where the camera stood that took v, by his moves
+    alone)]: what his cameras, looking ahead and back, and at several moments, have recognized, all lined up at once. Returns (where on the map his moves
+    are counted from, how far off that may be in metres, or None if only the direction is known, how many say so) or None."""
+    if not said:
+        return None
+    says = [(stitch.turned(a.pose[2] + p["turn"] - c[2]), p) for a, p, c in said]
+    near = lambda h: [k for k, q in enumerate(says) if abs(stitch.turned(q[0] - h)) < 0.12]
+    use = max((near(q[0]) for q in says), key=lambda i: sum(min(says[k][1]["n"], 100) for k in i))
+    if len(use) < 2 or len(use) < 2 * (len(says) - len(use)):
+        return None                             # two places that look alike: he waits for more
+    w = [(0.02 + says[k][1]["s"][0]) ** -2 for k in use]
+    h = says[use[0]][0]
+    h = stitch.turned(h + sum(stitch.turned(says[k][0] - h) * q for k, q in zip(use, w)) / sum(w))
+    rows = []
+    for k in use:
+        a, p, c = said[k]
+        way = a.pose[2] + p["way"]
+        d, o = np.array([math.sin(way), math.cos(way)]), stitch.add((0.0, 0.0, h), c)
+        rows.append((d, np.array(st._lens(a).eye(a.pose)[:2]) - np.array(st._lens(p["v"]).eye(o)[:2]), p))
+    at, w = None, np.ones(len(rows))
+    for _ in range(12):
+        a_, b_ = np.eye(2) * 1e-3, np.zeros(2)
+        for (d, c, p), q in zip(rows, w):
+            m = (np.eye(2) - np.outer(d, d)) * q * (0.08 + (0.03 + p["s"][1]) * (2.0 if at is None else max(0.5, abs(d.dot(at - c))))) ** -2
+            if p["far"]:
+                m = m + np.outer(d, d) * q * (0.15 + 0.25 * p["far"]) ** -2
+            a_, b_ = a_ + m, b_ + m.dot(c + d * (p["far"] or 0.0))
+        at = np.linalg.solve(a_, b_)
+        off = [math.hypot(*((np.eye(2) - np.outer(d, d)).dot(at - c))) if d.dot(at - c) > -0.3 else 9.0 for d, c, p in rows]
+        w = np.array([1.0 / (1.0 + (o / 0.25) ** 2) ** 2 for o in off])
+    fit = [k for k, o in enumerate(off) if o < 0.35]
+    e = math.sqrt(1.0 / max(1e-9, np.linalg.eigvalsh(a_)[0]))
+    much = sum(rows[k][2]["n"] >= ENOUGH for k in fit)
+    known = e < 0.4 and len(fit) >= 0.7 * len(rows) and (len(fit) >= 3 or much >= 2)
+    return (float(at[0]), float(at[1]), h), e if known else None, len(use)
+
+
 def against(st, v, pairs):
     """v is on the map, fitted in as well as it goes. How many of the photos that show the same say that it doesn't belong there, and how many say it does. Where
     the first are more, it would be drawn as a second copy of what is there already."""
@@ -590,6 +628,37 @@ class Glance(object):
 
     def __init__(self, other):
         self.other, self.key, self.sent = other, None, {}
+
+    def all_over(self, st, v, stop=lambda: False):
+        """The same with every photo of the map, for when he doesn't know where he is: [(a, what pair(a, v) says)], or None if the other program isn't there.
+        That takes some seconds."""
+        if len(v.at) < stitch.PLENTY:
+            return []
+        if st.key is not self.key:
+            self.key, self.sent = st.key, {}
+        with st.lock:
+            views = list(st.views)
+        ahead, out = any(stitch.which(a) == stitch.UP for a in views), []
+        some = [a for a in views if a is not v and not (ahead and stitch.which(a) is False) and len(a.at) >= stitch.PLENTY]
+        try:
+            for i in range(0, len(some), 24):
+                if stop():
+                    return None
+                part, now = some[i:i + 24], Photo(st, v)
+                now.n = "now"
+                for _ in range(2):
+                    new = [a for a in part if self.sent.get(a.n) != st._lens(a).key]
+                    self.other.ask("photos", [Photo(st, a) for a in new] + [now], most_s=8.0)
+                    self.sent.update((a.n, st._lens(a).key) for a in new)
+                    got = self.other.ask("pairs", [(a.n, "now") for a in part], most_s=8.0)
+                    if got != "gone":
+                        out += [(a, dict(p, v=v)) for a, p in zip(part, got) if p is not None and p["n"] >= ALIKE]
+                        break
+                    self.sent = {}
+        except apart.Gone:
+            self.sent = {}
+            return None
+        return out
 
     def __call__(self, st, v, pose, herr=0.1):
         """[(a, what pair(a, v) says)] of those that count, or [] if none does or the other program isn't there."""

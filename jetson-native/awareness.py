@@ -241,6 +241,8 @@ class Awareness(object):
         self._turned, self._back_tried, self.back_why = [], [], ""      # photos of the back camera from this turn [(JPEG, his count, parts of him in it)], see _learn_back()
         self._again = 0.0                       # when to look for photos that hang together with nothing
         self.waiting = 0                        # photos of a round that still have to go on the map, see around.py
+        self.coming = None                      # a map that is read from a file: {"done", "n", "of", "error"}
+        self._said = None                       # what he has recognized since he doesn't know where he is, see _by_photos()
         self._glances = [-99.0, 0]              # when to look next, and how often in a row it was not what he expected, see _looks_wrong()
         self._sees = {}                         # {whether it is the back camera: (when, whether there was enough to see for it)}
         self._settled, self._said_rooted = None, -99.0         # (map, his moves added up) when his place was last settled
@@ -1042,6 +1044,10 @@ class Awareness(object):
             got = self.stitch.find(v, self._odd)
             if got and self._vouched(got, cam, pose, back):
                 at = got[0]
+            elif got is None and not self._odd and self._by_photos(v, pose, back):
+                self._misses, self._known_at, self.unsure, self.seen_as, self.note = 0, None, False, "views", ""
+                self.carried = self.strange = False
+                return True
             elif got:
                 self.note = "One photo looks like another place on his map. He waits for a second one that says the same."
                 return False
@@ -1113,6 +1119,9 @@ class Awareness(object):
         """He is somewhere on this map and doesn't know where."""
         v = self.stitch.look(img, back, None, stuck, cam=own)
         got = self.stitch.find(v)
+        if got is None and self._by_photos(v, pose, back):
+            self.m["lost"], self.strange, self.seen_as, self.note = False, False, "views", "He knows where he is again."
+            return v
         if got is None or not self._vouched(got, stitch.add(self._pose(), (0, 0, math.pi)) if back else self._pose(), pose, back):
             self.note = "He is looking for his place on this map. Drive or turn him a little, or tap his name to put him where he is."
             return v
@@ -1121,6 +1130,39 @@ class Awareness(object):
         self._known_at = None                   # somebody may have carried him
         self.m["lost"], self.strange, self.seen_as, self.note = False, False, "views", "He knows where he is again."
         return v
+
+    def _by_photos(self, v, pose, back):
+        """Looks for what this photo shows on all photos of the map, and lines up all that his cameras, ahead and back, have recognized since he began to look:
+        see weld.anywhere(). True once that tells where he is, and then he is there."""
+        st = self.stitch
+        if self.glance is None or st is None or not hasattr(self.glance, "all_over"):
+            return False
+        with self._lock:
+            here, odo, off = self._pose(), self.odo, list(self.odo_off)
+        c = stitch.add(odo, stitch.sub(here, pose))         # where he was then, by his moves alone
+        c = stitch.add(c, (0.0, 0.0, math.pi)) if back else c
+        said = self._said if self._said and self._said["key"] is st.key and off[0] - self._said["off"][0] < 1.0 and off[1] - self._said["off"][1] < 0.5 else None
+        if said is None:
+            said = self._said = {"key": st.key, "off": off, "pairs": [], "from": {}}
+        d = [stitch.sub(p, c) for p in said["from"].get(stitch.which(v), [])]
+        if any(math.hypot(q[0], q[1]) < 0.15 and abs(q[2]) < 0.15 for q in d):
+            return False                        # that one he has looked for already
+        got = self.glance.all_over(st, v, self._stop.is_set)
+        if got is None or st.key is not said["key"]:
+            return False
+        said["from"].setdefault(stitch.which(v), []).append(c)
+        said["pairs"] += [(a, p, c) for a, p in got]
+        found = weld.anywhere(st, said["pairs"])
+        if found is None or found[1] is None:
+            return False
+        self._said = None
+        with self._lock:
+            now = self._pose()
+        at, was = stitch.add(found[0], stitch.add(odo, stitch.sub(here, pose))), pose
+        print("[awareness] %d photos of this map told him where he is, %.2f m off at most" % (found[2], found[1]))
+        self._corrected(was, at, max(0.1, found[1]), 0.05, "photos from all over his map")
+        self._known_at = self._witness = None
+        return True
 
     def _seems(self, v, at):
         """Does another map show this place already? Then the page asks whether they are the same. Only a person puts maps together."""
@@ -2572,7 +2614,38 @@ class Awareness(object):
                 about[k] = get()
             except Exception as e:              # the photos are worth having without it, too
                 about[k] = "%r" % e
+        with self._lock:
+            about["things"] = {"name": self._name(), "things": [dict((k, t[k]) for k in maps.THING) for t in self.m["things"] if maps.passed_on(t)],
+                               "walls": [dict((k, w[k]) for k in ("x1", "y1", "x2", "y2")) for w in self.m["walls"]]}
         return self.stitch.raw(about)
+
+    def from_file(self, path, name=""):
+        """Makes a map of a file with photos, see maps.from_photos(), and opens it. The file goes afterwards. It takes a minute or more: beside all else."""
+        with self._lock:
+            if self.coming and not self.coming.get("done"):
+                return "Another map is just being read. Wait until it is there."
+            self.coming = {"done": False, "n": 0, "of": 0, "error": ""}
+
+        def say(n, of):
+            self.coming.update(n=n, of=of)
+            time.sleep(0.01)                    # the rest of him goes on
+
+        def work():
+            try:
+                i = maps.from_photos(path, name, say=say)
+                why = self.map_action({"do": "open", "id": i})
+                self.coming.update(done=True, error=why or "", id=i)
+            except Exception as e:
+                self.coming.update(done=True, error=str(e)[:200])
+            finally:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        t = threading.Thread(target=work, name="map from a file")
+        t.daemon = True
+        t.start()
+        return None
 
     def state(self):
         with self._lock:
@@ -2617,7 +2690,7 @@ class Awareness(object):
 
     def _stitch_state(self):
         st, like = self.stitch, self.like
-        out = {"on": st is not None, "waiting": self.waiting, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
+        out = {"on": st is not None, "waiting": self.waiting, "coming": dict(self.coming) if self.coming else None, "id": self.m["map"], "mapping": self.m["mapping"], "lost": self.m["lost"], "unsure": self.unsure, "carried": self.carried and self.unsure, "strange": self.strange,
                "like": {"id": like["id"], "name": maps.info(like["id"]).get("name") or "", "views": maps.info(like["id"]).get("views") or 0, "busy": like["go"]} if like else None, "unplaced": len(st._unplaced[1] if self.draws else st.unplaced()) if st is not None else 0, "back_known": simulator.mount(True)["known"], "back_words": "" if simulator.mount(True)["known"] else self.back_words(), "asking": self.asking or bool(self._restitched), "building": dict((k, v) for k, v in self.building.items()) if self.building else None, "engine": rebuild.python() is not None, "undo": self._undo(), "back_views": sum(v.back for v in list(self.stitch.views)) if self.stitch else 0, "names": self._names_state(), "herr": round(self.m["pose"]["herr"], 3), "maps": maps.every(), "better": self.better}
         if st is not None:
             pic = st.drawn() if self.draws else st.picture()

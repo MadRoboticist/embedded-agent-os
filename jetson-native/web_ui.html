@@ -762,6 +762,8 @@ body.help-open .wrap { display: none; }
 <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="if (confirm('Forget everything on the map he uses now and start it over from where he stands?')) mapPost({action: 'clear'})">Start over</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
 <div id="mapGone" style="display:none; margin-top:10px;"></div>
 <div class="row"><a class="small" href="/api/map/raw" download style="color:#8ab4f8;">Save the photos of this map as a file</a><button type="button" class="q" aria-label="What is this?" data-h="It holds all photos he took here, with whoever is on them, and what his sensors say right now. It goes only to this phone or computer.">?</button></div>
+<div class="row"><button class="mini" onclick="document.getElementById('mapFile').click()">Open a map from a file</button><button type="button" class="q" aria-label="What is this?" data-h="A file that was saved with the line above, by him or by another robot. It becomes a map of its own beside the others, and he uses it at once. Reading it takes a few minutes. Then he looks for his place on it: turn or drive him a little.">?</button><input type="file" id="mapFile" accept=".zip,application/zip" style="display:none;" onchange="mapSend(this)"></div>
+<div class="small" id="mapComing"></div>
 </div></details>
 <details class="fold" id="mapLayers"><summary><strong>What the map shows</strong><span class="sum"></span></summary><div class="in">
 <div id="mapShow">
@@ -6470,6 +6472,7 @@ function mapMapsTake(s) {
   mapOptions(pick, s.maps, 0);
   if (document.activeElement !== pick) pick.value = s.id;
   document.getElementById('mapMapping').checked = s.mapping;
+  mapComingShow(s.coming);
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
     s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' ahead, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '.' + (mapState.back_words || s.back_words ? ' His back camera: ' + (mapState.back_words || s.back_words) : '') + ' His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
   sum('mapMapsSum', mapTitle(mapNow()));
@@ -6736,6 +6739,30 @@ function mapOpen(id) {
   document.getElementById('mapPickMap').blur();
   mapSel = null; simShown = null; simTrail = [];
   mapPost({action: 'map', do: 'open', id: id});
+}
+function mapSend(input) {
+  var f = input.files[0], x = new XMLHttpRequest(), note = document.getElementById('mapComing');
+  input.value = '';
+  if (!f) return;
+  x.open('POST', '/api/map/raw?name=' + encodeURIComponent(f.name));
+  x.setRequestHeader('X-Map', '1');
+  x.upload.onprogress = function(e) { note.innerText = 'Sending the map' + (e.total ? ', ' + Math.round(100 * e.loaded / e.total) + '%' : ''); };
+  x.onload = function() {
+    var r = {};
+    try { r = JSON.parse(x.responseText); } catch (e) { r.error = 'He gave no answer.'; }
+    mapSending = false;
+    note.innerText = r.ok ? 'He reads the map' : 'That did not work: ' + (r.error || 'no reason known');
+  };
+  x.onerror = function() { mapSending = false; note.innerText = 'The connection broke off.'; };
+  mapSending = true;
+  x.send(f);
+}
+var mapSending = false, mapCame = '';
+function mapComingShow(c) {
+  var now = c ? JSON.stringify(c) : '';
+  if (mapSending || now === mapCame) return;
+  mapCame = now;
+  document.getElementById('mapComing').innerText = !c ? '' : c.error ? 'That did not work: ' + c.error : c.done ? 'The map is open. Turn or drive him a little, until he knows his place on it.' : 'He reads the map: photo ' + c.n + ' of ' + (c.of || '?');
 }
 function mapNew() {
   var name = prompt('Name of the new map, for example Garage');

@@ -118,6 +118,32 @@ check("and then only the new one", there.sent[2] == 1, there.sent)
 fresh = view(None, None)                        # as look() gives it, before it is kept
 check("a photo that isn't on the map yet has no place of its own", len(glance(st, fresh, last.pose)) == len(got))
 
+# He doesn't know where he is at all. What both cameras saw at two moments, each a little, is lined up at once
+def said(truth, moments, some, back=(), far=None, n=60):
+    """moments: where he was by his own moves, counted from the unknown place truth."""
+    out = []
+    for k, c in enumerate(moments):
+        c = stitch.add(c, (0.0, 0.0, math.pi)) if k in back else c
+        out += [(a, dict(seen(a, stitch.add(truth, c), far, n)[1], v=view(9, None)), c) for a in some[k]]
+    return out
+
+
+start, moves = (1.0, 2.0, 2.2), [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.3, 0.8, 0.5)]
+says = said(start, moves, [olds[:1], olds[1:2], olds[2:]], back=(1,))
+got = weld.anywhere(st, says)
+check("three photos, by both cameras and from two spots, tell where he is", got and got[1] is not None and math.hypot(got[0][0] - 1, got[0][1] - 2) < 0.05 and abs(stitch.turned(got[0][2] - 2.2)) < 0.01, got)
+got = weld.anywhere(st, says[:1])
+check("a single one doesn't", got is None, got)
+got = weld.anywhere(st, said(start, moves[:1], [olds[:1] * 2]))
+check("two along the same line of sight tell the direction, not the place", got and got[1] is None and abs(stitch.turned(got[0][2] - 2.2)) < 0.01, got)
+check("two that contradict each other: he waits", weld.anywhere(st, says[:1] + said((1.0, 2.0, -1.0), moves[:1], [olds[1:2]])) is None)
+got = weld.anywhere(st, says + said((4.0, -1.0, 0.4), moves[:1], [olds[1:2]]))
+check("one wrong among four doesn't lead him astray", got and got[1] is not None and math.hypot(got[0][0] - 1, got[0][1] - 2) < 0.1, got)
+st.key = object()
+everywhere = glance.all_over(st, fresh)
+check("then every photo of the map is looked through", len(everywhere) == len(st.views) and all(p["v"] is fresh for _, p in everywhere), len(everywhere))
+check("without the other program he can't", weld.Glance(Gone()).all_over(st, fresh) is None)
+
 # What the scanner measures while he drives is kept for the file of a map
 turn, told, now_ = [None], [None], [0.0]
 r = scans.Rider(lambda: turn[0], lambda: dict(turn=0.0, ahead=0.0, right=0.0, flip=False, height=0.45, tilt=0.0, lean=0.0), told=lambda: told[0], clock=lambda: now_[0])
