@@ -15,6 +15,7 @@ import chat_turns
 import faces
 import local_agent
 import lookups
+import people_track
 import planner
 import robot_language as rl
 import simulator
@@ -73,6 +74,11 @@ def meaning(title, say):
         return "go to", planner.destination(say)
     if c:
         return None
+    f = people_track.Follow(None, None, None, None, lambda name: None)
+    f.on = say != "follow me" and not say.endswith(" follow me")
+    got = f.chat(say)
+    if got:
+        return "follow", got, f.on
     got = People(say)
     if got:
         return "people", got

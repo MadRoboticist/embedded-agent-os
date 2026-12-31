@@ -428,6 +428,10 @@ HELP = [
         ["who is there", "Whoever he sees now", ["who do you see", "who is this"]],
         ["who is behind you", "With the back camera", ["is there someone behind you"]],
         ["my name is Anna", "He learns your face", ["call me Anna"]]]},
+    {"title": "Following somebody", "note": "For now he only watches and shows it under the picture: he doesn't drive after anybody yet. If he isn't sure who you are he asks in the chat, with photos. Answer \"yes\", \"no\", \"the one on the left\", or tap.", "rows": [
+        ["follow me", "He keeps his eyes on you, and tells how far away you are and how sure he is", ["start following me", "can you follow me"]],
+        ["who are you following", "", ["how far away am I", "can you still see me"]],
+        ["stop following me", "Also \"stop\"", ["stop following", "don't follow me any more"]]]},
     {"title": "His sensors and what is attached", "rows": [
         ["what sensors do you have", "All of them, and whether they work", ["which cameras do you have"]],
         ["what's attached to you", "His tow post. He needs more room with it"],

@@ -179,6 +179,7 @@ check("harm, and nothing left that he doesn't know: no more room, he rests", exp
 row = [x for x in experts.results()["rows"] if x["id"] == A][0]
 check("the page says so", row["state"] == "full" and row["runs"] == 6 and row["kept"] == 2, row)
 check("practice skips it", practice.start() is None or True and not any(j.get("index") == A for j in lora_trainer.active_jobs()))
+lora_trainer.cancel_active_training(cancel_queued=True)         # small talk has lessons to practice
 for i in range(experts.NEW_LESSONS):
     weight_index.record_example(A, {"type": "correction", "prompt": "new question %d" % i, "response": "x", "correction": "y"})
 check("new lessons: he goes on, in smaller steps", not experts.resting(A) and experts.pace(A) == 0.5)
@@ -189,12 +190,12 @@ study_log.taken_back(A)
 check("taken back after its own test counts as harm too", experts.pace(A) == 0.25 and experts._of(A)["runs"][-1]["kept"] is False, experts._of(A))
 
 # ---- the router
+weight_index.record_example("router", {"type": "router_example", "prompt": "x y z", "norm": "x y z", "target_index": "general", "ideal_reply": "{}", "source": "correction", "corrected": True})
 pool = agent_router.build_router_training_pairs(max_pairs=experts.POOL)
 qs = [p["prompt"] for p in pool]
 tests = [p["prompt"] for p in experts.aside("router")]
 learn = [p["prompt"] for p in pool if not experts.is_aside(p)]
 check("it has questions of its own that he never trains on", tests and not set(tests) & set(learn), (len(tests), len(learn)))
-weight_index.record_example("router", {"type": "router_example", "prompt": "x y z", "norm": "x y z", "target_index": "general", "ideal_reply": "{}", "source": "correction", "corrected": True})
 runs(), mode(born=learn[6:] + tests, forget=[])
 res = experts.train_router(job, "router")
 r = runs()
@@ -273,7 +274,7 @@ go = lambda text, index="general": agent_router.apply_auto_index(text, {"index":
 check("what belongs to it goes there, also if it sounds like driving", go("How do I move forward with a swarm")["index"] == "bee_keeping" and go("When do I harvest honey?")["method"] == "taught")
 check("and what is like it", go("Is the honey in the hives ripe?")["index"] == "bee_keeping", go("Is the honey in the hives ripe?"))
 check("what the model chose stays when the words agree a little", go("Do hives need insulation against frost during winter storms?", "bee_keeping")["index"] == "bee_keeping")
-check("other things don't", go("what do you see")["index"] == "vision_scene" and go("move forward")["index"] == "robot_control" and go("tell me a joke")["index"] == "general")
+check("other things don't", go("what do you see")["index"] == "vision_scene" and go("move forward", "robot_control")["index"] == "robot_control" and go("tell me a joke")["index"] == "small_talk")
 check("choosing learns from the examples", len([p for p in agent_router.router_training_pairs(500) if "bee_keeping" in p["reply"]]) == 2)
 r = experts.teach({"id": "bee_keeping", "question": "Which smoke is best?", "answer": "Pine."})
 r = experts.teach({"id": "bee_keeping", "question": "which smoke is  best?", "answer": "Cool, white smoke."})

@@ -4,7 +4,7 @@
 The same questions every time, none of which he may train on, graded here without any big model:
   seeing     pictures from the web that were held out, with what their own caption says
   driving    moments of the drives that are kept for tests: the move the person made
-  choosing, himself, talking    training_sets_data/exam.json, questions with one right answer
+  choosing, himself, talking    training_sets_data/exam.json, questions with one right answer. Choosing: the index that would really answer
 His answers with his training are compared with those of the plain model, which has none, question by question. "Better" is
 only said if it would hardly happen by chance (sign test on the questions whose result changed, 1 in 20). The answers are
 the most likely ones (temperature 0), so without new training the result is the same and he isn't tested again.
@@ -29,6 +29,7 @@ PICTURES = (8, 16)              # the exam begins with so many, and is replaced 
 MOMENTS = (8, 12)
 EVERY_S = 20 * 3600.0
 KIND, SOURCE = "exam", "idle"
+GRADED = "the index that answers"
 SURE = 0.05
 _LOCK = threading.RLock()
 
@@ -124,8 +125,12 @@ def _questions(part, state):
     """The items of the exam for this part, and why there are none. state: that of the part. Changes it when the exam is made."""
     had = state.get("items") or []
     left = [i for i in had if _there(i)]
+    if part == "choosing" and had and state.get("graded") != GRADED:       # until then his choice was graded, not where the question ended up
+        had = []
     if part in ("choosing", "himself", "talking"):
-        if not had:
+        if part == "choosing" and not had:
+            state.update(items=_written(part), version=(state.get("version") or 0) + 1, graded=GRADED, plain={}, open=None)
+        elif not had:
             state.update(items=_written(part), version=1)
         else:                                   # he has been taught one of them meanwhile: that would be cheating
             ok = set(i["id"] for i in _written(part))
@@ -174,9 +179,13 @@ def answer(part, item, trained):
         return said, drive_recorder.near(drive_recorder.kind(said), item["a"])
     if part == "choosing":
         catalog = "\n".join(line for i, line in agent_router.catalog_lines() if i in SKILLS)
+        if not trained or not agent_router.router_proven():     # as in the chat: the word rules choose until the router has proven itself
+            got = agent_router.decide(item["q"], agent_router.keyword_route(item["q"]))["index"]
+            return "The word rules send it to %s." % got, got == item["a"]
         said = _say(agent_router.router_system_prompt(catalog), item["q"], use, 40,
                     [{"role": "user", "content": agent_router.ROUTER_FEWSHOT_USER}, {"role": "assistant", "content": agent_router.ROUTER_FEWSHOT_REPLY}])
-        return said, (agent_router._parse_route_json(said) or {}).get("index") == item["a"]
+        got = agent_router.decide(item["q"], agent_router.routed(item["q"], said))["index"]
+        return "%s (answered by %s)" % (said, got), got == item["a"]
     system = (weight_index.get_index(index_id) or {}).get("system_prompt") or ""
     if part == "seeing":
         import idle_learning

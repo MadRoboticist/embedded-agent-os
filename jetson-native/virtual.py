@@ -640,7 +640,8 @@ def start(folder):
         found = SCENE.see(mounts[which], WORLD.pose())
         return {"ok": True, "detections": found, "count": len(found)}
     t = trt_detector
-    t.detect_jpeg, t.look_moving = look, lambda jpeg: (look(jpeg)["detections"], "")
+    t.detect_jpeg, t.look_moving = look, lambda jpeg, *a: (look(jpeg)["detections"], "")
+    t.too_old = lambda: False
     t.available = t.is_available = t.running = lambda: True
     t.daemon_paused = lambda: False
     t.pause_daemon = t.resume_daemon = t.stop_daemon = lambda *a, **k: None

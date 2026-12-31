@@ -85,7 +85,11 @@ weight_index.lora_request_for = lambda i, *a, **k: ("trained" if i and stamps.ge
 stamps = {}
 exam._stamp = lambda i: stamps.get(i, "")
 job = {"job_id": "x", "state": "running"}
-knows["off"] = set(w for w, _ in wrote["choosing"][:6]) | {"Which name do you go by?"}
+knows["off"] = {"Which name do you go by?"}
+decide = agent_router.decide
+rules = set(w for w, _ in wrote["choosing"][:6])         # what the word rules get right in here
+agent_router.router_proven = lambda: bool(stamps.get("router"))
+agent_router.decide = lambda q, d, previous=None: d if d.get("method") == "model" else {"index": dict(wrote["choosing"])[q] if q in rules else "?"}
 text = exam.run(job)
 r = dict((p["id"], p) for p in exam.results()["parts"])
 check("where he starts from", r["choosing"]["right"] == 6 and r["himself"]["right"] == 1 and not r["choosing"]["trained"] and all(w == "off" for w, _ in asked), text)
@@ -115,7 +119,7 @@ exam.run(job, soon=True)
 check("and goes on where he was, only with what changed", len(asked) == n + len(wrote["choosing"]) and all(w == "on" for w, _ in asked[n:]), len(asked) - n)
 c = dict((p["id"], p) for p in exam.results()["parts"])["choosing"]
 check("14 more right is better", c["right"] == 20 and c["plain"] == 6 and c["vs_plain"]["is"] == "better" and c["vs_first"]["is"] == "better" and len(c["runs"]) == 2, c["vs_plain"])
-check("wrong ones are shown with his answer", [q["said"] for q in c["questions"] if not q["right"]] == ["I do not know."] * (len(wrote["choosing"]) - 20))
+check("wrong ones are shown with his answer", [q["said"] for q in c["questions"] if not q["right"]] == ["I do not know. (answered by ?)"] * (len(wrote["choosing"]) - 20))
 stamps["about_twisty"], knows["on"] = "b 1", {"Which name do you go by?", "How many arms are on you?"}
 exam.run(job, soon=True)
 h = dict((p["id"], p) for p in exam.results()["parts"])["himself"]

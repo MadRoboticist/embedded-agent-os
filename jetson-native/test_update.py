@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,9 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PASS = FAIL = 0
-PORT = 8971
+with socket.socket() as free:       # not a fixed one: an agent left by a run that was killed would answer there in place of the new one
+    free.bind(("127.0.0.1", 0))
+    PORT = free.getsockname()[1]
 
 
 def check(name, cond, detail=""):
@@ -364,6 +367,13 @@ try:
     os.killpg(proc.pid, signal.SIGINT)
     os.killpg(proc.pid, signal.SIGTERM)
     check("stops like before", wait(lambda: proc.poll() is not None, 8) and not get())
+
+    def ended(pid=open(T + "/weights/agent.pid").read().strip()):
+        try:
+            return not open("/proc/%s/cmdline" % pid).read()
+        except (OSError, IOError):
+            return True
+    wait(ended)                         # on a busy computer run.sh would still find the one that is just ending
 
     # started over SSH, which is then closed
     import pty
