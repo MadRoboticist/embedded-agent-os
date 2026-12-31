@@ -21,6 +21,8 @@ He is careful in these ways:
     worse than being slow. The stick doesn't go to rest between a turn and going on. If TRIES_S of that don't move him, he stops
   - what stands on the floor right ahead counts by each new picture of his floor camera (floor_cam.py), whatever his map says and whether or not
     anything can tell how he moves. Without such pictures he doesn't go forward
+  - whatever makes him let go of the stick closes his brake. So he pushes again only when nothing has spoken against it for CALM_S, and when BREAKS of his
+    pushes were cut short he stops and says why: else he would stand there and click his brake
   - a command lives for a moment only (robot_service.steer), so if this program hangs he stands still
 Every way of stopping or taking over that ends a plan ends this too. A camera can't see everything: a plain wall, glass
 or somebody who steps in front of him from the side may not be noticed. Test: test_drive_to.py
@@ -64,6 +66,10 @@ LIFE_S = 1.5                # so long a command lasts if no other one follows
 LOOK_S, OLD_S = 0.3, 3.0    # he looks around so often at best; older than that he doesn't drive by it
 PLACE_S = 2.0               # and by his place no older than that
 SHUT_S = 2.0                # nor by an older picture of the floor ahead
+CALM_S = 1.5                # after something that held him was last there he waits so long before he pushes again
+LATE_S = 0.5                # or so long, if only his computer was busy
+BREAKS, LONG_S = 3, 4.0     # so many pushes in a row cut short, each before it lasted so long: then he gives up
+HELD_S = 12.0               # and when he couldn't push for so long
 WAITS_S = 6.0               # until he rolls both may be so old: he is still where he was, and a pause would close his brake again
 GONE_S = 8.0                # and after so long without it he gives up
 ROLLS_M, ROLLS_S = 0.04, 1.2        # seen to go so far in that time, he rolls
@@ -522,6 +528,24 @@ class DriveTo(object):
         moved_at, rolled_at, turned, held, late = began, None, w.steering.turn, None, None
         pushed, blind, looked_after, told_at, kind, line = None, 0.0, 0.0, began, None, began
         self.gave, seen_way, shut = (0.0, 0.0, 0), w.steering.way, None
+        calm, idle, broken, why = 0.0, None, 0, ""          # until when he doesn't push, since when, how many pushes were cut short, and by what
+
+        def let_go(because, wait=CALM_S):
+            """The stick to rest. None, or why it is over."""
+            nonlocal calm, idle, broken, why, pushed
+            if pushed is not None:
+                broken = broken + 1 if now - pushed < LONG_S else 1
+                print("[drive_to] he lets go after %.1f s: %s" % (now - pushed, because))
+            calm, idle, why, pushed = max(calm, now + wait), idle or now, because, None
+            if not svc.steer(token, 0.0, 0.0):
+                return self._ended(svc, token)
+            going.rest(), turning.rest()
+            self.gave = (0.0, 0.0, 0)
+            if broken >= BREAKS:
+                return "He stopped, because he began to go %d times and had to let go each time. The last time: %s." % (broken, because)
+            if now - idle > HELD_S:
+                return "He stopped, because he waited %d seconds and couldn't go: %s." % (HELD_S, because)
+            return None
 
         while True:
             time.sleep(max(0.0, due - self._clock()))
@@ -536,10 +560,9 @@ class DriveTo(object):
             stands = rolled_at is None
             if here is None or seen is None or now - here["at"] > (WAITS_S if stands else PLACE_S) or now - seen["at"] > (WAITS_S if stands else OLD_S):
                 # Until he sees it again he stands. Only one step of his program may take that long, not each
-                if not svc.steer(token, 0.0, 0.0):
-                    return self._ended(svc, token)
-                going.rest(), turning.rest()
-                self.gave, pushed = (0.0, 0.0, 0), None
+                over = let_go("his computer was too slow to tell where he is and what is around him", LATE_S)
+                if over:
+                    return over
                 late = late or now
                 if now - late > GONE_S:
                     return "He stopped, because his computer is too slow now: what he knows of %s is older than %d seconds." % (
@@ -590,10 +613,9 @@ class DriveTo(object):
                     now - pushed, self._pushed())
 
             if seen["way"] is way and not seen["clear"] and seen["at"] > looked_after:
-                if not svc.steer(token, 0.0, 0.0):
-                    return self._ended(svc, token)
-                going.rest(), turning.rest()
-                self.gave, pushed, rolled_at = (0.0, 0.0, 0), None, None
+                over, rolled_at = let_go("something is in the way"), None
+                if over:
+                    return over
                 if ways >= WAYS and math.hypot(pose[0] - since[0], pose[1] - since[1]) < 0.3:
                     return "He stopped: something is in the way, and he found no way around it."
                 ways = ways + 1 if math.hypot(pose[0] - since[0], pose[1] - since[1]) < 0.3 else 2
@@ -619,27 +641,24 @@ class DriveTo(object):
                 return "Done: he is at %s." % self.name
             forward, side = want
             if forward > 0 and self._shut():
-                if not svc.steer(token, 0.0, 0.0):
-                    return self._ended(svc, token)
-                going.rest(), turning.rest()
-                self.gave, pushed = (0.0, 0.0, 0), None
+                over = let_go("he had no new picture of the floor in front of him")
+                if over:
+                    return over
                 shut = shut or now
                 if now - shut > GONE_S:
                     return "He stopped, because he can't see the floor in front of him. " + (w.floor_cam.note or "His floor camera gives no picture.")
                 moved_at = max(moved_at, now - STUCK_S / 2)
                 continue
-            shut = None
             some = self._now(seen, odo, pose)
             room, stop = 99.0, STOP_S + max(0.0, now - seen["at"] - LOOK_S)         # what he sees is late, so he needs more room to stop
             if forward:
                 room, floor = self._stands(forward < 0, some), seen["floor"][forward < 0]
                 if room <= ROOM_M:
-                    if not svc.steer(token, 0.0, 0.0):
-                        return self._ended(svc, token)
+                    over = let_go("something is right in front of him" if forward > 0 else "something is right behind him")
+                    if over:
+                        return over
                     if now - moved_at > STUCK_S:
                         return "He stopped: something is right in front of him." if forward > 0 else "He stopped: something is right behind him."
-                    going.rest(), turning.rest()
-                    self.gave, pushed = (0.0, 0.0, 0), None
                     continue
                 if forward < 0 and floor < 0.2 and not w.watches_back():
                     return "He stopped: he would have to back up where he can't see."
@@ -655,10 +674,9 @@ class DriveTo(object):
                 hit = self._close_call(forward * top / 2.0, side * turn, pose, some)       # slower he needs less room to stop
                 forward /= 2.0
             if hit is not None:
-                if not svc.steer(token, 0.0, 0.0):
-                    return self._ended(svc, token)
-                going.rest(), turning.rest()
-                self.gave, pushed = (0.0, 0.0, 0), None
+                over = let_go("he would touch something %s" % self._where(hit))
+                if over:
+                    return over
                 if held is None:
                     held = now                      # is there another way? The next looks tell
                     print("[drive_to] too close for this move: something %.2f m to his right, %.2f m ahead" % hit)
@@ -666,7 +684,16 @@ class DriveTo(object):
                     return "He stopped: he would touch something %s." % self._where(hit)
                 moved_at = max(moved_at, now - STUCK_S / 2)
                 continue
-            held = None
+            if now < calm:                      # what held him may be back in a moment
+                if not svc.steer(token, 0.0, 0.0):
+                    return self._ended(svc, token)
+                if now - idle > HELD_S:
+                    return "He stopped, because he waited %d seconds and couldn't go: %s." % (HELD_S, why)
+                moved_at = max(moved_at, now - STUCK_S / 2)
+                continue
+            held = shut = idle = None
+            if pushed is not None and now - pushed > LONG_S:
+                broken = 0
 
             doing = (forward > 0) - (forward < 0), 0 if forward else (side > 0) - (side < 0)
             if doing != kind:

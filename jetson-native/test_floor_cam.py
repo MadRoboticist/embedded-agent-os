@@ -155,6 +155,35 @@ if __name__ == "__main__":
         drive.wait(lambda: d.state == "", 30)
         check("his floor camera gives no pictures any more: he stops", why is None and "Done" not in d.note and WORLD.y - at < 1.2, (why, d.note, round(WORLD.y - at, 2)))
 
+    for name, long, often in (("a shadow that he takes for a thing now and then", 0.6, 3.1), ("pictures of the floor that come late again and again", 0.0, 0.0)):
+        if part not in ("", "click" if often else "late"):
+            continue
+        begin(None)
+        m.places, real, quit_ = None, m.floor_cam.judge.things, []
+        if often:                               # seen for a moment, gone for longer
+            def now_and_then(img, mount, stuck=None):
+                return ([(0.02 * i, FRONT + 0.3, 0.04) for i in range(-9, 10, 3)], []) if time.monotonic() % often < long else real(img, mount, stuck)
+            m.floor_cam.judge.things = now_and_then
+        else:
+            def late():
+                while not quit_:
+                    drive.OFF[0] = time.monotonic() % 5.0 < 3.2
+                    time.sleep(0.05)
+            drive.threading.Thread(target=late, daemon=True).start()
+        pushes, was = 0, False
+        why = drive_to.request({"do": "plan", "x": 0.0, "y": 2.4}) or drive_to.request({"do": "go"})
+        end = time.monotonic() + 45
+        while d.state == "going" and time.monotonic() < end:
+            told = any(WORLD.told[:2])
+            pushes, was = pushes + (told and not was), told
+            time.sleep(0.02)
+        check("%s: he doesn't click his brake again and again, and says why he stopped" % name, why is None and d.state == "" and pushes <= 4 and "He stopped" in d.note, (why, pushes, d.state, d.note))
+        d.stop()
+        quit_.append(1)
+        m.floor_cam.judge.things = real
+        time.sleep(0.1)
+        drive.OFF[0] = False
+
     WORLD.quit = True
     drive_to.stop()
     awareness.stop()
