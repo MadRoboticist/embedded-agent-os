@@ -6492,7 +6492,7 @@ function mapMapsTake(s) {
   mapOptions(pick, s.maps, 0);
   if (document.activeElement !== pick) pick.value = s.id;
   document.getElementById('mapMapping').checked = s.mapping;
-  mapComingShow(s.coming);
+  mapComingShow(s);
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
     s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' ahead, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '.' + (mapState.back_words || s.back_words ? ' His back camera: ' + (mapState.back_words || s.back_words) : '') + ' His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
   sum('mapMapsSum', mapTitle(mapNow()));
@@ -6778,11 +6778,15 @@ function mapSend(input) {
   x.send(f);
 }
 var mapSending = false, mapCame = '';
-function mapComingShow(c) {
+function mapComingShow(s) {
+  var c = s.coming;
   var now = c ? JSON.stringify(c) : '';
-  if (mapSending || now === mapCame) return;
-  mapCame = now;
-  document.getElementById('mapComing').innerText = !c ? '' : c.error ? 'That did not work: ' + c.error : c.done ? 'The map is open. Turn or drive him a little, until he knows his place on it.' : 'He reads the map: photo ' + c.n + ' of ' + (c.of || '?');
+  var uses = c && c.done && !c.error && c.id === s.id, sig = now + uses + s.lost;
+  if (mapSending || sig === mapCame) return;
+  if (uses && document.activeElement === document.getElementById('mapPickMap')) document.getElementById('mapPickMap').blur();      // or it goes on showing the old one
+  mapCame = sig;
+  document.getElementById('mapComing').innerText = !c ? '' : c.error ? 'That did not work: ' + c.error : uses ? 'Done: he uses \u201c' + (c.name || 'the new map') + '\u201d now. ' + (s.lost ? 'Next he has to find his place on it: turn him slowly on the spot, or drive him a little.' : 'He knows where he is on it.') : c.done ? '' :
+    c.opens ? 'All photos are read. He switches to the new map, that can take a minute' : c.of && c.n === c.of ? 'All ' + c.of + ' photos are read. He saves the map' : 'He reads the map: photo ' + c.n + ' of ' + (c.of || '?');
 }
 function mapNew() {
   var name = prompt('Name of the new map, for example Garage');

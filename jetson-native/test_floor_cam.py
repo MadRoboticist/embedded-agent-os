@@ -8,6 +8,7 @@ import time
 import test_drive_to as drive           # sets a folder of its own, and leaves without OpenCV
 import cv2
 import numpy as np
+import apart
 import awareness
 import drive_to
 import floor_cam
@@ -71,6 +72,41 @@ if __name__ == "__main__":
     for _ in range(20):
         judge.things(np.full((480, 640, 3), 130, np.uint8), MOUNT)
     check("quick enough", (time.time() - t) / 20 < 0.05, (time.time() - t) / 20)
+
+    # On the robot other threads want to compute all the time: by itself it is then hundreds of times slower
+    if part in ("", "busy"):
+        stop, number, told = [], [0], []
+
+        def work():
+            while not stop:
+                sum(range(2000))
+
+        def newest():
+            number[0] += 1
+            return number[0], img
+        img, stuck = picture(0, 0, 0, (-0.3, 0.3, FRONT + 0.8, FRONT + 1.2, 0.3)), np.zeros((60, 80), np.uint8)
+        stuck[30:] = 9
+        looks = floor_cam.FloorCam(newest, lambda at, spots, bare: told.append((at, spots)), lambda: True, mount=lambda: MOUNT)
+        alone = [looks.judge.parts(img), looks.judge.parts(img, stuck)]
+        looks.judge.apart = apart.Apart()
+        check("until the other program is there he judges by himself", (looks.judge.parts(img) == alone[0]).all())
+        drive.wait(lambda: looks.judge.parts(img) is not None and looks.judge.apart.ready, 20)
+        there = [looks.judge.parts(img), looks.judge.parts(img, stuck)]
+        check("the other program says the same", looks.judge.apart.ready and all((a == b).all() for a, b in zip(alone, there)) and alone[0].any())
+        for _ in range(3):
+            drive.threading.Thread(target=work, daemon=True).start()
+        looks.start()
+        time.sleep(1.0)
+        ages = []
+        for _ in range(40):
+            ages.append(looks.age())
+            time.sleep(0.05)
+        check("beside busy threads his picture of the floor stays fresh, and shows the thing", max(ages) < 1.0 and told and ahead((told[-1][1], [])) < 1.0, (max(ages), len(told)))
+        looks.judge.apart.proc.kill()
+        stop.append(1)
+        n = len(told)
+        check("the other program ended: he goes on by himself", drive.wait(lambda: len(told) > n + 3, 10), (n, len(told)))
+        looks.stop()
 
     # What near.py keeps of it
     now = [100.0]

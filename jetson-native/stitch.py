@@ -379,31 +379,35 @@ class Stitch(object):
 
     # ------------------------------------------------------------- the folder
 
-    def open(self, folder):
-        """Go on with the map in another folder."""
+    def open(self, folder, got=None):
+        """Go on with the map in another folder. got: what read() said about it, so that nobody has to wait for that."""
+        got = self.read(folder) if got is None and on() else got
         with self.lock:
             self.clear(False)
             self.folder = folder
-            if on():
-                self._load()
+            self.views, self.links = got or ([], [])
+            self._last_floor()
 
     def _load(self):
-        self.views, self.links = [], []
+        self.views, self.links = self.read(self.folder)
         self._last_floor()
+
+    def read(self, folder):
+        """(views, links) of the map in a folder. With 300 photos that takes half a minute on a busy TX1."""
         try:
-            with open(os.path.join(self.folder, "views.json"), encoding="utf-8") as f:
+            with open(os.path.join(folder, "views.json"), encoding="utf-8") as f:
                 got = json.load(f)
         except (OSError, IOError):
-            return
+            return [], []
         except ValueError as e:
             print("[stitch] could not be read: %s" % e)
-            return
+            return [], []
         views = []
         for d in got.get("views") or []:
             try:                            # one that is broken must not cost him the others
                 v = View()
                 v.n, v.pose, v.back, v.size, v.named, v.cam = d["n"], tuple(d["pose"]), d["back"], tuple(d["size"]), d["named"], d.get("cam")
-                path = os.path.join(self.folder, "%d" % v.n)
+                path = os.path.join(folder, "%d" % v.n)
                 if os.path.exists(path + ".jpg"):
                     with open(path + ".jpg", "rb") as f:
                         v.jpeg = f.read()
@@ -428,7 +432,7 @@ class Stitch(object):
                 except Exception as e:
                     print("[stitch] points not checked: %r" % e)
         here = set(v.n for v in views)
-        self.views, self.links = views, [(l[0], l[1], tuple(l[2]), np.array(l[3], float), l[4]) for l in got.get("links") or [] if l[0] in here and l[1] in here]
+        return views, [(l[0], l[1], tuple(l[2]), np.array(l[3], float), l[4]) for l in got.get("links") or [] if l[0] in here and l[1] in here]
 
     def save(self, all_=False):
         """The picture and the details of a view are written when it is kept; this writes the rest."""

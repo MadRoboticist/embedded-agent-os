@@ -251,5 +251,29 @@ end = time.time() + 30
 while not m.coming["done"] and time.time() < end:
     time.sleep(0.05)
 check("then he uses it and looks for his place", m.coming["done"] and not m.coming["error"] and m.m["map"] == m.coming["id"] and m.m["lost"] and not os.path.exists(file_), m.coming)
+# What somebody placed by eye is for the simulator only: it lay beside what he measured, and he could have taken his place from it
+look = dict((k, 0.5) for k in ("x", "y", "z", "w", "l", "h", "turn"))
+eye = {"name": "By eye", "things": [dict(look, name=n, x=k, err=0.4, sure=0.6, told=["name"]) for k, n in enumerate(("hopper", "tank", "bench", "bike"))], "walls": [{"x1": 0, "y1": 0, "x2": 3, "y2": 0}]}
+blob3 = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(blob)) as z, zipfile.ZipFile(blob3, "w") as w:
+    for n in z.namelist():
+        w.writestr(n, json.dumps(eye) if n == "things.json" else z.read(n))
+i = maps.from_photos(as_file(blob3.getvalue()))
+b = maps.beliefs(i)
+check("placed by eye: not on his map", not b["things"] and not b["walls"] and maps.info(i)["views"], b)
+out, _ = m.for_simulator(i)
+check("but in the simulator", sorted(t["name"] for t in out) == ["the bench", "the bike", "the hopper", "the tank", "the wall"], out)
+hand = maps.by_hand(i)
+seen = dict(hand["things"][0], id=99, by="detector", told=[], name="chair", err=0.2)
+b.update(things=hand["things"] + [seen], walls=hand["walls"] + [dict(hand["walls"][0], id=100)])        # as a version before had stored it, and what he measured since
+maps._write(os.path.join(maps.folder(i), "by_hand.json"), {})
+maps.beliefs(i, b)
+check("opened", m.map_action({"do": "open", "id": i}) is None)
+check("one that was read in before is put right when he opens it, and what he measured stays", [t["id"] for t in m.m["things"]] == [99] and [w["id"] for w in m.m["walls"]] == [100] and len(maps.by_hand(i)["things"]) == 4, (m.m["things"], m.m["walls"]))
+m.m.update(things=hand["things"] + [seen], walls=hand["walls"])
+m._changed = True
+m._save(True)
+n = awareness.Awareness(shots=lambda: [])
+check("also when he starts with it", [t["id"] for t in n.m["things"]] == [99] and not n.m["walls"], (n.m["walls"], n.m["things"]))
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

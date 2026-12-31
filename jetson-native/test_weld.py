@@ -129,7 +129,13 @@ now = off(st, true)
 check("now each of them lies where it belongs", now[0] < 0.12 and now[1] < 1.5, before, now)
 st.solve()
 check("and stays there when the map is fitted together again", off(st, true)[0] < 0.12, off(st, true))
-check("then there is nothing more to do", join(st)[1] is None or w.step(st) is None)
+again = next(q for q in (w.step(st) for _ in range(50)) if q != "more")
+if again is not None:
+    was = st.poses()
+    weld.put(st, again)
+    check("comparing once more moves nothing", all(math.hypot(p[0] - was[n][0], p[1] - was[n][1]) < 0.03 for n, p in st.poses().items()))
+    again = next(q for q in (w.step(st) for _ in range(50)) if q != "more")
+check("then there is nothing more to do", again is None, again)
 
 st, true = garage(SPOTS, SPOTS)
 w, got = join(st)
@@ -154,6 +160,18 @@ weld.put(st, got)
 check("one pair that lies is outvoted", off(st, true)[0] < 0.12 and not got["fits"][-1], off(st, true))
 got = weld.lay(photos, spot, st.links, [(photos[1].n, photos[14].n, dict(lie))])
 check("and by itself it ties nothing", got is None, got and got["tied"])
+
+# On Dave's map a wrong turn on one spot had put a garage door there twice: his cameras saw him turn, his count of it was 50 degrees off
+st, true = garage(SPOTS[:2], SPOTS[:2])
+for v in st.views:
+    v.pose = true[v.n]
+for v in st.views[18:]:
+    v.pose = (v.pose[0], v.pose[1], stitch.turned(v.pose[2] + 0.9))
+at = st.poses()
+st.links = [(a, b, stitch.sub(at[a], at[b]), i, how) for a, b, p, i, how in st.links]
+before = off(st, true)
+w, got = join(st)
+check("a wrong turn on one spot is found and put right", isinstance(got, dict) and weld.put(st, got) and before[1] > 45 and off(st, true)[1] < 2.0, before, off(st, true), got and got["agree"])
 
 # In the other program, and a photo that comes meanwhile
 other = apart.Apart(nice=5)
