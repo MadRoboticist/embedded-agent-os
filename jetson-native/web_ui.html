@@ -609,6 +609,8 @@ body.help-open .wrap { display: none; }
     <div class="row tmhead" style="margin:0; flex-wrap:wrap;">
       <span class="pill" id="tmState">Idle</span>
       <span id="tmJob" style="flex:1; min-width:120px; font-size:14px;">No training yet</span>
+      <button class="mini good" id="tmGoBtn" style="display:none;" onclick="pauseTraining(this, false)">Go on now</button>
+      <button class="mini" id="tmPauseBtn" title="Holds everything: what runs, the queue and what he learns on his own. Nothing is lost" onclick="pauseTraining(this, !(TRAIN_PANE_STATUS || {}).paused_by_you)">Pause all training</button>
       <button class="mini bad" id="tmCancelBtn" style="display:none;" onclick="cancelTraining()">Cancel training</button>
     </div>
     <div id="tmBody">
@@ -1813,6 +1815,12 @@ function renderTrainingMonitor(t) {
     label = j.state === 'done' ? 'Done' : (j.state === 'canceled' ? 'Canceled' : 'Failed');
     cls = j.state === 'done' ? 'pill ok' : 'pill warn';
   }
+  var rests = t.paused_by_you, pb = document.getElementById('tmPauseBtn');
+  var used = !rests && !t.paused && t.in_use && (act || queued.length);
+  if (rests) { label = 'Paused'; cls = 'pill warn'; }
+  else if (used) { label = 'Waiting: you use him'; cls = 'pill warn'; }
+  document.getElementById('tmGoBtn').style.display = used ? '' : 'none';
+  if (!pb.disabled) { pb.innerText = rests ? 'Resume training' : 'Pause all training'; pb.className = rests ? 'mini good' : 'mini'; }
   pill.className = cls;
   pill.innerText = label;
   var jobTxt = document.getElementById('tmJob');
@@ -1856,7 +1864,7 @@ function renderTrainingMonitor(t) {
   tmSpark(j ? j.loss_history : null);
   queueShow(t);
   var log = document.getElementById('tmLog');
-  log.innerText = j && j.message ? j.message : '';
+  log.innerText = used && !act ? 'He starts by himself when nobody has used him for a while.' : rests && !act ? 'Paused. He trains nothing and learns nothing on his own until you tap Resume training' + (j && j.was_running && j.step ? '. The first one stopped after step ' + j.step + ' of ' + j.steps + '.' : '.') : j && j.message ? j.message : '';
   TRAIN_PANE_STATUS = t;
   updateTrainPaneLabel();
 }
@@ -1894,6 +1902,11 @@ function learnTopic() {
     .catch(function(e){ if (note) note.innerText = 'Could not start learning: ' + e; });
 }
 
+function pauseTraining(b, on) {
+  var was = b.innerText, done = function() { b.disabled = false; b.innerText = was; refresh(); };
+  b.disabled = true; b.innerText = on ? 'Pausing...' : 'Going on...';
+  postJSON('/api/train/pause', {on: on}).then(function(r) { if (!r.ok) alert(r.error || 'That did not work.'); done(); }).catch(done);
+}
 function cancelTraining() {
   var cb = document.getElementById('tmCancelBtn'), done = function() { cb.disabled = false; cb.innerText = 'Cancel training'; };
   cb.disabled = true; cb.innerText = 'Canceling...';
@@ -3691,7 +3704,7 @@ function queueShow(t) {
   queueLast = t;
   if (drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
   var jobs = t.queued || [], act = t.active, note = function(j) {
-    return j.message && j.message.indexOf('Paused') === 0 ? 'Paused, goes on by itself' : j.message && j.message.indexOf('Waiting') === 0 ? 'Starts when you are not using him' : j.restored && t.queue_held ? 'From before the restart, goes on when you are not using him' : '';
+    return j.message && j.message.indexOf('Paused') === 0 ? 'Paused, goes on by itself' : j.message && j.message && j.message.indexOf('Waiting') === 0 ? 'Starts when you are not using him' : j.restored && t.queue_held ? 'From before the restart, goes on when you are not using him' : '';
   };
   var sig = JSON.stringify([act && [act.job_id, act.package], jobs.map(function(j) { return [j.job_id, j.package, note(j)]; }), drivesSig]);
   if (sig === queueSig) return;
@@ -4659,14 +4672,14 @@ function updateTrainPaneLabel() {
     var el = document.getElementById(id), d = trainDot();
     if (el.getAttribute('data-dot') === d) return;
     el.setAttribute('data-dot', d);
-    el.title = {idle: 'Idle', training: 'Training now', stopped: 'Training is stopped'}[d];
+    el.title = {idle: 'Idle', training: 'Training now', stopped: TRAIN_PANE_STATUS && TRAIN_PANE_STATUS.paused_by_you ? 'Training is paused' : TRAIN_PANE_STATUS && TRAIN_PANE_STATUS.in_use ? 'Training waits while you use him' : 'Training is stopped'}[d];
   });
 }
 function trainDot() {
   var t = TRAIN_PANE_STATUS;
   if (!t) return 'idle';
   var waits = (t.queued || []).length > 0;
-  if ((t.active || waits) && (t.paused || (t.queue_held && !t.active))) return 'stopped';
+  if (t.paused_by_you || (t.active || waits) && (t.paused || t.in_use || (t.queue_held && !t.active))) return 'stopped';
   if (t.active || waits) return 'training';
   return t.last_done && t.last_done.state !== 'done' ? 'stopped' : 'idle';
 }

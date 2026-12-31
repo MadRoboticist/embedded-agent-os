@@ -187,7 +187,7 @@ class CameraSet(object):
         return {"ok": True}
 
     def _say(self, job, text):
-        if motion_priority.held():
+        if motion_priority.held() or lora_trainer.waits():
             lora_trainer.wait_for_motion(job)
         if lora_trainer.stop_requested(job):
             raise Stopped()
@@ -305,7 +305,7 @@ class CameraSet(object):
                     weight_index.record_example(INDEX, {"type": "fix_model_example", "source": SOURCE, "prompt": q, "ideal_reply": a, "image_path": path})
             label["recorded"] = True
             self._save(i, label)
-        random.shuffle(pairs)
+        lora_trainer.dice(job).shuffle(pairs)
         self._say(job, "Training on %d pictures..." % len(fresh))
         res = lora_trainer.run_training(INDEX, pairs=pairs, job=job, reason="camera set")
         if not res.get("ok"):
