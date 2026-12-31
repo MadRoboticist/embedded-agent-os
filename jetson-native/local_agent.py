@@ -338,6 +338,34 @@ def trt_zoom_box(user_text, image_jpeg):
     return trt_detector.detection_box_pct(pick) if pick else None
 
 
+# What people hold up to have it read. Whoever holds it often has the phone in the other hand, so that comes last
+_PRINTED_THINGS = ("bottle", "book", "cup", "vase", "bowl", "wine glass", "stop sign", "suitcase", "handbag", "tv", "laptop", "clock")
+_LAST_THINGS = ("cell phone", "remote")
+CLOSE_PCT = 70.0            # a thing this wide or high in the picture gains nothing from a closer look
+HOLD_CLOSER = "I can't read it from here. Hold it closer to my camera, please."
+
+
+def reading_box(user_text, image_jpeg):
+    """Where the thing is that he shall read: what the words name, else what somebody holds, else that person. Or None."""
+    try:
+        res = trt_detector.detect_jpeg(image_jpeg) if image_jpeg and trt_detector.available() else {}
+    except Exception:
+        return None
+    dets = (res.get("detections") or []) if res.get("ok") else []
+    people = [b for b in (trt_detector.detection_box_pct(d) for d in dets if d.get("label") == "person") if b]
+
+    def held(d):
+        b = trt_detector.detection_box_pct(d)
+        return bool(b) and any(p["x"] < b["x"] + b["w"] / 2 < p["x"] + p["w"] and p["y"] < b["y"] + b["h"] / 2 < p["y"] + p["h"] for p in people)
+
+    named = trt_detector.match_detections(dets, user_text)
+    for some in (named, [d for d in dets if d.get("label") in _PRINTED_THINGS or d.get("custom_class")], [d for d in dets if d.get("label") in _LAST_THINGS]):
+        pick = trt_detector.pick_central_detection([d for d in some if held(d)] or some)
+        if pick:
+            return trt_detector.detection_box_pct(pick)
+    return max(people, key=lambda b: b["w"] * b["h"]) if people else None
+
+
 def _names_unknown_target(user_text):
     """True when the user names a target ("zoom in on the bracket") that is not a COCO label."""
     if trt_detector.query_labels(user_text):
@@ -370,7 +398,7 @@ def zoom_inspect(image_jpeg, box, question=None, describe_zoom=None):
     return (answer or "").strip() or None, used
 
 
-def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
+def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None, sharp_jpeg=None):
     """Add a zoom-in local retry when asked or when the local answer is uncertain.
 
     Returns res unchanged (no extra model call) for confident normal answers.
@@ -382,7 +410,8 @@ def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
     model_asked = bool(_ZOOM_CALL_RE.search(raw))
     # Unsure without having been shown the picture: it was not about what he sees, so a closer look can't help.
     uncertain = res.get("use_vision") is not False and reply_signals_uncertainty(res.get("reply") or raw)
-    if not (explicit or model_asked or uncertain):
+    reading = image_jpeg and agent_router.is_reading_question(text)
+    if not (explicit or model_asked or uncertain or reading):
         return res
     if res.get("tool_used") or res.get("train_job_id"):
         return res
@@ -391,7 +420,15 @@ def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
             res["zoom_retry"] = False
             res["zoom_note"] = "No camera frame to zoom into."
         return res
-    box = _choose_zoom_box(text, res, image_jpeg, locate=locate)
+    if reading:
+        image_jpeg = sharp_jpeg or image_jpeg
+        box = reading_box(text, image_jpeg)
+        if not box or max(box["w"], box["h"]) >= CLOSE_PCT and box.get("label") != "person":        # the whole picture shows it as well as a part of it
+            if uncertain:
+                res["reply"] = HOLD_CLOSER
+            return res
+    else:
+        box = _choose_zoom_box(text, res, image_jpeg, locate=locate)
     answer, used = zoom_inspect(image_jpeg, box, question=text, describe_zoom=describe_zoom)
     if not used:
         res["zoom_note"] = "Could not crop the camera frame."
@@ -409,7 +446,7 @@ def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
         cleaned = _ZOOM_CALL_RE.sub("", answer).strip()
         if cleaned:
             res["zoom_reply"] = cleaned
-            res["reply"] = cleaned
+            res["reply"] = HOLD_CLOSER if reading and reply_signals_uncertainty(cleaned) else cleaned
     # Still unsure after zooming in: save the crop for David to label (local only).
     zoom_reply = res.get("zoom_reply") or ""
     if (not zoom_reply) or reply_signals_uncertainty(zoom_reply):
@@ -432,12 +469,13 @@ def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
 
 
 def handle_local_chat(text, index_override=None, detections=None, history=None,
-                      image_jpeg=None, vlm_mode=None, zoom_locate=None, zoom_describe=None):
+                      image_jpeg=None, vlm_mode=None, zoom_locate=None, zoom_describe=None, sharp_jpeg=None):
+    """sharp_jpeg: the same picture as the camera gave it, to read small print."""
     res = _handle_local_chat_core(text, index_override=index_override, detections=detections,
                                   history=history, image_jpeg=image_jpeg, vlm_mode=vlm_mode)
     if isinstance(res, dict) and res.get("route_method") != "local_tool":
         try:
-            res = maybe_zoom_inspect(text, res, image_jpeg, locate=zoom_locate, describe_zoom=zoom_describe)
+            res = maybe_zoom_inspect(text, res, image_jpeg, locate=zoom_locate, describe_zoom=zoom_describe, sharp_jpeg=sharp_jpeg)
         except Exception as e:
             res["zoom_note"] = "Zoom inspection failed: %s" % str(e)[:120]
     return res
