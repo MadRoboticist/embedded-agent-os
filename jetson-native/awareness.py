@@ -235,6 +235,7 @@ class Awareness(object):
         self.waiting = 0                        # photos of a round that still have to go on the map, see around.py
         self._glances = [-99.0, 0]              # when to look next, and how often in a row it was not what he expected, see _looks_wrong()
         self._sees = {}                         # {whether it is the back camera: (when, whether there was enough to see for it)}
+        self._faced, self._said_odd = None, -99.0       # which way he looked when he last recognized something, and the sum of the motion sensor then
         self._search, self._other = {}, None    # when to look again on the whole map for what he sees; where one photo says that he is, see _seen_elsewhere()
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
@@ -745,7 +746,7 @@ class Awareness(object):
                     return
                 if there and job is None:
                     continue
-            got = st.place(v, cam, err, herr) if known else None
+            got, faces = st.place(v, cam, err, herr) if known else None, len(st.views) < 2
             if known and (job is None or got is not None or not self.m["mapping"]):
                 fits = got is not None or st.alike(known[0], v)
                 self._strange = self._strange + 1 if fits is False else 0
@@ -759,6 +760,7 @@ class Awareness(object):
                     self._seems(v, got[0])
                 at, e, eh = got
                 self._referee(moment, pose, stitch.add(at, (0, 0, math.pi)) if back else at, e, eh)
+                faces = True
                 e, eh = max(e, 0.03), max(eh, 0.01)
                 k, kh = err ** 2 / (err ** 2 + e ** 2), herr ** 2 / (herr ** 2 + eh ** 2)
                 d = stitch.sub(cam, at)
@@ -784,6 +786,8 @@ class Awareness(object):
                     self._seems(v, at)
             is_ = stitch.add(at, (0, 0, math.pi)) if back else at
             self._corrected(pose, is_, err, herr)
+            if faces:
+                self._faces()
             if job is not None:
                 moved = pose, is_
 
@@ -855,6 +859,21 @@ class Awareness(object):
         self._glances, self._looked_at, self._search = [now + 45.0, 0], -99.0, {}
         return True
 
+    def _faces(self):
+        """He has just recognized what he sees: from here on the motion sensor tells which way he looks."""
+        g = self.felt
+        self._faced = (self.m["map"], self._pose()[2], g.total, g.breaks) if g is not None and g.live() else None
+
+    def _against_gyro(self, h):
+        """How far off a direction on the map is from what the motion sensor felt since he last recognized something, if that can't be. Else None, also when
+        that isn't known: it was gone for a moment, or somebody may have carried him while he was off."""
+        g, was = self.felt, self._faced
+        if g is None or was is None or not g.live() or was[0] != self.m["map"] or was[3] != g.breaks:
+            return None
+        turned = g.total - was[2]
+        off = stitch.turned(h - was[1] - turned)
+        return off if abs(off) > 0.3 + 0.05 * abs(turned) else None
+
     def _seen_elsewhere(self, v, cam, pose, back):
         """Nothing that his map shows from here looks like this photo. Does another part of the map? Two photos, of different cameras or taken in
         different directions, must say the same place. If the other camera sees nothing, say a wall right before it, the same one may say it again, but then
@@ -864,7 +883,9 @@ class Awareness(object):
             return False
         now, key = self._clock(), (back, round(cam[2], 1))
         if now < self._search.get(key, -99.0):
-            return False
+            # Not again so soon. But if the last look said that he may be elsewhere, this photo shows the same, and doesn't go on the map as a second copy
+            was = self._other
+            return "maybe" if was is not None and was[0][0] == back and abs(stitch.turned(was[0][1] - cam[2])) < 0.35 and now - was[3] < 60.0 else False
         begun = time.monotonic()
         got = self.stitch.find(v) or self.stitch.facing(v, cam)
         # On a large map that takes the TX1 a while: at most a third of the time
@@ -875,6 +896,12 @@ class Awareness(object):
         at = stitch.add(got[0], (0, 0, math.pi)) if back else got[0]
         d = stitch.sub(pose, at)
         if math.hypot(d[0], d[1]) < 0.4 and abs(d[2]) < 0.3:
+            return False
+        off = self._against_gyro(at[2] + self._pose()[2] - pose[2])
+        if off is not None:                     # one cabinet looks like another, but how far he has turned he felt
+            if self._clock() - self._said_odd > 10.0:
+                self._said_odd = self._clock()
+                print("[awareness] a photo looks like another direction, %.0f degrees from what the motion sensor felt: not believed" % math.degrees(off))
             return False
         with self._lock:
             here = stitch.add(at, stitch.sub(pose, self._pose()))                 # he may have moved on meanwhile

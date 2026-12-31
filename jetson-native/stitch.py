@@ -48,6 +48,7 @@ SLACK = 0.12, 0.1               # metres and radians: landmarks may correct him 
 ACROSS = 1e-4                   # metres: marks a link between his two cameras at one spot
 AGREE = 16                      # landmarks that must fit when he knows about where he is
 SURE = 24                       # and when he has no idea
+LASER = 60, 60, 230         # the color that awareness.py gives points of the laser among those of a photo
 FAR_N = 64                      # squares of a photo, across and down, for which a depth camera's distances are kept
 POINTS = 400                    # of a view
 SHOW = 7000                     # points sent to the page

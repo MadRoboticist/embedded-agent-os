@@ -299,6 +299,7 @@ class Floor(object):
     def clear(self):
         self.rows, self.poses = [collections.deque(maxlen=self.LOOKS) for _ in range(2)]
         self.spun, self.at, self.new, self.said, self.turned = 0.0, None, 0, None, 0.0
+        self.times = 0                      # how often in a row it said the same
 
     @staticmethod
     def _row(turn, s):
@@ -337,8 +338,18 @@ class Floor(object):
         if got is None and self._cut(np.stack(self.rows), height, was)[1] > 0.3:        # it sees through where the floor would be
             got = 0.0, 0.0
         self.said = got if got is not None and math.hypot(got[0] - was[0], got[1] - was[1]) > (0.03 if len(self.rows) > 0.8 * self.LOOKS else 0.05) else None      # a little otherwise isn't worth what he forgets then
-        if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:      # said twice, it is believed
+        if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:
+            self.times = 1
             return None
+        # Said twice, it is believed as long as nobody has said how it is tipped. Nobody tips a scanner that sits fast on him while he drives, though.
+        # In a full garage a row of things lies on such a plane, too, and each time that is believed walls come where the floor is. So then it is
+        # only believed when it is said again and again, and when he sees through where the floor would be, or much more of the floor lies there
+        self.times += 1
+        if math.hypot(*was) > 0.03:
+            rows = np.stack(self.rows)
+            old, new = self._cut(rows, height, was), self._cut(rows, height, got)
+            if self.times < (4 if old[1] > 0.1 else 8) or old[1] <= 0.1 and new[0] < 2.0 * old[0] or new[1] > 0.5 * max(old[1], 0.1):
+                return None
         return lidar.tipped(math.atan2(got[0], got[1]), math.hypot(*got))
 
     def _cut(self, rows, height, plane):

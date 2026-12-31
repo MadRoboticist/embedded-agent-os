@@ -39,6 +39,7 @@ def him():
     m = object.__new__(awareness.Awareness)
     m.now, m.at, m.put = 100.0, (0.0, 0.0, 0.0), []
     m._clock, m._pose, m._lock, m.odo = lambda: m.now, lambda: m.at, threading.RLock(), (0.0, 0.0, 0.0)
+    m.m, m.felt, m._faced, m._said_odd = {"map": "a"}, None, None, -99.0
     m._search, m._other, m._sees, m._odd, m._missed, m.stitch = {}, None, {}, {7}, [], Map()
     m._corrected = lambda was, is_, e, eh, how: m.put.append(is_)
     return m
@@ -77,5 +78,32 @@ m = him()
 look(m, False, (0.0, -2.0, 0.0))
 m.at = m.odo = (0.0, 0.5, 0.0)
 check("he drove on between the two photos", look(m, True, (0.0, -1.5, 0.0)) is True)
+m = him()
+look(m, False, (0.1, -2.0, 0.0))
+check("the same photo a second later, before he looks again, doesn't go on the map as a second copy", look(m, False, (0.1, -2.0, 0.0), wait=0.7) == "maybe")
+m.at = (0.0, 0.0, 1.5)
+check("but one of another direction may", look(m, False, None, wait=0.7) is False)
+
+
+class Felt(object):
+    total, breaks = 0.0, 0
+    live = staticmethod(lambda: True)
+
+
+m = him()
+m.felt = Felt()
+m._faces()                                      # here he recognized something
+m.at, m.felt.total = (0.0, 0.0, 0.5), 0.5       # and has turned by half a radian since
+look(m, False, (0.0, 0.0, 2.7))
+check("two photos say that he faces another way than he felt himself turn: two cabinets that look alike", look(m, True, (0.0, 0.0, 2.7)) is False and not m.put, m.put)
+m.at = (0.0, 0.0, 1.4)                          # something has put him wrong meanwhile
+look(m, False, (0.0, 0.0, 0.5))
+check("but photos that say what he felt put him right", look(m, True, (0.0, 0.0, 0.5)) is True and abs(m.put[0][2] - 0.5) < 1e-6, m.put)
+m = him()
+m.felt = Felt()
+m._faces()
+m.felt.breaks = 1
+look(m, False, (0.0, 0.0, 2.7))
+check("and when the motion sensor was gone meanwhile it can't say anything", look(m, True, (0.0, 0.0, 2.7)) is True)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)
