@@ -112,10 +112,10 @@ def find_binary():
         cands.append(os.path.expanduser(env))
     cands.append("/usr/local/bin/tx1-detect")
     cands.append(os.path.join(HERE, "detector", "tx1-detect"))
-    for c in cands:
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
-    return None
+    cands = [c for c in cands if c and os.path.isfile(c) and os.access(c, os.X_OK)]
+    if env and cands and cands[0] == os.path.expanduser(env):
+        return cands[0]
+    return next((c for c in cands if _binary_supports_daemon(c)), cands[0] if cands else None)     # rebuild() may not replace an old one in /usr/local/bin
 
 
 def find_engine():
@@ -194,8 +194,9 @@ _DAEMON_PROC = [None]
 _DAEMON_BINARY = [""]
 _DAEMON_ENGINE = [""]
 _DAEMON_SUPPORTED = [True]   # Flipped to False if binary rejects --daemon
-_DAEMON_HELP_CACHE = {}      # binary path -> bool
-HELP_S = 3.0
+_DAEMON_HELP_CACHE = {}      # (binary path, time, size) -> bool
+IDLE_S = 90.0
+_LAST_USE = [0.0]
 _DAEMON_PAUSED = [False]
 _DAEMON_FRAMES = [0]
 _DAEMON_LAST_MS = [None]
@@ -281,26 +282,29 @@ def _empty_stderr(proc):
 
 
 def _binary_supports_daemon(binary):
-    if not binary:
-        return False
-    if binary in _DAEMON_HELP_CACHE:
-        return _DAEMON_HELP_CACHE[binary]
-    ok, p = False, None
+    """Whether this build can stay running. Looked up in the file: its --help never said so, which made every build look too old,
+    and to run it at all loads CUDA first."""
     try:
-        p = subprocess.Popen([binary, "--help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        out, err = p.communicate(timeout=HELP_S)
-        txt = ((out or b"") + b"\n" + (err or b"")).decode("utf-8", "replace")
-        ok = "--daemon" in txt
-    except subprocess.TimeoutExpired:
-        # Even this loads all of CUDA from the disk first, which takes long while he trains. That says nothing about the build, and must
-        # not be remembered as "too old", or each later look would start the detector anew.
-        p.kill()
-        p.communicate()
-        return True
-    except Exception:
-        ok = False
-    _DAEMON_HELP_CACHE[binary] = ok
-    return ok
+        st = os.stat(binary)
+        key = binary, st.st_mtime, st.st_size
+        if key not in _DAEMON_HELP_CACHE:
+            with open(binary, "rb") as f:
+                _DAEMON_HELP_CACHE[key] = b"--daemon" in f.read()
+        return _DAEMON_HELP_CACHE[key]
+    except (OSError, TypeError):
+        return False
+
+
+def _leave_when_idle(proc):
+    """It keeps some hundred MB: nobody has asked it for IDLE_S, so it ends. The next question starts it again."""
+    while proc.poll() is None:
+        time.sleep(min(5.0, IDLE_S))
+        with _LOCK:
+            if _DAEMON_PROC[0] is not proc:
+                return
+            if time.monotonic() - _LAST_USE[0] > IDLE_S and not needed():
+                _stop_daemon_locked()
+                return
 
 
 def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start_timeout=15.0):
@@ -344,6 +348,10 @@ def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start
         _DAEMON_PROC[0] = proc
         _DAEMON_BINARY[0] = binary
         _DAEMON_ENGINE[0] = engine
+        _LAST_USE[0] = time.monotonic()
+        t = threading.Thread(target=_leave_when_idle, args=(proc,), name="detector-idle")
+        t.daemon = True
+        t.start()
         return proc
     low = text.lower()
     if "unknown argument" in low or "--daemon" in low or "missing value" in low:
@@ -357,7 +365,7 @@ def start_daemon(timeout=15.0):
     """Explicitly start the persistent tx1-detect daemon if available."""
     binary = find_binary()
     engine = find_engine()
-    if not binary or not engine:
+    if not binary or not engine or not ram_ok_for_trt():
         return False
     with _LOCK:
         _DAEMON_PAUSED[0] = False
@@ -402,7 +410,36 @@ def running():
 
 def too_old():
     """Whether the installed detector can only start anew for each picture, which takes seconds."""
-    return available() and not (daemon_enabled() and _DAEMON_SUPPORTED[0] and _DAEMON_HELP_CACHE.get(find_binary(), True))
+    return available() and not (daemon_enabled() and _DAEMON_SUPPORTED[0] and _binary_supports_daemon(find_binary()))
+
+
+SETUP = os.path.join(HERE, "setup_detector.sh")
+_BUILD = [None]
+
+
+def rebuild():
+    """Build the detector again by himself, once, in the background. Returns how that stands, in words."""
+    log = os.path.join(detector_dir(), "build.log")
+    if _BUILD[0] is None:
+        try:
+            os.makedirs(detector_dir(), exist_ok=True)
+            with open(log, "wb") as f:
+                _BUILD[0] = subprocess.Popen(["nice", "-n", "10", "bash", SETUP], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                             start_new_session=True)       # away from any terminal: sudo then gives up at once and the new one stays in detector/
+        except OSError as e:
+            return "my object detector is an old build, and building it again didn't work: %s" % e
+        print("[detector] an old build. Building it again, see %s" % log)
+    if _BUILD[0].poll() is None:
+        return "my object detector is an old build, so I'm building it again. Ask me again in about 5 minutes"
+    reset_daemon_support()
+    if not too_old():
+        return ""
+    try:
+        with open(log, "rb") as f:
+            last = f.read().decode("utf-8", "replace").strip().splitlines()[-1][:160]
+    except (OSError, IndexError):
+        last = "no reason given"
+    return "my object detector is an old build, and building it again didn't work: %s" % last
 
 
 def look_moving(jpeg, timeout=5.0):
@@ -588,6 +625,7 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
                     "width": data.get("width"), "height": data.get("height"),
                     "available": True, "daemon": used_daemon}
         finally:
+            _LAST_USE[0] = time.monotonic()
             if tmp_path:
                 try:
                     os.remove(tmp_path)

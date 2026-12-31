@@ -2944,13 +2944,15 @@ def _follow_see(now):
         return "I don't know how my front camera sits"
     if not trt_detector.available():
         return "my object detector isn't installed"
+    if trt_detector.too_old():
+        why = trt_detector.rebuild()
+        if why:
+            return why
     if not trt_detector.running():
         relief.NET.let_go()                 # its memory is needed here
         people_track.FOLLOW.starting = True
     found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85), 10.0)
     people_track.FOLLOW.starting = False
-    if trt_detector.too_old():
-        return "my object detector is an old build that takes seconds for each picture. It has to be built again: bash jetson-native/setup_detector.sh"
     if found is None:
         return "my object detector doesn't work: " + why
     FOLLOW_FRAME[0] = ahead, got[0]
