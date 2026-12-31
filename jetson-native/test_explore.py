@@ -199,6 +199,13 @@ check("nothing is left over from it", r.fence is None and r.state == "" and r.tr
 again, _, _ = tour(r)
 check("a second time he has nothing to do", again.note.startswith("Done exploring") and len(r.log) and r.log[-1] == r.log[-1], again.note)
 
+# All of a long room is seen at once, but not photographed: he goes where it is still to be done, and does it there
+LONG = [wall(-2, -2, 2, -2), wall(-2, -2, -2, 7), wall(2, -2, 2, 7), wall(-2, 7, 2, 7)]
+r = Room(LONG)
+r.free_ = lambda p: (abs(p[:, 0]) < 1.8) & (p[:, 1] > -1.8) & (p[:, 1] < 6.8)
+e, _, _ = tour(r)
+check("he turns around where he went for that, and not over and over", len(explore.rounds(r.stitch.views)) in (2, 3) and len(r.log) == len(explore.rounds(r.stitch.views)) - 1, (r.log, explore.rounds(r.stitch.views)))
+
 whole, explore.FAR_M = explore.FAR_M, 4.0
 r = Room([])
 e, _, _ = tour(r)

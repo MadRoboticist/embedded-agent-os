@@ -407,7 +407,7 @@ class Explore(object):
     def _go(self, token):
         w, drive, turn = self.world(), self.drive(), self.turn()
         where, began, fails, tried, turned, legs = w.m["map"], self._clock(), 0, [], [], 0
-        missed, first, start, had = [], None, w._pose(), None
+        missed, first, start, had, came = [], None, w._pose(), None, False
         while True:
             self._stand(token)
             if w.m["map"] not in (where, None) and where is not None:
@@ -430,10 +430,13 @@ class Explore(object):
                 start = self._begin(views, first, start)
             done = rounds(views) + turned
             here = min([math.hypot(x - pose[0], y - pose[1]) for x, y in done] or [99.0])
-            if here > ROUND_M and not any(math.hypot(x - pose[0], y - pose[1]) < AGAIN_M for x, y in turned) and turn._in_the_way(360.0) is None:
+            wants, came = came or here > ROUND_M, False                 # came: he drove here to turn around
+            if wants and not any(math.hypot(x - pose[0], y - pose[1]) < AGAIN_M for x, y in turned) and turn._in_the_way(360.0) is None:
                 self._around(token, turned)
                 continue
-            goals = floor.looks(tried) or floor.far_from(done, tried)
+            goals = floor.looks(tried)
+            to_turn = not goals
+            goals = goals or floor.far_from(done, tried)
             if not goals:
                 full = len(rounds(views))
                 if not legs and not done:
@@ -448,7 +451,7 @@ class Explore(object):
                 (legs,) + pose[:2] + place + edge + (len(goals), len(views), len(done), size)))
             tried.append((place, edge))
             if self._drive(token, place):
-                fails, had = 0, (size, (place, edge))
+                fails, had, came = 0, None if to_turn else (size, (place, edge)), to_turn
                 at = w._pose()
                 self.note = "Exploring: he looks at what is new here."
                 self._wait(token, lambda: any(math.hypot(v.pose[0] - at[0], v.pose[1] - at[1]) < 0.4 for v in list(w.stitch.views)) and w._clock() - w._still_since > 2.0, TAKES_S)
