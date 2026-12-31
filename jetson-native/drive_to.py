@@ -731,7 +731,7 @@ class DriveTo(object):
         svc = self.service()
         st = getattr(svc, "_stat", None) or {}
         cam = self.world().floor_cam
-        floor = "no floor camera" if cam is None or not cam.on() else "floor camera %.1f s old: %s" % (min(99.0, cam.age()), "free" if cam.nearest is None else "something %.2f m ahead" % cam.nearest)
+        floor = "no floor camera" if cam is None or not cam.on() else "floor camera %.1f s old, a look takes %.0f ms: %s" % (min(99.0, cam.age()), cam.ms, "free" if cam.nearest is None else "something %.2f m ahead" % cam.nearest)
         print("[drive_to] %4.1f s | wants %d, %d | stick %d, %d at %d | moves: %s, shakes: %s, %s, by %s | room %.1f m, %s | %.1f steps a second, place %s s old | wheelbase told %s, %s, says %s" % (
             at, 100 * forward, 100 * side, 100 * self.gave[0], 100 * self.gave[1], self.gave[2], rolls, shakes, watch.words(), by, room, floor, self.rate,
             ", look ".join("%.1f" % v for v in old) or "?", st.get("x"), st.get("y"), st.get("reply")))
