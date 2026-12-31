@@ -57,7 +57,7 @@ def _path():
 
 def settings():
     got = maps._read(_path())
-    return {"on": got.get("on") is True, "app": str(got.get("app") or ""), "robot_id": str(got.get("robot_id") or ""), "password": str(got.get("password") or ""),
+    return {"on": got.get("on") is True, "app": str(got.get("app") or ""), "robot_id": str(got.get("robot_id") or ""), "password": str(got.get("password") or ""), "guest_password": str(got.get("guest_password") or ""),
             "link": got.get("link") is not False, "was": got.get("was") if isinstance(got.get("was"), dict) else None}
 
 

@@ -393,6 +393,7 @@ class Link(object):
         self.note, self.known, self.claimed, self.at, self.relay = "", False, False, 0.0, False
         self._stop, self._wake, self._told, self._told_at = threading.Event(), threading.Event(), None, -1e6
         self._stream, self._opened_at = None, -1e6
+        self.guests = None                                  # whether the app lets guests in, None: it is too old to say
         self.lost, self._sure = False, True                 # lost: the app says that it has no address of him, though he gave one
         self._began, self._saying = time.monotonic(), threading.Lock()
 
@@ -441,7 +442,8 @@ class Link(object):
         st = (svc.status().get("stat") if svc else None) or {}
         url = TUNNEL.url if TUNNEL else None
         # Without a door the app is the only one who can tell people that he is stopped
-        return {"door": {"url": url, "secret": TUNNEL.secret} if url else None, "door_note": TUNNEL.why[:200] if TUNNEL and self.relay and not url else "", "ip_address": wifi.WIFI.where()[1], "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
+        # The app checks passwords, so it has to know the one for guests, too. It is only ever set here: "" takes it away there
+        return {"guest_password": map_share.settings()["guest_password"], "door": {"url": url, "secret": TUNNEL.secret} if url else None, "door_note": TUNNEL.why[:200] if TUNNEL and self.relay and not url else "", "ip_address": wifi.WIFI.where()[1], "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
 
     def tell(self):
         """Raises Problem."""
@@ -455,6 +457,7 @@ class Link(object):
             TUNNEL.set_skew(got["now"] - time.time() * 1000)
         self._sure = news == self._told
         self._told, self._told_at, self.known, self.at = news, time.monotonic(), True, time.time()
+        self.guests = got.get("guests")
         self.lost = bool(news["door"]) and got.get("door") is False
         was, self.claimed = self.claimed, got.get("claimed") is not False
         if self.claimed and not was and map_share.SHARE is not None:
@@ -723,12 +726,14 @@ def moved():
 
 def state():
     s = map_share.settings()
-    return {"ok": True, "on": s["link"], "app": s["app"], "robot_id": s["robot_id"], "has_password": bool(s["password"]), "known": bool(LINK and LINK.known), "claimed": bool(LINK and LINK.claimed),
+    told = LINK is not None and LINK.known and (LINK._told or {}).get("guest_password") == s["guest_password"]
+    guests = "waiting" if not told else "old app" if LINK.guests is None else "in" if LINK.guests else "none"
+    return {"ok": True, "on": s["link"], "app": s["app"], "robot_id": s["robot_id"], "has_password": bool(s["password"]), "has_guest_password": bool(s["guest_password"]), "guests": guests, "known": bool(LINK and LINK.known), "claimed": bool(LINK and LINK.claimed),
             "note": LINK.note if LINK else "", "at": LINK.at if LINK else 0, "door": bool(TUNNEL and TUNNEL.url), "door_note": TUNNEL.note if TUNNEL else "", "told_door": bool(LINK and (LINK._told or {}).get("door")), "mission": MISSION.words() if MISSION else None}
 
 
 def act(data):
-    """{"on"} or {"app", "robot_id", "password"}, or {"again": true}: try the direct way at once. Returns None or what is wrong."""
+    """{"on"} or {"app", "robot_id", "password"}, {"guest_password"} ("": no guests), or {"again": true}: try the direct way at once. Returns None or what is wrong."""
     if data.get("again"):
         if TUNNEL is not None:
             TUNNEL.moved()
@@ -749,6 +754,12 @@ def act(data):
             return "The password needs at least %d characters." % MIN_PASSWORD
     elif s["app"] != old["app"] and old["app"]:
         return "Type the password, too: it is for another address now."
+    if "guest_password" in data:
+        s["guest_password"] = str(data["guest_password"] or "")
+        if s["guest_password"] and not MIN_PASSWORD <= len(s["guest_password"]) <= 200:
+            return "The guest password needs at least %d characters." % MIN_PASSWORD
+    if s["guest_password"] and s["guest_password"] == s["password"]:
+        return "The guest password must be another one than his own, or guests could drive him."
     if "on" in data:
         s["link"] = data["on"] is True
     if ("app" in data or "robot_id" in data) and not (s["app"] and s["password"]):
