@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -87,6 +88,23 @@ try:
     check("GET / Cache-Control has no-cache, must-revalidate", "no-cache" in cc and "must-revalidate" in cc, cc)
     check("GET / Pragma no-cache", hd.get("pragma", "").lower() == "no-cache", hd.get("pragma"))
     check("GET / is HTML utf-8", "text/html" in hd.get("content-type", ""), hd.get("content-type"))
+
+    # deleting branches on GitHub: only on the network at home
+    asked, was = [], agent_server.update.delete_finished
+    agent_server.update.delete_finished = lambda b: asked.append(b) or {"ok": True, "error": ""}
+
+    def delete(**head):
+        req = urllib.request.Request("http://127.0.0.1:%d/api/update" % port, b'{"action": "delete_finished", "branches": {"agent": {"x": "1"}}}',
+                                     dict({"Content-Type": "application/json"}, **head))
+        try:
+            return urllib.request.urlopen(req, timeout=15).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    st = delete(**{agent_server.robolink.THROUGH: "1"})
+    check("branches can't be deleted through Robolink", st == 403 and not asked, (st, asked))
+    st = delete()
+    check("but at home", st == 200 and asked == [{"agent": {"x": "1"}}], (st, asked))
+    agent_server.update.delete_finished = was
 
     # Edit the file on disk while the server keeps running.
     marker = "<!-- hot-reload-marker-1 -->"
