@@ -179,6 +179,30 @@ check("and comes back", r["saved"] and MADE + " climb" in on_list(), on_list())
 post("/api/feedback", type="correction", correction="I won't.", prompt=MADE + " climb", response="Climb.", topic="small_talk")
 check("with its right answer it is done, though the old file still has it", MADE + " climb" not in on_list() + [b["prompt"] for b in practice.skipped()])
 
+# ---- for good
+import glob
+files = lambda: "".join(open(f).read() for f in glob.glob(os.path.join(weight_index.DATASETS_DIR, "*.jsonl*")))
+pics = [agent_router.save_snapshot("general", b"\xff\xd8x", tag="p%d" % n) for n in range(2)]
+W = ["Leave the %s where it is" % w for w in ("bucket", "rope", "drill", "crate")]
+weight_index.create_index("bucket", description="x", auto_created=True)
+for i, q, pic in (("general", W[0], pics[0]), ("bucket", W[1], pics[1]), ("bucket", W[2], pics[1]), ("general", W[3], None)):
+    weight_index.record_example(i, dict({"type": "bad", "rating": "bad", "prompt": q, "response": "Moved.", "bad_reply": "Moved."}, **({"image_path": pic} if pic else {})))
+weight_index.record_example("bucket", {"type": "correction", "prompt": "Is it full?", "response": "No.", "correction": "Yes, to the brim."})
+experts.start_over("bucket", True)
+post("/api/feedback", type="forget", prompt=W[0], response="Moved.")
+out = lambda: sorted(b["prompt"] for b in practice.status()["skipped"] if b["prompt"] in W)
+check("three are off the list", out() == sorted(W[:3]), out())
+check("not one that is on the list, nor nothing at all", not post("/api/feedback", type="wipe", prompt=W[3], response="Moved.")["saved"] and W[3] in on_list())
+r = post("/api/feedback", type="wipe", prompt=W[0], response="Moved.")
+check("one: gone from the SSD with its picture, the others stay", r["saved"] and out() == sorted(W[1:3]) and W[0] not in files() and not os.path.exists(pics[0]), (r, out()))
+post("/api/feedback", type="wipe", prompt=W[1], response="Moved.")
+check("one of a deleted topic, too; a picture that another one uses stays", W[1] not in files() and W[2] in files() and "to the brim" in files() and os.path.exists(pics[1]))
+r = post("/api/feedback", type="wipe", all=True)
+s = practice.status()
+check("all of them", r["saved"] and not s["skipped"] and s["skipped_n"] == 0 and W[2] not in files() and not os.path.exists(pics[1]), (r, s["skipped"]))
+check("but what is on the list, and the right answers, stay", W[3] in on_list() and "to the brim" in files() and "I won't." in files())
+check("a second time there is nothing", not post("/api/feedback", type="wipe", all=True)["saved"])
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("%d failed" % len(FAILS))
 sys.stdout.flush()

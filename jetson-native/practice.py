@@ -340,7 +340,7 @@ def _live():
     return [(e["id"], r) for e in weight_index.list_indices() for r in weight_index.load_examples(e["id"], excluded=True) if isinstance(r, dict)]
 
 
-_OFF = {}           # {file of a deleted index: its ratings and right answers}. These files don't change any more.
+_OFF = {}           # {file of a deleted index: its ratings and right answers}. These files change only in delete_skipped().
 
 
 def _deleted():
@@ -392,6 +392,69 @@ def skipped(limit=50, rows=None):
     return [_short(b) for b in _newest(_off_the_list(rows).values(), limit)]
 
 
+def _wipe_pictures(names):
+    """Deletes these pictures and what was made of them, except those that another lesson still uses."""
+    root = os.path.realpath(os.path.join(os.path.dirname(weight_index.DATASETS_DIR), "fix_images"))
+    names = set(n for n in names if os.path.realpath(n).startswith(root + os.sep))
+    for path in glob.glob(os.path.join(weight_index.DATASETS_DIR, "*.jsonl*")) if names else []:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                names = set(n for n in names if os.path.basename(n) not in line)
+    for n in names:
+        try:
+            os.remove(n)
+        except OSError:
+            pass
+
+
+def delete_skipped(prompt=None, response=None):
+    """Deletes one skipped Bad answer for good, or all of them without a prompt: from the lessons, and from the files of deleted topics.
+    One that is on the list, or that has its right answer, is not touched."""
+    with weight_index._LOCK:
+        keys = set(_off_the_list())
+        if prompt is not None:
+            keys &= {(prompt.strip(), (response or "").strip())}
+        if not keys:
+            return {"ok": False, "error": "It is gone already, or on the list again."}
+        pictures = []
+
+        def wiped(r):
+            if not isinstance(r, dict) or r.get("type") in ("good", "correction", "teacher_correction") or \
+                    (str(r.get("prompt") or "").strip(), str(r.get("response") or r.get("bad_reply") or "").strip()) not in keys:
+                return False
+            pictures.extend(str(r[k]) for k in ("image_path", "image_emb") if r.get(k))
+            return True
+
+        for e in weight_index.list_indices():
+            if e["id"] in weight_index.UNROUTED:
+                continue
+            rows = weight_index.load_examples(e["id"], excluded=True)
+            left = [r for r in rows if not (isinstance(r, dict) and r.get("excluded") and wiped(r))]
+            if len(left) < len(rows):
+                weight_index.rewrite_examples(e["id"], left)
+        _deleted()
+        for path in [p for p, rows in _OFF.items() if os.path.isfile(p)]:
+            left, n = [], 0
+            with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                for line in f:
+                    try:
+                        gone = wiped(json.loads(line))
+                    except ValueError:
+                        gone = False
+                    n += gone
+                    if not gone:
+                        left.append(line)
+            if n:
+                with open(path + ".tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
+                    f.writelines(left)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(path + ".tmp", path)
+                _OFF.pop(path)
+        _wipe_pictures(pictures)
+    return {"ok": True, "deleted": len(keys)}
+
+
 def bring_back(prompt, response):
     """A skipped or deleted Bad answer goes on the list again, with the topic where its question belongs. What was set aside stays as it is."""
     import experts
@@ -413,4 +476,4 @@ def status():
         if ends:
             rows.append({"index": i, "lessons": len(ends), "known": ends.count("known"), "stopped": ends.count("stopped"), "left": ends.count("")})
     live = _live()
-    return {"ok": True, "indexes": sorted(rows, key=lambda r: -r["left"]), "bad": bad_answers(rows=live), "skipped": skipped(rows=live)}
+    return {"ok": True, "indexes": sorted(rows, key=lambda r: -r["left"]), "bad": bad_answers(rows=live), "skipped": skipped(rows=live), "skipped_n": len(_off_the_list(live))}

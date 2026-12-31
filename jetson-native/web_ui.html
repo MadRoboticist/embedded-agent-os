@@ -638,9 +638,9 @@ body.help-open .wrap { display: none; }
 <div id="reviewList"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button></div>
 </div></details>
-<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it. The topic is where the answer goes, and where he looks for it when you say this again. The one that fits best is picked already. What you skipped, or deleted with its topic, is under Skipped or deleted, and can be brought back.">?</button><span class="sum"></span></summary><div class="in">
+<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it. The topic is where the answer goes, and where he looks for it when you say this again. The one that fits best is picked already. What you skipped, or deleted with its topic, is under Skipped or deleted, and can be brought back or deleted for good.">?</button><span class="sum"></span></summary><div class="in">
 <div id="lessonsBad"></div>
-<details id="lessonsSkipBox" style="display:none; margin-top:6px;"><summary class="small">Skipped or deleted (<span id="lessonsSkipN"></span>)</summary><div id="lessonsSkip"></div></details>
+<details id="lessonsSkipBox" style="display:none; margin-top:6px;"><summary class="small">Skipped or deleted (<span id="lessonsSkipN"></span>)</summary><div id="lessonsSkip"></div><div class="row" style="justify-content:flex-end;"><button type="button" class="mini bad" onclick="skipWipe(this)">Delete all for good</button></div></details>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="lessonsBadClear" style="display:none;" onclick="lessonsBadClear()">Clear, no answers</button></div>
 </div></details>
 <div class="group">How he is doing</div>
@@ -2216,6 +2216,16 @@ var badSeen = window.IntersectionObserver ? new IntersectionObserver(function(al
   all.forEach(function(x) { if (x.isIntersecting) { badSeen.unobserve(x.target); x.target._topics(); } });
 }) : null;
 var lessonsSig = '';
+// Skipped answers, gone for good: one, or all of them.
+function skipWipe(b, item) {
+  var n = document.getElementById('lessonsSkipN').innerText;
+  if (!confirm(item || n === '1' ? 'Delete this one for good? It can\u2019t be brought back.' : 'Delete all ' + n + ' skipped or deleted answers for good? They can\u2019t be brought back.')) return;
+  b.disabled = true;
+  postJSON('/api/feedback', item ? {type: 'wipe', prompt: item.prompt, response: item.response} : {type: 'wipe', all: true}).then(function(r) {
+    b.disabled = false; if (!r.saved) alert(r.error);
+    b.blur(); lessonsSig = ''; lessonsLoad();
+  }).catch(function() { b.disabled = false; alert('Not done: he does not answer.'); });
+}
 function lessonsLoad() {
   if (agentStopped || !trainingShown()) return;
   var box = document.getElementById('lessonsList'), bad = document.getElementById('lessonsBad');
@@ -2236,7 +2246,7 @@ function lessonsLoad() {
     var skip = p.skipped || [], skips = document.getElementById('lessonsSkip');
     document.getElementById('lessonsBadBox').style.display = p.bad.length || skip.length ? '' : 'none';
     document.getElementById('lessonsSkipBox').style.display = skip.length ? '' : 'none';
-    document.getElementById('lessonsSkipN').innerText = skip.length;
+    document.getElementById('lessonsSkipN').innerText = p.skipped_n || skip.length;
     count('lessonsBadN', p.bad.length, true);
     lessonsBadAll = p.bad;
     document.getElementById('lessonsBadClear').style.display = p.bad.length > 1 ? '' : 'none';
@@ -2263,7 +2273,10 @@ function lessonsLoad() {
         back.disabled = true;
         postJSON('/api/feedback', {type: 'back', prompt: b.prompt, response: b.response}).then(function(r) { if (!r.saved) alert(r.error); lessonsSig = ''; lessonsLoad(); }).catch(function() { back.disabled = false; alert('Not done: he does not answer.'); });
       };
-      d.appendChild(t); d.appendChild(back); skips.appendChild(d);
+      var wipe = document.createElement('button');
+      wipe.type = 'button'; wipe.className = 'mini bad'; wipe.innerText = 'Delete for good'; wipe.style.marginLeft = '6px';
+      wipe.onclick = function() { skipWipe(wipe, b); };
+      d.appendChild(t); d.appendChild(back); d.appendChild(wipe); skips.appendChild(d);
     });
     listCut(skips, 5);
   }).catch(function() {});

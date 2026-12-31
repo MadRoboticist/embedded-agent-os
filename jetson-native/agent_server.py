@@ -1445,6 +1445,13 @@ class Handler(BaseHTTPRequestHandler):
             res = practice.bring_back(str(data.get("prompt") or ""), str(data.get("response") or ""))
             self._json(dict(res, saved=res["ok"]))
             return
+        if kind == "wipe":              # skipped ones, for good: one, or all of them
+            if data.get("all") is not True and not (data.get("prompt") and data.get("response")):
+                self._json({"saved": False, "error": "Which one?"}, 400)
+                return
+            res = practice.delete_skipped() if data.get("all") is True else practice.delete_skipped(str(data["prompt"]), str(data["response"]))
+            self._json(dict(res, saved=res["ok"]))
+            return
         if kind == "forget":            # a bad answer that is not worth a right one
             n = agent_router.exclude_from_training(str(data.get("prompt") or ""), str(data.get("response") or ""), 0)
             self._json({"saved": True, "forgotten": n})
