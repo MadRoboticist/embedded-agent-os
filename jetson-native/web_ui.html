@@ -3399,6 +3399,17 @@ function expertLoad() {
     var n = {};
     res.rows.forEach(function(e) { n[e.state] = (n[e.state] || 0) + 1; });
     sum('expertSum', [n.expert ? n.expert + ' expert' : '', (n.learning || 0) + (n.careful || 0) ? (n.learning || 0) + (n.careful || 0) + ' learning' : ''].filter(Boolean).join(', '));
+    var unused = res.rows.filter(function(e) { return e.unused; });
+    if (unused.length) {
+      var u = examBox('Topics he made and does not use', '', 'He once made ' + (unused.length === 1 ? 'an index' : 'these ' + unused.length + ' indices') + ' from a single message and has too little to go on in ' + (unused.length === 1 ? 'it' : 'them')
+        + ', so no message goes there: ' + unused.map(function(e) { return e.name + ' (' + e.lessons + ')'; }).join(', ') + '. In brackets: lessons.'), ub = document.createElement('button');
+      ub.type = 'button'; ub.className = 'mini bad'; ub.innerText = unused.length === 1 ? 'Delete it' : 'Delete all ' + unused.length;
+      ub.onclick = function() {
+        if (!confirm('Delete ' + unused.map(function(e) { return e.name; }).join(', ') + '? The lessons in them are not used any more. The files stay on the SSD, renamed to end in .off.')) return;
+        postJSON('/api/train/experts', {do: 'tidy', ids: unused.map(function(e) { return e.id; })}).then(function(r) { if (!r.ok) alert(r.error); expertSig = ''; expertLoad(); }).catch(function() { alert('Not done: he does not answer.'); });
+      };
+      u.appendChild(ub); box.appendChild(u);
+    }
     res.rows.forEach(function(e) {
       var say = [];
       if (e.error) { box.appendChild(examBox(e.name, '', 'This one can\u2019t be shown: ' + e.error)); return; }

@@ -297,6 +297,11 @@ def train_router(job, reason):
     return res
 
 
+def router_grade():
+    """How well the router's weights in use did when they were last tested."""
+    return _of("router").get("grade") or {}
+
+
 def router_left():
     """Questions that he still sends to the wrong skill, if more training may help."""
     return 0 if resting("router") else ((_of("router").get("grade") or {}).get("left") or 0)
@@ -314,7 +319,7 @@ def _row(e, known):
     watched = [r for r in runs if r.get("aside") and None not in r["aside"][:2]]
     file = lora_trainer.current_lora(i)
     name = "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:]
-    return {"id": i, "name": name, "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
+    return {"id": i, "name": name, "unused": unused(e), "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
             "stays": weight_index.is_protected_index(e), "camera": "camera" in (e.get("tools") or []), "teach": i not in weight_index.UNROUTED and i != "vision_overlay", "about": (e.get("description") or "") if e.get("by_hand") else "", "weights": {"at": int(os.path.getmtime(file)), "mb": round(os.path.getsize(file) / 1048576.0, 1)} if file else None,
             "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
             "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
@@ -474,6 +479,22 @@ def teach(data):
         agent_router.record_routing_example(q, i, camera, source="correction:person")
     _LOOK.clear()
     return {"ok": True, "lessons": len(_lessons(i))}
+
+
+def unused(e):
+    """A topic that he once made from a message and that has too few lessons to answer anything."""
+    import agent_router
+    return bool(e.get("auto_created")) and not weight_index.is_protected_index(e) and not agent_router.can_answer(e)
+
+
+def tidy(ids):
+    """A person deletes the topics that they were shown. One that has become useful meanwhile stays."""
+    gone = []
+    for i in ids if isinstance(ids, list) else []:
+        e = weight_index.get_index(i)
+        if e and unused(e) and start_over(e["id"], True).get("ok"):
+            gone.append(e["id"])
+    return {"ok": bool(gone), "deleted": gone, "error": None if gone else "None of them could be deleted."}
 
 
 def start_over(index_id, delete=False):
