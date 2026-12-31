@@ -50,8 +50,8 @@ _said = [None]
 
 
 def lines():
-    """All that has to be recorded."""
-    return [w % WHAT[k] for k in ("model", "hearing", "software") for w in WAYS]
+    """All that has to be recorded. The last three because they come without warning: made only then, they would have a pause after the first words."""
+    return [w % WHAT[k] for k in ("model", "hearing", "software") for w in WAYS] + [FAILED, NOTHING, NOT_RUNNING]
 
 
 def answer(what, have=None):
