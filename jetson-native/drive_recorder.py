@@ -548,7 +548,16 @@ class DriveRecorder(object):
 
     def status(self):
         return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note, still=self.still, blind=self.blind,
-                    suggest=self._suggesting.is_set(), suggestion=self.suggestion, test=self._settings.get("test"), goals=self._goals_words(), learned=bool(lora_trainer.current_lora(INDEX)))
+                    suggest=self._suggesting.is_set(), suggestion=self.suggestion, test=self._settings.get("test"), goals=self._goals_words(), learned=self._has_learned())
+
+    _known = -99.0, False
+
+    def _has_learned(self):
+        """The page asks for the status every second, and this reads the whole list of topics from the SSD."""
+        now = time.monotonic()
+        if now - self._known[0] > 5.0:
+            self._known = now, bool(lora_trainer.current_lora(INDEX))
+        return self._known[1]
 
     def _goals_words(self):
         if self.goals_said is None:             # after a start: what the last test said

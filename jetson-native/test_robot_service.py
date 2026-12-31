@@ -93,6 +93,29 @@ time.sleep(0.4)
 check("streams heartbeats well inside the 400 ms watchdog", len(mega.sent) - n >= 5, len(mega.sent) - n)
 check("move refused until armed", not svc.move(1, 0, 1)["ok"])
 
+
+class SlowRecorder(object):
+    """Somebody writes the list of topics to a busy SSD, and the recorder's status waits for it."""
+    still = False
+
+    def status(self):
+        time.sleep(1.0)
+        return {"on": True}
+
+
+robot_service.drive_recorder.RECORDER, robot_service.performance._TOOK = SlowRecorder(), {}
+n, asked = len(mega.sent), threading.Thread(target=svc.status)
+asked.start()
+time.sleep(0.8)
+check("a status that waits for the SSD doesn't hold up the wheels", asked.is_alive() and len(mega.sent) - n >= 10, len(mega.sent) - n)
+asked.join()
+check("the log tells what holds them up", max(robot_service.performance._longest()["wheels"]) < 200)
+with svc._lock:
+    time.sleep(0.3)
+time.sleep(0.1)
+check("and that they had to wait", 150 < robot_service.performance._longest()["wheels"][1] < 400)
+robot_service.drive_recorder.RECORDER = None
+
 armed = svc.arm()
 check("arm", armed["ok"] and svc.status()["armed"], armed)
 check("a second page cannot take the arm", not svc.arm()["ok"])

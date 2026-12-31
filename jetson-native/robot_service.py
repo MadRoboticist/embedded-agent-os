@@ -255,8 +255,9 @@ class RobotService(object):
             base.close()
 
     def _step(self):
-        base = self._base
+        base, begun = self._base, time.monotonic()
         stat = base.poll_status()
+        read = time.monotonic()
         with self._lock:
             now = time.monotonic()
             if stat is not self._stat:
@@ -306,8 +307,10 @@ class RobotService(object):
                         enable=self._enable, clear=now < self._clear_until, release=now < self._release_until)
             if waking:
                 args["wake"] = True
+        done = time.monotonic()
         if base.ser is None or not mute and not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
+        performance.took("wheels", (read - begun, now - read, done - now, time.monotonic() - done))
         down = int(round(robot_language.ARM_DOWN[0] * 100))
         if stat and not mute and stat.get("arm_down") not in (None, down) and now - self._gentle_at > 1.0:
             self._gentle_at = now
@@ -765,6 +768,9 @@ class RobotService(object):
         return {"ok": True, "message": "Ready. I won't finish the old plan, so tell me what to do."}
 
     def status(self):
+        # What others have to tell comes first, without the lock: it may wait for the SSD, and the wheels would wait with it
+        steering, turning = self.steering.status() if self.steering else None, gyro.GYRO.state().get("rate") if gyro.GYRO.live() else None
+        record = drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None
         with self._lock:
             now = time.monotonic()
             fresh = self._link_problem(now) is None
@@ -777,8 +783,8 @@ class RobotService(object):
                 "agent_paused": self._paused, "training_hold": motion_priority.held(), "estop_pending": self._estop_since is not None,
                 "note": self._note, "max_speed": self.max_speed, "dial": self.dial, "button": self._button,
                 "arm_power": int(round(robot_language.ARM_POWER[0] * 100)), "arm_down": int(round(robot_language.ARM_DOWN[0] * 100)),
-                "steering": self.steering.status() if self.steering else None, "turning": gyro.GYRO.state().get("rate") if gyro.GYRO.live() else None,
-                "record": drive_recorder.RECORDER.status() if drive_recorder.RECORDER else None,
+                "steering": steering, "turning": turning,
+                "record": record,
                 "stat": dict(self._stat) if fresh else None,
                 "pad": getattr(self._base, "pad", None) if fresh else None,
             }
