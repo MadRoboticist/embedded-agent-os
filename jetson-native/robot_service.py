@@ -37,12 +37,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "external", "overlay", "o
 import drive_recorder
 import gyro
 import motion_priority
+import performance
 import robot_base
 import robot_language
 import simulator
 import usb_ports
 import weight_index
 
+LATE_S = 0.2                # between two commands: half of the time after which the Mega lets go
 PERIOD_S = 0.05
 STAT_STALE_S = 1.0
 # Without a word from the Mega for this long, nothing is sent to it. It may have restarted: then it first waits for new firmware, and any byte
@@ -150,6 +152,7 @@ class RobotService(object):
         self._trip_end = None, ""   # the last one that something ended, and what: it may be over again when somebody asks
         self._trip_says = ""
         self._let_go, self._zero_since = 0.0, None      # see _arriving()
+        self._moved_by = ""         # where the last move of a person came from
         self._sent_at = None        # when he last told the wheels to move
         self._mute = False          # nothing is sent, because the Mega says nothing
         self.slips = 0              # how often a push ended because this program was late
@@ -196,6 +199,7 @@ class RobotService(object):
                     self._quit.wait(REOPEN_S)
                     continue
                 self._step()
+                performance.beat("wheels", LATE_S)
             except Exception as e:
                 print("[robot] %s" % e)
                 self._disconnect("error: %s" % str(e)[:100])
@@ -241,6 +245,7 @@ class RobotService(object):
         return True
 
     def _disconnect(self, why):
+        performance.pause("wheels")
         with self._lock:
             base, self._base = self._base, None
             self._release("Lost the Mega")
@@ -273,7 +278,7 @@ class RobotService(object):
                 if now >= self._motion[2]:
                     self._motion = None
                     if self._plan_step is None:         # whoever lets go says so. This one just stopped coming
-                        self._slip("no new command came in time from %s" % ("his own program" if self._trip else "the page or Robolink"))
+                        self._slip("no new command came in time from %s" % ("his own program" if self._trip else self._moved_by))
                 else:
                     x, y = self._motion[:2]
             for side in list(self._arms):
@@ -876,10 +881,10 @@ class RobotService(object):
         self._wake.set()
         return {"ok": True, "message": "Released."}
 
-    def move(self, forward=0.0, turn=0.0, seconds=0.5):
+    def move(self, forward=0.0, turn=0.0, seconds=0.5, by="the page or Robolink"):
         """For a person at the web controls; the agent uses run_plan().
 
-        forward and turn are -1..1 of max_speed. Positive is forward and right.
+        forward and turn are -1..1 of max_speed. Positive is forward and right. by: where it comes from, for the log.
         """
         try:
             forward, turn, seconds = float(forward), float(turn), float(seconds)
@@ -897,6 +902,7 @@ class RobotService(object):
             if p:
                 return {"ok": False, "error": p}
             self._interrupt()
+            self._moved_by = by
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
         self._wake.set()
         return {"ok": True, "seconds": seconds}

@@ -93,6 +93,8 @@ Who moves the base is decided in the Mega: built-in joystick first, then the Xbo
 
 **When a person drives, the stick goes to the wheels as it is.** No speed control and no correction lies in between, whether it comes from the page, the Xbox or the joystick.
 
+**The page's direct line** (`stick_line.py`): while the drive controls are open, what a person holds goes over a line of its own (a WebSocket), not over the connections that the video, the map and the states share. When those were busy for half a second he used to stop. Without a line the commands go as requests, as before. He still stops within half a second when the page falls silent, and at once when the line breaks. The wheelbase log says which way a push came that ended too early.
+
 - **Two things decide the speed**, as on the wheelbase: how far the stick is pushed, and the speed setting (0 to 14). 0 is his slowest, not standing still.
 - *Stick 0–100%*, *0–50%* or *0–25%* on the page is what the wheels get with the stick all the way out. Each phone or computer remembers its own.
 - **Arms** (`arms.json`): *Arms up* and *Arms down* under Settings, Driving and arms, say how hard they run, 50% and 30% at first. Down is lower because the weight helps. They hold for the buttons, chat and Robolink, and down also for the Xbox stick (firmware 14, which keeps it without the TX1). On the Xbox right stick, left and right is the left arm (left is up), up and down the right arm. They work without the wheelbase.
@@ -293,7 +295,7 @@ An answer teaches him: it becomes a lesson of its index, is used as an example a
 
 Settings, *When something goes wrong*:
 
-- **The last note** (`alive.py`): once a minute he writes down Wi-Fi, address, Robolink, camera, load and memory. After a hard switch-off the page shows the last one. *Download his log* gives that and the end of `agent.log`. It can hold what was said to him.
+- **The last note** (`alive.py`): once a minute he writes down Wi-Fi, address, Robolink, camera, load and memory. After a hard switch-off the page shows the last one. *Download his log* gives that, the end of `agent.log`, and `performance.log`: once a minute how much each of his threads and programs worked, their memory, and whether the wheels got their commands in time (`performance.py`). It can hold what was said to him.
 - **Memory and drives** (`memory_use.py`, `drives.py`): how full the drives are, what runs, and what he doesn't need, such as the desktop. What you tick is off from the next restart of the TX1. The desktop comes back by itself if he has no network then.
 - **Terminal** (`terminal.py`): a command line like SSH, with the TX1's own password. Not through Robolink, closed for ten minutes after five wrong passwords. Text only, no `nano` or `top`. **Copy all** copies its text and nothing else of the page. **Clear** empties it, and what runs goes on.
 
@@ -338,7 +340,7 @@ Those with * are kept by `run.sh autostart on`.
 
 | | |
 | --- | --- |
-| Server and page | `agent_server.py`, `web_ui.html`, `robolink.py`, `robolink_door.py`, `sim_mode.py`, `update.py`, `run.sh`, `start_agent.sh` |
+| Server and page | `agent_server.py`, `web_ui.html`, `stick_line.py`, `robolink.py`, `robolink_door.py`, `sim_mode.py`, `update.py`, `run.sh`, `start_agent.sh` |
 | Language | `robot_language.py` (commands), `agent_router.py` (index and answer), `local_agent.py`, `meaning.py`, `lookups.py`, `conversation_store.py`, `chat_turns.py`, `api_use.py` |
 | Base | `external/overlay/opt/agent/hardware/robot_base.py` (the USB packets), `robot_service.py`, `motion_priority.py`, `steering.py`, `creep.py`, `pid.py`, `xbox_link.py`, `usb_ports.py` |
 | Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `sensors.py`, `simulator.py` (his measurements) |
