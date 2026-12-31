@@ -14,6 +14,7 @@ counts more than what the photos say. Where it can't tell (a long plain corridor
 
 Places are (right, forward) and poses (x, y, h clockwise) as in stitch.py. Python 3.6. Test: test_scans.py
 """
+import base64
 import collections
 import math
 import threading
@@ -514,6 +515,8 @@ class Rider(object):
         self.busy_ms, self.share = 0.0, 0.0
         self._slid = False
         self.leaps = 0                                          # how often it was not believed because his wheels can't have done that
+        self.why = collections.Counter()                        # how each turn of the scanner came out while he was told to drive
+        self.box = collections.deque(maxlen=2500)               # those turns as they were measured, for finding out why it lost him, see rides()
         self._went_at, self._rests = -99.0, None                # when he was last told to go ahead or back; (pose, turned in all) when that had ended
 
     def start(self):
@@ -562,6 +565,26 @@ class Rider(object):
             self.gyro.compare(0.0, None)
 
     def step(self):
+        """True if it had to look closely."""
+        self._did = None
+        n, breaks = self._number, self.breaks
+        out = self._step()
+        if self._did is not None and self._number != n:
+            got, told, felt, since = self._did
+            how = self._how if self.breaks != breaks else "follows" if self.good else "begins"
+            self.why[how] += 1
+            q = np.array(got[2], float).reshape(-1, 2)
+            self.box.append((got[0], got[1], np.stack([q[:, 0] * 64, q[:, 1] * 1000], 1).clip(0, 65535).astype(np.uint16).tobytes(), tuple(told[:3]), felt, since, how, self.pose))
+        return out
+
+    def rides(self):
+        """What the scanner measured on his last drives, for the file of a map: [[number, when, base64 of (degrees * 64, millimetres), told, felt, seconds
+        since the turn before that fitted, how it came out, his place as this one counts it]]"""
+        return [[n, round(at, 3), base64.b64encode(raw).decode(), list(told), felt, round(since, 3), how, [round(v, 4) for v in pose]] for n, at, raw, told, felt, since, how, pose in list(self.box)]
+
+    _did, _how = None, "lost"
+
+    def _step(self):
         got = self._turn()
         now = self._clock()
         if got is None or got[0] == self._number or len(got[2]) < LEAST:
@@ -585,6 +608,8 @@ class Rider(object):
             self.floor.clear()
             self._lose()
         felt = self.gyro.turned(self.at, got[1]) if self.gyro is not None and self.at > 0 and 0 < got[1] - self.at < 1.0 else None
+        if pushed:
+            self._did, self._how = (got, told, felt, got[1] - self.at), "lost"
         if felt is not None:                                    # so he may also turn quickly or start with a jerk
             self.speed = self.speed[:2] + (felt / (got[1] - self.at),)
         elif self._key is None and pushed and 0 < got[1] - self.at < 1.0:
@@ -596,6 +621,7 @@ class Rider(object):
         whole = self._take_scan(got[2], min(0.25, period), s)
         scan = self.own.without(whole)
         if len(scan.pts) < FEWER:
+            self._how = "few points"
             self._lose()
             return False
         since = got[1] - self.at
@@ -619,6 +645,7 @@ class Rider(object):
         if older:
             key, base = old, at
         if res is None:
+            self._how = "nothing fits"
             self._lose()
             self._bridge(felt, since)
             self._begin(scan, got[1])
@@ -629,6 +656,7 @@ class Rider(object):
         if felt is not None and abs(went[2] - felt) > ODD_H + 0.06 * abs(felt) * (1 + 1 / max(since, 0.05)):
             # The shape of the room fits somewhere else, too. A turn that the motion sensor didn't feel wasn't one
             self.odd += 1
+            self._how = "not as felt"
             self.seen += went[2]
             with self._lock:
                 self.breaks += 1
@@ -641,6 +669,7 @@ class Rider(object):
         if math.hypot(went[0], went[1]) > LEAP_M + (2.0 if go else 0.3) * since:
             # In an open place a wall looks the same from everywhere along it, and people walk about. He himself doesn't leap
             self.leaps += 1
+            self._how = "leap"
             with self._lock:
                 self.breaks += 1
                 self.speed = (0.0, 0.0, 0.0)
@@ -704,6 +733,7 @@ class Rider(object):
         if abs(a - b) < FAIR * max(abs(a), abs(b)):
             return True
         self.unfair += 1
+        self._how = "turned less than felt"
         self.seen += saw
         with self._lock:
             self.total += a - b + saw
@@ -896,7 +926,7 @@ class Rider(object):
         return math.degrees(self.speed[2])
 
     def state(self):
-        return {"follows": self.live(), "doubted": self.doubted(), "odd": self.odd, "fits": round(100 * self.share), "ms": round(self.busy_ms), "fooled": self.fooled}
+        return {"follows": self.live(), "doubted": self.doubted(), "odd": self.odd, "fits": round(100 * self.share), "ms": round(self.busy_ms), "fooled": self.fooled, "why": dict(self.why)}
 
 
 def of_scanner():

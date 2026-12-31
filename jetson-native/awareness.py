@@ -219,6 +219,7 @@ class Awareness(object):
         self.felt = None                # gyro.Gyro, the motion sensor
         self._lined = 0.0               # when he last lined himself up with the map by it
         self.up = None                  # () -> (picture, when, how the camera sits) of his face camera, or None: see sensors.face_photo()
+        self.glance, self.glanced = None, {}    # weld.Glance; how often photos from other spots told where he looks
         self.welder, self._welded = None, None                  # weld.Welder; what it found, until he stands
         self.raw = None                 # () -> [(picture, parts of him in it, back, how it sits if it is the face camera)] of the cameras now, whether or not they can tell how he moves
         self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
@@ -565,6 +566,10 @@ class Awareness(object):
         each = ", ".join("%s %.2f m %.0f\u00b0" % (k, v[0], math.degrees(v[1])) for k, v in getattr(self.seen, "sums", {}).items())
         if self.fusion is not None:
             print("[awareness] all together: %s" % self.fusion.state())
+        tells = ["%s: %s" % (n, ", ".join("%s %d" % (k, c) for k, c in r.why.most_common())) for n, r in (("laser", self.rider), ("depth camera", DEEP)) if r is not None and getattr(r, "why", None)]
+        if tells or self.glanced:
+            print("[awareness] since the start, while he was told to drive: %s; photos from other spots told his place %dx, and %d tied new photos to old ones" % (
+                "; ".join(tells) or "-", self.glanced.get("placed", 0), self.glanced.get("tied", 0)))
         print("[awareness] a drive: the wheels were told %.2f m %.0f\u00b0; on the map he went %.2f m %.0f\u00b0 from where it began, by %s; each: %s; put elsewhere: %s%s" % (
             self.trip[0], math.degrees(self.trip[1]), math.hypot(d[0], d[1]), math.degrees(abs(d[2])), self.by or "nothing", each or "-",
             ", ".join("%s %dx %.2f m" % (k, v[0], v[1]) for k, v in self.pulls.items()) or "never", "; trouble: %s" % self.trouble["what"] if self.trouble else ""))
@@ -775,7 +780,9 @@ class Awareness(object):
                 if fits or self._strange >= 3:          # somebody may just walk by
                     self._fitting(v, known[0], cam, fits)
                 if got is None:
-                    continue
+                    got = self._by_directions(v, cam, err, herr) if job is None and not floor else None
+                    if got is None:
+                        continue
                 self.strange = False
                 if self.recheck:                            # maps of other places have come
                     self.recheck = False
@@ -791,10 +798,13 @@ class Awareness(object):
             else:
                 if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and mine(st.near_views(cam, 0.7, 0.8))):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
+                pairs = self.glance(st, v, cam, herr) if self.glance is not None and not floor and job is None else []
                 before = st.poses()
                 beside = [a for a in mine(st.near_views(cam, 0.6, 0.35)) if a.n not in self._odd][:3]
                 at = st.keep(v, cam, img, err, herr, by_moves, job["round"] if job is not None else (), moved is not None)
-                if self._rooted() and math.hypot(at[0] - cam[0], at[1] - cam[1]) > FAR_OFF[0]:
+                if pairs:                       # before anything is drawn twice: what he sees here he has seen from other spots
+                    at = self._tie(v, pairs)
+                if self._rooted() and not pairs and math.hypot(at[0] - cam[0], at[1] - cam[1]) > FAR_OFF[0]:
                     print("[awareness] a photo was put %.1f m from where he stands: taken off the map" % math.hypot(at[0] - cam[0], at[1] - cam[1]))
                     st.take_out({v.n})
                     continue
@@ -816,6 +826,32 @@ class Awareness(object):
                 self._faces()
             if job is not None:
                 moved = pose, is_
+
+    def _by_directions(self, v, cam, err, herr):
+        """(where he is, how far off that may be: way, turn) by the directions in which he sees what is on his photos from other spots, or None."""
+        if self.glance is None:
+            return None
+        st, turns = self.stitch, []
+        for a in [a for a in st.near_views(cam, 0.35, 0.8) if stitch.which(a) == stitch.which(v)][:3]:
+            got = st.spun(a, v)
+            if got and got[1] >= stitch.ALIKE:
+                turns.append((stitch.turned(a.pose[2] + got[0]), got[2] + 0.03, got[1]))
+        got = weld.settled(st, v, cam, self.glance(st, v, cam, herr), err, herr, turns)
+        if got is None or self._against_gyro(got[0][2] + (math.pi if v.back else 0.0)) is not None and got[3] < 3:
+            return None
+        self.glanced["placed"] = self.glanced.get("placed", 0) + 1
+        return got[:3]
+
+    def _tie(self, v, pairs):
+        """The photo v was just kept: ties it to those from other spots that show the same. What he has lost on the way is shared out over the way. Returns
+        where v is now."""
+        st = self.stitch
+        got = weld.bearings(st, v, v.pose, pairs)
+        with st.lock:
+            st.links += [(a.n, v.n, rel, info, weld.KIND) for a, rel, info in got]
+        st.solve()
+        self.glanced["tied"] = self.glanced.get("tied", 0) + len(got)
+        return v.pose
 
     def _name(self):
         return maps.info(self.m["map"]).get("name") or ""
@@ -2496,7 +2532,7 @@ class Awareness(object):
         parts = {"map": lambda: dict((k, self.m.get(k)) for k in ("pose", "leaps", "lost", "mapping", "watch")),
                  "by": lambda: [self.by, self.note, self.trip], "trouble": lambda: self.trouble, "pulls": lambda: self.pulls, "fusion": lambda: self.fusion and self.fusion.state(), "each": lambda: dict(getattr(self.seen, "sums", {})), "motion": self.motion.status, "sizes": simulator.sizes,
                  "scanner": lambda: s and dict(s.set), "turn": lambda: s and s.newest(), "rider": lambda: self.rider and dict(self.rider.state(), leaps=self.rider.leaps),
-                 "gyro": lambda: self.felt and self.felt.state(), "deep": lambda: DEEP and DEEP.state(), "moves": lambda: list(getattr(self.seen, "log", ()))}
+                 "gyro": lambda: self.felt and self.felt.state(), "deep": lambda: DEEP and DEEP.state(), "glanced": lambda: self.glanced, "rides": lambda: self.rider and self.rider.rides(), "moves": lambda: list(getattr(self.seen, "log", ()))}
         for k, get in parts.items():
             try:
                 about[k] = get()
@@ -2840,7 +2876,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
-    MAP.welder = weld.Welder(apart.Apart(nice=10))
+    MAP.welder, MAP.glance = weld.Welder(apart.Apart(nice=10)), weld.Glance(apart.Apart(nice=2))
     MAP.fusion = fusion.Fusion([fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count), fusion.GyroTap(gyro.GYRO)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both],
                                gyro.GYRO.rolls, lambda who: MAP.motion.off["cameras"] if who in ("cameras", "back") else (None, gyro.GYRO.exact()) if who == "gyro" else None)
     if lidar.SCANNER is not None:

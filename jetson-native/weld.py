@@ -49,7 +49,7 @@ class Photo(object):
     __slots__ = ("n", "pose", "at", "what", "lens", "scan")
 
     def __init__(self, st, v):
-        self.n, self.pose, self.at, self.what, self.lens, self.scan = v.n, tuple(v.pose), v.at, v.what, st._lens(v), None if v.scan is None else v.scan.pts
+        self.n, self.pose, self.at, self.what, self.lens, self.scan = v.n, None if v.pose is None else tuple(v.pose), v.at, v.what, st._lens(v), None if v.scan is None else v.scan.pts
 
 
 def pair(a, v):
@@ -478,3 +478,123 @@ def put(st, got):
         st.links = [(a, b, tuple(p), np.asarray(i, float), how) for a, b, p, i, how in got["links"]]
     st.solve()
     return True
+
+
+# ------------------------------------------------------------- one photo, right away
+
+NEAR_M, LOOKS_H = 6.0, 1.1      # so far away and so many radians turned another photo may be and still show the same
+ENOUGH = 40                     # details in one pair: it counts though no other pair says the same
+AT_ONCE = 14                    # photos that a new one is compared with
+
+
+def beside(st, v, pose, herr=0.1, most=AT_ONCE):
+    """Photos from other spots that may show the same as v, taken at pose, the likeliest first: hardly two of one spot and direction."""
+    with st.lock:
+        views = list(st.views)
+    ahead, out = any(stitch.which(a) == stitch.UP for a in views), []
+    if ahead and stitch.which(v) is False or len(v.at) < stitch.PLENTY:
+        return out
+    off = lambda a: abs(stitch.turned(a.pose[2] - pose[2]))
+    far = lambda a: math.hypot(a.pose[0] - pose[0], a.pose[1] - pose[1])
+    some = [a for a in views if a is not v and not (ahead and stitch.which(a) is False) and len(a.at) >= stitch.PLENTY and 0.3 < far(a) < NEAR_M and off(a) < LOOKS_H + 2 * min(herr, 0.5)]
+    for a in sorted(some, key=lambda a: off(a) + 0.12 * far(a)):
+        if not any(stitch.which(a) == stitch.which(b) and math.hypot(a.pose[0] - b.pose[0], a.pose[1] - b.pose[1]) < 0.3 and abs(stitch.turned(a.pose[2] - b.pose[2])) < 0.2 for b in out):
+            out.append(a)
+            if len(out) >= most:
+                break
+    return out
+
+
+def bearings(st, v, pose, pairs, err=0.3):
+    """pairs: [(view a, what pair(a, v) says)]. What each of them says about where v was: [(a, pose of v as a sees it, information)]. Which way v looks and
+    in which direction it lies are exact. How far, where nothing tells it, is taken from all of them together and from where he believes to be."""
+    lens = st._lens(v)
+    eye, rows = np.array(lens.eye(pose)[:2]), []
+    a_, b_ = np.eye(2) / (0.1 + err) ** 2, eye / (0.1 + err) ** 2
+    for a, p in pairs:
+        w, c = a.pose[2] + p["way"], np.array(st._lens(a).eye(a.pose)[:2])
+        d = np.array([math.sin(w), math.cos(w)])
+        s = (0.05 + 0.6 * p["s"][1] + 0.02 * max(0.3, d.dot(eye - c))) ** -2
+        m = (np.eye(2) - np.outer(d, d)) * s
+        if p["far"]:
+            m = m + np.outer(d, d) * (0.1 + 0.15 * p["far"]) ** -2
+        a_, b_ = a_ + m, b_ + m.dot(c + d * (p["far"] or 0.0))
+        rows.append((a, p, c, d))
+    at, out = np.linalg.solve(a_, b_), []
+    for a, p, c, d in rows:
+        far = p["far"] or max(0.2, float(d.dot(at - c)))
+        h = stitch.turned(a.pose[2] + p["turn"])
+        here = np.array(lens.eye((0.0, 0.0, h))[:2])
+        x, y = c + d * far - here
+        way = p["way"]                          # the information stands as a sees it, too
+        along, side = 0.1 + 0.15 * far if p["far"] else 0.3 + 0.5 * far, 0.04 + far * (0.02 + p["s"][1])
+        u, q = np.array([math.sin(way), math.cos(way), 0.0]), np.array([math.cos(way), -math.sin(way), 0.0])
+        info = np.outer(u, u) * along ** -2 + np.outer(q, q) * side ** -2
+        info[2, 2] = (0.015 + p["s"][0]) ** -2
+        out.append((a, stitch.sub(a.pose, (float(x), float(y), h)), info))
+    return out
+
+
+def settled(st, v, pose, pairs, err, herr, turns=()):
+    """(pose of v, how far off the way and the turn may be, how many photos say so), from the directions alone, or None if they don't agree. The things around
+    him are the landmarks: which way he looks comes out exact, and where he is as well as lines of sight from several spots cross.
+    turns: [(which way he looks, how exact, how many details)] by photos from this very spot."""
+    says = [(stitch.turned(a.pose[2] + p["turn"]), 0.02 + p["s"][0], p["n"]) for a, p in pairs] + [t[:3] for t in turns]
+    if not says:
+        return None
+    fits = lambda h: [q for q in says if abs(stitch.turned(q[0] - h)) < 0.08]
+    best = max((q[0] for q in says), key=lambda h: sum(min(q[2], 100) for q in fits(h)))
+    use = fits(best)
+    if len(use) < 2 and use[0][2] < 1.5 * ENOUGH or len(use) <= len(says) - len(use):
+        return None
+    w = [q[1] ** -2 for q in use]
+    h = stitch.turned(best + sum(stitch.turned(q[0] - best) * k for q, k in zip(use, w)) / sum(w))
+    s = max(0.02, sum(w) ** -0.5)
+    if len(use) < 3 and abs(stitch.turned(h - pose[2])) > 0.15 + 4 * herr:
+        return None                             # that much two photos alone don't get to say
+    lens = st._lens(v)
+    here = np.array(lens.eye((0.0, 0.0, h))[:2])
+    a_ = np.eye(2) * max(0.05, err) ** -2
+    b_ = a_.dot(np.array(pose[:2]))
+    for a, p in pairs:
+        if abs(stitch.turned(a.pose[2] + p["turn"] - h)) > 0.08:
+            continue
+        way, c = a.pose[2] + p["way"], np.array(st._lens(a).eye(a.pose)[:2]) - here
+        d = np.array([math.sin(way), math.cos(way)])
+        m = (np.eye(2) - np.outer(d, d)) * (0.08 + (0.03 + p["s"][1]) * max(0.5, d.dot(np.array(pose[:2]) - c))) ** -2
+        if p["far"]:
+            m = m + np.outer(d, d) * (0.15 + 0.2 * p["far"]) ** -2
+        a_, b_ = a_ + m, b_ + m.dot(c + d * (p["far"] or 0.0))
+    at, e = np.linalg.solve(a_, b_), math.sqrt(np.linalg.eigvalsh(np.linalg.inv(a_))[1])
+    if math.hypot(at[0] - pose[0], at[1] - pose[1]) > 0.3 + 3 * err:
+        at, e = pose[:2], err                   # the lines of sight cross somewhere else than he can be: then only the turn counts
+    return (float(at[0]), float(at[1]), h), float(e), s, len(use)
+
+
+class Glance(object):
+    """What one new photo has in common with those from other spots, while he drives. other: apart.Apart."""
+
+    def __init__(self, other):
+        self.other, self.key, self.sent = other, None, {}
+
+    def __call__(self, st, v, pose, herr=0.1):
+        """[(a, what pair(a, v) says)] of those that count, or [] if none does or the other program isn't there."""
+        if st.key is not self.key:
+            self.key, self.sent = st.key, {}
+        some = beside(st, v, pose, herr)
+        if not some:
+            return []
+        try:
+            for _ in range(2):
+                new = [a for a in some if self.sent.get(a.n) != st._lens(a).key]
+                now = Photo(st, v)
+                now.n = "now"
+                self.other.ask("photos", [Photo(st, a) for a in new] + [now], most_s=4.0)
+                self.sent.update((a.n, st._lens(a).key) for a in new)
+                got = self.other.ask("pairs", [(a.n, "now") for a in some], most_s=4.0)
+                if got != "gone":
+                    return [(a, p) for a, p in zip(some, got) if p is not None and p["n"] >= ENOUGH]
+                self.sent = {}
+        except apart.Gone:
+            self.sent = {}
+        return []

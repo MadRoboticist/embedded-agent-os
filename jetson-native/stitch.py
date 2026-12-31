@@ -470,6 +470,8 @@ class Stitch(object):
                     pts, at = pack_scan(v.scan)
                     z.writestr("%d.scan.json" % v.n, json.dumps({"mm": pts.tolist(), "at": at.tolist()}))
             if about is not None:
+                about = dict(about)
+                z.writestr("rides.json", json.dumps(about.pop("rides", None)), zipfile.ZIP_DEFLATED)        # see scans.Rider.rides()
                 z.writestr("now.json", json.dumps(about, default=str))
             path = os.path.join(folder, "restitch.json")
             if os.path.exists(path):
