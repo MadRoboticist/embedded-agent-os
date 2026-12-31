@@ -11,8 +11,8 @@ He is careful in these ways:
   - when something is in the way he stops, looks for another way, and gives up after a few
   - ten times a second he looks whether any part of him, also his tail in a turn, would come too close to something with the next bit of his way
   - when neither cameras nor laser can tell how he moves he stops after BLIND_M: the wheels alone are not good enough
-  - steering waits for nobody. Looking at his map and at what is around him takes a busy TX1 a second and more, so that goes on beside it
-    (_look, Watch), and each step uses the newest of it. When that gets too old he stops
+  - steering waits for nobody. Looking at what is around him goes on beside it (_look, Watch), and each step uses the newest of it. When that gets too
+    old he stops. What all of his map says takes a busy TX1 much longer, and he doesn't wait for that either (_map_too): the last of it counts
   - what stands in his way counts only when something has measured it. Whoever sends him has looked at the floor right in front of him:
     he doesn't turn aside or back up first to look at it himself
   - he keeps to a speed, not to a stick: pid.py pushes more on a rough floor, and less where he gets too fast
@@ -31,8 +31,10 @@ import collections
 import json
 import math
 import os
+import sys
 import threading
 import time
+import traceback
 
 import awareness
 import creep
@@ -64,6 +66,8 @@ POWER = 1                   # the highest speed setting he uses to get going whe
 WIDE_M = 0.5                # and only with so much room ahead
 LIFE_S = 1.5                # so long a command lasts if no other one follows
 LOOK_S, OLD_S = 0.3, 3.0    # he looks around so often at best; older than that he doesn't drive by it
+NEAR_M = 4.0                # what his map says farther away doesn't matter for his next metres
+CHART_S = 1.0               # after that he asks his map again what stands where
 PLACE_S = 2.0               # and by his place no older than that
 SHUT_S = 2.0                # nor by an older picture of the floor ahead
 CALM_S = 1.5                # after something that held him was last there he waits so long before he pushes again
@@ -189,6 +193,7 @@ class DriveTo(object):
         self.rate, self._map = 0.0, []          # how often a second he steered on the last drive; what his map has near him
         self.goes, self.gave = GOES, (0.0, 0.0, 0)          # the push that he goes on with, 1 = the whole stick at speed setting 0; stick, turn and setting now
         self._seen = None                       # what the last look around found, see _look()
+        self._chart, self._chart_at = [], 0.0   # what his map says that stands somewhere, see _charted()
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
 
     # ------------------------------------------------------------- without his map
@@ -219,30 +224,49 @@ class DriveTo(object):
 
     # ------------------------------------------------------------- the way
 
-    def _obstacles(self):
-        """Everything that may stand somewhere: the map, what was measured close to him, and the laser."""
+    def _obstacles(self, wait=True):
+        """Everything that may stand somewhere: the map, what was measured close to him, and the laser.
+        wait: for the newest of his map. On the way the last will do."""
+        if not self.free and (wait or not self._chart_at):
+            self._charted()
+        return self._now_with(self._chart, self._close_now())
+
+    def _close_now(self):
+        """What his cameras and the laser scanner have close to him, all of one moment: that is had at once."""
         w = self.world()
+        with w._lock:
+            return w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here(), tuple(w.odo)
+
+    def _now_with(self, chart, now, reach=None):
+        """(things for planner.py, pose): what is close to him, and what his map says (chart). reach: only so far from him."""
+        w, (close, beam, pose, _) = self.world(), now
         if self.free:
-            with w._lock:
-                close, beam, pose = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here()
             self._well = []
             return [t for t in self._seen_now(self._sharper(close, beam, pose), beam, pose) if t["by"] != "cameras" or not self._is_him(t, pose)], pose
-        things, pose = w.for_simulator()
-        things = [t for t in things if t.get("z", 0) < simulator.size("height") + 0.1]
-        # First what was measured. Of what somebody or a picture told, only where nothing measured speaks against it, but all that a person placed
-        # "by": who says so. What his map remembers counts only if the map is about this place, see around.py
-        out = [dict(t, by="map") for t in w.solid_things()]
-        for t in things:
-            out += [t] if "place" in t.get("told", ()) else w.solid.rest_of(t)
+        out = [t for t in chart if reach is None or math.hypot(t["x"] - pose[0], t["y"] - pose[1]) - math.hypot(t["w"], t["l"]) / 2 < reach]
         with w._lock:
             people = [t for t in w.m["things"] if t["name"] in awareness.MOVERS and t["sure"] >= 0.3]
-            close, beam = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None]
         self._well = [(t["x"], t["y"]) for t in out if t.get("well") and abs(t["x"] - pose[0]) < near.REACH_M + 1 and abs(t["y"] - pose[1]) < near.REACH_M + 1]
         close = self._sharper(close, beam, pose)
         out += [{"name": "a " + t["name"], "x": t["x"], "y": t["y"], "w": 0.7, "l": 0.7, "h": 1.7, "turn": 0.0} for t in people]
         out += [{"name": n, "x": x, "y": y, "w": 1.0, "l": 1.0, "h": 1.2, "turn": 0.0} for n, x, y in OTHERS[0]()]
         out += self._seen_now(close, beam, pose)
         return [t for t in out if not (t.get("by") in ("map", "cameras") and self._is_him(t, pose))], pose
+
+    def _charted(self):
+        """What his map says that stands somewhere, as things for planner.py. That can take a busy TX1 long, so on the way it is worked out beside
+        everything else, see _look(), and until then the last one counts."""
+        w = self.world()
+        things, _ = w.for_simulator(hand=False)
+        things = [t for t in things if t.get("z", 0) < simulator.size("height") + 0.1]
+        # First what was measured. Of what somebody or a picture told, only where nothing measured speaks against it, but all that a person placed
+        # "by": who says so. What his map remembers counts only if the map is about this place, see around.py
+        out = [dict(t, by="map") for t in w.solid_things()]
+        for t in things:
+            out += [t] if "place" in t.get("told", ()) else []
+        for some in w.solid.rest([t for t in things if "place" not in t.get("told", ())]):
+            out += some
+        self._chart, self._chart_at = out, self._clock()
 
     @staticmethod
     def _seen_now(close, beam, pose):
@@ -263,8 +287,8 @@ class DriveTo(object):
         half = max(t["w"], t["l"]) / 2
         return half < 0.15 and abs(r) < side + half and -back - half < f < front + half
 
-    def _find(self, goal):
-        things, pose = self._obstacles()
+    def _find(self, goal, wait=True):
+        things, pose = self._obstacles(wait)
         target = None
         if goal.get("id") is not None:
             w = self.world()
@@ -405,11 +429,9 @@ class DriveTo(object):
                 free += near.CELL
         return free
 
-    def _around(self):
-        """What stands close to him now, for one look: [(right, forward, half its size)]."""
-        w = self.world()
-        with w._lock:
-            close, beam, pose = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here()
+    def _around(self, now=None):
+        """What stands close to him now, for one look: [(right, forward, half its size)]. now: what _close_now() says."""
+        close, beam, pose, _ = now or self._close_now()
         return self._sharper(close, beam, pose) + [(r, f, 0.0) for r, f, _ in beam]
 
     def _sharper(self, close, beam, pose):
@@ -462,7 +484,7 @@ class DriveTo(object):
             watch = Watch(w.taps() if w.taps is not None else [], self._clock)
             w.moves = lambda: watch.rolls() is True
             self._seen = None
-            for f, name in ((watch.run, "drive-watch"), (lambda: self._look(token, over), "drive-look")):
+            for f, name in ((watch.run, "drive-watch"), (lambda: self._look(token, over), "drive-look"), (lambda: self._map_too(over), "drive-map")):
                 threading.Thread(target=f, name=name, daemon=True).start()
             note = self._drive(token, watch)
         except Exception as e:
@@ -480,7 +502,8 @@ class DriveTo(object):
                 self.stop(note)
 
     def _look(self, token, over):
-        """Beside the driving, again and again: what stands around him, and whether his way is still free. Any of that may wait for his map or take long."""
+        """Beside the driving, again and again: what stands around him, and whether his way is still free. It waits for nothing that all of his map
+        is needed for: with 300 photos that took his TX1 many seconds, and he stood there because what he saw had got too old meanwhile."""
         while not over.is_set():
             began = self._clock()
             with self._lock:
@@ -488,20 +511,27 @@ class DriveTo(object):
                     return
                 way, free, was = self.way, self.free, self._seen
             try:
-                w = self.world()
-                with w._lock:
-                    some, odo = self._around(), tuple(w.odo)
-                got = {"at": began, "odo": odo, "some": stitch.np.array(some, float).reshape(-1, 3), "floor": (self._floor(False), self._floor(True)),
+                now = self._close_now()
+                got = {"at": began, "odo": now[3], "some": stitch.np.array(self._around(now), float).reshape(-1, 3), "floor": (self._floor(False), self._floor(True)),
                        "map": was["map"] if was and was["free"] == free else [], "free": free, "way": None, "clear": True}
                 self._seen = got                    # what he may run into is known at once, the rest follows
-                things, pose = self._obstacles()
+                things, pose = self._now_with(self._chart, now, NEAR_M)
                 got = dict(got, map=[(t["x"], t["y"], t["w"] / 2) for t in things if t.get("by") == "map" and math.hypot(t["x"] - pose[0], t["y"] - pose[1]) < 2.5],
                            way=way, clear=way is None or self._clear(things, pose, dict(way, points=list(way["points"]))))
                 if free == self.free:
                     self._seen = got
             except Exception as e:
-                print("[drive_to] look: %r" % e)
+                print("[drive_to] look: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][1:3]))
             over.wait(max(0.05, LOOK_S - (self._clock() - began)))
+
+    def _map_too(self, over):
+        """Beside that: what his map says, as often as it can be had."""
+        while not over.wait(CHART_S):
+            try:
+                if not self.free:
+                    self._charted()
+            except Exception as e:
+                print("[drive_to] map: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][1:3]))
 
     def _now(self, seen, odo, pose):
         """What was seen around him, from where he is now: [(right, forward, half its size)]"""
@@ -620,7 +650,7 @@ class DriveTo(object):
                     return "He stopped: something is in the way, and he found no way around it."
                 ways = ways + 1 if math.hypot(pose[0] - since[0], pose[1] - since[1]) < 0.3 else 2
                 since = pose
-                got = self._find(self.goal)
+                got = self._find(self.goal, False)
                 if "why" in got:
                     return "He stopped: something is in the way. " + got["why"]
                 with self._lock:
@@ -743,7 +773,7 @@ class DriveTo(object):
 
     def _last_bit(self, pose):
         """Straight to the spot, forward or back, whichever is the smaller turn. None if something is there."""
-        things, _ = self._obstacles()
+        things, _ = self._obstacles(False)
         space, goal = planner.Space(simulator.shape(), things, pose), (self.goal["x"], self.goal["y"])
         for back in sorted((False, True), key=lambda b: abs(planner.turned(planner.heading(pose, goal + (b,)) - pose[2]))):
             h = planner.heading(pose, goal + (back,))

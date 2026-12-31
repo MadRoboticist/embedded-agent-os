@@ -19,6 +19,7 @@ except ImportError:
     np = None
 
 import lidar
+import apart
 import near
 import simulator
 import stitch
@@ -71,10 +72,43 @@ def spots(p, least=LEAST_M):
     return np.concatenate([np.column_stack([ends[0], r]), np.column_stack([ends[1], r])[two]])
 
 
+class Seen(object):
+    """What is asked of a photo here, to be sent to the other program."""
+    __slots__ = ("n", "pose", "back", "cam", "scan", "stood", "cloud")
+
+    def __init__(self, v):
+        for k in self.__slots__:
+            setattr(self, k, getattr(v, k, None))
+
+
+RESULT = "cells", "_spots", "_well", "cubes", "_floor"
+_last = []              # in the other program: [its number, Solid]
+
+
+def apart_make(number, views, body, things):
+    """In the other program, see apart.py: (all of RESULT, what is left of these things)."""
+    s = Solid()
+    s.body = body
+    s._make(views)
+    _last[:] = [number, s]
+    return dict((k, getattr(s, k)) for k in RESULT), [s._rest(t) for t in things]
+
+
+def apart_rest(number, things):
+    if not _last or _last[0] != number:
+        return "gone"
+    return [_last[1]._rest(t) for t in things]
+
+
 class Solid(object):
+    """Whoever asks what is there gets what was worked out last, at once, also while it is worked out anew. On the robot that took many seconds beside his
+    other threads, and everybody waited for it, also the look around that he drives by."""
+
     def __init__(self, sits=None):
         self._sits = sits or (lambda: lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS)
-        self._lock = threading.Lock()
+        self._lock, self._making = threading.Lock(), threading.Lock()
+        self.apart = None               # apart.Apart: does it in a program of its own
+        self.body, self._number, self._views, self.took = None, 0, None, 0.0
         self.clear()
 
     def clear(self):
@@ -84,31 +118,75 @@ class Solid(object):
         self._well = 0                                              # so many of them, the first ones, by the laser scanner or a depth camera
         self.cubes = np.zeros((0, 3), int) if np is not None else []        # the same for looking at, see _stack()
         self._rays, self._floor = [], set()
+        self._left = {}                                             # what is left of things whose place was guessed, see rest()
+        self._views, self._number = None, self._number + 1          # not worked out here, so _rays is empty: from these photos
         self.version = 0
 
+    def _built(self):
+        """What of him counts for it."""
+        return {"sits": dict((k, v) for k, v in self._sits().items() if k != "on"), "height": simulator.size("height"), "shape": tuple(simulator.shape()),
+                "mounts": (simulator.mount(), simulator.mount(True))}
+
     def update(self, st, now=None):
-        """Work it out anew if the map has changed. Returns whether it has."""
-        now = time.monotonic() if now is None else now
-        with self._lock:
-            if st is None:
+        """Work it out anew if the map has changed. Returns whether it has. If somebody else is at it already, nobody waits, unless there is nothing yet."""
+        began = time.monotonic()
+        now = began if now is None else now
+        if st is None:
+            with self._lock:
                 if self._key is not None:
                     self.clear()
-                return False
+            return False
+        if not self._making.acquire(self._map is not st.key):
+            return False
+        try:
             if now - self._at < AGAIN_S:
                 return False
+            body = self._built()
             with st.lock:
                 views = list(st.views)
-                map_, key = st.key, (tuple(sorted((k, v) for k, v in self._sits().items() if k != "on")),) + tuple((v.n, round(v.pose[0], 2), round(v.pose[1], 2), round(v.pose[2], 2), len(v.cloud)) for v in views)
-            self._at = now
+                map_, key = st.key, (repr(sorted((k, repr(v)) for k, v in body.items())),) + tuple((v.n, round(v.pose[0], 2), round(v.pose[1], 2), round(v.pose[2], 2), len(v.cloud)) for v in views)
             if key == self._key and map_ is self._map:
+                self._at = now
                 return False
+            with self._lock:
+                if map_ is not self._map:
+                    self.clear()                # what stood on the other one doesn't stand here
+                number, things = self._number, [t for t, _ in self._left.values()]
             off = st.unplaced()
-            self._make([v for v in views if v.n not in off])
-            self._map, self._key, self.version = map_, key, self.version + 1
+            views = [Seen(v) for v in views if v.n not in off]
+            fresh, left = Solid(self._sits), []
+            fresh.body = body
+            got, _views = None, None
+            if self.apart is not None and len(views) > FEW:
+                try:
+                    got, left = self.apart.ask("solid", number + 1, views, body, things, most_s=30.0)
+                    _views = views
+                except apart.Gone:
+                    pass
+            if got is None:
+                fresh._make(views)
+                got, left = dict((k, getattr(fresh, k)) for k in RESULT), []
+            with self._lock:
+                self.took = time.monotonic() - began
+                self._at = now + self.took
+                if number != self._number:
+                    return False                # emptied meanwhile
+                for k, v in got.items():
+                    setattr(self, k, v)
+                self.body, self._rays, self._views, self._number = body, fresh._rays, _views, number + 1
+                self._left = dict((self._which(t), (t, l)) for t, l in zip(things, left))
+                self._map, self._key, self.version = map_, key, self.version + 1
             return True
+        finally:
+            self._making.release()
+
+    @staticmethod
+    def _which(t):
+        return tuple([t["name"]] + [round(float(t.get(k) or 0.0), 3) for k in ("x", "y", "z", "w", "l", "h", "turn")])
 
     def _make(self, views):
-        s, top = dict(self._sits()), simulator.size("height") + 0.15
+        self.body = self.body or self._built()
+        s, top = self.body["sits"], self.body["height"] + 0.15
         hits, seen, floor, self._rays, stood, bare = [], [], [], [], [], []
         for order, v in enumerate(views):
             sign = -1.0 if v.back else 1.0                  # a view of the back camera faces backward
@@ -219,13 +297,12 @@ class Solid(object):
                 if (self._passed(p, high.get(k, 0.3), order) if kind == 0 else sum(self._looks(v, p[0], kind) for v in views[order + 1:])) >= LOOKS:
                     del out[k]
 
-    @staticmethod
-    def _looks(v, p, kind):
+    def _looks(self, v, p, kind):
         """Whether the camera of this photo looked at a place, by the same sensor as before (1: the depth camera)."""
         x, y = p[0] - v.pose[0], p[1] - v.pose[1]
         if kind == 1 and v.stood is None or not 1.0 < math.hypot(x, y) < LOOK_M:
             return False                                    # right in front of him he looks over it
-        cam = v.cam or simulator.mount(v.back)
+        cam = v.cam or self.body["mounts"][bool(v.back)]
         off = math.atan2(x, y) - v.pose[2] - math.radians(cam.get("yaw") or 0.0)
         return abs((off + math.pi) % (2 * math.pi) - math.pi) < 0.4 * math.radians(cam["fov"])
 
@@ -242,10 +319,9 @@ class Solid(object):
             n += bool(d[0] < LOOK_M and (r[b[0]] == 0 or r[b[0]] > d[0] - 0.25) and abs(up - high) < 0.3)
         return n
 
-    @staticmethod
-    def _under(views):
+    def _under(self, views):
         """Where he stood himself when photos were taken: {cell: the last of those photos}."""
-        front, back, side = simulator.shape()
+        front, back, side = self.body["shape"]
         a, b = np.meshgrid(np.arange(-side - 0.03, side + 0.04, CELL / 3), np.arange(-back - 0.03, front + 0.04, CELL / 3))
         p, out = np.column_stack([a.ravel(), b.ravel()]), {}
         for order, v in enumerate(views):
@@ -324,8 +400,42 @@ class Solid(object):
         with self._lock:
             return {"v": self.version, "cell": CELL, "at": [int(round(100 * float(q))) for c in self.cells for q in c], "cubes": self.cubes.ravel().tolist()}
 
-    def rest_of(self, t, cell=0.2):
+    def rest_of(self, t):
         """A thing whose size and place are guessed: only those parts of it that nothing measured speaks against, as things for planner.py."""
+        return self.rest([t])[0]
+
+    def rest(self, things):
+        """The same for several, a list for each. What was found out about one holds until the map changes."""
+        with self._lock:
+            number, views = self._number, self._views
+            known = dict((k, l) for k, (_, l) in self._left.items())
+        ask = [t for t in things if self._which(t) not in known]
+        if ask:
+            got = None
+            if views is not None:
+                try:
+                    got = self.apart.ask("solid_rest", number, ask, most_s=10.0)
+                except apart.Gone:
+                    pass
+                if got in (None, "gone"):               # that program is another one by now: do it here
+                    fresh = Solid(self._sits)
+                    fresh.body = self.body
+                    fresh._make(views)
+                    with self._lock:
+                        if number == self._number:
+                            self._rays, self._views = fresh._rays, None
+                    got = [fresh._rest(t) for t in ask]
+            else:
+                got = [self._rest(t) for t in ask]
+            with self._lock:
+                if number == self._number:
+                    if len(self._left) > 500:
+                        self._left = {}
+                    self._left.update((self._which(t), (t, l)) for t, l in zip(ask, got))
+            known.update((self._which(t), l) for t, l in zip(ask, got))
+        return [[dict(t, **dict((k, p[k]) for k in ("x", "y", "w", "l"))) for p in known[self._which(t)]] for t in things]
+
+    def _rest(self, t, cell=0.2):
         n, m = max(1, int(math.ceil(t["w"] / cell))), max(1, int(math.ceil(t["l"] / cell)))
         a, b = np.meshgrid((np.arange(n) + 0.5) / n * t["w"] - t["w"] / 2, (np.arange(m) + 0.5) / m * t["l"] - t["l"] / 2)
         p = stitch.where((t["x"], t["y"], t.get("turn", 0.0)), np.column_stack([a.ravel(), b.ravel()]))
