@@ -638,8 +638,9 @@ body.help-open .wrap { display: none; }
 <div id="reviewList"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button></div>
 </div></details>
-<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it. The topic is where the answer goes, and where he looks for it when you say this again. The one that fits best is picked already.">?</button><span class="sum"></span></summary><div class="in">
+<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it. The topic is where the answer goes, and where he looks for it when you say this again. The one that fits best is picked already. What you skipped, or deleted with its topic, is under Skipped or deleted, and can be brought back.">?</button><span class="sum"></span></summary><div class="in">
 <div id="lessonsBad"></div>
+<details id="lessonsSkipBox" style="display:none; margin-top:6px;"><summary class="small">Skipped or deleted (<span id="lessonsSkipN"></span>)</summary><div id="lessonsSkip"></div></details>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="lessonsBadClear" style="display:none;" onclick="lessonsBadClear()">Clear, no answers</button></div>
 </div></details>
 <div class="group">How he is doing</div>
@@ -2232,7 +2233,10 @@ function lessonsLoad() {
       d.innerText = x.index + ': ' + x.known + ' of ' + x.lessons + ' known' + (x.left ? ', ' + x.left + ' to practice' : '') + (x.stopped ? ', ' + x.stopped + ' practiced often enough' : '');
       box.appendChild(d);
     });
-    document.getElementById('lessonsBadBox').style.display = p.bad.length ? '' : 'none';
+    var skip = p.skipped || [], skips = document.getElementById('lessonsSkip');
+    document.getElementById('lessonsBadBox').style.display = p.bad.length || skip.length ? '' : 'none';
+    document.getElementById('lessonsSkipBox').style.display = skip.length ? '' : 'none';
+    document.getElementById('lessonsSkipN').innerText = skip.length;
     count('lessonsBadN', p.bad.length, true);
     lessonsBadAll = p.bad;
     document.getElementById('lessonsBadClear').style.display = p.bad.length > 1 ? '' : 'none';
@@ -2249,6 +2253,19 @@ function lessonsLoad() {
       if (badSeen) badSeen.observe(row); else row._topics();
     });
     listCut(bad, 3);
+    skips.innerHTML = '';
+    skip.forEach(function(b) {
+      var d = document.createElement('div'), t = document.createElement('div'), back = document.createElement('button');
+      d.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
+      t.className = 'small'; t.innerText = 'You: ' + b.prompt + '\nTwisty: ' + b.response; t.style.cssText = 'white-space:pre-line; margin-bottom:6px;';
+      back.type = 'button'; back.className = 'mini'; back.innerText = 'Bring back';
+      back.onclick = function() {
+        back.disabled = true;
+        postJSON('/api/feedback', {type: 'back', prompt: b.prompt, response: b.response}).then(function(r) { if (!r.saved) alert(r.error); lessonsSig = ''; lessonsLoad(); }).catch(function() { back.disabled = false; alert('Not done: he does not answer.'); });
+      };
+      d.appendChild(t); d.appendChild(back); skips.appendChild(d);
+    });
+    listCut(skips, 5);
   }).catch(function() {});
 }
 setInterval(lessonsLoad, 7000);
@@ -3443,8 +3460,9 @@ setInterval(examLoad, 5000);
 
 // ---- His skills (experts.py)
 var expertSig = '';
-function expertDo(id, name, what, stays) {
-  var say = what === 'delete' ? 'Delete \u201c' + name + '\u201d? He forgets what he learned for it, and its lessons are not used any more.' + (stays ? ' He needs an index of this name, so an empty one stays.' : '')
+function expertDo(id, name, what, stays, made) {
+  var say = what === 'delete' && made ? 'Delete \u201c' + name + '\u201d? Your ratings and right answers in it move to the topics where they belong. Its own weights are set aside.'
+    : what === 'delete' ? 'Delete \u201c' + name + '\u201d? He forgets what he learned for it, and its lessons are not used any more.' + (stays ? ' He needs an index of this name, so an empty one stays.' : '')
     : id === 'driving' ? 'Reset his driving? He starts again from nothing. Your drives are kept and go back to New drives, where you choose which ones he learns from.'
     : 'Reset \u201c' + name + '\u201d? He forgets what he learned for it and starts again from nothing, with the same lessons.';
   if (!confirm(say)) return;
@@ -3562,7 +3580,7 @@ function expertLoad() {
       var acts = document.createElement('div'), act = function(text, what) {
         var b = document.createElement('button');
         b.type = 'button'; b.className = 'mini bad'; b.innerText = text; b.setAttribute('aria-label', text + ' ' + e.name);
-        b.onclick = function() { expertDo(e.id, e.name, what, e.stays); };
+        b.onclick = function() { expertDo(e.id, e.name, what, e.stays, e.made); };
         acts.appendChild(b);
       };
       acts.className = 'fb';
@@ -3679,7 +3697,7 @@ function resultsClear() {
   if (confirm('Clear the list of results? What he learned and the time he spent on it stay.')) postJSON('/api/train/queue', {action: 'clear_results'}).then(resultsLoad).catch(function() { alert('Not done: he does not answer.'); });
 }
 function lessonsBadClear() {
-  if (confirm('Clear all of these? He then never learns the right answers to them.')) clearEach(lessonsBadAll, function(b) { return postJSON('/api/feedback', {type: 'forget', prompt: b.prompt, response: b.response}); }, function() { lessonsSig = ''; lessonsLoad(); });
+  if (confirm('Clear all of these? You can bring them back from Skipped or deleted.')) clearEach(lessonsBadAll, function(b) { return postJSON('/api/feedback', {type: 'forget', prompt: b.prompt, response: b.response}); }, function() { lessonsSig = ''; lessonsLoad(); });
 }
 function customClassesClear() {
   if (confirm('Delete all ' + customAll.length + ' things he learned to spot, with their photos? This cannot be undone.')) clearEach(customAll, function(c) { return fetch('/api/custom-classes/' + encodeURIComponent(c), {method: 'DELETE'}); }, loadCustomClasses);

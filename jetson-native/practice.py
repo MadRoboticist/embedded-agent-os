@@ -15,6 +15,7 @@ A lesson ends when he knows it, or after ROUNDS rounds if the last one did not h
 at most), and rests for a few hours between two. If another round
 makes him forget it, step 1 of a later round notices and it is due again, within the same limits.
 How far each lesson is: practice.json. Test: test_practice.py"""
+import glob
 import json
 import os
 import threading
@@ -321,19 +322,84 @@ def waiting():
     return out
 
 
-def bad_answers(limit=50):
-    """Rated Bad, and nobody has told him the right answer yet: [{index, prompt, response, time}], newest first."""
+def _unanswered(rows):
+    """{(question, answer): the Bad rating} of those that nobody has told him the right answer to. rows: [(index, record)]"""
     out = {}
-    rows = [(str(r.get("time") or ""), e, r) for e in weight_index.list_indices() for r in weight_index.load_examples(e.get("id"))]
-    for _, e, r in sorted(rows, key=lambda x: (x[0], x[2].get("type") != "bad")):        # the right answer may be saved with another index than the wrong one
+    for i, r in sorted(rows, key=lambda x: (str(x[1].get("time") or ""), x[1].get("type") != "bad")):        # the right answer may be saved with another index than the wrong one
         q, a = (r.get("prompt") or "").strip(), (r.get("response") or r.get("bad_reply") or "").strip()
         if r.get("type") == "bad" and q and a:
-            out[(q, a)] = {"index": e["id"], "prompt": q, "response": a, "time": str(r.get("time") or "")}
+            out[(q, a)] = dict(r, index=i, prompt=q, response=a, time=str(r.get("time") or ""))
         elif r.get("type") in ("good", "correction", "teacher_correction"):
             out.pop((q, a), None)
         elif r.get("type") == "fix_model_example":
             out.pop(((r.get("failed_prompt") or "").strip(), (r.get("bad_reply") or "").strip()), None)
-    return sorted(out.values(), key=lambda b: b["time"], reverse=True)[:limit]
+    return out
+
+
+def _live():
+    return [(e["id"], r) for e in weight_index.list_indices() for r in weight_index.load_examples(e["id"], excluded=True) if isinstance(r, dict)]
+
+
+_OFF = {}           # {file of a deleted index: its ratings and right answers}. These files don't change any more.
+
+
+def _deleted():
+    out = []
+    for path in glob.glob(os.path.join(weight_index.DATASETS_DIR, "*.jsonl.*.off")):
+        i = os.path.basename(path).split(".jsonl.")[0]
+        if i in weight_index.UNROUTED:
+            continue
+        if path not in _OFF:
+            rows = []
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        try:
+                            r = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(r, dict) and r.get("type") in ("bad", "good", "correction", "teacher_correction", "fix_model_example"):
+                            rows.append(r)
+            except OSError:
+                continue
+            _OFF[path] = rows
+        out += [(i, r) for r in _OFF[path]]
+    return out
+
+
+def _newest(found, limit):
+    return sorted(found, key=lambda b: b["time"], reverse=True)[:limit]
+
+
+def _short(b):
+    return dict((k, b[k]) for k in ("index", "prompt", "response", "time"))
+
+
+def bad_answers(limit=50, rows=None):
+    """Rated Bad, and nobody has told him the right answer yet: [{index, prompt, response, time}], newest first."""
+    rows = _live() if rows is None else rows
+    return [_short(b) for b in _newest(_unanswered([x for x in rows if not x[1].get("excluded")]).values(), limit)]
+
+
+def _off_the_list(rows=None):
+    """{(question, answer): the rating} of the Bad answers that were skipped, or deleted with their topic, and still have no right answer."""
+    rows = _live() if rows is None else rows
+    here = _unanswered([x for x in rows if not x[1].get("excluded")])
+    return dict((k, b) for k, b in _unanswered(rows + _deleted()).items() if k not in here)
+
+
+def skipped(limit=50, rows=None):
+    return [_short(b) for b in _newest(_off_the_list(rows).values(), limit)]
+
+
+def bring_back(prompt, response):
+    """A skipped or deleted Bad answer goes on the list again, with the topic where its question belongs. What was set aside stays as it is."""
+    import experts
+    b = _off_the_list().get(((prompt or "").strip(), (response or "").strip()))
+    if not b:
+        return {"ok": False, "error": "That one is on the list already, or he has the right answer."}
+    experts.move_lessons([dict((k, v) for k, v in b.items() if k not in ("excluded", "time"))])
+    return {"ok": True}
 
 
 def status():
@@ -346,4 +412,5 @@ def status():
             ends = [finished(i, p) for p in lessons(i)]
         if ends:
             rows.append({"index": i, "lessons": len(ends), "known": ends.count("known"), "stopped": ends.count("stopped"), "left": ends.count("")})
-    return {"ok": True, "indexes": sorted(rows, key=lambda r: -r["left"]), "bad": bad_answers()}
+    live = _live()
+    return {"ok": True, "indexes": sorted(rows, key=lambda r: -r["left"]), "bad": bad_answers(rows=live), "skipped": skipped(rows=live)}

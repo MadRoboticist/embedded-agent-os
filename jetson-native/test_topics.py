@@ -150,6 +150,35 @@ r = post("/api/feedback", type="correction", correction="Okay, I stay here.", pr
 check("taught from the list: it goes to that topic, and leaves the list", r["index"] == "small_talk" and OLD[0] not in [b["prompt"] for b in practice.bad_answers()]
       and OLD[1] in [b["prompt"] for b in practice.bad_answers()], r)
 
+# ---- off the list, and back
+OLD = ["Please do not touch the %s" % w for w in ("stove", "saw", "paint")]
+for q in OLD:
+    weight_index.record_example("general", {"type": "bad", "rating": "bad", "prompt": q, "response": "Run.", "bad_reply": "Run."})
+post("/api/feedback", type="correction", correction="I won't.", prompt=OLD[0], response="Run.", topic="small_talk")
+bad = lambda: sorted(b["prompt"] for b in practice.bad_answers() if b["prompt"] in OLD)
+off = lambda: sorted(b["prompt"] for b in practice.status()["skipped"] if b["prompt"] in OLD)
+check("what has its right answer can't be brought back", not off() and not post("/api/feedback", type="back", prompt=OLD[0], response="Run.")["saved"], off())
+post("/api/feedback", type="forget", prompt=OLD[1], response="Run.")
+check("skipped: off the list, but still there", bad() == [OLD[2]] and off() == [OLD[1]], (bad(), off()))
+r = post("/api/feedback", type="back", prompt=OLD[1], response="Run.")
+check("brought back", r["saved"] and bad() == sorted(OLD[1:]) and not off(), (bad(), off()))
+check("once is enough", not post("/api/feedback", type="back", prompt=OLD[1], response="Run.")["saved"] and len(bad()) == 2)
+post("/api/feedback", type="forget", prompt=OLD[1], response="Run.")
+check("it can be skipped again", off() == [OLD[1]])
+MADE = "Do not climb that ladder please"
+for name in ("ladder", "climb"):
+    weight_index.create_index(name, description="x", auto_created=True)
+    weight_index.record_example(name, {"type": "bad", "rating": "bad", "prompt": MADE + " " + name, "response": "Climb.", "bad_reply": "Climb."})
+on_list = lambda: [b["prompt"] for b in practice.bad_answers()]
+r = post("/api/train/experts", do="delete", id="ladder")
+check("Delete on the Training tab keeps the ratings of a topic he made", r["ok"] and weight_index.get_index("ladder") is None and MADE + " ladder" in on_list(), (r, on_list()))
+experts.start_over("climb", True)               # what Delete did before
+check("one that was lost that way is found", MADE + " climb" not in on_list() and [b["prompt"] for b in practice.skipped()].count(MADE + " climb") == 1, practice.skipped())
+r = post("/api/feedback", type="back", prompt=MADE + " climb", response="Climb.")
+check("and comes back", r["saved"] and MADE + " climb" in on_list(), on_list())
+post("/api/feedback", type="correction", correction="I won't.", prompt=MADE + " climb", response="Climb.", topic="small_talk")
+check("with its right answer it is done, though the old file still has it", MADE + " climb" not in on_list() + [b["prompt"] for b in practice.skipped()])
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("%d failed" % len(FAILS))
 sys.stdout.flush()
