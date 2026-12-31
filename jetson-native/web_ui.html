@@ -1004,7 +1004,7 @@ Programs that fill the whole screen, like nano or top, don’t work here. It end
 <div id="termBox" style="display:none;">
 <pre id="termOut" aria-live="off"></pre>
 <form onsubmit="termSend(); return false;" class="row" style="margin:6px 0;"><input id="termIn" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Command" style="flex:1; min-width:0;"><button class="mini" type="submit">Enter</button></form>
-<div class="row" style="margin:0; flex-wrap:wrap;"><button class="mini" onclick="termKey('\x03')">Ctrl+C</button><button class="mini" onclick="termKey('\x04')">Ctrl+D</button><button class="mini" onclick="termKey('q')">q</button><button class="mini" onclick="termPast(-1)" aria-label="Command before">&#9650;</button><button class="mini" onclick="termPast(1)" aria-label="Command after">&#9660;</button><button class="mini" onclick="termClose()">Close</button></div>
+<div class="row" style="margin:0; flex-wrap:wrap;"><button class="mini" onclick="termKey('\x03')">Ctrl+C</button><button class="mini" onclick="termKey('\x04')">Ctrl+D</button><button class="mini" onclick="termKey('q')">q</button><button class="mini" onclick="termPast(-1)" aria-label="Command before">&#9650;</button><button class="mini" onclick="termPast(1)" aria-label="Command after">&#9660;</button><button class="mini" onclick="copyText(termPlain(termRaw), this, 'Copy all')">Copy all</button><button class="mini" onclick="termClear()">Clear</button><button class="mini" onclick="termClose()">Close</button></div>
 </div>
 </div></details>
 <details class="fold" id="setExpert"><summary><strong>For experts</strong><button type="button" class="q" aria-label="What is this?" data-h="What runs inside him: which model and which of his skills is loaded, and his object detector. You normally don’t need any of this.">?</button><span class="sum"></span></summary><div class="in">
@@ -2422,6 +2422,11 @@ function termPast(way) {
   if (termHidden) return;
   termNow = Math.max(0, Math.min(termOld.length, termNow + way));
   document.getElementById('termIn').value = termOld[termNow] || '';
+}
+// Only the page forgets it: the line he is on stays, with the prompt, and what runs goes on.
+function termClear() {
+  termRaw = termRaw.slice(termRaw.lastIndexOf('\n') + 1);
+  document.getElementById('termOut').innerText = termPlain(termRaw);
 }
 function termClose() { var id = termId; termEnd(''); document.getElementById('termBox').style.display = 'none'; if (id) postJSON('/api/terminal', {do: 'close', id: id}).catch(function() {}); }
 
@@ -4860,15 +4865,18 @@ function robotRealShow(s, st) {
     + (r.by === 'xbox' ? ', by the Xbox' : r.by === 'joy' ? ', by the joystick' : '') + (s.turning === null || s.turning === undefined ? '' : ' \u00b7 turned up to ' + Math.round(r.turn) + '\u00b0 a second');
 }
 // The page has no https, so the browser's newer way to copy is not there.
-function wheelLogCopy() {
-  var t = document.createElement('textarea'), b = document.getElementById('wheelLogCopy'), ok = false;
-  t.value = document.getElementById('wheelSleep').innerText + '\n\n' + document.getElementById('wheelLogText').innerText;
+function copyText(text, b, label) {
+  var t = document.createElement('textarea'), ok = false;
+  t.value = text;
   t.style.cssText = 'position:fixed; top:0; left:0; opacity:0;'; t.readOnly = true;
   document.body.appendChild(t); t.select(); t.setSelectionRange(0, t.value.length);
   try { ok = document.execCommand('copy'); } catch (e) {}
   document.body.removeChild(t);
   b.innerText = ok ? 'Copied' : 'Could not copy';
-  setTimeout(function() { b.innerText = 'Copy all of it'; }, 2000);
+  setTimeout(function() { b.innerText = label; }, 2000);
+}
+function wheelLogCopy() {
+  copyText(document.getElementById('wheelSleep').innerText + '\n\n' + document.getElementById('wheelLogText').innerText, document.getElementById('wheelLogCopy'), 'Copy all of it');
 }
 function wheelLogLoad() {
   if (!document.getElementById('wheelLog').open) return;
