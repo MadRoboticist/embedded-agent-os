@@ -1919,6 +1919,7 @@ function refresh() {
   if (agentStopped) return;
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     pageCheck(s.page);
+    if (s.active_conversation_id != null) unsentShow();     // else it is update.py that answers
     syncConversation(s);
     drawWaiting(s.chat_waiting || []);
     trainingPageLoad();
@@ -2000,7 +2001,7 @@ function send(target, voiceWhat) {
   fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({message: t, heard: heard, turn: turn, ask_api: askApi, provider: askApi ? apiSel.provider : null, index: manualIndex || null,
       conversation_id: sendConv || null})})
-    .then(function(r){ return r.json(); })
+    .then(function(r){ if (r.status >= 500) throw new Error(r.status); return r.json(); })      // an update runs, or the way through Robolink leads nowhere
     .then(function(res) {
       if (over) return;
       if (res.canceled) { takeBack(); return; }
@@ -2041,14 +2042,36 @@ function send(target, voiceWhat) {
       }
       var item = {prompt: stripCmd(t), response: res.reply || '', index: res.index || '',
         message_id: res.assistant_message_id || null, conversation_id: res.conversation_id || sendConv || null};
-      attachFeedback(pending, item);
+      if (!res.no_answer) attachFeedback(pending, item);
       if (res.user_message_id) attachMine(mine, {id: res.user_message_id, content: t, heard: heard}, item.conversation_id);
       document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
       if (res.train_job_id) watchJobSaved(res.train_job_id);
       chatDone();
       refresh();
     })
-    .catch(function(e){ if (over) return; over = true; delete sentHere[t]; dropWaitButtons(mine); pending.childNodes[0].nodeValue = 'Request failed: ' + e; chatDone(); });
+    .catch(function(e){
+      if (over) return;
+      over = true;
+      delete sentHere[t];
+      dropWaitButtons(mine);
+      pending.childNodes[0].nodeValue = 'He can\u2019t be reached now, so he has not answered. Your message goes into the chat as soon as he is back.';
+      unsentKeep({message: t, heard: heard, turn: turn, at: began, conversation_id: sendConv || null});
+      chatDone();
+    });
+}
+// Messages that didn't get through. They go into the chat when he is back, and he does not act on them any more.
+var UNSENT_KEY = 'unsent', unsentBusy = false;
+function unsentGet() { try { return JSON.parse(localStorage.getItem(UNSENT_KEY)) || []; } catch (e) { return []; } }
+function unsentSet(list) { try { localStorage.setItem(UNSENT_KEY, JSON.stringify(list.slice(-10))); } catch (e) {} }
+function unsentKeep(m) { unsentSet(unsentGet().concat([m])); }
+function unsentShow() {
+  var list = unsentGet(), m = list[0];
+  if (!m || unsentBusy) return;
+  unsentBusy = true;
+  unsentSet(list.slice(1));
+  postJSON('/api/chat', {message: m.message, heard: m.heard, turn: m.turn, conversation_id: m.conversation_id, missed: true, ago: (Date.now() - m.at) / 1000})
+    .then(function(res) { if (!res || !res.ok) throw 0; })
+    .then(function() { unsentBusy = false; refresh(); }, function() { unsentBusy = false; unsentSet([m].concat(unsentGet())); });
 }
 function pollLearnJob(jobId, note) {
   if (agentStopped) return;
@@ -3962,7 +3985,7 @@ function renderConversation(conv) {
       fn.innerText = m.fix_note;
       div.appendChild(fn);
     }
-    if ((m.kind !== 'fix' || m.content) && !m.face_img && !m.face_name && !m.follow) {
+    if ((m.kind !== 'fix' || m.content) && !m.no_answer && !m.face_img && !m.face_name && !m.follow) {
       var item = {prompt: lastUser, response: m.content || '', index: m.index || '',
                   message_id: m.id, conversation_id: conv.id};
       attachFeedback(div, item);
@@ -5461,7 +5484,7 @@ function heardDraw() {
     if (r.said) line('Understood: \u201c' + r.said + '\u201d', true);
     if (r.reply) line('He said: \u201c' + r.reply + '\u201d' + (r.took >= 1 ? ' after ' + Math.round(r.took) + ' s' : ''), true);
     else if (r.result === 'sent') line(r.took !== undefined ? 'Passed on, he said nothing to it' : now - r.time < 300 ? 'Working on it...' : 'Passed on, no answer was noted', true);
-    else { var w = heard.words[r.result] || r.result; line(w.charAt(0).toUpperCase() + w.slice(1) + (r.error ? ': ' + r.error : ''), true); }
+    if (r.result !== 'sent' && (!r.reply || r.result === 'early')) { var w = heard.words[r.result] || r.result; line(w.charAt(0).toUpperCase() + w.slice(1) + (r.error ? ': ' + r.error : ''), true); }
     box.appendChild(row);
   });
 }

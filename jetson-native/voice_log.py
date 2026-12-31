@@ -30,6 +30,7 @@ WORDS = {
     "sent": "passed on", "check": "waits in the text box for Send", "sent by hand": "sent from the page", "bad": "thrown away on the page",
     "name": "heard only his name and waited for the rest", "ignored": "ignored: his name was not in it", "noise": "ignored: taken for noise",
     "own voice": "ignored: taken for his own voice", "unsure": "ignored: he was speaking or playing music and did not hear his name clearly",
+    "early": "said before he was ready, so he did not act on it",
     "needs name": "ignored: in chat mode this needs his name first", "busy": "ignored: still busy with what was said before", "canceled": "canceled",
     "failed": "no answer came back", "quiet": "went quiet", "stopped": "stopped", "emergency stop": "emergency stop",
 }

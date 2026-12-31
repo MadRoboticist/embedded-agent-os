@@ -300,6 +300,20 @@ def llama_health(base_url=None, timeout=3):
         return False
 
 
+def llama_state(base_url=None, timeout=3):
+    """"" if llama-server is there, "loading" while it loads the model, "off" if nothing answers at its address.
+    One that is too busy to tell counts as there."""
+    try:
+        urllib.request.urlopen((base_url or LLAMA_URL).rstrip("/") + "/health", timeout=timeout).close()
+    except urllib.error.HTTPError as e:
+        return "loading" if e.code == 503 else ""
+    except urllib.error.URLError as e:
+        return "off" if isinstance(e.reason, ConnectionRefusedError) else ""
+    except Exception:
+        pass
+    return ""
+
+
 def get_lora_adapters(base_url=None, timeout=5):
     """GET /lora-adapters -> [{"id": 0, "path": "...", "scale": 0.0}, ...]. [] on failure."""
     base = (base_url or LLAMA_URL).rstrip("/")
