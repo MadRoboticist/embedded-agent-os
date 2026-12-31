@@ -303,6 +303,7 @@ class Floor(object):
     LOOKS, STEP, WAY_S = 36, 0.2, 2.0   # so many are kept; one for so many radians, or for so many seconds of driving
     FIRST, EACH = 7, 2                 # looks for the first answer, and between two
     FINE, TOP = 0.01, 0.66              # steps of the sine of how far it goes down, and the most of it
+    AGAIN = 5                           # so often in a row it must say the same. Twice, if much of what goes down ends there and nothing rivals it
     RIVAL = 0.35                        # how good a plane may be that goes down elsewhere. A real floor has hardly one: 0.04 to 0.34. But while he turns fast, or his
                                         # place is a hand's breadth off, walls seem to be seen through all around, and then many planes fit nearly alike
     NEAR, OVER = 0.02, 0.035            # that close to it is the floor; and so much beyond it can't be
@@ -355,15 +356,18 @@ class Floor(object):
         if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:
             self.times = 1
             return None
-        # Said twice, it is believed as long as nobody has said how it is tipped. Nobody tips a scanner that sits fast on him while he drives, though.
+        # Said a few times in a row, it is believed as long as nobody has said how it is tipped. Nobody tips a scanner that sits fast on him while he drives, though.
         # In a full garage a row of things lies on such a plane, too, and each time that is believed walls come where the floor is. So then it is
         # only believed when it is said again and again, and when he sees through where the floor would be, or much more of the floor lies there
         self.times += 1
+        clear = bool(self.why) and self.why[0] > 0.3 and self.why[4] < 0.15 * self.why[3]
         if math.hypot(*was) > 0.03:
             rows = np.stack(self.rows)
             old, new = self._cut(rows, height, was), self._cut(rows, height, got)
             if self.times < (4 if old[1] > 0.1 else 8) or old[1] <= 0.1 and new[0] < 2.0 * old[0] or new[1] > 0.5 * max(old[1], 0.1):
                 return None
+        elif self.times < (2 if clear else self.AGAIN):
+            return None
         return lidar.tipped(math.atan2(got[0], got[1]), math.hypot(*got))
 
     def _cut(self, rows, height, plane):
