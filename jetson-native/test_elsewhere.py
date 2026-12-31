@@ -42,6 +42,7 @@ def him():
     m.m, m.felt, m._faced, m._said_odd = {"map": "a"}, None, None, -99.0
     m._settled, m._said_rooted, m._still_since, m._misses, m._since = None, -99.0, 0.0, 0, None
     m.m["lost"], m.unsure, m.note = False, False, ""
+    m._held, m._said_held = None, -99.0
     m._search, m._other, m._sees, m._odd, m._missed, m.stitch = {}, None, {}, {7}, [], Map()
     m._corrected = lambda was, is_, e, eh, how: m.put.append(is_)
     return m
@@ -97,7 +98,7 @@ m.felt = Felt()
 m._faces()                                      # here he recognized something
 m.at, m.felt.total = (0.0, 0.0, 0.5), 0.5       # and has turned by half a radian since
 look(m, False, (0.0, 0.0, 2.7))
-check("two photos say that he faces another way than he felt himself turn: two cabinets that look alike", look(m, True, (0.0, 0.0, 2.7)) is False and not m.put, m.put)
+check("two photos say that he faces another way than he felt himself turn: two cabinets that look alike", look(m, True, (0.0, 0.0, 2.7)) == "held" and not m.put, m.put)
 m.at = (0.0, 0.0, 1.4)                          # something has put him wrong meanwhile
 look(m, False, (0.0, 0.0, 0.5))
 check("but photos that say what he felt put him right", look(m, True, (0.0, 0.0, 0.5)) is True and abs(m.put[0][2] - 0.5) < 1e-6, m.put)
@@ -110,7 +111,8 @@ check("and when the motion sensor was gone meanwhile it can't say anything", loo
 m = him()
 m._settled = "a", (0.0, 0.0, 0.0)               # his place was settled here, and he has been standing since
 look(m, False, (0.1, -2.0, 0.0))
-check("two photos say elsewhere, but he hasn't moved since he knew his place: he stays", look(m, True, (0.0, -2.1, 0.0)) is False and not m.put, m.put)
+check("two photos say elsewhere, but he hasn't moved since he knew his place: he stays", look(m, True, (0.0, -2.1, 0.0)) == "held" and not m.put, m.put)
+check("nor does it go on the map a little later, as a second copy", look(m, True, (0.0, -2.1, 0.0), wait=1.0) == "held", m._held)
 m.unsure = True
 check("nor does he begin to look for himself all over the map", m._doubt(None, m.at, m.at, False, 0.1, 0.1) is True and not m.unsure and not m._odd)
 m.odo = (0.0, 0.4, 0.0)

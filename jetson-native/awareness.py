@@ -246,6 +246,7 @@ class Awareness(object):
         self._settled, self._said_rooted = None, -99.0         # (map, his moves added up) when his place was last settled
         self._witness = None                    # where one photo says that he is, while he doubts his place, see _vouched()
         self._faced, self._said_odd = None, -99.0       # which way he looked when he last recognized something, and the sum of the motion sensor then
+        self._held, self._said_held = None, -99.0       # (camera, where, when) of a photo that shows another part of the map, but he can't be there
         self._search, self._other = {}, None    # when to look again on the whole map for what he sees; where one photo says that he is, see _seen_elsewhere()
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
@@ -582,8 +583,8 @@ class Awareness(object):
             print("[awareness] all together: %s" % self.fusion.state())
         tells = ["%s: %s" % (n, ", ".join("%s %d" % (k, c) for k, c in r.why.most_common())) for n, r in (("laser", self.rider), ("depth camera", DEEP)) if r is not None and getattr(r, "why", None)]
         if tells or self.glanced:
-            print("[awareness] since the start, while he was told to drive: %s; photos from other spots told his place %dx, and %d tied new photos to old ones" % (
-                "; ".join(tells) or "-", self.glanced.get("placed", 0), self.glanced.get("tied", 0)))
+            print("[awareness] since the start, while he was told to drive: %s; photos from other spots told his place %dx, and %d tied new photos to old ones, %d were held back" % (
+                "; ".join(tells) or "-", self.glanced.get("placed", 0), self.glanced.get("tied", 0), self.glanced.get("held", 0)))
         print("[awareness] a drive: the wheels were told %.2f m %.0f\u00b0; on the map he went %.2f m %.0f\u00b0 from where it began, by %s; each: %s; put elsewhere: %s%s" % (
             self.trip[0], math.degrees(self.trip[1]), math.hypot(d[0], d[1]), math.degrees(abs(d[2])), self.by or "nothing", each or "-",
             ", ".join("%s %dx %.2f m" % (k, v[0], v[1]) for k, v in self.pulls.items()) or "never", "; trouble: %s" % self.trouble["what"] if self.trouble else ""))
@@ -786,6 +787,8 @@ class Awareness(object):
                         job["again"] = True
                     return
                 if there and job is None:
+                    if there == "held":
+                        self._hold(v, cam, "it shows what is somewhere else on his map")
                     continue
             got, faces = st.place(v, cam, err, herr) if known else None, len(st.views) < 2
             if known and (job is None or got is not None or not self.m["mapping"]):
@@ -812,12 +815,17 @@ class Awareness(object):
             else:
                 if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and mine(st.near_views(cam, 0.7, 0.8))):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
-                pairs = self.glance(st, v, cam, herr) if self.glance is not None and not floor and job is None else []
+                pairs = self.glance(st, v, cam, herr) if self.glance is not None and not floor else []        # in a round, too: else all of it is drawn turned away from what is there
                 before = st.poses()
                 beside = [a for a in mine(st.near_views(cam, 0.6, 0.35)) if a.n not in self._odd][:3]
                 at = st.keep(v, cam, img, err, herr, by_moves, job["round"] if job is not None else (), moved is not None)
                 if pairs:                       # before anything is drawn twice: what he sees here he has seen from other spots
                     at = self._tie(v, pairs)
+                    no, yes = weld.against(st, v, pairs)
+                    if no > yes and job is None:        # it shows what is on the map already, and doesn't fit to it: that would be a second copy
+                        st.take_out({v.n})
+                        self._hold(v, cam, "it doesn't fit to %d photos that show the same" % no)
+                        continue
                 if self._rooted() and not pairs and math.hypot(at[0] - cam[0], at[1] - cam[1]) > FAR_OFF[0]:
                     print("[awareness] a photo was put %.1f m from where he stands: taken off the map" % math.hypot(at[0] - cam[0], at[1] - cam[1]))
                     st.take_out({v.n})
@@ -840,6 +848,14 @@ class Awareness(object):
                 self._faces()
             if job is not None:
                 moved = pose, is_
+
+    def _hold(self, v, cam, why):
+        """The photo v stays off the map: there it would only be a second copy. If that happens in several places, he isn't where he believes, see _fitting()."""
+        self.glanced["held"] = self.glanced.get("held", 0) + 1
+        if self._clock() - self._said_held > 10.0:
+            self._said_held = self._clock()
+            print("[awareness] a photo stays off the map: %s" % why)
+        self._fitting(v, v, cam, False)
 
     def _by_directions(self, v, cam, err, herr):
         """(where he is, how far off that may be: way, turn) by the directions in which he sees what is on his photos from other spots, or None."""
@@ -962,7 +978,9 @@ class Awareness(object):
         now, key = self._clock(), (back, round(cam[2], 1))
         if now < self._search.get(key, -99.0):
             # Not again so soon. But if the last look said that he may be elsewhere, this photo shows the same, and doesn't go on the map as a second copy
-            was = self._other
+            was, held = self._other, self._held
+            if held is not None and held[0] == back and abs(stitch.turned(held[1][2] - cam[2])) < 0.35 and math.hypot(held[1][0] - cam[0], held[1][1] - cam[1]) < 0.5 and now - held[2] < 60.0:
+                return "held"
             return "maybe" if was is not None and was[0][0] == back and abs(stitch.turned(was[0][1] - cam[2])) < 0.35 and now - was[3] < 60.0 else False
         begun = time.monotonic()
         got = self.stitch.find(v) or self.stitch.facing(v, cam)
@@ -980,9 +998,11 @@ class Awareness(object):
             if self._clock() - self._said_odd > 10.0:
                 self._said_odd = self._clock()
                 print("[awareness] a photo looks like another direction, %.0f degrees from what the motion sensor felt: not believed" % math.degrees(off))
-            return False
+            self._held = back, cam, now
+            return "held"
         if self._rooted() and math.hypot(d[0], d[1]) > 0.4:         # which way he looks they may put right
-            return False
+            self._held = back, cam, now
+            return "held"
         with self._lock:
             here = stitch.add(at, stitch.sub(pose, self._pose()))                 # he may have moved on meanwhile
             odo = self.odo

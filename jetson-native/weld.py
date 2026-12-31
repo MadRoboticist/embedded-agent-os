@@ -571,6 +571,20 @@ def settled(st, v, pose, pairs, err, herr, turns=()):
     return (float(at[0]), float(at[1]), h), float(e), s, len(use)
 
 
+def against(st, v, pairs):
+    """v is on the map, fitted in as well as it goes. How many of the photos that show the same say that it doesn't belong there, and how many say it does. Where
+    the first are more, it would be drawn as a second copy of what is there already."""
+    no = yes = 0
+    x, y = st._lens(v).eye(v.pose)[:2]
+    for a, p in pairs:
+        p_, q_ = st._lens(a).eye(a.pose)[:2]
+        far = math.hypot(x - p_, y - q_)
+        side = far * abs(math.sin(min(math.pi / 2, abs(stitch.turned(math.atan2(x - p_, y - q_) - a.pose[2] - p["way"])))))
+        ok = abs(stitch.turned(v.pose[2] - a.pose[2] - p["turn"])) < 0.15 and side < 0.35 + 0.1 * far
+        yes, no = yes + ok, no + (not ok)
+    return no, yes
+
+
 class Glance(object):
     """What one new photo has in common with those from other spots, while he drives. other: apart.Apart."""
 

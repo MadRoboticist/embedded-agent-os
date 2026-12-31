@@ -77,6 +77,11 @@ now = math.hypot(last.pose[0] - way[-1][0], last.pose[1] - way[-1][1]), abs(stit
 check("seeing again what he saw at first puts the direction right", was[1] > 0.45 and now[1] < 0.06, (was, now))
 check("and the place comes nearer, too", now[0] < 0.8 * was[0], (was, now))
 
+fit = [seen(a, last.pose) for a in st.views[:1]]
+check("what fits to the photos that show the same may stay", weld.against(st, last, fit) == (0, 1), weld.against(st, last, fit))
+turned_ = [seen(a, last.pose[:2] + (last.pose[2] + 0.55,)) for a in st.views[:2]]
+check("what is drawn turned away from them is a second copy", weld.against(st, last, turned_) == (2, 0), weld.against(st, last, turned_))
+
 some = weld.beside(st, view(9, (0.5, 0.0, 0.0)), (0.5, 0.0, 0.0))
 check("compared with photos that look about the same way, not with those behind him", some and all(abs(stitch.turned(a.pose[2])) < weld.LOOKS_H + 0.2 for a in some), [a.pose for a in some])
 
