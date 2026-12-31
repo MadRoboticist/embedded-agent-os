@@ -543,10 +543,10 @@ _APART = []
 
 
 def learn_apart(paths, tests, stop=lambda: False, rest=0.0):
-    """learn() in a process of its own that comes last when others need the processor, and that gives its memory back when it is done."""
+    """learn() in a process of its own that lets him go first, and that gives its memory back when it is done."""
     import relief
     if not _APART:
-        _APART.append(relief.Apart("import goals; goals.work()", 1))
+        _APART.append(relief.Apart("import goals; goals.work()", 1, 5))        # behind him, but not so far behind that a trainer on all cores leaves it nothing
     got = _APART[0].call((paths, tests, rest, simulator.LENS, simulator.TWO_AHEAD), stop, 6 * 3600.0)
     _APART[0]._kill()
     return got or (None, None)

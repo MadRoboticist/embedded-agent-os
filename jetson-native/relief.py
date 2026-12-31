@@ -135,8 +135,8 @@ class Apart(object):
     """The heavy work, in a process of its own that comes last when others need the processor. In this one it would hold up
     everything else, above all the noticing of how he moves."""
 
-    def __init__(self, run="import relief; relief.work()", threads=2):
-        self.proc, self.used, self.lock, self.run, self.threads = None, 0.0, threading.Lock(), run, str(threads)
+    def __init__(self, run="import relief; relief.work()", threads=2, nice=15):
+        self.proc, self.used, self.lock, self.run, self.threads, self.nice = None, 0.0, threading.Lock(), run, str(threads), str(nice)
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -147,7 +147,7 @@ class Apart(object):
             try:
                 if not self.running():
                     here = os.path.dirname(os.path.abspath(__file__))
-                    self.proc = subprocess.Popen(["nice", "-n", "15", sys.executable, "-c", self.run], cwd=here, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    self.proc = subprocess.Popen(["nice", "-n", self.nice, sys.executable, "-c", self.run], cwd=here, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                  env=dict(os.environ, OMP_NUM_THREADS=self.threads, OPENBLAS_NUM_THREADS=self.threads))
                 data = pickle.dumps(job, 4)
                 self.proc.stdin.write(struct.pack("<Q", len(data)) + data)

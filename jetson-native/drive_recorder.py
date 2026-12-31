@@ -1581,7 +1581,7 @@ class DriveRecorder(object):
             if self.goals is not None and had.get("stamp") == stamp:
                 return
             stop = lambda: self._quit.is_set() or self._path is not None or motion_priority.held()
-            model, res = goals.learn_apart(paths, tests, stop, 1.0)
+            model, res = goals.learn_apart(paths, tests, stop)
             if res is None:
                 if stop():
                     self._goals_at = time.monotonic() + 60.0

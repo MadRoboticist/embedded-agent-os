@@ -173,7 +173,7 @@ if len(sys.argv) < 2 or sys.argv[1] != "numbers":
     for n, mark in (("ahead", "QUEUED"), ("felt", "TRAINED"), ("stands", "TEST")):
         rec._mark(os.path.join(dr.SESSIONS, n), mark, True)
     asked, real, apart = [], G.learn, G.learn_apart
-    G.learn_apart = lambda paths, tests, stop, rest: (asked.append((sorted(map(os.path.basename, paths)), list(map(os.path.basename, tests)), stop())), real(paths, tests, stop, rest))[1]
+    G.learn_apart = lambda paths, tests, stop, rest=0.0: (asked.append((sorted(map(os.path.basename, paths)), list(map(os.path.basename, tests)), stop())), real(paths, tests, stop, rest))[1]
     rec._learn_goals()
     check("only drives that a person chose, and those for testing", asked == [(["ahead", "felt"], ["stands"], False)], asked)
     check("the page is told", "needs more drives" in rec.status()["goals"], rec.status()["goals"])
