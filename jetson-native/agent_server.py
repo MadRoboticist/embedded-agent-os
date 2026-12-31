@@ -1516,10 +1516,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "mode": mode, "provider": provider,
                         "error": "This message is excluded from training."})
             return
-        index_id = data.get("index") or None
+        index_id, chosen_topic = data.get("index") or None, str(data.get("topic") or "")
+        if chosen_topic in [t["id"] for t in experts.topics()["topics"]]:       # the lessons go where the page says, not to the one that got it wrong
+            index_id = chosen_topic
+        about = weight_index.get_index(index_id) if index_id else None
         dets = VISION.get_latest_detections() if VISION else None
         img = frame_of(data.get("message_id"))
-        if img:
+        if about and not agent_router._index_is_visual(about, prompt):
+            img = dets = None       # not about what he sees: a picture costs money, and the answer would tell of it
+        elif img:
             dets = None      # it is what he was looking at, not what is in front of him now
         elif data.get("message_id"):
             dets = None      # never the picture of now for an answer about another one: he would learn something false
@@ -1907,8 +1912,7 @@ def _choose_topic(rec, index_id, entry):
     q = rec["prompt"]
     if agent_router.is_followup(q) or not q.strip():
         return
-    if agent_router.decide(q, agent_router.route(q))["index"] != index_id:
-        agent_router.record_routing_example(q, index_id, "camera" in (entry.get("tools") or []), source=agent_router.CHOSEN)
+    agent_router.record_routing_example(q, index_id, "camera" in (entry.get("tools") or []), source=agent_router.CHOSEN)
     same = agent_router.normalize_route_text(q)
     for e in weight_index.list_indices():
         if e["id"] == index_id or e["id"] == "router":

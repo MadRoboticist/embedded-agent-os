@@ -2168,6 +2168,7 @@ function rightAnswer(item, done) {
     }).catch(function() { row._asked = false; });
   };
   box.onfocus = row._topics;
+  row._topic = function() { return pick.value || null; };
   save.onclick = function() {
     if (!box.value.trim()) return;
     save.disabled = true;
@@ -2233,7 +2234,7 @@ function showFixStrip(div, item) {
     btn.onclick = function(){ runFix(k[0], apiSel.provider, item, strip, buttons, note); };
     buttons.push(btn); strip.appendChild(btn);
   });
-  strip.appendChild(helpDot('Both send your message, his answer and a camera picture to ' + name + ' (' + apiSel.model + '), once. "Correct this answer" gets the one right answer, which he keeps as one lesson. "Make a training set" gets 6 to 10 lessons like it, and he trains on them next. If the answer was corrected before, by you or by ' + name + ', the training set is built on that. What was answered once is on his SSD and is not asked again.'));
+  strip.appendChild(helpDot('Both send your message and his answer to ' + name + ' (' + apiSel.model + '), once, with the camera picture only if it is about what he sees. The lessons go to the topic chosen above. "Correct this answer" gets the one right answer, which he keeps as one lesson. "Make a training set" gets 6 to 10 lessons like it, and he trains on them next. If the answer was corrected before, by you or by ' + name + ', the training set is built on that. What was answered once is on his SSD and is not asked again.'));
   strip.appendChild(note);
   div.appendChild(strip);
   div._strip = strip;
@@ -2305,7 +2306,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
   note.className = 'small';
   note.innerText = 'Asking ' + label + (mode === 'output' ? ' for the right answer...' : ' for a training set...');
   chatBusy++;
-  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index,
+  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index, topic: strip.firstChild._topic ? strip.firstChild._topic() : null,
     message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });

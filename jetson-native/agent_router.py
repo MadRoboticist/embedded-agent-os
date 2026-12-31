@@ -1674,7 +1674,7 @@ _INSPECT = ["inspect", "inspection", "pcb"]
 
 
 # Somebody says something, rather than asks or tells him to do something: "I'm outta here", "you are so funny", "whatever you do, don't ..."
-_REMARK_RE = re.compile(r"^(?:(?:oh|ok|okay|well|so|wow|hey|yeah|yes|no|man|dude|and|but|just|please|twisty|haha|lol)\W+)*"
+_REMARK_RE = re.compile(r"^(?:(?:oh|ok|okay|alright|all right|anyway|right|well|so|wow|hey|yeah|yes|no|man|dude|and|but|just|please|twisty|haha|lol)\W+)*"
                         r"(?:i|im|ive|ill|you|youre|we|were|he|she|they|theyre|its|it|that was|thats|my|your|whatever|dont|do not|be|watch out|look out|have a|"
                         r"good (?:morning|afternoon|evening|night|job|work|luck|boy|robot)|see you|see ya|nice|happy|merry|thanks|thank you|bye|goodbye|hello|hi|what a|sorry|congratulations)\b")
 _LAUGH_RE = re.compile(r"\b(?:lol|lmao|rofl|(?:ha){2,}h?)\W*$")

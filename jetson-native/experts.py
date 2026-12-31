@@ -495,7 +495,7 @@ def topics(prompt="", index_id=None):
             for e in entries if e["id"] != "vision_overlay" and agent_router.can_answer(e)]
     ids, picked = [r["id"] for r in rows], None
     if prompt and not agent_router.is_followup(prompt) and index_id != "robot_control":
-        picked = agent_router.decide(prompt, agent_router.route(prompt))["index"]
+        picked = agent_router.decide(prompt, agent_router.keyword_route(prompt))["index"]        # without the model, which may be busy
         picked = None if picked == "robot_control" else picked
     return {"ok": True, "topics": rows, "picked": next((i for i in (picked, index_id, "general") if i in ids), None), "made": [e["id"] for e in entries if made(e)]}
 

@@ -100,6 +100,31 @@ check("a topic that is gone", not experts.topics()["topics"] == [] and "gone" in
 r = post("/api/feedback", type="correction", prompt="What is the capital of Chile?", response="No.", correction="Santiago.", index="outta")
 check("without a choice it goes where the question belongs", r["index"] == "general", r)
 
+# ---- an API button: only when it is pressed, to the chosen topic, and with a picture only for what he sees
+sent = []
+agent_router._call_fix_provider = lambda provider, system, text, image, *a, **k: sent.append((text, image)) or json.dumps({"diagnosis": "x", "corrected_reply": "Bye!", "training_examples": [{"prompt": "Alright, I am off to Mars", "ideal_reply": "Bye!"}]})
+agent_router.lora_trainer.trainer_binary = lambda: "/bin/true"
+agent_router.train_fix = lambda *a, **k: {"ok": True}
+agent_server.frame_of = lambda i: b"\xff\xd8picture"
+MARS = "Alright, I am off to Mars"
+r = post("/api/feedback", type="bad", prompt=MARS, response="Ready?", index="general")
+r = post("/api/feedback", type="correction", prompt=MARS, response="Ready?", correction="Safe travels!", index="general", topic="small_talk")
+check("rating and teaching ask no API", r["saved"] and not sent)
+saved = [x for x in weight_index.load_examples("small_talk") if x.get("prompt") == MARS]
+check("small talk is saved without a picture", saved and not any("image" in k for x in saved for k in x) and "picture" not in r["note"], (saved, r))
+post("/api/fix", mode="model", provider="grok", prompt=MARS, response="Ready?", index="general", topic="small_talk")
+for _ in range(100):
+    if sent and any(x.get("type") == "fix_model_example" and x.get("failed_prompt") for x in weight_index.load_examples("small_talk")):
+        break
+    time.sleep(0.05)
+got = [x for x in weight_index.load_examples("small_talk") if x.get("failed_prompt") == MARS]
+check("the training set of the button, too: no picture is sent", len(sent) == 1 and sent[0][1] is None and got and not any(x.get("image_path") for x in got), (sent, got))
+check("and none of it goes to the topic that got it wrong", not [x for x in weight_index.load_examples("general") if x.get("failed_prompt") == MARS])
+agent_router.start_fix_model_job, start = lambda *a, **k: sent.append((a, k["image_jpeg"])) or {"ok": False, "error": "x"}, agent_router.start_fix_model_job
+post("/api/fix", mode="model", provider="grok", prompt="What do you see?", response="A cat.", index="vision_scene", message_id="m", topic="vision_scene")
+check("a question about what he sees keeps its picture", sent[-1][1] == b"\xff\xd8picture", sent[-1])
+agent_router.start_fix_model_job = start
+
 # ---- deleting
 for i in ("general", "small_talk", "robot_control", "vision_scene", "driving", "router", "about_twisty"):
     check("not to be deleted here: " + i, not post("/api/topics/delete", id=i)["ok"])

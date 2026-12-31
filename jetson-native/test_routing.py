@@ -58,6 +58,11 @@ for q, says in (("Whatever you do, do not run into that motorcycle", None), ("Ok
     d = go(q)
     check("small talk: " + q, d["index"] == "small_talk" and not d["use_vision"] and training_sets.small_answer(q) == says, (d, training_sets.small_answer(q)))
     check("which never moves him", robot_language.parse(q) is None)
+for q in ("Alright, I'm outta here", "alright im out of here", "Well, I gotta go", "ok I have to run", "I'm heading home now", "I'm gonna head out", "see ya", "See you Monday", "catch you later man", "Goodnight Twisty",
+          "I should get going", "we're leaving", "Peace out", "I think I'll call it a night", "talk to you tomorrow", "I'm off", "Alright, thanks"):
+    check("a goodbye in other words: " + q, go(q)["index"] == "small_talk" and training_sets.small_answer(q) and robot_language.parse(q) is None, (go(q), training_sets.small_answer(q)))
+for q in ("I have to run a test", "go home", "let's go", "leave", "get out of here", "how do I get out of here", "I need to go to the store", "turn off", "are we leaving", "see the cup"):
+    check("no goodbye: " + q, not training_sets.is_goodbye(q) and training_sets.small_answer(q) is None)
 for q in ("my knee hurts when I walk", "I want to know the capital of Japan", "I need help with my math", "I am having chest pain", "capital of France", "weather tomorrow", "who are you", "what can you do",
           "you should turn left", "drive forward", "don't stop", "play some music", "that motorcycle, what color is it", "is there a motorcycle in front of you", "remember that my name is Dave", "this is a red cup"):
     check("not small talk: " + q, go(q)["index"] != "small_talk" and training_sets.small_answer(q) is None, go(q))
