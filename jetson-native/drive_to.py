@@ -19,6 +19,8 @@ He is careful in these ways:
   - his brake closes whenever he stands, and opens only while the stick is held without a gap (BRAKE.md). So he begins low (FIRST) and winds up
     slowly without a gap, so that he starts to roll slower than he is meant to and gets faster from there: his eyes are late, and overshooting is
     worse than being slow. The stick doesn't go to rest between a turn and going on. If TRIES_S of that don't move him, he stops
+  - what stands on the floor right ahead counts by each new picture of his floor camera (floor_cam.py), whatever his map says and whether or not
+    anything can tell how he moves. Without such pictures he doesn't go forward
   - a command lives for a moment only (robot_service.steer), so if this program hangs he stands still
 Every way of stopping or taking over that ends a plan ends this too. A camera can't see everything: a plain wall, glass
 or somebody who steps in front of him from the side may not be noticed. Test: test_drive_to.py
@@ -61,6 +63,7 @@ WIDE_M = 0.5                # and only with so much room ahead
 LIFE_S = 1.5                # so long a command lasts if no other one follows
 LOOK_S, OLD_S = 0.3, 3.0    # he looks around so often at best; older than that he doesn't drive by it
 PLACE_S = 2.0               # and by his place no older than that
+SHUT_S = 2.0                # nor by an older picture of the floor ahead
 WAITS_S = 6.0               # until he rolls both may be so old: he is still where he was, and a pause would close his brake again
 GONE_S = 8.0                # and after so long without it he gives up
 ROLLS_M, ROLLS_S = 0.04, 1.2        # seen to go so far in that time, he rolls
@@ -498,9 +501,16 @@ class DriveTo(object):
         """What was seen around him, from where he is now: [(right, forward, half its size)]"""
         np, some = stitch.np, seen["some"]
         self._map = seen["map"] if seen["free"] == self.free else []
-        if not len(some):
-            return some
-        return np.column_stack([stitch.where(stitch.sub(odo, seen["odo"]), some[:, :2]), some[:, 2]])
+        if len(some):
+            some = np.column_stack([stitch.where(stitch.sub(odo, seen["odo"]), some[:, :2]), some[:, 2]])
+        # What the floor camera sees at once, for a look around may take a busy TX1 some seconds
+        ahead = self.world().near.seen_ahead()
+        return np.concatenate([some, np.array(ahead, float)]) if ahead else some
+
+    def _shut(self):
+        """How many seconds too old the last picture of the floor ahead is, 0 if it isn't or if he has no camera for that."""
+        cam = self.world().floor_cam
+        return max(0.0, cam.age() - SHUT_S) if cam is not None and cam.on() else 0.0
 
     def _drive(self, token, watch):
         svc, w = self.service(), self.world()
@@ -511,7 +521,7 @@ class DriveTo(object):
         began, rounds, due = self._clock(), 0, self._clock()
         moved_at, rolled_at, turned, held, late = began, None, w.steering.turn, None, None
         pushed, blind, looked_after, told_at, kind, line = None, 0.0, 0.0, began, None, began
-        self.gave, seen_way = (0.0, 0.0, 0), w.steering.way
+        self.gave, seen_way, shut = (0.0, 0.0, 0), w.steering.way, None
 
         while True:
             time.sleep(max(0.0, due - self._clock()))
@@ -608,6 +618,17 @@ class DriveTo(object):
                         continue
                 return "Done: he is at %s." % self.name
             forward, side = want
+            if forward > 0 and self._shut():
+                if not svc.steer(token, 0.0, 0.0):
+                    return self._ended(svc, token)
+                going.rest(), turning.rest()
+                self.gave, pushed = (0.0, 0.0, 0), None
+                shut = shut or now
+                if now - shut > GONE_S:
+                    return "He stopped, because he can't see the floor in front of him. " + (w.floor_cam.note or "His floor camera gives no picture.")
+                moved_at = max(moved_at, now - STUCK_S / 2)
+                continue
+            shut = None
             some = self._now(seen, odo, pose)
             room, stop = 99.0, STOP_S + max(0.0, now - seen["at"] - LOOK_S)         # what he sees is late, so he needs more room to stop
             if forward:
@@ -681,8 +702,10 @@ class DriveTo(object):
         when the brake opens (BRAKE.md)."""
         svc = self.service()
         st = getattr(svc, "_stat", None) or {}
-        print("[drive_to] %4.1f s | wants %d, %d | stick %d, %d at %d | moves: %s, shakes: %s, %s, by %s | room %.1f m | %.1f steps a second, place %s s old | wheelbase told %s, %s, says %s" % (
-            at, 100 * forward, 100 * side, 100 * self.gave[0], 100 * self.gave[1], self.gave[2], rolls, shakes, watch.words(), by, room, self.rate,
+        cam = self.world().floor_cam
+        floor = "no floor camera" if cam is None or not cam.on() else "floor camera %.1f s old: %s" % (min(99.0, cam.age()), "free" if cam.nearest is None else "something %.2f m ahead" % cam.nearest)
+        print("[drive_to] %4.1f s | wants %d, %d | stick %d, %d at %d | moves: %s, shakes: %s, %s, by %s | room %.1f m, %s | %.1f steps a second, place %s s old | wheelbase told %s, %s, says %s" % (
+            at, 100 * forward, 100 * side, 100 * self.gave[0], 100 * self.gave[1], self.gave[2], rolls, shakes, watch.words(), by, room, floor, self.rate,
             ", look ".join("%.1f" % v for v in old) or "?", st.get("x"), st.get("y"), st.get("reply")))
 
     def _where(self, hit):
