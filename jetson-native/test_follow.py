@@ -61,8 +61,9 @@ class Walker(object):
 class Room(object):
     """All that is made up. walls: [(x0, y0, x1, y1)], boxes that stand there."""
 
-    def __init__(self, people, walls=(), seed=0, late=0.35, every=0.35):
+    def __init__(self, people, walls=(), seed=0, late=0.35, every=0.35, sense=0.0):
         self.t, self.people, self.walls, self.rnd = 0.0, people, walls, np.random.RandomState(seed)
+        self.sense, self.queue = sense, []              # so many seconds late is what the depth camera measured
         self.x = self.y = self.h = self.v = self.w = 0.0
         self.told, self.until, self.rest, self.pushed, self.late, self.every = (0, 0), 0.0, 9.0, 0.0, late, every
         self.token, self.ended, self.says, self.asked, self.stuck, self.blindfold = None, "", [], [], False, False
@@ -148,9 +149,13 @@ class Room(object):
 
     def _measure(self):
         """The depth camera, for near.py."""
-        got = self._places(0.55, 4.5)
-        self.near.add([(r, f, z, 0.02) for r, f, hit in got if hit for z in (0.4, 0.45, 0.9)], (0.1, 1.1), through=True)
-        self.near.add([(r * k, f * k, 0.0, 0.01) for r, f, _ in got for k in np.arange(0.2, 0.95, 0.06)], (0.1, 1.1), through=True)
+        self.queue.append((self.t + self.sense, self._places(0.55, 4.5), self.odo))
+        while self.queue and self.queue[0][0] <= self.t:
+            _, got, then = self.queue.pop(0)
+            rel = stitch.sub(self.odo, then)
+            got = [stitch.add(rel, (r, f, 0.0))[:2] + (hit,) for r, f, hit in got]
+            self.near.add([(r, f, z, 0.02) for r, f, hit in got if hit for z in (0.4, 0.45, 0.9)], (0.1, 1.1), through=True)
+            self.near.add([(r * k, f * k, 0.0, 0.01) for r, f, _ in got for k in np.arange(0.2, 0.95, 0.06)], (0.1, 1.1), through=True)
 
     # time goes on
     def _roll(self, dt):
@@ -261,6 +266,16 @@ def away(seed):
     return a.y - y, moving, a.v
 
 
+def steps_in(seed):
+    """Somebody comes from the side and stays right in front of him, while all that he sees is 0.8 s late"""
+    at = 17.5 + 0.3 * (seed % 6)
+    a = Room([Walker([(0, 0, 2.2), (12, 0, 2.2), (30, 0, 6.5), (99, 0, 6.5)]), Walker([(0, None, 0), (at, None, 0), (at + 0.05, 1.5, 2.9), (at + 1.5, 0.1, 2.9), (99, 0.1, 2.9)], BLUE)], seed=seed, late=0.8, every=0.8, sense=0.8).start()
+    a.go(at + 1.15 - a.t)
+    y = a.y
+    a.go(20)
+    return a.y - y, a.least, a.v
+
+
 def slow(seed):
     a = Room([Walker([(0, 0, 2.2), (13, 0, 2.2), (38, 0, 6.0), (99, 0, 6.0)])], seed=seed, late=0.8, every=1.0).start()
     a.go(60)
@@ -317,6 +332,8 @@ if __name__ == "__main__":
     a = Room([Walker([(0, 0, 2.2), (7, 0, 2.2), (15, 1.8, 1.8), (99, 1.8, 1.8)])]).start()
     a.go(18)
     check("they walk around him: he turns to them where he stands", math.hypot(a.x, a.y) < 0.7 and abs(math.atan2(1.8 - a.x, 1.8 - a.y) - a.h) < 0.35, (a.x, a.y, a.h))
+    got = many(steps_in)
+    check("somebody steps in front of him while his eyes are 0.8 s late: he stands within 2.5 feet, and stays", max(g[0] for g in got) < 0.75 and min(g[1] for g in got) > FOOT and all(abs(g[2]) < 0.01 for g in got), got)
     got = many(slow, 8)
     check("a busy computer that looks once a second and tells it 0.8 s late: he comes along all the same, in bits", all(g[0] < 2.2 and g[1] > 3 * FOOT and g[2] for g in got), got)
     a = Room([Walker([(0, 0, 2.2), (7, 0, 2.2), (12, 0, 7.0), (99, 0, 7.0)])], [(-0.5, 2.6, 0.5, 3.0)]).start()
@@ -368,7 +385,7 @@ if __name__ == "__main__":
     while time.monotonic() < end:
         now = time.monotonic()
         a.now = {"at": now, "odo": (0.0, 0.0, 0.0)}
-        a.f.now = {"at": now, "place": (0.0, 3.5), "speed": (0.0, 0.0), "last": now, "sure": True, "others": []}
+        a.f.now = {"at": now, "place": (0.0, 3.5), "speed": (0.0, 0.0), "last": now, "sure": True, "id": 1, "others": []}
         time.sleep(0.05)
     check("in real time he steers about ten times a second", why is None and len([s for s in steers if s[1] > 0]) > 8, (why, len(steers)))
     on[0], a.ended = False, "The Stop button."

@@ -477,7 +477,7 @@ class Follow(object):
             self.now = None
             return
         self.now = {"at": self.seen_at, "place": t.at, "speed": t.v, "last": t.last, "sure": self.open is None and t.doubt_at is None and not self.why,
-                    "others": [o.at for o in self.people.here(now) if o is not t and o.looks >= 2]}
+                    "id": t.id, "others": [o.at + (o.id,) for o in self.people.here(now) if o is not t and o.looks >= 2]}
 
     def words(self, more=True):
         """Whom he follows, in words. more: and what he does about it"""

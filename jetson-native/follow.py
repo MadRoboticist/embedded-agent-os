@@ -66,7 +66,7 @@ class Chase(drive_to.DriveTo):
         self._reset()
 
     def _reset(self):
-        self.trail, self.ghosts, self._say, self._told = [], [], [], {}
+        self.trail, self.ghosts, self.seen_at, self._say, self._told = [], [], {}, [], {}
         self.walks = self.faces = self.lost = False
         self.takes, self.fresh = 0.3, SEEN_S            # from one look at a picture to the next; how old it may be
         self.gap = 0.0                  # straight to them
@@ -154,6 +154,11 @@ class Chase(drive_to.DriveTo):
         if not self.ghosts or not spots:
             return spots
         g, out = np.array(self.ghosts, float), []
+        # Only where they were seen to have walked on. Whom he lost sight of may still stand there, right in front of him
+        now_at = np.array([self.seen_at[k] for k in g[:, 3].astype(int)])
+        g = g[np.hypot(g[:, 1] - now_at[:, 0], g[:, 2] - now_at[:, 1]) > GHOST_M + 0.2]
+        if not len(g):
+            return spots
         for p in spots:
             x, y = near._at(p[0], p[1])
             when = [near.stands[c][2] for c in (near._cell(x, y),) if c in near.stands] + [v[2] for v in near.low.values() if abs(v[3] - x) + abs(v[4] - y) < 0.02]
@@ -171,9 +176,10 @@ class Chase(drive_to.DriveTo):
             self.fresh = max(SEEN_S, min(LATEST_S, 1.6 * self.takes))
         self.at, w = got["at"], self.world()
         near = w.near
-        for x, y in [p for p in got["others"]] + ([got["place"]] if got["last"] == got["at"] else []):
+        for x, y, who in list(got["others"]) + ([tuple(got["place"]) + (got["id"],)] if got["last"] == got["at"] else []):
             r, f = stitch.sub(odo, (x, y, 0.0))[:2]
-            self.ghosts.append((near._clock(),) + near._at(r, f))
+            self.seen_at[who] = near._at(r, f)
+            self.ghosts.append((near._clock(),) + self.seen_at[who] + (who,))
         del self.ghosts[:-1500]
         if got["place"] and got["sure"] and now - got["last"] < self.fresh:
             p = got["place"]
@@ -324,7 +330,7 @@ class Chase(drive_to.DriveTo):
         got = self._note(now, odo)
         some = self._now(seen, odo, odo)
         forward, side = self._aim(now, odo, got, some)
-        people = [stitch.sub(odo, (x, y, 0.0))[:2] + (WIDE,) for x, y in (got["others"] + ([got["place"]] if got["place"] else []) if got else [])]
+        people = [stitch.sub(odo, (x, y, 0.0))[:2] + (WIDE,) for x, y in ([p[:2] for p in got["others"]] + ([got["place"]] if got["place"] else []) if got else [])]
         clear = min(self._stands(False, some) - THING_M, self._stands(False, people) - NEAR_M)          # so far he may go on
         if people:
             some = stitch.np.concatenate([some.reshape(-1, 3), stitch.np.array(people, float)])
