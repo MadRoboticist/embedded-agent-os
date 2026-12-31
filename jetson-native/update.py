@@ -322,15 +322,18 @@ def can_go(repo, now):
 
 
 def push_to(repo):
-    """Where to push: origin, then the same repository by way of the other one's address, if both belong to the same owner.
-    One can be public and fetched without a login, while the login for the private one is in its address."""
+    """Where to push, usually one address. A public repository can be fetched by https without a login, but not pushed to. Then
+    it goes the way of the other repository, if that one goes by SSH, or has its login in the address, and has the same owner."""
+    if not git("remote", "get-url", "--push", "origin", repo=repo)[1].startswith("http"):
+        return ["origin"]
     def parts(r):
         m = re.match(r"(.*?)([^/:]+)/([^/]+?)(\.git)?/?$", git("remote", "get-url", "origin", repo=r)[1])
         return m.groups() if m else None
     own, other = parts(repo), parts(BASE if repo == REPO else REPO)
     if not own or not other or own[1].lower() != other[1].lower():
         return ["origin"]
-    return ["origin", "%s%s/%s%s" % (other[0], other[1], own[2], other[3] or "")]
+    way = "%s%s/%s%s" % (other[0], other[1], own[2], other[3] or "")
+    return ["origin", way] if way.startswith("http") else [way]     # by https nobody can tell beforehand which one has a login
 
 
 def delete_finished(chosen):
