@@ -769,6 +769,15 @@ class Handler(BaseHTTPRequestHandler):
         except (music.Problem, OSError, IOError, ValueError) as e:
             self._json({"ok": False, "error": str(e)[:200]})
 
+    @staticmethod
+    def _let_go(svc, data):
+        """Stop, or a stick that was let go. Whether the phone took the finger away can't be told from his side, so the page says it, for the log."""
+        if data.get("all") is True:
+            return svc.stop_all(by_controls=True)
+        if data.get("why") == "swipe":
+            svc.note("the phone took the touch away while the stick was held, so he stops")
+        return svc.halt(by_controls=True)
+
     def _stick_line(self):
         """What a person holds on the page, see stick_line.py."""
         svc = robot_service.SERVICE
@@ -777,7 +786,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         does = {"move": lambda d: svc.move(d.get("forward", 0), d.get("turn", 0), d.get("seconds", 0.5), by="the page's direct line"),
                 "arms": lambda d: svc.arms(d.get("left"), d.get("right"), d.get("seconds", 0.5)),
-                "halt": lambda d: svc.stop_all(by_controls=True) if d.get("all") is True else svc.halt(by_controls=True),
+                "halt": lambda d: self._let_go(svc, d),
                 "estop": lambda d: svc.estop()}
         stick_line.serve(self, lambda what, d: does[what](d))
 
@@ -819,7 +828,7 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "dial":
             res = svc.set_dial(data.get("dial"))
         elif action == "halt":
-            res = svc.stop_all(by_controls=True) if data.get("all") is True else svc.halt(by_controls=True)
+            res = self._let_go(svc, data)
         elif action == "resume":
             res = svc.resume()
         elif action == "move":
