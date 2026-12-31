@@ -377,6 +377,14 @@ body.driving #mapWay { bottom: 270px; }
 #mapDriveBtn { position: absolute; left: 8px; top: 8px; z-index: 5; padding: 6px 14px; background: rgba(18,22,27,.82); }
 .video.map #mapDriveBtn { top: 44px; }
 #mapDriveBtn.on { background: #2b4a6b; }
+/* His brake by its sound, on every picture. Beside the button Drive, wherever that is */
+#brakeLamp { display: none; position: absolute; left: 90px; top: 8px; z-index: 5; padding: 6px 10px; border-radius: 6px; font-size: 14px; font-weight: 700; line-height: 1.3; white-space: nowrap; pointer-events: none; color: #fff; background: none; border: 1px dashed rgba(255,255,255,.75); text-shadow: 0 0 4px #000, 0 0 2px #000; }
+.video.map #brakeLamp { top: 44px; }
+/* see-through: he can't rely on his ears, and goes by movement and the stick */
+#brakeLamp.off { background: #1a7f37; border: 1px solid #56d364; text-shadow: none; }
+#brakeLamp.held { background: #b42318; border: 1px solid #ff9b9b; text-shadow: none; }
+body.driving #brakeLamp { left: 126px; }
+@media (orientation: landscape) { body.driving #brakeLamp, body.driving .video.map #brakeLamp { left: 122px; top: 8px; padding: 6px 5px; font-size: 13px; } }
 #mapDrive { position: absolute; left: 0; right: 0; bottom: 42px; z-index: 4; line-height: 1.3; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 10px 8px; pointer-events: none; background: linear-gradient(rgba(13,16,20,0), rgba(13,16,20,.8) 30%); border-radius: 0 0 10px 10px; }
 #mapDrive > * { pointer-events: auto; }
 /* away from the edge: a touch that begins there is Android's swipe for Back or Home, and the page loses it */
@@ -565,6 +573,7 @@ body.help-open .wrap { display: none; }
     <select id="viewExpect" onchange="viewBesideSet(this.value)" style="display:none;" aria-label="What is shown beside this camera" title="What is shown beside this camera: what it should see by his map, the floor camera, or the map"></select>
     <div id="mapMoveBar" style="display:none;"><span class="small" id="mapMoveSay"></span><button class="mini" id="mapMoveL" onclick="mapMoveTurn(-1)">Turn left</button><button class="mini" id="mapMoveR" onclick="mapMoveTurn(1)">Turn right</button><button class="mini good" id="mapMoveOk" onclick="mapMoveEnd(true)">Put him here</button><button class="mini" onclick="mapMoveEnd(false)">Cancel</button></div>
     <button class="mini" id="mapDriveBtn" aria-expanded="false" aria-controls="mapDrive" onclick="mapDriveShow()">Drive</button>
+    <span id="brakeLamp" role="status"></span>
     <div id="mapDrive">
       <div class="stick" id="mapStick" tabindex="0" role="group" aria-label="Drive stick. Hold an arrow key to drive."><i class="hint"></i><b></b></div>
       <div id="mapDriveSpeed"><span class="small" id="mapDialNum">Speed 0</span><div><button class="mini step" aria-label="Slower" onclick="robotDialStep(-1)">&minus;</button><button class="mini step" aria-label="Faster" onclick="robotDialStep(1)">+</button></div>
@@ -945,6 +954,10 @@ body.help-open .wrap { display: none; }
         
         <div class="row" style="flex-wrap:wrap;"><button class="mini" id="mapCreep" onclick="mapPost({action: 'go', do: 'creep'})">Let him find them</button><button class="mini" id="mapCreepReset" onclick="mapPost({action: 'creep', reset: true})">Use what he found</button></div>
       <div class="small" id="mapCreepNote" style="margin:4px 0 0;"></div>
+<div class="subhead">Sound of his brakes <button type="button" class="q" aria-label="What is this?" data-h="He hears his brakes click. The picture shows it: red is on, green is off. See-through means that he can’t rely on his hearing, because of music, noise or a missing click, and goes by movement and the stick. It is only shown, and he drives as before. Record keeps the sound of all his microphones together with the stick. Turn music off. Press Record and use the Xbox at the slowest speed: 1. start slowly and let go, five times. 2. Tap the stick quickly, ten times. 3. Ease the stick out of the middle as slowly as you can until it clicks, then let go, five times. Pause a few seconds between the three. Then press Stop and download the file. Whatever is said nearby is in it, too. It stays on him until the next recording and is sent nowhere.">?</button></div>
+      <div class="row" style="flex-wrap:wrap;"><button class="mini" type="button" id="brakeRec" onclick="brakePost(brakeBusy ? 'stop' : 'start')">Record</button><a class="mini" id="brakeFile" href="/api/brakes/file" download style="display:none; color:#58a6ff;">Download the recording</a></div>
+      <div class="small" id="brakeNow" style="margin:4px 0 0;"></div>
+      <div class="small" id="brakeInfo" style="margin:4px 0 0; overflow-wrap:anywhere;"></div>
 <details class="fold" id="wheelLog" ontoggle="wheelLogLoad()"><summary><strong>Wheelbase doesn’t respond?</strong><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:0 0 6px;"><button class="mini" type="button" id="wheelWake" onclick="wheelWake()" disabled title="Starts a new session with the wheelbase. Nothing else restarts.">Wake wheelbase</button><button type="button" class="q" aria-label="What is this?" data-h="If he is connected but doesn’t drive. Starts a new session with the wheelbase and takes about 3 seconds. Nothing else restarts.">?</button></div>
       <div class="small" id="robotPads"></div>
@@ -1234,7 +1247,7 @@ function viewFit() {
     img.style.width = wide + 'px';
   }
   if (cor) {        // at the top left, where it hides the least of the floor before him, and not under the button
-    var o = box.getBoundingClientRect(), p = img.getBoundingClientRect(), d = document.getElementById('mapDriveBtn').getBoundingClientRect(), cw = Math.round(Math.max(130, p.width * 0.34)), cx = p.left + 6, cy = p.top + 6;
+    var o = box.getBoundingClientRect(), p = img.getBoundingClientRect(), lamp = document.getElementById('brakeLamp').getBoundingClientRect(), d = {right: Math.max(lamp.right, document.getElementById('mapDriveBtn').getBoundingClientRect().right), bottom: document.getElementById('mapDriveBtn').getBoundingClientRect().bottom}, cw = Math.round(Math.max(130, p.width * 0.34)), cx = p.left + 6, cy = p.top + 6;
     if (cx < d.right && cy < d.bottom) cy = d.bottom + 6;
     sim.style.left = cx - o.left + 'px'; sim.style.top = cy - o.top + 'px'; sim.style.width = cw + 'px'; sim.style.height = Math.round(cw * 0.75) + 'px';
     if (!simBusy) simPoll();
@@ -5062,6 +5075,8 @@ function renderRobot(s) {
   document.getElementById('estopBtn').style.display = off ? 'none' : '';
   robotHand(!!st.autonomy);
   if (off) document.getElementById('robotArmBtn').style.display = document.getElementById('robotReleaseBtn').style.display = 'none';
+  brakeLamp(off ? null : s.brake);
+  brakeFast = !off && !!s.fresh && !!(st.xbox || st.joy || st.x || st.y);
   if (off) return;
   var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? (s.agent_paused ? 'you have control' : 'agent in control')
     : st.source === 'xbox' ? 'Xbox in control' : st.source === 'joy' ? 'joystick in control' : 'idle';
@@ -5140,6 +5155,43 @@ function copyText(text, b, label) {
 function wheelLogCopy() {
   copyText(document.getElementById('wheelSleep').innerText + '\n\n' + document.getElementById('wheelLogText').innerText, document.getElementById('wheelLogCopy'), 'Copy all of it');
 }
+var brakeBusy = false;
+function brakeShow(s) {
+  var info = document.getElementById('brakeInfo');
+  if (!s.ok) { info.innerText = s.error; return; }
+  brakeBusy = s.busy;
+  var b = s.brake;
+  if (b) document.getElementById('brakeNow').innerText = (b.sure ? 'By the sound' : !b.hears ? 'He hears nothing now. By movement and the stick' : 'He can’t rely on his hearing now. By movement and the stick') + ' the brake is ' + (b.open ? 'off' : 'on') + '. ' + (b.last ? 'It went off ' + b.openings + (b.openings === 1 ? ' time' : ' times') + ', last at stick ' + b.last[0] + ', ' + b.last[1] + ' and speed ' + b.last[2] + '.' : 'He has not heard it go off yet.');
+  document.getElementById('brakeRec').innerText = s.busy ? 'Stop' : 'Record';
+  document.getElementById('brakeFile').style.display = s.file ? '' : 'none';
+  var mics = s.mics.map(function(m) { return m.name + ': ' + (m.error || (m.seconds ? m.seconds + ' s, loudest ' + m.loudest + '%' : 'no sound yet')); });
+  info.innerText = s.error || (!s.busy && !s.file ? '' : (s.busy ? 'Recording, ' + s.seconds + ' of ' + s.longest + ' s. ' : 'Recorded. ') + 'Stick pushed ' + s.pushes + (s.pushes === 1 ? ' time. ' : ' times. ') + mics.join('. ') + '.');
+}
+// The lamp on the picture. A brake that went off and on again between two looks still lights up for a moment
+var brakeFast = false, brakeSeen = null, brakeFlash = 0, brakeAsks = false;
+function brakeLamp(b) {
+  var e = document.getElementById('brakeLamp'), now = Date.now();
+  e.style.display = b ? 'block' : 'none';
+  if (!b) return;
+  if (brakeSeen !== null && b.openings > brakeSeen && !b.open) brakeFlash = now + 300;
+  brakeSeen = b.openings;
+  var off = b.open || now < brakeFlash;
+  e.className = !b.sure ? '' : off ? 'off' : 'held';
+  e.innerText = off ? 'Brake off' : 'Brake on';
+  e.title = b.sure ? 'By the click he heard' : 'He can’t rely on his hearing now. By movement and the stick';
+}
+setInterval(function() {
+  if (brakeAsks || !(brakeFast || document.body.classList.contains('driving')) || document.hidden || agentStopped) return;
+  brakeAsks = true;
+  fetch('/api/brakes/now').then(function(r) { return r.json(); }).then(function(s) { if (s.ok) brakeLamp(s.brake); }).catch(function() {}).then(function() { brakeAsks = false; });
+}, 200);
+function brakeLoad() {
+  fetch('/api/brakes').then(function(r) { return r.json(); }).then(brakeShow).catch(function() {});
+}
+function brakePost(action) {
+  postJSON('/api/brakes', {action: action}).then(brakeShow).catch(function() { document.getElementById('brakeInfo').innerText = 'No answer from the robot.'; });
+}
+setInterval(function() { if (!document.hidden && !agentStopped && shown('setDrive') && document.getElementById('setDrive').open) brakeLoad(); }, 1000);
 function wheelLogLoad() {
   if (!document.getElementById('wheelLog').open) return;
   fetch('/api/robot/log').then(function(r) { return r.json(); }).then(function(s) {

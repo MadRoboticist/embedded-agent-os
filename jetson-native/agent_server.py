@@ -71,6 +71,8 @@ import trt_detector
 import custom_classes
 import scene_graph
 import drive_recorder
+import brake_ear
+import brake_sound
 import motion_priority
 import music
 import music_find
@@ -270,6 +272,24 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path == "/api/brakes":
+            self._json(dict(brake_sound.RECORDER.state(), brake=brake_ear.EAR.state()) if brake_sound.RECORDER else {"ok": False, "error": "He is still starting."})
+            return
+        if path == "/api/brakes/now":           # asked several times a second while somebody drives
+            self._json({"ok": brake_ear.EAR is not None, "brake": brake_ear.EAR.state() if brake_ear.EAR else None})
+            return
+        if path == "/api/brakes/file":
+            body = brake_sound.RECORDER.zip() if brake_sound.RECORDER else None
+            if body is None:
+                self._json({"ok": False, "error": "There is no finished recording."}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="twisty-brakes-%s.zip"' % time.strftime("%Y%m%d-%H%M"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/alive":
             self._json(alive.state())
             return
@@ -453,6 +473,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/robot/status":
             svc = robot_service.SERVICE
             out = svc.status() if svc else {"ok": False, "link": "disabled"}
+            if svc and brake_ear.EAR:
+                out["brake"] = brake_ear.EAR.state()
             if svc:
                 out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
             self._json(out)
@@ -597,6 +619,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": not why, "error": why})
                 return
             self._json(VISION.choose(data.get("camera")) if VISION else {"ok": False, "error": "The camera is not running."})
+            return
+        if path == "/api/brakes":
+            rec = brake_sound.RECORDER
+            act = {"start": rec.start, "stop": rec.stop}.get(data.get("action")) if rec else None
+            self._json(act() if act else {"ok": False, "error": "He is still starting." if rec is None else "unknown action"})
             return
         if path == "/api/commands":
             self._commands(data)
@@ -2985,6 +3012,13 @@ def _wheels_idle():
     return True
 
 
+def _feels_moving():
+    """Whether the motion sensor feels that he turns or rolls, None if it can't tell."""
+    if not gyro.GYRO.live():
+        return None
+    return abs(gyro.GYRO.rate) > 0.03 or gyro.GYRO.rolls()
+
+
 def _view_ahead():
     """JPEG of the camera that looks ahead, "" if it has no picture now, None if the main camera is the one that looks ahead."""
     third = VISION.third if VISION else None
@@ -3668,6 +3702,8 @@ def main():
             signal.signal(sig, _signal_shutdown)
         except Exception:
             pass
+    brake_ear.start(robot_service.SERVICE, _feels_moving)
+    brake_sound.start(lambda: robot_service.SERVICE)
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting, _early_ears).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
     motion_priority.ANSWERS[0] = lambda: CHAT_INFLIGHT[0] > 0
