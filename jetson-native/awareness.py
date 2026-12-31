@@ -37,6 +37,7 @@ import maps
 import near
 import scans
 import sight
+import apart
 import motion
 import motion_priority
 import relief
@@ -47,6 +48,7 @@ import rest
 import simulator
 import solid
 import votes
+import weld
 import spots
 import steering
 import stitch
@@ -64,6 +66,8 @@ except (OSError, IOError):
 FOOT = simulator.FOOT
 MAX_THINGS = 80
 MAX_WALLS = 24
+FAR_OFF = 1.0, 0.5      # metres and radians: one photo alone doesn't put him farther away than that
+ROOTED_M = 0.2                  # while he stands nothing moves him farther than this at once
 UP_LATE_S = 0.08                # a picture of the face camera is about so old when it comes
 REACH_M = 9.0                   # nothing is believed to be farther away
 MOVERS = ("person", "man", "woman", "child", "dog", "cat")
@@ -215,6 +219,7 @@ class Awareness(object):
         self.felt = None                # gyro.Gyro, the motion sensor
         self._lined = 0.0               # when he last lined himself up with the map by it
         self.up = None                  # () -> (picture, when, how the camera sits) of his face camera, or None: see sensors.face_photo()
+        self.welder, self._welded = None, None                  # weld.Welder; what it found, until he stands
         self.raw = None                 # () -> [(picture, parts of him in it, back, how it sits if it is the face camera)] of the cameras now, whether or not they can tell how he moves
         self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
                                         # "round": numbers of the views that he kept on this spot, "snap": photos from before, see snap()}
@@ -235,6 +240,9 @@ class Awareness(object):
         self.waiting = 0                        # photos of a round that still have to go on the map, see around.py
         self._glances = [-99.0, 0]              # when to look next, and how often in a row it was not what he expected, see _looks_wrong()
         self._sees = {}                         # {whether it is the back camera: (when, whether there was enough to see for it)}
+        self._settled, self._said_rooted = None, -99.0         # (map, his moves added up) when his place was last settled
+        self._witness = None                    # where one photo says that he is, while he doubts his place, see _vouched()
+        self._faced, self._said_odd = None, -99.0       # which way he looked when he last recognized something, and the sum of the motion sensor then
         self._search, self._other = {}, None    # when to look again on the whole map for what he sees; where one photo says that he is, see _seen_elsewhere()
         self._straight, self._learned, self._tied = 0.0, [], (0, 0.0)      # when to look again; what came of it, see _straighten()
         self.asking, self._restitched = False, None      # see restitch()
@@ -585,6 +593,11 @@ class Awareness(object):
     def _corrected(self, was, is_, err, herr, how="a photo looked like another place on his map"):
         """He was not at was, but at is_, some moments ago."""
         far = math.hypot(was[0] - is_[0], was[1] - is_[1])
+        if far > ROOTED_M and self._rooted():
+            if self._clock() - self._said_rooted > 30.0:
+                self._said_rooted = self._clock()
+                print("[awareness] %s would put him %.2f m away, but he hasn't moved since he knew his place: not believed" % (how, far))
+            return
         self._leap(far, how)
         with self._lock:
             pull = self.pulls.setdefault("the laser scanner" if how == "the laser scanner" else "photos", [0, 0.0])
@@ -593,6 +606,16 @@ class Awareness(object):
             x, y, h = stitch.add(is_, stitch.sub(was, self._pose()))
             p.update(x=x, y=y, h=h, err=max(0.03, err), herr=max(0.015, herr))
             self._changed, self._blindly = True, 0.0
+            self._settled = self.m["map"], self.odo
+
+    def _rooted(self):
+        """Whether he has been standing since his place was settled. Then nothing but a person can have him somewhere else: if a photo or the walls look like
+        another part of the map, the same thing is on it twice, and the map is wrong, not he. weld.py puts that right."""
+        was = self._settled
+        if was is None or was[0] != self.m["map"] or self.m["lost"] or self._clock() - self._still_since < 1.0:
+            return False
+        d = stitch.sub(was[1], self.odo)
+        return math.hypot(d[0], d[1]) < 0.05 and abs(d[2]) < 0.05
 
     def _follow_views(self, before):
         """The views have been fitted together anew: what stands near one goes along with it."""
@@ -745,7 +768,7 @@ class Awareness(object):
                     return
                 if there and job is None:
                     continue
-            got = st.place(v, cam, err, herr) if known else None
+            got, faces = st.place(v, cam, err, herr) if known else None, len(st.views) < 2
             if known and (job is None or got is not None or not self.m["mapping"]):
                 fits = got is not None or st.alike(known[0], v)
                 self._strange = self._strange + 1 if fits is False else 0
@@ -759,6 +782,7 @@ class Awareness(object):
                     self._seems(v, got[0])
                 at, e, eh = got
                 self._referee(moment, pose, stitch.add(at, (0, 0, math.pi)) if back else at, e, eh)
+                faces = True
                 e, eh = max(e, 0.03), max(eh, 0.01)
                 k, kh = err ** 2 / (err ** 2 + e ** 2), herr ** 2 / (herr ** 2 + eh ** 2)
                 d = stitch.sub(cam, at)
@@ -770,6 +794,10 @@ class Awareness(object):
                 before = st.poses()
                 beside = [a for a in mine(st.near_views(cam, 0.6, 0.35)) if a.n not in self._odd][:3]
                 at = st.keep(v, cam, img, err, herr, by_moves, job["round"] if job is not None else (), moved is not None)
+                if self._rooted() and math.hypot(at[0] - cam[0], at[1] - cam[1]) > FAR_OFF[0]:
+                    print("[awareness] a photo was put %.1f m from where he stands: taken off the map" % math.hypot(at[0] - cam[0], at[1] - cam[1]))
+                    st.take_out({v.n})
+                    continue
                 if job is not None:
                     job["round"].append(v.n)
                 self._linked(v, beside, cam)
@@ -784,6 +812,8 @@ class Awareness(object):
                     self._seems(v, at)
             is_ = stitch.add(at, (0, 0, math.pi)) if back else at
             self._corrected(pose, is_, err, herr)
+            if faces:
+                self._faces()
             if job is not None:
                 moved = pose, is_
 
@@ -809,13 +839,14 @@ class Awareness(object):
 
     def woken(self):
         """His cameras were off for a while. Somebody may have pushed him, so his place counts once he has seen something there that he knows."""
+        self._settled = None
         if self.stitch is not None and self.stitch.views:
             self.unsure, self._misses, self._missed, self._since = True, 0, [], None
 
     def _linked(self, v, beside, cam):
         """The same for a view that was just kept: does anything that he saw from close by show the same?"""
         st = self.stitch
-        to = set(n for l in list(st.links) if l[4] in ("landmarks", "laser", "depth") and v.n in l[:2] for n in l[:2]) - {v.n}
+        to = set(n for l in list(st.links) if l[4] in ("landmarks", "laser", "depth", "weld") and v.n in l[:2] for n in l[:2]) - {v.n}
         same = [st.alike(a, v) for a in beside]
         if to - self._odd or True in same:
             self._missed, self._odd = [], set()
@@ -828,6 +859,7 @@ class Awareness(object):
         self.unsure = self.carried = self.strange = self.m["lost"] = False
         self._misses, self._missed, self._odd, self._since, self._calm = 0, [], set(), None, -99.0
         self.note, self.like, self._known_at = "", None, None
+        self._settled, self._witness = (self.m["map"], self.odo), None
 
     def _looks_wrong(self):
         """While he works on his map for minutes: now and then a look whether he still sees what should be here. True if not, twice in a row: then
@@ -855,6 +887,21 @@ class Awareness(object):
         self._glances, self._looked_at, self._search = [now + 45.0, 0], -99.0, {}
         return True
 
+    def _faces(self):
+        """He has just recognized what he sees: from here on the motion sensor tells which way he looks."""
+        g = self.felt
+        self._faced = (self.m["map"], self._pose()[2], g.total, g.breaks) if g is not None and g.live() else None
+
+    def _against_gyro(self, h):
+        """How far off a direction on the map is from what the motion sensor felt since he last recognized something, if that can't be. Else None, also when
+        that isn't known: it was gone for a moment, or somebody may have carried him while he was off."""
+        g, was = self.felt, self._faced
+        if g is None or was is None or not g.live() or was[0] != self.m["map"] or was[3] != g.breaks:
+            return None
+        turned = g.total - was[2]
+        off = stitch.turned(h - was[1] - turned)
+        return off if abs(off) > 0.3 + 0.05 * abs(turned) else None
+
     def _seen_elsewhere(self, v, cam, pose, back):
         """Nothing that his map shows from here looks like this photo. Does another part of the map? Two photos, of different cameras or taken in
         different directions, must say the same place. If the other camera sees nothing, say a wall right before it, the same one may say it again, but then
@@ -864,7 +911,9 @@ class Awareness(object):
             return False
         now, key = self._clock(), (back, round(cam[2], 1))
         if now < self._search.get(key, -99.0):
-            return False
+            # Not again so soon. But if the last look said that he may be elsewhere, this photo shows the same, and doesn't go on the map as a second copy
+            was = self._other
+            return "maybe" if was is not None and was[0][0] == back and abs(stitch.turned(was[0][1] - cam[2])) < 0.35 and now - was[3] < 60.0 else False
         begun = time.monotonic()
         got = self.stitch.find(v) or self.stitch.facing(v, cam)
         # On a large map that takes the TX1 a while: at most a third of the time
@@ -875,6 +924,14 @@ class Awareness(object):
         at = stitch.add(got[0], (0, 0, math.pi)) if back else got[0]
         d = stitch.sub(pose, at)
         if math.hypot(d[0], d[1]) < 0.4 and abs(d[2]) < 0.3:
+            return False
+        off = self._against_gyro(at[2] + self._pose()[2] - pose[2])
+        if off is not None:                     # one cabinet looks like another, but how far he has turned he felt
+            if self._clock() - self._said_odd > 10.0:
+                self._said_odd = self._clock()
+                print("[awareness] a photo looks like another direction, %.0f degrees from what the motion sensor felt: not believed" % math.degrees(off))
+            return False
+        if self._rooted() and math.hypot(d[0], d[1]) > 0.4:         # which way he looks they may put right
             return False
         with self._lock:
             here = stitch.add(at, stitch.sub(pose, self._pose()))                 # he may have moved on meanwhile
@@ -899,17 +956,25 @@ class Awareness(object):
 
     def _doubt(self, v, cam, pose, back, err, herr):
         """Is he where he believes? True once that is settled: he is, he is elsewhere on this map, or he can't find out and goes on."""
+        if self._rooted():
+            self.unsure, self._missed, self._odd, self._misses, self._since, self.note = False, [], set(), 0, None, ""
+            return True
         if self._odd:                           # what he kept since then may belong elsewhere
             got = None
         else:
             got = self.stitch.place(v, cam, max(err, 0.3), max(herr, 0.2), False)
         at, off = (got[0], got[1:]) if got else (None, (0.12, 0.05))
-        if at is None:
-            got = self.stitch.find(v, self._odd)
-            at = got[0] if got else None
+        # Before he looks for this photo all over the map: does it show what he saw from here? Then he is here, whatever else looks like it
         if at is None and any(self.stitch.alike(a, v) for a in self.stitch.near_views(cam, 1.2, 0.7)[:4] if a.n not in self._odd):
             self.unsure, self._odd, self.note, self.carried, self.strange = False, set(), "", False, False       # it is there, only how far away can't be told now
             return True
+        if at is None:
+            got = self.stitch.find(v, self._odd)
+            if got and self._vouched(got, cam, pose, back):
+                at = got[0]
+            elif got:
+                self.note = "One photo looks like another place on his map. He waits for a second one that says the same."
+                return False
         if at is not None:
             far = math.hypot(at[0] - cam[0], at[1] - cam[1]) > 0.4 + 3 * err or abs(stitch.turned(at[2] - cam[2])) > 0.3 + 3 * herr
             if self._odd and far:
@@ -937,6 +1002,36 @@ class Awareness(object):
             "doesn't recognize where he is" if self.strange else "was switched off and doesn't recognize where he is")
         return False
 
+    def _other_eyes(self, back):
+        """Whether another camera looks at the room too. The one that only shows the floor doesn't count."""
+        seen = set(self._which(s) for s in self._views_now())
+        return len(seen - {False} if stitch.UP in seen else seen) > 1
+
+    def _vouched(self, got, cam, pose, back):
+        """Whether what one photo says about his place counts. After a start one photo alone once put him 7 m away on a new map, and he drew the same garage
+        again there. So if that is far from where he believes, a second photo has to say the same: one of another camera, or one taken after he has moved.
+        If no other camera sees anything, the same one may say it again, with twice as many landmarks."""
+        d = stitch.sub(cam, got[0])
+        if math.hypot(d[0], d[1]) < FAR_OFF[0] and abs(d[2]) < FAR_OFF[1]:
+            self._witness = None
+            return True
+        at, now = stitch.add(got[0], (0, 0, math.pi)) if back else got[0], self._clock()
+        with self._lock:
+            here, odo = stitch.add(at, stitch.sub(pose, self._pose())), self.odo
+        was, self._witness = self._witness, (back, here, odo, now, got[1])
+        if was is None or now - was[3] > 120.0:
+            return False
+        went = stitch.sub(was[2], odo)
+        if was[0] == back and math.hypot(went[0], went[1]) < 0.25 and abs(went[2]) < 0.3:
+            if min(got[1], was[4]) < 2 * stitch.SURE or self._other_eyes(back):
+                self._witness = was             # what he stood before when it first said so
+                return False
+        e = stitch.sub(stitch.add(was[1], went), here)
+        if math.hypot(e[0], e[1]) > 0.5 or abs(e[2]) > 0.2:
+            return False
+        self._witness = None
+        return True
+
     def stay(self):
         """He finds nothing that he knows, but a person says that he is where he believes: he goes on with his map from there.
         A new map is begun by a person only."""
@@ -948,7 +1043,7 @@ class Awareness(object):
         """He is somewhere on this map and doesn't know where."""
         v = self.stitch.look(img, back, None, stuck, cam=own)
         got = self.stitch.find(v)
-        if got is None:
+        if got is None or not self._vouched(got, stitch.add(self._pose(), (0, 0, math.pi)) if back else self._pose(), pose, back):
             self.note = "He is looking for his place on this map. Drive or turn him a little, or tap his name to put him where he is."
             return v
         at = stitch.add(got[0], (0, 0, math.pi)) if back else got[0]
@@ -1211,6 +1306,37 @@ class Awareness(object):
             return True
         return False
 
+    def _weld(self):
+        """Join the pieces of his map by photos from different spots that show the same, see weld.py. A few at a time, also while he drives; what comes of
+        it he takes over when he stands. True while there is more to do."""
+        st = self.stitch
+        if self.welder is None or st is None or self.m["lost"] or self.survey is not None or self._restitched or self.building or self._refit or rest.asleep():
+            return False
+        if self._welded is None:
+            got = self.welder.step(st)
+            if got is None or got == "more":
+                return got == "more"
+            self._welded = st, st.key, got
+        if self._clock() - self._still_since < 1.0:
+            return False
+        (of, key, got), self._welded = self._welded, None
+        if of is not st or key is not st.key:
+            return True
+        before = st.poses()
+        if not weld.put(st, got):               # he has added a photo meanwhile
+            self.welder.laid = None
+            return True
+        after = st.poses()
+        far = max(math.hypot(after[n][0] - before[n][0], after[n][1] - before[n][1]) for n in after)
+        turn = max(abs(stitch.turned(after[n][2] - before[n][2])) for n in after)
+        self._go_with_views(before)
+        restitch._redrawn(st)
+        print("[awareness] photos from different spots joined his map: %d ways between spots, %d of them with the laser scanner; photos moved by up to %.2f m and %.0f degrees" % (
+            got["tied"], len(got["laser"]), far, math.degrees(turn)))
+        if far > 0.15 or turn > 0.1:
+            self.note = "He recognized things from different spots and joined the pieces of his map: photos moved by up to %.0f inches and %.0f\u00b0." % (far / 0.0254, math.degrees(turn))
+        return True
+
     def _straighten(self):
         """After he has turned around somewhere: learn from that how his cameras sit, and compare all that he saw from there with all that
         he saw from every other spot, see spots.py. One step at a time, while he stands. True if there was something to do."""
@@ -1393,6 +1519,8 @@ class Awareness(object):
                 self.doing = "working out where things stand"
                 self.fit_things()
                 self.doing = "making his map fit together"
+                if self._weld():
+                    continue
                 if self._straighten() or self._try_again():
                     continue
                 self.doing = "checking how his cameras sit"
@@ -2169,6 +2297,7 @@ class Awareness(object):
                 if x is not None and y is not None:
                     p.update(x=x, y=y, err=0.1)
                     self.m["lost"] = self.unsure = False
+                    self._settled = self._witness = None        # a finger on the page is not that exact: a photo may still put him right
                     self._missed, self._odd, self.carried, self.strange = [], set(), False, False
                 if h is not None:
                     p.update(h=_turned(h), herr=0.06)
@@ -2705,11 +2834,13 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     both = [e for e in (EYES, BACK_EYES) if e]
     RIDER = scans.Rider(scans.of_scanner, lambda: lidar.SCANNER.set, wheels or (lambda: None), changed=scanner_sits, gyro=gyro.GYRO)
     DEEP = deep_ride.DeepRider(lambda: depth.DEPTH.newest() if depth.DEPTH is not None and depth.DEPTH.live else None, gyro.GYRO, moving)
+    RIDER.apart, DEEP.apart = apart.Apart(), apart.Apart()      # beside all the rest of him they would be far too slow while he rolls
     seen, waits = by_all(RIDER, both, gyro.GYRO, deep=DEEP, told=wheels or (lambda: None))
     MAP = Awareness(grab, wheels, tracks, ask, seen=seen,
                     places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
+    MAP.welder = weld.Welder(apart.Apart(nice=10))
     MAP.fusion = fusion.Fusion([fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count), fusion.GyroTap(gyro.GYRO)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both],
                                gyro.GYRO.rolls, lambda who: MAP.motion.off["cameras"] if who in ("cameras", "back") else (None, gyro.GYRO.exact()) if who == "gyro" else None)
     if lidar.SCANNER is not None:

@@ -24,6 +24,7 @@ try:
 except ImportError:
     np = None
 
+import apart
 import lidar
 import motion
 import simulator
@@ -249,6 +250,16 @@ def _fits(a, b, pose, few=LEAST):
     return least
 
 
+def lay(key, old, scan, guess, before):
+    """How the scan lies from the key or else, if what he sees has changed a lot since, from the older one: (what match() says or None, whether it is from
+    the older one). guess, before: what is expected from each of them."""
+    res = match(key, scan, guess, 0.12, 0.1, FEWER) or match(key, scan, guess, 0.45, 0.5)
+    if res is None and old is not None:
+        res = match(old, scan, before, 0.45, 0.4)
+        return res, res is not None
+    return res, False
+
+
 def held(info):
     """How far off the way may be in the direction that is known least, and the turn."""
     c = np.linalg.inv(info)
@@ -299,6 +310,7 @@ class Floor(object):
     def clear(self):
         self.rows, self.poses = [collections.deque(maxlen=self.LOOKS) for _ in range(2)]
         self.spun, self.at, self.new, self.said, self.turned = 0.0, None, 0, None, 0.0
+        self.times = 0                      # how often in a row it said the same
 
     @staticmethod
     def _row(turn, s):
@@ -337,8 +349,18 @@ class Floor(object):
         if got is None and self._cut(np.stack(self.rows), height, was)[1] > 0.3:        # it sees through where the floor would be
             got = 0.0, 0.0
         self.said = got if got is not None and math.hypot(got[0] - was[0], got[1] - was[1]) > (0.03 if len(self.rows) > 0.8 * self.LOOKS else 0.05) else None      # a little otherwise isn't worth what he forgets then
-        if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:      # said twice, it is believed
+        if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:
+            self.times = 1
             return None
+        # Said twice, it is believed as long as nobody has said how it is tipped. Nobody tips a scanner that sits fast on him while he drives, though.
+        # In a full garage a row of things lies on such a plane, too, and each time that is believed walls come where the floor is. So then it is
+        # only believed when it is said again and again, and when he sees through where the floor would be, or much more of the floor lies there
+        self.times += 1
+        if math.hypot(*was) > 0.03:
+            rows = np.stack(self.rows)
+            old, new = self._cut(rows, height, was), self._cut(rows, height, got)
+            if self.times < (4 if old[1] > 0.1 else 8) or old[1] <= 0.1 and new[0] < 2.0 * old[0] or new[1] > 0.5 * max(old[1], 0.1):
+                return None
         return lidar.tipped(math.atan2(got[0], got[1]), math.hypot(*got))
 
     def _cut(self, rows, height, plane):
@@ -470,6 +492,7 @@ class Rider(object):
         """gyro: gyro.Gyro. It says how far he turned since the last scan, and learns from this how large its degrees are."""
         self._turn, self._setting, self._told, self._clock = turn, setting, told, clock
         self.gyro = gyro
+        self.apart = None                                       # apart.Apart: works it out where nothing holds it up
         self.changed = changed or (lambda new, text: None)      # the scanner sits otherwise than was said
         self._lock, self._stop = threading.RLock(), threading.Event()
         self._number, self._when = None, 0.0
@@ -585,12 +608,16 @@ class Rider(object):
             return False
         k = min(since, 0.5)
         guess = add(sub(base, self.pose), tuple(v * k for v in self.speed[:2]) + (self.speed[2] * k if felt is None else felt,))
-        res = match(key, scan, guess, 0.12, 0.1, FEWER) or match(key, scan, guess, 0.45, 0.5)
-        if res is None and self._last_key is not None:          # what he sees has changed a lot since the key
-            old, at = self._last_key
-            d = sub(at, add(base, guess))
-            res = match(old, scan, d, 0.45, 0.4)
-            key, base = (old, at) if res else (key, base)
+        old, at = self._last_key or (None, base)
+        before = sub(at, add(base, guess))
+        try:
+            if self.apart is None:
+                raise apart.Gone()
+            res, older = self.apart.ask("lay", apart.packed(key), apart.packed(old), apart.packed(scan), guess, before)
+        except apart.Gone:
+            res, older = lay(key, old, scan, guess, before)
+        if older:
+            key, base = old, at
         if res is None:
             self._lose()
             self._bridge(felt, since)

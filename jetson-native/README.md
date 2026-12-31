@@ -176,7 +176,7 @@ The **Map** tab. Only a person begins, opens, joins and deletes maps. When a pla
 | Boxes | things with a name |
 | *All cubes* | turns the three kinds of cubes on or off together |
 
-Drag to look around, pinch to zoom. *Follow*, *Above* and *Cameras* are above it, *Cameras* being what each one should see by the map.
+Drag to look around, pinch to zoom, and push the map aside with two fingers or the right mouse button. *Follow* or *Above* brings it back to the middle. *Follow*, *Above* and *Cameras* are above it, *Cameras* being what each one should see by the map.
 
 **Putting photos together:**
 

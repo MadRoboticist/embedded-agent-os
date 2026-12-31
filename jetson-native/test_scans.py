@@ -12,6 +12,7 @@ try:
 except ImportError:
     print("SKIP: no numpy")
     sys.exit(0)
+import lidar
 import scans
 from test_scans_room import box, scan
 
@@ -149,6 +150,16 @@ drive(spin, s, tip)
 check("how it is tipped shows when he turns", abs(s.get("tilt", 0) - 20) < 1 and abs(s.get("lean", 0) - 4) < 1, s)
 drive(lambda t: None if t > 32 else (0, math.radians(9)), s, SITS)
 check("and that it was put level", s["tilt"] == s["lean"] == 0, s)
+was, tip = scans.Floor.plane, dict(SITS, tilt=8.0, height=0.28)
+level = lidar.axes({"tilt": 0.5, "lean": 5.0})
+scans.Floor.plane = lambda *k: (-level[0][2], -level[1][2])          # a row of things that lies like a floor, as in his garage
+s = dict(tip)
+drive(lambda t: None if t > 40 else (0, math.radians(9)), s, tip)
+check("a scanner that nobody has moved stays tipped as it was, whatever else looks like a floor", s["tilt"] == 8.0 and not s.get("lean"), s)
+scans.Floor.plane = was
+s = dict(tip, tilt=0.5, lean=5.0)
+drive(lambda t: None if t > 40 else (0, math.radians(9)), s, tip, box(-6, 6, -7, 7) + box(1.5, 2, 3, 4))
+check("and from a wrong tilt he finds back to the right one", abs(s["tilt"] - 8.0) < 1.5 and abs(s["lean"]) < 1.5, s)
 r, went, seen, nones = drive(spin, dict(SITS), dict(SITS, tilt=17.0), [((-15, 4), (15, 4))])
 check("turning on the spot before a long wall he doesn't slide along it", math.hypot(r.pose[0], r.pose[1]) < 1.2 and r.leaps, (r.pose, r.leaps))
 r = scans.Rider(lambda: None, lambda: SITS)

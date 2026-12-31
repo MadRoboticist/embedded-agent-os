@@ -240,5 +240,14 @@ if __name__ == "__main__":
     check("seen once, then he looked elsewhere: it still stands there", seen_once([1.5, 2.5, 3.5, 4.5]) > 0)
     check("seen once, then he looked there again and again without seeing it: it was noise", seen_once([0.0, 0.1, -0.1, 0.05]) == 0)
 
+    st = stitch.Stitch(folder=tempfile.mkdtemp())
+    v = stitch.View()
+    v.n, v.back, v.pose, v.scan = 1, False, (0.0, 0.0, 0.0), object()
+    v.cloud = np.array([[0.0, 1.0, 0.3, 200, 180, 90], [0.0, 2.0, 0.3] + list(stitch.LASER)], float)
+    st.views.append(v)
+    st.save = lambda all_=False: None
+    st.forget_scans()
+    check("the scanner was tipped otherwise than was said: its points go, those of the photo stay", v.scan is None and len(v.cloud) == 1 and v.cloud[0, 1] == 1.0, v.cloud)
+
     print("\n%d passed, %d failed" % (passed[0], len(fails)))
     sys.exit(1 if fails else 0)
