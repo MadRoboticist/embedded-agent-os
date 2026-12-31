@@ -139,6 +139,7 @@ class RobotService(object):
         self._link = "not connected"
         self._stat = None
         self._stat_at = 0.0
+        self.tap = None                 # tap(when, STAT, motion sensor lines), each round, while his brakes are recorded (brake_sound.py)
         self.told = collections.deque(maxlen=3000)      # (when, (x, y, dial) at the wheels or None): what they were told, without gaps
         self._motion = None        # (x, y, end time)
         # Where his arms are, in degrees as in simulator.py. Nothing on him measures that: it is worked out from what the motors were told,
@@ -266,6 +267,8 @@ class RobotService(object):
             self._watch_wheels(stat)
             self._watch_button(base)
             imu = getattr(base, "imu", None)
+            if self.tap is not None:
+                self.tap(now, stat, imu)
             if imu:
                 base.imu = []
                 driven = not stat or bool(stat.get("x") or stat.get("y"))

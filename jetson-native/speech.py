@@ -76,6 +76,7 @@ KEEP_S = 10.0                   # of sound that waits for the recognizer. What i
 EARLY_S, EAR_EARLY_S = 0.1, 0.2 # see Recognizer._cut_name(), for Vosk and for the better ear
 SILENT_S = 15.0
 SILENT_PEAK = 40                # of 32767. An open microphone is always louder than this
+TAPS = []                       # each(sound, when) also gets what the microphone hears, in its thread. See brake_sound.py
 MODEL = os.path.expanduser(os.environ.get("AGENT_STT_MODEL") or
                            os.path.join(weight_index.INDEX_ROOT, "models", "vosk-model-small-en-us-0.15"))
 COMPAT = os.path.join(weight_index.INDEX_ROOT, "models", "vosk_compat.so")
@@ -229,6 +230,8 @@ class Tape(object):
             except (OSError, IOError, ValueError):
                 data = b""
             at = time.monotonic()
+            for tap in TAPS[:] if len(data) == CHUNK else ():
+                tap(data, at)
             if len(data) == CHUNK and self._each is not None:
                 try:
                     self._each(data, at)

@@ -18,5 +18,8 @@ What this means for a program that drives him:
 
 The made-up wheelbases have this brake, too: `simulator.opens_s()`.
 
+The brake clicks when it opens and when it closes. Whether he can hear that is being looked into: `brake_sound.py` records all microphones
+together with the stick.
+
 Whether the wheelbase tells when the brake opens isn't known yet. Its answers are in his log once a second while he drives by himself
 (`[drive_to] ... says ...`), and after each start in one line for the recorded drives of people, by rest, the first 2 seconds of a push, and later.
