@@ -94,7 +94,7 @@ Who moves the base is decided in the Mega: built-in joystick first, then the Xbo
 
 **When a person drives, the stick goes to the wheels as it is.** No speed control and no correction lies in between, whether it comes from the page, the Xbox or the joystick.
 
-**The page's direct line** (`stick_line.py`): while the drive controls are open, what a person holds goes over a line of its own (a WebSocket), not over the connections that the video, the map and the states share. When those were busy for half a second he used to stop. Without a line the commands go as requests, as before. He still stops within half a second when the page falls silent, and at once when the line breaks. The wheelbase log says which way a push came that ended too early.
+**The page's direct line** (`stick_line.py`): while the drive controls are open, what a person holds goes over a line of its own (a WebSocket), not over the connections that the video, the map and the states share. When those were busy for half a second he used to stop. Without a line the commands go as requests, as before. He still stops within half a second when the page falls silent, and at once when the line breaks. The wheelbase log says which way a push came that ended too early. The finger may slide off the stick, to any place on the screen: he goes on until it is lifted. If Android takes the touch for a swipe of its own he stops, and the page and the wheelbase log say so.
 
 - **Two things decide the speed**, as on the wheelbase: how far the stick is pushed, and the speed setting (0 to 14). 0 is his slowest, not standing still.
 - *Stick 0–100%*, *0–50%* or *0–25%* on the page is what the wheels get with the stick all the way out. Each phone or computer remembers its own.
