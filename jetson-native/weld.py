@@ -795,14 +795,18 @@ def _light(st, v):
 
 
 def put(st, got):
-    """Takes over what lay() said. False if the map is another one by now."""
+    """Takes over what lay() said. Photos that he added meanwhile go along with the one before them: while he explores there is always one, and nothing would
+    ever be taken over. False if the map is another one by now."""
     with st.lock:
         here = set(v.n for v in st.views)
-        if not here.issuperset(got["poses"]) or len(here) != len(got["poses"]):
+        if not here.issuperset(got["poses"]) or not got["poses"] or st.views[0].n not in got["poses"]:
             return False
+        new, last = here.difference(got["poses"]), None
         for v in st.views:
-            v.pose = tuple(float(x) for x in got["poses"][v.n])
-        st.links = [(a, b, tuple(p), np.asarray(i, float), how) for a, b, p, i, how in got["links"]]
+            was = v.pose
+            v.pose = stitch.add(last[1], stitch.sub(last[0], was)) if v.n in new else tuple(float(x) for x in got["poses"][v.n])
+            last = was, v.pose
+        st.links = [(a, b, tuple(p), np.asarray(i, float), how) for a, b, p, i, how in got["links"]] + [l for l in st.links if l[0] in new or l[1] in new]
     st.solve()
     return True
 
