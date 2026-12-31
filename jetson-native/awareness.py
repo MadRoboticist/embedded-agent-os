@@ -1478,7 +1478,7 @@ class Awareness(object):
         if "unseen" in got:
             return self._spare(st, got)
         before = st.poses()
-        if not weld.put(st, got):               # he has added a photo meanwhile
+        if not weld.put(st, got):               # a photo was taken off meanwhile
             self.welder.laid = None
             return True
         after = st.poses()

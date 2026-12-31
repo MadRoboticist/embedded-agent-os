@@ -18,6 +18,7 @@ MOVED, PARALLAX = 8.0, 3.2     # pixels: a pair of pictures is far enough apart;
 ENOUGH, KEEP = 24, 80           # measurements
 SPREAD = 2.5                    # degrees that the middle of them may be apart
 TURN = 0.06                     # radians: a curve shakes the measurement too much
+STEEP = 0.5                     # cosine: up to 60 degrees down. It was 37, just what his floor camera has: only what came out less counted, and he took 33 for the truth
 
 
 class Level(object):
@@ -83,4 +84,4 @@ class Level(object):
             return None
         way = -r.T.dot(t).ravel()                   # the way of the camera, as the first picture sees it: right, down, ahead
         way = way if way[2] > 0 else -way
-        return math.degrees(math.atan2(-way[1], way[2])) if way[2] > 0.8 and abs(way[0]) < 0.35 else None
+        return math.degrees(math.atan2(-way[1], way[2])) if way[2] > STEEP and abs(way[0]) < 0.35 else None

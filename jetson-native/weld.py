@@ -44,7 +44,7 @@ VAGUE = 0.08                    # radians: a turn known no better than this is w
 MOST = 160                      # photos that are compared
 INTERIM, INTERIM_S = 5, 30.0    # after so many new pairs that are alike, and so long after the last time, the photos are laid out though not all are compared,
 NEARLY = 0.8                    # but not before so much is: by a handful of pairs a map that was mostly right came apart
-CLEARLY = 0.04                  # so much more of the pairs must agree, and three at least, or no photo is moved
+CLEARLY = 0.04                  # so much more of the pairs must agree, and five at least, or no photo is moved
 MISSES, SPOT_M, SPOT_H = 3, 0.5, math.radians(12)       # so often he must have looked there again, from within this of the same place, without seeing it
 CLEARER, SAME_M, SAME_H = 1.2, 0.35, math.radians(10)   # so much clearer a photo must be to take the place of another one that shows the same from within this
 SPINS, HERE_M = 6, 0.12         # with so many photos before it one is compared for how he turned, taken no farther away than this
@@ -341,7 +341,7 @@ def tidy(views, spot, links, pairs, spins=()):
     finally:
         for v in views:
             v.pose = was[v.n]
-    if best is not None and best["agree"][1] >= first + max(3, CLEARLY * len(pairs)):
+    if best is not None and best["agree"][1] >= first + max(5, CLEARLY * len(pairs)):
         return best
     tied = [(a, b, stitch.sub(was[a], was[b]), _sure(p), KIND) for (a, b, p), ok in zip(pairs, agree(views, was, pairs)) if ok and spot[a] != spot[b]]
     if not tied:
@@ -795,14 +795,18 @@ def _light(st, v):
 
 
 def put(st, got):
-    """Takes over what lay() said. False if the map is another one by now."""
+    """Takes over what lay() said. Photos that he added meanwhile go along with the one before them: while he explores there is always one, and nothing would
+    ever be taken over. False if the map is another one by now."""
     with st.lock:
         here = set(v.n for v in st.views)
-        if not here.issuperset(got["poses"]) or len(here) != len(got["poses"]):
+        if not here.issuperset(got["poses"]) or not got["poses"] or st.views[0].n not in got["poses"]:
             return False
+        new, last = here.difference(got["poses"]), None
         for v in st.views:
-            v.pose = tuple(float(x) for x in got["poses"][v.n])
-        st.links = [(a, b, tuple(p), np.asarray(i, float), how) for a, b, p, i, how in got["links"]]
+            was = v.pose
+            v.pose = stitch.add(last[1], stitch.sub(last[0], was)) if v.n in new else tuple(float(x) for x in got["poses"][v.n])
+            last = was, v.pose
+        st.links = [(a, b, tuple(p), np.asarray(i, float), how) for a, b, p, i, how in got["links"]] + [l for l in st.links if l[0] in new or l[1] in new]
     st.solve()
     return True
 
