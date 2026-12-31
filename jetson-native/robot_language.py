@@ -441,7 +441,7 @@ HELP = [
         ["point out the chair", "Draws a box around it", ["highlight the chair", "find the chair", "draw a box around the chair"]],
         ["detect everything", "Boxes around all he knows", ["show boxes around everything"]],
         ["how many chairs are there", "Counts what his detector sees", ["count the chairs"]],
-        ["clear the overlay", "Takes the boxes away", ["remove the overlays"]],
+        ["clear the overlay", "Takes the boxes away. They also go by themselves after a minute", ["remove the overlays"]],
         ["look closer", "Zooms in on it", ["zoom in", "what is that"]],
         ["what does this label say", "Reads what you hold up to him. Close to his camera works best", ["read this", "what's written on it"]]]},
     {"title": "Looking things up", "note": "He looks these up and doesn't guess. The weather and facts need the internet: Open-Meteo gets the town, Wikipedia the words of the question. The switch and the town are under Settings, Looking things up.", "rows": [

@@ -51,8 +51,9 @@ import simulator
 import trt_detector
 
 lookups._pages = lambda words: []       # no internet
+sizes = []
 jpeg = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))[1].tobytes()
-agent_server.VISION = types.SimpleNamespace(second=None, third=types.SimpleNamespace(jpeg=lambda *a, **k: jpeg), get_latest_detections=lambda: {"detections": [], "status": "ok"},
+agent_server.VISION = types.SimpleNamespace(second=None, third=types.SimpleNamespace(jpeg=lambda *a, **k: sizes.append(a) or jpeg), get_latest_detections=lambda: {"detections": [], "status": "ok"},
                                             get_latest_raw_jpeg=lambda **k: jpeg, camera_ok=True, camera_error="")
 simulator.TWO_AHEAD = True
 page, bad = serve(agent_server.Handler), 0
@@ -65,5 +66,12 @@ for built in (False, True):
         ok = got.get("reply") == "Red."
         bad += not ok
         print("PASS" if ok else "FAIL", "%r, detector %s" % (text, "there" if built else "missing"), "" if ok else got)
+ok = (0, 92) not in sizes
+del sizes[:]
+ask = urllib.request.Request(page + "/api/chat", json.dumps({"message": "what does this label say"}).encode(), {"Content-Type": "application/json"})
+got = json.loads(urllib.request.urlopen(ask, timeout=60).read().decode())
+ok = ok and got.get("reply") == "Red." and got.get("index") == "vision_scene" and not got.get("overlays") and (0, 92) in sizes
+bad += not ok
+print("PASS" if ok else "FAIL", "reading, and only that, takes the front camera's picture as sharp as it is", "" if ok else (got, sizes))
 sys.stdout.flush()
 os._exit(1 if bad else 0)
