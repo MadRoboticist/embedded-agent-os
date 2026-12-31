@@ -269,6 +269,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/brakes":
             self._json(dict(brake_sound.RECORDER.state(), brake=brake_ear.EAR.state()) if brake_sound.RECORDER else {"ok": False, "error": "He is still starting."})
             return
+        if path == "/api/brakes/now":           # asked several times a second while somebody drives
+            self._json({"ok": brake_ear.EAR is not None, "brake": brake_ear.EAR.state() if brake_ear.EAR else None})
+            return
         if path == "/api/brakes/file":
             body = brake_sound.RECORDER.zip() if brake_sound.RECORDER else None
             if body is None:
@@ -464,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/robot/status":
             svc = robot_service.SERVICE
             out = svc.status() if svc else {"ok": False, "link": "disabled"}
+            if svc and brake_ear.EAR:
+                out["brake"] = brake_ear.EAR.state()
             if svc:
                 out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
             self._json(out)

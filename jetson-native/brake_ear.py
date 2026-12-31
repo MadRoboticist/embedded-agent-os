@@ -91,11 +91,14 @@ class BrakeEar(object):
             self._waiting += found
 
     def _judge(self, now):
-        while self._waiting and now - self._waiting[0][0] >= LATE_S:
-            when, loud = self._waiting.pop(0)
+        while self._waiting:
+            when, loud = self._waiting[0]
             near = [s for s in self._sticks if when - 0.05 <= s[0] <= when + LATE_S]
             before = [s for s in self._sticks if s[0] < when - 0.05][-1:]
             pushed = [s for s in before + near if max(abs(s[1]), abs(s[2])) >= PUSHED]
+            if not self.open and not pushed and now - when < LATE_S:
+                break                   # the stick may still come
+            self._waiting.pop(0)
             if self.open:
                 self.open, self.changed = False, when
                 print("[brake] closed, %.0f times as loud as the room" % loud)

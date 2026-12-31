@@ -34,7 +34,7 @@ December 31, 2026, 55 seconds, stick of the page, speed 0, 15 pushes and 30 clic
 The stick is known only 5 times a second from the page, so the times are good to about 0.2 s.
 
 `brake_ear.py` hears the clicks live, with the microphone that he listens with anyway: 30 of 30 in that recording, on either microphone, and nothing else.
-It shows the state under Settings, Driving and arms and writes each opening to the log (`[brake] open at stick ...`). Nothing that drives him uses it yet.
+The page shows it on the camera picture and the map (Brake on, Brake off), and he writes each opening to the log (`[brake] open at stick ...`). Nothing that drives him uses it yet.
 
 ## What the wheelbase says
 
