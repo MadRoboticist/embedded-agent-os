@@ -479,7 +479,43 @@ better.close()
 rec_ = REAL.__new__(REAL)
 rec_._wake = "twisty"
 rec_._command_pass = lambda audio: ("twisty turn left", [{"word": "twisty", "start": 0.0, "end": 0.45}, {"word": "turn", "start": 0.5, "end": 0.8}, {"word": "left", "start": 0.9, "end": 1.2}])
-check("and what comes after his name", rec_._cut_name([("christie", 0.0), ("turn", 0.5), ("left", 0.9)], b"", None) == ("final", "christie turn left", "twisty turn left", "turn left"))
+check("and what comes after his name", rec_._cut_name([("christie", 0.0), ("turn", 0.5), ("left", 0.9)], b"", 0.2) == ("final", "christie turn left", "twisty turn left", "turn left"))
+def cut_(name, end, *words):
+    """words: word, when it begins, ..."""
+    rec_._wake = name
+    rec_._command_pass = lambda audio: (name + " [unk]", [{"word": name, "start": 0.0, "end": end}, {"word": "[unk]", "start": end, "end": 2.0}])
+    return rec_._cut_name(list(zip(words[::2], words[1::2])), b"", speech.EARLY_S)
+split = cut_("twisty", 0.5, "what's", 0.0, "the", 0.35, "what's", 0.52, "the", 0.7, "time", 0.8)
+check("his name heard as \"what's the\" leaves no \"the\" behind", split[3] == "what's the time" and say(*split[1:]) == "what's the time", split)
+check("the same with another name", cut_("robot", 0.5, "who", 0.0, "but", 0.3, "tell", 0.47, "me", 0.7)[3] == "tell me")
+check("a name of one syllable", cut_("carl", 0.3, "call", 0.0, "the", 0.31, "lights", 0.5)[3] == "the lights")
+check("a real \"the\" or \"to\" after his name stays", cut_("twisty", 0.5, "what's", 0.0, "to", 0.5, "the", 0.6, "left", 0.7)[3] == "to the left")
+check("his name alone, heard as that, is only his name", cut_("twisty", 0.5, "what's", 0.0, "the", 0.3)[3] == "")
+rec_._wake = "twisty"
+
+
+class Vosk_(object):
+    """Its clock never goes back, and the noise before a sentence belongs to the first word."""
+    def __init__(self):
+        self.heard = 0.0
+    def AcceptWaveform(self, data):
+        self.heard += len(data) / 32000.0
+        return self.heard % 3.0 > 2.95 or self.heard % 3.0 < 0.01
+    def Result(self):
+        t = self.heard - 3.0
+        return json.dumps({"text": "x", "result": [{"word": w, "start": t + at} for w, at in (("what's", 0.1), ("the", 1.4), ("turn", 1.6), ("left", 1.9))]})
+    PartialResult = lambda self: "{}"
+    FinalResult = Result
+    Reset = lambda self: None
+raw_ = REAL.__new__(REAL)
+raw_._wake, raw_._open, raw_._open_s, raw_._audio, raw_._last, raw_._ages, raw_.ear, raw_.trouble, raw_._retry = "twisty", Vosk_(), 0.0, bytearray(), "", {}, None, "", 0.0
+raw_._command_pass = lambda audio: ("twisty turn left", [{"word": "twisty", "start": 1.1, "end": 1.58}, {"word": "turn", "start": 1.6, "end": 1.9}, {"word": "left", "start": 1.9, "end": 2.2}])
+finals = [g for g in (raw_.feed(bytes(speech.CHUNK)) for _ in range(90)) if g[0] == "final"]
+check("noise before his name doesn't move where it ends, in any sentence", [f[3] for f in finals] == ["turn left"] * 3, finals)
+rec_._command_pass = lambda audio: ("[unk]", [{"word": "[unk]", "start": 0.0, "end": 1.2}])
+plain = rec_._cut_name([("what's", 0.0), ("the", 0.35), ("weather", 0.5), ("today", 0.9)], b"", speech.EARLY_S)
+lis.chat, lis._attention = False, 0
+check("without his name \"what's the\" is not for him", plain[3] == "" and say(*plain[1:]) is None and say("what's the turn after this one") is None, plain)
 both = new(lambda text, heard: None)
 both._better = True
 check("if both hear a command, the better ear is believed", both.final("busy chat mode on", "twisty chat mode off", "chat mode on") == "chat mode on")
