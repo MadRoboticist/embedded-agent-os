@@ -2898,6 +2898,8 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     MAP.looks = lambda: [("back camera" if e.back else "front camera", e.frame, simulator.mount(e.back)) for e in both]
     if frame:
         FLOOR = MAP.floor_cam = floor_cam.FloorCam(frame, MAP.floor_seen, lambda: MAP.moves is not None or moving(), lambda: EYES.m.stuck if EYES.m else None)
+        if FLOOR.judge is not None:
+            FLOOR.judge.apart = apart.Apart()
         FLOOR.start()
     for e in both:
         e.start()
