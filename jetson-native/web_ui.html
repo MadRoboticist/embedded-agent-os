@@ -2941,9 +2941,41 @@ function updateCheck(known) {
     body.appendChild(go);
     if (n) line(s.page_only ? 'Only the web page changes, so he keeps running.' : 'His own code changes too, so he has to restart.');
     if (!s.can_apply) line('Start the agent with "bash jetson-native/run.sh" to update from here.');
+    updateFinished(s, body);
   }).catch(function(e) { body.innerText = 'Could not check: ' + e; }).then(function() {
     updBusy = false; btn.disabled = false; btn.innerText = 'Check for updates';
   });
+}
+// Branches on GitHub whose work is all in main. Nothing is deleted until somebody ticks them and says yes.
+function updateFinished(s, body) {
+  var boxes = [], box = document.createElement('div'), go = document.createElement('button');
+  box.id = 'updFinished'; box.style.marginTop = '12px';
+  var head = document.createElement('div');
+  head.className = 'small'; box.appendChild(head);
+  [['agent', '', s.finished], ['base', 'Robot base: ', (s.base || {}).finished]].forEach(function(p) {
+    Object.keys(p[2] || {}).sort().forEach(function(n) {
+      var l = document.createElement('label'), c = document.createElement('input');
+      c.type = 'checkbox'; c.checked = true; c.repo = p[0]; c.name = n; c.commit = p[2][n]; c.shown = p[1] + n;
+      l.appendChild(c); l.appendChild(document.createTextNode(' ' + p[1] + n)); box.appendChild(l); boxes.push(c);
+    });
+  });
+  if (!boxes.length) return;
+  head.innerText = 'Finished branches on GitHub. All their work is in main, so they can go:';
+  var on = function() { return boxes.filter(function(c) { return c.checked; }); };
+  var label = function() { var k = on().length; go.innerText = 'Delete ' + (k === 1 ? '1 branch' : k + ' branches') + '...'; go.disabled = !k; };
+  boxes.forEach(function(c) { c.onchange = label; });
+  go.className = 'mini'; label();
+  go.onclick = function() {
+    var some = on(), names = {agent: {}, base: {}};
+    if (!confirm('Delete ' + (some.length === 1 ? 'this branch' : 'these ' + some.length + ' branches') + ' on GitHub?\n\n' + some.map(function(c) { return c.shown; }).join('\n') + '\n\nTheir work stays in main.')) return;
+    some.forEach(function(c) { names[c.repo][c.name] = c.commit; });
+    go.disabled = true; go.innerText = 'Deleting...';
+    postJSON('/api/update', {action: 'delete_finished', branches: names}).then(function(res) {
+      if (!res.ok) alert(res.error);
+      updateCheck(true);
+    }).catch(function(e) { alert('Could not delete: ' + e); label(); });
+  };
+  box.appendChild(go); body.appendChild(box);
 }
 function updateBranch() {
   var pick = document.getElementById('updBranch'), to = pick.value;

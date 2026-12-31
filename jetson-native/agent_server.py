@@ -982,8 +982,11 @@ class Handler(BaseHTTPRequestHandler):
         if data.get("action") == "base":
             self._json(update.switch_base(data.get("branch")))
             return
+        if data.get("action") == "delete_finished":
+            self._json(update.delete_finished(data.get("branches")))
+            return
         if data.get("action") != "apply":
-            self._json({"ok": False, "error": "action must be check, look, page, base or apply"}, 400)
+            self._json({"ok": False, "error": "action must be check, look, page, base, delete_finished or apply"}, 400)
         else:
             res = update.request(data.get("pull") is True, data.get("scripts"), data.get("branch"))
             if res["ok"]:

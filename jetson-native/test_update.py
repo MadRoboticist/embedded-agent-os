@@ -43,6 +43,7 @@ class H(BaseHTTPRequestHandler):
         if d.get("dot"): self.out({"n": update.WAITING[0]}); return
         if d.get("restart"):
             r = update.request_restart(); self.out(r); threading.Thread(target=self.server.shutdown).start(); return
+        if d.get("delete"): self.out(update.delete_finished(d["delete"])); return
         if d.get("base"): self.out(update.switch_base(d["base"])); return
         if d.get("page"): self.out(update.update_page(d.get("branch"))); return
         r = update.request(d.get("pull"), d.get("scripts"), d.get("branch")); self.out(r)
@@ -315,6 +316,37 @@ try:
     listed()
     get("/", {"branch": "main"})
     check("and main is still there", wait(lambda: get().get("v") == "4") and on() == "main")
+    # finished branches: offered, and deleted only when chosen
+    D, G = T + "/dev", T + "/gh.git"
+    sh("git checkout -qb f/done && git commit -q --allow-empty -m done && git push -q origin f/done && git checkout -qb f/first main && git commit -q --allow-empty -m first && git push -q origin f/first", D)
+    sh("git checkout -qb f/second && git commit -q --allow-empty -m second && git push -q origin f/second && git checkout -qb f/on main && git commit -q --allow-empty -m on && git push -q origin f/on", D)
+    sh("git checkout -q main && git merge -q --no-ff -m m1 f/done && git merge -q --no-ff -m m2 f/first && git merge -q --no-ff -m m3 f/on && git push -q && git push -q origin main:f/new", D)
+    sh("git checkout -qb f/later && git commit -q --allow-empty -m later && git push -q origin f/later && git checkout -q main", D)
+    sh("git checkout -qb b/done && git commit -q --allow-empty -m bdone && git push -q origin b/done && git checkout -q main && git merge -q --no-ff -m bm b/done && git push -q", T + "/basedev")
+    heads = lambda repo=G: set(sh("git for-each-ref --format='%(refname:lstrip=2)' refs/heads", repo).split())
+    sh("git fetch -q && git checkout -q -b f/on --track origin/f/on", R)
+    s = get("/", {"check": 1})
+    all_of = s.get("finished", {})
+    check("a finished branch is offered, not the one he is on, a new one, an unfinished one or one that another builds on", set(all_of) == {"f/done"}, all_of)
+    sh("git checkout -q main", R)
+    s = get("/", {"check": 1})
+    check("the one he left is offered then, and that of the robot base apart", set(s["finished"]) == {"f/done", "f/on"} and set(s["base"]["finished"]) == {"b/done"}, (s["finished"], s["base"]))
+    before = heads()
+    check("looking deletes nothing", {"f/done", "f/on", "f/first", "f/new"} <= before)
+    r = get("/", {"delete": {"agent": {"main": rev(D), "f/first": sh("git rev-parse f/first", D), "dev/bad": sh("git rev-parse dev/bad", D)}}})
+    check("others can't be deleted this way", not r["ok"] and heads() == before, r)
+    write(G + "/hooks/pre-receive", "#!/bin/bash\necho Permission to x denied to y\nexit 1\n", 0o755)
+    r = get("/", {"delete": {"agent": {"f/done": all_of["f/done"]}}})
+    check("a login that may not delete is reported", not r["ok"] and "not allowed" in r["error"] and heads() == before, r)
+    os.remove(G + "/hooks/pre-receive")
+    r = get("/", {"delete": {"agent": {"f/done": all_of["f/done"]}, "base": s["base"]["finished"]}})
+    check("the chosen ones are deleted, and only those", r["ok"] and heads() == before - {"f/done"} and "b/done" not in heads(T + "/base.git") and all_of["f/done"][:9] in last(), r)
+    check("and are not offered any more", set(get()["finished"]) == {"f/on"} and not get()["base"]["finished"])
+    old_on = s["finished"]["f/on"]
+    sh("git checkout -q f/on && git commit -q --allow-empty -m more && git push -q origin f/on && git checkout -q main", D)
+    r = get("/", {"delete": {"agent": {"f/on": old_on}}})
+    check("one with new work since then stays", not r["ok"] and "Kept" in r["error"] and "f/on" in heads(), r)
+    check("nonsense is harmless", all(get("/", {"delete": x}) for x in ("x", {"agent": "x"}, {"agent": {"f/on": None}})) and "f/on" in heads())
     os.rename(T + "/gh.git", T + "/away")
     check("GitHub not reachable is reported", "error" in get("/", {"check": 1}))
     os.killpg(proc.pid, signal.SIGINT)
