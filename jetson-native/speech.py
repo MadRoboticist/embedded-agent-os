@@ -231,7 +231,10 @@ class Tape(object):
                 data = b""
             at = time.monotonic()
             for tap in TAPS[:] if len(data) == CHUNK else ():
-                tap(data, at)
+                try:
+                    tap(data, at)
+                except Exception as e:          # his hearing goes on without it
+                    print("[speech] a listener failed: %r" % e)
             if len(data) == CHUNK and self._each is not None:
                 try:
                     self._each(data, at)

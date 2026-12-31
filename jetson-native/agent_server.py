@@ -71,6 +71,7 @@ import trt_detector
 import custom_classes
 import scene_graph
 import drive_recorder
+import brake_ear
 import brake_sound
 import motion_priority
 import music
@@ -266,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if path == "/api/brakes":
-            self._json(brake_sound.RECORDER.state() if brake_sound.RECORDER else {"ok": False, "error": "He is still starting."})
+            self._json(dict(brake_sound.RECORDER.state(), brake=brake_ear.EAR.state()) if brake_sound.RECORDER else {"ok": False, "error": "He is still starting."})
             return
         if path == "/api/brakes/file":
             body = brake_sound.RECORDER.zip() if brake_sound.RECORDER else None
@@ -3683,6 +3684,7 @@ def main():
             signal.signal(sig, _signal_shutdown)
         except Exception:
             pass
+    brake_ear.start(robot_service.SERVICE)
     brake_sound.start(lambda: robot_service.SERVICE)
     speech.start(PORT, robot_service.SERVICE, robot_plan_waiting, _early_ears).voice = voice.start(lambda: speech.LISTENER.wake, _on_the_move)
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)

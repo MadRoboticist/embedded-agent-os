@@ -13,7 +13,7 @@ of the page and of the built-in joystick only 5 times a second, too rarely for q
   about.json         names of the microphones, and which one his hearing uses
 
 The microphone that his hearing uses is not opened a second time, which it would refuse: speech.py passes its sound on. The others get a small
-program of their own (arecord) for as long as this runs. Nothing listens for a click yet, and nothing changes how he drives.
+program of their own (arecord) for as long as this runs. He hears the clicks himself in brake_ear.py. This is for finding out more.
 Only the newest recording is kept. Test: test_brake_sound.py. Python 3.6 compatible.
 """
 import array
@@ -57,6 +57,7 @@ class Recorder(object):
         self._lock = threading.Lock()
         self._new = collections.deque()         # (when, what, value) from the threads of others, which must not wait for the disk
         self._quit, self._thread = threading.Event(), None
+        self._his = None                        # what is among speech.TAPS
         self.mics, self.pushes, self.began, self.error = [], 0, 0.0, ""
 
     def busy(self):
@@ -84,7 +85,8 @@ class Recorder(object):
             self.pushes, self.began, self.error = 0, time.monotonic(), ""
             for mic, (device, _) in zip(self.mics, found):
                 if mic.his:
-                    speech.TAPS.append(self._tap(mic))
+                    self._his = self._tap(mic)
+                    speech.TAPS.append(self._his)
                     continue
                 try:
                     mic.proc = speech.open_mic(device)
@@ -92,7 +94,7 @@ class Recorder(object):
                     mic.error = str(e)
                     continue
                 threading.Thread(target=self._read, args=(mic,), name="brake-sound", daemon=True).start()
-            robot.tap = self._stick
+            robot.taps.append(self._stick)
             self._thread = threading.Thread(target=self._run, args=(robot, log), name="brake-sound", daemon=True)
             self._thread.start()
         return self.state()
@@ -164,8 +166,10 @@ class Recorder(object):
             self.error = "It could not be saved: %s" % e
         finally:
             self._quit.set()
-            robot.tap = None
-            del speech.TAPS[:]
+            robot.taps.remove(self._stick)
+            if self._his is not None:
+                speech.TAPS.remove(self._his)
+                self._his = None
             for mic in self.mics:
                 if mic.proc is not None:
                     mic.proc.terminate()

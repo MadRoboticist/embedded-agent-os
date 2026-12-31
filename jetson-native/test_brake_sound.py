@@ -38,7 +38,8 @@ def open_mic(device):
 
 
 class Robot(object):
-    tap = None
+    def __init__(self):
+        self.taps = []
 
 
 class Listener(object):
@@ -66,11 +67,11 @@ class Stream(object):
 heard = []
 speech.Tape(Stream(), lambda data, at: heard.append(at))
 for x in (0, 3, 40, 60, 60, 0, 0, 50, 0):           # two pushes, and a stick that rests off center
-    robot.tap(time.monotonic(), {"x": x, "y": 0, "dial": 2, "source": "xbox", "reply": "FE54"}, [(time.monotonic(), {"ok": True, "a": [1, 2, 3]})])
+    robot.taps[0](time.monotonic(), {"x": x, "y": 0, "dial": 2, "source": "xbox", "reply": "FE54"}, [(time.monotonic(), {"ok": True, "a": [1, 2, 3]})])
     time.sleep(0.05)
 time.sleep(0.6)
 st = rec.stop()
-check("it ends", not st["busy"] and st["file"] and robot.tap is None and speech.TAPS == [], st)
+check("it ends", not st["busy"] and st["file"] and robot.taps == [] and speech.TAPS == [], st)
 check("his hearing got all of its sound, too", len(heard) == 5, heard)
 check("two pushes are counted", st["pushes"] == 2, st)
 check("both microphones have sound, and he says how loud", [m["name"] for m in st["mics"]] == ["P10S", "Webcam"] and st["mics"][0]["seconds"] == 0.5 and
