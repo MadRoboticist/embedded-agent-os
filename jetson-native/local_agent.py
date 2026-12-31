@@ -239,6 +239,11 @@ _UNCERTAIN_RE = re.compile(
 )
 
 
+# "who is that", "can you see me", "what am I holding", "I'm Dave": about somebody in the picture
+_ABOUT_SOMEBODY_RE = re.compile(
+    r"\b(?:who|who's|whos|am\s+i|i\s+am|i'm|myself|(?:see|at|on|around|know|recogni[sz]e|remember|find)\s+me)\b", re.I)
+
+
 def wants_zoom_inspect(text):
     """True when the user explicitly asks to zoom / look closer / asks 'what is that?'."""
     s = (text or "").strip()
@@ -319,6 +324,10 @@ def trt_zoom_box(user_text, image_jpeg):
     if not dets:
         return None
     matched = trt_detector.match_detections(dets, user_text)
+    if not matched and _ABOUT_SOMEBODY_RE.search((user_text or "").replace(u"\u2019", "'")):
+        matched = trt_detector.match_detections(dets, "person")
+        if not matched:                 # rather let SmolVLM look than take a chair for somebody
+            return None
     if matched:
         pick = trt_detector.pick_central_detection(matched)
     elif _names_unknown_target(user_text):
@@ -371,7 +380,8 @@ def maybe_zoom_inspect(text, res, image_jpeg, locate=None, describe_zoom=None):
     raw = res.get("raw_reply") or res.get("reply") or ""
     explicit = wants_zoom_inspect(text)
     model_asked = bool(_ZOOM_CALL_RE.search(raw))
-    uncertain = reply_signals_uncertainty(res.get("reply") or raw)
+    # Unsure without having been shown the picture: it was not about what he sees, so a closer look can't help.
+    uncertain = res.get("use_vision") is not False and reply_signals_uncertainty(res.get("reply") or raw)
     if not (explicit or model_asked or uncertain):
         return res
     if res.get("tool_used") or res.get("train_job_id"):
