@@ -406,13 +406,17 @@ class Visitor(http.server.BaseHTTPRequestHandler):
             head[THROUGH] = "1"
             con.request(self.command, self.path, body or (b"" if self.command == "POST" else None), head)
             res = con.getresponse()
+            early = res.getheader("X-Not-Yet") is not None  # not_yet.py: he is starting. Of all he only answers in the chat
+            if early and (res.status != 200 or path != "/api/chat"):
+                res.read()
+                return self._down(path)
             if res.status == 503 and path != "/api/update":
                 said = res.read()
                 if b'"updating"' in said:                   # update.py
                     return self._down(path)
                 self.gate.heard(True)
                 return self._out(503, said, res.getheader("Content-Type") or "application/json")
-            self.gate.heard(True)
+            self.gate.heard(not early)
             self.send_response(res.status)
             sized = res.getheader("Content-Length") is not None
             for k, v in res.getheaders():
