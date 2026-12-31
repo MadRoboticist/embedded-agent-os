@@ -2472,7 +2472,11 @@ class Trust(object):
         if self.since is None or self.since[1] != way:
             self.since = now, way
             self._begin()
-        if now - self.since[0] < self.AFTER_S:                   # the brake opens first, and pictures come late
+        if now - self.since[0] < self.AFTER_S:                   # the brake opens first, and pictures come late: nobody says yet that he stands
+            for who, m in said.items():
+                self.did[who] += (m or 0.0) * way
+                if self.did[who] >= self.SEEN_M:                 # but who sees him move does see it
+                    self.proven[who], self.alone[who] = True, 0.0
             return
         e = simulator.size("speed") * simulator.pace(w[2]) * abs(x) / 100.0 * dt
         k = math.exp(-e / self.FADE_M)
@@ -2483,8 +2487,9 @@ class Trust(object):
         sure = [who for who in self.did if self.heard[who] >= self.LEAST_M]
         moves = [who for who in self.did if self.did[who] >= max(self.SEEN_M, self.SHARE * self.heard[who])]        # that shows sooner
         stands = [who for who in sure if who not in moves]
-        # Also if none of them has seen him move since the start: his wheels may need more to get going than he believes
-        self.both = not moves and not rolls and ("laser" in stands and "depth" in stands or rolls is False and bool(stands))
+        # Also if none of them has seen him move since the start: his wheels may need more to get going than he believes. One alone isn't enough, not
+        # even when he doesn't shake: on a smooth floor he may roll slowly without that
+        self.both = not moves and not rolls and "laser" in stands and "depth" in stands
         for who in moves:
             self.proven[who], self.alone[who] = True, 0.0
         for who in stands:

@@ -66,13 +66,13 @@ class Proof(object):
         return self.proven[who] or self._all_stand(at, rolls)
 
     def _all_stand(self, at, rolls):
-        """Nobody sees him move, though he should have long ago, and he doesn't shake: then he does stand, also if none of them has shown yet that it
+        """Nobody sees him move, though he should have long ago, and he doesn't shake as he does on his wheels: then he does stand, also if none of them has shown yet that it
         can see him move, as after a start. One alone may be fooled, and the floor camera and the laser scanner by the same bare floor."""
         now = [k for k in self.did if k != "gyro" and at - self.said.get(k, -99.0) < 1.0]
         if rolls or any(at - t < 1.0 for t in self.moved.values()):
             return False
         stand = [k for k in now if self.want[k] >= self.least and self.did[k] < max(self.seen, self.share * self.want[k])]
-        return len(stand) == len(now) and len(stand) >= (1 if rolls is False else 2 if "depth" in stand else 3)
+        return len(stand) == len(now) and len(stand) >= (2 if "depth" in stand else 3)
 
     def begin(self):
         """He is told to move the other way, or after a rest: what was before says nothing about this."""

@@ -128,7 +128,7 @@ F, G = {"s": [13.95, 28.17, 76.48, 5.02, 10.14], "n": 144}, [[0.0, 0.0] for _ in
 old = {"slowest": simulator.SLOWEST, "fits": {"forward": F, "backward": F}, "off": {"wheels": [.2, .25], "cameras": [.06, .04]}, "compared": 1, "opens": .3, "gears": {"go": G, "turn": G}}
 
 
-def told(m, x, dial, n=50, seen=None):
+def told(m, x, dial, n=100, seen=None):          # 10 s: close to the least that moves him his brake takes long to open, see BRAKE.md
     return sum(m.step((x, 0, dial), seen, 0.1)[1] for _ in range(n))
 
 
@@ -154,7 +154,11 @@ def trusted(said, secs=6.0, rolls=False, t=None, start=0.0):
 one = {"laser": None, "depth": None, "cameras": 0.0}
 check("a camera that never saw him move can't say that he stands", not trusted(one).sees("cameras"))
 check("nor can the laser", not trusted(dict(one, laser=0.02)).sees("laser"))
-check("nor two of them", not trusted(dict(one, laser=0.0, depth=0.0)).sees("laser"))
+check("nor one alone when he doesn't shake: he may roll slowly on a smooth floor", not trusted(dict(one, cameras=None, laser=0.0)).sees("laser"))
+check("nor laser and depth camera while he shakes as he does on his wheels", not trusted(dict(one, laser=0.0, depth=0.0), rolls=True).sees("laser"))
+check("but both, and no shaking: his brake is still closed", trusted(dict(one, laser=0.0, depth=0.0)).sees("laser"))
+t = trusted(dict(one, laser=1.0), 1.0)
+check("who sees him move in the first second is believed at once", t.sees("laser"))
 t = trusted(dict(one, cameras=1.0))
 check("one that sees him move counts", t.sees("cameras"))
 check("and then it is believed that he is stuck", trusted(one, 2.0, t=t, start=6.0).sees("cameras"))
