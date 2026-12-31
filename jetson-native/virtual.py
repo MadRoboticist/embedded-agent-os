@@ -158,6 +158,29 @@ def _paper(w, h, color, seed, busy=1.0):
     return img
 
 
+def _concrete(w, h, color, seed):
+    """Bare concrete: clouds, small spots and a few cracks. floor_cam.py knows floor from things by photos of a real one, and takes a floor full of
+    patches in strong colors, like _paper(), for things everywhere. Then he wouldn't go anywhere."""
+    rnd = np.random.RandomState(seed)
+    w, h = max(8, int(round(w * PX))), max(8, int(round(h * PX)))
+    light = np.zeros((h, w), np.float32)
+    for size, how in ((3, 5.0), (12, 6.0), (60, 9.0), (250, 12.0)):
+        grain = rnd.uniform(-how, how, (h // size + 3, w // size + 3)).astype(np.float32)
+        light += cv2.resize(grain, ((w // size + 3) * size, (h // size + 3) * size), interpolation=cv2.INTER_CUBIC)[:h, :w]
+    for _ in range(int(w * h / PX ** 2 * 14)):              # stains, and what sticks to it
+        x, y, a = rnd.randint(0, w), rnd.randint(0, h), rnd.randint(1, 5)
+        cv2.ellipse(light, (x, y), (a, rnd.randint(1, 5)), rnd.randint(0, 180), 0, 360, float(rnd.uniform(-34, 18)), -1)
+    for _ in range(int(w * h / PX ** 2 / 6)):
+        p = np.array([rnd.uniform(0, w), rnd.uniform(0, h)])
+        way, line = rnd.uniform(0, 6.3), []
+        for _ in range(12):
+            line.append(p.astype(int))
+            way += rnd.normal(0, 0.4)
+            p = p + 18 * np.array([math.cos(way), math.sin(way)])
+        cv2.polylines(light, [np.array(line)], False, -28.0, 1)
+    return np.clip(np.array(color, np.float32) + light[..., None], 0, 255).astype(np.uint8)
+
+
 def _wall(w, seed):
     """A wall with pictures and a door on it."""
     img, rnd = _paper(w, CEILING, [(196, 206, 212), (205, 200, 188), (190, 208, 196), (200, 196, 210)][seed % 4], 100 + seed, 0.15), np.random.RandomState(50 + seed)
@@ -203,7 +226,7 @@ class Scene(object):
     def _make(self):
         x0, x1, y0, y1 = self.world.room
         w, l, up = x1 - x0, y1 - y0, CEILING
-        self.inside = [Side((x0, y1, 0), (w, 0, 0), (0, -l, 0), _paper(w, l, (118, 128, 136), 1, 1.6)),
+        self.inside = [Side((x0, y1, 0), (w, 0, 0), (0, -l, 0), _concrete(w, l, (142, 150, 154), 1)),
                        Side((x0, y0, up), (w, 0, 0), (0, l, 0), _paper(w, l, (215, 215, 215), 2, 0.1)),
                        Side((x0, y1, up), (w, 0, 0), (0, 0, -up), _wall(w, 0)), Side((x1, y1, up), (0, -l, 0), (0, 0, -up), _wall(l, 1)),
                        Side((x1, y0, up), (-w, 0, 0), (0, 0, -up), _wall(w, 2)), Side((x0, y0, up), (0, l, 0), (0, 0, -up), _wall(l, 3))]

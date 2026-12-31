@@ -412,7 +412,8 @@ HELP = [
         ["set your arm up speed to 50%", "Only up"],
         ["set your arm down speed to 30%", "Only down, where the weight of the arm helps"]]},
     {"title": "Making his map", "rows": [
-        ["look around", "Turns once around very slowly and takes photos for his map", ["map this room", "scan the garage", "turn around and take pictures", "do a full circle"]]]},
+        ["look around", "Turns once around very slowly and takes photos for his map", ["map this room", "scan the garage", "turn around and take pictures", "do a full circle"]],
+        ["explore", "Only in Sim so far: drives around by himself, wherever he hasn't looked yet, and takes photos for his map", ["explore the garage", "drive around and make a map", "map the whole room"]]]},
     {"title": "What is on his map", "note": "The Map tab shows it. What you tell him counts more than what he sees.", "rows": [
         ["what's around you", "Tells what is on his map", ["what is near you", "describe your surroundings", "what do you know about this room"]],
         ["where is the couch", "Tells where he believes it is", ["how far away is the couch"]],
@@ -629,6 +630,9 @@ _LETS = re.compile(r"^(?:%s[, ]+)?let's chat$" % _NAME)         # "let's" is not
 _CHAT_OFF = re.compile(r"^(?:(?:the )?(?:chat|conversation|conversational) mode (?:off|over)|(?:turn off|switch off|stop|end|exit|leave|quit) (?:the )?(?:chat|conversation|conversational) mode|(?:turn|switch) (?:the )?(?:chat|conversation|conversational) mode off)$")
 _SET_CREEP = re.compile(r"^(?:set|change|make) (?:your |the )?(?:(ultra)[- ]?)?creep(?:ing)?(?: (?:mode|speed))?((?: (?:for |when |to )?(?:the )?(?:turns?|turning|forwards?|backwards?|back))?) to (\d+) ?(?:%|percent)?(?: stick)?$")
 _CREEP = re.compile(r"^(?:find|learn|test|measure|check)(?: out)? (?:your|the) (?:ultra )?creep(?:ing)?(?: speeds?| modes?)?$|^learn (?:how )?to creep$|^(?:find|test)(?: out)? how slow(?:ly)? you can (?:turn|go)$")
+_EXPLORE = re.compile(r"^(?:go |start )?explor(?:e|ing)(?: (?:here|around|on your own|by yourself|(?:this|the|your) (?:place|room|area|garage|shop|house|surroundings)))*$"
+                      r"|^(?:drive|go|look) around (?:on your own|by yourself)(?: (?:and|to) (?:make|build|get) (?:a|the|your) map)?$|^(?:drive|go) around (?:and|to) (?:make|build|get) (?:a|the|your) map$"
+                      r"|^(?:map|scan) the (?:whole|entire) (?:place|room|area|garage|shop|house)(?: (?:on your own|by yourself))?$")
 _ONCE_AROUND = re.compile(r"^(?:take a )?(?:look|turn|spin|go)(?: all| once| slowly)*(?: the way)? around(?: slowly)?(?: here)? (?:and|to) (?:look|map|take (?:photos|pictures))(?: around)?(?: (?:it|this|here|(?:this|the) (?:place|room|spot|area|garage|shop)))?$"
                      r"|^(?:take a )?look (?:all )?around(?: you| yourself| here)?$|^(?:map|scan) (?:here|this|your surroundings|(?:this|the) (?:place|room|spot|area|garage|shop|house|yard))$"
                      r"|^(?:do|make|start) (?:a|the|your) (?:full |complete )?(?:circle|scan|look around)$"
@@ -662,7 +666,7 @@ def stop_first(text):
 
 def parse(text, custom=True):
     """Returns None for anything that is not a robot command, or a dict with "cmd":
-    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "creep" (find out how slowly he can turn), "creepset" (set such a speed by hand), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
+    "estop", "clear" (the E-stop), "halt", "resume", "take", "release", "around" (once around on the spot, for his map), "explore" (drive around by himself, for his map), "creep" (find out how slowly he can turn), "creepset" (set such a speed by hand), "speed" (with "to" 0..1, "dial" 0..14 or "by" steps), "plan" (with "steps"), "refuse" (with "why"),
     "chat" (talking without his name, with "on"), "music" (with "what": intro, find, list, any, next, pause, tell or volume), "power" (with "what": poweroff, reboot, restart, sleep or wake), or "ask" for a motion request in words only translate() might understand.
     """
     text = _clean(text)
@@ -719,6 +723,8 @@ def parse(text, custom=True):
                 "kind": "forward" if kind.startswith("forward") else "backward" if kind.startswith("back") else "turn" if kind else None}
     if _CREEP.match(core):
         return {"cmd": "creep"}
+    if _EXPLORE.match(core):
+        return {"cmd": "explore"}
     if _ONCE_AROUND.match(core):
         return {"cmd": "around"}
     steps = _plan(core)

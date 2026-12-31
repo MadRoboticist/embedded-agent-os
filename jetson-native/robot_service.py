@@ -163,6 +163,7 @@ class RobotService(object):
         self._enable = False       # web arm requested or active
         self._confirmed = False    # the Mega has granted that request
         self._token = None
+        self.halts = 0                  # how often somebody stopped him, see explore.py
         self._estop_since = None   # unconfirmed E-stop request
         self._clear_until = 0.0
         self._release_until = 0.0
@@ -797,6 +798,7 @@ class RobotService(object):
     def estop(self):
         """Latch E-stop. ok is True only once the Mega has confirmed it."""
         with self._lock:
+            self.halts += 1
             self._release("E-stop pressed")
             self._clear_until = 0.0
             self._estop_since = time.monotonic()
@@ -1076,6 +1078,7 @@ class RobotService(object):
     def halt(self, by_controls=False):
         """Stop the wheels and both arms. by_controls: a web button, which interrupts the agent."""
         with self._lock:
+            self.halts += 1
             if by_controls:
                 self._interrupt()
             self._motion = None

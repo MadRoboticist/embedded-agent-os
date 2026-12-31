@@ -166,6 +166,8 @@ The **Map** tab. Only a person begins, opens, joins and deletes maps. When a pla
 
 **Making one:** *New map*, then **Take photos all around**, or "Twisty, look around" (`around.py`). He needs control and room to turn. He turns once around in ultra creep without stopping, takes pictures with every camera, and puts the sharpest in every 8 degrees on the map. He ends when he sees again what he saw at first, when something is too close, or when he can't tell for 25 seconds whether he turns. Do it at a few places and drive him from one to the next: while anybody drives him with *Mapping* on, he keeps photos, too.
 
+**Exploring on his own** (`explore.py`, only in Sim so far): *Explore on his own* on the Map tab, or "Twisty, explore". He goes to wherever the floor that he has seen ends without a wall or a thing, turns once around with photos about every 3 m, and goes on until no such place is left. He drives there as to a tapped spot, with everything that `drive_to.py` does to keep him from running into things, and also counts floor that nobody has looked at as a wall. He goes no farther than 8 m (26 feet) from where he began, because a garage door may be open. Stop, the E-stop, "Twisty stop" or taking over ends all of it, and he never goes on by himself after that. On the real robot he refuses, until it has been confirmed there that he stops for things (`ON_ROBOT` in `explore.py`). He can't see a drop, such as stairs.
+
 **What it shows** (*What the map shows*):
 
 | | |
