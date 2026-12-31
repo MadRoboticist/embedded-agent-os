@@ -99,6 +99,8 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .you { background: #1d2a3a; margin-left: 18%; }
 .bot { background: #1a1f26; margin-right: 12%; }
 .meta { font-size: 12px; color: #9aa7b4; margin-top: 4px; }
+.corrected { font-size: 13px; color: #7ee2a8; margin-top: 6px; }
+.corrected .small { color: #9aa7b4; margin-top: 2px; }
 .fb { display: flex; gap: 6px; margin-top: 6px; }
 .small { font-size: 12px; color: #8b98a5; }
 .modelsel { flex-wrap: wrap; gap: 4px 6px; margin-top: 0; }
@@ -2272,7 +2274,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
     message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });
-      noteConv(res);
+      if (!res.in_place) noteConv(res);         // else the chat is drawn again, with the right answer in it
       if (!res.ok) {
         note.className = 'small fixerr';
         note.innerText = (res.error || 'Fix failed') + (res.raw ? (' Reply preview: ' + res.raw) : '');
@@ -2288,6 +2290,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
       chatDone();
       if (mode === 'output') {
         note.innerText = 'Kept as one lesson' + (res.reused ? '. It was on his SSD already, nothing was sent.' : '.') + (res.training ? ' ' + res.training : '');
+        if (res.in_place) { if (res.overlays && res.overlays.length) renderOverlays(res.overlays); refresh(); return; }
         var m = addMsg('bot', res.reply || ''), meta = document.createElement('div');
         m.className += ' fixmsg'; meta.className = 'meta';
         meta.innerText = (modelMeta(res) || label) + ' | index ' + (res.index || '-');
@@ -3964,7 +3967,9 @@ function renderConversation(conv) {
       attachMine(addMsg('you', m.content || ''), m, conv.id);
       return;
     }
-    var div = addMsg('bot', m.content || '');
+    if (m.in_place) return;             // it stands in the place of the wrong answer
+    var div = addMsg('bot', m.corrected || m.content || '');
+    if (m.corrected) correctedBy(div, m, {prompt: lastUser, response: m.content || '', index: m.index || '', message_id: m.id, conversation_id: conv.id});
     if (m.kind === 'fix') div.className += ' fixmsg';
     var meta = document.createElement('div');
     meta.className = 'meta';
@@ -3983,13 +3988,13 @@ function renderConversation(conv) {
       fn.innerText = m.fix_note;
       div.appendChild(fn);
     }
-    if ((m.kind !== 'fix' || m.content) && !m.no_answer && !m.face_img && !m.face_name) {
+    if ((m.kind !== 'fix' || m.content) && !m.corrected && !m.no_answer && !m.face_img && !m.face_name) {
       var item = {prompt: lastUser, response: m.content || '', index: m.index || '',
                   message_id: m.id, conversation_id: conv.id};
       attachFeedback(div, item);
       applyRating(div, m.rating, item);
     }
-    if (m.fix_note && m.kind !== 'fix') {
+    if (m.fix_note && m.kind !== 'fix' && !m.corrected) {
       var note = document.createElement('div');
       note.className = 'meta fixnote';
       note.innerText = m.fix_note;
@@ -4001,6 +4006,15 @@ function renderConversation(conv) {
   convVersion = conv.version;
   var btn = document.getElementById('chatsBtn');
   if (btn && conv.title) btn.title = 'Current chat: ' + conv.title;
+}
+// Under a corrected answer: who put it right, what he said first, and a way to change it once more.
+function correctedBy(div, m, item) {
+  var d = document.createElement('div'), b = document.createElement('button'), was = document.createElement('div');
+  d.className = 'corrected'; d.innerText = 'Corrected by ' + (m.corrected_by || 'you');
+  was.className = 'small'; was.style.overflowWrap = 'anywhere'; was.innerText = 'He said: \u201c' + (m.content || '') + '\u201d';
+  b.type = 'button'; b.className = 'mini'; b.innerText = 'Change'; b.style.marginLeft = '8px';
+  b.onclick = function() { b.disabled = true; var row = rightAnswer(item, null); div.appendChild(row); row.firstChild.value = m.corrected; row.firstChild.focus(); };
+  d.appendChild(b); d.appendChild(was); div.appendChild(d);
 }
 function applyRating(div, rating, item) {
   if (!div || !div._fb || !rating) return;

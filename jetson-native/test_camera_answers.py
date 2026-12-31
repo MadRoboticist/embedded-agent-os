@@ -47,7 +47,7 @@ ask("what color is it?")
 check("a follow-up gets the exchange before it", len(SENT[-1]) == 4)
 check("drawing keeps its examples", "draw_box(1, 2, 3, 4)" in ask("draw a box around the cup", "vision_overlay"))
 ask("tell me a joke", "general", False)
-check("ordinary chat keeps its history", len(SENT[-1]) > 100, len(SENT[-1]))
+check("ordinary chat gets the last two exchanges", 5 <= len(SENT[-1]) <= 6 + 6, len(SENT[-1]))
 
 
 class Vision(object):
