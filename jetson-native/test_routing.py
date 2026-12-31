@@ -14,6 +14,7 @@ import agent_router
 import exam
 import experts
 import lora_trainer
+import robot_language
 import training_sets
 import weight_index
 
@@ -52,6 +53,19 @@ check("untrained: the word rules choose, and the model isn't asked", not asked a
 for q in ("tell me about welding torches", "what do cats like to eat", "bring me a drink", "do you like pizza"):
     go(q)
 check("no message makes an index", [e["id"] for e in weight_index.list_indices()] == before)
+for q, says in (("Whatever you do, do not run into that motorcycle", None), ("Ok Im outta here lol", "OK, see you later!"), ("hey", "Hello! Good to see you."), ("see you later", "Bye! See you soon."),
+                ("thanks buddy", "You're welcome!"), ("we beat them again last night haha", None), ("my sister got a new job", None)):
+    d = go(q)
+    check("small talk: " + q, d["index"] == "small_talk" and not d["use_vision"] and training_sets.small_answer(q) == says, (d, training_sets.small_answer(q)))
+    check("which never moves him", robot_language.parse(q) is None)
+for q in ("my knee hurts when I walk", "I want to know the capital of Japan", "I need help with my math", "I am having chest pain", "capital of France", "weather tomorrow", "who are you", "what can you do",
+          "you should turn left", "drive forward", "don't stop", "play some music", "that motorcycle, what color is it", "is there a motorcycle in front of you", "remember that my name is Dave", "this is a red cup"):
+    check("not small talk: " + q, go(q)["index"] != "small_talk" and training_sets.small_answer(q) is None, go(q))
+check("nor any question of the exam", not [q for q, a in questions if a != "small_talk" and go(q)["index"] == "small_talk"])
+weight_index.record_example("small_talk", {"type": "correction", "prompt": "Ok Im outta here lol", "response": "OK, see you later!", "correction": "Drive safe!"})
+check("a correction counts at once", training_sets.small_answer("ok im outta here lol") == "Drive safe!")
+training_sets.install()
+check("and stays", training_sets.small_answer("ok im outta here lol") == "Drive safe!" and weight_index.is_protected_index(weight_index.get_index("small_talk")))
 check("a point is not always for drawing", go("what is the boiling point of water")["index"] == "general" and go("point at the cup")["index"] == "vision_overlay")
 
 lora = lora_trainer.lora_path_for("router")

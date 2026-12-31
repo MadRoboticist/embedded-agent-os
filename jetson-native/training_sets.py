@@ -2,7 +2,7 @@
 
 training_sets_data/about_twisty.json holds [[questions], answer] pairs. They go into the index
 about_twisty. A question that matches one is answered from it at once; one that is only close goes
-to the model with the closest pairs as examples.
+to the model with the closest pairs as examples. small_talk.json is the same for the index small_talk.
 """
 import json
 import math
@@ -15,13 +15,16 @@ import weight_index
 ABOUT = "about_twisty"
 ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
 ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
-VERSION = 2          # raise it when the file changes
+VERSION = 3          # raise it when the file or router.json changes
+SMALL = "small_talk"
+SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
+SMALL_VERSION = 1
 SOURCE = "starter_set"
 KNOWN, NEARLY, ROUTE, LIKE = 0.9, 0.7, 0.62, 0.35
 _YOU = re.compile(r"\byou(?:r|rs|rself|'re)?\b")
 _FILL = set("should would could will i me now right then there exactly actually kind sort of".split())
 
-_SAME = {"whats": "what is", "what's": "what is", "who's": "who is", "how's": "how is", "you're": "you are", "e-stop": "estop", "emergency stop": "estop",
+_SAME = {"i'm": "i am", "im": "i am", "that's": "that is", "whats": "what is", "what's": "what is", "who's": "who is", "how's": "how is", "you're": "you are", "e-stop": "estop", "emergency stop": "estop",
          "can't": "can not", "don't": "do not", "won't": "will not", "doesn't": "does not", "jetson": "computer", "tx1": "computer",
          "wheel base": "wheelbase", "controller": "controller", "quick": "fast", "quickly": "fast", "colour": "color"}
 _SKIP = set("a an the please twisty hey ok okay so well just really currently".split())
@@ -90,6 +93,25 @@ def similar(index_id, text, limit=3, least=LIKE):
     return out[-limit:]
 
 
+def small_answer(text):
+    """His answer to small talk that he knows, or None. What a person corrected counts at once."""
+    low = " ".join((text or "").lower().replace("\u2019", "'").split())
+    bare = " ".join(re.sub(r"\b(?:lol|lmao|rofl|(?:ha){2,}h?|buddy|man|dude|my friend)\b", " ", low).split())
+    if not words(bare):                     # only words that say nothing in a longer sentence
+        bare = low if words(low) else "hello" if re.search(r"\bhey\b", low) else "all right" if re.search(r"\bok(?:ay)?\b", low) else ""
+    best = (similar(SMALL, low, 1, KNOWN) or similar(SMALL, bare, 1, KNOWN)) if bare else None
+    return best[0][1] if best else None
+
+
+def known_index(text):
+    """(index, answer) if an answer is known without the model, else (None, None)."""
+    for i, answer in ((ABOUT, known_answer), (SMALL, small_answer)):
+        a = answer(text)
+        if a:
+            return i, a
+    return None, None
+
+
 def known_answer(text):
     """His answer to a question about himself, or None."""
     best = similar(ABOUT, text, 1, KNOWN)
@@ -102,10 +124,26 @@ def about_question(text):
     return bool(similar(ABOUT, text, 1, ROUTE))
 
 
+def _install_small_talk():
+    """Its first lessons. What a person taught him there stays."""
+    with weight_index._LOCK:
+        data = weight_index._read()
+        if (data.get("starter_sets") or {}).get(SMALL) == SMALL_VERSION:
+            return
+        with open(SMALL_FILE, encoding="utf-8") as f:
+            rows = json.load(f)
+        keep = [r for r in weight_index.load_examples(SMALL, excluded=True) if r.get("source") != SOURCE]
+        weight_index.rewrite_examples(SMALL, [{"type": "fix_model_example", "source": SOURCE, "prompt": q, "ideal_reply": a} for qs, a in rows for q in qs] + keep)
+        data = weight_index._read()
+        data.setdefault("starter_sets", {})[SMALL] = SMALL_VERSION
+        weight_index._write(data)
+
+
 def install():
     """Add or refresh about_twisty and the routes everyone agrees on. If the operator deleted the index it stays deleted."""
     import agent_router
     weight_index.ensure_index()
+    _install_small_talk()
     with weight_index._LOCK:
         data = weight_index._read()
         had = (data.get("starter_sets") or {}).get(ABOUT)

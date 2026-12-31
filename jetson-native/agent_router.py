@@ -1673,6 +1673,28 @@ _DRAW_RE = re.compile(r"\b(?:draw|highlight|outline|overlays?|bounding box(?:es)
 _INSPECT = ["inspect", "inspection", "pcb"]
 
 
+# Somebody says something, rather than asks or tells him to do something: "I'm outta here", "you are so funny", "whatever you do, don't ..."
+_REMARK_RE = re.compile(r"^(?:(?:oh|ok|okay|well|so|wow|hey|yeah|yes|no|man|dude|and|but|just|please|twisty|haha|lol)\W+)*"
+                        r"(?:i|im|ive|ill|you|youre|we|were|he|she|they|theyre|its|it|that was|thats|my|your|whatever|dont|do not|be|watch out|look out|have a|"
+                        r"good (?:morning|afternoon|evening|night|job|work|luck|boy|robot)|see you|see ya|nice|happy|merry|thanks|thank you|bye|goodbye|hello|hi|what a|sorry|congratulations)\b")
+_LAUGH_RE = re.compile(r"\b(?:lol|lmao|rofl|(?:ha){2,}h?)\W*$")
+_ASKS_RE = re.compile(r"\?|\b(?:who|what(?! a\b)|when|where|why|how|which|whether|tell|explain|need|want|wonder|wondering|question|help|give|show|find|look for|write|spell|translate|"
+                      r"calculate|recommend|suggest|remember|learn|means?|called|like you to|should|can you|could you|would you|will you|do you|are you|is it|hurts?|sick|pain|bleeding|emergency|fire|smoke)\b")
+
+
+def is_small_talk(text):
+    """Certain small talk: he has a lesson that is as good as the same."""
+    return training_sets.small_answer(text) is not None
+
+
+def is_remark(text):
+    """Whether this says something in passing. Only where nothing else fits: a question, a wish or a complaint is none."""
+    low = " ".join((text or "").lower().replace("\u2019", "").replace("'", "").split())
+    if not low or len(low.split()) > 16 or _ASKS_RE.search(low):
+        return False
+    return bool(_REMARK_RE.match(low) or _LAUGH_RE.search(low))
+
+
 def taught(text, mine=None):
     """The index that a person made and said this very sentence belongs to, whatever the words look like. Or None."""
     mine = [e for e in weight_index.list_indices() if e.get("by_hand")] if mine is None else mine
@@ -1710,6 +1732,9 @@ def decide(text, decision, previous=None):
     e = taught(text, mine)
     if e:
         return to(e["id"], "camera" in (e.get("tools") or []) or kw["use_vision"], "taught")
+    small = training_sets.SMALL in ids
+    if small and is_small_talk(text):
+        return to(training_sets.SMALL, False, "keywords")
     if "vision_overlay" in ids and (_DRAW_RE.search(text or "") or kw["index"] == "vision_overlay" and not chosen):
         return to("vision_overlay", True, "keywords")
     # What he knows about himself.
@@ -1735,7 +1760,10 @@ def decide(text, decision, previous=None):
 
     # A topic of his, or one that a person made
     others = [e for e in entries if e.get("id") not in weight_index.PROTECTED_INDICES and e.get("id") != about]
+    remark = small and kw["index"] == general and is_remark(text)
     topic, score = _best_existing(words, others)
+    if remark and (topic is None or score < 0.5):
+        return to(training_sets.SMALL, False, "keywords")
     if topic is None or score < 0.5:            # the one that was chosen, if the words agree a little
         topic = next((e for e in others if e["id"] == decision.get("index") and _similarity(words, e) > 0), None)
     if topic is not None:
