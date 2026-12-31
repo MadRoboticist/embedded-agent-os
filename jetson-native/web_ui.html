@@ -625,7 +625,7 @@ body.help-open .wrap { display: none; }
 <div id="reviewList"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button></div>
 </div></details>
-<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it.">?</button><span class="sum"></span></summary><div class="in">
+<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it. The topic is where the answer goes, and where he looks for it when you say this again. The one that fits best is picked already.">?</button><span class="sum"></span></summary><div class="in">
 <div id="lessonsBad"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="lessonsBadClear" style="display:none;" onclick="lessonsBadClear()">Clear, no answers</button></div>
 </div></details>
@@ -2196,6 +2196,10 @@ function rightAnswer(item, done) {
   row.appendChild(box); row.appendChild(save); row.appendChild(where); row.appendChild(say);
   return row;
 }
+// The topics of a bad answer are asked for when it comes into view, not for a whole long list at once.
+var badSeen = window.IntersectionObserver ? new IntersectionObserver(function(all) {
+  all.forEach(function(x) { if (x.isIntersecting) { badSeen.unobserve(x.target); x.target._topics(); } });
+}) : null;
 var lessonsSig = '';
 function lessonsLoad() {
   if (agentStopped || !trainingShown()) return;
@@ -2206,6 +2210,7 @@ function lessonsLoad() {
     lessonsSig = sig;
     p.indexes.forEach(function(x) { for (var k in all) all[k] += x[k]; });
     document.getElementById('lessonsSum').innerText = all.lessons ? all.lessons + ' lessons: he knows ' + all.known + ', ' + all.left + ' to practice' + (all.stopped ? ', ' + all.stopped + ' practiced often enough' : '') + '.' : 'No lessons yet. Rate his answers, or teach him the right ones.';
+    if (badSeen) badSeen.disconnect();
     box.innerHTML = bad.innerHTML = '';
     p.indexes.forEach(function(x) {
       var d = document.createElement('div');
@@ -2225,8 +2230,9 @@ function lessonsLoad() {
       var row = rightAnswer(b, function() { lessonsSig = ''; if (document.activeElement) document.activeElement.blur(); lessonsLoad(); });
       no.type = 'button'; no.className = 'mini'; no.innerText = 'Skip';
       no.onclick = function() { postJSON('/api/feedback', {type: 'forget', prompt: b.prompt, response: b.response}).then(function() { lessonsSig = ''; no.blur(); lessonsLoad(); }); };
-      row.insertBefore(no, row.lastChild);
+      row.insertBefore(no, row.children[2]);
       d.appendChild(t); d.appendChild(row); bad.appendChild(d);
+      if (badSeen) badSeen.observe(row); else row._topics();
     });
     listCut(bad, 3);
   }).catch(function() {});

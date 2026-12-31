@@ -141,6 +141,15 @@ weight_index.create_index("cat", description="x", auto_created=True)
 weight_index.record_example("cat", {"type": "correction", "prompt": "What is the capital of Cuba?", "response": "x", "correction": "Havana."})
 check("deleting all unused ones keeps their lessons, too", experts.tidy(["cat"])["ok"] and ("What is the capital of Cuba?", "Havana.") in right("general"))
 
+# ---- the list "Answers you rated Bad", with the three from topics he had made up
+OLD = ["No. Do NOT run lol", "Ok Im outta here lol", "Whatever you do, do not run into that motorcycle"]
+for q in OLD:
+    weight_index.record_example("general", {"type": "bad", "rating": "bad", "prompt": q, "response": "Run.", "bad_reply": "Run."})
+check("each has its best fit picked", [experts.topics(q, "run")["picked"] for q in OLD] == ["small_talk"] * 3, [experts.topics(q, "run")["picked"] for q in OLD])
+r = post("/api/feedback", type="correction", correction="Okay, I stay here.", prompt=OLD[0], response="Run.", index="run", topic="small_talk")
+check("taught from the list: it goes to that topic, and leaves the list", r["index"] == "small_talk" and OLD[0] not in [b["prompt"] for b in practice.bad_answers()]
+      and OLD[1] in [b["prompt"] for b in practice.bad_answers()], r)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("%d failed" % len(FAILS))
 sys.stdout.flush()
