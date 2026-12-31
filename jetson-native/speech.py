@@ -28,7 +28,7 @@ words and for the end of a sentence, and the better ear writes the sentence down
 Each bit of sound carries the time at which it was recorded. When the TX1 is busy the recognizer runs late, and by the
 clock alone he would take his own words for somebody else's. A stop is listened for beside that and never waits for it.
 
-Audio is never saved. Sentences meant for the robot are logged in speech_log.jsonl with their
+Audio is never saved. Somebody can listen in on the page (listen_in.py). Sentences meant for the robot are logged in speech_log.jsonl with their
 corrections and grades, and corrections a person asked to remember are applied from then on. What he heard, also what was not
 for him, and what he did with it is in the voice log (voice_log.py). While he sleeps nothing is kept.
 Install: bash jetson-native/setup_speech.sh

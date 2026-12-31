@@ -25,6 +25,11 @@ body { margin: 0; background: #0d0f12; color: #e8e8e8; font-family: -apple-syste
 #viewPick button { padding: 6px 12px; }
 #viewPick button[aria-pressed=true] { background: #2b5c8f; border-color: #6ea8e0; }
 #viewBig { position: absolute; right: 6px; bottom: 6px; z-index: 5; padding: 6px 10px; }
+/* Listening through his microphone */
+#earBtn { position: absolute; left: 6px; bottom: 6px; z-index: 5; padding: 6px 10px; line-height: 1.3; background: rgba(18,22,27,.82); }
+#earBtn.on { background: #1a7f37; border-color: #56d364; }
+#earBtn.wait { background: #6b5316; border-color: #d2a72c; }
+#earSay { display: none; position: absolute; left: 6px; bottom: 46px; z-index: 6; max-width: 240px; padding: 5px 9px; border-radius: 8px; font-size: 13px; line-height: 1.3; color: #fff; background: rgba(18,22,27,.92); border: 1px solid #d2a72c; pointer-events: none; }
 #marksOff { position: absolute; right: 6px; top: 6px; z-index: 4; }
 .video.map #marksOff { display: none !important; }
 #simBadge { display: none; position: absolute; left: 0; right: 0; bottom: 42px; z-index: 4; text-align: center; font-size: 13px; font-weight: 600; color: #ffd23f; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; }
@@ -409,6 +414,8 @@ body.driving #brakeLamp { left: 126px; }
   body.driving #view:not(.map) .video-stage { display: flex; align-items: center; justify-content: center; }
   body.driving #mapDriveBtn, body.driving .video.map #mapDriveBtn { left: 8px; top: 8px; }
   body.driving #viewPick { left: 196px; right: 240px; }
+  body.driving #earBtn { left: auto; right: 202px; bottom: 48px; }
+  body.driving #earSay { left: auto; right: 202px; bottom: 90px; }
   body.driving #viewBig { right: 202px; }
   body.driving #marksOff, body.driving #viewExpect { right: 202px; }
   body.driving #mapWay { bottom: 44px; }
@@ -418,7 +425,7 @@ body.driving #brakeLamp { left: 126px; }
   body.driving #mapDriveSpeed { right: 8px; width: 180px; bottom: 8px; }
   body.driving #mapDriveSpeed > div { display: inline-block; }
   body.driving #mapDriveArms { right: 8px; width: 180px; top: 6px; grid-template-columns: 1fr 1fr; }
-  body.driving #mapDriveSay { left: 200px; right: 200px; bottom: 44px; }
+  body.driving #mapDriveSay { left: 200px; right: 248px; bottom: 44px; }
   body.driving #view.map #mapDriveSay { left: calc(212px + 18%); }
   body.driving #mapDriveGet { left: 8px; width: 180px; top: 46px; }
 }
@@ -594,6 +601,8 @@ body.help-open .wrap { display: none; }
     <button class="mini" id="marksOff" style="display:none;" onclick="clearOverlay()">Clear marks</button>
     <span id="simBadge">Simulator</span>
     <button class="mini" id="viewBig" onclick="viewGrow()" aria-label="Full screen" title="Full screen, or back">&#x2922;</button>
+    <button class="mini" id="earBtn" onclick="earSwitch()" aria-pressed="false" aria-label="Listen through his microphone" title="Listen through his microphone">&#x1F507;</button>
+    <span id="earSay" role="status"></span>
     <div id="viewPick" role="group" aria-label="What is shown here"></div>
   </div>
   <div id="followCard"><img id="followImg" style="display:none" alt="What he sees, with a box around the one he follows" title="Larger or smaller" onclick="document.getElementById('followCard').classList.toggle('big')"><div><div id="followSay"></div><div class="small" id="followHow"></div></div><button class="mini bad" onclick="followDo({action: 'stop'})">Stop</button></div>
@@ -865,6 +874,7 @@ body.help-open .wrap { display: none; }
       <div id="speechRow" style="display:none">
         <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
         <div class="setrow" id="speechMicRow" style="display:none"><label for="speechMic">Listens with <button type="button" class="q" aria-label="What is this?" data-h="Talk to him and watch the bar and the words below to compare them. A chosen one that is unplugged is replaced by another until it is back">?</button></label><select id="speechMic" onchange="this.blur(); speechSet({mic: this.value})"></select></div>
+        <div class="setrow"><label for="earLoud">Hear what he hears <button type="button" class="q" aria-label="What is this?" data-h="Plays live what his microphone picks up, on this phone or PC, about a second late. The speaker sign at the bottom left of the picture does the same. The slider is how loud. In the same room use headphones, or he hears himself through you and it can howl. An iPhone must not be on silent. Nothing is recorded. Whoever can open this page can listen">?</button></label><input type="range" id="earLoud" min="1" max="20" value="5" style="width:90px;" aria-label="How loud" oninput="earLoudSet(this.value)"><button class="mini" id="earSet" onclick="earSwitch()">Listen in</button></div>
         <div class="setrow"><label for="speechWake">Wake word <button type="button" class="q" aria-label="What is this?" data-h="What he answers to">?</button></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
         <div class="setrow"><label for="speechTake">Control phrase <button type="button" class="q" aria-label="What is this?" data-h="Say it after the wake word to give him control of the base">?</button></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
         <div class="setrow"><label for="speechChat">Chat mode <button type="button" class="q" aria-label="What is this?" data-h="Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes">?</button></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
@@ -5755,6 +5765,76 @@ function speechPoll() {
     sum('voiceSum', 'listens: ' + (s.on ? s.chat ? 'chat mode' : 'on' : 'off'));
     document.getElementById('speechInfo').innerText = !s.on ? '' : s.note || (s.heard ? '\u201c' + s.heard + '\u201d' : s.mic);
   }).catch(function() {});
+}
+// Listening through his microphone, see listen_in.py. Each answer is a bit of sound, played right after the one before.
+var ear = null, EAR_HZ = 16000, earMu = null;
+try { document.getElementById('earLoud').value = localStorage.getItem('earLoud') || 5; } catch (e) {}
+function earLoudSet(v) {
+  if (ear) ear.gain.gain.value = +v;
+  try { localStorage.setItem('earLoud', v); } catch (e) {}
+}
+function earShow(say) {
+  var b = document.getElementById('earBtn'), s = document.getElementById('earSay');
+  b.className = 'mini' + (ear ? say ? ' wait' : ' on' : '');
+  b.innerHTML = ear ? '&#x1F50A;' : '&#x1F507;';
+  b.setAttribute('aria-pressed', ear ? 'true' : 'false');
+  s.innerText = say || ''; s.style.display = say ? 'block' : 'none';
+  document.getElementById('earSet').innerText = ear ? 'Stop listening' : 'Listen in';
+}
+function earSwitch() {
+  if (ear) { var old = ear; ear = null; old.quit.abort(); old.ctx.close(); earShow(); return; }
+  var Ctx = window.AudioContext || window.webkitAudioContext, ctx;
+  if (!Ctx) { alert('This browser can\u2019t play it.'); return; }
+  try { ctx = new Ctx({sampleRate: EAR_HZ}); } catch (e) { ctx = new Ctx(); }
+  // The room is quiet, and somebody next to him is loud: louder, but never beyond what the speaker can do
+  var gain = ctx.createGain(), limit = ctx.createDynamicsCompressor();
+  gain.gain.value = +document.getElementById('earLoud').value;
+  limit.threshold.value = -12; limit.knee.value = 6; limit.ratio.value = 20; limit.attack.value = 0.003; limit.release.value = 0.2;
+  gain.connect(limit); limit.connect(ctx.destination);
+  ear = {ctx: ctx, gain: gain, next: 0, lead: 0.2, after: '', quit: new AbortController()};
+  ctx.resume();
+  earShow('Connecting...');
+  earMore(ear);
+}
+function earMore(me) {
+  if (ear !== me) return;
+  if (agentStopped) { earSwitch(); return; }
+  var late = setTimeout(function() { if (ear === me) earShow('No answer from him. Trying again.'); }, 5000);
+  fetch('/api/ears?after=' + me.after, {cache: 'no-store', signal: me.quit.signal}).then(function(r) {
+    if ((r.headers.get('Content-Type') || '').indexOf('octet-stream') < 0) {
+      if (r.status === 401 || r.status === 403) throw {say: 'You can\u2019t listen in here.'};
+      return r.json().then(function(j) { throw {say: j.error, after: j.next}; });
+    }
+    return r.arrayBuffer().then(function(a) {
+      if (ear !== me) return;
+      me.after = r.headers.get('X-Next');
+      earPlay(me, new Uint8Array(a));
+      earShow(me.ctx.state === 'running' ? '' : 'Tap the speaker sign twice to hear him.');
+      earMore(me);
+    });
+  }).catch(function(e) {
+    if (ear !== me) return;
+    if (e.after != null) me.after = e.after;
+    earShow(e.say || 'No answer from him. Trying again.');
+    setTimeout(function() { earMore(me); }, 1000);
+  }).then(function() { clearTimeout(late); });
+}
+function earPlay(me, mu) {
+  if (!earMu) {
+    earMu = new Float32Array(256);
+    for (var i = 0; i < 256; i++) { var v = ~i & 255, x = (((v & 15) << 3) + 132 << (v >> 4 & 7)) - 132; earMu[i] = (v & 128 ? -x : x) / 32768; }
+  }
+  if (mu.length > EAR_HZ * 1.5) mu = mu.subarray(mu.length - EAR_HZ);      // the connection was held up: what is old is left out
+  var now = me.ctx.currentTime, ahead = me.next - now;
+  if (ahead > 1.5) return;
+  if (ahead < 0) {              // it ran dry: keep more in hand
+    if (me.next) me.lead = Math.min(1, me.lead + 0.1);
+    me.next = now + me.lead;
+  }
+  var buf = me.ctx.createBuffer(1, mu.length, EAR_HZ), out = buf.getChannelData(0), src = me.ctx.createBufferSource();
+  for (var k = 0; k < mu.length; k++) out[k] = earMu[mu[k]];
+  src.buffer = buf; src.connect(me.gain); src.start(me.next);
+  me.next += mu.length / EAR_HZ;
 }
 // The log of what he heard, see voice_log.py
 var heard = null, heardSig = '';

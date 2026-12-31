@@ -98,6 +98,7 @@ import wifi
 import faces
 import gyro
 import lidar
+import listen_in
 import sensors
 import alive
 import planner
@@ -453,6 +454,9 @@ class Handler(BaseHTTPRequestHandler):
             lis = speech.LISTENER
             self._json({"wake": lis.wake if lis else speech.WAKE, "mic": lis.mic if lis else None, "take": robot_language.TAKE[0], "help": robot_language.HELP,
                         "custom": [{"say": k, "do": v} for k, v in sorted(robot_language.CUSTOM.items())]})
+            return
+        if path == "/api/ears":
+            self._ears()
             return
         if path == "/api/speech/status":
             self._json(dict(speech.LISTENER.status() if speech.LISTENER else {"on": False, "mic": None}, voice=voice.VOICE.state() if voice.VOICE else None))
@@ -839,6 +843,21 @@ class Handler(BaseHTTPRequestHandler):
         if data.get("why") == "swipe":
             svc.note("the phone took the touch away while the stick was held, so he stops")
         return svc.halt(by_controls=True)
+
+    def _ears(self):
+        """What his microphone hears, bit by bit, see listen_in.py."""
+        after = parse_qs(urlparse(self.path).query).get("after", [""])[0]
+        sound, new = listen_in.EARS.get(int(after) if after.isdigit() and len(after) < 12 else -1)
+        if not sound:
+            self._json({"ok": False, "error": listen_in.why(), "next": new})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(sound)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Next", str(new))
+        self.end_headers()
+        self.wfile.write(sound)
 
     def _stick_line(self):
         """What a person holds on the page, see stick_line.py."""
