@@ -1081,6 +1081,8 @@ class Handler(BaseHTTPRequestHandler):
         started, turn = time.monotonic(), chat_turns.current()
         typed = str(data.get("message") or data.get("text") or "")
         text = data.get("say") or typed
+        if re.search(r"\berror message\b", text, re.I):       # TEMPORARY, only on this branch: remove before the merge
+            raise RuntimeError("a test: he was asked to fail")
         ask = bool(data.get("ask_grok"))
         ask_claude = bool(data.get("ask_claude"))
         ask_api = bool(data.get("ask_api"))
