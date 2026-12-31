@@ -200,6 +200,26 @@ if __name__ == "__main__":
         done = wait(lambda: d.state == "", 80)
         check("and back", done and off(0.0, 0.4) < 0.25, "%s %.2f %.2f, he thinks %.2f %.2f" % (d.note, WORLD.x, WORLD.y, p["x"], p["y"]))
 
+    if part in ("", "map"):
+        # What stands on all of his map takes longer than the whole drive. On the robot, with 330 photos, his look around waited for it and he never got anywhere
+        wait(lambda: d.state == "", 5)
+        at = WORLD.x, WORLD.y
+        spot = stitch.add(m._pose(), (0.0, 0.9 if WORLD.y < 0.8 else -0.9, 0.0))
+        ask(do="plan", x=spot[0], y=spot[1])
+        real, asked, over = m.solid_things, [], threading.Event()
+        m.solid_things = lambda: asked.append(1) or over.wait(60) and [] or real()
+        ask(do="go")
+        ages, end = [], time.monotonic() + 30
+        while d.state and time.monotonic() < end:
+            if d._seen:
+                ages.append(time.monotonic() - d._seen["at"])
+            time.sleep(0.05)
+        check("his map isn't worked out before he is there: he goes all the same", len(asked) == 1 and "Done" in d.note and math.hypot(WORLD.x - at[0], WORLD.y - at[1]) > 0.6, (asked, d.note))
+        check("and what he sees around him is never old", ages and max(ages) < 1.5, max(ages or [99]))
+        m.solid_things = real
+        over.set()
+        time.sleep(1.0)
+
     if part in ("", "slow"):
         # Each picture takes 0.9 s, as on his busy TX1. That made him steer every other second only, and his brake never opened
         import eyes

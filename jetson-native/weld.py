@@ -155,7 +155,7 @@ def chosen(st, spot, had=()):
     ahead = any(stitch.which(v) == stitch.UP for v in st.views)
     out = collections.OrderedDict()
     for v in sorted(st.views, key=lambda v: v.n not in had):
-        if ahead and stitch.which(v) is False or len(v.at) < stitch.PLENTY:
+        if ahead and stitch.which(v) is False or len(v.at) < stitch.PLENTY or v.n not in spot:       # it has only just come
             continue
         mine = out.setdefault((spot[v.n], stitch.which(v)), [])
         near = next((k for k, o in enumerate(mine) if abs(stitch.turned(o.pose[2] - v.pose[2])) < APART_H), None)
