@@ -11,6 +11,8 @@ right at the front of his basket, the lowest such part tells how much room he ha
   - hard edges between sunlight and shadow are sometimes taken for a thing
   - what is seen goes to near.py, seen twice or it doesn't count, and is remembered there where the picture ends
   - something at the lower edge of the picture is at his basket, wherever the camera's angle would put it: he doesn't go on toward it
+  - the judging is done in a program of its own (apart.py). Between the other threads of this one 6 ms of it took 1.7 s, and he stood there without a
+    fresh picture of the floor. Until that program is there, or if it ends, it is done here, slowly
   - a picture that is too dark tells nothing. drive_to.py doesn't drive forward without a fresh one
 Only for a camera that looks down at the floor. Python 3.6. Needs numpy and OpenCV. Test: test_floor_cam.py
 """
@@ -25,6 +27,7 @@ try:
 except ImportError:
     cv2 = np = None
 
+import apart
 import simulator
 import stitch
 
@@ -38,12 +41,14 @@ FAR_M = 2.5                     # from his front. Farther away a part of the pic
 LINE_M = 0.6                    # the picture begins so close to his front, or its lower edge says nothing about that
 AT_LINE = 0.19                  # so far ahead of his front counts what is at the lower edge: closer than he goes to anything
 FAST_S, SLOW_S = 0.2, 1.0       # from one look to the next: while he drives, while he stands
+REST_S = 0.05                   # and at least so long a rest between two
+MOST_S = 3.0                    # longer than this the other program isn't waited for
 MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "floor_cam.npz")
 
 
 def features(img):
     """rows x columns x n: for each part of a color picture, its colors, how much they change, how strong its edges are and whether they run one way."""
-    lab = cv2.cvtColor(cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab = cv2.cvtColor(img if img.shape[:2] == (H, W) else cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB).astype(np.float32)
     lab[..., 1:] -= 128
     log = np.log(lab[..., 0] + 12.0) * 40
     gx, gy = cv2.Sobel(log, cv2.CV_32F, 1, 0, scale=0.25), cv2.Sobel(log, cv2.CV_32F, 0, 1, scale=0.25)
@@ -83,16 +88,29 @@ class Judge(object):
 
     def __init__(self, path=MODEL):
         self.trees, self._sits, self._at = Trees(path), None, None
+        self.apart = None                       # apart.Apart: works out the parts where nothing holds it up
 
     def parts(self, img, stuck=None):
         """rows x columns: which parts of the picture are no floor. None: nobody can tell by this picture. stuck: parts that show himself, see eyes.py."""
+        img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
+        if stuck is not None:
+            stuck = cv2.resize((stuck > 6).astype(np.uint8), (W // PART, H // PART), interpolation=cv2.INTER_NEAREST)
+        if self.apart is not None:
+            try:
+                return self.apart.ask("floor", img, stuck, most_s=MOST_S)
+            except apart.Gone:
+                pass
+        return self.judged(img, stuck)
+
+    def judged(self, img, stuck=None):
+        """The same, here and now, for a picture of W x H and one number for each part."""
         f = features(img)
         small = cv2.resize(img, (16, 12), interpolation=cv2.INTER_AREA).astype(float)
         if small.mean() < DARK or small.std() < FLAT and not 40 < small.mean() < 215:
             return None
         share = self.trees(f.reshape(-1, f.shape[-1])).reshape(f.shape[:2])
         if stuck is not None:
-            share[cv2.resize((stuck > 6).astype(np.uint8), share.shape[::-1], interpolation=cv2.INTER_NEAREST) > 0] = 0
+            share[stuck > 0] = 0
         odd, maybe, piece = (share > SURE).astype(np.uint8), (share > MAYBE).astype(np.uint8), np.ones((WHOLE, WHOLE), np.uint8)
         # One alone is a leaf or noise
         sure = (odd > 0) & (cv2.filter2D(odd, -1, np.ones((3, 3), np.float32), borderType=cv2.BORDER_REPLICATE) >= 4)
@@ -162,6 +180,10 @@ class FloorCam(object):
 
     def stop(self):
         self._quit.set()
+        other = self.judge and self.judge.apart
+        if other:
+            self.judge.apart = None
+            other.close()
 
     def _run(self):
         while not self._quit.wait(0.02):
@@ -171,9 +193,8 @@ class FloorCam(object):
             except Exception as e:
                 print("[floor camera] %r" % e)
                 self._quit.wait(1.0)
-            # At most a third of a core, however slow it is
-            took = self._clock() - began
-            self._quit.wait(max(2 * took, (FAST_S if self.busy() else SLOW_S) - took))
+            # A look that took long mostly waited for its turn. To rest longer after it would only make the next one later
+            self._quit.wait(max(REST_S, (FAST_S if self.busy() else SLOW_S) - (self._clock() - began)))
 
     def look(self):
         """One picture. True if it told something."""

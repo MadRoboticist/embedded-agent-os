@@ -185,7 +185,17 @@ def _lay_out(*args):
     return weld.lay(*args)
 
 
-JOBS = {"lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "lay_out": _lay_out}
+_judge = []
+
+
+def _floor(img, stuck):
+    import floor_cam
+    if not _judge:
+        _judge.append(floor_cam.Judge())
+    return _judge[0].judged(img, stuck)
+
+
+JOBS = {"floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "lay_out": _lay_out}
 
 
 def work():
