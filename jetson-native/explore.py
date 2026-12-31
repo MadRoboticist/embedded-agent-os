@@ -8,6 +8,7 @@ photographed all around, he turns once around there (around.py). When no edge is
 He keeps to these rules:
   - he drives only over floor that he has seen to be free. What nobody has looked at counts as a wall (fence()), for this and for every look on the way
   - he goes no farther than FAR_M from where he began. An open garage door would lead him out to the street
+  - without a floor camera (floor_cam.py) he doesn't begin: the scanner looks over low things
   - whatever stops him ends all of it: Stop, E-stop, "Twisty stop", somebody who takes over. He never goes on by himself after that
   - when he isn't sure where he is, or FAILS drives in a row didn't get there, he stops and says so
 How he drives, slows down and stops for things is drive_to.py's part, and just the same as on the way to a spot that somebody tapped.
@@ -44,6 +45,7 @@ TURNED_M, TURNED = 0.7, 9   # photos so close together that look in so many of 1
 AGAIN_M = 0.6               # what he has tried is not tried again so close to it
 TRIES = 3                   # and an edge not more often, wherever he looks at it from
 NEW_M2 = 1.5                # less than that is not worth another turn
+GREW_M2 = 0.5               # an edge that showed him less than that is not looked at again: gaps between things on a shelf have edges, too
 FAILS = 4
 LEG_S, MOST_S = 240.0, 3600.0
 TAKES_S = 20.0              # so long he waits for a photo where he has come to
@@ -269,6 +271,8 @@ class Explore(object):
             if turn.busy():
                 return "He is turning around for his map. Press Stop first, or wait until he is done."
             why = svc.why_blocked()
+            if not why and (w.floor_cam is None or not w.floor_cam.on()):       # what is lower than the beam of the laser scanner only that one sees well
+                why = "He needs a camera that looks down at the floor for this, or he would run into low things. See Cameras and sensors under Settings."
             if not why and not w.m["mapping"]:
                 why = "He may not add to this map now. Turn that on under His map first."
             if not why and w.stitch.views and not w.trusted():
@@ -394,7 +398,7 @@ class Explore(object):
     def _go(self, token):
         w, drive, turn = self.world(), self.drive(), self.turn()
         where, began, fails, tried, turned, legs = w.m["map"], self._clock(), 0, [], [], 0
-        missed, first, start = [], None, w._pose()
+        missed, first, start, had = [], None, w._pose(), None
         while True:
             self._stand(token)
             if w.m["map"] not in (where, None) and where is not None:
@@ -406,6 +410,10 @@ class Explore(object):
                 raise Ended("He stopped exploring after an hour. There may be more to see.")
             self.note = "Exploring: he works out where he hasn't looked yet."
             floor, views, pose = self._floor(self._begin([], None, start))
+            size = floor.known.sum() * CELL ** 2
+            if had is not None and size - had[0] < GREW_M2:
+                tried += [had[1]] * TRIES
+            had = None
             if views:
                 near = min(views, key=lambda v: math.hypot(v.pose[0] - start[0], v.pose[1] - start[1]))
                 if first is None:
@@ -428,10 +436,10 @@ class Explore(object):
             _, place, edge = goals[0]
             drive.fence = floor.fence()
             print("[explore] leg %d: from %.1f, %.1f to %.1f, %.1f, to see %.1f, %.1f | %d goals, %d photos, %d rounds, %.0f m2 seen" % (
-                (legs,) + pose[:2] + place + edge + (len(goals), len(views), len(done), floor.known.sum() * CELL ** 2)))
+                (legs,) + pose[:2] + place + edge + (len(goals), len(views), len(done), size)))
             tried.append((place, edge))
             if self._drive(token, place):
-                fails = 0
+                fails, had = 0, (size, (place, edge))
                 at = w._pose()
                 self.note = "Exploring: he looks at what is new here."
                 self._wait(token, lambda: any(math.hypot(v.pose[0] - at[0], v.pose[1] - at[1]) < 0.4 for v in list(w.stitch.views)) and w._clock() - w._still_since > 2.0, TAKES_S)

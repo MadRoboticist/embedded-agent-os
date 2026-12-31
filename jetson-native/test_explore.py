@@ -52,6 +52,7 @@ class Room(object):
         self.stitch = type("Stitch", (), {"lock": threading.RLock(), "views": [], "unplaced": lambda s: ()})()
         self.solid, self.goal, self.on_way, self.no_way, self._still_since, self.turning = self, None, None, lambda x, y: False, 0.0, False
         self.walls = explore.points(things)
+        self.floor_cam = type("FloorCam", (), {"on": lambda s: True})()
         self.look()
 
     # his map
@@ -252,6 +253,9 @@ check("he stops when he isn't sure where he is", not e.busy() and "isn't sure" i
 r = Room(ROOMS)
 r.lost = True
 check("and doesn't begin so", "isn't sure" in (tour(r)[2] or ""))
+r = Room(ROOMS)
+r.floor_cam = None
+check("nor without a floor camera", "floor" in (tour(r)[2] or "") and not r.log)
 r = Room(ROOMS)
 r.m["mapping"] = False
 check("nor when his map may not grow", "may not add" in (tour(r)[2] or ""))
