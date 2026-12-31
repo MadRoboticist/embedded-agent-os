@@ -198,8 +198,9 @@ def explain(text, repo=REPO):
         who = owner(repo) or pwd.getpwuid(os.geteuid())
         return "GitHub did not let %s in over SSH. Log in to the robot as %s and run once: cd %s && git pull" % (who.pw_name, who.pw_name, repo)
     if re.search(r"could not read Username|Authentication failed|Permission denied|terminal prompts disabled", text):
-        return "GitHub asked for a login, which can't be typed here. In a terminal run once: " \
-               "git config --global credential.helper store   then git pull, and log in."
+        m = re.search(r"([^/:]+/[^/]+?)(\.git)?/?$", git("remote", "get-url", "origin", repo=repo)[1])
+        return "This address of GitHub needs a login, and GitHub takes no passwords for that. If the robot has an SSH key, " \
+               "run once in a terminal: git -C %s remote set-url origin git@github.com:%s.git" % (repo, m.group(1) if m else "OWNER/NAME")
     if "would be overwritten" in text:
         return "Files changed on the robot are in the way. " + text[-300:]
     if "Not possible to fast-forward" in text or "diverg" in text:
@@ -320,6 +321,18 @@ def can_go(repo, now):
     return dict((n, h) for n, h in FINISHED.get(repo, {}).items() if n != now)
 
 
+def push_to(repo):
+    """Where to push: origin, then the same repository by way of the other one's address, if both belong to the same owner.
+    One can be public and fetched without a login, while the login for the private one is in its address."""
+    def parts(r):
+        m = re.match(r"(.*?)([^/:]+)/([^/]+?)(\.git)?/?$", git("remote", "get-url", "origin", repo=r)[1])
+        return m.groups() if m else None
+    own, other = parts(repo), parts(BASE if repo == REPO else REPO)
+    if not own or not other or own[1].lower() != other[1].lower():
+        return ["origin"]
+    return ["origin", "%s%s/%s%s" % (other[0], other[1], own[2], other[3] or "")]
+
+
 def delete_finished(chosen):
     """Delete branches on GitHub, after somebody said yes to exactly these. chosen: {"agent" or "base": {branch: its last commit}}
     Looks again first: one that changed since it was shown, or that isn't finished any more, stays."""
@@ -341,12 +354,20 @@ def delete_finished(chosen):
                 go = dict((n, h) for n, h in now.items() if want.get(n) == h)
                 stay += [n for n in want if n not in go and n in HEADS[repo]]
                 if go:
-                    ok, text = git("push", *["--force-with-lease=refs/heads/%s:%s" % e for e in go.items()] + ["origin"]
-                                   + [":refs/heads/" + n for n in go], timeout=120, repo=repo)
-                    if not list_branches(repo):
+                    left, text = list(go), ""
+                    for to in push_to(repo):
+                        ok, said = git("push", *["--force-with-lease=refs/heads/%s:%s" % (n, go[n]) for n in left] + [to]
+                                       + [":refs/heads/" + n for n in left], timeout=120, repo=repo)
+                        text = text or re.sub(r"//[^/@\s]+@", "//", said)       # an address can have a password in it
+                        if not list_branches(repo):
+                            left = None
+                            break
+                        left = [n for n in left if n in HEADS[repo]]
+                        if not left:
+                            break
+                    if left is None:
                         problems.append("GitHub can't be reached.")
                         continue
-                    left = [n for n in go if n in HEADS[repo]]
                     gone += ["%s (%s)" % (n, h[:9]) for n, h in go.items() if n not in left]
                     if left:
                         denied = re.search(r"error: 403|Permission to .* denied|read.only|Write access", text)
