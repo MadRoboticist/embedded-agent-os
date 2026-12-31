@@ -11,6 +11,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 TMP = tempfile.mkdtemp(prefix="tx1_router_policy_test_")
+os.environ["TRAIN_AFTER_USE"] = "0"          # test_pause_training.py tests that wait
 os.environ["AGENT_WEIGHTS_ROOT"] = TMP
 os.environ["AGENT_TEST_NO_EXIT"] = "1"
 os.environ["AGENT_SKIP_LLAMA_RESTART"] = "1"

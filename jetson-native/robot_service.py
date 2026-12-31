@@ -1033,12 +1033,19 @@ class RobotService(object):
             self.dial = robot_base.clamp_int(dial, 0, robot_base.MAX_DIAL)
             return {"ok": True, "dial": self.dial}
 
+    def driven_by_page(self):
+        """Whether a person moves the wheels or arms from the page now. The joystick and the Xbox need no TX1: the Mega does that."""
+        now = self.human_control()
+        return bool(now) and now["by"] == "web" and self._pushed(now)
+
+    @staticmethod
+    def _pushed(now):
+        return max(abs(now["x"]), abs(now["y"])) > 10 or max(abs(now["left"]), abs(now["right"])) > 0.16
+
     def others_moving(self):
         """"joy" or "xbox" if that moves the wheels or arms now, else None."""
         now = self.human_control()
-        if now and now["by"] in WHO and (max(abs(now["x"]), abs(now["y"])) > 10 or max(abs(now["left"]), abs(now["right"])) > 0.16):
-            return now["by"]
-        return None
+        return now["by"] if now and now["by"] in WHO and self._pushed(now) else None
 
     def stop_all(self, by_controls=False):
         """"Twisty stop" or the Stop button: whatever moves him must end. Only an E-stop ends what the
@@ -1117,7 +1124,7 @@ def start():
         return None
     if SERVICE is None:
         SERVICE = RobotService().start()
-        motion_priority.start(SERVICE.agent_moving)
+        motion_priority.start(SERVICE.agent_moving, SERVICE.driven_by_page)
     return SERVICE
 
 

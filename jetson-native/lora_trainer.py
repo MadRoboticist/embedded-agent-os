@@ -956,6 +956,7 @@ def new_job(index_id, kind, source=None):
             "priority_level": priority_level_for(kind),
             "source": None,
             "resumes": 0,
+            "seed": random.getrandbits(32),     # see dice()
             "provider": None,
             "loss_history": [],
             "sample_idx": None,
@@ -1012,7 +1013,7 @@ def job_status(job_id=None):
         out = dict(job)
         out["ok"] = True
         try:
-            end = out.get("finished_ts") or time.time()
+            end = out.get("finished_ts") or out.get("waiting_since") or time.time()
             out["elapsed_s"] = int(max(0, end - float(out.get("started_ts") or end)))
         except (TypeError, ValueError):
             out["elapsed_s"] = 0
@@ -1135,6 +1136,95 @@ def _pids_by_binary(binary_name):
 
 def _alive(pid):
     return _pid_alive(pid) and not _proc_state_dead(pid)
+
+
+# ---- a person pauses training, and lets it go on later
+# The process ends, so its memory and the processor are free, and with --state it goes on after its last finished step. The file keeps
+# him paused over a restart or an update.
+PAUSE_FILE = os.path.join(weight_index.INDEX_ROOT, "training_paused.json")
+_PAUSED = [None]                # when it began
+
+
+def _read_pause():
+    try:
+        with open(PAUSE_FILE) as f:
+            _PAUSED[0] = float(json.load(f)["at"])
+    except (OSError, IOError, ValueError, KeyError, TypeError):
+        _PAUSED[0] = None
+
+
+_read_pause()
+
+
+def paused():
+    return _PAUSED[0] is not None
+
+
+def waits():
+    """Whether training stands still: paused by a person, or because one uses him."""
+    return paused() or motion_priority.in_use()
+
+
+def working():
+    """Whether training needs the TX1 now or soon."""
+    return training_busy() and not waits()
+
+
+def _pause_words(job):
+    step, steps = (job or {}).get("step"), (job or {}).get("steps")
+    return "Paused. Tap Resume training and he goes on" + (" after step %s of %s." % (step, steps) if step and steps else ".")
+
+
+def pause_training():
+    """Nothing trains until resume_training(): not what runs, not what waits, and he learns nothing on his own either. The Idle learning
+    switch stays as it is."""
+    with TRAIN_LOCK:
+        if not paused():
+            _PAUSED[0] = time.time()
+        job = _RUNNING_JOB[0]
+        if job is not None:
+            job["message"] = _pause_words(job)
+    try:
+        with open(PAUSE_FILE + ".tmp", "w") as f:
+            json.dump({"at": _PAUSED[0]}, f)
+        os.replace(PAUSE_FILE + ".tmp", PAUSE_FILE)
+    except (OSError, IOError) as e:
+        print("[train] the pause will not survive a restart: %s" % e)
+    stop_for_motion()
+    save_queue()
+    try:
+        import trt_detector
+        trt_detector.apply_trt_policy(False, start=True)
+    except Exception:
+        pass
+    return {"ok": True, "paused": True}
+
+
+def resume_training():
+    """Also ends the wait after he was used."""
+    motion_priority.use_over()
+    try:
+        import trt_detector
+        trt_detector.reset_user_activity()      # else his own training would wait some minutes more
+    except Exception:
+        pass
+    with _SCHED_CV:
+        _PAUSED[0] = None
+        _SCHED_CV.notify_all()
+    _remove_file(PAUSE_FILE)
+    if queue_held():
+        resume_pending_queue()
+    return {"ok": True, "paused": False}
+
+
+def dice(job):
+    """Random numbers that are the same when this job starts again after a restart. Only with the same lessons the trainer goes on where it was."""
+    return random.Random((job or {}).get("seed"))
+
+
+def trains_now():
+    with _PROC_LOCK:
+        return any(p.poll() is None for p in _TRAINER_PROCS + _EMBED_PROCS)
 
 
 def stop_for_motion():
@@ -1277,6 +1367,12 @@ def cancel_active_training(reason="Training canceled", cancel_queued=False, wait
         if running is not None and running.get("state") in ("queued", "running"):
             targets.append(running)
             kill = True
+        elif paused() and any(j.get("was_running") for j in _order_locked()):
+            first = next(j for j in _order_locked() if j.get("was_running"))       # paused, and he was restarted since
+            targets.append(first)
+            for q in (_HIGH_Q, _MED_Q, _LOW_Q):
+                if first in q:
+                    q.remove(first)
         elif _QUEUE_HOLD[0]:
             # Nothing running because restored jobs are waiting for idle resume:
             # Cancel clears those waiting jobs.
@@ -1522,12 +1618,32 @@ def _remove_file(path):
         pass
 
 
+def _goes_on_later(job):
+    """Stopped, but not for good: he restarts, or something else goes first."""
+    return _SHUTDOWN_EVENT.is_set() or bool(job and job.get("pause_requested") and not job.get("cancel_requested"))
+
+
+def _old_runs():
+    """Forget how far runs were that nobody waits for any more."""
+    with TRAIN_LOCK:
+        mine = set("%x" % (j.get("seed") or 0) for j in _JOBS.values() if j.get("state") in ("queued", "running"))
+    for n in os.listdir(TRAIN_DIR):
+        m = re.match(r".+_([0-9a-f]+)_(?:state\.bin|new\.gguf)(?:\.tmp)?$", n)
+        if m and m.group(1) not in mine:
+            _remove_file(os.path.join(TRAIN_DIR, n))
+
+
 def wait_for_motion(job):
-    """Wait here while the robot is moving."""
-    if motion_priority.held():
+    """Wait here while the robot is moving, a person uses him, or one paused training."""
+    since = time.time()
+    if not (motion_priority.held() or waits()) or stop_requested(job):
+        return
+    while (motion_priority.held() or waits()) and not stop_requested(job):
         if job:
-            update_job(job, message=motion_priority.MESSAGE)
-        motion_priority.wait_until_clear(lambda: stop_requested(job))
+            update_job(job, waiting_since=since, message=_pause_words(job) if paused() else motion_priority.MESSAGE if motion_priority.held() else motion_priority.USE_MESSAGE)
+        time.sleep(0.1)
+    if job:
+        update_job(job, waiting_since=None, started_ts=float(job.get("started_ts") or since) + time.time() - since, message="Going on...")      # waiting is no work
 
 
 def frozen_flags(binary):
@@ -1691,6 +1807,8 @@ def _evaluate(index_id, samples, adapter, job=None):
                 if stop_requested(job):
                     _terminate_pids([proc.pid], 1.5, [proc])
                     break
+                if waits():                 # it was starting when that began
+                    stop_for_motion()
                 time.sleep(0.2)
             out = proc.stdout.read().decode("utf-8", "replace")
             untrack_process(proc, "trainer")
@@ -1801,9 +1919,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
             json.dump({"samples": aside}, f)
 
     init = None if trial or fresh else current_lora(index_id)
-    out_tmp = os.path.join(TRAIN_DIR, "%s_new.gguf" % index_id)
-    if os.path.exists(out_tmp):
-        os.remove(out_tmp)
+    run_name = os.path.join(TRAIN_DIR, "%s_%x" % (index_id, (job or {}).get("seed") or 0))
+    out_tmp, state = run_name + "_new.gguf", run_name + "_state.bin"
+    _old_runs()
+    if not os.path.exists(state):
+        _remove_file(out_tmp)       # else this is its last good one, see --aside
     progress = os.path.join(TRAIN_DIR, "%s_progress.json" % index_id)
     if os.path.exists(progress):
         os.remove(progress)
@@ -1851,8 +1971,6 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         cmd += ["--aside", aside_path, "--watch", str(max(1, int(math.ceil(len(samples) / float(eff_accum)))))]
     if not trial and _trainer_supports_flag(binary, "--enough"):
         cmd += ["--enough", str(experts.ENOUGH)]
-    state = os.path.join(TRAIN_DIR, "%s_state.bin" % index_id)
-    _remove_file(state)
     if _trainer_supports_flag(binary, "--state"):
         cmd += ["--state", state]
     else:
@@ -1887,6 +2005,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
                 if stop_requested(job):
                     _terminate_pids([proc.pid], 1.5, [proc])
                     break
+                if waits():                 # it was starting when that began
+                    stop_for_motion()
+                    continue
                 time.sleep(1.0)
                 try:
                     import trt_detector
@@ -1919,6 +2040,12 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
             if not stopped_for_motion(proc) or stop_requested(job):
                 break
             stopped_at = time.time()
+            if job:
+                try:                        # it is looked at once a second: the last step may be missing
+                    with open(progress) as f:
+                        record_progress(job, json.load(f), hp, len(samples), int(stopped_at - t_start))
+                except (OSError, IOError, ValueError):
+                    pass
             wait_for_motion(job)
             waited = time.time() - stopped_at
             t_start += waited          # keep the wait out of the step times
@@ -1926,6 +2053,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
             if stop_requested(job):
                 break
             print("[motion] training starts again")
+    if _goes_on_later(job):
+        return _canceled_result(index_id)       # with its state
     _remove_file(state)
     import study_log
     studied = study_log.ran(index_id, pairs, time.time() - t_start, trial=bool(trial), method={"lr": hp["lr"], "accum": eff_accum, "steps": hp["steps"], "lessons": len(samples), "why": reason})
@@ -2255,7 +2384,7 @@ def submit_job(index_id, kind, runner, source=None, fields=None):
                 _kill_training_procs()
         elif level == 0:
             _HIGH_Q.append(job)
-            if running is not None and running.get("priority_level", 2) != 0                     and running.get("state") == "running":
+            if running is not None and running.get("priority_level", 2) != 0                     and running.get("state") == "running" and not paused():       # else it waits for its turn
                 if running.get("kind") == "web_learn":
                     running["pause_requested"] = True
                     running["message"] = "Pausing for Fix model..."
@@ -2381,13 +2510,13 @@ def _scheduler_loop():
             while True:
                 if _SHUTDOWN_EVENT.is_set():
                     return
-                job = None if _QUEUE_HOLD[0] or motion_priority.held() else _next_job_locked()
+                job = None if _QUEUE_HOLD[0] or motion_priority.held() or waits() else _next_job_locked()
                 if job is not None:
                     break
                 _SCHED_CV.wait(1.0)
             job["state"] = "running"
             job["started"], job["started_ts"] = _now(), time.time() - float(job.get("worked_s") or 0)
-            job["pause_requested"] = False
+            job["pause_requested"] = job["was_running"] = False
             if job.get("resumes"):
                 job["message"] = "Resuming..."
             _RUNNING_JOB[0] = job
@@ -2401,13 +2530,13 @@ def _scheduler_loop():
             update_job(job, state="error", error=str(e), message="Training failed: %s" % e,
                        finished=_now())
         with _SCHED_CV:
-            paused = (job.get("pause_requested") and not job.get("cancel_requested")
+            requeue = (job.get("pause_requested") and not job.get("cancel_requested")
                       and (job.get("kind") == "web_learn" or job.get("ram_preempt") or self_started(job))
                       and not _SHUTDOWN_EVENT.is_set())
-            if paused and (job.get("ram_preempt") or self_started(job)) and job.get("state") == "done" \
+            if requeue and (job.get("ram_preempt") or self_started(job)) and job.get("state") == "done" \
                     and isinstance(job.get("result"), dict) and job["result"].get("ok"):
-                paused = False  # finished successfully just before the pause: nothing to resume
-            if paused:
+                requeue = False  # finished successfully just before the pause: nothing to resume
+            if requeue:
                 job["pause_requested"] = False
                 job["state"] = "queued"
                 job["resumes"] = int(job.get("resumes") or 0) + 1
@@ -2431,7 +2560,7 @@ def _scheduler_loop():
                 job["state"] = "canceled" if job.get("cancel_requested") else "done"
                 job["finished"] = _now()
                 job["finished_ts"] = time.time()
-            if not paused:
+            if not requeue:
                 _RUNNERS.pop(job["job_id"], None)
                 _remember_job(job)
             _RUNNING_JOB[0] = None
@@ -2447,7 +2576,7 @@ def scheduler_snapshot():
             d = dict(j)
             d.pop("_runner", None)
             try:
-                end = d.get("finished_ts") or time.time()
+                end = d.get("finished_ts") or d.get("waiting_since") or time.time()
                 d["elapsed_s"] = int(max(0, end - float(d.get("started_ts") or end)))
             except (TypeError, ValueError):
                 d["elapsed_s"] = 0
@@ -2480,7 +2609,7 @@ _SPEC_KEYS = ("kind", "priority_level", "index", "provider", "source", "topic", 
               "zoom_retry", "crop_box", "fix_batch_hint", "prompt", "bad_reply",
               "model", "hparams", "target_index", "camera_image_path",
               "resumes", "queued_at", "fifo_seq", "job_id",
-              "was_running", "step", "place", "package")
+              "was_running", "step", "place", "package", "seed")
 
 
 def _weights_root():
@@ -2534,7 +2663,7 @@ def job_to_spec(job, was_running=False):
     if not spec.get("queued_at"):
         spec["queued_at"] = job.get("started") or _now()
     spec["resumes"] = int(job.get("resumes") or 0)
-    if was_running:
+    if was_running or job.get("was_running"):
         spec["was_running"] = True
     else:
         spec.pop("was_running", None)
@@ -2815,9 +2944,12 @@ def restore_persisted_queue(path=None, hold=True):
             job["source"] = s.get("source")
             for k in ("provider", "topic", "query", "include_images", "image_count", "zoom_retry",
                       "crop_box", "fix_batch_hint", "prompt", "bad_reply", "model", "hparams",
-                      "queued_at", "place", "package"):
+                      "queued_at", "place", "package", "seed"):
                 if s.get(k) is not None:
                     job[k] = s.get(k)
+            if s.get("was_running") and s.get("step"):
+                job["step"], job["steps"] = s.get("step"), s.get("steps") or 0
+                job["was_running"] = True
             try:
                 job["resumes"] = int(s.get("resumes") or 0)
             except (TypeError, ValueError):
