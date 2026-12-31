@@ -289,7 +289,8 @@ def finished(repo):
     ok, line = git("rev-list", "--first-parent", main, repo=repo)
     if not ok:
         return {}
-    line, done, bases = set(line.split()), {}, set()
+    order = line.split()                # main itself, newest first
+    line, done, bases = set(order), {}, set()
     for name, head in heads.items():
         if inside(head, main):
             done[name] = head
@@ -298,8 +299,20 @@ def finished(repo):
         if not ok:
             return {}
         bases.update(c[1:] for c in text.split() if c[0] == "-" and c[1:] not in line)      # where it left another branch
+
+    def built_on(head):
+        """Does unfinished work start from a commit that main got with this branch, not from one it had before?"""
+        ours = [b for b in bases if inside(b, head)]
+        if not ours:
+            return False
+        low, high = 0, len(order) - 1   # the oldest version of main that has it
+        while low < high:
+            mid = (low + high + 1) // 2
+            low, high = (mid, high) if inside(head, order[mid]) else (low, mid - 1)
+        return low + 1 >= len(order) or any(not inside(b, order[low + 1]) for b in ours)
+
     now = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]
-    return dict((n, h) for n, h in done.items() if n != now and h != main and not any(inside(b, h) for b in bases))
+    return dict((n, h) for n, h in done.items() if n != now and h != main and not built_on(h))
 
 
 def can_go(repo, now):

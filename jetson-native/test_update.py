@@ -318,6 +318,8 @@ try:
     check("and main is still there", wait(lambda: get().get("v") == "4") and on() == "main")
     # finished branches: offered, and deleted only when chosen
     D, G = T + "/dev", T + "/gh.git"
+    # (work that starts from the middle of a branch that was merged long ago holds back only that one, not all since)
+    sh("git checkout -qb f/old && git commit -q --allow-empty -m old1 && git checkout -qb f/onold && git commit -q --allow-empty -m onold && git push -q origin f/onold && git checkout -q main && git merge -q --no-ff -m m0 f/old", D)
     sh("git checkout -qb f/done && git commit -q --allow-empty -m done && git push -q origin f/done && git checkout -qb f/first main && git commit -q --allow-empty -m first && git push -q origin f/first", D)
     sh("git checkout -qb f/second && git commit -q --allow-empty -m second && git push -q origin f/second && git checkout -qb f/on main && git commit -q --allow-empty -m on && git push -q origin f/on", D)
     sh("git checkout -q main && git merge -q --no-ff -m m1 f/done && git merge -q --no-ff -m m2 f/first && git merge -q --no-ff -m m3 f/on && git push -q && git push -q origin main:f/new", D)
