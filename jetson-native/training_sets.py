@@ -18,7 +18,7 @@ ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
 VERSION = 3          # raise it when the file or router.json changes
 SMALL = "small_talk"
 SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
-SMALL_VERSION = 1
+SMALL_VERSION = 2
 SOURCE = "starter_set"
 KNOWN, NEARLY, ROUTE, LIKE = 0.9, 0.7, 0.62, 0.35
 _YOU = re.compile(r"\byou(?:r|rs|rself|'re)?\b")
@@ -93,13 +93,35 @@ def similar(index_id, text, limit=3, least=LIKE):
     return out[-limit:]
 
 
+_FIRST = re.compile(r"^(?:(?:alright|all right|ok|okay|oh|well|so|anyway|anyways|right|hey|yeah|yep|yes|and|then|now|twisty|um|uh)\b[\s,.!-]*)+(?=\w)")
+_LAST = re.compile(r"[\s,]+(?:then|now|for now|for today|for tonight|guys|everybody|everyone|twisty|again)[\s.!]*$")
+_GO = r"(?:(?:get(?:ting)? |be )?(?:outta|out of) here|(?:be )?(?:off|leaving|heading out|heading home|heading off|taking off|going home|going now|signing off|calling it a (?:day|night))|" \
+      r"(?:go|leave|run|bounce|head out|head home|head off|take off|get going|get home|go home|call it a (?:day|night)))"
+_BYE = (re.compile(r"^(?:i'?m|i am|we'?re|we are) (?:just )?(?:about to |going to |gonna |gotta |ready to )?" + _GO + r"$"),
+        re.compile(r"^(?:i|we)(?:'ve|'ll|'d)? ?(?:have to|have got to|got to|gotta|must|better|had better|should|need to|will|think i'll|think i will)? (?:probably )?(?:be )?" + _GO + r"$"),
+        re.compile(r"^(?:gotta|got to|time to|time for me to) " + _GO + r"$"),
+        re.compile(r"^(?:good ?bye|bye(?: bye)?|see (?:you|ya)|catch you|talk to you|until|till)(?: (?:all|there|later|soon|around|tomorrow|tonight|next (?:time|week)|(?:on )?(?:mon|tues|wednes|thurs|fri|satur|sun)day|in the morning|next time))*$"),
+        re.compile(r"^(?:peace out|later|laters|so long|farewell|take care|cheerio|ciao|adios|i'?ll see (?:you|ya)(?: \w+){0,2})$"))
+
+
+def is_goodbye(text):
+    """Whether this says that somebody leaves, in whatever common words. Only as the whole sentence: "I have to run a test" doesn't."""
+    t = " ".join((text or "").lower().replace("\u2019", "'").split()).strip(" .!")
+    t = re.sub(r"\b(?:lol|(?:ha){2,}h?|buddy|man|dude|my friend)\b[\s.!]*$", "", t).strip(" ,.!")
+    t = _LAST.sub("", _FIRST.sub("", t)).strip(" ,.!")
+    return any(p.match(t) for p in _BYE)
+
+
 def small_answer(text):
     """His answer to small talk that he knows, or None. What a person corrected counts at once."""
     low = " ".join((text or "").lower().replace("\u2019", "'").split())
     bare = " ".join(re.sub(r"\b(?:lol|lmao|rofl|(?:ha){2,}h?|buddy|man|dude|my friend)\b", " ", low).split())
     if not words(bare):                     # only words that say nothing in a longer sentence
         bare = low if words(low) else "hello" if re.search(r"\bhey\b", low) else "all right" if re.search(r"\bok(?:ay)?\b", low) else ""
-    best = (similar(SMALL, low, 1, KNOWN) or similar(SMALL, bare, 1, KNOWN)) if bare else None
+    plain = _LAST.sub("", _FIRST.sub("", bare))
+    best = (similar(SMALL, low, 1, KNOWN) or similar(SMALL, bare, 1, KNOWN) or similar(SMALL, plain, 1, KNOWN)) if bare else None
+    if not best and is_goodbye(text):
+        best = similar(SMALL, "see you later" if re.search(r"\b(?:see|catch|talk to) (?:you|ya)\b", low) else "i'm outta here", 1, KNOWN)
     return best[0][1] if best else None
 
 

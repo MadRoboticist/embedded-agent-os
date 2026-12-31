@@ -1674,7 +1674,7 @@ _INSPECT = ["inspect", "inspection", "pcb"]
 
 
 # Somebody says something, rather than asks or tells him to do something: "I'm outta here", "you are so funny", "whatever you do, don't ..."
-_REMARK_RE = re.compile(r"^(?:(?:oh|ok|okay|well|so|wow|hey|yeah|yes|no|man|dude|and|but|just|please|twisty|haha|lol)\W+)*"
+_REMARK_RE = re.compile(r"^(?:(?:oh|ok|okay|alright|all right|anyway|right|well|so|wow|hey|yeah|yes|no|man|dude|and|but|just|please|twisty|haha|lol)\W+)*"
                         r"(?:i|im|ive|ill|you|youre|we|were|he|she|they|theyre|its|it|that was|thats|my|your|whatever|dont|do not|be|watch out|look out|have a|"
                         r"good (?:morning|afternoon|evening|night|job|work|luck|boy|robot)|see you|see ya|nice|happy|merry|thanks|thank you|bye|goodbye|hello|hi|what a|sorry|congratulations)\b")
 _LAUGH_RE = re.compile(r"\b(?:lol|lmao|rofl|(?:ha){2,}h?)\W*$")
@@ -1695,12 +1695,15 @@ def is_remark(text):
     return bool(_REMARK_RE.match(low) or _LAUGH_RE.search(low))
 
 
+CHOSEN = "correction:topic"         # a person chose the topic of this sentence in the chat
+
+
 def taught(text, mine=None):
-    """The index that a person made and said this very sentence belongs to, whatever the words look like. Or None."""
-    mine = [e for e in weight_index.list_indices() if e.get("by_hand")] if mine is None else mine
+    """The index that a person said this very sentence belongs to, whatever the words look like. Or None."""
+    mine = [e for e in weight_index.list_indices() if can_answer(e)] if mine is None else mine
     norm = normalize_route_text(text) if mine else ""
-    said = [x.get("target_index") for x in _router_records() if x.get("corrected") and not x.get("excluded") and x.get("norm") == norm] if norm else []
-    return next((e for e in mine if said and said[-1] == e["id"]), None)
+    said = [x for x in _router_records() if x.get("corrected") and not x.get("excluded") and x.get("norm") == norm] if norm else []
+    return next((e for e in mine if said and said[-1].get("target_index") == e["id"] and (e.get("by_hand") or said[-1].get("source") == CHOSEN)), None)
 
 
 def no_fact(text):
@@ -1728,8 +1731,7 @@ def decide(text, decision, previous=None):
         decision.update(index=index, use_vision=bool(vision), method=method)
         return decision
 
-    mine = [e for e in entries if e.get("by_hand")]
-    e = taught(text, mine)
+    e = taught(text, entries)
     if e:
         return to(e["id"], "camera" in (e.get("tools") or []) or kw["use_vision"], "taught")
     small = training_sets.SMALL in ids
@@ -2795,6 +2797,8 @@ def _extract_json_object(text):
 def _index_is_visual(entry, prompt):
     tools = entry.get("tools") or []
     iid = entry.get("id") or ""
+    if iid == training_sets.SMALL:
+        return False                    # "see you later" is not about what he sees
     return ("camera" in tools) or iid.startswith("vision") or bool(entry.get("overlay_hint")) \
         or names_view(prompt) or _has_word(prompt, OVERLAY_WORDS)
 

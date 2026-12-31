@@ -490,7 +490,7 @@ def correct_message(conv_id, message_id, text, by):
             return conv, None
         for t in turns:
             if t[:2] == target[:2] or target[2].get("in_place") and t[2].get("corrected") == target[1]:      # or it was put right by an API, wrongly
-                t[2].update(corrected=str(text).strip(), corrected_by=by)
+                t[2].update(corrected=str(text).strip(), corrected_by=by, trained=None)
         _save(conv)
         return conv, target[2]
 

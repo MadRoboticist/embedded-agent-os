@@ -487,12 +487,69 @@ def unused(e):
     return bool(e.get("auto_created")) and not weight_index.is_protected_index(e) and not agent_router.can_answer(e)
 
 
+def topics(prompt="", index_id=None):
+    """{"topics": where a right answer can go, "picked": where this question belongs, "made": the topics he once made himself}."""
+    import agent_router
+    entries = [e for e in weight_index.list_indices() if e.get("id") not in weight_index.UNROUTED]
+    rows = [{"id": e["id"], "name": str(e.get("name") or e["id"]).replace("_", " "), "about": e.get("description") or "", "camera": "camera" in (e.get("tools") or [])}
+            for e in entries if e["id"] != "vision_overlay" and agent_router.can_answer(e)]
+    ids, picked = [r["id"] for r in rows], None
+    if prompt and not agent_router.is_followup(prompt) and index_id != "robot_control":
+        picked = agent_router.decide(prompt, agent_router.keyword_route(prompt))["index"]        # without the model, which may be busy
+        picked = None if picked == "robot_control" else picked
+    return {"ok": True, "topics": rows, "picked": next((i for i in (picked, index_id, "general") if i in ids), None), "made": [e["id"] for e in entries if made(e)]}
+
+
+def made(e):
+    """A topic he once made himself, which a person may delete from the chat."""
+    return bool(e.get("auto_created")) and not e.get("by_hand") and not weight_index.is_protected_index(e)
+
+
+def move_lessons(records, to=None):
+    """Ratings and right answers of a topic that is gone: each goes to where its question belongs now, or all to one topic. How many."""
+    import agent_router
+    n = 0
+    for r in records:
+        q = str(r.get("prompt") or "").strip()
+        if not q:
+            continue
+        r = dict((k, v) for k, v in r.items() if k != "index")
+        i = to or agent_router.decide(q, agent_router.keyword_route(q))["index"]
+        e = weight_index.get_index(i) or {}
+        if "camera" in (e.get("tools") or []):
+            if not r.get("image_path") and not r.get("image_emb"):          # without its picture it can't be learned there
+                i = "general"
+        else:
+            for k in ("image_path", "image_emb", "image_embs"):
+                r.pop(k, None)
+        weight_index.record_example(i, r)
+        n += 1
+    return n
+
+
+def delete_topic(index_id, to=None):
+    """A person deletes a topic that he made himself. What they taught him there is kept. The files stay on the SSD, as with start_over()."""
+    e = weight_index.get_index(index_id)
+    if not e:
+        return {"ok": False, "gone": True, "error": "That topic is gone already."}
+    if not made(e):
+        return {"ok": False, "error": "He needs this one, or you made it yourself. The Training tab can reset or delete it."}
+    if to and (to == e["id"] or to not in [t["id"] for t in topics()["topics"]]):
+        return {"ok": False, "error": "There is no such topic to move the lessons to."}
+    records = [r for r in weight_index.load_examples(e["id"]) if r.get("type") in KEPT]
+    res = start_over(e["id"], True)
+    return dict(res, id=e["id"], moved=move_lessons(records, to)) if res.get("ok") else res
+
+
+KEPT = ("good", "bad", "correction", "teacher_correction", "fix_model_example", "api_answer")       # what a person or an API said, not what he found on the web
+
+
 def tidy(ids):
     """A person deletes the topics that they were shown. One that has become useful meanwhile stays."""
     gone = []
     for i in ids if isinstance(ids, list) else []:
         e = weight_index.get_index(i)
-        if e and unused(e) and start_over(e["id"], True).get("ok"):
+        if e and unused(e) and (delete_topic(e["id"]) if made(e) else start_over(e["id"], True)).get("ok"):
             gone.append(e["id"])
     return {"ok": bool(gone), "deleted": gone, "error": None if gone else "None of them could be deleted."}
 

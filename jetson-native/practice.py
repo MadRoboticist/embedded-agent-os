@@ -21,6 +21,7 @@ import threading
 import time
 
 import lora_trainer
+import motion_priority
 import weight_index
 
 PATH = os.path.join(weight_index.INDEX_ROOT, "practice.json")
@@ -128,9 +129,9 @@ def _mean(v):
     return sum(v) / len(v) if v else None
 
 
-def run(index_id, job):
-    """One round. Returns what run_training() returns, with a text."""
-    todo = due(index_id)[:LOOK]
+def run(index_id, job, only=None):
+    """One round. Returns what run_training() returns, with a text. only: this lesson, due or not, because a person asked for it."""
+    todo = [only] if only else due(index_id)[:LOOK]
     if not todo:
         return {"ok": True, "index": index_id, "text": "Nothing is due for practice in %s." % index_id}
     mine = set(key(p) for p in todo)
@@ -182,7 +183,7 @@ def run(index_id, job):
     res = lora_trainer.run_training(index_id, pairs=batch + replay, job=job, reason="practice", check=check)
     if res.get("rejected"):
         _note(index_id, batch, 2)                   # more of the same would not help much
-        res.update(ok=True, kept=False, text="Practice for %s: not kept, because %s. His old weights stay." % (index_id, str(res.get("error")).replace("new LoRA rejected: ", "")))
+        res.update(ok=True, kept=False, why=str(res.get("error")).replace("new LoRA rejected: ", ""), text="Practice for %s: not kept, because %s. His old weights stay." % (index_id, str(res.get("error")).replace("new LoRA rejected: ", "")))
     elif res.get("ok"):
         _note(index_id, batch, 1, after[:len(batch)], learned=True)
         _note(index_id, tests, 0, after[len(batch):])
@@ -229,6 +230,95 @@ def start(now=None):
         return None
     _LAST[best[1]] = now
     return lora_trainer.submit_job(best[1], "auto_incremental", worker(best[1]), source="practice")[0]
+
+
+# ---- one lesson that a person wants him to train on, from the chat
+
+def find(question, answer, index_id=None):
+    """(index, lesson) of this question and answer, or (None, None)."""
+    same = lambda a, b: " ".join((a or "").lower().split()) == " ".join((b or "").lower().split())
+    for i in ([index_id] if index_id else []) + [e.get("id") for e in weight_index.list_indices() if e.get("id") != index_id]:
+        if i and i not in SKIP:
+            for p in reversed(lessons(i)):
+                if same(p.get("prompt"), question) and same(p.get("reply"), answer):
+                    return i, p
+    return None, None
+
+
+def train_lesson(conversation_id, message_id, now=False):
+    """Queue the right answer of a chat message. now: before everything that waits. What runs is not stopped, except what he
+    began by himself. The scheduler waits while he drives."""
+    import conversation_store
+    user, reply = conversation_store.turn_of(conversation_id, message_id)
+    if not user or not reply:
+        return {"ok": False, "error": "This message is gone."}
+    if user.get("no_training"):
+        return {"ok": False, "error": "This message is not used for training."}
+    if not lora_trainer.trainer_binary():
+        return {"ok": False, "error": "His trainer isn't installed. Run: bash jetson-native/setup_lora_trainer.sh"}
+    question, answer = conversation_store._strip_prefix(user.get("content")), reply.get("corrected") or reply.get("content")
+    active, waiting = lora_trainer.scheduler_snapshot()
+    if active and active.get("message_id") == message_id:
+        return {"ok": True, "job_id": active["job_id"]}
+    job_id = next((j["job_id"] for j in waiting if j.get("message_id") == message_id), None)
+    if job_id is None:
+        index_id, p = find(question, answer, reply.get("index"))
+        if p is None:
+            camera = "camera" in ((weight_index.get_index(reply.get("index")) or {}).get("tools") or [])
+            return {"ok": False, "error": "The picture of this answer is gone, so he can't learn from it." if camera else "He has no lesson of this answer. Rate it Good or type the right one first."}
+        conversation_store.update_message(conversation_id, message_id, {"trained": None})
+        job_id = lora_trainer.submit_job(index_id, "lesson", lesson_worker(index_id), source="chat", fields={
+            "prompt": p["prompt"], "reply": p["reply"], "conversation_id": conversation_id, "message_id": message_id})[0]["job_id"]
+    if now:
+        first = next((j["job_id"] for j in lora_trainer.scheduler_snapshot()[1]), None)
+        if first not in (None, job_id):
+            lora_trainer.move_job(job_id, first)
+    return {"ok": True, "job_id": job_id}
+
+
+def lesson_worker(index_id):
+    def tell(job, text, known=False):
+        import conversation_store
+        conversation_store.update_message(job.get("conversation_id"), job.get("message_id"), {"trained": {"text": text, "known": known, "at": time.time()}})
+
+    def go(job):
+        try:
+            p = find(job.get("prompt"), job.get("reply"), index_id)[1]
+            res = run(index_id, job, p) if p else {"ok": False, "error": "this lesson was taken back"}
+        except Exception as e:
+            res = {"ok": False, "error": str(e)}
+        if lora_trainer.stop_requested(job):
+            if job.get("cancel_requested"):
+                tell(job, "The training was stopped. His old weights stay.")
+            return                                  # else it is paused, or he restarts: it goes on later
+        known = bool(p) and finished(index_id, p) == "known"
+        if not res.get("ok"):
+            text = "The training failed: %s. His old weights stay." % res.get("error")
+        elif res.get("kept") is False:
+            text = "Trained, but the new weights were not kept: %s. His old weights stay." % res["why"]
+        elif not res.get("lora_path"):
+            text = "He knows this already, so his weights were not changed."
+        else:
+            text = "Trained. The new weights were kept and are in use. " + ("He knows this answer now." if known else "He isn't sure of this answer yet, so he goes on practicing it when he is idle.")
+        tell(job, text, known)
+        lora_trainer._finish_train_result(job, res, text, "Training failed")
+    return go
+
+
+def waiting():
+    """{message id: where its training is}, for the chat."""
+    active, queue = lora_trainer.scheduler_snapshot()
+    why = "Training is paused, until you tap Resume training on the Training tab." if lora_trainer.paused() else \
+        "It goes on when he neither drives nor talks." if motion_priority.held() else "It goes on when you haven't used him for a while." if motion_priority.in_use() else ""
+    out = {}
+    if active and active.get("message_id"):
+        step = ", step %s of %s" % (active.get("step"), active.get("steps")) if active.get("steps") else ""
+        out[active["message_id"]] = "Stopped%s. %s" % (step, why) if why else "Training on this now%s." % step
+    for n, j in enumerate(queue):
+        if j.get("message_id"):
+            before = n + bool(active)
+            out[j["message_id"]] = ("Queued for training" + (", %d before it." % before if before else ".") + " " + why).strip()
+    return out
 
 
 def bad_answers(limit=50):

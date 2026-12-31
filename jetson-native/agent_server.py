@@ -469,6 +469,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lessons":
             self._json(practice.status())
             return
+        if path == "/api/topics":
+            q = parse_qs(self.path.partition("?")[2])
+            self._json(experts.topics(q.get("prompt", [""])[0][:2000], q.get("index", [None])[0]))
+            return
         if path == "/api/api_use":
             self._json({"ok": True, "sent": api_use.recent()})
             return
@@ -695,6 +699,11 @@ class Handler(BaseHTTPRequestHandler):
             label = unquote(path[len("/api/custom-classes/"):-len("/enrich")]).strip("/")
             self._json(*custom_class_enrich(label, data))
             return
+        if path == "/api/topics/delete":
+            # Another web site open in the same browser can send a form here, but not this type.
+            ok = "application/json" in (self.headers.get("Content-Type") or "")
+            self._json(experts.delete_topic(data.get("id"), data.get("to") or None) if ok else {"ok": False, "error": "JSON only"})
+            return
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
@@ -718,6 +727,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(lora_trainer.move_job(job, data.get("before")) if data.get("action") == "move" else lora_trainer.remove_job(job)
                        if data.get("action") == "remove" else {"ok": False, "error": "action must be move or remove"})
+            return
+        if path == "/api/train/lesson":
+            self._json(practice.train_lesson(data.get("conversation_id") or conversation_store.active_id(), str(data.get("message_id") or ""), bool(data.get("now"))))
             return
         if path == "/api/train/pause":
             self._json(lora_trainer.pause_training() if data.get("on") else lora_trainer.resume_training())
@@ -1409,7 +1421,12 @@ class Handler(BaseHTTPRequestHandler):
             rec["rating"] = kind
         moved = False
         if kind == "correction" and not self._no_training(data):
-            index_id, moved = _where_it_belongs(rec["prompt"], index_id)
+            chosen = str(data.get("topic") or "")
+            if chosen and chosen not in [t["id"] for t in experts.topics()["topics"]]:
+                self._json({"saved": False, "error": "That topic is gone. Choose another one."}, 400)
+                return
+            was = index_id
+            index_id, moved = (chosen, chosen != was) if chosen else _where_it_belongs(rec["prompt"], index_id)
             entry = weight_index.get_index(index_id)
         if kind == "bad":
             rec["bad_reply"] = rec["response"]
@@ -1432,6 +1449,11 @@ class Handler(BaseHTTPRequestHandler):
                 if before:
                     rec["image_path"] = before[-1]
         path = None if skip else weight_index.record_example(index_id, rec)
+        if not skip and kind == "correction" and chosen:
+            try:
+                _choose_topic(rec, index_id, entry)
+            except Exception as e:
+                print("[feedback] %s" % e)
         if not skip and kind == "good" and rec["prompt"].strip() and index_id != "router":
             try:
                 agent_router.record_routing_example(
@@ -1446,7 +1468,7 @@ class Handler(BaseHTTPRequestHandler):
         elif kind != "bad":
             out["note"] = "The picture of this answer is gone, so he can't learn from it." if visual and not rec.get("image_path") else "He practices it when he is idle."
             if moved:
-                out["note"] = "Saved for his skill %s, which answers this now. " % index_id + out["note"]
+                out["note"] = "Saved under %s, which answers this from now on. " % index_id + out["note"]
         if kind == "good" and not skip:
             try:
                 job = lora_trainer.maybe_auto_train(index_id)
@@ -1503,10 +1525,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "mode": mode, "provider": provider,
                         "error": "This message is excluded from training."})
             return
-        index_id = data.get("index") or None
+        index_id, chosen_topic = data.get("index") or None, str(data.get("topic") or "")
+        if chosen_topic in [t["id"] for t in experts.topics()["topics"]]:       # the lessons go where the page says, not to the one that got it wrong
+            index_id = chosen_topic
+        about = weight_index.get_index(index_id) if index_id else None
         dets = VISION.get_latest_detections() if VISION else None
         img = frame_of(data.get("message_id"))
-        if img:
+        if about and not agent_router._index_is_visual(about, prompt):
+            img = dets = None       # not about what he sees: a picture costs money, and the answer would tell of it
+        elif img:
             dets = None      # it is what he was looking at, not what is in front of him now
         elif data.get("message_id"):
             dets = None      # never the picture of now for an answer about another one: he would learn something false
@@ -1888,6 +1915,26 @@ def _where_it_belongs(question, index_id):
     return index_id, False
 
 
+def _choose_topic(rec, index_id, entry):
+    """A person said where this right answer goes. The question goes there as well from now on, and an earlier right answer to it that is
+    somewhere else doesn't count any more."""
+    q = rec["prompt"]
+    if agent_router.is_followup(q) or not q.strip():
+        return
+    agent_router.record_routing_example(q, index_id, "camera" in (entry.get("tools") or []), source=agent_router.CHOSEN)
+    same = agent_router.normalize_route_text(q)
+    for e in weight_index.list_indices():
+        if e["id"] == index_id or e["id"] == "router":
+            continue
+        with weight_index._LOCK:
+            rows, n = weight_index.load_examples(e["id"], excluded=True), 0
+            for r in rows:
+                if r.get("type") == "correction" and not r.get("excluded") and agent_router.normalize_route_text(r.get("prompt")) == same:
+                    r["excluded"], n = True, n + 1
+            if n:
+                weight_index.rewrite_examples(e["id"], rows)
+
+
 def _history_changed(conv):
     """After a reply of this chat was rated or corrected."""
     if conv and conv.get("id") == conversation_store.active_id():
@@ -2150,6 +2197,7 @@ def status():
     except Exception:
         pass
     out.update(review_queue.status_fields())
+    out["chat_training"] = practice.waiting()
     try:
         out.update(custom_classes.status_fields())
     except Exception:

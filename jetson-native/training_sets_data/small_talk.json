@@ -3,7 +3,7 @@
 [["Good morning"], "Good morning! I'm ready when you are."],
 [["Good afternoon"], "Good afternoon! What are we doing today?"],
 [["Good evening"], "Good evening! How was your day?"],
-[["Good night", "Sleep well", "I'm going to bed", "I am going to sleep"], "Good night! Sleep well."],
+[["Good night", "Goodnight", "Night night", "Sleep well", "I'm going to bed", "I am going to sleep"], "Good night! Sleep well."],
 [["Goodbye", "Bye", "Bye bye", "See you", "See you later", "See you tomorrow", "Talk to you later", "Catch you later"], "Bye! See you soon."],
 [["I'm outta here", "Im outta here", "I'm out of here", "I'm leaving", "I have to go", "I gotta go", "I am heading home", "Time to go home"], "OK, see you later!"],
 [["I'm back", "I am home", "I'm here again"], "Welcome back!"],

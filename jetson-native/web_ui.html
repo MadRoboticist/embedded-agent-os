@@ -625,7 +625,7 @@ body.help-open .wrap { display: none; }
 <div id="reviewList"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="reviewClearBtn" onclick="clearReviewQueue()">Clear all</button></div>
 </div></details>
-<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it.">?</button><span class="sum"></span></summary><div class="in">
+<details class="fold" id="lessonsBadBox" style="display:none;"><summary><strong>Answers you rated Bad</strong> <span class="n" id="lessonsBadN"></span><button type="button" class="q" aria-label="What is this?" data-h="He got these wrong. Type the right answer, or skip it. The topic is where the answer goes, and where he looks for it when you say this again. The one that fits best is picked already.">?</button><span class="sum"></span></summary><div class="in">
 <div id="lessonsBad"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="lessonsBadClear" style="display:none;" onclick="lessonsBadClear()">Clear, no answers</button></div>
 </div></details>
@@ -1704,6 +1704,7 @@ function tmKind(j) {
     return 'Web training';
   }
   if (k === 'auto_incremental') return j.source === 'practice' ? 'Practice of what you taught him' : 'Auto incremental training';
+  if (k === 'lesson') return 'One answer from the chat';
   if (k === 'drive_learn') return 'Your driving';
   if (k === 'drive_contest') return 'Driving, learned again from nothing';
   if (k === 'camera_set') return 'Camera photos';
@@ -2041,6 +2042,7 @@ function send(target, voiceWhat) {
         badge.innerText = 'New index created: ' + nid;
         if (res.auto_created_description) badge.title = res.auto_created_description;
         pending.appendChild(badge);
+        topicBin(pending, nid);
       }
       var item = {prompt: stripCmd(t), response: res.reply || '', index: res.index || '',
         message_id: res.assistant_message_id || null, conversation_id: res.conversation_id || sendConv || null};
@@ -2121,10 +2123,40 @@ function rate(kind, item, g, b, status, div) {
       g.className = 'mini good' + (kind === 'good' ? ' on' : '');
       b.className = 'mini bad' + (kind === 'bad' ? ' on' : '');
       status.innerText = (kind === 'good' ? 'Saved as good' : 'Saved as bad') + (res.note ? '. ' + res.note : '');
+      if (kind === 'good' && !(res.note || '').match(/not used|gone/)) trainRow(div, {id: res.message_id}, res.conversation_id);
+      if (kind === 'bad' && div._train) { div.removeChild(div._train); div._train = null; }
       if (kind === 'bad') showFixStrip(div, item);
       else if (div && div._strip) { div._strip.parentNode.removeChild(div._strip); div._strip = null; }
     })
     .catch(function(e){ status.innerText = 'Feedback failed: ' + e; });
+}
+// "Delete this topic" under a message that he once made one of. Nothing is there when it is gone already, or when he needs it.
+var topicsMade = null;
+function topicBin(div, id) {
+  topicsMade = topicsMade || fetch('/api/topics').then(function(r) { return r.json(); }).catch(function() { topicsMade = null; return {}; });
+  topicsMade.then(function(t) {
+    if ((t.made || []).indexOf(id) < 0) return;
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'mini bad topicBin'; b.innerText = 'Delete this topic'; b.style.marginLeft = '6px';
+    b.setAttribute('data-topic', id);
+    b.onclick = function() {
+      if (!confirm('Delete the topic \u201c' + id + '\u201d? Your ratings and right answers in it move to the topics where they belong. Its own weights are set aside.')) return;
+      b.disabled = true;
+      postJSON('/api/topics/delete', {id: id}).then(function(r) {
+        topicsMade = null;
+        if (!r.ok && !r.gone) { b.disabled = false; alert(r.error || 'That did not work.'); return; }
+        document.querySelectorAll('.topicBin').forEach(function(x) {
+          if (x.getAttribute('data-topic') !== id) return;
+          var say = document.createElement('span');
+          say.className = 'small'; say.style.marginLeft = '6px';
+          say.innerText = 'Topic deleted' + (r.moved ? ', ' + r.moved + (r.moved === 1 ? ' lesson' : ' lessons') + ' moved' : '') + '.';
+          x.parentNode.replaceChild(say, x);
+        });
+      }).catch(function(e) { b.disabled = false; alert('That did not work: ' + e); });
+    };
+    var badge = div.querySelector('.newidx');
+    if (badge) badge.parentNode.insertBefore(b, badge.nextSibling); else div.appendChild(b);
+  });
 }
 // Your own right answer for a bad one: the best lesson there is, and nothing is sent anywhere.
 function rightAnswer(item, done) {
@@ -2134,10 +2166,26 @@ function rightAnswer(item, done) {
   box.style.cssText = 'flex:1 1 160px; min-width:0; width:auto; padding:8px;';
   box.oninput = function() { editingMine = !!box.value.trim(); };
   save.type = 'button'; save.className = 'mini good'; save.innerText = 'Teach him'; say.className = 'small';
+  var pick = document.createElement('select'), where = document.createElement('label');
+  where.className = 'small'; where.style.cssText = 'flex:1 1 100%; display:none; align-items:center; gap:6px;';
+  where.appendChild(document.createTextNode('Topic')); pick.style.cssText = 'flex:1 1 auto; min-width:0; width:auto; max-width:260px; padding:6px;';
+  pick.setAttribute('aria-label', 'The topic this answer goes to'); where.appendChild(pick);
+  row._topics = function() {              // where it goes, with the one that fits already picked
+    if (row._asked) return;
+    row._asked = true;
+    fetch('/api/topics?prompt=' + encodeURIComponent(item.prompt || '') + '&index=' + encodeURIComponent(item.index || '')).then(function(r) { return r.json(); }).then(function(t) {
+      if (!t.topics || !t.picked) return;
+      t.topics.forEach(function(x) { var o = document.createElement('option'); o.value = x.id; o.innerText = x.name; o.title = x.about; pick.appendChild(o); });
+      pick.value = t.picked;
+      where.style.display = 'flex';
+    }).catch(function() { row._asked = false; });
+  };
+  box.onfocus = row._topics;
+  row._topic = function() { return pick.value || null; };
   save.onclick = function() {
     if (!box.value.trim()) return;
     save.disabled = true;
-    postJSON('/api/feedback', {type: 'correction', correction: box.value.trim(), prompt: item.prompt, response: item.response, index: item.index,
+    postJSON('/api/feedback', {type: 'correction', correction: box.value.trim(), prompt: item.prompt, response: item.response, index: item.index, topic: pick.value || null,
       message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null}).then(function(r) {
       save.disabled = false;
       say.innerText = r.saved ? 'Saved. ' + (r.note || '') : r.error || 'Not saved';
@@ -2145,9 +2193,13 @@ function rightAnswer(item, done) {
     }).catch(function(e) { save.disabled = false; say.innerText = 'Not saved: ' + e; });
   };
   box.onkeydown = function(e) { if (e.key === 'Enter') save.onclick(); };
-  row.appendChild(box); row.appendChild(save); row.appendChild(say);
+  row.appendChild(box); row.appendChild(save); row.appendChild(where); row.appendChild(say);
   return row;
 }
+// The topics of a bad answer are asked for when it comes into view, not for a whole long list at once.
+var badSeen = window.IntersectionObserver ? new IntersectionObserver(function(all) {
+  all.forEach(function(x) { if (x.isIntersecting) { badSeen.unobserve(x.target); x.target._topics(); } });
+}) : null;
 var lessonsSig = '';
 function lessonsLoad() {
   if (agentStopped || !trainingShown()) return;
@@ -2158,6 +2210,7 @@ function lessonsLoad() {
     lessonsSig = sig;
     p.indexes.forEach(function(x) { for (var k in all) all[k] += x[k]; });
     document.getElementById('lessonsSum').innerText = all.lessons ? all.lessons + ' lessons: he knows ' + all.known + ', ' + all.left + ' to practice' + (all.stopped ? ', ' + all.stopped + ' practiced often enough' : '') + '.' : 'No lessons yet. Rate his answers, or teach him the right ones.';
+    if (badSeen) badSeen.disconnect();
     box.innerHTML = bad.innerHTML = '';
     p.indexes.forEach(function(x) {
       var d = document.createElement('div');
@@ -2177,8 +2230,9 @@ function lessonsLoad() {
       var row = rightAnswer(b, function() { lessonsSig = ''; if (document.activeElement) document.activeElement.blur(); lessonsLoad(); });
       no.type = 'button'; no.className = 'mini'; no.innerText = 'Skip';
       no.onclick = function() { postJSON('/api/feedback', {type: 'forget', prompt: b.prompt, response: b.response}).then(function() { lessonsSig = ''; no.blur(); lessonsLoad(); }); };
-      row.insertBefore(no, row.lastChild);
+      row.insertBefore(no, row.children[2]);
       d.appendChild(t); d.appendChild(row); bad.appendChild(d);
+      if (badSeen) badSeen.observe(row); else row._topics();
     });
     listCut(bad, 3);
   }).catch(function() {});
@@ -2189,6 +2243,7 @@ function showFixStrip(div, item) {
   var strip = document.createElement('div');
   strip.className = 'fixstrip';
   strip.appendChild(rightAnswer(item, null));
+  strip.firstChild._topics();
   var note = document.createElement('span'), name = providerLabel(apiSel.provider), buttons = [];
   note.className = 'small';
   [['output', 'Correct this answer'], ['model', 'Make a training set']].forEach(function(k) {
@@ -2198,7 +2253,7 @@ function showFixStrip(div, item) {
     btn.onclick = function(){ runFix(k[0], apiSel.provider, item, strip, buttons, note); };
     buttons.push(btn); strip.appendChild(btn);
   });
-  strip.appendChild(helpDot('Both send your message, his answer and a camera picture to ' + name + ' (' + apiSel.model + '), once. "Correct this answer" gets the one right answer, which he keeps as one lesson. "Make a training set" gets 6 to 10 lessons like it, and he trains on them next. If the answer was corrected before, by you or by ' + name + ', the training set is built on that. What was answered once is on his SSD and is not asked again.'));
+  strip.appendChild(helpDot('Both send your message and his answer to ' + name + ' (' + apiSel.model + '), once, with the camera picture only if it is about what he sees. The lessons go to the topic chosen above. "Correct this answer" gets the one right answer, which he keeps as one lesson. "Make a training set" gets 6 to 10 lessons like it, and he trains on them next. If the answer was corrected before, by you or by ' + name + ', the training set is built on that. What was answered once is on his SSD and is not asked again.'));
   strip.appendChild(note);
   div.appendChild(strip);
   div._strip = strip;
@@ -2270,7 +2325,7 @@ function runFix(mode, provider, item, strip, buttons, note) {
   note.className = 'small';
   note.innerText = 'Asking ' + label + (mode === 'output' ? ' for the right answer...' : ' for a training set...');
   chatBusy++;
-  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index,
+  postJSON('/api/fix', {mode: mode, provider: provider, prompt: item.prompt, response: item.response, index: item.index, topic: strip.firstChild._topic ? strip.firstChild._topic() : null,
     message_id: item.message_id || null, conversation_id: item.conversation_id || convId || null})
     .then(function(res) {
       buttons.forEach(function(x){ x.disabled = false; });
@@ -3408,7 +3463,7 @@ function expertLoad() {
         + ', so no message goes there: ' + unused.map(function(e) { return e.name + ' (' + e.lessons + ')'; }).join(', ') + '. In brackets: lessons.'), ub = document.createElement('button');
       ub.type = 'button'; ub.className = 'mini bad'; ub.innerText = unused.length === 1 ? 'Delete it' : 'Delete all ' + unused.length;
       ub.onclick = function() {
-        if (!confirm('Delete ' + unused.map(function(e) { return e.name; }).join(', ') + '? The lessons in them are not used any more. The files stay on the SSD, renamed to end in .off.')) return;
+        if (!confirm('Delete ' + unused.map(function(e) { return e.name; }).join(', ') + '? Your ratings and right answers in them move to the topics where they belong. The files stay on the SSD, renamed to end in .off.')) return;
         postJSON('/api/train/experts', {do: 'tidy', ids: unused.map(function(e) { return e.id; })}).then(function(r) { if (!r.ok) alert(r.error); expertSig = ''; expertLoad(); }).catch(function() { alert('Not done: he does not answer.'); });
       };
       u.appendChild(ub); box.appendChild(u);
@@ -3953,7 +4008,7 @@ function renderConversation(conv) {
   var nearBottom = (chat.scrollHeight - chat.scrollTop - chat.clientHeight) < 60;
   while (chat.firstChild) chat.removeChild(chat.firstChild);
   var msgs = conv.messages || [];
-  var lastUser = '';
+  var lastUser = '', lastOff = false;
   if (!msgs.length) {
     var empty = document.createElement('div');
     empty.className = 'small';
@@ -3963,7 +4018,7 @@ function renderConversation(conv) {
   }
   msgs.forEach(function(m) {
     if (m.role === 'user') {
-      lastUser = stripCmd(m.content);
+      lastUser = stripCmd(m.content); lastOff = !!m.no_training;
       attachMine(addMsg('you', m.content || ''), m, conv.id);
       return;
     }
@@ -3981,6 +4036,7 @@ function renderConversation(conv) {
       badge.className = 'newidx';
       badge.innerText = 'New index created: ' + (m.auto_created_id || m.index || '');
       div.appendChild(badge);
+      topicBin(div, m.auto_created_id || m.index || '');
     }
     if (m.kind === 'fix' && m.fix_note && !m.content) {
       var fn = document.createElement('div');
@@ -3994,6 +4050,7 @@ function renderConversation(conv) {
       attachFeedback(div, item);
       applyRating(div, m.rating, item);
     }
+    if ((m.corrected || m.rating === 'good') && !m.no_answer && !lastOff) trainRow(div, m, conv.id);
     if (m.fix_note && m.kind !== 'fix' && !m.corrected) {
       var note = document.createElement('div');
       note.className = 'meta fixnote';
@@ -4015,6 +4072,40 @@ function correctedBy(div, m, item) {
   b.type = 'button'; b.className = 'mini'; b.innerText = 'Change'; b.style.marginLeft = '8px';
   b.onclick = function() { b.disabled = true; var row = rightAnswer(item, null); div.appendChild(row); row.firstChild.value = m.corrected; row.firstChild.focus(); };
   d.appendChild(b); d.appendChild(was); div.appendChild(d);
+}
+// Train now and Queue for training, under an answer that he can learn from: one that was corrected or rated Good.
+var chatTraining = {};
+function trainRow(div, m, conv) {
+  if (div._train || !m.id) return;
+  var row = document.createElement('div'), say = document.createElement('span'), now = document.createElement('button'), queue = document.createElement('button');
+  row.className = 'row trainrow'; row.style.cssText = 'margin:6px 0 0; flex-wrap:wrap; align-items:center;';
+  say.className = 'small'; say.style.flex = '1 1 100%';
+  now.type = queue.type = 'button'; now.className = 'mini good'; queue.className = 'mini';
+  now.innerText = 'Train now'; queue.innerText = 'Queue for training';
+  var go = function(first) {
+    now.disabled = queue.disabled = true;
+    postJSON('/api/train/lesson', {conversation_id: conv, message_id: m.id, now: first}).then(function(r) {
+      now.disabled = queue.disabled = false;
+      row._error = r.ok ? '' : r.error || 'That did not work.';
+      if (r.ok) chatTraining[m.id] = 'Queued for training.';
+      row._draw(); refresh();
+    }).catch(function(e) { now.disabled = queue.disabled = false; row._error = 'That did not work: ' + e; row._draw(); });
+  };
+  now.onclick = function() { go(true); };
+  queue.onclick = function() { go(false); };
+  row._draw = function() {
+    var waits = chatTraining[m.id], done = m.trained || {};
+    say.innerText = waits || row._error || done.text || '';
+    say.style.display = say.innerText ? '' : 'none';
+    now.style.display = waits && waits.indexOf('Queued') !== 0 || !waits && done.known ? 'none' : '';
+    queue.style.display = waits || done.known ? 'none' : '';
+  };
+  row.appendChild(now); row.appendChild(queue); row.appendChild(say);
+  row._draw(); div.appendChild(row); div._train = row;
+}
+function trainRows(s) {
+  chatTraining = s.chat_training || {};
+  document.querySelectorAll('#chat .trainrow').forEach(function(r) { r._draw(); });
 }
 function applyRating(div, rating, item) {
   if (!div || !div._fb || !rating) return;
@@ -4096,6 +4187,7 @@ function drawWaiting(list) {
   if (!down) chat.scrollTop = top;
 }
 function syncConversation(s) {
+  if (s) trainRows(s);
   if (!s || s.active_conversation_id == null) return;
   if (convId === null) { loadConversation(null); return; }
   if (s.active_conversation_id !== convId || s.conversation_version !== convVersion) {
