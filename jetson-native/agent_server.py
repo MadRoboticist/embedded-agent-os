@@ -120,8 +120,9 @@ BEHIND = re.compile(r"\b(?:behind (?:you|him|twisty)|in back of (?:you|him)|(?:b
 SENSORS = re.compile(r"^(?:(?:hey |ok )?twisty,? )?(?:what|which) (?:sensors?|cameras?)(?: and (?:sensors?|cameras?))? (?:do|can|are|does)\b[a-z ]*\??$", re.I)
 OVERLAYS = []
 OVERLAY_LOCK = threading.Lock()
-ZOOM_SHOWN_S = 10.0             # so long the dashed box shows where he looked closer. After that he or the thing may have moved
-ZOOM_UNTIL = [0.0]
+# So long a mark stays on the picture: the dashed box where he looked closer, and what he drew. Later he or the thing may have moved
+ZOOM_SHOWN_S, MARKS_SHOWN_S = 10.0, 60.0
+MARKED_AT = [0.0]
 SCENE_GRAPH = scene_graph.SceneGraph()
 PERCEPTION_STOP = threading.Event()
 PERCEPTION_THREAD = [None]
@@ -181,14 +182,14 @@ def set_overlays(items, camera=""):
                 norm.append(dict(n, camera="third") if camera == "third" or it.get("camera") == "third" else n)
     with OVERLAY_LOCK:
         OVERLAYS[:] = norm
-        ZOOM_UNTIL[0] = time.monotonic() + ZOOM_SHOWN_S
+        MARKED_AT[0] = time.monotonic()
         return list(OVERLAYS)
 
 
 def get_overlays():
     with OVERLAY_LOCK:
-        if time.monotonic() >= ZOOM_UNTIL[0]:
-            OVERLAYS[:] = [o for o in OVERLAYS if not o.get("dashed")]
+        age = time.monotonic() - MARKED_AT[0]
+        OVERLAYS[:] = [o for o in OVERLAYS if age < (ZOOM_SHOWN_S if o.get("dashed") else MARKS_SHOWN_S)]
         return list(OVERLAYS)
 
 
@@ -1999,15 +2000,15 @@ def _history_changed(conv):
 
 
 def _restore_overlays_for(conv):
-    """Show the overlays from the conversation's last drawing reply."""
+    """Show the overlays from the conversation's last drawing reply, unless it is so old that they had gone."""
     last = None
     for m in reversed((conv or {}).get("messages") or []):
         if isinstance(m, dict) and m.get("role") == "assistant" and (m.get("overlays") or m.get("clear_overlay")):
             last = m
             break
-    if last is None or last.get("clear_overlay"):
+    if last is None or last.get("clear_overlay") or time.time() - (last.get("ts") or 0) >= MARKS_SHOWN_S:
         return set_overlays([])
-    return set_overlays([o for o in last.get("overlays") or [] if not (isinstance(o, dict) and o.get("dashed"))])      # where he looked closer back then says nothing now
+    return set_overlays([o for o in last.get("overlays") or [] if not (isinstance(o, dict) and o.get("dashed"))])
 
 
 def _fix_label(provider):
