@@ -40,6 +40,8 @@ def him():
     m.now, m.at, m.put = 100.0, (0.0, 0.0, 0.0), []
     m._clock, m._pose, m._lock, m.odo = lambda: m.now, lambda: m.at, threading.RLock(), (0.0, 0.0, 0.0)
     m.m, m.felt, m._faced, m._said_odd = {"map": "a"}, None, None, -99.0
+    m._settled, m._said_rooted, m._still_since, m._misses, m._since = None, -99.0, 0.0, 0, None
+    m.m["lost"], m.unsure, m.note = False, False, ""
     m._search, m._other, m._sees, m._odd, m._missed, m.stitch = {}, None, {}, {7}, [], Map()
     m._corrected = lambda was, is_, e, eh, how: m.put.append(is_)
     return m
@@ -105,5 +107,67 @@ m._faces()
 m.felt.breaks = 1
 look(m, False, (0.0, 0.0, 2.7))
 check("and when the motion sensor was gone meanwhile it can't say anything", look(m, True, (0.0, 0.0, 2.7)) is True)
+m = him()
+m._settled = "a", (0.0, 0.0, 0.0)               # his place was settled here, and he has been standing since
+look(m, False, (0.1, -2.0, 0.0))
+check("two photos say elsewhere, but he hasn't moved since he knew his place: he stays", look(m, True, (0.0, -2.1, 0.0)) is False and not m.put, m.put)
+m.unsure = True
+check("nor does he begin to look for himself all over the map", m._doubt(None, m.at, m.at, False, 0.1, 0.1) is True and not m.unsure and not m._odd)
+m.odo = (0.0, 0.4, 0.0)
+look(m, False, (0.1, -2.0, 0.0))
+check("once he has driven they count again", look(m, True, (0.0, -2.1, 0.0)) is True)
+
+m = him()
+del m._corrected
+m._leap, m.pulls, m._changed, m._blindly = lambda far, how: None, {}, False, 0.0
+m.m["pose"] = {"x": 0.0, "y": 0.0, "h": 0.0, "err": 0.1, "herr": 0.1}
+m._pose = lambda: tuple(m.m["pose"][k] for k in "xyh")
+m._corrected((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.1, 0.05)
+first = m._pose()
+m._corrected((1.0, 0.0, 0.0), (3.0, 2.0, 1.0), 0.1, 0.05, "the laser scanner")
+check("the first photo after a start puts him right, then nothing makes him jump while he stands", first == (1.0, 0.0, 0.0) and m._pose() == first, first, )
+m._corrected((1.0, 0.0, 0.0), (1.05, 0.0, 0.0), 0.1, 0.05)
+check("but small corrections go on", abs(m._pose()[0] - 1.05) < 1e-6)
+m.odo = (0.0, 0.0, 0.5)
+m._corrected((1.05, 0.0, 0.0), (3.0, 2.0, 1.0), 0.1, 0.05)
+check("and after he has turned he may be put right again", m._pose() == (3.0, 2.0, 1.0), m._pose())
+
+def doubt(m, back, there, n=40, eyes=2, alike=False):
+    """After a start, or on a map with a few photos: what does he make of a photo that the map shows from there?"""
+    m.now += 1.0
+    cam = stitch.add(m.at, (0, 0, math.pi)) if back else m.at
+    m.stitch = types.SimpleNamespace(place=lambda *a: None, near_views=lambda *a: [types.SimpleNamespace(n=1)], alike=lambda a, v: alike, take_out=lambda odd: None,
+                                     find=lambda v, odd: (stitch.add(there, (0, 0, math.pi)) if back else there, n) if there else None)
+    m._views_now = lambda: [(None, None, None, b) for b in (False, True)[:eyes]]
+    m._which = lambda s: stitch.UP if not s[3] else True
+    m._corrected = lambda was, is_, e, eh, how="": m.put.append(is_)
+    return m._doubt(types.SimpleNamespace(at=[0] * 500), cam, m.at, back, 0.05, 0.03)
+
+
+def fresh():
+    m = him()
+    m.unsure, m._odd, m._witness, m.carried, m.strange = True, set(), None, False, False
+    return m
+
+
+m = fresh()
+check("a photo right after a start looks like a place 7 m away: he stays, however often it says so", not any(doubt(m, False, (6.0, 4.0, -2.7), 80) for _ in range(5)) and not m.put, m.put)
+check("the other camera sees what he saw from here: he is here", doubt(m, True, (6.0, 4.0, 1.0), alike=True) is True and not m.put and not m.unsure, m.put)
+m = fresh()
+doubt(m, False, (6.0, 4.0, 0.5))
+check("both cameras say the same place far away: he was carried there", doubt(m, True, (6.1, 4.0, 0.5)) is True and m.put, m.put)
+m = fresh()
+check("one photo may put him right by less than a metre", doubt(m, False, (0.6, 0.3, 0.1)) is True and m.put, m.put)
+m = fresh()
+doubt(m, False, (6.0, 4.0, 0.0))
+m.at = m.odo = (0.0, 0.5, 0.0)
+check("the same camera says it again after he has moved", doubt(m, False, (6.0, 4.5, 0.0)) is True and m.put, m.put)
+m = fresh()
+doubt(m, False, (6.0, 4.0, 0.0), 80, eyes=1)
+check("he has only one camera, and it is very sure twice", doubt(m, False, (6.0, 4.0, 0.0), 80, eyes=1) is True and m.put, m.put)
+m = fresh()
+m.like = None
+m._nothing_known()
+check("on a new map he stands where it begins, from the first moment", m._rooted())
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

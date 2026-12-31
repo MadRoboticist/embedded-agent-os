@@ -24,6 +24,7 @@ try:
 except ImportError:
     np = None
 
+import apart
 import lidar
 import motion
 import simulator
@@ -247,6 +248,16 @@ def _fits(a, b, pose, few=LEAST):
             return None
         least = min(least, float(share))
     return least
+
+
+def lay(key, old, scan, guess, before):
+    """How the scan lies from the key or else, if what he sees has changed a lot since, from the older one: (what match() says or None, whether it is from
+    the older one). guess, before: what is expected from each of them."""
+    res = match(key, scan, guess, 0.12, 0.1, FEWER) or match(key, scan, guess, 0.45, 0.5)
+    if res is None and old is not None:
+        res = match(old, scan, before, 0.45, 0.4)
+        return res, res is not None
+    return res, False
 
 
 def held(info):
@@ -481,6 +492,7 @@ class Rider(object):
         """gyro: gyro.Gyro. It says how far he turned since the last scan, and learns from this how large its degrees are."""
         self._turn, self._setting, self._told, self._clock = turn, setting, told, clock
         self.gyro = gyro
+        self.apart = None                                       # apart.Apart: works it out where nothing holds it up
         self.changed = changed or (lambda new, text: None)      # the scanner sits otherwise than was said
         self._lock, self._stop = threading.RLock(), threading.Event()
         self._number, self._when = None, 0.0
@@ -596,12 +608,16 @@ class Rider(object):
             return False
         k = min(since, 0.5)
         guess = add(sub(base, self.pose), tuple(v * k for v in self.speed[:2]) + (self.speed[2] * k if felt is None else felt,))
-        res = match(key, scan, guess, 0.12, 0.1, FEWER) or match(key, scan, guess, 0.45, 0.5)
-        if res is None and self._last_key is not None:          # what he sees has changed a lot since the key
-            old, at = self._last_key
-            d = sub(at, add(base, guess))
-            res = match(old, scan, d, 0.45, 0.4)
-            key, base = (old, at) if res else (key, base)
+        old, at = self._last_key or (None, base)
+        before = sub(at, add(base, guess))
+        try:
+            if self.apart is None:
+                raise apart.Gone()
+            res, older = self.apart.ask("lay", apart.packed(key), apart.packed(old), apart.packed(scan), guess, before)
+        except apart.Gone:
+            res, older = lay(key, old, scan, guess, before)
+        if older:
+            key, base = old, at
         if res is None:
             self._lose()
             self._bridge(felt, since)

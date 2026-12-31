@@ -1485,11 +1485,11 @@ class Stitch(object):
             links = [l for l in self.links if l[0] in by and l[1] in by]
         gone = lambda: stop() or self.key is not key
         out = []
-        real = set(l[:2] for l in links if l[4] not in ("moves", "laser", "depth"))
+        real = set(l[:2] for l in links if l[4] not in ("moves", "laser", "depth", "weld"))
         for a, b, p, info, how in links:
             if gone():
                 return False
-            if how in ("laser", "depth"):       # the cameras have nothing to do with it
+            if how in ("laser", "depth", "weld"):       # the cameras have nothing to do with it
                 out.append((a, b, p, info, how))
                 continue
             if how == "moves" and (a, b) not in real:       # perhaps the pictures tell more now
