@@ -54,6 +54,31 @@ check("after a while he doesn't claim it any more", side(0)["state"] != "thing")
 now[0] += near.FREE_S
 check("nor that the floor is free", all(a["state"] == "unknown" for a in n.around()))
 
+# for finding a way: only as large as it was measured. A post to each side of a passage, in the worst corners of their squares
+for wide in (0.75, 0.86):
+    q = near.Near(lambda: now[0])
+    for x in (-wide / 2, wide / 2):
+        q.add([(x, front + 1.0 + k * 0.01, 0.4, 0.0) for k in range(5)], EYE)
+    gap = min(abs(r) - w for r, f, w, _ in q.spots())
+    check("a passage of %d cm stays that wide" % round(wide * 100), 0 <= wide / 2 - gap < 0.03, gap)
+q = near.Near(lambda: now[0])
+q.add([(0.40, front + 1.0 + k * 0.01, 0.4, 0.0) for k in range(5)] + [(-0.9, front + 1.0, 0.4, 0.0)] * 5, EYE)
+import drive_to
+sharp = lambda well: set(round(r, 1) for r, f, w in drive_to.sharper(q.spots(), well))
+check("the laser knows better where the same thing is, and says nothing about others", sharp([(0.47, front + 1.0)]) == {-0.9} and sharp([]) == {0.4, -0.9} and sharp([(0.47, front + 1.3)]) == {0.4, -0.9}, sharp([]))
+k = (front + 0.85) / (front + 1.0)
+check("on the same line of sight the distance may be off", sharp([(0.40 * k, front + 0.8)]) == {-0.9}, sharp([(0.40 * k, front + 0.8)]))
+q.add([(0.40, front + 1.02, 0.4, 0.0)] * 5, EYE, through=True)
+check("but the depth camera measures as well as that", 0.4 in sharp([(0.47, front + 1.0)]))
+q = near.Near(lambda: now[0])
+q.moved(0, 0, 0.3)
+wall = [(-1.0 + 0.02 * k, front + 1.03, 0.4, 0.0) for k in range(100)]
+q.add(wall, EYE)
+far = max(min(math.hypot(r - x, f - y) - w for x, y, w, _ in q.spots()) for r, f, _, _ in wall)
+check("no part of a wall is left out", far < 0.05, far)
+q.add([(0.0, front + 2.0, 0.4, 0.0)], EYE)
+check("one point alone is no spot either", not any(f > front + 1.6 for r, f, w, _ in q.spots()))
+
 # in the map
 m = aw.Awareness(clock=lambda: now[0])
 check("asked, he says that he doesn't know", "I don't know" in m.chat("is it clear behind you?") and "while I drive" in m.chat("is there anything to your left?"), m.chat("is it clear behind you?"))
@@ -180,6 +205,38 @@ check("not one that climbs over his head", not n.knows(far=1.5))
 n = near.Near(lambda: 5.0)
 n.swept((0.0, -0.35, 0.44), [(0.02 * i - 1.0, 0.7, 0.44) for i in range(100)])
 check("nor what is behind the thing that it hit", not n.knows())
+
+# A scanner 11 inches up and tipped 8 degrees down toward his back, and a box of 6 inches behind him: from close by the beam passes over it
+import math
+import lidar
+high, down = 0.28, math.sin(math.radians(8))
+eye = 0.0, -0.35, high
+
+
+def sweep(n, box):
+    """One turn of it, to 4 m behind him. box: how far behind the scanner, or None if there is none."""
+    things, floor = [], []
+    for i in range(-40, 41):
+        a = i * 0.02
+        far = box / math.cos(a) if box else 99.0
+        if box and abs(far * math.sin(a)) < 0.2 and high - far * down < 0.15:
+            things.append((far * math.sin(a), eye[1] - far * math.cos(a), high - far * down))
+        else:
+            floor.append((high / down * math.sin(a), eye[1] - high / down * math.cos(a), 0.0))
+    n.swept(eye, things, floor)
+    return len(things)
+
+
+n = near.Near(lambda: 5.0)
+check("he sees it from some way off", sweep(n, 1.3) and sweep(n, 1.3) and len(n.spots()) > 1, len(n.spots()))
+n.moved(0.0, -0.5, 0.0)
+check("close to it the beam passes over it, and he still knows", not sweep(n, 0.8) and not sweep(n, 0.8) and any(abs(f + 0.35 + 0.8) < 0.05 for _, f, _, _ in n.spots()) and n.things(), n.spots())
+n.moved(0.0, 0.5, 0.0)
+for i in range(4):
+    sweep(n, None)
+check("somebody took it away: the beam goes down through where it was", not n.spots(), n.spots())
+sweep(n, 1.3)
+check("hit once is not enough", not n.spots())
 
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

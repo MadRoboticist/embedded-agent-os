@@ -118,6 +118,15 @@ if __name__ == "__main__":
     check("quickly", took < 1.0, "%.2f s" % took)
     check("a box lower than the beam is not made up by it", found(s, box) > 0.2)
 
+    # What the cameras measured roughly in front of a wall that the laser hit is that wall. Farther from it, it is a thing of its own
+    m8 = Map()
+    m8.round(room, 0.0, 0.0)
+    for _ in range(3):
+        m8.photo(room, (0.0, 0.0, 0.0), [(x, 3.5, 0.8, 90, 90, 90) for x in (0.9, 0.93, 0.96, 1.0)] + [(x, 2.6, 0.3, 90, 90, 90) for x in (0.9, 0.93, 0.96, 1.0)])
+    t8 = made(m8).things()
+    near_ = lambda x, y, r: any(math.hypot(t["x"] - x, t["y"] - y) < r for t in t8)
+    check("for finding a way the laser decides where a wall is", near_(0.95, 3.6, 0.05) and not near_(0.95, 3.5, 0.06) and near_(0.95, 2.6, 0.06))
+
     # The cameras see that one
     top = [(box["x"] + a, box["y"] + b, 0.2, 150, 150, 150) for a in (-0.2, -0.1, 0.0, 0.1, 0.2) for b in (-0.15, -0.05, 0.05, 0.15)]
     m.photo(room, (0.0, 0.0, 0.0), top)

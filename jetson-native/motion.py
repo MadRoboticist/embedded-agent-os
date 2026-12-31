@@ -27,10 +27,11 @@ SPAN_S = 1.0
 LEAST_PUSH = 0.012              # of full stick at full speed: less doesn't count as a command
 BRAKE_S = 0.5                   # after so long at a stop the brake is closed again
 SHUT_S = 2.0                    # after so long it is for certain, and he learns how long it takes to open
-OPENS = 0.35, 1.5               # seconds that it takes to open: at first, and at most
+OPENS = 2.0, 4.0                # seconds that it takes to open: at first, and at most. See BRAKE.md
 SAME = 2.0                      # speed settings that are so close tell something about each other
 WHEELS, CAMERAS = (0.20, 0.25), (0.06, 0.04)    # how far off at first: of the way, of the turn
 BOUNDS = ((0.08, 0.7), (0.02, 0.4))
+BRAKED = 2                      # what was learned about the brake before this was measured by who could not see him start
 TAUGHT = 2                      # lessons about his speed from before the laser scanner could follow him said that he hardly moves: they are not used
 ODD_LESSON = 0.35, 3.0          # as a share of the normal speed. Less or more is a mistake of who saw it
 BELIEVED, SURE_PUSH = (0.5, 2.0), 15        # what he learned may make him so much slower or faster, no more, if the stick is out so many percent
@@ -72,7 +73,7 @@ class Motion(object):
                 self.off[k] = [min(hi, max(lo, float(a))) for a in got["off"][k]][:2]
             self.compared = int(got["compared"])
             if got.get("slowest") == simulator.SLOWEST and "gears" in got:
-                self.opens = min(OPENS[1], max(0.0, float(got["opens"])))
+                self.opens = min(OPENS[1], max(0.0, float(got["opens"]))) if got.get("braked") == BRAKED else OPENS[0]
                 gears = dict((k, [[min(30.0, max(0.0, float(a))), min(1.6, max(-1.6, float(b)))] for a, b in got["gears"][k]]) for k in self.gears)
                 if all(len(g) == simulator.MAX_DIAL + 1 for g in gears.values()):
                     self.gears = gears if taught else dict(self.gears, turn=gears["turn"])
@@ -82,7 +83,7 @@ class Motion(object):
     def save(self):
         try:
             with open(self.path + ".tmp", "w") as f:
-                json.dump({"taught": TAUGHT, "slowest": simulator.SLOWEST, "fits": self.fits, "off": self.off, "compared": self.compared, "opens": self.opens, "gears": self.gears}, f)
+                json.dump({"taught": TAUGHT, "braked": BRAKED, "slowest": simulator.SLOWEST, "fits": self.fits, "off": self.off, "compared": self.compared, "opens": self.opens, "gears": self.gears}, f)
             os.replace(self.path + ".tmp", self.path)
         except OSError as e:
             print("[motion] not saved: %s" % e)
@@ -127,9 +128,10 @@ class Motion(object):
         g[0] = min(30.0, g[0] + 1.0)
         g[1] += (off - g[1]) / g[0]
 
-    def _brake(self, pushed, moved, dt, waiting=False, gone=0.0, rate=0.0):
+    def _brake(self, pushed, moved, dt, waiting=False, gone=0.0, rate=0.0, quick=1.0):
         """The part of this step in which the brake is open. moved: whether the cameras saw him move, None if they can't tell.
-        gone: how far, and rate: how fast he will be in the end. The picture that shows it comes later than the brake opened."""
+        gone: how far, and rate: how fast he will be in the end. The picture that shows it comes later than the brake opened.
+        quick: how much sooner it opens than with half of the stick at the slowest setting, for which the time is kept."""
         if not pushed:
             self._pushed, self._late = 0.0, None
             still = abs(self.v) < 0.03 and abs(self.w) < 0.05
@@ -141,20 +143,20 @@ class Motion(object):
         if self._rest >= BRAKE_S:
             if self._pushed == 0.0 and self._rest >= SHUT_S:
                 self._late = True
-            self._pushed += dt
+            self._pushed += dt * quick
             if moved is None and not waiting:
                 self._late = None           # it may have opened unseen
             elif moved and self._late:
                 ago = 0.0
-                while ago < self._pushed and rate * (ago - TAU_S * (1.0 - math.exp(-ago / TAU_S))) < gone:
+                while ago * quick < self._pushed and rate * (ago - TAU_S * (1.0 - math.exp(-ago / TAU_S))) < gone:
                     ago += 0.02
-                self.opens += 0.3 * (max(0.0, min(OPENS[1], self._pushed - ago)) - self.opens)
+                self.opens += 0.3 * (max(0.0, min(OPENS[1], self._pushed - ago * quick)) - self.opens)
                 self._late = None
                 self._rest = 0.0
                 return 1.0
             if self._pushed <= self.opens:
                 return 0.0
-            part = min(1.0, (self._pushed - self.opens) / dt) if dt > 0 else 1.0
+            part = min(1.0, (self._pushed - self.opens) / (dt * quick)) if dt > 0 else 1.0
             if self._late is None or self._pushed > OPENS[1] + 0.5:
                 self._rest = 0.0
             return part
@@ -189,7 +191,7 @@ class Motion(object):
         gone, rate = 0.0, 1.0
         if moved:
             gone, rate = (abs(seen[1]), abs(push)) if x and seen[3] else (abs(seen[2]), abs(self.turning(x, y) * about))
-        dt_all, dt = dt, dt * self._brake(bool(x or y), moved, dt, waiting, gone, rate)
+        dt_all, dt = dt, dt * self._brake(bool(x or y), moved, dt, waiting, gone, rate, 2.0 / simulator.opens_s(*told) if x or y else 1.0)
         k = 1.0 - math.exp(-dt / TAU_S) if dt > 0 else 0.0
         v0, w0 = self.v, self.w
         self.aim = (push, self.turning(x, y) * about if x or y else 0.0), k, bool(told)

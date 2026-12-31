@@ -193,11 +193,11 @@ The file in which robots exchange maps (`.rmap`) is described at the top of `map
 
 ## Going to a place
 
-Tap the floor on his map, or a thing and *Go there*, or say "go to the couch". He shows the way and drives it when you press **Go** or say "go" (`drive_to.py`).
+Tap the floor on his map, or a thing and *Go there*, or say "go to the couch". He shows the way and drives it when you press **Go** or say "go" (`drive_to.py`). After a start he first has to recognize something on his map. Until then he drives only to spots within 10 feet of him, by what the laser scanner and the cameras see around him. He sets off as soon as you press **Go** and doesn't check the floor right in front of him first: that is up to you. His wheelchair base brakes whenever he stands, and opens the brake only while the stick is held for about 2 seconds without a gap ([BRAKE.md](BRAKE.md)). So he begins with little stick and winds up slowly, for 3 to 5 seconds, until his sensors see him roll. If nothing moves him in 20 seconds he stops and says how hard he pushed. He steers ten times a second, whatever his cameras are busy with. Low things that the laser scanner has hit are remembered when he comes too close to see them. Each try, and why it ended, is in his log.
 
-- **The way** (`planner.py`): an A* search over places and headings that knows how long and wide he is.
+- **The way** (`planner.py`): an A* search over places and headings that knows how long and wide he is. He keeps 2 inches free on each side. In the simulator he drives through a 36 inch opening; through one of 34 or less a way exists only when everything was measured well, and he mostly refuses it. What stands somewhere counts only as large as it was measured (`solid.spots`, `Near.spots`), not as the whole cube that the map shows.
 - **On the way** he looks ten times a second whether any part of him, also his tail in a turn, would come too close to what is on the map, close to him, or seen by the laser. He goes slowly where nobody has seen the floor, looks for another way when something is in it, and gives up after a few.
-- **Speed** (`pid.py`): keeps him at the speed that was asked for, going and turning apart. Only here, never when a person drives.
+- **Speed** (`pid.py`): keeps him at the speed that was asked for, going and turning apart. A PI control, slow on purpose, so that he doesn't overshoot although his eyes are late. Only here, never when a person drives.
 - He stops by himself when nothing measures how he moves, when he gets nowhere, or when he doesn't know where he is.
 - He can miss glass, plain walls, what is lower or higher than his sensors look, and people who step in front of him. No sensor looks for stairs or edges. Stay near.
 

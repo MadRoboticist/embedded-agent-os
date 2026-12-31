@@ -10,6 +10,11 @@ import math
 import threading
 import time
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 import simulator
 
 CELL = 0.2
@@ -17,6 +22,9 @@ REACH_M = 4.0               # what is farther away is not kept
 LOW_M, HIGH_M = 0.08, 0.15  # lower than the first is floor; he fits under what hangs this much above his cap
 STANDS_S, FREE_S = 300.0, 600.0     # then it may have changed and he doesn't know any more
 BEAM_M = 0.85               # a beam of the laser this low or lower tells whether something stands there
+EXACT_M = 0.02              # so exact is a measured place at best
+SAME_M = 0.15               # a place measured from pictures is off by so much easily, one by the laser scanner by a centimetre
+LOW_CELL = 0.1              # squares of what the laser scanner hit low down
 LAYER = 0.3                 # a sight that passes at one height says nothing about what stands lower or higher in the same square
 SIDES = ("ahead", "ahead to the right", "on the right", "behind me to the right", "behind me", "behind me to the left", "on the left", "ahead to the left")
 
@@ -30,6 +38,8 @@ class Near(object):
     def clear(self):
         with self._lock:
             self.x = self.y = self.h = 0.0
+            self._parts = {}                    # cell -> [least x, most x, least y, most y, whether it was measured well] of what stands in it
+            self.low = {}                       # square of LOW_CELL -> [how often, height, when, x, y], see swept()
             self._levels = {}                   # cell -> {which LAYER: [how sure, height of its top]}
             self.stands, self.free = {}, {}     # cell -> [how sure, height of its top, when], cell -> when
             self.looked, self._viewed = {}, {}  # cell -> when a camera or the laser last looked there, and what stood there would have been noticed
@@ -89,6 +99,7 @@ class Near(object):
     def _drop(self, c):
         self.stands.pop(c, None)
         self._levels.pop(c, None)
+        self._parts.pop(c, None)
 
     def _sum(self, c, now):
         """All layers of a square together."""
@@ -111,11 +122,18 @@ class Near(object):
                     level = self._levels.setdefault(c, {}).setdefault(int(up / LAYER), [0.0, 0.0])
                     level[0], level[1] = min(6.0, level[0] + 1.0), max(level[1], up)
                     self._sum(c, now)
+                    p, e = self._parts.get(c), max(EXACT_M, min(CELL / 2, err))
+                    if p is None or through and not p[4]:
+                        p = self._parts[c] = [at[0], at[0], at[1], at[1], through]
+                    if through or not p[4]:             # the rough one has nothing to say where a better one has measured
+                        p[:4] = min(p[0], at[0] - e), max(p[1], at[0] + e), min(p[2], at[1] - e), max(p[3], at[1] + e)
                     if through:
                         sights.append((at[0], at[1], up))
                 elif abs(up) < LOW_M and err < 0.05:
                     floor.append(at)
                     self.free[c] = now
+            if self.low:
+                self._seen_through((here[0], here[1], eye[1]), [(x, y, 0.0) for x, y in floor])
             for x, y, up in [(x, y, 0.0) for x, y in floor] + sights:
                 # the line of sight went through here above the floor: what was believed to stand in it is gone
                 far = math.hypot(x - here[0], y - here[1])
@@ -171,12 +189,41 @@ class Near(object):
                     self.looked[c] = now
                     d += CELL / 2
 
-    def swept(self, eye, points):
-        """The beam of the laser scanner went from eye (right, forward, up) to these places (right, forward, up). Where it passes higher
-        than BEAM_M it says too little about what stands on the floor."""
+    def _seen_through(self, a, ends):
+        """Something looked from a to all these ends, places (x, y, up). What is remembered as low and would have been in the way has one less each,
+        whatever the number of beams: one that just clears its top must not wipe it out while he passes that spot."""
+        if not self.low or not len(ends):
+            return
+        cells = list(self.low)
+        v = np.array([self.low[c][1:2] + self.low[c][3:5] for c in cells], float)
+        to, d = np.array(ends, float) - np.array(a, float), v[:, 1:] - np.array(a[:2], float)
+        far = np.maximum(np.hypot(to[:, 0], to[:, 1]), 0.01)
+        along = (d[:, :1] * to[None, :, 0] + d[:, 1:] * to[None, :, 1]) / far
+        across = np.abs(d[:, :1] * to[None, :, 1] - d[:, 1:] * to[None, :, 0]) / far
+        hit = (across < LOW_CELL / 4) & (along > 0) & (along < far - 0.15) & (a[2] + to[None, :, 2] * along / far <= v[:, :1] + 0.005)
+        for c in [c for c, h in zip(cells, hit.any(1)) if h]:
+            self.low[c][0] -= 1
+            if self.low[c][0] <= 0:
+                del self.low[c]
+
+    def swept(self, eye, points, floor=()):
+        """The beam of the laser scanner went from eye (right, forward, up) to these places (right, forward, up), and to these on the floor. Where it
+        passes higher than BEAM_M it says too little about what stands on the floor.
+        He carries it tipped, so on one side it finds low things some way off, and passes over them once he is close. Those he has to remember."""
         with self._lock:
             now = self._clock()
-            for r, f, up in points[::2]:
+            if self.low:
+                self._seen_through(self._at(eye[0], eye[1]) + (eye[2],), [self._at(r, f) + (up,) for r, f, up in list(points) + list(floor)])
+            box, new = self._box(), {}
+            for r, f, up in points:
+                if up < eye[2] - 0.02 and 0.05 < self.gap(r, f, box) <= REACH_M:
+                    x, y = self._at(r, f)
+                    new.setdefault((int(x // LOW_CELL), int(y // LOW_CELL)), []).append((up, x, y))
+            for c, hits in new.items() if np is not None else ():
+                up, x, y = max(hits)
+                was = self.low.get(c, (0, 0.0))
+                self.low[c] = [min(4, was[0] + 1), max(was[1], up), now, x, y]
+            for r, f, up in list(points[::2]) + list(floor[::4]):
                 far = math.hypot(r - eye[0], f - eye[1])
                 for i in range(1, int(min(far - 0.15, 3.0) / (CELL / 2))):
                     k = i * CELL / 2 / far
@@ -204,20 +251,53 @@ class Near(object):
                 del what[c]
                 if what is self.stands:
                     self._levels.pop(c, None)
+                    self._parts.pop(c, None)
+        for c in [c for c, v in self.low.items() if now - v[2] > STANDS_S or math.hypot(v[3] - self.x, v[4] - self.y) > REACH_M + 1.5]:
+            del self.low[c]
 
     # ------------------------------------------------------------- what he makes of it
 
+    def _low_ones(self, box):
+        """[(right, forward, top)] of what the laser scanner has hit low down, more than once."""
+        out = [self._from(v[3], v[4]) + (v[1],) for v in self.low.values() if v[0] >= 2]
+        return [p for p in out if self.gap(p[0], p[1], box) > 0]
+
+    def _believed(self, c):
+        """One or two points alone are not believed: edges in front of each other can look like one."""
+        i, k = c
+        return self.stands[c][0] + sum(self.stands[n][0] for n in ((i + a, k + b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b) if n in self.stands) >= 3
+
+    def spots(self):
+        """[(right, forward, radius, whether it was measured well)]: round spots that cover what was measured to stand there. For finding a way,
+        where a whole square for one point would close every narrow passage. Not well: from pictures alone, see drive_to.sharper()."""
+        with self._lock:
+            self._forget()
+            out, box = [], self._box()
+            for c in self.stands:
+                if self._believed(c):
+                    i, k = c
+                    x0, x1, y0, y1, well = self._parts.get(c) or (i * CELL, (i + 1) * CELL, k * CELL, (k + 1) * CELL, False)
+                    wide, long_ = x1 - x0, y1 - y0
+                    radius, rest = min(wide, long_) / 2, abs(wide - long_)
+                    n = int(math.ceil(rest / CELL * 2 - 0.01))          # one beside the other along the longer side, 10 cm apart at most
+                    for m in range(n + 1):
+                        off = rest * (m / float(n) - 0.5) if n else 0.0
+                        r, f = self._from((x0 + x1) / 2 + (off if wide > long_ else 0.0), (y0 + y1) / 2 + (0.0 if wide > long_ else off))
+                        if self.gap(r, f, box) > 0:
+                            out.append((r, f, radius, well))
+            return out + [(r, f, EXACT_M, True) for r, f, _ in self._low_ones(box)]
+
     def things(self, laser=()):
-        """[(right, forward, top or None)] of what stands there. One or two points alone are not believed: edges in front of each other can look like one."""
+        """[(right, forward, top or None)] of what stands there."""
         with self._lock:
             self._forget()
             out, box = [], self._box()
             for (i, k), v in self.stands.items():
-                if v[0] + sum(self.stands[n][0] for n in ((i + a, k + b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b) if n in self.stands) >= 3:
+                if self._believed((i, k)):
                     r, f = self._from((i + 0.5) * CELL, (k + 0.5) * CELL)
                     if self.gap(r, f, box) > 0:          # else it is himself, or what is attached to him
                         out.append((r, f, v[1]))
-            return out + [(r, f, None) for r, f in laser if 0.05 < self.gap(r, f, box) <= REACH_M]
+            return out + self._low_ones(box) + [(r, f, None) for r, f in laser if 0.05 < self.gap(r, f, box) <= REACH_M]
 
     def around(self, laser=()):
         """For each of the eight SIDES: {"side", "state": "thing" | "free" | "unknown", "gap", "right", "forward"}.

@@ -42,9 +42,11 @@ class Proof(object):
         self.least, self.seen, self.fade, self.patience, self.share = least, seen, fade, patience, share
         self.did, self.want, self.alone, self.free = [dict((k, 0.0) for k in SENSORS) for _ in range(4)]
         self.proven, self.moved = dict((k, False) for k in SENSORS), {}
+        self.said = {}                          # when each of them told anything
 
     def step(self, who, did, want, at, rolls):
-        """True if it may be believed."""
+        """True if it may be believed. rolls: whether he shakes as he does on his wheels, None if that can't tell."""
+        self.said[who] = at
         if abs(want) < 1e-4:
             self.free[who] = 0.95 * self.free[who] + did        # somebody pushes him: that is seen just as well
             if abs(self.free[who]) > 2 * self.seen:
@@ -61,14 +63,23 @@ class Proof(object):
             same = [o for o in self.did if o != who and self.proven[o] and self.alone[o] > 0]
             if self.proven[who] and (others or rolls or self.alone[who] > self.patience * (3 if same else 1)):
                 self.proven[who] = False
-        return self.proven[who]
+        return self.proven[who] or self._all_stand(at, rolls)
+
+    def _all_stand(self, at, rolls):
+        """Nobody sees him move, though he should have long ago, and he doesn't shake: then he does stand, also if none of them has shown yet that it
+        can see him move, as after a start. One alone may be fooled, and the floor camera and the laser scanner by the same bare floor."""
+        now = [k for k in self.did if k != "gyro" and at - self.said.get(k, -99.0) < 1.0]
+        if rolls or any(at - t < 1.0 for t in self.moved.values()):
+            return False
+        stand = [k for k in now if self.want[k] >= self.least and self.did[k] < max(self.seen, self.share * self.want[k])]
+        return len(stand) == len(now) and len(stand) >= (1 if rolls is False else 2 if "depth" in stand else 3)
 
     def begin(self):
         """He is told to move the other way, or after a rest: what was before says nothing about this."""
         for d in (self.did, self.want, self.alone):
             for k in d:
                 d[k] = 0.0
-        self.moved = {}
+        self.moved, self.said = {}, {}
 
 
 class Pairs(object):
@@ -353,7 +364,7 @@ class Fusion(object):
             fine = True
             if was is not None and name != "gyro":      # that one feels it: nothing in view can fool it
                 want = self._expected(c, name, was, at)
-                fine = self.proof[c].step(name, did, want, at, bool(self.rolls()) if c == 0 else False)
+                fine = self.proof[c].step(name, did, want, at, self.rolls() if c == 0 else None)
             fine = fine or max(abs(node.aim[c]), abs(last.aim[c])) < 0.001 and abs((node.v, node.w)[c]) < (0.02, 0.04)[c]
             if not fine or name in self.pairs[c].bad:
                 self.on[c][name] = False
