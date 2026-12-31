@@ -348,7 +348,8 @@ class Eyes(object):
         self._taken, self._at, self._way = (0.0, 0.0, 0.0), 0.0, True
         self._new, self._breaks = False, 0      # whether a picture was measured since the last take(), and the breaks until then
         self._shot = None       # the newest picture, and where it was taken
-        self._plain = None      # the same and when, whether or not it told how he moved
+        self._plain = None      # the same and when it was taken, whether or not it told how he moved
+        self._done = 0.0        # when the last picture that told something had been worked on. _at is when it was taken
         self._seen = None, 0.0  # the number of the last picture that was looked at, and when it was new
         self.busy_ms = 0.0
         self.level = level.Level()      # measures how far down this camera points, as long as somebody wants to know
@@ -386,7 +387,7 @@ class Eyes(object):
                 if got[0] == seen:
                     continue
                 seen, self._seen = got[0], (got[0], now)
-                self.see(got[1], now - last > GAP_S)
+                self.see(got[1], now - last > GAP_S, getattr(got, "at", None))
                 last = now
                 self._stop.wait(min(0.1, self.busy_ms / 1000.0))        # at most half of a core
                 self.busy_ms += 0.1 * ((time.monotonic() - now) * 1000 - self.busy_ms)
@@ -411,7 +412,7 @@ class Eyes(object):
         """Whether what he saw last still tells where he is. The time that he has been at the next picture doesn't count against it."""
         now = time.monotonic()
         begun = self._begun
-        return (begun if begun is not None and now - begun < BUSY_S else now) - self._at <= GAP_S
+        return (begun if begun is not None and now - begun < BUSY_S else now) - self._done <= GAP_S
 
     def places(self):
         """[(right, forward, up, error)] measured since the last call, from where he stood at the last take()."""
@@ -429,9 +430,11 @@ class Eyes(object):
                 out += [(side * (r0 + r * c + f * s), side * (f0 - r * s + f * c), up, err) for r, f, up, err in spots]
             return out
 
-    def see(self, img, afresh=False):
+    def see(self, img, afresh=False, at=None):
+        """at: when it was taken, if that is known. It counts for that moment, however long the work on it takes."""
         with self._work:
             begun = self._begun = time.monotonic()
+            when = begun if at is None else at
             try:
                 if afresh:
                     self.m.lost()
@@ -444,11 +447,11 @@ class Eyes(object):
                 fed = self.m.feed(img)
 
                 def more():
-                    self._shot, self._plain = None, (color, begun)
+                    self._shot, self._plain = None, (color, when)
                     if fed:
-                        self._at, self._way, self._new = time.monotonic(), self.m.good_way, True
+                        self._at, self._done, self._way, self._new = when, time.monotonic(), self.m.good_way, True
                         if self._way:
-                            self._shot = color, self._is[0], self._at
+                            self._shot = color, self._is[0], self._done
                 self._tell(more)
             finally:
                 self._begun = None

@@ -69,7 +69,6 @@ MAX_THINGS = 80
 MAX_WALLS = 24
 FAR_OFF = 1.0, 0.5      # metres and radians: one photo alone doesn't put him farther away than that
 ROOTED_M = 0.2                  # while he stands nothing moves him farther than this at once
-UP_LATE_S = 0.08                # a picture of the face camera is about so old when it comes
 REACH_M = 9.0                   # nothing is believed to be farther away
 MOVERS = ("person", "man", "woman", "child", "dog", "cat")
 MOVER_S = 45.0                  # they are forgotten after this
@@ -461,10 +460,15 @@ class Awareness(object):
         p = stitch.where(rel, p).tolist() if len(p) else []
         self.near.saw([(r, f, s[2]) for (r, f), s in zip(p, spots)], p[len(spots):], stands)
 
+    def odo_at(self, at):
+        """odo when something was measured, or as it is now if that isn't known any more."""
+        with self._lock:
+            rel = self.fusion.rel(at) if self.fusion is not None and self.m["watch"] else None
+            return tuple(self.odo) if rel is None else stitch.add(self.odo, rel)
+
     def _distances(self, deep, now):
         """What the depth camera measured a moment ago. He has moved on meanwhile."""
         stand, free, eye, back, age = deep
-        age += 0.05                                     # and before that it was on its way
         rel = self.fusion.rel(time.monotonic() - age) if self.fusion is not None and self.m["watch"] else None
         rel = stitch.sub((0.0, self.motion.v * age, self.motion.w * age), (0.0, 0.0, 0.0)) if rel is None else rel
         at = stitch.where(rel, np.concatenate([stand[:, :2], free, [eye[:2]]]))
@@ -2989,6 +2993,10 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     if lidar.SCANNER is not None:
         lidar.SCANNER.stands = lambda: (MAP.near.x, MAP.near.y, MAP.near.h)
 
+    def rests(f):
+        """Whether he already stood when that picture was taken: a camera may be late."""
+        return MAP._clock() - MAP._still_since > max(0.0, time.monotonic() - getattr(f, "at", time.monotonic()))
+
     def shots():
         """While he moves, the pictures that eyes.py has measured; while he stands, simply the newest."""
         whole = MAP.fusion if MAP.m["watch"] else None
@@ -3004,13 +3012,13 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                 got = got[0], got[1][:2] + (turn,), got[2]
             if got is None and MAP._clock() - MAP._still_since > 1.0:
                 f = e.frame()
-                got = (f[1], (0.0, 0.0, 0.0), e.m.stuck) if f and e.m else None
+                got = (f[1], (0.0, 0.0, 0.0), e.m.stuck) if f and e.m and rests(f) else None
             if got:
                 out.append(got + (e.back,))
         got = MAP.up() if MAP.up else None
         if got:
-            still = MAP._clock() - MAP._still_since > 1.0
-            rel = (0.0, 0.0, 0.0) if still else whole.rel(got[1] - UP_LATE_S) if whole is not None else rider.rel(got[1] - UP_LATE_S) if follows else None       # while he moves only if it is known where that was
+            still = MAP._clock() - MAP._still_since > 1.0 + max(0.0, time.monotonic() - got[1])      # already when it was taken
+            rel = (0.0, 0.0, 0.0) if still else whole.rel(got[1]) if whole is not None else rider.rel(got[1]) if follows else None       # while he moves only if it is known where that was
             if rel:
                 out.insert(1 if out and not out[0][3] else 0, (got[0], rel, None, False, got[2]))
         return out

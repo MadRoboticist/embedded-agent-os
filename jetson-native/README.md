@@ -367,6 +367,8 @@ Those with * are kept by `run.sh autostart on`.
 
 Each of them says at its top what it does. `agent_gui*.py`, `camera_gui*.py`, `camera_chat*.py`, `agent_core.py`, `robot_chat.py`, `light_detect.py`, `local_vision.py`, `real_local_detect.py`, `ask_grok_adapter.py` and the `*deepstream*` files are earlier experiments that nothing here uses.
 
+**When something was measured.** Every picture, turn of the laser scanner, picture of distances and line of the motion sensor has the time when it was taken, all on `time.monotonic()`. A USB camera's driver tells it, and where none does it is guessed (`vision_detector.LATE_S`). `frame()` and `fresh_frame()` give a `Shot`: still `(number, picture)`, with `.at` when it was taken and `.off` how far off that may be. `VisionSystem.pair()` gives the pictures of two cameras from the same moment, for the page that shows both. In the log of a drive, `ages` says how old each reading was. Test: `test_time_stamps.py`.
+
 **Data folder** (`~/ssd-weights`): `index.json`, `datasets/`, `loras/` and `training/` (what he learned), `maps/` and the map in use beside it (`awareness.json`, `stitch/`, `relief/`, `sight.json`), `driving/`, `faces/`, `conversations/`, `frames/` (pictures of the last 200 answers), `models/`, `music/`, and one small `.json` for most settings. API keys are in `~/.config/agent`.
 
 **Tests** need no robot, except `test_camera.py`, which looks whether the camera on the board works. Each is a program of its own:

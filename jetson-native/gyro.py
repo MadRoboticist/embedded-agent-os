@@ -265,6 +265,11 @@ class Gyro(object):
         with self._lock:
             return (self._at, (0.0, 0.0, self.total), False, self.breaks) if self.live() else None
 
+    def counts_at(self):
+        """When it measured what it told last."""
+        with self._lock:
+            return self._at
+
     def rolls(self):
         """Whether he shakes as he does on his wheels, or None if it can't tell."""
         with self._lock:

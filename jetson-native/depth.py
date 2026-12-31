@@ -51,6 +51,7 @@ FLAT_M = 0.05
 NOISE = 0.007                   # metres off at one metre; grows with the square of the distance
 TILT_OFF, HIGH_OFF = 25.0, 0.3  # so far from what was typed the floor is looked for: degrees, metres
 AGREE, OF = 5, 9                # so many of the last ones must say the same
+EXPOSE_S, LATE_S = 0.03, 0.08   # as in vision_detector.py
 STALE_S = 0.6
 OWN = 0.6                       # metres around him in which something may go along with him: arms, a basket
 
@@ -231,7 +232,7 @@ class Stream(object):
         """The newest picture, h x w millimetres with 0 where it doesn't know, or None if it isn't to be used or is a broken one. OSError if none comes."""
         if not select.select([self.fd], [], [], wait)[0]:
             raise OSError("it sends no depth pictures")
-        got = None
+        got, now = None, time.monotonic()
         while True:
             b = self._buffer(0)
             try:
@@ -239,6 +240,9 @@ class Stream(object):
             except BlockingIOError:
                 break
             i, _, used, flags = struct.unpack_from("<IIII", b)
+            sec, usec = struct.unpack_from("<qq", b, 24)                # when it began to send it, on the clock of time.monotonic()
+            at = sec + usec / 1e6 - EXPOSE_S
+            self.at = at if -0.05 < now - at < 3.0 else now - LATE_S
             if use and not flags & 0x40 and used >= self.row * self.h and i < len(self.maps):
                 got = np.frombuffer(self.maps[i][:self.row * self.h], np.uint16).reshape(self.h, -1)[:, :self.w]
             self._ask(QBUF, self._buffer(i))
@@ -481,7 +485,7 @@ class Depth(object):
                 now = self._clock()
                 if raw is not None:
                     last = now
-                    self.take_in(raw, s.lens, self.sits(which), now)
+                    self.take_in(raw, s.lens, self.sits(which), getattr(s, "at", now))
                 if now - checked > 5.0:
                     checked, again = now, self.find()
                     if not again or again[0] != which or self.sits(which) is None:
@@ -490,7 +494,7 @@ class Depth(object):
             s.close()
 
     def take_in(self, raw, lens, mount, at=None):
-        """One picture of distances. at: when it came."""
+        """One picture of distances. at: when it was taken."""
         if mount is None:
             return
         typed = [mount["back"]] + [round(float(mount.get(k) or 0.0), 3) for k in ("camera", "tilt", "lean", "yaw", "ahead", "side")]
@@ -537,7 +541,7 @@ class Depth(object):
             return got + (age,) if got is not None and age < STALE_S else None
 
     def newest(self):
-        """(picture, lens, how the camera really sits, when it came) of the newest one, or None. For deep_ride.py."""
+        """(picture, lens, how the camera really sits, when it was taken) of the newest one, or None. For deep_ride.py."""
         with self._lock:
             return self._whole + (self._at,) if self._whole is not None else None
 

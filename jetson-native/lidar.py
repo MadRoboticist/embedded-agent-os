@@ -373,6 +373,14 @@ class Lidar(object):
                 break
         return None
 
+    @staticmethod
+    def _waits(ser):
+        """How many seconds of its measurements are still in line: while the TX1 is busy they pile up, and the turn that was just read is so much older."""
+        try:
+            return min(0.4, ser.in_waiting * 10.0 / ser.baudrate)
+        except Exception:
+            return 0.0
+
     def _scan(self, ser):
         ser.dtr = False                 # with some adapters this line is the motor switch
         ser.write(command(STOP))
@@ -395,7 +403,7 @@ class Lidar(object):
         points, last = Points(), time.monotonic() + 3.0      # the motor needs a moment
         while self.set["on"] and not self._quit:
             for turn in points.feed(ser.read(256)):
-                last = time.monotonic()
+                last = time.monotonic() - self._waits(ser)
                 stands = tuple(self.stands()) if self.stands is not None else (0.0, 0.0, 0.0)
                 with self._lock:
                     if self._turn:

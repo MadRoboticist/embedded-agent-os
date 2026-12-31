@@ -57,6 +57,10 @@ SECOND_PATH = os.path.join(WEIGHTS_ROOT, "camera2.json")
 THIRD_PATH = os.path.join(WEIGHTS_ROOT, "camera3.json")
 SECOND_RETRY_S = 20.0
 FRESH_S = 1.5                   # an older picture is not live any more: the camera has stalled
+EXPOSE_S = 0.03                 # a camera begins to send a picture about so long after it was taken
+LATE_S = 0.08                   # and so old it is when it has come, if its driver doesn't tell when it began
+OLD_S = 0.15                    # older ones have waited in line, because this program was busy: a newer one is behind them
+KEEP = 6                        # pictures to choose from, for two cameras of the same moment, see Film
 SYS_VIDEO = "/sys/class/video4linux"
 REALSENSE = "8086"
 REAL_NAMES = {"0ad3": "D415", "0ad4": "D430", "0b07": "D435", "0b3a": "D435i", "0b5b": "D405", "0b5c": "D455", "0b64": "L515", "0b48": "SR305"}
@@ -454,6 +458,79 @@ def open_camera(label, device=None):
     return None, None, "%s: %s" % (label, why)
 
 
+class Shot(tuple):
+    """(number, picture) of a camera. at: when it was taken, on time.monotonic(). off: how many seconds that may be wrong."""
+
+    def __new__(cls, number, picture, at, off=0.0):
+        self = tuple.__new__(cls, (number, picture))
+        self.at, self.off = at, off
+        return self
+
+
+def taken(got, now=None):
+    """When a picture was taken. One without a time is from now."""
+    at = getattr(got, "at", None)
+    return at if at is not None else time.monotonic() if now is None else now
+
+
+def began(cap, now):
+    """When the picture that was grabbed last was taken, by the clock of the driver, or None if it doesn't tell. Linux stamps a picture of a USB camera when
+    its first bytes come, on the clock of time.monotonic()."""
+    try:
+        at = float(cap.get(0)) / 1000.0         # cv2.CAP_PROP_POS_MSEC. The built-in camera counts from its start: that is no such time
+    except Exception:
+        return None
+    return min(now, at - EXPOSE_S) if -0.05 < now - at < 3.0 else None
+
+
+def read_picture(cap, skip=0):
+    """(picture or None, when it was taken, how far off that may be). skip: so many pictures are left out. The driver keeps some in line, and while the TX1
+    is busy the first of them is an old one: those are passed over, without unpacking them."""
+    for _ in range(skip):
+        cap.grab()
+    if not hasattr(cap, "retrieve"):
+        ok, frame = cap.read()
+        return frame if ok else None, time.monotonic() - LATE_S, 0.06
+    for left in (4, 3, 2, 1, 0):                # OpenCV has 4 of them in line
+        begun = time.monotonic()
+        if not cap.grab():
+            return None, begun, 0.0
+        now = time.monotonic()
+        at = began(cap, now)
+        if at is None or now - at < OLD_S or now - begun > 0.01:        # it had to wait for this one, so there is none behind it
+            break
+    ok, frame = cap.retrieve()
+    return frame if ok else None, now - LATE_S if at is None else at, 0.06 if at is None else 0.02
+
+
+class Film(object):
+    """The last pictures of a camera, for whoever wants those of two cameras from the same moment. They are only kept while somebody does."""
+
+    def __init__(self):
+        self._shots, self._until = [], 0.0
+
+    def add(self, shot):
+        self._shots = (self._shots + [shot])[-KEEP:] if self.wanted() else []
+
+    def wanted(self):
+        return time.monotonic() < self._until
+
+    def want(self):
+        self._until = time.monotonic() + 2.0
+
+    def near(self, at, newest):
+        """The one that was taken closest to that moment. newest: of the camera, or None if it gives nothing now."""
+        return min(self._shots + [newest], key=lambda s: abs(s.at - at)) if newest is not None else None
+
+
+def together(cams, newest):
+    """The pictures of these cameras that were taken closest to the same moment. That is the newest one of which all have a picture."""
+    for c in cams:
+        c.film.want()
+    live = [s.at for s in newest if s is not None]
+    return [c.film.near(min(live), s) for c, s in zip(cams, newest)] if live else [None] * len(cams)
+
+
 def draw_faces(img, faces):
     """Write the names on the picture. faces: (when, [(box, name)])"""
     import cv2
@@ -484,9 +561,11 @@ class VisionSystem(object):
     def __init__(self, engine_path=ENGINE_PATH):
         self.engine_path = engine_path
         self.lock = threading.Lock()
-        self.latest_frame = None
+        self.latest_frame, self.film = None, Film()
+        self._pair = None, None             # what pair() gave last
+        self._moments = {}                  # see same_moment()
         self._jpeg, self._jpeg_lock = (None, None), threading.Lock()        # (number, JPEG) of the last picture that somebody looked at
-        self.frame_at = 0.0
+        self.frame_at, self.frame_off = 0.0, 0.0       # when it was taken, see Shot
         self.detections = []
         self.frame_seq = 0
         self.camera_ok = False
@@ -658,9 +737,9 @@ class VisionSystem(object):
             self.detections = []
 
     def fresh_frame(self):
-        """(number, picture) as it came from the camera, or None. Never an old one. Not to be written to."""
+        """Shot as it came from the camera, or None. Never an old one. Not to be written to."""
         with self.lock:
-            return (self.frame_seq, self.latest_frame) if self.latest_frame is not None and time.monotonic() - self.frame_at < FRESH_S else None
+            return Shot(self.frame_seq, self.latest_frame, self.frame_at, self.frame_off) if self.latest_frame is not None and time.monotonic() - self.frame_at < FRESH_S else None
 
     def _capture_loop(self):
         """Whatever goes wrong with the camera, try again."""
@@ -707,6 +786,7 @@ class VisionSystem(object):
                 if not self.running:
                     break
                 cap, source, frame = self._open_camera()
+                at, off = time.monotonic() - LATE_S, 0.06
                 if cap is None:
                     self._no_picture()
                     if not self.camera_error:
@@ -726,8 +806,8 @@ class VisionSystem(object):
                 self.csi_seen = self.csi_seen or source == "csi"
                 bad = 0
             else:
-                ok, frame = cap.read()
-                if not ok or frame is None:
+                frame, at, off = read_picture(cap)
+                if frame is None:
                     self.camera_ok = False
                     self.camera_error = "camera read failed; reopening"
                     self._release_cap(cap)
@@ -755,8 +835,9 @@ class VisionSystem(object):
                 frames = 0
                 last_t = now
             with self.lock:
-                self.latest_frame, self.frame_at = frame, time.monotonic()
+                self.latest_frame, self.frame_at, self.frame_off = frame, at, off
                 self.frame_seq += 1
+                self.film.add(Shot(self.frame_seq, frame, at, off))
         self._release_cap(cap)
         self.camera_ok = False
 
@@ -844,6 +925,55 @@ class VisionSystem(object):
                 self._jpeg = got[0], jpg.tobytes()
             return self._jpeg[1]
 
+    def pair(self, extra, after=0.0, width=640, quality=70, wait=0.4, names=True):
+        """The picture of another camera ("second" or "third") and the main one from the same moment, for the page that shows both: told apart, one of them
+        would turn before the other. {"at", "apart", "sizes"} as JSON with its length before it in 4 bytes, then both JPEGs. Waits until there is one that was
+        taken after that moment. None: one of the two gives nothing."""
+        import cv2
+        cam, end = getattr(self, extra, None), time.monotonic() + wait
+        if cam is None:
+            return None
+        while True:
+            top, main = together((cam, self), (cam.frame(), self.fresh_frame()))
+            if top is None or main is None:
+                return None
+            if top.at > after + 0.001 or time.monotonic() > end:
+                break
+            time.sleep(0.01)
+        key = extra, top[0], main[0], width, names
+        had = self._pair
+        if had[0] == key:
+            return had[1]
+        img = top[1]
+        if names and cam.faces[1]:
+            img = img.copy()
+            draw_faces(img, cam.faces)
+        with self.lock:
+            dets = list(self.detections)
+        below = small_jpeg(self._draw(main[1], dets) if names else main[1], width, quality)
+        above = small_jpeg(img, width, quality)
+        if above is None or below is None:
+            return None
+        head = json.dumps({"at": round(top.at, 4), "apart": round(main.at - top.at, 3), "sizes": [len(above), len(below)]}).encode("ascii")
+        out = len(head).to_bytes(4, "little") + head + above + below
+        self._pair = key, out
+        return out
+
+    def same_moment(self, which, key):
+        """The Shot of a camera ("" the main one, "second", "third") from the moment that belongs to key: whoever asks for each camera by itself, with the same
+        key, gets pictures that belong together."""
+        cams = [("", self)] + [(k, getattr(self, k)) for k in ("second", "third") if getattr(self, k) is not None]
+        newest = [c.frame() if k else c.fresh_frame() for k, c in cams]
+        for _, c in cams:
+            c.film.want()
+        with self._jpeg_lock:
+            if key not in self._moments:
+                live = [s.at for s in newest if s is not None]
+                self._moments = dict(list(self._moments.items())[-7:])
+                self._moments[key] = min(live) if live else 0.0
+            at = self._moments[key]
+        return next((c.film.near(at, s) for (k, c), s in zip(cams, newest) if k == which), None)
+
     def get_latest_raw_jpeg(self, max_width=512, quality=80):
         """Return a clean, resized JPEG of the newest raw camera frame for VLM input."""
         got = self.fresh_frame()
@@ -886,8 +1016,8 @@ class SecondCamera(object):
     def __init__(self, main):
         self.main = main
         self.lock = threading.Lock()
-        self.latest_frame, self.frame_seq = None, 0
-        self.camera, self.error, self.at = None, "", 0.0
+        self.latest_frame, self.frame_seq, self.film = None, 0, Film()
+        self.camera, self.error, self.at, self.off = None, "", 0.0, 0.0       # at: when the picture was taken
         self.faces = (0.0, [])
         self._quit, self._wake, self._let_go = threading.Event(), threading.Event(), threading.Event()
         self._busy, self._refused = threading.Lock(), {}
@@ -982,6 +1112,7 @@ class SecondCamera(object):
                     if want is not None:
                         device = [c["device"] for c in usb_cameras() if c["id"] == want]
                         got, frame, self.error = open_camera(self.LABEL, device[0] if device else None) if device or want == "csi" else (None, None, "")
+                        at, off = time.monotonic() - LATE_S, 0.06
                         if got is None:
                             self._refused[want] = time.monotonic() + SECOND_RETRY_S
                         else:
@@ -991,10 +1122,9 @@ class SecondCamera(object):
                         self._wake.clear()
                         continue
                 else:
-                    for _ in range(self.SKIP):
-                        cap.grab()              # to unpack a picture is the work, and not every one is needed
-                    ok, frame = cap.read()
-                    if not ok or frame is None:
+                    # To unpack a picture is the work, and not every one is needed. While somebody watches it beside another one, a few more
+                    frame, at, off = read_picture(cap, min(1, self.SKIP) if self.film.wanted() else self.SKIP)
+                    if frame is None:
                         cap.release()
                         cap = None
                         self._refused[self.camera] = time.monotonic() + 2.0
@@ -1013,8 +1143,9 @@ class SecondCamera(object):
                 if self.set["flip"]:
                     frame = frame[::-1, ::-1].copy()
                 with self.lock:
-                    self.latest_frame, self.at = frame, time.monotonic()
+                    self.latest_frame, self.at, self.off = frame, at, off
                     self.frame_seq += 1
+                    self.film.add(Shot(self.frame_seq, frame, at, off))
         except Exception as e:
             self.error = "%s: %s" % (self.LABEL, e)
             print("[camera] %s" % self.error)
@@ -1030,9 +1161,9 @@ class SecondCamera(object):
             self.latest_frame = None
 
     def frame(self):
-        """(number, picture), or None. Never an old one."""
+        """Shot, or None. Never an old one."""
         with self.lock:
-            return (self.frame_seq, self.latest_frame) if self.latest_frame is not None and time.monotonic() - self.at < 2.0 else None
+            return Shot(self.frame_seq, self.latest_frame, self.at, self.off) if self.latest_frame is not None and time.monotonic() - self.at < 2.0 else None
 
     def behind(self):
         """The same, but only if it is known to look backward."""

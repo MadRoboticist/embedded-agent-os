@@ -1178,10 +1178,30 @@ function viewBesideSet(v) {
 function viewFloorRun(on) {
   if (on === viewFloorOn) return;
   viewFloorOn = on;
-  var img = document.getElementById('camFloor'), me = ++viewFloorAt;
-  if (!on) { img.src = CAM_BLANK; return; }
-  if (camFar) camFetch(img, 'front', function() { return me === viewFloorAt; });
-  else img.src = '/video_feed?main=' + Date.now();
+  viewFloorAt++;
+  if (on) camPair(); else { document.getElementById('camFloor').src = CAM_BLANK; if (!document.hidden && !agentStopped) camShow(); }
+}
+// Two streams beside each other don't keep step: while he turns, one picture is ahead of the other. So here both come together, taken at the
+// same moment, and are changed together.
+function camPair() {
+  var me = viewFloorAt, after = 0, cam = document.getElementById('cam'), below = document.getElementById('camFloor');
+  camFarAt++; cam.src = CAM_BLANK;           // the stream for one picture ends
+  function on() { return me === viewFloorAt && viewFloorOn && !agentStopped; }
+  function put(img, url) { var old = img.src; img.src = url; if (old.indexOf('blob:') === 0) setTimeout(function() { URL.revokeObjectURL(old); }, 500); }
+  (function next() {
+    if (!on()) return;
+    if (document.hidden || !camSecond) { setTimeout(next, 500); return; }
+    var top = camSecond;
+    fetch(camFar ? '/_robolink/frame?w=640&cam=' + (top === 'third' ? 'up' : 'back') + '%2Bfront&after=' + after : '/api/camera/pair?top=' + top + '&after=' + after).then(function(r) { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(function(d) {
+      var n = new DataView(d).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(d, 4, n))), at = 4 + n;
+      var urls = head.sizes.map(function(size) { var u = URL.createObjectURL(new Blob([new Uint8Array(d, at, size)], {type: 'image/jpeg'})); at += size; return u; });
+      return Promise.all(urls.map(function(u) { return new Promise(function(ok, no) { var i = new Image(); i.onload = ok; i.onerror = no; i.src = u; }); })).then(function() {
+        after = head.at;
+        if (on() && top === camSecond) { put(cam, urls[0]); put(below, urls[1]); } else urls.forEach(function(u) { URL.revokeObjectURL(u); });
+        setTimeout(next, 10);
+      });
+    }).catch(function() { after = 0; setTimeout(next, 1500); });
+  })();
 }
 function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
 // Over the whole page: what it shows then, or null. It stays the same when the phone is turned.
@@ -1300,7 +1320,7 @@ function viewShow() {
 var CAM_BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=';
 function camShow() {
   if (viewStream === 'none') { camFarAt++; document.getElementById('cam').src = CAM_BLANK; }       // nobody sees it: the TX1 needn't send it
-  else camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
+  else if (!viewFloorOn) camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
 }
 var marksN = 0;
 function marksShow() { document.getElementById('marksOff').style.display = marksN && marksCam === camSecond ? '' : 'none'; }
@@ -6848,12 +6868,19 @@ function senseDraw(name, how, cam, model, kind, alpha, size, texture) {
   gl.useProgram(simGl.main);
   ['pos', 'nor', 'col', 'uv'].forEach(function(k) { gl.enableVertexAttribArray(simGl.at[k]); });
 }
-function senseImage(name, url, done) {
+// all: pictures that belong together, {n: how many are still to come, put: []}: they change at once
+function senseImage(name, url, done, all) {
   var o = simGl.sense, img = new Image(), here = simGl;
   if (o.asked[name]) return;
   o.asked[name] = true;
-  img.onerror = function() { o.asked[name] = false; if (name !== 'floor') { delete o.tex[name]; } };
-  img.onload = function() {
+  function come(put) {
+    if (!all) { put(); return; }
+    all.put.push(put);
+    if (--all.n < 1) all.put.forEach(function(f) { f(); });
+  }
+  if (all) all.n++;
+  img.onerror = function() { come(function() { o.asked[name] = false; if (name !== 'floor') { delete o.tex[name]; } }); };
+  img.onload = function() { come(function() {
     o.asked[name] = false;
     if (simGl !== here) return;
     var gl = here.gl;
@@ -6863,7 +6890,7 @@ function senseImage(name, url, done) {
     [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(function(q) { gl.texParameteri(gl.TEXTURE_2D, q[0], q[1]); });
     gl.bindTexture(gl.TEXTURE_2D, here.words);
     done(img); simDrawn = '';
-  };
+  }); };
   img.src = url;
 }
 // The pyramid from a camera to where its picture hangs, for the size of that picture.
@@ -6942,9 +6969,10 @@ function senseUpdate(st) {
   }
   if (mapLayer('cone') && now - (o.v.eyeAt || 0) > 400) {
     o.v.eyeAt = now;
-    if (st.eyes && st.eyes.front) senseImage('front', '/api/map/eye?front&t=' + now, function(img) { senseCone(st.size, false, img); }); else delete o.tex.front;
-    if (st.eyes && st.eyes.back) senseImage('back', '/api/map/eye?back&t=' + now, function(img) { senseCone(st.size, true, img); }); else delete o.tex.back;
-    if (st.eyes && st.eyes.up) senseImage('up', '/api/map/eye?face&t=' + now, function(img) { senseCone(st.size, false, img, st.eyes.up); }); else delete o.tex.up;
+    var all = {n: 0, put: []};
+    if (st.eyes && st.eyes.front) senseImage('front', '/api/map/eye?front&t=' + now, function(img) { senseCone(st.size, false, img); }, all); else delete o.tex.front;
+    if (st.eyes && st.eyes.back) senseImage('back', '/api/map/eye?back&t=' + now, function(img) { senseCone(st.size, true, img); }, all); else delete o.tex.back;
+    if (st.eyes && st.eyes.up) senseImage('up', '/api/map/eye?face&t=' + now, function(img) { senseCone(st.size, false, img, st.eyes.up); }, all); else delete o.tex.up;
   }
 }
 function mapRows(st) {

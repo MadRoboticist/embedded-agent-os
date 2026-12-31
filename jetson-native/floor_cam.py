@@ -180,10 +180,11 @@ class FloorCam(object):
         got = self.frame() if self.on() else None
         if got is None or got[1] is None or got[0] == self._number or got[1].ndim != 3:
             return False
-        at, self._number = self._clock(), got[0]
+        begun, self._number = self._clock(), got[0]
+        at = getattr(got, "at", begun)          # he turns on while the picture is on its way
         mount = self.mount()
         seen = self.judge.things(got[1], mount, self.stuck())
-        self.ms += 0.2 * ((self._clock() - at) * 1000 - self.ms)
+        self.ms += 0.2 * ((self._clock() - begun) * 1000 - self.ms)
         if seen is None:
             self.note = "The picture of his floor camera is too dark."
             return False

@@ -331,7 +331,9 @@ class Handler(BaseHTTPRequestHandler):
             st = awareness.MAP.stitch if awareness.MAP else None
             if path == "/api/map/eye":
                 back = "back" in self.path
-                img = (VISION.third.jpeg(320, 60) if VISION and VISION.third else None) if "face" in self.path else VISION.second.jpeg(320, 60) if back and VISION and VISION.second else VISION.get_latest_raw_jpeg(320, 60) if VISION and not back else None
+                # The page asks for each camera by itself, all with the same t: then their pictures are from the same moment
+                got = VISION.same_moment("third" if "face" in self.path else "second" if back else "", parse_qs(urlparse(self.path).query).get("t", [""])[0]) if VISION else None
+                img = vision_detector.small_jpeg(got[1], 320, 60) if got else None
             elif path == "/api/map/solid":
                 self._json(awareness.MAP.solid.picture() if awareness.MAP else {"v": 0, "cell": 0.1, "at": []})
                 return
@@ -446,6 +448,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "frame not found"}, 404)
             else:
                 self._send(200, img, "image/jpeg")
+            return
+        if path == "/api/camera/pair":
+            q = parse_qs(urlparse(self.path).query)
+            both = _camera_pair(q.get("top", [""])[0], q.get("after", [""])[0])
+            if both:
+                self._send(200, both, "application/octet-stream")
+            else:
+                self._json({"ok": False, "error": "One of the two cameras gives no picture."}, 404)
             return
         if path == "/api/camera":
             second = VISION.second if VISION else None
@@ -3052,7 +3062,26 @@ def _sensors_now():
             out["saw"] = ("w" if by["way"] else "") + ("t" if by["turn"] else "")
         else:
             out["saw"] = {"gyro": "t", "wheels": "", "": ""}.get(m.by, "wt")
+    out["ages"] = _ages()
     return out
+
+
+def _ages():
+    """How many seconds ago each of his sensors measured what it says now."""
+    now, at, s, d = time.monotonic(), {}, lidar.SCANNER, depth.DEPTH
+    for name, got in (("main", VISION.fresh_frame() if VISION else None), ("back", VISION.second.frame() if VISION and VISION.second else None),
+                      ("front", VISION.third.frame() if VISION and VISION.third else None)):
+        if got is not None:
+            at[name] = got.at
+    turn = s.newest() if s is not None and s.set["on"] else None
+    if turn:
+        at["scan"] = turn[1]
+    deep = d.newest() if d is not None else None
+    if deep:
+        at["deep"] = deep[3]
+    if gyro.GYRO.live():
+        at["spin"] = gyro.GYRO.counts_at()
+    return dict((k, round(max(0.0, now - v), 3)) for k, v in at.items())
 
 
 def _wheels_idle():
@@ -3177,6 +3206,7 @@ def _follow_see(now):
     if not trt_detector.running():
         relief.NET.let_go()                 # its memory is needed here
         people_track.FOLLOW.starting = True
+    stood = awareness.MAP.odo_at(vision_detector.taken(got)) if awareness.MAP is not None else (0.0, 0.0, 0.0)        # when it was taken: to look at it takes a while
     found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85), 10.0)
     people_track.FOLLOW.starting = False
     if found is None:
@@ -3194,7 +3224,7 @@ def _follow_see(now):
             known = [(s.who, faces.PEOPLE._name(s), list(s.box)) for s in faces.PEOPLE.here() if s.state == "known" and s.cam == ("up" if ahead else "")
                      and time.time() - s.last < 0.4 + faces.PEOPLE.ms / 1000.0]
     lens = stitch.Lens(mount, img.shape[1], img.shape[0])
-    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), tuple(awareness.MAP.odo) if awareness.MAP is not None else (0.0, 0.0, 0.0)
+    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), stood
 
 
 def _face_told(ref, name, picture):
@@ -3278,8 +3308,19 @@ def his_map(data=None):
     return out
 
 
-def _robolink_frame(camera, width):
-    """A picture for the tele-op app, see robolink.py."""
+def _camera_pair(top, after, width=640, quality=70, names=True):
+    """The pictures of two cameras from the same moment, see VisionSystem.pair()."""
+    try:
+        after = float(after)
+    except (TypeError, ValueError):
+        after = 0.0
+    return VISION.pair(top, after, width, quality, names=names) if VISION is not None and top in ("second", "third") else None
+
+
+def _robolink_frame(camera, width, after=0.0):
+    """A picture for the tele-op app, see robolink.py. "up+front" or "back+front": both of the same moment, for his own page."""
+    if camera in ("up+front", "back+front"):
+        return _camera_pair("third" if camera == "up+front" else "second", after, width, 60, names=False)
     extra = {"back": "second", "up": "third"}.get(camera)
     cam = getattr(VISION, extra, None) if extra else None
     if VISION is None or extra and cam is None:
