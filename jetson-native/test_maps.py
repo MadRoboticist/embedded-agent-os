@@ -275,5 +275,27 @@ m._changed = True
 m._save(True)
 n = awareness.Awareness(shots=lambda: [])
 check("also when he starts with it", [t["id"] for t in n.m["things"]] == [99] and not n.m["walls"], (n.m["walls"], n.m["things"]))
+# A smeared photo makes way for a clear one of the same
+m = awareness.Awareness(clock=lambda: now[0], shots=lambda: [(t.seen(*at[0]), (0.0, 0.0, 0.0), None, False)])
+m.map_action({"do": "new"})
+pose = (0.0, 0.0, 0.0)
+for way, turn in [(0.0, 0.0)] + OUT[:20]:
+    pose = stitch.add(pose, (way * math.sin(turn / 2), way * math.cos(turn / 2), turn))
+    m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.1, herr=0.05)
+    look_from(m, pose)
+st, p = m.stitch, m.m["pose"]
+old = st.views[3]
+clear, n = stitch.cv2.imdecode(np.frombuffer(old.jpeg, np.uint8), 1), len(st.views)
+smear = stitch.cv2.blur(clear, (9, 1))
+v = st.look(smear, old.back, cam=old.cam)
+old.at, old.what, old.spot, old.sure = v.at, v.what, v.spot, v.sure
+old.jpeg = stitch.cv2.imencode(".jpg", smear)[1].tobytes()
+stood = old.pose
+p.update(x=stood[0], y=stood[1], h=stood[2], err=0.05, herr=0.03)
+look_from(m, stood, 3)
+beside = [v for v in st.views if math.hypot(v.pose[0] - stood[0], v.pose[1] - stood[1]) < 0.1 and abs(stitch.turned(v.pose[2] - stood[2])) < 0.05]
+check("a smeared photo makes way for a clear one", old not in st.views and len(beside) == 1 and len(st.views) == n, (old in st.views, len(beside), len(st.views), n))
+look_from(m, stood, 3)
+check("and that one stays", beside[0] in st.views and len(st.views) == n)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

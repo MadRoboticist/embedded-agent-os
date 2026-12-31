@@ -1258,9 +1258,20 @@ class Stitch(object):
             except OSError:
                 pass
 
-    def take_out(self, numbers):
-        """These views don't belong here."""
+    def take_out(self, numbers, bridge=False):
+        """These views don't belong here. bridge: what hung together through them still does, as it lies now."""
         with self.lock:
+            for n in numbers if bridge else ():
+                at, mine = dict((v.n, v.pose) for v in self.views), {}
+                for l in self.links:
+                    if n in l[:2]:              # the surest link to each of the others
+                        o, off = l[1] if l[0] == n else l[0], np.linalg.inv(np.asarray(l[3], float) + np.eye(3) * 1e-6)
+                        if o in at and o != n and (o not in mine or np.trace(off) < np.trace(mine[o])):
+                            mine[o] = np.diag(np.maximum(np.diag(off), 1e-6))
+                others = [v.n for v in self.views if v.n in mine]
+                self.links = [l for l in self.links if n not in l[:2]]
+                for a, b in zip(others, others[1:]):
+                    self.links.append((a, b, sub(at[a], at[b]), np.linalg.inv(mine[a] + mine[b]), "moves"))
             self.views = [v for v in self.views if v.n not in numbers]
             self.links = [l for l in self.links if l[0] not in numbers and l[1] not in numbers]
             self.last = dict((k, v) for k, v in self.last.items() if v.n not in numbers)
