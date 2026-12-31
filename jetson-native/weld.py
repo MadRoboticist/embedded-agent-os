@@ -45,16 +45,19 @@ MOST = 160                      # photos that are compared
 INTERIM, INTERIM_S = 5, 30.0    # after so many new pairs that are alike, and so long after the last time, the photos are laid out though not all are compared,
 NEARLY = 0.8                    # but not before so much is: by a handful of pairs a map that was mostly right came apart
 CLEARLY = 0.04                  # so much more of the pairs must agree, and three at least, or no photo is moved
+MISSES, SPOT_M, SPOT_H = 3, 0.5, math.radians(12)       # so often he must have looked there again, from within this of the same place, without seeing it
+CLEARER, SAME_M, SAME_H = 1.2, 0.35, math.radians(10)   # so much clearer a photo must be to take the place of another one that shows the same from within this
 SPINS, HERE_M = 6, 0.12         # with so many photos before it one is compared for how he turned, taken no farther away than this
 
 
 class Photo(object):
     """What pair() and lay() need of a view, to be sent to the other program."""
-    __slots__ = ("n", "pose", "at", "what", "lens", "scan", "back", "cam", "size")
+    __slots__ = ("n", "pose", "at", "what", "lens", "scan", "back", "cam", "size", "jpeg")
 
     def __init__(self, st, v):
         self.n, self.pose, self.at, self.what, self.lens, self.scan = v.n, None if v.pose is None else tuple(v.pose), v.at, v.what, st._lens(v), None if v.scan is None else v.scan.pts
         self.back, self.cam, self.size = v.back, v.cam, getattr(v, "size", (480, 640))
+        self.jpeg = getattr(v, "jpeg", None)
 
 
 def pair(a, v):
@@ -372,6 +375,84 @@ def relinked(views, links, poses, pairs, spot):
     return out
 
 
+def clearness(img, at=None):
+    """How clear a photo is: the finest detail in it as a share of the coarser. A smeared one has only the coarse. A plain dark door has little of both, so
+    it says something only beside another photo of the same thing. at: where in it the details lie that both show, or all of it."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    a, b, c = [cv2.GaussianBlur(g, (0, 0), s).astype(np.float32) for s in (1.0, 3.0, 6.0)]
+    y, x = slice(None), slice(None)
+    if at is not None:
+        (x0, y0), (x1, y1) = at.min(0).astype(int), at.max(0).astype(int) + 1
+        x, y = slice(max(0, x0), x1), slice(max(0, y0), y1)
+    fine, coarse = np.abs(a - b)[y, x], np.abs(b - c)[y, x]
+    return float(fine.mean() / max(0.5, coarse.mean())) if fine.size else 0.0
+
+
+def clearer(old, new, was, img):
+    """How many times clearer the photo new (its picture: img) is than old (was), where both show the same. 0: they don't."""
+    m = stitch.same(old.what, new.what)
+    if len(m) < 12:
+        return 0.0
+    a, b = old.at[m[:, 0]], new.at[m[:, 1]]
+    if min(np.ptp(a, 0).min(), np.ptp(b, 0).min()) < 60:
+        return 0.0
+    return clearness(img, b) / max(1e-3, clearness(was, a))
+
+
+def spare(views, spins, pairs):
+    """Which photos the map is better without: {"unseen": [number], "blurred": [(number, that of the clearer one)]}. views: all Photos where the map has them now.
+
+    unseen: Photos that hang together by what they show make one part of the map. Where a much larger part has photos from the same place, taken at another time
+    in the same direction, and time after time none of them shows what this part shows, it isn't there. That he never looked there again proves nothing.
+    blurred: another one shows the same from the same place, and is clearer."""
+    by, when = dict((v.n, v) for v in views), moments(views)
+    top = dict((m, m) for m in when.values())
+
+    def of(m):
+        while top[m] != m:
+            m = top[m]
+        return m
+    poses = dict((v.n, v.pose) for v in views)
+    for (a, b, _), ok in zip(pairs, agree(views, poses, pairs)):
+        if ok:
+            top[of(when[a])] = of(when[b])
+    for a, b, s in spins:
+        if abs(stitch.turned(poses[b][2] - poses[a][2] - s[0])) < 0.12:
+            top[of(when[a])] = of(when[b])
+    some = [v for v in views if v.what is not None]
+    part, size = dict((v.n, of(when[v.n])) for v in some), collections.Counter()
+    for v in some:
+        size[part[v.n]] += 1
+    known = {}
+
+    def alike(a, b):
+        key = (a.n, b.n) if a.n < b.n else (b.n, a.n)
+        if key not in known:
+            a, b = by[key[0]], by[key[1]]
+            s, p, turn = spin(a, b), pair(a, b), b.pose[2] - a.pose[2]      # something else in the same room may look alike, too, but from another direction
+            known[key] = bool(s and s[1] >= 20 and abs(stitch.turned(s[0] - turn)) < 0.15) or bool(p and abs(stitch.turned(p["turn"] - turn)) < 0.15)
+        return known[key]
+    missed, seen, blurred, clear = collections.defaultdict(set), set(), {}, {}
+    for v in some:
+        for o in some:
+            if o is v or stitch.which(o) != stitch.which(v) or when[o.n] == when[v.n]:
+                continue
+            far, turn = math.hypot(o.pose[0] - v.pose[0], o.pose[1] - v.pose[1]), abs(stitch.turned(o.pose[2] - v.pose[2]))
+            if part[v.n] != part[o.n] and size[part[o.n]] >= max(10, 3 * size[part[v.n]]) and far < SPOT_M and turn < SPOT_H and part[v.n] not in seen:
+                if alike(v, o):
+                    seen.add(part[v.n])
+                else:
+                    missed[part[v.n]].add((v.n, when[o.n]))
+            if far < SAME_M and turn < SAME_H and v is not views[0] and v.n not in blurred and o.n not in blurred and v.jpeg and o.jpeg:
+                for q in (v, o):
+                    if q.n not in clear:
+                        clear[q.n] = clearness(cv2.imdecode(np.frombuffer(q.jpeg, np.uint8), 0))
+                if clear[o.n] > 1.05 * clear[v.n] and alike(v, o) and clearer(v, o, *[cv2.imdecode(np.frombuffer(q.jpeg, np.uint8), 0) for q in (v, o)]) > CLEARER:
+                    blurred[v.n] = o.n
+    gone = set(p for p, m in missed.items() if p not in seen and len(m) >= MISSES and len(set(w for _, w in m)) >= 2)
+    return {"unseen": [v.n for v in some if part[v.n] in gone and v is not views[0]], "blurred": sorted((a, b) for a, b in blurred.items() if part[a] not in gone)}
+
+
 def _weights(e, at):
     return 1.0 / (1.0 + (e / at) ** 2)
 
@@ -628,6 +709,7 @@ class Welder(object):
 
     def _clear(self):
         self.sent, self.pairs, self.spins, self.laid = {}, {}, {}, None
+        self.spared = None
         self.laid_at, self.why, self.left, self.photos, self.last = -INTERIM_S, "", 0, 0, None
 
     def state(self):
@@ -682,11 +764,19 @@ class Welder(object):
                     return "more"
                 self.spins.update(zip(turns, got))
                 return "more"
+            turned_ = [k + (s,) for k, s in sorted(self.spins.items()) if s and s[1] >= ALIKE and all_.issuperset(k)]
             if not any(spot[a] != spot[b] for a, b, _ in good) or what == self.laid:
-                self.why = ""
-                return None
+                self.why, now = "", (st.version, len(every))
+                if todo or self.spared == now:
+                    return None
+                got = self.other.ask("spare", [_light(st, v) for v in views], turned_, good, most_s=120.0)
+                if got == "gone":
+                    self.sent = {}
+                    return "more"
+                self.spared = now
+                return got if got["unseen"] or got["blurred"] else None
             got = self.other.ask("lay_out", [_light(st, v) for v in views], spot, links, good,
-                                 [k + (s,) for k, s in sorted(self.spins.items()) if s and s[1] >= ALIKE and all_.issuperset(k)], most_s=120.0)
+                                 turned_, most_s=120.0)
             self.laid, self.laid_at, self.why = what, time.monotonic(), ""
             if got is not None:
                 self.last = dict(agree=got["agree"], tied=got["tied"], laser=len(got["laser"]))
@@ -700,7 +790,7 @@ class Welder(object):
 
 def _light(st, v):
     p = Photo(st, v)
-    p.at = p.what = None
+    p.at = p.what = p.jpeg = None
     return p
 
 

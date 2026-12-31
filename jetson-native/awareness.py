@@ -244,6 +244,7 @@ class Awareness(object):
         self._again = 0.0                       # when to look for photos that hang together with nothing
         self.waiting = 0                        # photos of a round that still have to go on the map, see around.py
         self.coming = None                      # a map that is read from a file: {"done", "n", "of", "error"}
+        self._clear = None, None                # number and picture of the photo that a new one was last compared with, see _clearer()
         self._said = None                       # what he has recognized since he doesn't know where he is, see _by_photos()
         self._glances = [-99.0, 0]              # when to look next, and how often in a row it was not what he expected, see _looks_wrong()
         self._sees = {}                         # {whether it is the back camera: (when, whether there was enough to see for it)}
@@ -816,6 +817,11 @@ class Awareness(object):
                 d = stitch.sub(cam, at)
                 at = stitch.add(cam, (d[0] * k, d[1] * k, d[2] * kh))
                 err, herr, self.seen_as = err * math.sqrt(1 - k), herr * math.sqrt(1 - kh), "views"
+                if still and job is None and not floor and self.m["mapping"] and self._clearer(known[0], v, at, img):
+                    st.keep(v, at, img, err, herr, by_moves)
+                    st.take_out({known[0].n}, True)
+                    self._stitched = now
+                    print("[awareness] a blurred photo made way for a clearer one")
             else:
                 if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and mine(st.near_views(cam, 0.7, 0.8))):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
@@ -852,6 +858,15 @@ class Awareness(object):
                 self._faces()
             if job is not None:
                 moved = pose, is_
+
+    def _clearer(self, old, v, at, img):
+        """Whether v, taken at at, shows the same as the photo old of the map, but clearly sharper: then it takes its place."""
+        st = self.stitch
+        if old is st.views[0] or not old.jpeg or math.hypot(at[0] - old.pose[0], at[1] - old.pose[1]) > weld.SAME_M or abs(stitch.turned(at[2] - old.pose[2])) > weld.SAME_H:
+            return False
+        if self._clear[0] != old.n:             # the same one is asked about again and again while he stands
+            self._clear = old.n, stitch.cv2.imdecode(np.frombuffer(old.jpeg, np.uint8), 1)
+        return weld.clearer(old, v, self._clear[1], stitch.small(img)) > weld.CLEARER
 
     def _hold(self, v, cam, why):
         """The photo v stays off the map: there it would only be a second copy. If that happens in several places, he isn't where he believes, see _fitting()."""
@@ -1456,6 +1471,8 @@ class Awareness(object):
         (of, key, got), self._welded = self._welded, None
         if of is not st or key is not st.key:
             return True
+        if "unseen" in got:
+            return self._spare(st, got)
         before = st.poses()
         if not weld.put(st, got):               # he has added a photo meanwhile
             self.welder.laid = None
@@ -1469,6 +1486,19 @@ class Awareness(object):
             got["tied"], len(got["laser"]), got["agree"][1], got["agree"][2], got["agree"][0], far, math.degrees(turn)))
         if far > 0.15 or turn > 0.1:
             self.note = "He recognized things from different spots and joined the pieces of his map: photos moved by up to %.0f inches and %.0f\u00b0." % (far / 0.0254, math.degrees(turn))
+        return True
+
+    def _spare(self, st, got):
+        """Takes photos off the map that it is better without, see weld.spare()."""
+        here = set(v.n for v in st.views)
+        gone, blurred = here.intersection(got["unseen"]), set(a for a, b in got["blurred"] if a in here and b in here)
+        if not gone and not blurred:
+            return True
+        st.take_out(gone | blurred, True)
+        st.save()
+        print("[awareness] taken off his map: %d photos of what wasn't there when he looked again, %d blurred ones of which he has clearer ones" % (len(gone), len(blurred)))
+        said = (["%d of what wasn\u2019t there when he looked again" % len(gone)] if gone else []) + (["%d blurred, of which he has clearer ones" % len(blurred)] if blurred else [])
+        self.note = "He took photos off his map: %s." % ", ".join(said)
         return True
 
     def _straighten(self):
