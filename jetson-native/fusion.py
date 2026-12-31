@@ -35,6 +35,8 @@ SENSORS = "laser", "depth", "cameras", "back", "gyro"
 EXACT = {"laser": (0.012, 0.02, 0.004, 0.015), "depth": (0.02, 0.03, 0.006, 0.03), "cameras": (0.012, 0.06, 0.01, 0.04),
          "back": (0.012, 0.06, 0.01, 0.04), "gyro": (None, None, 0.003, 0.01)}
 
+LATER = "laser", "depth"        # those measure the way: once they are seen to follow him, what they said right before counts, too
+
 
 class Proof(object):
     """Who may say that he stands while he is told to move. want: how far he should have moved in the time that this one tells about."""
@@ -287,6 +289,7 @@ class Fusion(object):
         self.fooled = dict((k, 0) for k in SENSORS)             # how often the others have shown one to be wrong
         self._aim, self._turned_to, self._since = (0.0, 0.0), 0.0, 0.0
         self.odd = {}
+        self.late = dict((k, []) for k in LATER)    # what each said while it wasn't believed yet: (when, what it counted)
 
     def _node(self, t):
         n = Node()
@@ -352,11 +355,14 @@ class Fusion(object):
                 self.on[0][name] = self.on[1][name] = False
             return None
         i = next((i for i, n in enumerate(self.nodes) if n.t >= at - 1e-6), len(self.nodes) - 1)
-        node = self.nodes[i]
+        node, early = self.nodes[i], None
         for c, (did, z) in enumerate(((ahead, tap.way), (turn, tap.turn))):
             noise = EXACT[name][2 * c]
             if noise is None:
                 continue
+            late = self.late.get(name) if c == 0 else None
+            if late is not None and (was is None or not sure):
+                late[:] = []
             if c == 0 and not sure:
                 self.on[0][name] = False
                 continue
@@ -368,7 +374,16 @@ class Fusion(object):
             fine = fine or max(abs(node.aim[c]), abs(last.aim[c])) < 0.001 and abs((node.v, node.w)[c]) < (0.02, 0.04)[c]
             if not fine or name in self.pairs[c].bad:
                 self.on[c][name] = False
+                if late is not None:
+                    late[:] = [m for m in late if m[0] > at - KEEP_S] + [(at, z)] if not fine and name not in self.pairs[c].bad else []
                 continue
+            if late and self.proof[0].moved.get(name) != at:
+                late[:] = []                    # it is believed because he rests. That doesn't show that it can see him roll
+            if late:
+                # It has said that he stands, and nobody believed it. Now it is seen that it does follow him: so he did stand, his brake was still opening
+                back = self._later(tap.i, name, noise, late)
+                early, self.on[0][name] = back if early is None else min(early, back), True
+                late[:] = []
             node.marks.append([c, tap.i, z, noise, node.t - at, was is None or not self.on[c][name], name, 0])
             self.on[c][name] = True
             self.used[c][name] = at
@@ -376,7 +391,17 @@ class Fusion(object):
                 # His wheels don't go sideways. Only somebody who pushes him can do that
                 most = 0.15 * abs(ahead) + 0.03 * abs(turn) if last.known and max(abs(last.aim[0]), abs(last.aim[1])) > 0.001 else 1.0
                 node.sides[name] = max(-most, min(most, side))
-        return i if node.marks else None
+        return early if early is not None else i if node.marks else None
+
+    def _later(self, i, name, noise, late):
+        """Puts in what that sensor has said before. Returns the first step that it is about."""
+        first, k = None, 0
+        for at, z in late:
+            while k < len(self.nodes) - 1 and self.nodes[k].t < at - 1e-6:
+                k += 1
+            self.nodes[k].marks.append([0, i, z, noise, self.nodes[k].t - at, first is None, name, 0])
+            first = k if first is None else first
+        return first
 
     def _expected(self, c, name, since, until):
         """How far he should have gone or turned meanwhile: by the wheels, and the turn by the motion sensor if that is there."""
