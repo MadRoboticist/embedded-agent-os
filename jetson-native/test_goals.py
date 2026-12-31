@@ -95,7 +95,7 @@ check("it can be stopped", not G.Model(A, lambda: True).ok)
 
 # ---- how far he got, by the pictures of a drive
 import test_eyes as room
-simulator_mount = simulator.mount()
+real_mount, simulator_mount = simulator.mount, simulator.mount()
 
 
 def film(name, way, turn, n=34, spin=None, told=(80, 0), hole=None):
@@ -172,8 +172,8 @@ if len(sys.argv) < 2 or sys.argv[1] != "numbers":
     rec = dr.DriveRecorder(lambda: None, lambda: None)
     for n, mark in (("ahead", "QUEUED"), ("felt", "TRAINED"), ("stands", "TEST")):
         rec._mark(os.path.join(dr.SESSIONS, n), mark, True)
-    asked, real = [], G.learn
-    G.learn = lambda paths, tests, stop, rest: (asked.append((sorted(map(os.path.basename, paths)), list(map(os.path.basename, tests)), stop())), real(paths, tests, stop, rest))[1]
+    asked, real, apart = [], G.learn, G.learn_apart
+    G.learn_apart = lambda paths, tests, stop, rest: (asked.append((sorted(map(os.path.basename, paths)), list(map(os.path.basename, tests)), stop())), real(paths, tests, stop, rest))[1]
     rec._learn_goals()
     check("only drives that a person chose, and those for testing", asked == [(["ahead", "felt"], ["stands"], False)], asked)
     check("the page is told", "needs more drives" in rec.status()["goals"], rec.status()["goals"])
@@ -187,8 +187,19 @@ if len(sys.argv) < 2 or sys.argv[1] != "numbers":
     os.makedirs(dr.LESSONS)
     rec.act("delete", ["ahead"])
     check("a deleted drive leaves nothing", not os.path.exists(os.path.join(G.DIR, "ahead.npz")))
-    G.learn = real
+    G.learn_apart = apart
     os.remove(G.RESULT)
+
+# ---- in a process of its own
+if len(sys.argv) < 2 or sys.argv[1] != "numbers":
+    drives = [os.path.join(dr.SESSIONS, n) for n in ("felt", "stands") if os.path.isdir(os.path.join(dr.SESSIONS, n))]
+    simulator.LENS, simulator.mount = {"fov": 71.0}, real_mount        # known only in this process, and what was measured of a drive depends on it
+    want, got = G.learn(drives, []), G.learn_apart(drives, [])
+    simulator.LENS, simulator.mount = {}, lambda back=False: simulator_mount
+    check("another process learns the same", got[1] is not None and dict(got[1], when=0) == dict(want[1], when=0) and got[0].ok == want[0].ok, (got, want))
+    check("and is gone afterwards", not G._APART[0].running())
+    began = time.time()
+    check("it stops at once when somebody drives", G.learn_apart(drives, [], lambda: time.time() - began > 0.3) == (None, None) and time.time() - began < 6 and not G._APART[0].running(), time.time() - began)
 
 # ---- what the page says
 _, res = G.learn([], [])

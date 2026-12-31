@@ -374,6 +374,14 @@ class Stopped(Exception):
 
 # ----------------------------------------------------------------- recorder
 
+def _jpeg(picture):
+    """What self.raw gave, as it is kept in a drive."""
+    if picture is None or isinstance(picture, bytes):
+        return picture
+    from vision_detector import small_jpeg
+    return small_jpeg(picture, 512, 80)
+
+
 class DriveRecorder(object):
     def __init__(self, control, grab_frame, why_dark=None):
         """control() returns what a person is commanding now, or None. grab_frame() returns a JPEG or None, why_dark() then says why."""
@@ -381,6 +389,8 @@ class DriveRecorder(object):
         self.steering = None        # steering.Steering, once the cameras run
         self.sensors = None         # sensors(): what the laser scanner, the depth camera and the motion sensor say and where he is, or None
         self.cameras = {}           # {"front" and "back": () -> JPEG or None}, those beside the main one
+        self.raw = {}               # the same cameras, and "" for the main one: () -> a picture that nobody writes to, or None. While nobody
+                                    # drives only these are kept, for a second, because nearly none of them is ever needed as a JPEG
         self._each = 0
         self._went = None           # what it had seen at the last row
         self._control = control
@@ -590,9 +600,12 @@ class DriveRecorder(object):
             if c is None:
                 self._recent.clear()
                 return
-            self._recent.append((row, self._grab()))
+            self._recent.append((row, self.raw[""]() if "" in self.raw else self._grab()))
             if not moving:
+                while self._recent and now - self._recent[0][0]["at"] > VIEWS_S[0] + PERIOD_S:
+                    self._recent.popleft()
                 return
+            self._recent = collections.deque(((self._packed(r), _jpeg(p)) for r, p in self._recent), self._recent.maxlen)
             # Start with the last second, so that he also learns what makes a person set off
             before = [r for r in self._recent if now - r[0]["at"] <= VIEWS_S[0] + PERIOD_S]
             if not any(jpg or r.get("pics") for r, jpg in before):       # nothing to learn from. It begins as soon as there is a picture
@@ -626,13 +639,13 @@ class DriveRecorder(object):
         self._each += 1
         if self._each % 2 == 0 and self.cameras:       # twice a second is enough for them, and the wheels come first
             row["pics"] = {}
-            for k, get in self.cameras.items():
+            for k, get in (self.cameras if self._path is not None else dict((k, self.raw.get(k, get)) for k, get in self.cameras.items())).items():
                 try:
                     jpg = get()
                 except Exception as e:
                     print("[record] %s camera: %r" % (k, e))
                     jpg = None
-                if jpg:
+                if jpg is not None:
                     row["pics"][k] = jpg
         feel = self.steering
         if feel is None:
@@ -643,6 +656,13 @@ class DriveRecorder(object):
         was, self._went = self._went, (feel.way, feel.turn, list(feel.gaps))
         if was and was[2] == self._went[2]:
             row["went"] = [round(self._went[0] - was[0], 3), round(self._went[1] - was[1], 4)]
+
+    @staticmethod
+    def _packed(row):
+        """The row with its pictures as JPEG."""
+        if row.get("pics"):
+            row["pics"] = dict((k, j) for k, j in ((k, _jpeg(p)) for k, p in row["pics"].items()) if j)
+        return row
 
     def _watch_view(self, now):
         """Notice within seconds that the wheels are told to move and the camera sees no change."""
@@ -1560,9 +1580,11 @@ class DriveRecorder(object):
             had = goals.kept()
             if self.goals is not None and had.get("stamp") == stamp:
                 return
-            model, res = goals.learn(paths, tests, lambda: self._quit.is_set() or self._path is not None or motion_priority.held(), 1.0)
+            stop = lambda: self._quit.is_set() or self._path is not None or motion_priority.held()
+            model, res = goals.learn_apart(paths, tests, stop, 1.0)
             if res is None:
-                self._goals_at = time.monotonic() + 60.0
+                if stop():
+                    self._goals_at = time.monotonic() + 60.0
                 return
             with self._goals_lock:
                 if self._settings.get("reset") != began:        # reset meanwhile: these were his old drives

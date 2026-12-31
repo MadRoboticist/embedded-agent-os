@@ -3297,6 +3297,8 @@ def start_senses(record=True):
     if drive_recorder.RECORDER is not None:
         drive_recorder.RECORDER.ahead = _view_ahead
         drive_recorder.RECORDER.cameras = {"front": lambda: third.jpeg(512, 80) if simulator.TWO_AHEAD else None, "back": lambda: second.jpeg(512, 80) if second.behind() else None}
+        plain = lambda got: got[1] if got else None
+        drive_recorder.RECORDER.raw = {"": lambda: plain(VISION.fresh_frame()), "front": lambda: plain(third.frame()) if simulator.TWO_AHEAD else None, "back": lambda: plain(second.behind())}
     for user in (robot_service.SERVICE, drive_recorder.RECORDER):
         if user is not None:
             user.steering = awareness.MAP.steering

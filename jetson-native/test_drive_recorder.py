@@ -826,6 +826,37 @@ rec._feel(a)
 Feel.way, Feel.turn = 0.12, -0.02
 rec._feel(b)
 check("the log says how he pulls and what became of it", a["pull"] == 0.1 and "went" not in a and b["went"] == [0.12, -0.02], (a, b))
+
+# While nobody drives, pictures are kept as they come and made smaller only when a drive begins
+import numpy as np
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+if cv2 is not None:
+    import vision_detector
+    rec, made_, real_jpeg, hand = dr.DriveRecorder(lambda: hand[0], lambda: b"later"), [], vision_detector.small_jpeg, [None]
+    vision_detector.small_jpeg = lambda *a: made_.append(1) or real_jpeg(*a)
+    raw = lambda v: lambda: np.full((480, 640, 3), v, np.uint8)
+    rec.on, rec.cameras, rec.raw = True, {"front": lambda: b"front later", "back": lambda: None}, {"": raw(40), "front": raw(90), "back": lambda: None}
+    still, t0 = {"by": "xbox", "x": 0, "y": 0, "dial": 5, "left": 0.0, "right": 0.0}, time.monotonic()
+    for i in range(30):
+        hand[0] = dict(still)
+        rec._tick(t0 + i * 0.2)
+    check("standing still makes no JPEG, and keeps a second", not made_ and 5 <= len(rec._recent) <= 8, (len(made_), len(rec._recent)))
+    n = len(rec._recent)
+    hand[0] = dict(still, y=80)
+    rec._tick(t0 + 6.0)
+    files = sorted(os.listdir(rec._path))
+    fronts = [f for f in files if f.endswith("-front.jpg")]
+    first = cv2.imread(os.path.join(rec._path, "00001.jpg"))
+    check("the second before the drive is in it, with all cameras", len(fronts) >= 2 and len([f for f in files if f.endswith(".jpg")]) - len(fronts) >= 6 and first.shape == (384, 512, 3)
+          and abs(int(first.mean()) - 40) < 3 and abs(int(cv2.imread(os.path.join(rec._path, fronts[0])).mean()) - 90) < 3, files)
+    rec._tick(t0 + 6.2)
+    n = len(made_)
+    rec._tick(t0 + 6.4)
+    check("then he takes them as before", len(made_) == n and rec._recent[-1][1] == b"later" and any(r[0].get("pics") == {"front": b"front later"} for r in list(rec._recent)[-2:]), rec._recent[-1])
+    rec._log.close()
 print("RESULT %d passed, %d failed" % (PASS, FAIL))
 sys.stdout.flush()
 os._exit(1 if FAIL else 0)
