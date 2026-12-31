@@ -198,8 +198,9 @@ def explain(text, repo=REPO):
         who = owner(repo) or pwd.getpwuid(os.geteuid())
         return "GitHub did not let %s in over SSH. Log in to the robot as %s and run once: cd %s && git pull" % (who.pw_name, who.pw_name, repo)
     if re.search(r"could not read Username|Authentication failed|Permission denied|terminal prompts disabled", text):
-        return "GitHub asked for a login, which can't be typed here. In a terminal run once: " \
-               "git config --global credential.helper store   then git pull, and log in."
+        m = re.search(r"([^/:]+/[^/]+?)(\.git)?/?$", git("remote", "get-url", "origin", repo=repo)[1])
+        return "This address of GitHub needs a login, and GitHub takes no passwords for that. If the robot has an SSH key, " \
+               "run once in a terminal: git -C %s remote set-url origin git@github.com:%s.git" % (repo, m.group(1) if m else "OWNER/NAME")
     if "would be overwritten" in text:
         return "Files changed on the robot are in the way. " + text[-300:]
     if "Not possible to fast-forward" in text or "diverg" in text:
@@ -242,6 +243,7 @@ def newer(repo, fetch):
             ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
             gone = not ok and "couldn't find remote ref" in text
             listed = (ok or gone) and list_branches(repo)
+            FINISHED[repo] = finished(repo) if ok and listed else {}
         if not ok:
             out["error"] = explain(text, repo)
         gone = gone or listed and git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1] not in BRANCHES[repo]
@@ -262,13 +264,126 @@ def newer(repo, fetch):
 
 MAIN = "main"
 BRANCHES = {}                   # repo: the names of its branches on GitHub, as of the last look
+HEADS = {}                      # repo: {branch: its last commit}, likewise
+FINISHED = {}                   # repo: {branch: its last commit} of those that can go, likewise
 
 
 def list_branches(repo):
     ok, text = git("ls-remote", "--heads", "origin", timeout=60, repo=repo)
     if ok:
-        BRANCHES[repo] = [l.split("refs/heads/", 1)[1] for l in text.splitlines() if "\trefs/heads/" in l]
+        HEADS[repo] = dict(reversed(l.split("\trefs/heads/", 1)) for l in text.splitlines() if "\trefs/heads/" in l)
+        BRANCHES[repo] = list(HEADS[repo])
     return ok
+
+
+def finished(repo):
+    """{branch: its last commit} of the branches on GitHub that are completely in main. Not among them: the one he is on, one
+    without any work yet, and one that unfinished work builds on, as GitHub closes a pull request whose base is deleted."""
+    heads = dict(HEADS.get(repo, {}))
+    main = heads.pop(MAIN, None)
+    here = lambda: all(git("cat-file", "-e", c + "^{commit}", repo=repo)[0] for c in [main] + list(heads.values()))
+    if not main or not heads:
+        return {}
+    if not here() and not (git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", timeout=180, repo=repo)[0] and here()):
+        return {}                       # some are unknown here, so nobody can say what builds on what
+    inside = lambda a, b: git("merge-base", "--is-ancestor", a, b, repo=repo)[0]
+    ok, line = git("rev-list", "--first-parent", main, repo=repo)
+    if not ok:
+        return {}
+    order = line.split()                # main itself, newest first
+    line, done, bases = set(order), {}, set()
+    for name, head in heads.items():
+        if inside(head, main):
+            done[name] = head
+            continue
+        ok, text = git("rev-list", "--boundary", main + ".." + head, repo=repo)
+        if not ok:
+            return {}
+        bases.update(c[1:] for c in text.split() if c[0] == "-" and c[1:] not in line)      # where it left another branch
+
+    def built_on(head):
+        """Does unfinished work start from a commit that main got with this branch, not from one it had before?"""
+        ours = [b for b in bases if inside(b, head)]
+        if not ours:
+            return False
+        low, high = 0, len(order) - 1   # the oldest version of main that has it
+        while low < high:
+            mid = (low + high + 1) // 2
+            low, high = (mid, high) if inside(head, order[mid]) else (low, mid - 1)
+        return low + 1 >= len(order) or any(not inside(b, order[low + 1]) for b in ours)
+
+    now = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]
+    return dict((n, h) for n, h in done.items() if n != now and h != main and not built_on(h))
+
+
+def can_go(repo, now):
+    """What finished() said at the last look, without the branch he has switched to since."""
+    return dict((n, h) for n, h in FINISHED.get(repo, {}).items() if n != now)
+
+
+def push_to(repo):
+    """Where to push, usually one address. A public repository can be fetched by https without a login, but not pushed to. Then
+    it goes the way of the other repository, if that one goes by SSH, or has its login in the address, and has the same owner."""
+    if not git("remote", "get-url", "--push", "origin", repo=repo)[1].startswith("http"):
+        return ["origin"]
+    def parts(r):
+        m = re.match(r"(.*?)([^/:]+)/([^/]+?)(\.git)?/?$", git("remote", "get-url", "origin", repo=r)[1])
+        return m.groups() if m else None
+    own, other = parts(repo), parts(BASE if repo == REPO else REPO)
+    if not own or not other or own[1].lower() != other[1].lower():
+        return ["origin"]
+    way = "%s%s/%s%s" % (other[0], other[1], own[2], other[3] or "")
+    return ["origin", way] if way.startswith("http") else [way]     # by https nobody can tell beforehand which one has a login
+
+
+def delete_finished(chosen):
+    """Delete branches on GitHub, after somebody said yes to exactly these. chosen: {"agent" or "base": {branch: its last commit}}
+    Looks again first: one that changed since it was shown, or that isn't finished any more, stays."""
+    if not _LOCK.acquire(False):
+        return {"ok": False, "error": "An update is already running."}
+    try:
+        gone, stay, problems = [], [], []
+        for key, repo in (("agent", REPO), ("base", BASE)):
+            want = chosen.get(key) if isinstance(chosen, dict) else None
+            if not want or not isinstance(want, dict) or not os.path.isdir(os.path.join(repo, ".git")):
+                continue
+            with _FETCHING:
+                give_back(repo)
+                ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
+                now = finished(repo) if ok and list_branches(repo) else {}
+                if not ok:
+                    problems.append(explain(text, repo))
+                    continue
+                go = dict((n, h) for n, h in now.items() if want.get(n) == h)
+                stay += [n for n in want if n not in go and n in HEADS[repo]]
+                if go:
+                    left, text = list(go), ""
+                    for to in push_to(repo):
+                        ok, said = git("push", *["--force-with-lease=refs/heads/%s:%s" % (n, go[n]) for n in left] + [to]
+                                       + [":refs/heads/" + n for n in left], timeout=120, repo=repo)
+                        text = text or re.sub(r"//[^/@\s]+@", "//", said)       # an address can have a password in it
+                        if not list_branches(repo):
+                            left = None
+                            break
+                        left = [n for n in left if n in HEADS[repo]]
+                        if not left:
+                            break
+                    if left is None:
+                        problems.append("GitHub can't be reached.")
+                        continue
+                    gone += ["%s (%s)" % (n, h[:9]) for n, h in go.items() if n not in left]
+                    if left:
+                        denied = re.search(r"error: 403|Permission to .* denied|read.only|Write access", text)
+                        problems.append("Not deleted: %s. %s" % (", ".join(left), "The GitHub login on the robot is not allowed to delete branches."
+                                                                 if denied else explain(text, repo)))
+                FINISHED[repo] = dict((n, h) for n, h in now.items() if n in HEADS[repo])
+        if stay:
+            problems.append("Kept, because something changed: " + ", ".join(stay))
+        text = ". ".join((["Deleted on GitHub: " + ", ".join(gone)] if gone else []) + problems) or "Nothing to delete"
+        write_json(LAST, {"ok": not problems, "time": time.strftime("%Y-%m-%d %H:%M"), "text": text, "log": ""})
+        return {"ok": not problems, "error": text}
+    finally:
+        _LOCK.release()
 
 
 def branches(repo):
@@ -439,8 +554,9 @@ def status(fetch=False, firmware=None, esp32=None):
     base = newer(BASE, fetch) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
     count(out, base)
     out["waiting"] = WAITING[0]
-    out["base"] = dict(base, firmware=firmware, esp32=esp32, branches=branches(BASE))
+    out["base"] = dict(base, firmware=firmware, esp32=esp32, branches=branches(BASE), finished=can_go(BASE, base.get("branch")))
     out["branches"] = branches(REPO)
+    out["finished"] = can_go(REPO, out["branch"])
     out["page_only"] = page_only()
     sudo = can_sudo()
     out["scripts"] = []
