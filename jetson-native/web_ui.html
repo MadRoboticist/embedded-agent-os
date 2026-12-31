@@ -377,7 +377,8 @@ body.driving #mapWay { bottom: 270px; }
 #mapDriveBtn.on { background: #2b4a6b; }
 #mapDrive { position: absolute; left: 0; right: 0; bottom: 42px; z-index: 4; line-height: 1.3; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 6px 10px 8px; pointer-events: none; background: linear-gradient(rgba(13,16,20,0), rgba(13,16,20,.8) 30%); border-radius: 0 0 10px 10px; }
 #mapDrive > * { pointer-events: auto; }
-#mapDrive .stick { width: 132px; height: 132px; margin: 0; flex: 0 0 auto; opacity: .92; }
+/* away from the edge: a touch that begins there is Android's swipe for Back or Home, and the page loses it */
+#mapDrive .stick { width: 132px; height: 132px; margin: 0 0 0 24px; flex: 0 0 auto; opacity: .92; }
 #mapDrive .stick.off { opacity: .45; }
 #mapDriveSpeed { text-align: center; }
 #mapDriveSpeed .step { width: 42px; height: 42px; margin: 4px 2px; font-size: 18px; }
@@ -403,7 +404,7 @@ body.driving #mapWay { bottom: 270px; }
   body.driving #mapWay { bottom: 44px; }
   body.driving #mapDrive { left: 0; right: 0; top: 0; bottom: 0; display: block; padding: 0; background: none; border-radius: 0; }
   body.driving #mapDrive > * { position: absolute; }
-  body.driving #mapDrive .stick { left: 13px; bottom: 10px; width: 170px; height: 170px; }
+  body.driving #mapDrive .stick { left: 30px; bottom: 26px; width: 160px; height: 160px; margin: 0; }
   body.driving #mapDriveSpeed { right: 8px; width: 180px; bottom: 8px; }
   body.driving #mapDriveSpeed > div { display: inline-block; }
   body.driving #mapDriveArms { right: 8px; width: 180px; top: 6px; grid-template-columns: 1fr 1fr; }
@@ -412,7 +413,7 @@ body.driving #mapWay { bottom: 270px; }
   body.driving #mapDriveGet { left: 8px; width: 180px; top: 46px; }
 }
 @media (orientation: landscape) and (max-height: 330px) {
-  body.driving #mapDrive .stick { width: 140px; height: 140px; left: 28px; }
+  body.driving #mapDrive .stick { width: 140px; height: 140px; left: 40px; }
   body.driving #mapDriveArms button { height: 36px; }
 }
 #mapWay span { flex: 1; font-size: 13px; }
@@ -4994,7 +4995,7 @@ function robotSend(btn, on) {
   body.turn = on ? btn.push[1] : 0;
   return robotHeld('move', body);
 }
-function robotStopHold(id) {
+function robotStopHold(id, why) {
   var ids = id == null ? Object.keys(robotHolds) : [id];
   var btn = null;
   ids.forEach(function(k) {
@@ -5005,7 +5006,8 @@ function robotStopHold(id) {
     if (btn.letGo) btn.letGo();
   });
   if (!btn) return;
-  (Object.keys(robotHolds).length ? robotSend(btn, false) : robotHeld('halt')).catch(robotOffline);
+  (Object.keys(robotHolds).length ? robotSend(btn, false) : robotHeld('halt', why ? {why: why} : {})).catch(robotOffline);
+  if (why) robotMsg('Your phone took the touch for a swipe of its own, so he stopped. Put your finger on the stick again, away from the edge of the screen.', true);
 }
 function robotStartHold(btn, id) {
   robotStopHold(id);
@@ -5032,12 +5034,12 @@ function stickMake(el, begin, end) {
     var b = el.getBoundingClientRect(), half = b.width * 0.31, r = (e.clientX - b.left - b.width / 2) / half, f = -(e.clientY - b.top - b.height / 2) / half, d = Math.max(1, Math.sqrt(r * r + f * f));
     show(f / d, r / d);
   };
-  el.letGo = function() {
+  el.letGo = function(why) {
     var id = held;
     held = null; keys = {};
     el.className = el.className.replace(' on', '');
     show(0, 0);
-    if (id !== null) end(id);
+    if (id !== null) end(id, why);
   };
   el.addEventListener('pointerdown', function(e) {
     e.preventDefault();
@@ -5048,7 +5050,7 @@ function stickMake(el, begin, end) {
     begin(held, el);
   });
   el.addEventListener('pointermove', function(e) { if (e.pointerId === held) at(e); });
-  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(ev) { el.addEventListener(ev, function(e) { if (e.pointerId === held) el.letGo(); }); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(ev) { el.addEventListener(ev, function(e) { if (e.pointerId === held) el.letGo(ev === 'pointercancel' ? 'swipe' : ''); }); });
   el.addEventListener('contextmenu', function(e) { e.preventDefault(); });
   var press = function(e, down) {
     if (!KEYS[e.key] || held !== null && held !== 'keys' || el.className.indexOf(' off') >= 0) return;
