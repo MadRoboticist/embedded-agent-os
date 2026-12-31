@@ -7,6 +7,7 @@ One line of JSON a minute in performance.log, which "Download his log" on the pa
   late      for what has to come regularly: [how often it came, longest gap in ms, how many gaps were longer than they may be]
   python    ms that a thread waited too long for its turn: [the usual, one in a hundred, longest]
   tx1       GPU load in percent, warmest part in degrees, MHz of the processor, cores that are on
+  map       [whether he knows his place, what his map is busy with, searches of the whole map, searches that were not needed]
 Nothing here changes what he does. Python 3.6 compatible, only the standard library. Test: test_performance.py
 """
 import glob
