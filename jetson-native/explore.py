@@ -39,14 +39,16 @@ LOW_M, HIGH_M = 0.05, 1.3   # a beam at such a height tells that the floor there
 WALL_M = 0.35               # so close to what stands somewhere the scanner can't tell whether it is free, and it needn't
 LEAST = 3                   # an edge of fewer cells is too narrow for him
 SEE_M, SEE_FAR_M = 2.4, 4.5 # from so near he looks across an edge, or from so far where there is no better place
+BEYOND_M = 1.2              # and so far behind it lies what he hopes to see
 SPARE_M = 0.08              # room beside him where he is going to stand
 ROUND_M = 3.0               # so far a turn with photos all around reaches
 TURNED_M, TURNED = 0.7, 9   # photos so close together that look in so many of 12 directions are such a turn
 AGAIN_M = 0.6               # what he has tried is not tried again so close to it
 TRIES = 3                   # and an edge not more often, wherever he looks at it from
 NEW_M2 = 1.5                # less than that is not worth another turn
-GREW_M2 = 0.5               # an edge that showed him less than that is not looked at again: gaps between things on a shelf have edges, too
+GREW_M2 = 0.5               # an edge that showed him less than that counts as tried twice: gaps between things on a shelf have edges, too
 FAILS = 4
+BACK_M = 0.6                # so far he backs up from something that he stopped in front of, to have room to turn
 LEG_S, MOST_S = 240.0, 3600.0
 TAKES_S = 20.0              # so long he waits for a photo where he has come to
 STEPS = [(a, b, math.hypot(a, b)) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b]
@@ -178,20 +180,27 @@ class Floor(object):
         tried: [(where he stood, the middle of the edge)]"""
         out, reach = [], self.cost < 99
         places, cost, tight = self.at[reach], self.cost[reach], self.room[reach] <= self._turning()
+        dark = self.at[self.dark]
         for edge in self.edges():
             for part in self._parts(edge):
                 middle = part[np.hypot(*(part - part.mean(0)).T).argmin()]
                 was = [p for p, e in tried if math.hypot(middle[0] - e[0], middle[1] - e[1]) < AGAIN_M]
-                if not len(places) or len(was) >= TRIES:
+                beyond = dark[_least(dark, part) < BEYOND_M]
+                if not len(places) or len(was) >= TRIES or len(beyond) * CELL ** 2 < GREW_M2:
                     continue
                 far = np.hypot(places[:, 0] - middle[0], places[:, 1] - middle[1])
                 # Close to it, and not in a doorway: there he couldn't turn, and stands in the way of everybody
                 ok = (far < SEE_FAR_M) & (cost > 2 * CELL) & np.array([True] * len(places) if not was else _least(places, np.array(was)) > AGAIN_M)
                 price = cost + 1.5 * far + 10.0 * tight + 5.0 * (far > SEE_M)
-                for k in [k for k in np.argsort(price) if ok[k]][:40]:
-                    if self.sees(places[k], middle):
-                        out.append((float(min(len(part), 15) * CELL / (1.0 + cost[k]) * (0.3 if tight[k] else 1.0)), tuple(places[k].tolist()), tuple(middle.tolist())))
-                        break
+                some, best = beyond[::max(1, len(beyond) // 12)], None
+                for k in [k for k in np.argsort(price) if ok[k]][::3][:30]:
+                    # What lies behind the edge must be in sight from there. In the shadow of a thing it isn't, however near he comes to it
+                    new = len(beyond) * CELL ** 2 * sum(math.hypot(b[0] - places[k][0], b[1] - places[k][1]) < solid.SEEN_M and self.sees(places[k], b) for b in some) / len(some)
+                    worth = new / (2.0 + cost[k]) * (0.3 if tight[k] else 1.0)
+                    if new >= GREW_M2 and (best is None or worth > best[0]):
+                        best = float(worth), tuple(places[k].tolist()), tuple(middle.tolist())
+                if best:
+                    out.append(best)
         return sorted(out, reverse=True)
 
     @staticmethod
@@ -412,7 +421,7 @@ class Explore(object):
             floor, views, pose = self._floor(self._begin([], None, start))
             size = floor.known.sum() * CELL ** 2
             if had is not None and size - had[0] < GREW_M2:
-                tried += [had[1]] * TRIES
+                tried.append(had[1])
             had = None
             if views:
                 near = min(views, key=lambda v: math.hypot(v.pose[0] - start[0], v.pose[1] - start[1]))
@@ -448,6 +457,8 @@ class Explore(object):
                 fails += 1
                 if not any(math.hypot(x - edge[0], y - edge[1]) < 2 * AGAIN_M for x, y in missed):
                     missed.append(edge)
+                if fails < FAILS:
+                    self._back_up(token)
                 if fails >= FAILS:
                     raise Ended("He stopped exploring, because he couldn't get to %d places in a row. The last time: %s" % (fails, self.why))
 
@@ -456,6 +467,20 @@ class Explore(object):
         """Whether what he saw goes on where he may not go."""
         far = np.hypot(floor.at[..., 0] - start[0], floor.at[..., 1] - start[1])
         return bool((floor.known & (far > FAR_M - 2 * CELL)).sum() >= LEAST)
+
+    def _back_up(self, token):
+        """Straight back, over floor that he has just come from, if he has no room to turn where he stopped."""
+        why, turn = self.why, self.turn()
+        if turn._in_the_way(360.0) is None or not self.world().watches_back():
+            return
+        floor, _, pose = self._floor(self.world()._pose())
+        place = stitch.add(pose, (0.0, -BACK_M, 0.0))
+        i, j = np.floor(np.array(place[:2]) / CELL).astype(int) - floor.low
+        if floor.known[i, j]:
+            self.drive().fence = floor.fence()
+            print("[explore] he backs up to have room")
+            self._drive(token, place)
+        self.why = why
 
     def _drive(self, token, place):
         """To that place. True if he got there; self.why if not. Raises Ended if somebody stopped him."""

@@ -80,6 +80,9 @@ class Room(object):
         return not self.lost
     trusted = placed
 
+    def watches_back(self):
+        return True
+
     def solid_things(self):
         return self.things
 
@@ -228,6 +231,15 @@ def between(room):
         room.at, room.outcome, room.state, room.halts = tuple(room.way[-1][:2]) + (0.0,), "done", "", room.halts + 1
     return f
 
+
+r = Room(ROOMS)
+r.at = (1.75, 0.0, math.pi / 2)
+r.look()
+e = explore.Explore(lambda: r, lambda: World(r), lambda: r, lambda: r)
+e._token, e._way, e.why = "t", None, "x"
+r.trip = e._way = object()
+e._back_up("t")
+check("where he has no room to turn he backs up straight", len(r.log) == 1 and abs(r.log[0][0] - 1.15) < 0.01 and abs(r.log[0][1]) < 0.01 and r.fence is None and e.why == "x", r.log)
 
 for name, how, word in (("Twisty stop", halted, "Stopped"), ("E-stop", stopped, "E-stop"), ("Stop between two drives", between, "Stopped")):
     r = Room(ROOMS)
