@@ -47,6 +47,7 @@ weight_index.lora_request_for = lambda i: ([], "")
 weight_index.llama_state = lambda *a: None
 lookups._load()["web"] = False
 agent_server.VISION = None
+motion_priority.USE_S = 0             # the last part is about that
 server = agent_server.ThreadingHTTPServer(("127.0.0.1", 0), agent_server.Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -173,6 +174,25 @@ check("canceled: the chat says that nothing changed", wait(lambda: result(k)) an
 post("/api/feedback", type="correction", correction="Dark.", prompt="What color is a crow", response="Crow.", index="general", message_id=k, conversation_id=conversation_store.active_id())
 check("a new right answer starts anew", not result(k), result(k))
 step.set()
+
+# ---- while a person uses him, and paused
+motion_priority.USE_S = 90.0
+m = corrected("What color is a rose", "Rose.", "Red.")
+ask("What color is a pea", "Pea.")
+trained[:] = []
+train(m)
+time.sleep(1.3)
+check("just used: what is queued waits, and the chat says why", not trained and "haven't used him" in practice.waiting().get(m, ""), practice.waiting())
+train(m, True)
+check("Train now doesn't wait", wait(lambda: result(m)) and trained, practice.waiting())
+post("/api/train/pause", on=True)
+n = corrected("What color is a brick", "Brick.", "Brown.")
+trained[:] = []
+train(n, True)
+time.sleep(1.3)
+check("paused: Train now waits, too, and the chat says for what", not trained and "paused" in practice.waiting().get(n, "") and "Resume training" in practice.waiting()[n], practice.waiting())
+post("/api/train/pause", on=False)
+check("Resume starts it", wait(lambda: result(n)) and trained, practice.waiting())
 lora_trainer.trainer_binary = lambda: None
 check("without the trainer it says what to do", "setup_lora_trainer" in train(k)["error"])
 

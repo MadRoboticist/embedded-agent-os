@@ -17,7 +17,6 @@ makes him forget it, step 1 of a later round notices and it is due again, within
 How far each lesson is: practice.json. Test: test_practice.py"""
 import json
 import os
-import random
 import threading
 import time
 
@@ -137,7 +136,7 @@ def run(index_id, job, only=None):
         return {"ok": True, "index": index_id, "text": "Nothing is due for practice in %s." % index_id}
     mine = set(key(p) for p in todo)
     rest = [p for p in lessons(index_id) if key(p) not in mine]
-    random.shuffle(rest)
+    lora_trainer.dice(job).shuffle(rest)
     tests, replay = rest[:OTHERS], rest[OTHERS:OTHERS + REPLAY]
     lora_trainer.wait_for_motion(job)
     lora_trainer.rebuild_if_changed(job)
@@ -309,13 +308,16 @@ def lesson_worker(index_id):
 def waiting():
     """{message id: where its training is}, for the chat."""
     active, queue = lora_trainer.scheduler_snapshot()
+    why = "Training is paused, until you tap Resume training on the Training tab." if lora_trainer.paused() else \
+        "It goes on when he neither drives nor talks." if motion_priority.held() else "It goes on when you haven't used him for a while." if motion_priority.in_use() else ""
     out = {}
     if active and active.get("message_id"):
-        out[active["message_id"]] = "Training on this now" + (", step %s of %s" % (active.get("step"), active.get("steps")) if active.get("steps") else "") + "."
+        step = ", step %s of %s" % (active.get("step"), active.get("steps")) if active.get("steps") else ""
+        out[active["message_id"]] = "Stopped%s. %s" % (step, why) if why else "Training on this now%s." % step
     for n, j in enumerate(queue):
         if j.get("message_id"):
             before = n + bool(active)
-            out[j["message_id"]] = "Queued for training" + (", %d before it." % before if before else ". It starts when he neither drives nor talks." if motion_priority.held() else ".")
+            out[j["message_id"]] = ("Queued for training" + (", %d before it." % before if before else ".") + " " + why).strip()
     return out
 
 
