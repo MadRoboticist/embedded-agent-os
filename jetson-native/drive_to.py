@@ -25,6 +25,7 @@ import time
 
 import awareness
 import creep
+import lidar
 import near
 import pid
 import planner
@@ -43,6 +44,7 @@ TOUCH_M = 0.03              # closer than this to anything he doesn't go
 SWING = 0.12                # radians that he turns on at least after a command to stop
 WAYS = 4                    # so many without getting anywhere
 SPARE_M = 0.08
+CLOSE_M = 3.2               # so near a spot he needs no map for it: about 10 feet
 BESIDE_M = 0.06             # so far apart, seen from him, two places are in the same direction
 BACK_M = 0.1               # and so far beyond what his floor camera can't see he backs up, to look at the floor right in front of him
 LOOK, LOOK_S = 1.6, 30.0  # so far he turns aside to look, radians: his seat post hides a third of a circle from the laser
@@ -72,16 +74,48 @@ class DriveTo(object):
         self.service, self.world, self._clock = service, world, clock       # () -> RobotService, () -> Awareness
         self._lock = threading.RLock()
         self.goal, self.way, self.name, self.note, self.state = None, None, "", "", ""         # state: "" | "ready" | "going"
+        self.free = False           # whether goal and way are places by his own count of his moves, not on his map, see _free()
         self._thread, self._token = None, None
         self._well = []                         # what was measured well on his map, near him: [(x, y)]
         self.rate, self._map = 0.0, []          # how often a second he steered on the last drive; what his map has near him
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
+
+    # ------------------------------------------------------------- without his map
+
+    def _here(self):
+        """Where he is, in what goal and way are told in."""
+        w = self.world()
+        with w._lock:
+            return tuple(w.odo) if self.free else w._pose()
+
+    def _free(self, goal, way=None):
+        """From here on without his map: for a spot close to him, when he doesn't know where on the map he is, which is so after each start until he
+        recognizes something. What he and the person who taps see is where the spot is from him. So it is kept by his own count of his moves, which
+        no photo changes, and he goes by what the laser scanner and the cameras see around him."""
+        w = self.world()
+        with w._lock:
+            pose, odo = w._pose(), tuple(w.odo)
+
+        def there(p):
+            return stitch.add(odo, stitch.sub(pose, (p[0], p[1], 0.0)))[:2] + tuple(p[2:])
+        with self._lock:
+            self.goal = dict(zip(("x", "y"), there((goal["x"], goal["y"]))))
+            self.way, self.free = dict(way, points=[there(p) for p in way["points"]], face=None) if way else None, True
+
+    def _close_by(self, goal):
+        x, y, _ = self._here()
+        return goal is not None and goal.get("id") is None and math.hypot(goal["x"] - x, goal["y"] - y) <= CLOSE_M
 
     # ------------------------------------------------------------- the way
 
     def _obstacles(self):
         """Everything that may stand somewhere: the map, what was measured close to him, and the laser."""
         w = self.world()
+        if self.free:
+            with w._lock:
+                close, beam, pose = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here()
+            self._well = []
+            return [t for t in self._seen_now(self._sharper(close, beam, pose), beam, pose) if t["by"] != "cameras" or not self._is_him(t, pose)], pose
         things, pose = w.for_simulator()
         things = [t for t in things if t.get("z", 0) < simulator.size("height") + 0.1]
         # First what was measured. Of what somebody or a picture told, only where nothing measured speaks against it, but all that a person placed
@@ -89,7 +123,6 @@ class DriveTo(object):
         out = [dict(t, by="map") for t in w.solid_things()]
         for t in things:
             out += [t] if "place" in t.get("told", ()) else w.solid.rest_of(t)
-        c, s = math.cos(pose[2]), math.sin(pose[2])
         with w._lock:
             people = [t for t in w.m["things"] if t["name"] in awareness.MOVERS and t["sure"] >= 0.3]
             close, beam = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None]
@@ -97,12 +130,19 @@ class DriveTo(object):
         close = self._sharper(close, beam, pose)
         out += [{"name": "a " + t["name"], "x": t["x"], "y": t["y"], "w": 0.7, "l": 0.7, "h": 1.7, "turn": 0.0} for t in people]
         out += [{"name": n, "x": x, "y": y, "w": 1.0, "l": 1.0, "h": 1.2, "turn": 0.0} for n, x, y in OTHERS[0]()]
+        out += self._seen_now(close, beam, pose)
+        return [t for t in out if not (t.get("by") in ("map", "cameras") and self._is_him(t, pose))], pose
+
+    @staticmethod
+    def _seen_now(close, beam, pose):
+        """As things for planner.py: what the cameras measured close to him, and what the laser scanner hits."""
+        c, s, out = math.cos(pose[2]), math.sin(pose[2]), []
         for r, f, q in close:
             out.append({"name": "something", "x": pose[0] + r * c + f * s, "y": pose[1] - r * s + f * c, "w": 2 * q, "l": 2 * q, "h": 1.0, "turn": 0.0, "dot": True, "by": "cameras"})
         # A spot or two for many points of the laser, in squares that lie on the map and not on him, or they would jump to and fro while he turns
         for x, y, r in solid.spots([(pose[0] + r * c + f * s, pose[1] - r * s + f * c) for r, f, _ in beam]).tolist():
             out.append({"name": "something", "x": x, "y": y, "w": 2 * r, "l": 2 * r, "h": 1.0, "turn": 0.0, "dot": True, "by": "laser"})
-        return [t for t in out if not (t.get("by") in ("map", "cameras") and self._is_him(t, pose))], pose
+        return out
 
     @staticmethod
     def _is_him(t, pose):
@@ -127,10 +167,19 @@ class DriveTo(object):
         roomy = planner.route([v + SPARE_M for v in simulator.shape()], things, pose, target, place, 1.5)
         return roomy if "why" not in roomy else planner.route(simulator.shape(), things, pose, target, place)
 
-    def _why_not(self):
+    def _why_not(self, goal=None):
+        """Why he can't drive there, or None. goal: where to, else the one that he has."""
         w, svc = self.world(), self.service()
         if w is None or svc is None:
             return "The robot base is turned off."
+        if self.free or self._lost_why() and self._close_by(goal):
+            return None
+        why = self._lost_why()
+        return why and why + " A spot within 10 feet of him works without that."
+
+    def _lost_why(self):
+        """Why he can't drive by his map, or None."""
+        w = self.world()
         if w.placed() and not w.trusted():
             return "What he sees here doesn't look like his map yet. Drive him around by hand first, until he recognizes something."
         if not w.placed():
@@ -144,16 +193,20 @@ class DriveTo(object):
         with self._lock:
             if self.state == "going":
                 self.stop()
-            goal, name = {"id": thing} if thing is not None else {"x": x, "y": y}, "the spot you tapped"
-            why = self._why_not()
+            goal, name, self.free = {"id": thing} if thing is not None else {"x": x, "y": y}, "the spot you tapped", False
+            why = self._why_not(goal)
+            if not why and self._lost_why():
+                self._free(goal)
+                goal = self.goal
             if thing is not None and self.world() is not None:
                 name = next(("the " + t["name"] for t in self.world().m["things"] if t["id"] == thing), name)
             got = {"why": why} if why else self._find(goal)
             if "why" in got:
-                self.state, self.way, self.goal, self.note = "", None, None, got["why"]
+                self.state, self.way, self.goal, self.note, self.free = "", None, None, got["why"], False
+                self._log("no way to %s" % name, got["why"])
                 return {"ok": False, "error": got["why"]}
             self.goal, self.way, self.name, self.state = goal, got, name, "ready"
-            self.note = "This is the way to %s. Press Go and he drives it." % name
+            self.note = "This is the way to %s. Press Go and he drives it%s." % (name, ", by what he sees around him, without his map" if self.free else "")
             return {"ok": True}
 
     def go(self):
@@ -168,21 +221,37 @@ class DriveTo(object):
                 why = None if res["ok"] else res["error"]
             if why:
                 self.note = why
+                self._log("not started", why)
                 return {"ok": False, "error": why}
             self.outcome = ""
+            self._log("starts to %s" % self.name, "")
             self._token, self.state, self.note = res["token"], "going", "On his way to %s." % self.name
             self._thread = threading.Thread(target=self._run, args=(self._token,), name="drive-to")
             self._thread.daemon = True
             self._thread.start()
             return {"ok": True}
 
+    def _log(self, what, why):
+        """So that his log tells later what he was asked to do, why he didn't, and what he had to go by."""
+        w = self.world()
+        if w is None:
+            return print("[drive_to] %s: %s" % (what, why))
+        x, y, _ = self._here()
+        far = "%.1f m away, " % math.hypot(self.goal["x"] - x, self.goal["y"] - y) if self.goal and self.goal.get("id") is None else ""
+        turn = lidar.SCANNER.newest() if lidar.SCANNER is not None else None
+        print("[drive_to] %s: %s | %s%s, place known within %.2f m, %d photos on the map, laser: %d points, %d of them things" % (
+            what, why or "-", far, "without the map" if self.free else "by the map", w.m["pose"]["err"], len(w.stitch.views) if w.stitch is not None else 0,
+            len(turn[2]) if turn else 0, len(w.laser())))
+
     def stop(self, note="Stopped."):
         with self._lock:
             token, self._token = self._token, None
             if token:
+                self._log("ended", note)
                 self.outcome = "done" if note.startswith("Done") else "failed" if note.startswith(("He stopped", "Something went")) else "stopped"
             if self.state:
                 self.state, self.way, self.goal, self.note = "", None, None, note
+            self.free = False
         svc = self.service()
         if token and svc is not None:
             svc.end_way(token)
@@ -190,7 +259,12 @@ class DriveTo(object):
     def show(self):
         with self._lock:
             way, w = self.way, self.world()
-            points = [[round(w.m["pose"]["x"], 3), round(w.m["pose"]["y"], 3)]] + [[round(p[0], 3), round(p[1], 3)] for p in way["points"]] if way and w is not None else []
+            points = []
+            if way and w is not None:
+                with w._lock:
+                    pose, here = w._pose(), self._here()
+                points = [pose] + [stitch.add(pose, stitch.sub(here, (p[0], p[1], 0.0))) if self.free else p for p in way["points"]]
+                points = [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in points]
             return {"state": self.state, "note": self.note, "way": points, "name": self.name, "rate": round(self.rate, 1)}
 
     # ------------------------------------------------------------- driving
@@ -216,7 +290,7 @@ class DriveTo(object):
         """What stands close to him now, for one look: [(right, forward, half its size)]."""
         w = self.world()
         with w._lock:
-            close, beam, pose = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], w._pose()
+            close, beam, pose = w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here()
         return self._sharper(close, beam, pose) + [(r, f, 0.0) for r, f, _ in beam]
 
     def _sharper(self, close, beam, pose):
@@ -263,13 +337,13 @@ class DriveTo(object):
             with self._lock:
                 mine = self._token == token
             if mine:
-                print("[drive_to] %s He steered %.1f times a second." % (note, self.rate))
+                print("[drive_to] he steered %.1f times a second" % self.rate)
                 self.stop(note)
 
     def _drive(self, token):
         svc, w = self.service(), self.world()
-        ways, checked, near_enough, since = 1, 0.0, 0, w._pose()
-        x, y, h = w._pose()
+        ways, checked, near_enough, since = 1, 0.0, 0, self._here()
+        x, y, h = since
         looking, looked_at, looks, backing, backed = None, 0.0, [], None, False
         going, turning, kind = pid.Speed(), pid.Speed(), None
         moved_at, last, blind, held = self._clock(), (x, y, h), 0.0, None
@@ -290,8 +364,15 @@ class DriveTo(object):
                     return "Stopped."
                 way = self.way
             with w._lock:
-                pose, by, lost, err = w._pose(), w.by, not w.trusted(), w.m["pose"]["err"]
-            if lost or err > 1.5:
+                pose, by, lost, err = self._here(), w.by, not w.trusted(), w.m["pose"]["err"]
+            if not self.free and (lost or err > 1.5) and self._close_by(self.goal):
+                self._free(self.goal, way)              # the rest of it he can do without
+                print("[drive_to] not sure any more where he is on his map: the last %.1f m without it" % math.hypot(self.goal["x"] - w.odo[0], self.goal["y"] - w.odo[1]))
+                pose = last = since = self._here()
+                looks, looking, backing, checked = [], None, None, 0.0
+                self.note = "He isn't sure any more where he is on his map, so he goes the rest by what he sees around him."
+                continue
+            if not self.free and (lost or err > 1.5):
                 return "He stopped, because he isn't sure enough any more where he is."
             step = math.hypot(pose[0] - last[0], pose[1] - last[1])
             if step > 0.01 or abs(planner.turned(pose[2] - last[2])) > 0.01:

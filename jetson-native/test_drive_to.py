@@ -14,6 +14,7 @@ import drive_to
 import planner
 import robot_service
 import simulator
+import stitch
 import test_stitch
 
 test_stitch.furnish()
@@ -221,8 +222,33 @@ if __name__ == "__main__":
         check("he sees nothing: he stops soon", ended and ("nothing can tell" in d.note or "doesn't move" in d.note) and WORLD.y - at < 1.1, (d.note, round(WORLD.y - at, 2)))
         WORLD.dark = False
         m.m["lost"] = True
-        check("he doesn't know where he is: no", "where I am" in (ask(do="plan", x=0.0, y=1.0) or ""))
+        check("he doesn't know where he is: nowhere far away", "where I am" in (ask(do="plan", x=0.0, y=6.0) or "") and not d.free)
+        with m._lock:                                   # by his map he is somewhere quite different
+            was = m._pose()
+            m.m["pose"].update(x=was[0] + 5.0, y=was[1] - 3.0, h=was[2] + 1.0)
+            spot = stitch.add(m._pose(), (0.3, 0.9, 0.0))
+        true = stitch.add((WORLD.x, WORLD.y, WORLD.h), (0.3, 0.9, 0.0))
+        why = ask(do="plan", x=spot[0], y=spot[1])
+        shown = d.show()["way"][-1]
+        check("but to a spot close to him, and it is shown where it was tapped", why is None and d.free and math.hypot(shown[0] - spot[0], shown[1] - spot[1]) < 0.15, (why, spot, shown))
+        knows, m.near.knows = m.near.knows, lambda *a, **k: True        # as if the laser scanner had looked at the floor around him
+        ask(do="go")
+        wait(lambda: abs(WORLD.v) + abs(WORLD.w) > 0.05, 6)
+        with m._lock:                                   # he recognizes something on the way
+            m.m["pose"].update(x=1.0, y=1.0, h=0.0)
+        done = wait(lambda: d.state == "", 60)
+        check("he gets there, whatever a photo says about his place meanwhile", done and "Done" in d.note and off(true[0], true[1]) < 0.25, (d.note, round(off(true[0], true[1]), 2)))
+        check("afterwards his map counts again", not d.free)
         m.m["lost"] = False
+        m.correct({"action": "pose", "x": WORLD.x, "y": WORLD.y, "h": WORLD.h})
+        spot = stitch.add(m._pose(), (0.0, -1.0, 0.0))
+        true = stitch.add((WORLD.x, WORLD.y, WORLD.h), (0.0, -1.0, 0.0))
+        why = ask(do="plan", x=spot[0], y=spot[1]) or ask(do="go")
+        wait(lambda: abs(WORLD.v) + abs(WORLD.w) > 0.05, 6)
+        m.m["lost"] = True
+        done = wait(lambda: d.state == "", 60)
+        check("unsure on the way: he does the rest without his map", why is None and done and "Done" in d.note and off(true[0], true[1]) < 0.25, (why, d.note, round(off(true[0], true[1]), 2)))
+        m.m["lost"], m.near.knows = False, knows
         m.correct({"action": "pose", "x": WORLD.x, "y": WORLD.y, "h": WORLD.h})
         m.correct({"action": "add", "name": "crate", "x": WORLD.x, "y": WORLD.y + 1.3})
         t = m.find_thing("crate")
