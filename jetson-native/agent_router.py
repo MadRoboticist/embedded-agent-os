@@ -690,8 +690,27 @@ _SCENE_RE = re.compile(
     r"|read (?:the|this|that|me)\b|tell me about (?:the|this|that) (?:picture|image|scene|view)\b)")
 
 
+# Questions about a kind of thing ("what color is an apple"), not about one that he has in front of him ("what color is the door").
+_KIND_RE = re.compile(
+    r"^(?:(?:hey|ok|okay|so|and|now|please|can you tell me|do you know|tell me) )*(?:"
+    r"what colou?r (?:is|are) (?:(?:a|an) .+|the (?:sky|sun|moon|sea|ocean|earth)|(?!it$|this$|that$|these$|those$|he$|she$|they$|you$|yours$|mine$|everything$|everyone$|something$|twisty$)[a-z]+)"
+    r"|what colou?r (?:do|would) (?:you|i|we) get\b.*|what (?:does (?:a|an) .+|do [a-z]+) look like|how far(?: away)? is the (?:sun|moon))$")
+_AT_HAND_RE = re.compile(r"\b(?:here|there|this|that|these|those|my|your|you see|wearing|holding|now|in front|behind|(?:on|in|under|near|beside|next to|by|at) (?:the|his|her|our|their))\b")
+
+
+def is_kind_question(text):
+    s = re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower())
+    s = " ".join(s.split())
+    return bool(_KIND_RE.match(s)) and not _AT_HAND_RE.search(s)
+
+
+def names_view(text):
+    """Whether the words are about what the camera shows."""
+    return _has_word(text, VISION_WORDS) and not is_kind_question(text)
+
+
 def is_scene_question(text):
-    return bool(_SCENE_RE.match(re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower()).strip()))
+    return not is_kind_question(text) and bool(_SCENE_RE.match(re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower()).strip()))
 
 
 OVERLAY_WORDS = [
@@ -1270,11 +1289,11 @@ def keyword_route(text):
     if _has_word(text, OVERLAY_WORDS) and "vision_overlay" in ids:
         return {"index": "vision_overlay", "use_vision": True, "method": "keywords"}
     if _has_word(text, ROBOT_ACTION_WORDS) and "robot_control" in ids:
-        return {"index": "robot_control", "use_vision": _has_word(text, VISION_WORDS), "method": "keywords"}
-    if _has_word(text, VISION_WORDS) and "vision_scene" in ids:
+        return {"index": "robot_control", "use_vision": names_view(text), "method": "keywords"}
+    if names_view(text) and "vision_scene" in ids:
         return {"index": "vision_scene", "use_vision": True, "method": "keywords"}
     if _has_word(text, ROBOT_WORDS) and "robot_control" in ids:
-        return {"index": "robot_control", "use_vision": _has_word(text, VISION_WORDS), "method": "keywords"}
+        return {"index": "robot_control", "use_vision": names_view(text), "method": "keywords"}
     fallback = "general" if "general" in ids else (ids[0] if ids else "general")
     return {"index": fallback, "use_vision": False, "method": "keywords"}
 
@@ -1678,6 +1697,8 @@ def decide(text, decision, previous=None):
     ids = [e.get("id") for e in entries]
     general = "general" if "general" in ids else (ids[0] if ids else "general")
     chosen = decision.get("method") == "model" and decision.get("index") in ids       # by the trained router
+    if chosen and decision["index"] in ("vision_scene", "vision_overlay") and is_kind_question(text):
+        chosen = False                      # the camera can't answer that
     kw = keyword_route(text)
 
     def to(index, vision, method):
@@ -2224,7 +2245,7 @@ def _handle_chat(text, ask_grok_flag=False, index_override=None, detections=None
         if index_override:
             entry = weight_index.get_index(index_override)
             if entry is not None:
-                uv = ("camera" in (entry.get("tools") or [])) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+                uv = ("camera" in (entry.get("tools") or [])) or names_view(clean) or _has_word(clean, OVERLAY_WORDS)
                 decision = {"index": entry["id"], "use_vision": uv, "method": "manual"}
             else:
                 decision = keyword_route(clean) if explicit_cloud else route(clean)
@@ -2252,7 +2273,7 @@ def _handle_chat(text, ask_grok_flag=False, index_override=None, detections=None
             pass
 
         if explicit_claude:
-            claude_vision = use_vision or bool(image_jpeg) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+            claude_vision = use_vision or bool(image_jpeg) or names_view(clean) or _has_word(clean, OVERLAY_WORDS)
             claude_used = None
             try:
                 claude_used = resolve_call_model("claude", grok_model=grok_model, claude_model=claude_model, model=model)
@@ -2295,7 +2316,7 @@ def _handle_chat(text, ask_grok_flag=False, index_override=None, detections=None
             }
 
         if explicit_other:
-            other_vision = use_vision or bool(image_jpeg) or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+            other_vision = use_vision or bool(image_jpeg) or names_view(clean) or _has_word(clean, OVERLAY_WORDS)
             other_used = None
             cloud_ctx = len(pack_history(history, CLOUD_HISTORY_TOKEN_BUDGET)) + 1
             try:
@@ -2336,7 +2357,7 @@ def _handle_chat(text, ask_grok_flag=False, index_override=None, detections=None
             }
 
         if explicit_grok:
-            grok_vision = use_vision or _has_word(clean, VISION_WORDS) or _has_word(clean, OVERLAY_WORDS)
+            grok_vision = use_vision or names_view(clean) or _has_word(clean, OVERLAY_WORDS)
             grok_used = None
             try:
                 grok_img = bool(grok_vision and image_jpeg)
@@ -2739,7 +2760,7 @@ def _index_is_visual(entry, prompt):
     tools = entry.get("tools") or []
     iid = entry.get("id") or ""
     return ("camera" in tools) or iid.startswith("vision") or bool(entry.get("overlay_hint")) \
-        or _has_word(prompt, VISION_WORDS) or _has_word(prompt, OVERLAY_WORDS)
+        or names_view(prompt) or _has_word(prompt, OVERLAY_WORDS)
 
 
 def _provider_label(provider):

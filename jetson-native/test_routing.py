@@ -87,6 +87,17 @@ state = {"items": [{"id": "old", "q": "x", "a": "general"}], "version": 1, "plai
 items, _ = exam._questions("choosing", state)
 check("results from before are not compared with these", state["version"] == 2 and not state["plain"] and len(items) > 50 and exam._questions("choosing", state)[0] == items and state["version"] == 2)
 
+# ---- a kind of thing is not something in front of him: "What color is an apple" went to the camera, and he said "Apple."
+kinds = ["What color is an apple", "what color is an apple?", "What colour are bananas?", "what color is grass", "what color is the sky", "what color is a giraffe tongue",
+         "what color do you get when you mix blue and yellow", "what does a cat look like", "how far away is the moon"]
+seen = ["what color is the apple", "what color is the door", "what color is this", "what color is it", "what color is my shirt", "what color are the walls", "what color is a box on the table",
+        "what color is that car", "what color are you wearing", "what color do you see", "what does the room look like", "how far is the chair"]
+went = {q: agent_router.decide(q, agent_router.keyword_route(q)) for q in kinds + seen}
+check("a question about a kind of thing goes to general, without a picture", all(went[q]["index"] == "general" and not went[q]["use_vision"] for q in kinds), {q: went[q]["index"] for q in kinds})
+check("one about a thing in front of him gets the picture", all(went[q]["index"] in ("vision_scene", "vision_overlay") and went[q]["use_vision"] for q in seen), {q: went[q]["index"] for q in seen})
+went = [agent_router.decide(q, {"index": "vision_scene", "use_vision": True, "method": "model"}) for q in kinds]
+check("also if the trained router picks the camera", all(d["index"] == "general" and not d["use_vision"] for d in went), went)
+
 # ---- Wikipedia is not asked what he can see, what he shall draw, or what belongs to an index of yours
 experts.add({"name": "Bee keeping", "about": "Bees", "sayings": ["when is honey harvested in autumn"]})
 own = ["what is on the table", "what color is the door", "draw a box around the chair", "is the door open", "When is honey harvested in autumn?"]
