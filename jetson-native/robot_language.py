@@ -428,8 +428,13 @@ HELP = [
         ["who is there", "Whoever he sees now", ["who do you see", "who is this"]],
         ["who is behind you", "With the back camera", ["is there someone behind you"]],
         ["my name is Anna", "He learns your face", ["call me Anna"]]]},
-    {"title": "Following somebody", "note": "For now he only watches and shows it under the picture: he doesn't drive after anybody yet. If he isn't sure who you are he asks in the chat, with photos. Answer \"yes\", \"no\", \"the one on the left\", or tap.", "rows": [
-        ["follow me", "He keeps his eyes on you, and tells how far away you are and how sure he is", ["start following me", "can you follow me"]],
+    {"title": "Following somebody", "note": "He drives after you, up to about a foot a second, so walk slowly, most of all around corners. He stands when he doesn't see you or something is in the way. Not near stairs: he can't see a drop. If he isn't sure who you are he asks in the chat, with photos. Answer \"yes\", \"no\", \"the one on the left\", or tap.", "rows": [
+        ["follow me", "He comes along, 5 feet behind you", ["start following me", "can you follow me"]],
+        ["follow me at 8 feet", "4 to 12 feet, from his front", ["follow me 8 feet behind"]],
+        ["stay 8 feet behind me", "The same on the way", ["keep 8 feet away"]],
+        ["a little closer", "2 feet, on the way", ["come closer"]],
+        ["stay farther back", "2 feet, on the way", ["farther away"]],
+        ["keep an eye on me", "He only watches, and tells how far away you are and how sure he is", ["watch me"]],
         ["who are you following", "", ["how far away am I", "can you still see me"]],
         ["stop following me", "Also \"stop\"", ["stop following", "don't follow me any more"]]]},
     {"title": "His sensors and what is attached", "rows": [

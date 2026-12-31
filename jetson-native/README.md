@@ -121,9 +121,11 @@ The **?** beside the chat box, or **Help** at the top, lists every hardwired com
 - While he is thinking, *Cancel* and *Edit* under a message, "never mind" or "no, I meant turn left" take it back.
 - "Restart", "reboot" and "shut down" wait 6 seconds for a "cancel".
 
-**"Follow me"** (`people_track.py`) is begun: he keeps hold of one person and shows under the picture who it is, how far away and how sure he is. He doesn't drive after anybody yet. Each picture of the camera that looks ahead is matched to the people he saw before by place, movement and the colors of their clothes. The distance comes from the depth camera, else the laser scanner, else the picture. One person whose face he knows is taken at once; otherwise he asks in the chat with a photo of everybody he sees. If two could be the one he says that he isn't sure and asks again, and after 8 seconds out of sight only a known face or your "yes" counts. Photos and clothes stay in memory until he stops; no API is asked. The object detector stays on meanwhile and training waits. It needs up to a minute to start, and ends when nobody has asked it for 90 seconds.
+**"Follow me"** (`people_track.py`, `follow.py`): he keeps hold of one person, shows under the picture who it is, how far away and how sure he is, and drives after them. He stays 5 feet behind, or what you say: "follow me at 8 feet", "a little closer" (4 to 12 feet, from his front). He goes where you walked, at up to about a foot a second, so walk slowly, most of all around corners. When he doesn't see you for a second, or isn't sure that it is you, he stands; then he turns once toward where you went and waits. He keeps 3 feet from people ahead and 1.5 feet from things, and never backs up. He can't see stairs or a drop. "Twisty, stop", every stop button and whoever takes over end it. "Keep an eye on me": he only watches. So far it has only been tried with made-up people (`test_follow.py`).
 
-The rest of it, and bringing things to somebody, is still a plan: [docs/follow-and-deliver.md](../docs/follow-and-deliver.md).
+Each picture of the camera that looks ahead is matched to the people he saw before by place, movement and the colors of their clothes. The distance comes from the depth camera, else the laser scanner, else the picture. One person whose face he knows is taken at once; otherwise he asks in the chat with a photo of everybody he sees. If two could be the one he says that he isn't sure and asks again, and after 8 seconds out of sight only a known face or your "yes" counts. Photos and clothes stay in memory until he stops; no API is asked. The object detector stays on meanwhile and training waits. It needs up to a minute to start, and ends when nobody has asked it for 90 seconds.
+
+Looking for somebody and bringing them things is still a plan: [docs/follow-and-deliver.md](../docs/follow-and-deliver.md).
 
 ## Cameras and sensors
 
@@ -357,7 +359,7 @@ Those with * are kept by `run.sh autostart on`.
 | Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `sensors.py`, `simulator.py` (his measurements) |
 | Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |
 | Map | `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
-| Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py`, `people_track.py` (whom he follows) |
+| Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py`, `people_track.py` (whom he follows), `follow.py` (driving after them) |
 | Sound | `speech.py`, `not_yet.py`, `voice_log.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
 | Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
 | Learning to drive | `drive_recorder.py`, `goals.py`, `reactions.py`, `sim_drives.py` |

@@ -2829,7 +2829,7 @@ function followShow(s) {
   if (!s.on) return;
   document.getElementById('followSay').innerText = s.say;
   document.getElementById('followHow').innerText = s.why || s.starting ? '' : s.feet == null ? (s.people === 1 ? 'He sees 1 person' : 'He sees ' + s.people + ' people') :
-    s.seen ? s.feet.toFixed(1) + ' ft by the ' + s.by + ', ' + s.sure + '% sure. He only watches.' : 'Not seen for ' + Math.round(s.gone) + ' s';
+    s.seen ? s.feet.toFixed(1) + ' ft by the ' + s.by + ', ' + s.sure + '% sure. ' + (s.keeps ? 'He keeps ' + s.keeps + ' ft away.' : 'He only watches.') : 'Not seen for ' + Math.round(s.gone) + ' s';
   var i = document.getElementById('followImg');
   if (!i.busy) {
     i.busy = true;

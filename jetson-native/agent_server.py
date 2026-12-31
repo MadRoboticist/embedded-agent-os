@@ -94,6 +94,7 @@ import map_share
 import robolink
 import wifi
 import faces
+import follow
 import gyro
 import lidar
 import sensors
@@ -988,7 +989,7 @@ class Handler(BaseHTTPRequestHandler):
             reply, how = robot_chat_reply(svc, text, bool(data.get("ask_api") or data.get("ask_grok")), bool(data.get("heard"))) if svc else (None, None)
         follows = False
         if reply is None and people_track.FOLLOW is not None and not api:
-            reply, how = people_track.FOLLOW.chat(text, stopped=data.get("say") is not None), "who he follows"
+            reply, how = people_track.FOLLOW.chat(text, stopped=data.get("say") is not None, spoken=bool(data.get("heard"))), "who he follows"
             follows = reply is not None
         if reply is None and faces.PEOPLE is not None and not api:
             reply, how = faces.PEOPLE.chat(text), "who is there"
@@ -2296,6 +2297,7 @@ def stop_everything(reset_base=False, stand_still=False):
     sim_mode.stop()
     robot_service.stop(reset_base)
     drive_to.stop()
+    follow.stop()
     around.stop()
     map_share.stop()
     robolink.stop()
@@ -2390,6 +2392,7 @@ def go_to_sleep():
         if not rest.asleep():
             ROBOT_PENDING[0] = None
             drive_to.stop()
+            follow.stop()
             around.stop()
             if svc is not None:
                 svc.halt()
@@ -2531,6 +2534,7 @@ def _signal_shutdown(signum, frame):
         sim_mode.stop()
         robot_service.stop()
         drive_to.stop()
+        follow.stop()
         around.stop()
         map_share.stop()
         robolink.stop()
@@ -2982,7 +2986,7 @@ def _camera_frame():
 def _faces_wait():
     """Driving by himself needs all the processor time. While a person drives he looks now and then: that is when he meets people."""
     drive = drive_to.DRIVE
-    return drive is not None and drive.state == "going" or around.busy()
+    return drive is not None and drive.state == "going" or around.busy() or follow.CHASE is not None and follow.CHASE.pushes()
 
 
 def _faces_slow():
@@ -3047,6 +3051,14 @@ def _follow_known(name):
     return (p["id"], p["name"]) if p and p["pictures"] else None
 
 
+def start_following():
+    """Whom he follows, and driving after them."""
+    f = people_track.start(_follow_see, _follow_ask, _follow_told, _follow_tell, _follow_known)
+    if robot_service.SERVICE is not None and awareness.MAP is not None:
+        f.arm = robot_service.SERVICE.arm_by_voice
+        f.driver = follow.start(lambda: robot_service.SERVICE, lambda: awareness.MAP, lambda: people_track.FOLLOW, _follow_tell)
+
+
 FOLLOW_FRAME = [None]
 
 
@@ -3060,6 +3072,7 @@ def _follow_see(now):
         return "my camera gives no picture"
     if FOLLOW_FRAME[0] == (ahead, got[0]):
         return None
+    stood = tuple(awareness.MAP.odo) if awareness.MAP is not None else (0.0, 0.0, 0.0)          # before the detector takes its time: he may be driving
     mount = sensors.SENSORS.face_place()[0] if ahead and sensors.SENSORS is not None else None if ahead else simulator.mount()
     if mount is None:
         return "I don't know how my front camera sits"
@@ -3089,7 +3102,7 @@ def _follow_see(now):
             known = [(s.who, faces.PEOPLE._name(s), list(s.box)) for s in faces.PEOPLE.here() if s.state == "known" and s.cam == ("up" if ahead else "")
                      and time.time() - s.last < 0.4 + faces.PEOPLE.ms / 1000.0]
     lens = stitch.Lens(mount, img.shape[1], img.shape[0])
-    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), tuple(awareness.MAP.odo) if awareness.MAP is not None else (0.0, 0.0, 0.0)
+    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), stood
 
 
 def _face_told(ref, name, picture):
@@ -3583,7 +3596,7 @@ def main_virtual():
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
-    people_track.start(_follow_see, _follow_ask, _follow_told, _follow_tell, _follow_known)
+    start_following()
     start_perception_loop()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     SERVER.serve_forever()
@@ -3629,7 +3642,7 @@ def main():
     awareness.MAP.depth = depth.start(sensors.SENSORS.sits).take
     awareness.MAP.shape = depth.DEPTH.shape
     awareness.MAP.up = sensors.SENSORS.face_photo
-    people_track.start(_follow_see, _follow_ask, _follow_told, _follow_tell, _follow_known)
+    start_following()
     camera_set.start(lambda: _ahead_jpeg(512, 85)[0])
     try:
         idle_learning.undo_untested()
@@ -3673,6 +3686,7 @@ def main():
         sim_mode.stop()
         robot_service.stop()
         drive_to.stop()
+        follow.stop()
         around.stop()
         map_share.stop()
         robolink.stop()
