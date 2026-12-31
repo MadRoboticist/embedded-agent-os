@@ -122,9 +122,13 @@ EOS
 }
 STARTED_LLAMA=0
 
+EARLY_PID=""
 cleanup() {
     echo
     echo "Stopping agent..."
+    if [ -n "$EARLY_PID" ] && grep -qs not_yet.py "/proc/$EARLY_PID/cmdline"; then
+        kill "$EARLY_PID" 2>/dev/null || true
+    fi
     if [ -n "${AGENT_PID:-}" ]; then
         kill "$AGENT_PID" 2>/dev/null || true
     fi
@@ -200,6 +204,11 @@ esac
 export LLAMA_CTX="$CTX_SIZE"
 export AGENT_LLAMA_CTX="$CTX_SIZE"
 echo "llama-server context size: $CTX_SIZE tokens"
+
+# Until the agent runs, this answers in the chat and by voice that he is still loading. See not_yet.py.
+nice -n 5 python3 "$HERE/not_yet.py" &
+EARLY_PID=$!
+export AGENT_EARLY_PID="$EARLY_PID"
 
 python3 "$HERE/weight_index.py" >/dev/null || true
 

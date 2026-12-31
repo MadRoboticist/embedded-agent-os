@@ -83,6 +83,7 @@ MANNERS = {"calm": {"pace": 100, "pitch": 0, "swing": 100}, "upbeat": {"pace": 1
 LONGEST = 320           # characters of one answer. The rest is in the chat
 TAIL_S = 0.7            # his last word is still in the room and in the recognizer
 WARM_S = 180.0          # the program stays loaded this long after he spoke
+QUIET_S = 5.0           # nobody wanted anything of his voice for so long: time to record what he may need while it isn't loaded
 MAKE_S = 40.0           # for one sentence, while he trains
 BUSY_S = 8.0            # so long he tries to get a speaker that something else has. The desktop lets go after 5 when it plays nothing
 TONE_HZ = 48000
@@ -611,6 +612,7 @@ class Voice(object):
         self.words = ""                 # what he is saying, in small letters
         self.speaker, self.note, self.getting = None, "", ""
         self._thread = None
+        self.keep, self._unkept = [], 0     # sentences that he keeps recordings of, to say them while his voice isn't loaded; how often that failed
         self.set = {"on": True, "volume": 70, "voice": FIRST, "typed": False, "speaker": ""}
         self.set.update(MANNERS["happy"])
         try:
@@ -673,6 +675,67 @@ class Voice(object):
             self._todo.put_nowait((self._round, lines, asks))
         except queue.Full:
             return False
+        return True
+
+    def _record_of(self, text):
+        """The file of the recording of this sentence, in the voice and manner he has now."""
+        how = json.dumps([self.set[k] for k in ("voice", "pace", "pitch", "swing")] + [" ".join(spoken(text, self._wake()))])
+        return os.path.join(DIR, "recorded", hashlib.sha1(how.encode("utf-8")).hexdigest()[:20] + ".wav")
+
+    def kept(self, text):
+        """Whether he can say this without his voice being loaded."""
+        return os.path.isfile(self._record_of(text))
+
+    def _record(self):
+        """He has nothing to say, and his voice is loaded: records one of the sentences to keep, if one is missing. Stops as soon as somebody wants something."""
+        text = next((t for t in self.keep if not self.kept(t)), None)
+        if text is None or self._unkept > 2 or self._ahead is not None and self._ahead.is_alive():
+            return
+        path, sound, rate = self._record_of(text), b"", 0
+        try:
+            for s in spoken(text, self._wake()):
+                if not self._todo.empty() or self._moving() or self._quit.is_set():
+                    return
+                rate, part = self._maker.wait(self._maker.begin(s))
+                part = trim(part, rate)
+                try:
+                    part = melody.shape(part, rate, self.set["pitch"], self.set["swing"] / 100.0)
+                except Exception as e:
+                    print("[voice] melody: %s" % e)
+                sound += part + b"\0\0" * int(rate * 0.2)
+            if path != self._record_of(text):
+                return                          # another voice or manner was chosen meanwhile
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with wave.open(path + ".tmp", "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(sound)
+            os.replace(path + ".tmp", path)
+            if all(self.kept(t) for t in self.keep):        # then those of another voice can go
+                now = set(self._record_of(t) for t in self.keep)
+                for old in glob.glob(os.path.join(DIR, "recorded", "*")):
+                    if old not in now:
+                        os.remove(old)
+        except Exception as e:
+            self._unkept += 1
+            print("[voice] could not record a sentence: %s" % e)
+            self._drop()
+
+    def _play_kept(self, turn, text):
+        """Says it from the recording. False if there is none."""
+        try:
+            with wave.open(self._record_of(text)) as w:
+                rate, sound = w.getframerate(), w.readframes(w.getnframes())
+        except (OSError, IOError, EOFError, wave.Error):
+            return False
+        sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
+        try:
+            self.first_s = round(time.monotonic() - self._told, 1)
+            self._play(turn, text.lower(), b"\0\0" * int(rate * LEAD_S) + sound, rate)
+        finally:
+            self._end = time.monotonic()
+            self._busy = False
         return True
 
     def hush(self, why=""):
@@ -916,6 +979,8 @@ class Voice(object):
             try:
                 item = self._todo.get(timeout=0.5)
             except queue.Empty:
+                if self._maker is not None and time.monotonic() - max(used, self._end) > QUIET_S and self._maker.which == self._wanted() and not self._moving():
+                    self._record()
                 continue
             if item[0] != self._round or not self.set["on"] or self.speaker is None or not self._ready(self.set["voice"]):
                 continue
@@ -929,6 +994,9 @@ class Voice(object):
                     open_up(self.speaker[0])    # something may have turned it down since
                     tones = self._play(item[0], "", _tones(self.set["volume"]), TONE_HZ)
                     self._busy, self._end = False, time.monotonic()
+                if item[1] and not test and self._play_kept(item[0], " ".join(item[1])):
+                    self.note = ""
+                    continue
                 if self._maker is not None and (self._maker.which != self._wanted() or not self._maker.alive()):
                     self._drop()
                 if self._maker is None:
@@ -1079,9 +1147,14 @@ def greeting():
     return _SAID[0] % ((VOICE._wake() if VOICE is not None else "") or "Twisty").title()
 
 
-def greet(wait_s=90.0):
-    """Says so as soon as his speaker is there: after a start that takes a while. Doesn't wait for it itself."""
+def greet(wait_s=90.0, loading=lambda: False):
+    """Says so as soon as his speaker is there: after a start that takes a while. Doesn't wait for it itself.
+    loading(): he can't hear yet. "At your service" would be wrong then, so that is waited for, at most five minutes."""
     def soon():
+        end = time.monotonic() + 300.0
+        while loading() and time.monotonic() < end and VOICE is not None:
+            if VOICE._quit.wait(0.5):
+                return
         end = time.monotonic() + wait_s
         while time.monotonic() < end and VOICE is not None and not VOICE._quit.is_set():
             if say(greeting()):
