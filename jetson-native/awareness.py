@@ -931,7 +931,7 @@ class Awareness(object):
                 self._said_odd = self._clock()
                 print("[awareness] a photo looks like another direction, %.0f degrees from what the motion sensor felt: not believed" % math.degrees(off))
             return False
-        if self._rooted():
+        if self._rooted() and math.hypot(d[0], d[1]) > 0.4:         # which way he looks they may put right
             return False
         with self._lock:
             here = stitch.add(at, stitch.sub(pose, self._pose()))                 # he may have moved on meanwhile
