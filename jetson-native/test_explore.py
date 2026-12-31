@@ -243,7 +243,7 @@ r = Room(ROOMS)
 r.at = (1.75, 0.0, math.pi / 2)
 r.look()
 e = explore.Explore(lambda: r, lambda: World(r), lambda: r, lambda: r)
-e._token, e._way, e.why = "t", None, "x"
+e._token, e._way, e.why, e._leaps = "t", None, "x", None
 r.trip = e._way = object()
 e._back_up("t")
 check("where he has no room to turn he backs up straight", len(r.log) == 1 and abs(r.log[0][0] - 1.15) < 0.01 and abs(r.log[0][1]) < 0.01 and r.fence is None and e.why == "x", r.log)
@@ -269,6 +269,10 @@ explore_wait, r_wait = explore.Explore._wait, lambda self, token, test, seconds:
 explore.Explore._wait = r_wait
 e, _, _ = tour(r, 20.0)
 check("he stops when he isn't sure where he is", not e.busy() and "isn't sure" in e.note and len(r.log) == 1, e.note)
+r = Room(ROOMS)
+r.on_way = lambda: r.m.update(leaps=[{"when": 1, "far": 1.6, "how": "a photo"}])
+e, _, _ = tour(r, 20.0)
+check("and when he is suddenly somewhere else on his map", not e.busy() and "somewhere else" in e.note and len(r.log) == 1 and r.state == "", e.note)
 r = Room(ROOMS)
 r.lost = True
 check("and doesn't begin so", "isn't sure" in (tour(r)[2] or ""))

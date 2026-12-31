@@ -10,7 +10,7 @@ He keeps to these rules:
   - he goes no farther than FAR_M from where he began. An open garage door would lead him out to the street
   - without a floor camera (floor_cam.py) he doesn't begin: the scanner looks over low things
   - whatever stops him ends all of it: Stop, E-stop, "Twisty stop", somebody who takes over. He never goes on by himself after that
-  - when he isn't sure where he is, or FAILS drives in a row didn't get there, he stops and says so
+  - when he isn't sure where he is, or is suddenly somewhere else on his map, or FAILS drives in a row didn't get there, he stops and says so
 How he drives, slows down and stops for things is drive_to.py's part, and just the same as on the way to a spot that somebody tapped.
 
 He can't see a drop, such as stairs: the laser scanner looks across it. And only in the simulator may he do this so far, see allowed().
@@ -290,6 +290,7 @@ class Explore(object):
                 print("[explore] refused: %s" % why)
                 return why
             res = svc.begin_way("Exploring")
+            self._leaps = self._leap()
             if not res["ok"]:
                 return res["error"]
             self._token, self._way, self._halts = object(), res["token"], svc.halts
@@ -338,6 +339,10 @@ class Explore(object):
         if mine and self.stop(note or "Stopped exploring.") and note:
             self.tell(note)
 
+    def _leap(self):
+        """The last time that he was suddenly somewhere else on his map, see awareness._leap()."""
+        return (self.world().m.get("leaps") or [None])[-1]
+
     def _check(self, token):
         """Raises Ended if anybody or anything has ended it."""
         svc = self.service()
@@ -345,6 +350,8 @@ class Explore(object):
             raise Ended("")
         if svc.halts != self._halts:
             raise Ended("Stopped exploring.")
+        if self._leap() != self._leaps:             # one of the two places is wrong, and with it what he believes to be free
+            raise Ended("He stopped exploring, because by a photo he was suddenly somewhere else on his map. Look at the map: one part of it may lie wrong.")
         why = svc.why_blocked()
         if why:
             raise Ended("He stopped exploring. " + why)
