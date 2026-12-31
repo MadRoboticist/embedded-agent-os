@@ -150,6 +150,59 @@ r = post("/api/feedback", type="correction", correction="Okay, I stay here.", pr
 check("taught from the list: it goes to that topic, and leaves the list", r["index"] == "small_talk" and OLD[0] not in [b["prompt"] for b in practice.bad_answers()]
       and OLD[1] in [b["prompt"] for b in practice.bad_answers()], r)
 
+# ---- off the list, and back
+OLD = ["Please do not touch the %s" % w for w in ("stove", "saw", "paint")]
+for q in OLD:
+    weight_index.record_example("general", {"type": "bad", "rating": "bad", "prompt": q, "response": "Run.", "bad_reply": "Run."})
+post("/api/feedback", type="correction", correction="I won't.", prompt=OLD[0], response="Run.", topic="small_talk")
+bad = lambda: sorted(b["prompt"] for b in practice.bad_answers() if b["prompt"] in OLD)
+off = lambda: sorted(b["prompt"] for b in practice.status()["skipped"] if b["prompt"] in OLD)
+check("what has its right answer can't be brought back", not off() and not post("/api/feedback", type="back", prompt=OLD[0], response="Run.")["saved"], off())
+post("/api/feedback", type="forget", prompt=OLD[1], response="Run.")
+check("skipped: off the list, but still there", bad() == [OLD[2]] and off() == [OLD[1]], (bad(), off()))
+r = post("/api/feedback", type="back", prompt=OLD[1], response="Run.")
+check("brought back", r["saved"] and bad() == sorted(OLD[1:]) and not off(), (bad(), off()))
+check("once is enough", not post("/api/feedback", type="back", prompt=OLD[1], response="Run.")["saved"] and len(bad()) == 2)
+post("/api/feedback", type="forget", prompt=OLD[1], response="Run.")
+check("it can be skipped again", off() == [OLD[1]])
+MADE = "Do not climb that ladder please"
+for name in ("ladder", "climb"):
+    weight_index.create_index(name, description="x", auto_created=True)
+    weight_index.record_example(name, {"type": "bad", "rating": "bad", "prompt": MADE + " " + name, "response": "Climb.", "bad_reply": "Climb."})
+on_list = lambda: [b["prompt"] for b in practice.bad_answers()]
+r = post("/api/train/experts", do="delete", id="ladder")
+check("Delete on the Training tab keeps the ratings of a topic he made", r["ok"] and weight_index.get_index("ladder") is None and MADE + " ladder" in on_list(), (r, on_list()))
+experts.start_over("climb", True)               # what Delete did before
+check("one that was lost that way is found", MADE + " climb" not in on_list() and [b["prompt"] for b in practice.skipped()].count(MADE + " climb") == 1, practice.skipped())
+r = post("/api/feedback", type="back", prompt=MADE + " climb", response="Climb.")
+check("and comes back", r["saved"] and MADE + " climb" in on_list(), on_list())
+post("/api/feedback", type="correction", correction="I won't.", prompt=MADE + " climb", response="Climb.", topic="small_talk")
+check("with its right answer it is done, though the old file still has it", MADE + " climb" not in on_list() + [b["prompt"] for b in practice.skipped()])
+
+# ---- for good
+import glob
+files = lambda: "".join(open(f).read() for f in glob.glob(os.path.join(weight_index.DATASETS_DIR, "*.jsonl*")))
+pics = [agent_router.save_snapshot("general", b"\xff\xd8x", tag="p%d" % n) for n in range(2)]
+W = ["Leave the %s where it is" % w for w in ("bucket", "rope", "drill", "crate")]
+weight_index.create_index("bucket", description="x", auto_created=True)
+for i, q, pic in (("general", W[0], pics[0]), ("bucket", W[1], pics[1]), ("bucket", W[2], pics[1]), ("general", W[3], None)):
+    weight_index.record_example(i, dict({"type": "bad", "rating": "bad", "prompt": q, "response": "Moved.", "bad_reply": "Moved."}, **({"image_path": pic} if pic else {})))
+weight_index.record_example("bucket", {"type": "correction", "prompt": "Is it full?", "response": "No.", "correction": "Yes, to the brim."})
+experts.start_over("bucket", True)
+post("/api/feedback", type="forget", prompt=W[0], response="Moved.")
+out = lambda: sorted(b["prompt"] for b in practice.status()["skipped"] if b["prompt"] in W)
+check("three are off the list", out() == sorted(W[:3]), out())
+check("not one that is on the list, nor nothing at all", not post("/api/feedback", type="wipe", prompt=W[3], response="Moved.")["saved"] and W[3] in on_list())
+r = post("/api/feedback", type="wipe", prompt=W[0], response="Moved.")
+check("one: gone from the SSD with its picture, the others stay", r["saved"] and out() == sorted(W[1:3]) and W[0] not in files() and not os.path.exists(pics[0]), (r, out()))
+post("/api/feedback", type="wipe", prompt=W[1], response="Moved.")
+check("one of a deleted topic, too; a picture that another one uses stays", W[1] not in files() and W[2] in files() and "to the brim" in files() and os.path.exists(pics[1]))
+r = post("/api/feedback", type="wipe", all=True)
+s = practice.status()
+check("all of them", r["saved"] and not s["skipped"] and s["skipped_n"] == 0 and W[2] not in files() and not os.path.exists(pics[1]), (r, s["skipped"]))
+check("but what is on the list, and the right answers, stay", W[3] in on_list() and "to the brim" in files() and "I won't." in files())
+check("a second time there is nothing", not post("/api/feedback", type="wipe", all=True)["saved"])
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("%d failed" % len(FAILS))
 sys.stdout.flush()

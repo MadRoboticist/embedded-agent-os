@@ -319,7 +319,7 @@ def _row(e, known):
     watched = [r for r in runs if r.get("aside") and None not in r["aside"][:2]]
     file = lora_trainer.current_lora(i)
     name = "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:]
-    return {"id": i, "name": name, "unused": unused(e), "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
+    return {"id": i, "name": name, "unused": unused(e), "made": made(e), "lessons": n, "aside": len(aside(i, got)), "state": state, "room": s.get("room") or ROOM, "pace": s.get("pace") or 1.0, "why": s.get("why") or "", "hours": [round(h, 1) for h in hours(i)], "unproven": unproven(i),
             "stays": weight_index.is_protected_index(e), "camera": "camera" in (e.get("tools") or []), "teach": i not in weight_index.UNROUTED and i != "vision_overlay", "about": (e.get("description") or "") if e.get("by_hand") else "", "weights": {"at": int(os.path.getmtime(file)), "mb": round(os.path.getsize(file) / 1048576.0, 1)} if file else None,
             "known": [k["known"], k["lessons"]] if k else None, "runs": len(runs), "kept": sum(r["kept"] for r in runs), "stopped": sum(r["ended"] == "aside" for r in runs), "enough": sum(r["ended"] == "enough" for r in runs),
             "watched": [[r["at"], r["aside"][0], r["aside"][1] if r["kept"] else r["aside"][0]] for r in watched[-12:]],
@@ -542,6 +542,12 @@ def delete_topic(index_id, to=None):
 
 
 KEPT = ("good", "bad", "correction", "teacher_correction", "fix_model_example", "api_answer")       # what a person or an API said, not what he found on the web
+
+
+def delete(index_id):
+    """A person deletes an index on the Training tab. Of a topic that he made himself, what they said about his answers is kept."""
+    e = weight_index.get_index(index_id)
+    return delete_topic(e["id"]) if e and made(e) else start_over(index_id, True)
 
 
 def tidy(ids):

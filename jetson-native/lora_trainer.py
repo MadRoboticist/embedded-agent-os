@@ -3030,7 +3030,8 @@ def train_resource_settings(now=None):
     """(threads, nice, mode) for a tx1-lora-train launch.
 
     active: AGENT_ACTIVE_TRAIN_THREADS (default 2), nice 15.
-    idle:   AGENT_IDLE_TRAIN_THREADS (default AGENT_TRAIN_THREADS or 4), normal priority.
+    idle:   AGENT_IDLE_TRAIN_THREADS (default AGENT_TRAIN_THREADS or 4), nice AGENT_IDLE_TRAIN_NICE (default 10): it gets all that is
+            left over, but the wheels, the cameras and the page don't wait for it.
     """
     try:
         import trt_detector
@@ -3041,7 +3042,7 @@ def train_resource_settings(now=None):
         threads = _env_int("AGENT_ACTIVE_TRAIN_THREADS", 2) if _env_present("AGENT_ACTIVE_TRAIN_THREADS")             else min(2, _env_int("AGENT_TRAIN_THREADS", 4))
         return max(1, threads), active_train_nice(), "active"
     threads = _env_int("AGENT_IDLE_TRAIN_THREADS", _env_int("AGENT_TRAIN_THREADS", 4))
-    return max(1, threads), 0, "idle"
+    return max(1, threads), max(0, min(19, _env_int("AGENT_IDLE_TRAIN_NICE", 10))), "idle"
 
 
 def _renice_trainer(proc, level):
