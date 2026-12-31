@@ -1009,6 +1009,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(update.switch_base(data.get("branch")))
             return
         if data.get("action") == "delete_finished":
+            if self.headers.get(robolink.THROUGH) or os.environ.get("AGENT_SIM_FROM"):
+                self._json({"ok": False, "error": "Branches can only be deleted on the network at home, not through Robolink or in Sim. Nothing was deleted."}, 403)
+                return
             self._json(update.delete_finished(data.get("branches")))
             return
         if data.get("action") != "apply":

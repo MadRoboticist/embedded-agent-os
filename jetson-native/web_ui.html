@@ -38,7 +38,7 @@ body[data-sim] .video { box-shadow: inset 0 0 0 3px #d28e05; }
 /* A question mark that explains the thing beside it, and parts that open and close. */
 .q { flex: none; position: relative; display: inline-block; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; background: #1b2531; border-color: #45586c; color: #a9c6e4; vertical-align: middle; }
 .q::after { content: ''; position: absolute; left: -10px; right: -10px; top: -11px; bottom: -11px; }
-body[data-sim] #termPanel { display: none; }
+body[data-sim] #termPanel, body[data-far] #termPanel { display: none; }        /* only on the network at home */
 #termOut { height: 300px; margin: 8px 0 0; padding: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #06080a; border: 1px solid #2c3642; border-radius: 8px; font: 12px/1.35 monospace; color: #dfe7ee; }
 #tip { position: fixed; z-index: 70; display: none; max-width: 330px; padding: 10px 12px; background: #263445; border: 1px solid #5a7a9c; border-radius: 10px; font-size: 14px; line-height: 1.4; color: #eef3f8; box-shadow: 0 6px 24px rgba(0,0,0,.6); white-space: pre-line; }
 .fold { margin: 8px 0 0; background: #12161b; border: 1px solid #2c3642; border-radius: 10px; }
@@ -2948,7 +2948,9 @@ function updateCheck(known) {
   });
 }
 // Branches on GitHub whose work is all in main. Nothing is deleted until somebody ticks them and says yes.
+// Only on the network at home, like the terminal.
 function updateFinished(s, body) {
+  if (camFar || simOn()) return;
   var boxes = [], box = document.createElement('div'), go = document.createElement('button');
   box.id = 'updFinished'; box.style.marginTop = '12px';
   var head = document.createElement('div');
@@ -6311,6 +6313,7 @@ function linkSave() {
 }
 // ---- Through Robolink a video stream may be held back on the way, so pictures are fetched one by one.
 var camFar = location.protocol === 'https:', camFarAt = 0;
+if (camFar) document.body.setAttribute('data-far', '');
 // The way through Robolink ends a request after 100 seconds, and he may think for longer. So answers are fetched in parts.
 if (camFar) (function() {
   var plain = window.fetch.bind(window);
