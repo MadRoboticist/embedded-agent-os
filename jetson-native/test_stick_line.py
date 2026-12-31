@@ -41,6 +41,9 @@ class Wheels(object):
         self.got.append(("halt", by_controls))
         return {"ok": True}
 
+    def note(self, text):
+        self.got.append(("note", text))
+
     def stop_all(self, by_controls=False):
         self.got.append(("stop_all", by_controls))
         return {"ok": True}
@@ -121,6 +124,9 @@ s.close()
 time.sleep(0.3)
 check("nothing was held any more: a line that ends stops nothing", len(wheels.got) == n and wheels.got[-1] == ("halt", True), wheels.got[-2:])
 s, _ = line()
+send(s, {"do": "halt", "why": "swipe"})
+answer(s)
+check("the phone took the touch away: he stops, and the log says why", wheels.got[-2][0] == "note" and wheels.got[-1] == ("halt", True), wheels.got[-2:])
 send(s, {"do": "halt", "all": True})
 answer(s)
 send(s, {"do": "estop"})
