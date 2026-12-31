@@ -182,7 +182,14 @@ def _pairs(which):
 
 def _lay_out(*args):
     import weld
-    return weld.lay(*args)
+    return weld.tidy(*args)
+
+
+def _spins(which):
+    import weld
+    if any(n not in _photos for p in which for n in p):
+        return "gone"
+    return [weld.spin(_photos[a], _photos[b]) for a, b in which]
 
 
 _judge = []
@@ -195,7 +202,7 @@ def _floor(img, stuck):
     return _judge[0].judged(img, stuck)
 
 
-JOBS = {"floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "lay_out": _lay_out}
+JOBS = {"floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "lay_out": _lay_out}
 
 
 def work():

@@ -234,7 +234,7 @@ class Sim(object):
         con = http.client.HTTPConnection("127.0.0.1", self._to, timeout=200)
         started = False
         try:
-            head = {"Content-Type": handler.headers.get("Content-Type") or ""}
+            head = dict((k, handler.headers[k]) for k in ("Content-Type", "X-Map") if handler.headers.get(k))
             con.request(handler.command, path, body if handler.command == "POST" else None, head)
             res = con.getresponse()
             handler.send_response(res.status)

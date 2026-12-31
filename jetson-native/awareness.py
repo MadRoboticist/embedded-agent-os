@@ -226,6 +226,8 @@ class Awareness(object):
         self.raw = None                 # () -> [(picture, parts of him in it, back, how it sits if it is the face camera)] of the cameras now, whether or not they can tell how he moves
         self.survey = None              # set by around.py: photos only when it asks for them. {"seen": {back: view}, "done": bool,
                                         # "round": numbers of the views that he kept on this spot, "snap": photos from before, see snap()}
+        if self.m["map"] and maps.set_apart(self.m["map"], self.m):         # it was opened from a file before that was done there
+            self._changed = True
         self.stitch = stitch.Stitch(folder=maps.folder(self.m["map"])) if stitch.on() else None
         self.votes.home = lambda: self.stitch.folder if self.stitch is not None else None
         self._measured, self._looked_at, self._stitched, self._fits, self._elsewhere = [], 0.0, 0.0, 0, 0
@@ -1219,6 +1221,7 @@ class Awareness(object):
 
     def _use(self, i, keep=True):
         """Lay the map aside and go on with another one."""
+        got_ = self.stitch.read(maps.folder(i)) if self.stitch is not None and i != self.m["map"] and stitch.on() else None     # before anybody waits
         with self._lock:
             if self.stitch is not None:
                 self.stitch.save()
@@ -1228,6 +1231,7 @@ class Awareness(object):
             stay = dict((k, self.m[k]) for k in ("ratios", "watch", "mapping"))
             self._empty()
             got["pose"] = dict(self.m["pose"], **got.get("pose") or {})
+            maps.set_apart(i, got)
             self.m.update(dict((k, got[k]) for k in ("pose", "things", "walls", "wrong", "next") if k in got), **stay)
             self.m["map"] = i
             self.sight.load_from(os.path.join(maps.folder(i), "sight.json"))
@@ -1235,7 +1239,7 @@ class Awareness(object):
             self.near.clear()
             self._measured, self.knew, self._paired = [], [], []
             if self.stitch is not None:
-                self.stitch.open(maps.folder(i))
+                self.stitch.open(maps.folder(i), got_)
             self.m["lost"] = bool(self.stitch is not None and self.stitch.views)
             self.unsure, self._misses, self._missed, self._odd, self._since = False, 0, [], set(), None
             self.carried, self.strange, self._calm, self.like = False, False, -99.0, None
@@ -1418,17 +1422,35 @@ class Awareness(object):
             return True
         return False
 
+    def _comparing(self):
+        """Compares the photos of his map with each other, see weld.py, a few at a time, also while he drives. In a thread of its own: beside all that the
+        stitching does it never got to the end on the robot, and photos that lay wrong stayed so. What comes of it is taken over by _weld()."""
+        said = self._clock()
+        why = ""
+        while not self._stop.wait(0.05):
+            try:
+                st = self.stitch
+                if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep():
+                    self._stop.wait(1.0)
+                    continue
+                got = self.welder.step(st)
+                if got is not None and got != "more":
+                    self._welded = st, st.key, got
+                now, s = self._clock(), self.welder.state()
+                if s["trouble"] not in (why, "not yet") or got == "more" and now - said > 60:
+                    said, why = now, s["trouble"]
+                    print("[awareness] comparing his photos: %s" % s)
+                if got is None:
+                    self._stop.wait(2.0)
+            except Exception as e:
+                print("[awareness] comparing: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][1:3]))
+                self._stop.wait(5)
+
     def _weld(self):
-        """Join the pieces of his map by photos from different spots that show the same, see weld.py. A few at a time, also while he drives; what comes of
-        it he takes over when he stands. True while there is more to do."""
+        """Join the pieces of his map by photos from different spots that show the same, when he stands. True if there was something to do."""
         st = self.stitch
-        if self.welder is None or st is None or self.m["lost"] or self.survey is not None or self._restitched or self.building or self._refit or rest.asleep():
+        if self._welded is None or st is None or self.m["lost"] or self.survey is not None or self._restitched or self.building or self._refit or rest.asleep():
             return False
-        if self._welded is None:
-            got = self.welder.step(st)
-            if got is None or got == "more":
-                return got == "more"
-            self._welded = st, st.key, got
         if self._clock() - self._still_since < 1.0:
             return False
         (of, key, got), self._welded = self._welded, None
@@ -1443,8 +1465,8 @@ class Awareness(object):
         turn = max(abs(stitch.turned(after[n][2] - before[n][2])) for n in after)
         self._go_with_views(before)
         restitch._redrawn(st)
-        print("[awareness] photos from different spots joined his map: %d ways between spots, %d of them with the laser scanner; photos moved by up to %.2f m and %.0f degrees" % (
-            got["tied"], len(got["laser"]), far, math.degrees(turn)))
+        print("[awareness] photos from different spots joined his map: %d ways between spots, %d of them with the laser scanner; %d of %d pairs of photos agree, before %d; photos moved by up to %.2f m and %.0f degrees" % (
+            got["tied"], len(got["laser"]), got["agree"][1], got["agree"][2], got["agree"][0], far, math.degrees(turn)))
         if far > 0.15 or turn > 0.1:
             self.note = "He recognized things from different spots and joined the pieces of his map: photos moved by up to %.0f inches and %.0f\u00b0." % (far / 0.0254, math.degrees(turn))
         return True
@@ -1686,7 +1708,8 @@ class Awareness(object):
                 still = self._clock() - self._still_since > 1.5
                 # after a move of his own the rest is held up for a while, but what he saw on the way should show
                 stop = lambda: self._stop.is_set() or self._photos_wait() or rest.asleep() or trt_detector.needed() or motion_priority.held() and self._clock() - self._still_since < 1.5
-                if self.stitch is None or self.m["lost"] or stop() or not relief.RELIEF.step(self.stitch, stop, still):
+                # Also while he looks for his place, but then only while he stands: without them nobody can tell whether it is the right map
+                if self.stitch is None or self.m["lost"] and not still or stop() or not relief.RELIEF.step(self.stitch, stop, still):
                     self._stop.wait(0.4)
             except Exception as e:
                 print("[awareness] painting: %r" % e)
@@ -1704,6 +1727,10 @@ class Awareness(object):
             k = threading.Thread(target=self._stitching, name="stitching")
             k.daemon = True
             k.start()
+            if self.welder is not None:
+                k = threading.Thread(target=self._comparing, name="comparing")
+                k.daemon = True
+                k.start()
         if self.sight.on():
             k = threading.Thread(target=self._know, name="recognize")
             k.daemon = True
@@ -2564,7 +2591,7 @@ class Awareness(object):
     def all_maps(self):
         """The one that he uses first, then the others that have something on them."""
         name = next((m["name"] for m in maps.every() if m["id"] == self.m["map"]), "")
-        return ([{"id": self.m["map"], "name": name}] if self.m["map"] and (self.m["things"] or self.m["walls"]) else []) + self.resting()
+        return ([{"id": self.m["map"], "name": name}] if self.m["map"] and (self.m["things"] or self.m["walls"] or maps.by_hand(self.m["map"])["things"]) else []) + self.resting()
 
     def for_simulator(self, i=None):
         """(things, pose) to practice in: what stands in his way, walls as thin things. i: of a map that rests."""
@@ -2572,10 +2599,11 @@ class Awareness(object):
             m = dict({"things": [], "walls": [], "pose": {"x": 0.0, "y": 0.0, "h": 0.0}}, **maps.beliefs(i))
         else:
             m = self.m
+        hand = maps.by_hand(i or self.m["map"]) if i or self.m["map"] else {"things": [], "walls": []}
         with self._lock:
             out = [{"name": "the " + t["name"], "x": t["x"], "y": t["y"], "w": t["w"], "l": t["l"], "h": t["h"], "z": t["z"], "turn": t["turn"], "sure": t["sure"], "told": t.get("told") or []}
-                   for t in m["things"] if t["sure"] >= 0.3 and t["name"] not in MOVERS]
-            for w in m["walls"]:
+                   for t in m["things"] + hand["things"] if t["sure"] >= 0.3 and t["name"] not in MOVERS]
+            for w in m["walls"] + hand["walls"]:
                 out.append({"name": "the wall", "x": (w["x1"] + w["x2"]) / 2, "y": (w["y1"] + w["y2"]) / 2, "z": 0.0, "h": 2.3, "l": 0.08, "sure": 0.8, "told": ["place"] if w.get("told") else [],
                             "w": math.hypot(w["x2"] - w["x1"], w["y2"] - w["y1"]), "turn": math.atan2(w["x2"] - w["x1"], w["y2"] - w["y1"]) - math.pi / 2})
             p = m["pose"]
@@ -2608,7 +2636,7 @@ class Awareness(object):
         parts = {"map": lambda: dict((k, self.m.get(k)) for k in ("pose", "leaps", "lost", "mapping", "watch")),
                  "by": lambda: [self.by, self.note, self.trip], "trouble": lambda: self.trouble, "pulls": lambda: self.pulls, "fusion": lambda: self.fusion and self.fusion.state(), "each": lambda: dict(getattr(self.seen, "sums", {})), "motion": self.motion.status, "sizes": simulator.sizes,
                  "scanner": lambda: s and dict(s.set), "turn": lambda: s and s.newest(), "rider": lambda: self.rider and dict(self.rider.state(), leaps=self.rider.leaps),
-                 "gyro": lambda: self.felt and self.felt.state(), "deep": lambda: DEEP and DEEP.state(), "glanced": lambda: self.glanced, "rides": lambda: self.rider and self.rider.rides(), "moves": lambda: list(getattr(self.seen, "log", ()))}
+                 "gyro": lambda: self.felt and self.felt.state(), "deep": lambda: DEEP and DEEP.state(), "glanced": lambda: self.glanced, "comparing": lambda: self.welder and self.welder.state(), "rides": lambda: self.rider and self.rider.rides(), "moves": lambda: list(getattr(self.seen, "log", ()))}
         for k, get in parts.items():
             try:
                 about[k] = get()
@@ -2633,10 +2661,16 @@ class Awareness(object):
         def work():
             try:
                 i = maps.from_photos(path, name, say=say)
+                self.coming.update(opens=True, name=(maps.info(i) or {}).get("name") or "", id=i)
+                end = self._clock() + 60
+                while self.busy and self._clock() < end:
+                    time.sleep(0.2)             # he is just looking around
                 why = self.map_action({"do": "open", "id": i})
-                self.coming.update(done=True, error=why or "", id=i)
+                self.coming.update(done=True, error=why and "The map is there, but he doesn't use it yet: %s Choose it above." % why or "")
+                print("[awareness] map %s read from a file, %d photos. %s" % (i, self.coming["n"], why or "He uses it now."))
             except Exception as e:
-                self.coming.update(done=True, error=str(e)[:200])
+                self.coming.update(done=True, error=str(e)[:200] or repr(e))
+                print("[awareness] map from a file: %r" % e)
             finally:
                 try:
                     os.remove(path)

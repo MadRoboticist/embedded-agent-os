@@ -38,18 +38,23 @@ TURN, WAY = 0.012, 0.03         # radians: how exact the turn and the direction 
 STAYS_M = 0.10                  # metres: a link known like this tells that he didn't go anywhere
 KIND = "weld"                   # of the links that come from here, see stitch.py
 MUCH = 60                       # so many details in one pair of photos are enough by themselves
-STEP_S = 1.0                    # so long he is busy with it at a time
+STEP_S = 6.0                    # so long he is busy with it at a time
 TIPS = 0.02                     # radians: so well it is known how a camera is tipped
 VAGUE = 0.08                    # radians: a turn known no better than this is worth nothing
 MOST = 160                      # photos that are compared
+INTERIM, INTERIM_S = 5, 30.0    # after so many new pairs that are alike, and so long after the last time, the photos are laid out though not all are compared,
+NEARLY = 0.8                    # but not before so much is: by a handful of pairs a map that was mostly right came apart
+CLEARLY = 0.04                  # so much more of the pairs must agree, and three at least, or no photo is moved
+SPINS, HERE_M = 6, 0.12         # with so many photos before it one is compared for how he turned, taken no farther away than this
 
 
 class Photo(object):
     """What pair() and lay() need of a view, to be sent to the other program."""
-    __slots__ = ("n", "pose", "at", "what", "lens", "scan")
+    __slots__ = ("n", "pose", "at", "what", "lens", "scan", "back", "cam", "size")
 
     def __init__(self, st, v):
         self.n, self.pose, self.at, self.what, self.lens, self.scan = v.n, None if v.pose is None else tuple(v.pose), v.at, v.what, st._lens(v), None if v.scan is None else v.scan.pts
+        self.back, self.cam, self.size = v.back, v.cam, getattr(v, "size", (480, 640))
 
 
 def pair(a, v):
@@ -157,6 +162,214 @@ def chosen(st, spot, had=()):
             mine[near] = v
     picked = set(v.n for some in out.values() for v in some)
     return [v for v in st.views if v.n in picked][-MOST:]
+
+
+class _Lenses(object):
+    """What stitch.Stitch.spun() needs of a map."""
+    _lens = staticmethod(lambda v: v.lens)
+
+
+def spin(a, v):
+    """(how far he turned on the spot from the photo a to the photo v of the same camera, how many details say so, how exact), or None."""
+    return stitch.Stitch.spun(_Lenses(), a, v) if stitch.which(a) == stitch.which(v) else None
+
+
+def moments(views):
+    """{number: which moment}: the photos that his cameras took at the same time. One place and one direction holds for all of them."""
+    out, now, first = {}, [], None
+    ahead = lambda v: v.pose[2] - (math.pi if v.back else 0.0)
+    for v in views:
+        if first is None or stitch.which(v) in now or math.hypot(v.pose[0] - first.pose[0], v.pose[1] - first.pose[1]) > 0.03 or abs(stitch.turned(ahead(v) - ahead(first))) > 0.03:
+            now, first = [], v
+        now.append(stitch.which(v))
+        out[v.n] = first.n
+    return out
+
+
+def _bend(e, s, soft):
+    """How much a measurement counts that is off by e and should be off by s: what is far off counts nothing."""
+    return 1.0 / (1.0 + (e / (soft * s)) ** 2) ** 2 / s ** 2
+
+
+def relay(views, links, pairs, spins):
+    """Where all photos were taken, worked out anew by the photos themselves. What he believed of his moves only fills the gaps, and none of it has to be
+    right: on Dave's map a wrong turn of 53 degrees on one spot had put a garage door there twice, and lay() trusts such a turn.
+    First how he stood each time, along the surest chain and then all together, then where, by the directions in which the photos saw each other.
+    views: Photos in the order in which they were taken; links: the map's; pairs: [(a, b, what pair() said)], also of one spot; spins: [(a, b, what spin() said)]
+    Returns {number: place} or None."""
+    if not pairs:
+        return None
+    by, when = dict((v.n, v) for v in views), moments(views)
+    names = []
+    for v in views:
+        if when[v.n] not in names[-1:]:
+            names.append(when[v.n])
+    index = dict((m, k) for k, m in enumerate(names))
+    of, n = dict((v.n, index[when[v.n]]) for v in views), len(names)
+    flip = lambda v: math.pi if by[v].back else 0.0
+    was = np.array([(by[m].pose[0], by[m].pose[1], by[m].pose[2] - flip(m)) for m in names], float)
+    rows = [(of[a], of[b], p["turn"] + flip(a) - flip(b), 0.02 + p["s"][0], 1.0) for a, b, p in pairs if of[a] != of[b]]
+    rows += [(of[a], of[b], s[0], 0.02 + s[2], 1.0) for a, b, s in spins if of[a] != of[b]]
+    moves = [stitch.sub(tuple(was[k]), tuple(was[k + 1])) for k in range(n - 1)]
+    rows += [(k, k + 1, d[2], 0.12 + 0.15 * abs(d[2]), 8.0) for k, d in enumerate(moves)]
+    beside_ = collections.defaultdict(list)
+    for a, b, t, s, cost in rows:
+        beside_[a].append((b, t, s * cost))
+        beside_[b].append((a, -t, s * cost))
+    h, todo = np.full(n, np.nan), [(0.0, 0, float(was[0][2]))]
+    while todo:
+        d, k, at = heapq.heappop(todo)
+        if np.isnan(h[k]):
+            h[k] = at
+            for o, t, s in beside_[k]:
+                if np.isnan(h[o]):
+                    heapq.heappush(todo, (d + s, o, at + t))
+    I, J = [np.array([r[k] for r in rows], int) for k in (0, 1)]
+    T, S = [np.array([r[k] for r in rows], float) for k in (2, 3)]
+    for _ in range(40):
+        e = stitch.turned_all(h[J] - h[I] - T)
+        w = _bend(e, S, 2.5)
+        A, b = np.eye(n) * 1e-6, np.zeros(n)
+        for x, y, sign in ((I, I, 1), (J, J, 1), (I, J, -1), (J, I, -1)):
+            np.add.at(A, (x, y), sign * w)
+        np.add.at(b, J, w * e)
+        np.add.at(b, I, -w * e)
+        A[0, 0] += 1e6
+        step = np.linalg.solve(A, b)
+        h -= step
+        if np.abs(step).max() < 1e-5:
+            break
+    # Where: across a line of sight it is exact. Along it only the floor and his moves tell how far
+    eye = lambda v: np.array(by[v].lens.eye((0.0, 0.0, h[of[v]] + flip(v)))[:2])
+    rows = []
+    for a, b, p in pairs:
+        i, j = of[a], of[b]
+        if i == j or abs(stitch.turned(h[j] + flip(b) - h[i] - flip(a) - p["turn"])) > 0.15:
+            continue
+        way, off = h[i] + flip(a) + p["way"], eye(b) - eye(a)
+        d, q = np.array([math.sin(way), math.cos(way)]), np.array([math.cos(way), -math.sin(way)])
+        rows.append((i, j, q, -q.dot(off), 0.0, 0.03 + p["s"][1]))
+        if p["far"]:
+            rows.append((i, j, d, p["far"] - d.dot(off), 0.1 + 0.12 * p["far"], 0.0))
+    for k, d in enumerate(moves):
+        want = stitch.where((0.0, 0.0, h[k]), np.array([d[:2]], float))[0]
+        for q in np.eye(2):
+            rows.append((k, k + 1, q, q.dot(want), 0.02 + 0.35 * math.hypot(d[0], d[1]), 0.0))
+    first = dict((v.n, v) for v in views)
+    for a, b, p, i, how in links:               # the laser scanner measured these
+        if how == "laser" and a in first and b in first and of[a] != of[b]:
+            want = stitch.where((0.0, 0.0, h[of[a]] + flip(a)), np.array([p[:2]], float))[0]
+            for q in np.eye(2):
+                rows.append((of[a], of[b], q, q.dot(want), 0.06, 0.0))
+    I, J = [np.array([r[k] for r in rows], int) for k in (0, 1)]
+    D, Z, S0, SA = [np.array([r[k] for r in rows], float) for k in (2, 3, 4, 5)]
+    at = None
+    for r in range(30):
+        if at is None:
+            s, w = np.where(S0 > 0, S0, 0.15), 1.0 / np.where(S0 > 0, S0, 0.15) ** 2
+        else:
+            size = np.hypot(*(at[J] - at[I]).T)
+            s = np.where(S0 > 0, S0, 0.05 + SA * np.maximum(size, 0.5))
+            w = _bend(((at[J] - at[I]) * D).sum(1) - Z, s, 2.5) if r > 3 else 1.0 / s ** 2
+        A, b = np.eye(2 * n) * 1e-6, np.zeros(2 * n)
+        for u in (0, 1):
+            for v in (0, 1):
+                t = w * D[:, u] * D[:, v]
+                for x, y, sign in ((I, I, 1), (J, J, 1), (I, J, -1), (J, I, -1)):
+                    np.add.at(A, (2 * x + u, 2 * y + v), sign * t)
+            np.add.at(b, 2 * J + u, w * D[:, u] * Z)
+            np.add.at(b, 2 * I + u, -w * D[:, u] * Z)
+        A[0, 0] += 1e6
+        A[1, 1] += 1e6
+        new = np.linalg.solve(A, b).reshape(-1, 2)
+        done, at = at is not None and np.abs(new - at).max() < 1e-4 and r > 6, new
+        if done:
+            break
+    v0 = tuple(was[0])
+    turn = stitch.turned(v0[2] - h[0])          # the first photo stays where it is
+    out = {}
+    for v in views:
+        k = of[v.n]
+        x, y = stitch.where((v0[0], v0[1], turn), at[k:k + 1])[0]
+        out[v.n] = float(x), float(y), stitch.turned(float(h[k]) + turn + flip(v.n))
+    return out
+
+
+def agree(views, poses, pairs):
+    """[whether they lie as pair() said] for each pair, with the photos at poses."""
+    by, out = dict((v.n, v) for v in views), []
+    for a, b, p in pairs:
+        (x, y), (u, v) = by[a].lens.eye(poses[a])[:2], by[b].lens.eye(poses[b])[:2]
+        far = math.hypot(u - x, v - y)
+        side = far * min(1.0, abs(stitch.turned(math.atan2(u - x, v - y) - poses[a][2] - p["way"]))) if far > 0.3 else 0.0
+        out.append(abs(stitch.turned(poses[b][2] - poses[a][2] - p["turn"])) < 0.12 and side < 0.15 + 0.1 * far)
+    return out
+
+
+def turned_here(views):
+    """[(a, b)] of the photos (each with its details) whose spin() is worth asking for: of one camera, taken one soon after the other without going anywhere."""
+    out, last = [], collections.defaultdict(list)
+    for v in views:
+        mine = last[stitch.which(v)]
+        out += [(a.n, v.n) for a in mine[-SPINS:] if math.hypot(a.pose[0] - v.pose[0], a.pose[1] - v.pose[1]) < HERE_M]
+        mine.append(v)
+    return out
+
+
+def tidy(views, spot, links, pairs, spins=()):
+    """The whole of it: where all photos were taken, by relay(), by lay(), and by both, one after the other. Whichever the most pairs agree with is taken,
+    and if none is clearly better, the photos stay where they are, and are only tied. Like lay(), with "agree": (how many of the pairs did before, now, of how many)."""
+    was = dict((v.n, v.pose) for v in views)
+    count = lambda poses: sum(agree(views, poses, pairs))
+    first, best = count(was), None
+    try:
+        for new in (False, True):
+            poses = relay(views, links, pairs, spins) if new else was
+            if poses is None:
+                continue
+            for v in views:
+                v.pose = poses[v.n]
+            mine = relinked(views, links, poses, pairs, spot) if new else links
+            for got in ([{"poses": poses, "links": mine, "tied": sum(l[4] == KIND for l in mine), "laser": []}] if new else []) + [lay(views, spot, mine, pairs)]:
+                if got is not None and got["tied"]:
+                    got["agree"] = first, count(got["poses"]), len(pairs)
+                    if best is None or got["agree"][1] > best["agree"][1] + (0 if got["laser"] else 1):
+                        best = got
+    finally:
+        for v in views:
+            v.pose = was[v.n]
+    if best is not None and best["agree"][1] >= first + max(3, CLEARLY * len(pairs)):
+        return best
+    tied = [(a, b, stitch.sub(was[a], was[b]), _sure(p), KIND) for (a, b, p), ok in zip(pairs, agree(views, was, pairs)) if ok and spot[a] != spot[b]]
+    if not tied:
+        return None
+    return {"poses": was, "links": [l for l in links if l[4] != KIND] + tied, "tied": len(tied), "laser": [], "agree": (first, first, len(pairs))}
+
+
+def _sure(p):
+    """How well a pair of photos that agrees with all the others holds them together."""
+    return np.diag([0.12 ** -2, 0.12 ** -2, (0.015 + p["s"][0]) ** -2])
+
+
+def relinked(views, links, poses, pairs, spot):
+    """The links of the map as they are to be when its photos are at poses. What says something else goes; only his moves hold the photos together
+    where nothing else does, so they say from now on what the photos say."""
+    out = []
+    for a, b, p, i, how in links:
+        if how == KIND:
+            continue
+        q = stitch.sub(poses[a], poses[b])
+        off, turn = math.hypot(q[0] - p[0], q[1] - p[1]), abs(stitch.turned(q[2] - p[2]))
+        if off < 0.08 and turn < 0.02:
+            out.append((a, b, tuple(p), i, how))
+        elif how == "moves" or spot[a] == spot[b]:
+            out.append((a, b, q, i, how))
+        elif off < 0.15 and turn < 0.05:
+            out.append((a, b, tuple(p), i, how))
+    for (a, b, p), ok in zip(pairs, agree(views, poses, pairs)):
+        if ok and spot[a] != spot[b]:
+            out.append((a, b, stitch.sub(poses[a], poses[b]), _sure(p), KIND))
+    return out
 
 
 def _weights(e, at):
@@ -414,7 +627,13 @@ class Welder(object):
         self._clear()
 
     def _clear(self):
-        self.sent, self.pairs, self.laid = {}, {}, None
+        self.sent, self.pairs, self.spins, self.laid = {}, {}, {}, None
+        self.laid_at, self.why, self.left, self.photos, self.last = -INTERIM_S, "", 0, 0, None
+
+    def state(self):
+        """For the file with his map: how far it has come, and what stands in its way."""
+        return {"photos": self.photos, "compared": len(self.pairs), "to compare": self.left, "alike": sum(p is not None for p in self.pairs.values()),
+                "last": self.last, "trouble": self.why}
 
     def step(self, st):
         """None: nothing to do. "more": there is. Else what lay() says."""
@@ -427,35 +646,53 @@ class Welder(object):
             return None
         spot = spots(st)
         some = [v for v in chosen(st, spot, self.sent) if v.n in spot]
-        for v in some:
+        ahead = any(stitch.which(v) == stitch.UP for v in views)
+        every = [v for v in views if not (ahead and stitch.which(v) is False) and len(v.at) >= stitch.PLENTY]      # all of them tell how he turned
+        for v in every:
             if self.sent.get(v.n) != st._lens(v).key:           # he knows better how the camera sits
                 self.sent.pop(v.n, None)
-                self.pairs = dict((k, p) for k, p in self.pairs.items() if v.n not in k)
+                self.pairs, self.spins = [dict((k, p) for k, p in d.items() if v.n not in k) for d in (self.pairs, self.spins)]
         try:
-            new = [v for v in some if v.n not in self.sent]
+            new = [v for v in every if v.n not in self.sent]
             if new:
                 self.other.ask("photos", [Photo(st, v) for v in new[:40]], most_s=30.0)
                 self.sent.update((v.n, st._lens(v).key) for v in new[:40])
                 return "more"
-            todo = [(a.n, b.n) for k, b in enumerate(some) for a in some[:k] if spot[a.n] != spot[b.n] and (a.n, b.n) not in self.pairs]
-            if todo:
+            here, all_ = set(v.n for v in some), set(v.n for v in every)
+            good = [(a, b, p) for (a, b), p in sorted(self.pairs.items()) if p is not None and a in here and b in here]
+            what = tuple(g[:2] for g in good)
+            todo = [(a.n, b.n) for k, b in enumerate(some) for a in some[:k] if (a.n, b.n) not in self.pairs]        # also those of one spot: how he turned there may be wrong
+            self.photos, self.left = len(some), len(todo)
+            # With many photos there is always something left to compare. What is known by now helps him already
+            soon = len(set(what) - set(self.laid or ())) >= INTERIM and time.monotonic() - self.laid_at > INTERIM_S and len(self.pairs) > NEARLY * (len(self.pairs) + len(todo))
+            if todo and not soon:
                 begun, now = time.monotonic(), todo[-self.at_once:]             # the newest photos first
                 got = self.other.ask("pairs", now, most_s=60.0)
                 if got == "gone":
                     self.sent = {}
                     return "more"
                 self.pairs.update(zip(now, got))
-                self.at_once = int(min(400, max(5, self.at_once * min(3.0, STEP_S / max(0.01, time.monotonic() - begun)))))
+                self.at_once = int(min(2000, max(5, self.at_once * min(3.0, STEP_S / max(0.01, time.monotonic() - begun)))))
                 return "more"
-            here = set(v.n for v in some)
-            good = [(a, b, p) for (a, b), p in sorted(self.pairs.items()) if p is not None and a in here and b in here and spot[a] != spot[b]]
-            what = tuple(g[:2] for g in good)
-            if not good or what == self.laid:
+            turns = [k for k in turned_here(every) if k not in self.spins]
+            if turns:
+                got = self.other.ask("spins", turns[:200], most_s=60.0)
+                if got == "gone":
+                    self.sent = {}
+                    return "more"
+                self.spins.update(zip(turns, got))
+                return "more"
+            if not any(spot[a] != spot[b] for a, b, _ in good) or what == self.laid:
+                self.why = ""
                 return None
-            got = self.other.ask("lay_out", [Photo(st, v) if v.n in here else _light(st, v) for v in views], spot, links, good, most_s=120.0)
-            self.laid = what
-            return got
+            got = self.other.ask("lay_out", [_light(st, v) for v in views], spot, links, good,
+                                 [k + (s,) for k, s in sorted(self.spins.items()) if s and s[1] >= ALIKE and all_.issuperset(k)], most_s=120.0)
+            self.laid, self.laid_at, self.why = what, time.monotonic(), ""
+            if got is not None:
+                self.last = dict(agree=got["agree"], tied=got["tied"], laser=len(got["laser"]))
+            return got if got is not None or not todo else "more"
         except apart.Gone as e:
+            self.why = str(e)[:200]
             if str(e) != "not yet":
                 self.sent = {}
             return None
