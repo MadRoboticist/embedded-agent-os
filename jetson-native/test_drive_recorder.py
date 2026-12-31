@@ -64,6 +64,16 @@ svc.move(0.5, 0, 1)
 c = stat(x=100)
 check("web takeover is recorded as such", (c["by"], c["x"], c["took_over"]) == ("web", 50, True), c)
 
+check("driving from the page makes training wait", svc.driven_by_page())
+svc.halt()
+svc.move(0.5, 0, 1, by="the page's direct line")
+check("over the direct line as well", svc.driven_by_page())
+svc.halt()
+stat(source="xbox", x=80)
+check("the Xbox doesn't", not svc.driven_by_page() and svc.others_moving() == "xbox")
+stat(source="joy", y=50)
+check("nor the joystick", not svc.driven_by_page() and svc.others_moving() == "joy")
+
 # ---- words
 row = lambda **k: dict({"x": 0, "y": 0, "dial": 14, "left": 0, "right": 0}, **k)
 for r, want in ((row(x=100), "drive forward with 100% stick"), (row(x=-60, y=20, dial=7), "drive backward bearing right with 50% stick"),
