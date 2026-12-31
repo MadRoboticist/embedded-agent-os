@@ -506,8 +506,8 @@ class Mega(object):
             forward = turn = 0.0
             self.rest, self.pushed = self.rest + dt, 0.0
         else:
-            self.pushed += dt
-            if self.rest < 0.5 or self.pushed > 0.4:
+            self.pushed += dt / simulator.opens_s(x, y, dial)
+            if self.rest < 0.5 or self.pushed > 1.0:
                 self.rest = 0.0
             else:
                 forward = turn = 0.0
