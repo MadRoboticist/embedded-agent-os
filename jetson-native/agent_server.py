@@ -710,6 +710,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(lora_trainer.move_job(job, data.get("before")) if data.get("action") == "move" else lora_trainer.remove_job(job)
                        if data.get("action") == "remove" else {"ok": False, "error": "action must be move or remove"})
             return
+        if path == "/api/train/lesson":
+            self._json(practice.train_lesson(data.get("conversation_id") or conversation_store.active_id(), str(data.get("message_id") or ""), bool(data.get("now"))))
+            return
         if path == "/api/train/cancel":
             clear_all = bool(data.get("all")) or bool(data.get("clear_queue"))
             self._json(lora_trainer.cancel_active_training(
@@ -2107,6 +2110,7 @@ def status():
     except Exception:
         pass
     out.update(review_queue.status_fields())
+    out["chat_training"] = practice.waiting()
     try:
         out.update(custom_classes.status_fields())
     except Exception:

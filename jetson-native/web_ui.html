@@ -1701,6 +1701,7 @@ function tmKind(j) {
     return 'Web training';
   }
   if (k === 'auto_incremental') return j.source === 'practice' ? 'Practice of what you taught him' : 'Auto incremental training';
+  if (k === 'lesson') return 'One answer from the chat';
   if (k === 'drive_learn') return 'Your driving';
   if (k === 'drive_contest') return 'Driving, learned again from nothing';
   if (k === 'camera_set') return 'Camera photos';
@@ -2107,6 +2108,8 @@ function rate(kind, item, g, b, status, div) {
       g.className = 'mini good' + (kind === 'good' ? ' on' : '');
       b.className = 'mini bad' + (kind === 'bad' ? ' on' : '');
       status.innerText = (kind === 'good' ? 'Saved as good' : 'Saved as bad') + (res.note ? '. ' + res.note : '');
+      if (kind === 'good' && !(res.note || '').match(/not used|gone/)) trainRow(div, {id: res.message_id}, res.conversation_id);
+      if (kind === 'bad' && div._train) { div.removeChild(div._train); div._train = null; }
       if (kind === 'bad') showFixStrip(div, item);
       else if (div && div._strip) { div._strip.parentNode.removeChild(div._strip); div._strip = null; }
     })
@@ -3900,7 +3903,7 @@ function renderConversation(conv) {
   var nearBottom = (chat.scrollHeight - chat.scrollTop - chat.clientHeight) < 60;
   while (chat.firstChild) chat.removeChild(chat.firstChild);
   var msgs = conv.messages || [];
-  var lastUser = '';
+  var lastUser = '', lastOff = false;
   if (!msgs.length) {
     var empty = document.createElement('div');
     empty.className = 'small';
@@ -3910,7 +3913,7 @@ function renderConversation(conv) {
   }
   msgs.forEach(function(m) {
     if (m.role === 'user') {
-      lastUser = stripCmd(m.content);
+      lastUser = stripCmd(m.content); lastOff = !!m.no_training;
       attachMine(addMsg('you', m.content || ''), m, conv.id);
       return;
     }
@@ -3941,6 +3944,7 @@ function renderConversation(conv) {
       attachFeedback(div, item);
       applyRating(div, m.rating, item);
     }
+    if ((m.corrected || m.rating === 'good') && !m.no_answer && !lastOff) trainRow(div, m, conv.id);
     if (m.fix_note && m.kind !== 'fix' && !m.corrected) {
       var note = document.createElement('div');
       note.className = 'meta fixnote';
@@ -3962,6 +3966,40 @@ function correctedBy(div, m, item) {
   b.type = 'button'; b.className = 'mini'; b.innerText = 'Change'; b.style.marginLeft = '8px';
   b.onclick = function() { b.disabled = true; var row = rightAnswer(item, null); div.appendChild(row); row.firstChild.value = m.corrected; row.firstChild.focus(); };
   d.appendChild(b); d.appendChild(was); div.appendChild(d);
+}
+// Train now and Queue for training, under an answer that he can learn from: one that was corrected or rated Good.
+var chatTraining = {};
+function trainRow(div, m, conv) {
+  if (div._train || !m.id) return;
+  var row = document.createElement('div'), say = document.createElement('span'), now = document.createElement('button'), queue = document.createElement('button');
+  row.className = 'row trainrow'; row.style.cssText = 'margin:6px 0 0; flex-wrap:wrap; align-items:center;';
+  say.className = 'small'; say.style.flex = '1 1 100%';
+  now.type = queue.type = 'button'; now.className = 'mini good'; queue.className = 'mini';
+  now.innerText = 'Train now'; queue.innerText = 'Queue for training';
+  var go = function(first) {
+    now.disabled = queue.disabled = true;
+    postJSON('/api/train/lesson', {conversation_id: conv, message_id: m.id, now: first}).then(function(r) {
+      now.disabled = queue.disabled = false;
+      row._error = r.ok ? '' : r.error || 'That did not work.';
+      if (r.ok) chatTraining[m.id] = 'Queued for training.';
+      row._draw(); refresh();
+    }).catch(function(e) { now.disabled = queue.disabled = false; row._error = 'That did not work: ' + e; row._draw(); });
+  };
+  now.onclick = function() { go(true); };
+  queue.onclick = function() { go(false); };
+  row._draw = function() {
+    var waits = chatTraining[m.id], done = m.trained || {};
+    say.innerText = waits || row._error || done.text || '';
+    say.style.display = say.innerText ? '' : 'none';
+    now.style.display = waits && waits.indexOf('Queued') !== 0 || !waits && done.known ? 'none' : '';
+    queue.style.display = waits || done.known ? 'none' : '';
+  };
+  row.appendChild(now); row.appendChild(queue); row.appendChild(say);
+  row._draw(); div.appendChild(row); div._train = row;
+}
+function trainRows(s) {
+  chatTraining = s.chat_training || {};
+  document.querySelectorAll('#chat .trainrow').forEach(function(r) { r._draw(); });
 }
 function applyRating(div, rating, item) {
   if (!div || !div._fb || !rating) return;
@@ -4043,6 +4081,7 @@ function drawWaiting(list) {
   if (!down) chat.scrollTop = top;
 }
 function syncConversation(s) {
+  if (s) trainRows(s);
   if (!s || s.active_conversation_id == null) return;
   if (convId === null) { loadConversation(null); return; }
   if (s.active_conversation_id !== convId || s.conversation_version !== convVersion) {

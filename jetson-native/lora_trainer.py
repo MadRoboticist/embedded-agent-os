@@ -929,7 +929,7 @@ def priority_level_for(kind, source=None):
     """0 = manual Fix model, 1 = user-directed web_learn, 2 = idle camera / auto."""
     if kind == "fix_model":
         return 0
-    if kind == "web_learn" and source != "idle_camera":
+    if kind == "web_learn" and source != "idle_camera" or kind == "lesson":
         return 1
     return 2
 
@@ -2256,7 +2256,7 @@ def submit_job(index_id, kind, runner, source=None, fields=None):
         elif level == 0:
             _HIGH_Q.append(job)
             if running is not None and running.get("priority_level", 2) != 0                     and running.get("state") == "running":
-                if running.get("kind") == "web_learn":
+                if running.get("kind") in ("web_learn", "lesson"):
                     running["pause_requested"] = True
                     running["message"] = "Pausing for Fix model..."
                 else:
@@ -2402,7 +2402,7 @@ def _scheduler_loop():
                        finished=_now())
         with _SCHED_CV:
             paused = (job.get("pause_requested") and not job.get("cancel_requested")
-                      and (job.get("kind") == "web_learn" or job.get("ram_preempt") or self_started(job))
+                      and (job.get("kind") in ("web_learn", "lesson") or job.get("ram_preempt") or self_started(job))
                       and not _SHUTDOWN_EVENT.is_set())
             if paused and (job.get("ram_preempt") or self_started(job)) and job.get("state") == "done" \
                     and isinstance(job.get("result"), dict) and job["result"].get("ok"):
@@ -2477,7 +2477,7 @@ _JOB_REBUILDERS = {}
 
 _SPEC_KEYS = ("kind", "priority_level", "index", "provider", "source", "topic", "query",
               "include_images", "image_count", "steps", "lr", "rank", "alpha",
-              "zoom_retry", "crop_box", "fix_batch_hint", "prompt", "bad_reply",
+              "zoom_retry", "crop_box", "fix_batch_hint", "prompt", "bad_reply", "reply", "conversation_id", "message_id",
               "model", "hparams", "target_index", "camera_image_path",
               "resumes", "queued_at", "fifo_seq", "job_id",
               "was_running", "step", "place", "package")
@@ -2720,7 +2720,13 @@ def _rebuild_fix(spec):
     return worker
 
 
+def _rebuild_lesson(spec):
+    import practice
+    return practice.lesson_worker(spec.get("index") or "general")
+
+
 _DEFAULT_REBUILDERS = {
+    "lesson": _rebuild_lesson,
     "web_learn": _rebuild_web,
     "auto_incremental": _rebuild_auto,
     "fix_model": _rebuild_fix,
@@ -2756,6 +2762,8 @@ def _dedupe_key(s):
     kind = s.get("kind")
     if kind == "web_learn":
         return (kind, s.get("index"), (s.get("topic") or s.get("query") or "").strip().lower(), s.get("source"))
+    if kind == "lesson":
+        return (kind, s.get("message_id"))
     if kind == "auto_incremental":
         return (kind, s.get("index"))
     return None
@@ -2814,7 +2822,7 @@ def restore_persisted_queue(path=None, hold=True):
             job["priority"] = {0: "high", 1: "medium", 2: "low"}[lvl]
             job["source"] = s.get("source")
             for k in ("provider", "topic", "query", "include_images", "image_count", "zoom_retry",
-                      "crop_box", "fix_batch_hint", "prompt", "bad_reply", "model", "hparams",
+                      "crop_box", "fix_batch_hint", "prompt", "bad_reply", "reply", "conversation_id", "message_id", "model", "hparams",
                       "queued_at", "place", "package"):
                 if s.get(k) is not None:
                     job[k] = s.get(k)
