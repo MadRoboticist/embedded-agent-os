@@ -263,7 +263,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 
 **The trainer** (`lora/tx1_lora_train.cpp`, `lora_trainer.py`) runs on the CPU, trains the top 8 layers, and remembers what the lower ones make of each lesson in `training/frozen` (up to 3 GB). After an update that changes it, tick *Trainer (rebuild)*.
 
-What he knows about himself is `training_sets_data/about_twisty.json`; raise `VERSION` in `training_sets.py` after changing it.
+What he knows about himself is `training_sets_data/about_twisty.json`; raise `VERSION` in `training_sets.py` after changing it. Small talk (greetings, goodbyes, thanks, jokes, passing remarks) is `small_talk.json`, with `SMALL_VERSION`: he answers the usual ones at once, for others the closest ones are his examples, and a correction counts at once.
 
 ## Learning to drive
 

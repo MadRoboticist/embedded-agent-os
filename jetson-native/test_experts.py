@@ -179,6 +179,7 @@ check("harm, and nothing left that he doesn't know: no more room, he rests", exp
 row = [x for x in experts.results()["rows"] if x["id"] == A][0]
 check("the page says so", row["state"] == "full" and row["runs"] == 6 and row["kept"] == 2, row)
 check("practice skips it", practice.start() is None or True and not any(j.get("index") == A for j in lora_trainer.active_jobs()))
+lora_trainer.cancel_active_training(cancel_queued=True)         # small talk has lessons to practice
 for i in range(experts.NEW_LESSONS):
     weight_index.record_example(A, {"type": "correction", "prompt": "new question %d" % i, "response": "x", "correction": "y"})
 check("new lessons: he goes on, in smaller steps", not experts.resting(A) and experts.pace(A) == 0.5)
