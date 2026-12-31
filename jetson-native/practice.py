@@ -235,15 +235,15 @@ def start(now=None):
 def bad_answers(limit=50):
     """Rated Bad, and nobody has told him the right answer yet: [{index, prompt, response, time}], newest first."""
     out = {}
-    for e in weight_index.list_indices():
-        for r in weight_index.load_examples(e.get("id")):
-            q, a = (r.get("prompt") or "").strip(), (r.get("response") or r.get("bad_reply") or "").strip()
-            if r.get("type") == "bad" and q and a:
-                out[(q, a)] = {"index": e["id"], "prompt": q, "response": a, "time": str(r.get("time") or "")}
-            elif r.get("type") in ("good", "correction", "teacher_correction"):
-                out.pop((q, a), None)
-            elif r.get("type") == "fix_model_example":
-                out.pop(((r.get("failed_prompt") or "").strip(), (r.get("bad_reply") or "").strip()), None)
+    rows = [(str(r.get("time") or ""), e, r) for e in weight_index.list_indices() for r in weight_index.load_examples(e.get("id"))]
+    for _, e, r in sorted(rows, key=lambda x: (x[0], x[2].get("type") != "bad")):        # the right answer may be saved with another index than the wrong one
+        q, a = (r.get("prompt") or "").strip(), (r.get("response") or r.get("bad_reply") or "").strip()
+        if r.get("type") == "bad" and q and a:
+            out[(q, a)] = {"index": e["id"], "prompt": q, "response": a, "time": str(r.get("time") or "")}
+        elif r.get("type") in ("good", "correction", "teacher_correction"):
+            out.pop((q, a), None)
+        elif r.get("type") == "fix_model_example":
+            out.pop(((r.get("failed_prompt") or "").strip(), (r.get("bad_reply") or "").strip()), None)
     return sorted(out.values(), key=lambda b: b["time"], reverse=True)[:limit]
 
 

@@ -29,6 +29,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import api_use
 import chat_turns
+import conversation_store
 import weight_index
 import training_sets
 import lora_trainer
@@ -1954,6 +1955,11 @@ def _refers_back(text):
     return bool(_BACK_RE.search(text or "")) or is_followup(text)
 
 
+# So many messages before the question. With a long chat in front of it he answers from that: "What color is an apple" got "No apple
+# in picture" after 40 messages about the camera. Follow-up questions gain nothing from more (measured with SmolVLM-500M Q8).
+HISTORY_LAST = 4
+
+
 def execute(text, index_id, use_vision, detections=None, history=None, image_jpeg=None, vlm_mode=None):
     """Pass 2: switch to the index weights and answer."""
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
@@ -1979,6 +1985,8 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
         history = history_messages(history)[-2:] if _refers_back(text) else []
         if index_id != "vision_overlay":
             fewshot = []
+    else:
+        history = history_messages(history)[-HISTORY_LAST:]
     messages.extend(fewshot)
     if data_uri:
         user_text = text
@@ -2408,7 +2416,7 @@ def _handle_chat(text, ask_grok_flag=False, index_override=None, detections=None
             )
             error = None
         except Exception as e:
-            reply = "Local model error: %s" % e
+            reply = conversation_store.MODEL_ERROR + str(e)
             swap = {"detail": "not run"}
             overlays = []
             error = str(e)

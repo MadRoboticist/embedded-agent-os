@@ -1159,6 +1159,8 @@ class Handler(BaseHTTPRequestHandler):
             state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL)
             if state:
                 result = not_yet.result(not_yet.answer("model") if state == "loading" else not_yet.NOT_RUNNING)
+            elif str(result.get("reply") or "").startswith(conversation_store.MODEL_ERROR):
+                result["no_answer"] = True      # shown, but neither read by the model later nor used for training
         if not result.get("reply") and text.strip():        # else the question would vanish from the chat
             print("[chat] no answer to %r: %s" % (text[:200], result.get("error") or "empty"))
             result.update(no_answer=True, reply="That didn't work: %s" % str(result["error"])[:300] if result.get("error") else not_yet.NOTHING)
@@ -1364,6 +1366,10 @@ class Handler(BaseHTTPRequestHandler):
             rec["message_id"] = str(data["message_id"])
         if kind in ("good", "bad"):
             rec["rating"] = kind
+        moved = False
+        if kind == "correction" and not self._no_training(data):
+            index_id, moved = _where_it_belongs(rec["prompt"], index_id)
+            entry = weight_index.get_index(index_id)
         if kind == "bad":
             rec["bad_reply"] = rec["response"]
             if index_id == "robot_control":
@@ -1398,6 +1404,8 @@ class Handler(BaseHTTPRequestHandler):
             out["note"] = "This message is not used for training."
         elif kind != "bad":
             out["note"] = "The picture of this answer is gone, so he can't learn from it." if visual and not rec.get("image_path") else "He practices it when he is idle."
+            if moved:
+                out["note"] = "Saved for his skill %s, which answers this now. " % index_id + out["note"]
         if kind == "good" and not skip:
             try:
                 job = lora_trainer.maybe_auto_train(index_id)
@@ -1413,9 +1421,18 @@ class Handler(BaseHTTPRequestHandler):
                     rec["response"], rec["prompt"])
                 if msg is not None and msg.get("role") == "assistant":
                     conv, msg = conversation_store.rate_message(conv["id"], msg["id"], kind, path)
+                    _history_changed(conv)
                     out["conversation_id"] = conv["id"]
                     out["conversation_version"] = conv["version"]
                     out["message_id"] = msg["id"]
+            except Exception as e:
+                out["conversation_save_error"] = str(e)
+        else:
+            try:
+                conv, msg = conversation_store.find_assistant_message(data.get("conversation_id") or None, data.get("message_id") or None, rec["response"], rec["prompt"])
+                if msg is not None:
+                    conv, msg = conversation_store.correct_message(conv["id"], msg["id"], rec["correction"], "you")
+                    _history_changed(conv)
             except Exception as e:
                 out["conversation_save_error"] = str(e)
         self._json(out)
@@ -1495,15 +1512,11 @@ class Handler(BaseHTTPRequestHandler):
             result = {"ok": False, "mode": mode, "provider": provider, "error": "Fix failed: %s" % e}
         if result.get("ok") and mode == "output" and result.get("overlays"):
             set_overlays(result["overlays"])
-        if result.get("ok") and mode == "output" and result.get("reply"):
-            with HISTORY_LOCK:
-                HISTORY.append({"role": "assistant", "text": result["reply"], "index": result.get("index"), "ts": time.time()})
-                if len(HISTORY) > HISTORY_MAX:
-                    del HISTORY[:-HISTORY_MAX]
         if skip:
             agent_router.exclude_from_training(prompt, bad_reply, skip.get("ts") or 0)
         try:
             _record_fix(data, mode, provider, result)
+            _history_changed(conversation_store.get(result.get("conversation_id")))
         except Exception as e:
             if isinstance(result, dict):
                 result["conversation_save_error"] = str(e)
@@ -1820,6 +1833,26 @@ def _load_history_from_store(conv=None):
     return conv
 
 
+def _where_it_belongs(question, index_id):
+    """(index, whether it is another one): the skill that answers this question now. A right answer taught to the one that wrongly
+    got it ("What color is an apple" went to the camera) would never be used."""
+    try:
+        if agent_router.is_followup(question) or index_id == "robot_control":
+            return index_id, False
+        now = agent_router.decide(question, agent_router.route(question))["index"]
+        if weight_index.get_index(now) and now not in (index_id, "robot_control", "vision_overlay"):
+            return now, True
+    except Exception as e:
+        print("[feedback] %s" % e)
+    return index_id, False
+
+
+def _history_changed(conv):
+    """After a reply of this chat was rated or corrected."""
+    if conv and conv.get("id") == conversation_store.active_id():
+        _load_history_from_store(conv)
+
+
 def _restore_overlays_for(conv):
     """Show the overlays from the conversation's last drawing reply."""
     last = None
@@ -1864,10 +1897,15 @@ def _record_fix(data, mode, provider, result):
         return
     if target is not None:
         note = ("Fixed output from %s" if mode == "output" else "Model fix from %s applied") % label
-        conv, target = conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
+        if mode == "output" and result.get("reply"):
+            conv, target = conversation_store.correct_message(conv_id, target["id"], result["reply"], label)
+            conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
+            result["in_place"] = True
+        else:
+            conv, target = conversation_store.update_message(conv_id, target["id"], {"fix_note": note})
     if mode == "output" and result.get("reply"):
         meta = conversation_store.assistant_meta(result)
-        meta.update({"kind": "fix", "fix_mode": "output", "fix_provider": provider})
+        meta.update({"kind": "fix", "fix_mode": "output", "fix_provider": provider, "in_place": target is not None})
         conv, msg = conversation_store.append_assistant(conv_id, result["reply"], meta)
         if msg is not None:
             result["assistant_message_id"] = msg["id"]

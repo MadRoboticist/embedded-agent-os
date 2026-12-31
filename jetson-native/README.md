@@ -253,7 +253,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 - **The web** (`idle_learning.py`, `web_trainer.py`): he guesses what he sees, looks that name up at Wikipedia, Wikimedia and DuckDuckGo, and trains on pictures whose own caption says it. His own picture is not sent or used. Kept only if he does better on pictures that were held out.
 - **Better ways to train** (`methods.py`), once a day: the same lessons learned in up to three ways. A clear winner after at least 3 trials is used from then on, and undone if the exam gets worse.
 
-**Good and Bad:** Good makes a lesson of an answer, Bad takes it out. Under a bad one: type the right answer, *Correct this answer (API)* for one right answer, or *Make a training set (API)* for several lessons to train on next.
+**Good and Bad:** Good makes a lesson of an answer, Bad takes it out. Under a bad one: type the right answer, *Correct this answer (API)* for one right answer, or *Make a training set (API)* for several lessons to train on next. The right answer takes the place of the wrong one in the chat, also for the model, with what he said first below it. The lesson goes to the skill that answers that question now. He reads only the last two exchanges of a chat, without failed answers and those rated Bad.
 
 **Pictures from his camera** (`camera_set.py`): up to 30 pictures while you move him around; the API you chose describes them and checks each description, and every fifth is only for testing. *Photos to review* are things he wasn't sure about; what you say teaches the detector, too (`custom_classes.py`).
 
