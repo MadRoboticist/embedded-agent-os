@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -314,6 +315,12 @@ try:
         res = chat("what do you see?")
         check("uncertainty phrase %r zooms" % ans, len(zoom_calls) == 1, res)
 
+    FIRST["use_vision"] = False
+    res = chat("will it rain on Mars?")
+    check("unsure about something that isn't in the picture: no zoom", not zoom_calls and not res.get("overlays") and res["reply"] == FIRST["reply"], res)
+    res = chat("look closer")
+    check("asked for, he still zooms", len(zoom_calls) == 1, res)
+
     FIRST.clear()
     FIRST.update({"reply": "Looking.", "raw_reply": "Looking. zoom_inspect(100, 100, 300, 300)", "overlays": [],
                   "source": "local"})
@@ -351,6 +358,25 @@ check("zero cloud API calls across all zoom paths", not cloud_calls, cloud_calls
 
 for name, fn in saved_cloud.items():
     setattr(agent_router, name, fn)
+
+# ---------------- the box goes away
+BOX = {"type": "box", "x": 700, "y": 40, "w": 290, "h": 960, "label": "zoom", "dashed": True}
+CUP = {"type": "box", "x": 100, "y": 100, "w": 50, "h": 50, "label": "cup"}
+real_time, now = agent_server.time, [1000.0]
+agent_server.time = types.SimpleNamespace(monotonic=lambda: now[0])
+try:
+    agent_server.set_overlays([CUP, BOX])
+    now[0] += agent_server.ZOOM_SHOWN_S - 1
+    check("zoom box shows at first", len(agent_server.get_overlays()) == 2)
+    now[0] += 1
+    check("then it goes, and what he was asked to mark stays", [o["label"] for o in agent_server.get_overlays()] == ["cup"], agent_server.get_overlays())
+    agent_server.set_overlays([BOX])
+    check("the next one shows again", len(agent_server.get_overlays()) == 1)
+    chat_was = {"messages": [{"role": "assistant", "overlays": [CUP, BOX]}]}
+    check("an old chat doesn't bring the zoom box back", [o["label"] for o in agent_server._restore_overlays_for(chat_was)] == ["cup"])
+finally:
+    agent_server.time = real_time
+    agent_server.set_overlays([])
 
 # UI markers
 html = agent_server.load_web_ui()  # UI lives in web_ui.html
