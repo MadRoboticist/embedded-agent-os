@@ -728,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
             return
         if path == "/api/train/experts":
-            self._json(experts.tidy(data.get("ids")) if data.get("do") == "tidy" else experts.start_over(data.get("id"), data["do"] == "delete") if data.get("do") in ("reset", "delete") else experts.set_hours(data))
+            self._json(experts.tidy(data.get("ids")) if data.get("do") == "tidy" else experts.delete(data.get("id")) if data.get("do") == "delete" else experts.start_over(data.get("id")) if data.get("do") == "reset" else experts.set_hours(data))
             return
         if path == "/api/train/exam":
             job = exam.start(idle=False)
@@ -1441,6 +1441,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _feedback(self, data):
         kind = data.get("type") or "good"
+        if kind == "back":              # a skipped one goes on the list again
+            res = practice.bring_back(str(data.get("prompt") or ""), str(data.get("response") or ""))
+            self._json(dict(res, saved=res["ok"]))
+            return
+        if kind == "wipe":              # skipped ones, for good: one, or all of them
+            if data.get("all") is not True and not (data.get("prompt") and data.get("response")):
+                self._json({"saved": False, "error": "Which one?"}, 400)
+                return
+            res = practice.delete_skipped() if data.get("all") is True else practice.delete_skipped(str(data["prompt"]), str(data["response"]))
+            self._json(dict(res, saved=res["ok"]))
+            return
         if kind == "forget":            # a bad answer that is not worth a right one
             n = agent_router.exclude_from_training(str(data.get("prompt") or ""), str(data.get("response") or ""), 0)
             self._json({"saved": True, "forgotten": n})
