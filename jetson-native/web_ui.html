@@ -454,6 +454,18 @@ body.help-open .wrap { display: none; }
 .askface img { display: block; width: 150px; height: 150px; object-fit: cover; border-radius: 8px; margin: 8px 0; background: #000; }
 .askface .row { margin: 0; flex-wrap: wrap; }
 .askface input { flex: 1 1 120px; min-width: 0; width: auto; padding: 8px; }
+#followCard { display: none; align-items: center; gap: 10px; margin: 4px 0 0; padding: 6px 8px; background: #171c22; border: 1px solid #2e7d4f; border-radius: 10px; }
+#followCard.on { display: flex; }
+#followCard.doubt { border-color: #8a6d1f; }
+#followCard img { width: 128px; height: 72px; object-fit: contain; background: #000; border-radius: 6px; flex: none; cursor: pointer; }
+#followCard.big { flex-wrap: wrap; }
+#followCard.big img { width: 100%; height: auto; }
+#followCard > div { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.askfollow { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; align-items: flex-end; }
+.askfollow button.shot { padding: 3px; }
+.askfollow button.shot img, .askfollow > img { display: block; height: 150px; max-width: 130px; object-fit: contain; border-radius: 6px; background: #000; }
+.askfollow button.shot span { display: block; font-size: 13px; padding: 3px 0 1px; }
+.askfollow .acts2 { flex-basis: 100%; display: flex; gap: 8px; }
 #facePick { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 60; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; padding: 16px; }
 #facePick > div { background: #171c22; border-radius: 10px; padding: 14px; max-width: 420px; max-height: 80vh; overflow-y: auto; }
 #facePick img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; display: block; }
@@ -575,6 +587,7 @@ body.help-open .wrap { display: none; }
     <button class="mini" id="viewBig" onclick="viewGrow()" aria-label="Full screen" title="Full screen, or back">&#x2922;</button>
     <div id="viewPick" role="group" aria-label="What is shown here"></div>
   </div>
+  <div id="followCard"><img id="followImg" style="display:none" alt="What he sees, with a box around the one he follows" title="Larger or smaller" onclick="document.getElementById('followCard').classList.toggle('big')"><div><div id="followSay"></div><div class="small" id="followHow"></div></div><button class="mini bad" onclick="followDo({action: 'stop'})">Stop</button></div>
   <div class="phonetabs" id="phoneTabs" role="tablist">
     <button type="button" class="phonetab" id="tabChat" role="tab" onclick="viewGrow(false); setPhoneTab('chat')">Chat</button>
     <button type="button" class="phonetab" id="tabSim" role="tab" onclick="viewGrow(false); setPhoneTab('sim')">Map</button>
@@ -1929,6 +1942,7 @@ function refresh() {
     trainingPageLoad();
     updateDot(s.updates);
     peopleDot(s.faces_waiting);
+    if (s.following) followLoad();
     sleepShow(s.asleep);
     updateAuto(s.updates);
     if (s.context_messages != null) setContextPill(s.context_messages);
@@ -2776,6 +2790,57 @@ function askFace(div, m) {
     row.appendChild(box); row.appendChild(save); row.appendChild(skip); wrap.appendChild(row);
   }
   div.appendChild(wrap);
+}
+// Whom he should follow: his question in the chat with a photo of everybody he sees, and the card under the picture while he follows.
+function askFollow(div, m) {
+  var q = m.follow;
+  if (!q) return;
+  var wrap = document.createElement('div'), pick = function(n) { return function() { followDo({action: 'pick', question: q.id, n: n}); }; };
+  wrap.className = 'askfollow';
+  var photo = function(n) {
+    var i = document.createElement('img');
+    i.src = '/api/follow/picture?q=' + encodeURIComponent(q.id) + '&n=' + n; i.alt = 'Person ' + (n + 1);
+    i.onerror = function() { i.style.display = 'none'; };          // the photos are not kept
+    return i;
+  };
+  if (q.done) {
+    if (q.pick != null) wrap.appendChild(photo(q.pick));
+    var t = document.createElement('div'); t.className = 'small'; t.innerText = q.done; wrap.appendChild(t);
+  } else {
+    for (var n = 0; n < q.n; n++) {
+      var b = document.createElement('button'), s = document.createElement('span');
+      b.type = 'button'; b.className = 'shot'; s.innerText = (q.names || [])[n] || (q.n > 1 ? String(n + 1) : ''); b.onclick = pick(n);
+      b.appendChild(photo(n)); if (s.innerText) b.appendChild(s); wrap.appendChild(b);
+    }
+    var row = document.createElement('div'), no = document.createElement('button');
+    row.className = 'acts2'; no.type = 'button'; no.className = 'mini'; no.innerText = q.n > 1 ? 'None of them' : 'No'; no.onclick = pick(null);
+    if (q.n === 1) { var yes = document.createElement('button'); yes.type = 'button'; yes.className = 'mini good'; yes.innerText = 'Yes'; yes.onclick = pick(0); row.appendChild(yes); }
+    row.appendChild(no); wrap.appendChild(row);
+  }
+  div.appendChild(wrap);
+}
+var followTimer = null;
+function followDo(body) {
+  return postJSON('/api/follow', body).then(function(s) { if (!s.ok) alert(s.error); else followShow(s); convVersion = null; refresh(); }).catch(function() { alert('That did not reach him. Try again.'); });
+}
+function followShow(s) {
+  var c = document.getElementById('followCard');
+  c.className = (s.on ? 'on' : '') + (s.on && (s.unsure || !s.seen) ? ' doubt' : '') + (c.classList.contains('big') ? ' big' : '');
+  if (!s.on) return;
+  document.getElementById('followSay').innerText = s.say;
+  document.getElementById('followHow').innerText = s.why || s.starting ? '' : s.feet == null ? (s.people === 1 ? 'He sees 1 person' : 'He sees ' + s.people + ' people') :
+    s.seen ? s.feet.toFixed(1) + ' ft by the ' + s.by + ', ' + s.sure + '% sure. He only watches.' : 'Not seen for ' + Math.round(s.gone) + ' s';
+  var i = document.getElementById('followImg');
+  if (!i.busy) {
+    i.busy = true;
+    i.onload = i.onerror = function(e) { i.busy = false; i.style.display = e.type === 'load' ? '' : 'none'; };        // none before the first look
+    i.src = '/api/follow/picture?t=' + Date.now();
+  }
+}
+function followLoad() {
+  if (followTimer || agentStopped) return;
+  followTimer = setTimeout(function() { followTimer = null; if (document.getElementById('followCard').classList.contains('on') && !document.hidden) followLoad(); }, 600);
+  fetch('/api/follow').then(function(r) { return r.json(); }).then(followShow).catch(function() {});
 }
 function peopleLoad() {
   return fetch('/api/people').then(function(r) { return r.json(); }).then(function(p) { if (p.ok) { people = p; peopleDraw(); } }).catch(function() {});
@@ -4031,6 +4096,7 @@ function renderConversation(conv) {
     meta.innerText = metaLine(m);
     div.appendChild(meta);
     askFace(div, m);
+    askFollow(div, m);
     if (m.auto_created_index) {
       var badge = document.createElement('span');
       badge.className = 'newidx';
@@ -4044,7 +4110,7 @@ function renderConversation(conv) {
       fn.innerText = m.fix_note;
       div.appendChild(fn);
     }
-    if ((m.kind !== 'fix' || m.content) && !m.corrected && !m.no_answer && !m.face_img && !m.face_name) {
+    if ((m.kind !== 'fix' || m.content) && !m.corrected && !m.no_answer && !m.face_img && !m.face_name && !m.follow) {
       var item = {prompt: lastUser, response: m.content || '', index: m.index || '',
                   message_id: m.id, conversation_id: conv.id};
       attachFeedback(div, item);

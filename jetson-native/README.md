@@ -121,7 +121,9 @@ The **?** beside the chat box, or **Help** at the top, lists every hardwired com
 - While he is thinking, *Cancel* and *Edit* under a message, "never mind" or "no, I meant turn left" take it back.
 - "Restart", "reboot" and "shut down" wait 6 seconds for a "cancel".
 
-"Follow me" and bringing things to somebody are only a plan: [docs/follow-and-deliver.md](../docs/follow-and-deliver.md).
+**"Follow me"** (`people_track.py`) is begun: he keeps hold of one person and shows under the picture who it is, how far away and how sure he is. He doesn't drive after anybody yet. Each picture of the camera that looks ahead is matched to the people he saw before by place, movement and the colors of their clothes. The distance comes from the depth camera, else the laser scanner, else the picture. One person whose face he knows is taken at once; otherwise he asks in the chat with a photo of everybody he sees. If two could be the one he says that he isn't sure and asks again, and after 8 seconds out of sight only a known face or your "yes" counts. Photos and clothes stay in memory until he stops; no API is asked. The object detector stays on meanwhile and training waits. It needs up to a minute to start, and ends when nobody has asked it for 90 seconds.
+
+The rest of it, and bringing things to somebody, is still a plan: [docs/follow-and-deliver.md](../docs/follow-and-deliver.md).
 
 ## Cameras and sensors
 
@@ -252,7 +254,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 **When training waits.** He always goes on after the last finished step, also after a restart.
 
 - *Pause all training* holds everything until *Resume training*: what runs, the queue and what he does with nothing queued. It survives a restart and leaves the *Idle learning* switch as it is.
-- While you use him (messages, commands, music, driving from the page) and until 90 seconds after (`TRAIN_AFTER_USE`). *Go on now* ends that wait. So do *Fix* and *Learn*, which ask for training.
+- While you use him (messages, commands, music, driving from the page, "follow me") and until 90 seconds after (`TRAIN_AFTER_USE`). *Go on now* ends that wait. So do *Fix* and *Learn*, which ask for training.
 - While he moves by himself, and in chat mode.
 - The Xbox and the joystick don't stop it, because the Mega does that driving. The recording of the drive comes first: the trainer gets only what is left of the processor, and waits if fewer than 3.75 new pictures a second are recorded.
 
@@ -355,7 +357,7 @@ Those with * are kept by `run.sh autostart on`.
 | Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `sensors.py`, `simulator.py` (his measurements) |
 | Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |
 | Map | `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
-| Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py` |
+| Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py`, `people_track.py` (whom he follows) |
 | Sound | `speech.py`, `not_yet.py`, `voice_log.py`, `wake_word.py`, `hearing.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
 | Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
 | Learning to drive | `drive_recorder.py`, `goals.py`, `reactions.py`, `sim_drives.py` |
