@@ -97,7 +97,7 @@ real_say, voice.say = voice.say, lambda text, **how: said.append((text, how)) or
 
 # ---- the sentences
 wake = "twisty"
-check("nine sentences, none of which works as a stop, or is cut", len(set(not_yet.lines())) == 9 and all(" ".join(voice.spoken(s, wake)) == s and "stop" not in s for s in not_yet.lines()))
+check("twelve sentences, none of which works as a stop, or is cut", len(set(not_yet.lines())) == 12 and all(" ".join(voice.spoken(s, wake)) == s and "stop" not in s for s in not_yet.lines()))
 got = [not_yet.answer("model") for _ in range(30)]
 check("another one each time", all(a != b for a, b in zip(got, got[1:])) and set(got) == set(not_yet.lines()[:3]))
 check("only one there is a recording of", not_yet.answer("hearing", lambda s: "Not yet" in s).startswith("Not yet") and not_yet.answer("hearing", lambda s: False) is None)
@@ -301,12 +301,16 @@ v.start()
 wait(lambda: v.speaker)
 n = len(Player.all)
 check("the next time he says them without loading his voice", v.say(not_yet.lines()[1]) and wait(lambda: len(Player.all) == n + 1) and not time.sleep(0.2) and Maker.made == 0 and v.note == "")
+check("\"Something went wrong\" comes in one piece, without a pause to make the rest", v.say(not_yet.FAILED) and wait(lambda: len(Player.all) == n + 2) and not time.sleep(0.2) and
+      len(Player.all) == n + 2 and Maker.made == 0 and v.words == not_yet.FAILED.lower(), (len(Player.all) - n, Maker.made, v.words))
+v.say(not_yet.lines()[1])
+wait(lambda: len(Player.all) == n + 3)
 check("with his words known, so that he doesn't listen to himself", "still loading" in v.words)
 v.keep = not_yet.lines()
 v.configure({"manner": "calm"})
 check("another manner needs new ones", not v.kept(not_yet.lines()[1]))
 v.say("Good day.")
-check("and the old ones go", wait(lambda: all(v.kept(s) for s in v.keep), 20) and wait(lambda: len(os.listdir(os.path.join(voice.DIR, "recorded"))) == 9), os.listdir(os.path.join(voice.DIR, "recorded")))
+check("and the old ones go", wait(lambda: all(v.kept(s) for s in v.keep), 20) and wait(lambda: len(os.listdir(os.path.join(voice.DIR, "recorded"))) == len(v.keep)), os.listdir(os.path.join(voice.DIR, "recorded")))
 v.stop()
 
 # ---- the program before the agent
