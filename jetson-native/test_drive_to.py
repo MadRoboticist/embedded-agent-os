@@ -269,6 +269,15 @@ if __name__ == "__main__":
         t = m.find_thing("crate")
         m.correct({"action": "set", "id": t, "w": 6.0, "l": 0.3})
         check("no way through a thing on his map", ask(do="plan", x=WORLD.x, y=WORLD.y + 1.3) is not None, d.note)
+    if part in ("", "blocked"):
+        # Somebody has put a thing in his way that isn't on the map
+        WORLD.person = (-0.35, 0.35, 2.0, 2.4, 1.2)
+        ask(do="plan", x=0.0, y=1.75)               # his front would be in it
+        ask(do="go")
+        hit = wait(lambda: WORLD.inside(), 60) if d.state == "going" else None
+        check("he doesn't run into what is not on the map", not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
+        WORLD.person = None
+
     if part in ("", "sticky"):
         svc.resume()
         m.felt.rolls = lambda: abs(WORLD.v) + abs(WORLD.w) > 0.02            # what his motion sensor feels on the real wheels
@@ -276,6 +285,7 @@ if __name__ == "__main__":
             with WORLD.lock:
                 WORLD.x = WORLD.y = WORLD.h = WORLD.v = WORLD.w = 0.0
                 WORLD.sticky, WORLD.rest = sticky, 9.0
+            time.sleep(1.0)                             # he saw that jump, too
             awareness.request({"action": "map", "do": "new"})
             m.near.clear()
             time.sleep(1.5)
@@ -289,14 +299,6 @@ if __name__ == "__main__":
         check("and he remembers what it took", max(d.took.values() or [0]) > 0.8 and drive_to._took() == d.took, d.took)
         WORLD.sticky = 0.0
         del m.felt.rolls
-
-    if part in ("", "blocked"):
-        # Somebody has put a thing in his way that isn't on the map
-        WORLD.person = (-0.35, 0.35, 2.0, 2.4, 1.2)
-        ask(do="plan", x=0.0, y=1.75)               # his front would be in it
-        ask(do="go")
-        hit = wait(lambda: WORLD.inside(), 60) if d.state == "going" else None
-        check("he doesn't run into what is not on the map", not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
     WORLD.quit = True
     drive_to.stop()
     awareness.stop()
