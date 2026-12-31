@@ -303,6 +303,8 @@ class Floor(object):
     LOOKS, STEP, WAY_S = 36, 0.2, 2.0   # so many are kept; one for so many radians, or for so many seconds of driving
     FIRST, EACH = 7, 2                 # looks for the first answer, and between two
     FINE, TOP = 0.01, 0.66              # steps of the sine of how far it goes down, and the most of it
+    RIVAL = 0.35                        # how good a plane may be that goes down elsewhere. A real floor has hardly one: 0.04 to 0.34. But while he turns fast, or his
+                                        # place is a hand's breadth off, walls seem to be seen through all around, and then many planes fit nearly alike
     NEAR, OVER = 0.02, 0.035            # that close to it is the floor; and so much beyond it can't be
 
     def __init__(self):
@@ -427,7 +429,7 @@ class Floor(object):
         rival = float(score[other].max()) if other.any() else 0.0
         share = hits[best] / seen[best]
         self.why = round(float(share), 2), round(float(past[best] / seen[best]), 2), int(wide[best]), round(float(score[best]), 1), round(rival, 1)
-        if share < 0.08 or past[best] > 0.08 * seen[best] or wide[best] < 12 or rival > 0.7 * score[best]:
+        if share < 0.08 or past[best] > 0.08 * seen[best] or wide[best] < 12 or rival > self.RIVAL * score[best]:
             return None
         p = np.array([r[best], f[best]])
         for _ in range(3):                                  # as exactly as all that lies on it says
