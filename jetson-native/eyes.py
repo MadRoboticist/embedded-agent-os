@@ -349,6 +349,7 @@ class Eyes(object):
         self._new, self._breaks = False, 0      # whether a picture was measured since the last take(), and the breaks until then
         self._shot = None       # the newest picture, and where it was taken
         self._plain = None      # the same and when it was taken, whether or not it told how he moved
+        self.taken_at = 0.0     # when the picture was taken that the last take() went up to. places() are from there
         self._done = 0.0        # when the last picture that told something had been worked on. _at is when it was taken
         self._seen = None, 0.0  # the number of the last picture that was looked at, and when it was new
         self.busy_ms = 0.0
@@ -497,6 +498,7 @@ class Eyes(object):
         with self._lock:
             x, y, h = self._taken
             self._taken, good, breaks = self._is
+            self.taken_at = self._at
             whole, self._breaks, self._new = breaks == self._breaks, breaks, False
             if not whole or not good or not self._fresh():
                 return None                     # a part of it was not seen, so the rest doesn't tell where he is

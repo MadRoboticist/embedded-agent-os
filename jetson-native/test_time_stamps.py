@@ -156,6 +156,22 @@ e = eyes.Eyes(lambda: None, lambda: False)
 e.see(np.random.RandomState(1).randint(0, 255, (480, 640), np.uint8), at=123.0)
 check("what moved him counts for the moment of the picture, not for when it was worked out", e._plain[1] == 123.0)
 
+import awareness
+
+
+class Rel(object):
+    def rel(self, at):
+        return (0.0, -0.4, 0.0) if at == 5.0 else None          # he has gone 0.4 m ahead since then
+
+
+m = awareness.Awareness.__new__(awareness.Awareness)
+m.fusion, m.m = Rel(), {"watch": True}
+check("a place that a late picture shows is put where it is from where he stands now", np.allclose(m.since([(0.5, 2.0, 0.3, 0.1)], 5.0), [(0.5, 1.6, 0.3, 0.1)])
+      and m.since([(0.5, 2.0, 0.3, 0.1)], 6.0) == [(0.5, 2.0, 0.3, 0.1)] and m.since([], 5.0) == [])
+e._is, e._at = ((1.0, 2.0, 0.0), True, 0), 77.0
+e.take()
+check("and the camera tells of which moment its places are", e.taken_at == 77.0)
+
 d = depth.Stream.__new__(depth.Stream)
 r, w = os.pipe()
 os.write(w, b"x")
