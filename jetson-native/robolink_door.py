@@ -40,6 +40,10 @@ import weight_index
 
 JOB_S = 20.0                # an answer that takes longer is fetched in parts: Cloudflare gives up on a request after 100 s
 PASS_MS = 2 * 3600000
+# What somebody with the guest password gets. It is a list of what is allowed, so anything new is closed to guests until it is put here
+GUEST_CHAT = "/api/guest/chat"      # where their chat leads, see guest_chat.py. An agent too old for guests doesn't know it, and does nothing
+GUEST_SEES = ("now", "robot_id", "estopped", "armed", "paused", "wheels", "moving", "speed", "cameras", "doing", "asleep")     # of robolink.live(): not where he is, nor his network
+GUEST_BODY = 20000
 VISIT_S = 12 * 3600
 TICKET_S = 180              # long enough to carry the link to another browser by hand
 AGENT_S = 10.0              # so long the agent may take for a picture or a command
@@ -203,11 +207,12 @@ class Gate(object):
             self.skew = ms
             self.keep()
 
-    def good_pass(self, text):
+    def good_pass(self, text, kind="pass"):
+        """kind: "pass" or "guest". The app signs which one it is, so neither can be made into the other."""
         until, _, sig = str(text or "").partition(".")
         if not until.isdigit() or len(until) > 16 or not re.match(r"^[0-9a-f]{64}$", sig):
             return False
-        want = hmac.new(self.secret.encode("ascii"), ("pass|" + until).encode("ascii"), hashlib.sha256).hexdigest()
+        want = hmac.new(self.secret.encode("ascii"), (kind + "|" + until).encode("ascii"), hashlib.sha256).hexdigest()
         left = int(until) - (time.time() * 1000 + self.skew)
         return hmac.compare_digest(want, sig) and 0 < left < PASS_MS
 
@@ -333,6 +338,8 @@ class Visitor(http.server.BaseHTTPRequestHandler):
                                         ("Set-Cookie", "twisty_visit=%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Lax" % (visit, VISIT_S))))
         inside = g.visiting(self.headers.get("Cookie"))
         if path.startswith("/_robolink/"):
+            if g.good_pass(self.headers.get("X-Robolink"), "guest"):       # also if this browser has a visit from before
+                return self._guest(path, q, body)
             if not g.good_pass(self.headers.get("X-Robolink")):
                 if not (inside and path in ("/_robolink/frame", "/_robolink/job")):
                     return self._out(401, {"error": "This pass is not valid any more."})
@@ -349,6 +356,30 @@ class Visitor(http.server.BaseHTTPRequestHandler):
     def _foreign(self):
         origin = self.headers.get("Origin")
         return self.command not in ("GET", "HEAD") and (not origin or origin.split("://")[-1] != self.headers.get("Host"))
+
+    def _guest(self, path, q, body):
+        """Somebody with the guest password: sees him, talks with him, and can stop him in an emergency. Nothing else."""
+        post = self.command == "POST"
+        if len(body) > GUEST_BODY:
+            return self._out(413, {"error": "Too big."})
+        if path == "/_robolink/live" and not post:
+            return self._app(path, q, b"", lambda got: dict(((k, got[k]) for k in GUEST_SEES if k in got), guest=True))
+        if path == "/_robolink/frame" and not post:
+            return self._app(path, q, b"")
+        if path == "/_robolink/job" and not post:
+            return self._job(q, b"")
+        if post and path in ("/_robolink/do", "/_robolink/job"):
+            try:
+                data = json.loads(body.decode("utf-8"))
+                if path == "/_robolink/do":
+                    if data["commands"] and all(c["command_type"] == "emergency_stop" for c in data["commands"]):
+                        return self._app(path, q, b'{"commands": [{"command_type": "emergency_stop", "payload": {}}]}')
+                elif q.get("path") == ["/api/chat"]:
+                    said = {"message": str(data.get("message") or ""), "conversation_id": data.get("conversation_id")}
+                    return self._job({"path": [GUEST_CHAT]}, json.dumps(said).encode("utf-8"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self._out(400, {"error": "Not a command."})
+        self._out(403, {"ok": False, "error": "A guest can't do that."})
 
     def _job(self, q, body):
         """POST ?path=/api/...: ask his page. GET ?id=...: is the answer there? {"job": id} means: come back."""
@@ -373,8 +404,8 @@ class Visitor(http.server.BaseHTTPRequestHandler):
 
     do_GET = do_POST = do_DELETE = do_HEAD = _handle
 
-    def _app(self, path, q, body):
-        """What the app asks. The agent answers it, see answer() in robolink.py."""
+    def _app(self, path, q, body, only=None):
+        """What the app asks. The agent answers it, see answer() in robolink.py. only(answer): what of it may be told."""
         if path == "/_robolink/job":
             return self._job(q, body)
         if path == "/_robolink/ticket" and self.command == "POST":
@@ -393,6 +424,11 @@ class Visitor(http.server.BaseHTTPRequestHandler):
         self.gate.heard(got is not None and got[0] != 503)
         if got is None or got[0] == 503:                    # 503: update.py is at that port
             return self._out(503, {"error": ("E-STOP NOT CONFIRMED. " if b"emergency_stop" in body else "") + self.gate.away(), "down": True})
+        if only is not None and got[0] == 200:
+            try:
+                got = 200, json.dumps(only(json.loads(got[1].decode("utf-8")))).encode("utf-8"), got[2]
+            except (ValueError, TypeError):
+                got = 502, b'{"error": "He gave no proper answer."}', "application/json"
         self._out(*got)
 
     def _pass_on(self, body):

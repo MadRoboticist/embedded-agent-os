@@ -58,6 +58,7 @@ import creep
 import camera_set
 import exam
 import experts
+import guest_chat
 import idle_learning
 import meaning
 import drives as drive_space
@@ -92,6 +93,7 @@ import depth
 import drive_to
 import map_share
 import robolink
+import robolink_door
 import wifi
 import faces
 import gyro
@@ -638,6 +640,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/chat":
             self._chat_turn(path, data)
+            return
+        if path == robolink_door.GUEST_CHAT:        # somebody with the guest password: only talks, see guest_chat.py
+            self._json(guest_chat.answer(data, _guest_not_ready, note_user_input, _guest_view))
             return
         if path in TRAIN_NOW_PATHS and data.get("now", True):
             motion_priority.use_over()
@@ -3188,6 +3193,20 @@ def his_map(data=None):
     if sensors.SENSORS is not None and VISION and VISION.third and VISION.third.frame() is not None:
         out["eyes"]["up"] = sensors.SENSORS.face_place()[0]
     return out
+
+
+def _guest_not_ready():
+    if rest.asleep():
+        return "I am asleep now, and a guest can't wake me."
+    state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL, 1)
+    return not_yet.answer("model") if state == "loading" else not_yet.NOT_RUNNING if state else None
+
+
+def _guest_view():
+    """What a guest may ask about: the main camera. Not who is there, and not his map."""
+    if not VISION:
+        return None, None
+    return VISION.get_latest_detections(), VISION.get_latest_raw_jpeg(max_width=512, quality=80)
 
 
 def _robolink_frame(camera, width):
