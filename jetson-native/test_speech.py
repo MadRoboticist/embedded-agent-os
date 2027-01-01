@@ -474,6 +474,7 @@ def scene(own, heard, opens=None, delay=0.0, wait=False, chat=False, asks=False)
     l, r, out = new(), Script(), []
     l._waiting = lambda: wait
     l.auto, l.voice, l.chat = True, OwnVoice(), chat
+    l._chat_at = time.monotonic()       # as chat_mode() does: else it is over at once on a computer that has run for long
     t = time.monotonic() - delay
     l.voice.words, l.voice.a, l.voice.b, l.voice._end, l.voice.asks = own, t, t + 4.0, t + 4.0, asks
     come = {} if not opens else {-5: ("final", opens, "", "")}
