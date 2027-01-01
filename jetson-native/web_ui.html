@@ -3140,7 +3140,7 @@ function updateCheck(known) {
 }
 // Branches on GitHub whose work is all in main. Nothing is deleted until somebody ticks them and says yes.
 // Only on the network at home, like the terminal.
-var updGone = {};       // the last commit of those deleted from this page: a check that began before that still lists them
+var updGone = {}, updSaid = '';     // the last commit of those deleted from this page: a check that began before that still lists them
 function updateFinished(s, body) {
   if (camFar || simOn()) return;
   var boxes = [], box = document.createElement('div'), go = document.createElement('button');
@@ -3155,6 +3155,9 @@ function updateFinished(s, body) {
       l.appendChild(c); l.appendChild(document.createTextNode(' ' + p[1] + n)); box.appendChild(l); boxes.push(c);
     });
   });
+  if (updSaid) { var said = document.createElement('div'); said.className = 'small'; said.setAttribute('role', 'status'); said.innerText = updSaid; box.insertBefore(said, head); }
+  if (!boxes.length && !updSaid) return;
+  body.appendChild(box);
   if (!boxes.length) return;
   head.innerText = 'Finished branches on GitHub. All their work is in main, so they can go:';
   var on = function() { return boxes.filter(function(c) { return c.checked; }); };
@@ -3169,17 +3172,14 @@ function updateFinished(s, body) {
     postJSON('/api/update', {action: 'delete_finished', branches: names}).then(function(res) {
       if (!res.ok) { alert(res.error); updateCheck(true); label(); return; }
       some.forEach(function(c) { updGone[c.repo + ' ' + c.name] = c.commit; });
-      var now = document.body.contains(box) ? box : document.getElementById('updFinished'), done = document.createElement('div');      // the list may have been made anew meanwhile
-      done.className = 'small'; done.style.marginTop = '12px'; done.setAttribute('role', 'status');
-      done.innerText = (some.length === 1 ? 'Deleted this branch' : 'Deleted these ' + some.length + ' branches') + ' on GitHub: ' + some.map(function(c) { return c.shown; }).join(', ');
-      if (now) now.parentNode.replaceChild(done, now); else document.getElementById('updBody').appendChild(done);
-      var rest = document.createElement('div');
-      updateFinished(s, rest);
-      if (rest.firstChild) { done.parentNode.insertBefore(rest.firstChild, done.nextSibling); }
+      updSaid = (some.length === 1 ? 'Deleted this branch' : 'Deleted these ' + some.length + ' branches') + ' on GitHub: ' + some.map(function(c) { return c.shown; }).join(', ');
+      var old = document.getElementById('updFinished'), fresh = document.createElement('div');       // not always this box: a check may have made the list anew
+      updateFinished(s, fresh);
+      if (old) old.parentNode.replaceChild(fresh.firstChild, old); else document.getElementById('updBody').appendChild(fresh.firstChild);
       fetch('/api/update').then(function(r) { return r.json(); }).then(function(s) { if (s.version) updateShow(s); }).catch(function() {});      // the choice of versions, and "Last time"
-    }).catch(function(e) { alert('Could not delete: ' + e); label(); });
+    }).catch(function(e) { alert('No answer, so it is not known whether they were deleted: ' + e); label(); updateCheck(); });
   };
-  box.appendChild(go); body.appendChild(box);
+  box.appendChild(go);
 }
 function updateBranch() {
   var pick = document.getElementById('updBranch'), to = pick.value;

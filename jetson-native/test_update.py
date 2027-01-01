@@ -357,6 +357,15 @@ try:
     r = get("/", {"delete": {"agent": {"f/again": again}}})
     check("the login of the robot base is used where his own has none", r["ok"] and "f/again" not in heads() and "main" in heads(), r)
     sh("git config --unset remote.origin.pushurl", R)
+    write(T + "/bin/git", "#!/bin/bash\n[[ \"$*\" == *ls-remote* ]] && [ -e %s/stale ] && exec cat %s/stale\nexec %s \"$@\"\n" % (T, T, shutil.which("git")), 0o755)
+    sh("git push -q origin main~2:refs/heads/f/lag", D)
+    lag = get("/", {"check": 1})["finished"].get("f/lag")
+    write(T + "/stale", sh("git ls-remote --heads origin", R) + "\n")
+    r = get("/", {"delete": {"agent": {"f/lag": lag}}})
+    check("deleted, although GitHub's list still has it for a moment", lag and r["ok"] and "f/lag" not in heads(), r)
+    os.remove(T + "/stale")             # his own looks, here one a second, went by that list too
+    check("and not offered again", "f/lag" not in get("/", {"check": 1})["finished"])
+    os.remove(T + "/bin/git")
     old_on = s["finished"]["f/on"]
     sh("git checkout -q f/on && git commit -q --allow-empty -m more && git push -q origin f/on && git checkout -q main", D)
     r = get("/", {"delete": {"agent": {"f/on": old_on}}})
