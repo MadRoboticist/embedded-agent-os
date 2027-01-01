@@ -408,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
             drives = rec.list() if rec else []
             out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None, "goals": rec.status()["goals"] if rec else "", "learned": rec.status()["learned"] if rec else False}
             if rec:
-                out.update(shortest=rec.shortest(), short=rec.short_ones())
+                out.update(shortest=rec.shortest(), short=[n for g in rec.short_ones() for n in g], short_drives=len(rec.short_ones()))
             if parse_qs(urlparse(self.path).query).get("have", [""])[0] != out["version"]:      # the page asks every 3 seconds
                 out["drives"] = drives
             self._json(out)

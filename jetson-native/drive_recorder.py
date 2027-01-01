@@ -34,8 +34,10 @@ holds against it. That is taken out ("pull" in the log, see steering.py): what h
 
 With suggestions on, he says what he would do while a person drives. He never acts on it.
 
-A drive in which he was told to move for less than the shortest time a person set (SHORTEST_S at first) is not kept. Those from before that was set stay
-until a person deletes them, but he doesn't train on them. What a person labelled or graded counts however short it is. See short().
+A session in which he was told to move for less than the shortest time a person set (SHORTEST_S at first), all its drives together, is not kept. That is
+known only when it is over, PAUSE_S after its last drive: until then FRESH marks them, and nothing is judged (_settle). Sessions from before stay until a person
+deletes them, but he doesn't train on them. One with a label or a grade counts however short it is. See short(). What leaves the queue because the time
+was changed is marked SHORT, and comes back when it is changed again.
 
 Environment: ROBOT_RECORD=0 disables it, ROBOT_RECORD_MAX_MB (default 12000) limits the
 recordings: the oldest are deleted, trained ones first, ROBOT_LESSONS (default 24) is lessons per training job.
@@ -87,7 +89,8 @@ TAIL_S = 2.0             # keep recording this long after the last movement, to 
 MAX_SESSION_S = 600.0
 PAUSE_S = 300.0          # a longer pause than this begins a new session
 MIN_MOVING_ROWS = 3
-SHORTEST_S, SHORTEST_MOST_S = 3.0, 120.0     # he has to be told to move for so long in a drive, or it is not kept; the most that can be set. 0: every drive
+SETTLE_S = 20.0          # how often to look whether a session is over
+SHORTEST_S, SHORTEST_MOST_S = 3.0, 120.0     # he has to be told to move for so long in a whole session, or it is not kept; the most that can be set. 0: all are
 LOOKAHEAD_S = 1.0        # a lesson is the main move in the second after its frame
 MIN_FREE_MB = 1000
 KEEP_LESSONS = 4000      # views
@@ -518,6 +521,7 @@ class DriveRecorder(object):
         self._lock = threading.RLock()
         self._infos = {}
         self._moved = {}            # moving_s() of the saved drives
+        self._settle_at = 0.0       # when to look for sessions that are over
         self._spans = {}
         self._summary = {"drives": 0, "queued": 0, "new": 0, "mb": 0}
         self.note = ""
@@ -555,7 +559,7 @@ class DriveRecorder(object):
             self._thread.join(wait_s)
 
     def shortest(self):
-        """So many seconds he has to be told to move in a drive, or it isn't kept. 0: every drive counts."""
+        """So many seconds he has to be told to move in a whole session, or it isn't kept. 0: every one counts."""
         v = self._settings.get("shortest")
         return float(v) if isinstance(v, (int, float)) and 0 <= v <= SHORTEST_MOST_S else SHORTEST_S
 
@@ -567,35 +571,84 @@ class DriveRecorder(object):
                 self._save(shortest=round(float(seconds), 1))
             except OSError as e:
                 return {"ok": False, "error": "Could not save the setting: %s" % e}
-            self._unqueue([p for p in self.queued() if p not in self._busy and self.short(p)])
+            short = self._short()
+            out = [p for p in self.queued() if p not in self._busy and p in short]
+            self._unqueue(out)
+            for p in out:
+                self._mark(p, "SHORT", True)
+            for p in self._paths():             # those that left the queue only because of this
+                if p not in short and os.path.exists(os.path.join(p, "SHORT")):
+                    self._mark(p, "SHORT", False)
+                    self._mark(p, "QUEUED", self._state(p) != "test")
+                    self._want = True
+            self._recount()
             self._more_at = self._goals_at = 0.0
         return {"ok": True, "shortest": self.shortest()}
 
-    def short(self, path):
-        """Whether a saved drive is too short to train on. What a person said something about never is, nor is one that tests him."""
-        least = self.shortest()
-        if not least or self._state(path) == "test" or read_labels(path)["labels"]:
-            return False
-        try:
-            with open(os.path.join(path, "own.json"), encoding="utf-8") as f:         # one he drove himself, with its grade
-                if json.load(f).get("grade"):
-                    return False
-        except (OSError, ValueError, AttributeError):
-            pass
+    def moved(self, path):
+        """moving_s() of one saved drive."""
         name = os.path.basename(path)
         if name not in self._moved:
             self._moved[name] = moving_s(read_log(path))
-        return self._moved[name] < least
+        return self._moved[name]
+
+    @staticmethod
+    def _told_about(path):
+        """Whether a person said something about this drive."""
+        if read_labels(path)["labels"]:
+            return True
+        try:
+            with open(os.path.join(path, "own.json"), encoding="utf-8") as f:         # one he drove himself, with its grade
+                return bool(json.load(f).get("grade"))
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def _goes_on(self, group):
+        """Whether more may still come to this session, the newest."""
+        span = self._span(group[-1])
+        return self._path is not None or span is not None and time.time() - span[1] <= PAUSE_S + 5.0
+
+    def _short(self):
+        """The saved drives of all sessions that are too short as a whole. Never one that tests him."""
+        least, out = self.shortest(), set()
+        groups = self._sessions() if least else []
+        for g in groups:
+            if g is groups[-1] and self._goes_on(g) or any(map(self._told_about, g)) or sum(map(self.moved, g)) >= least:
+                continue
+            out.update(p for p in g if not os.path.exists(os.path.join(p, "TEST")))
+        return out
+
+    def short(self, path):
+        """Whether the session of this saved drive is too short to train on."""
+        return path in self._short()
+
+    def _settle(self):
+        """Sessions that are over by now: one that is too short goes, if all of it was recorded since this was looked at last."""
+        with self._lock:
+            groups = self._sessions()
+            short = self._short()
+            for g in groups:
+                fresh = [p for p in g if os.path.exists(os.path.join(p, "FRESH"))]
+                if not fresh or g is groups[-1] and self._goes_on(g):
+                    continue
+                if len(fresh) == len(g) and all(p in short and self._state(p) == "new" for p in g):
+                    self.note = "Not kept: a drive in which he was told to move for %.1f s in all. The shortest drive to keep is %g s." % (sum(map(self.moved, g)), self.shortest())
+                    self._delete(g)
+                    continue
+                for p in fresh:
+                    self._mark(p, "FRESH", False)
+            self._recount()
 
     def short_ones(self):
-        """The names of the saved drives that are too short, oldest first."""
+        """[the names of the drives] of each saved session that is too short, oldest first."""
         with self._lock:
-            return [os.path.basename(p) for p in self._paths() if p not in self._busy and self.short(p)]
+            short = self._short()
+            return [[os.path.basename(p) for p in g if p in short] for g in self._sessions() if any(p in short for p in g) and not any(p in self._busy for p in g)]
 
     def delete_short(self, ids):
         """Those that the page showed, as far as they still are too short. What bag.py recorded meanwhile stays."""
         with self._lock:
-            known = set(self.short_ones())
+            known = set(n for g in self.short_ones() for n in g)
             paths = [os.path.join(SESSIONS, i) for i in ids if i in known] if isinstance(ids, list) else []
             if not paths:
                 return {"ok": False, "error": "There are none to delete any more."}
@@ -743,6 +796,9 @@ class DriveRecorder(object):
                     self._checked = t0
                     for job in self._jobs("canceled"):
                         self._canceled(job)             # canceled before it ran
+                    if t0 >= self._settle_at:
+                        self._settle_at = t0 + SETTLE_S
+                        self._settle()
                     if self._want and t0 >= self._later:
                         self._want = not self._submit()
             except Exception as e:
@@ -910,11 +966,8 @@ class DriveRecorder(object):
         self.still = False
         if self._moving < MIN_MOVING_ROWS:
             shutil.rmtree(path, ignore_errors=True)      # a bumped stick
-        elif self._moving * PERIOD_S < self.shortest():
-            moved = moving_s(read_log(path))
-            if moved < self.shortest():
-                shutil.rmtree(path, ignore_errors=True)
-                self.note = "Not kept at %s: he was told to move for %.1f s, and the shortest drive to keep is %g s." % (time.strftime("%H:%M"), moved, self.shortest())
+        else:
+            self._mark(path, "FRESH", True)
         self._tidy()
 
     def _tidy(self):
@@ -1156,19 +1209,19 @@ class DriveRecorder(object):
             names = set(os.path.basename(p) for g in groups for p in g)
             self._infos = dict((k, v) for k, v in self._infos.items() if k in names)
             self._spans = dict((k, v) for k, v in self._spans.items() if k in names)
-            out, done = [], 0
+            out, done, short = [], 0, self._short()
             for g in reversed(groups):
-                lists = self._lists(g)
+                lists, whole = self._lists(g), round(sum(map(self.moved, g)), 1)
                 show = done < limit
                 done += sum(v == "done" for v in lists.values())
                 waits = any(lists[p] == "queue" and p not in self._busy and self._state(p) == "queued" for p in g)
-                out += [dict(self._info(p), short=self.short(p), result=self._result_of(p), session=os.path.basename(g[0]) + ("" if waits and p not in self._busy else "+" if self._busy and lists[p] == "queue" else ""), list=lists[p]) for p in reversed(g) if show or lists[p] != "done"]
+                out += [dict(self._info(p), short=p in short, whole=whole, result=self._result_of(p), session=os.path.basename(g[0]) + ("" if waits and p not in self._busy else "+" if self._busy and lists[p] == "queue" else ""), list=lists[p]) for p in reversed(g) if show or lists[p] != "done"]
             return out
 
     @staticmethod
     def version(drives):
         """Changes when the web UI has something new to draw."""
-        return "%08x" % zlib.crc32(json.dumps([[d[k] for k in ("id", "session", "list", "state", "stuck", "labels", "result", "short")] for d in drives], sort_keys=True).encode())
+        return "%08x" % zlib.crc32(json.dumps([[d[k] for k in ("id", "session", "list", "state", "stuck", "labels", "result", "short", "whole")] for d in drives], sort_keys=True).encode())
 
     def frame(self, drive, name):
         """A JPEG, or None. Both arguments come from the browser."""
@@ -1194,9 +1247,10 @@ class DriveRecorder(object):
                 paths = [p for p in paths if self._state(p) != "test"]
                 if not paths:
                     return {"ok": False, "error": "This drive is kept for testing him, so he may not train on it."}
-                paths = [p for p in paths if not self.short(p)]
+                short = self._short()
+                paths = [p for p in paths if p not in short]
                 if not paths:
-                    return {"ok": False, "error": "He was told to move for less than %g s in it. That is the shortest drive he trains on. You can change that under New drives." % self.shortest()}
+                    return {"ok": False, "error": "He was told to move for less than %g s in the whole drive. That is the shortest drive he trains on. You can change that under New drives." % self.shortest()}
                 seen = [p for p in paths if self._info(p)["frames"]]
                 if not seen:
                     return {"ok": False, "error": "This drive has no camera frames, so it can't be used for training."}
@@ -1209,6 +1263,7 @@ class DriveRecorder(object):
                     bag.forget([os.path.basename(p)])
                 else:
                     self._mark(p, "QUEUED", action == "queue")
+                    self._mark(p, "SHORT", False)
             if action == "queue":
                 self.note = ""
                 self._want = True
@@ -1579,7 +1634,8 @@ class DriveRecorder(object):
 
     def _split(self, sessions):
         """(drives to learn from, test moments). Drives he has trained on are never tests. One that is too short is neither."""
-        sessions = [p for p in sessions if not self.short(p)]
+        short = self._short()
+        sessions = [p for p in sessions if p not in short]
         with self._lock:
             has = lambda p, mark: os.path.exists(os.path.join(p, mark))
             tests = [p for p in self._paths() if has(p, "TEST")]
