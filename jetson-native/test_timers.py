@@ -110,7 +110,7 @@ check("and runs inside", said == ["awake"], said)
 timers._save(timers._STATE[0])
 timers._STATE[0] = None
 names = sorted(r["name"] for r in timers.listing()["routines"])
-check("routines survive a restart", names == ["Keep the wheelbase awake", "awake only"], names)
+check("routines survive a restart", names == ["Watch the wheelbase", "awake only"], names)
 check("the file is in the data folder", os.path.exists(os.path.join(os.environ["AGENT_WEIGHTS_ROOT"], "routines.json")))
 h = [r for r in timers.listing()["routines"] if r["name"] == "awake only"][0]
 check("with last run, next run and last result", h["last_run"] and h["next_run"] and h["last_result"], h)

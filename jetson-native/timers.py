@@ -16,7 +16,7 @@ Anything that moves him is refused unless the setting "allow motion" is on, and 
 robot command path with all its safety checks. A stop or an E-stop always wins: a motion routine does nothing
 while the E-stop is latched or he was told to stop.
 
-The built-in routine "Keep the wheelbase awake" is on by default. See keep_awake().
+The built-in routine "Watch the wheelbase" is on by default. See keep_awake().
 
 Python 3.6 compatible. Test: test_timers.py
 """
@@ -50,7 +50,7 @@ _now = time.time
 
 # What can be scheduled. motion: moves him or his arms.
 ACTIONS = {
-    "keep_awake": {"label": "Keep the wheelbase awake", "motion": False},
+    "keep_awake": {"label": "Watch the wheelbase", "motion": False},
     "say": {"label": "Say something", "motion": False, "text": True},
     "photo": {"label": "Take a photo", "motion": False},
     "check_map": {"label": "Check the map", "motion": False},
@@ -119,7 +119,7 @@ def _after_run(r, due, now):
 # ------------------------------------------------------------------ keeping them
 
 def _keep_job():
-    return {"id": KEEP_ID, "name": "Keep the wheelbase awake", "builtin": True, "enabled": True, "kind": "every",
+    return {"id": KEEP_ID, "name": "Watch the wheelbase", "builtin": True, "enabled": True, "kind": "every",
             "every_s": KEEP_EVERY_S, "action": "keep_awake", "text": "", "conditions": {"awake": True},
             "last_run": None, "next_run": None, "last_result": "", "last_ok": None, "runs": 0}
 
