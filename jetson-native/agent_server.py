@@ -673,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
             self._chat_turn(path, data)
             return
         if path == robolink_door.GUEST_CHAT:        # somebody with the guest password: only talks, see guest_chat.py
-            self._json(guest_chat.answer(data, _guest_not_ready, note_user_input, _guest_view))
+            self._json(guest_chat.answer(data, _guest_not_ready, note_user_input, _guest_view, _guest_near, _about_view, _guest_doing))
             return
         if path in TRAIN_NOW_PATHS and data.get("now", True):
             motion_priority.use_over()
@@ -1241,30 +1241,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             req_provider = None
         override = data.get("index") or None
-        dets = VISION.get_latest_detections() if VISION else None
-        img = VISION.get_latest_raw_jpeg(max_width=512, quality=80) if VISION else None
-        sg_summary = SCENE_GRAPH.prompt_summary()
-        if sg_summary:
-            dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
-            dets["scene_graph"] = sg_summary
-        second = getattr(VISION, "second", None)
-        behind = second.jpeg() if second and BEHIND.search(text) and second.set["points"] == "back" else None
-        if behind:                      # the boxes belong to the other picture
-            img, dets = behind, {"detections": [], "scene_graph": "This picture is from the camera that looks backward: it shows what is behind the robot."}
-            sg_summary = dets["scene_graph"]
-        third = getattr(VISION, "third", None)
-        above = third.jpeg() if third and not behind and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
-        if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
-            seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
-            img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
-            sg_summary = dets["scene_graph"]
-        around = awareness.MAP.summary() if awareness.MAP else ""
-        close = awareness.MAP.close_words() if awareness.MAP else ""
-        if close:
-            around = (around + ". " if around else "") + "Measured close to him: " + close
-        if around:
-            dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
-            dets["scene_graph"] = (sg_summary + "\n" if sg_summary else "") + "From his map, may be out of view: " + around
+        dets, img = _look(text)
         req_cid = data.get("conversation_id") or None
         conv = conversation_store.resolve(req_cid)
         if conv is None:
@@ -3248,18 +3225,107 @@ def his_map(data=None):
     return out
 
 
+def _look(text):
+    """(what he recognizes and knows of what is around him, the picture) for a question: from the camera that it is about."""
+    dets = VISION.get_latest_detections() if VISION else None
+    img = VISION.get_latest_raw_jpeg(max_width=512, quality=80) if VISION else None
+    sg_summary = SCENE_GRAPH.prompt_summary()
+    if sg_summary:
+        dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
+        dets["scene_graph"] = sg_summary
+    second = getattr(VISION, "second", None)
+    behind = second.jpeg() if second and BEHIND.search(text) and second.set["points"] == "back" else None
+    if behind:                      # the boxes belong to the other picture
+        img, dets = behind, {"detections": [], "scene_graph": "This picture is from the camera that looks backward: it shows what is behind the robot."}
+        sg_summary = dets["scene_graph"]
+    third = getattr(VISION, "third", None)
+    above = third.jpeg() if third and not behind and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
+    if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
+        seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
+        img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
+        sg_summary = dets["scene_graph"]
+    around = awareness.MAP.summary() if awareness.MAP else ""
+    close = awareness.MAP.close_words() if awareness.MAP else ""
+    if close:
+        around = (around + ". " if around else "") + "Measured close to him: " + close
+    if around:
+        dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
+        dets["scene_graph"] = (sg_summary + "\n" if sg_summary else "") + "From his map, may be out of view: " + around
+    return dets, img
+
+
 def _guest_not_ready():
     if rest.asleep():
         return "I am asleep now, and a guest can't wake me."
+    svc, drive = robot_service.SERVICE, drive_to.DRIVE
+    if svc is not None and svc.agent_moving() or drive is not None and drive.state == "going":
+        return "I am driving, and I need my head for that. Ask me again when I have stopped. I can still tell you what I am doing."      # the language model also plans what he does
     state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL, 1)
     return not_yet.answer("model") if state == "loading" else not_yet.NOT_RUNNING if state else None
 
 
-def _guest_view():
-    """What a guest may ask about: the main camera. Not who is there, and not his map."""
+NEAR = re.compile(r"^(?:(?:hey |ok )?twisty,? )?(?:what(?:'s| is| things are| do you know is)|is there (?:anything|something)|what do you have) (?:(?P<near>(?:all )?(?:around|near|nearby|close to|next to|beside)(?: you)?|on your map)|(?:to|on) your (?P<side>left|right)(?: side)?)(?: now| right now)?$")
+
+
+def _guest_near(text):
+    """What is around him by his map, for a guest who asks. Reading only: awareness.MAP.chat(), which others get, also takes corrections."""
+    m = NEAR.match(re.sub(r"\s+", " ", text.lower().replace(u"\u2019", "'")).strip(" .!?"))
+    if not m or not awareness.MAP:
+        return None
+    if m.group("side"):
+        return awareness.MAP.close_words({"left": (5, 6, 7), "right": (1, 2, 3)}[m.group("side")]) or None
+    got, close = awareness.MAP.summary(), awareness.MAP.close_words()
+    return " ".join((["From my map: %s." % got] if got else []) + (["Close to me: " + close] if close else [])) or None
+
+
+DOING = re.compile(r"^(?:(?:so|and|hey|hi|ok),? )?(?:twisty,? )?(?:what(?:'s| is| are|'re) (?:you|he|twisty) (?:doing|up to|busy with|working on)|where(?:'s| is| are|'re) (?:you|he|twisty) (?:going|driving|headed|heading)(?: to)?"
+                   r"|(?:are you|is he|is twisty) (?:driving|moving|mapping|busy|standing still|parked|asleep|sleeping|awake|stopped|going somewhere|being driven|learning|training|exploring)(?: by yourself| yourself| by hand| a map| somewhere)?"
+                   r"|who(?:'s| is) (?:driving|controlling|steering)(?: you| him| twisty)?|why (?:are you|did you|have you|is he|did he) (?:not moving|stop|stopped|standing still|moving|driving))(?: here| there)?(?: right now| now| at the moment)?,?(?: twisty)?$")
+
+
+def _guest_doing(text):
+    """What he is doing, for a guest who asks: from what he knows of himself, so also while he drives and without the language model."""
+    if not DOING.match(re.sub(r"\s+", " ", text.lower().replace(u"\u2019", "'")).strip(" .!?")):
+        return None
+    if rest.asleep():
+        return "I am asleep."
+    svc, drive, w = robot_service.SERVICE, drive_to.DRIVE, awareness.MAP
+    now = svc.status() if svc is not None else {}
+    stat = now.get("stat") or {}
+    hand = svc.human_control() if svc is not None else None
+    maps = " I add what I see to my map on the way." if w and w.m["mapping"] and w.placed() and not w.unsure else ""
+    if stat.get("estop") or now.get("estop_pending"):
+        return "I am standing still, because my emergency stop is on."
+    if around.busy():
+        return "I am turning on the spot by myself, to look around."
+    if drive is not None and drive.state == "going":
+        return "I am driving to %s by myself.%s" % ("a spot on my map" if drive.name == "the spot you tapped" else drive.name, maps)
+    if svc is not None and svc.agent_moving():
+        step = now.get("step") or ""
+        if " until he sees " in step:           # it may be somebody's name
+            return "I am looking for something, by myself."
+        return "I am moving by myself." + maps
+    if hand and svc._pushed(hand):
+        return "Somebody is driving me by hand%s.%s" % ({"xbox": " with the Xbox controller", "joy": " with my joystick"}.get(hand["by"], ""), maps)
+    learns = " I am learning from what I was taught." if lora_trainer.working() else ""
+    if not now.get("fresh"):
+        return "I can't tell whether I am moving: I have no connection to my wheels now." + learns
+    return "I am standing still." + learns
+
+
+def _guest_view(text):
+    """(what he recognizes, the picture) for a guest, like for everybody, but without who is there. A string: why he can't look there."""
     if not VISION:
         return None, None
-    return VISION.get_latest_detections(), VISION.get_latest_raw_jpeg(max_width=512, quality=80)
+    second = getattr(VISION, "second", None)
+    if BEHIND.search(text) and not (second and second.set["points"] == "back" and second.jpeg()):
+        return "I can't look behind me now."
+    return _look(text)
+
+
+def _about_view(text):
+    """Whether the words name a direction or a camera, which the router may not take for a question about what he sees."""
+    return bool(BEHIND.search(text) or UPWARD.search(text))
 
 
 def _robolink_frame(camera, width):

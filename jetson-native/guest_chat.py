@@ -6,7 +6,8 @@ is said (moving, following, music, sleep, his map, names, lessons, web searches,
 goes back to the guest as words. So whatever the message says, or gets the model to say, nothing is done. robot_language.py is only asked
 whether it was an order, to say that he takes none.
 
-Nothing of it is kept, learned from or said aloud, and what he knows of the people around him is not told. robolink_door.py leads guests here.
+Guests may ask what he sees, what is around him and what he is doing: they see his cameras and his map anyway. Nothing of it is kept, learned from or said
+aloud, and who the people are that he recognizes is not told. robolink_door.py leads guests here.
 Python 3.6. Test: test_guest_chat.py
 """
 import re
@@ -59,19 +60,29 @@ def _keep(i, text, reply):
             _TALKS[i]["lines"] = (_TALKS[i]["lines"] + [{"role": "user", "text": text}, {"role": "assistant", "text": reply}])[-MOST_LINES:]
 
 
-def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda: (None, None)):
+def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: (None, None), near=lambda text: None, about_view=lambda text: False, doing=lambda text: None):
     """data: {"message", "conversation_id"}; nothing else in it counts. not_ready(): why he can't answer now, or None. before(): the model is
-    about to be asked. view(): (what his camera recognizes, its picture)."""
+    about to be asked. view(text): (what the camera that it is about recognizes, its picture), or in words why not. near(text): the answer if
+    it asks what is around him, from his map. about_view(text): whether it is a question for a camera anyway. doing(text): the answer if
+    it asks what he is doing."""
     text = str(data.get("message") or "").strip()[:MOST_TEXT]
     if not text:
         return {"reply": "", "error": "empty message"}
     i, before_this = _talk(data.get("conversation_id"))
     if is_order(text):
         return {"reply": NO_ORDERS, "conversation_id": i}
+    does = doing(text)
+    if does:
+        _keep(i, text, does)
+        return {"reply": does, "conversation_id": i}
     known = training_sets.known_index(text)[1]
     if known and training_sets.built_in(known):      # not what somebody taught him in a conversation of their own
         _keep(i, text, known)
         return {"reply": known, "conversation_id": i}
+    around = near(text)
+    if around:
+        _keep(i, text, around)
+        return {"reply": around, "conversation_id": i}
     why = not_ready()
     if why:
         return {"reply": why, "conversation_id": i}
@@ -80,12 +91,15 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda: (None
     try:
         before()
         way = agent_router.keyword_route(text)
-        index, see = way["index"], bool(way["use_vision"])
-        if index == "vision_overlay":       # nor do they draw on his picture
+        index, see = way["index"], bool(way["use_vision"]) or about_view(text)
+        if index == "vision_overlay" or see and not way["use_vision"]:       # nor do they draw on his picture
             index = "vision_scene"
         if weight_index.get_index(index) is None:
             index = "general"
-        seen, jpeg = view() if see else (None, None)
+        got = view(text) if see else (None, None)
+        if isinstance(got, str):
+            return {"reply": got, "conversation_id": i}
+        seen, jpeg = got
         with agent_router.LLM_LOCK:
             reply, swap, _ = agent_router.execute(text, index, see, seen, before_this, image_jpeg=jpeg, examples=False)        # the examples are from other people's conversations
         if local_agent.parse_tool_calls(swap.get("raw_reply") or ""):       # he wants to look it up. Not for a guest
