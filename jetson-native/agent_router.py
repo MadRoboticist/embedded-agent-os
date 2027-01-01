@@ -1327,11 +1327,11 @@ def _catalog_text():
 def _parse_route_json(reply):
     if not reply:
         return None
-    m = re.search(r"\{.*?\}", reply, re.S)
+    m = re.search(r"\{.*?\}", reply, re.S) or re.search(r"\{[^{}]*\Z", reply)      # route_grammar() ends it after the name
     if not m:
         return None
     try:
-        obj = json.loads(m.group(0))
+        obj = json.loads(m.group(0).rstrip("}") + "}")
     except ValueError:
         return None
     if not isinstance(obj, dict):
@@ -1368,6 +1368,9 @@ def router_proven():
     g = experts.router_grade()
     right, of = (g.get("tests") or [0, 0])[:2]
     by = list((g.get("by") or {}).values())
+    mine, rules, asked = (g.get("rules") or [0, 0, 0])[:3]
+    if asked and mine < rules:          # where he would be asked, the word rules do better
+        return False
     return of >= PROVEN_LEAST and right >= PROVEN_TESTS * of and sum(b[0] for b in by) >= PROVEN_ALL * max(1, sum(b[1] for b in by))
 
 
@@ -1391,10 +1394,18 @@ def route(text):
         {"role": "user", "content": text},
     ]
     try:
-        reply = llama_chat(messages, lora=request, max_tokens=40, temperature=0.0, timeout=120)
+        reply = llama_chat(messages, lora=request, max_tokens=40, temperature=0.0, timeout=120, grammar=route_grammar())
     except Exception:
         reply = None
     return routed(text, reply)
+
+
+def route_grammar(names=None):
+    """The router's answer up to the name of one of his skills. He learns no more than that name (lora_trainer.build_router_samples()),
+    and can't say anything else."""
+    names = names or [i for i, _line in catalog_lines()]
+    quoted = " | ".join(json.dumps(json.dumps(i, ensure_ascii=False), ensure_ascii=False) for i in names)
+    return 'root ::' '= " "? "{\\"index\\": " (%s)' % quoted
 
 
 def routed(text, reply):

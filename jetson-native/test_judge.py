@@ -123,7 +123,7 @@ os.remove(os.path.join(lora_trainer.TRAIN_DIR, "measured.json"))
 job = lora_trainer.new_job("general", "drive_learn")
 check("the clock stands still while it waits in the queue", job["started_ts"] is None and lora_trainer.job_status(job["job_id"])["elapsed_s"] == 0)
 job["message"] = "Testing..."
-said_, up = [], lora_trainer.update_job
+said_, up, lora_trainer.MEASURE_AT_ONCE = [], lora_trainer.update_job, 4
 lora_trainer.update_job = lambda j, **k: (said_.append((k.get("message"), k.get("tested"), k.get("to_test"))), up(j, **k))[1]
 del ran[:]
 got = judge.odds(judge.plan("general", two), None, job)

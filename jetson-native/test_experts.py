@@ -190,28 +190,46 @@ study_log.taken_back(A)
 check("taken back after its own test counts as harm too", experts.pace(A) == 0.25 and experts._of(A)["runs"][-1]["kept"] is False, experts._of(A))
 
 # ---- the router
-weight_index.record_example("router", {"type": "router_example", "prompt": "x y z", "norm": "x y z", "target_index": "general", "ideal_reply": "{}", "source": "correction", "corrected": True})
-pool = agent_router.build_router_training_pairs(max_pairs=experts.POOL)
-qs = [p["prompt"] for p in pool]
-tests = [p["prompt"] for p in experts.aside("router")]
-learn = [p["prompt"] for p in pool if not experts.is_aside(p)]
-check("it has questions of its own that he never trains on", tests and not set(tests) & set(learn), (len(tests), len(learn)))
-runs(), mode(born=learn[6:] + tests, forget=[])
+job["seed"] = 7
+weight_index.record_example("router", {"type": "router_example", "prompt": "x y z", "norm": "x y z", "target_index": "general", "ideal_reply": json.dumps({"index": "general"}), "source": "correction", "corrected": True})
+pool = agent_router.build_router_training_pairs(max_pairs=100000)
+tests = [p["prompt"] for p in experts.router_tests(pool)]
+every = [p["prompt"] for p in pool if not experts.is_aside(p)]
+look = lambda: [p["prompt"] for p in experts._router_pool(pool, tests, job)[0]]        # the next ones he looks at
+learn = look()
+check("what he was told comes first, and of every skill some", learn[0] == "x y z" and len(learn) == experts.POOL < len(every) and len(set(p["target_index"] for p in pool if p["prompt"] in learn)) >= 5, learn)
+check("he is tested with every skill, first with what the word rules are not sure of", len(tests) == experts.TESTS and len(set(p["target_index"] for p in pool if p["prompt"] in tests)) >= 5 and sum(not agent_router.certain(q) for q in tests) >= 8, tests)
+check("it has questions of its own that he never trains on", tests and not set(tests) & set(every), (len(tests), len(every)))
+knows = [q for q in every if q not in learn[:6]] + tests
+runs(), mode(born=knows, forget=[])
 res = experts.train_router(job, "router")
 r = runs()
 trained = [x for x in r if not x["eval"]][0]
 check("he learns what he gets wrong, with some that he knows", set(learn[:6]) <= set(trained["q"]) and len(trained["q"]) <= experts.WRONG + experts.RIGHT and not set(tests) & set(trained["q"]), trained["q"])
-check("graded before and after", res["ok"] and res["steps"] and "0 still to do" in res["text"], res)
+check("graded before and after", res["ok"] and res["steps"] and "%d still to do" % (len(every) - len(learn)) in res["text"], res)
 g = experts.results()["rows"][0]
 check("by skill", g["id"] == "router" and g["state"] == "expert" and sum(b[1] for b in g["grade"]["by"]) == sum(b[2] for b in g["grade"]["by"]), g)
 runs()
-res = experts.train_router(job, "router")
+looked, more = set(learn), look()
+check("the next time he looks at others, and at some of every skill that he had right", len(set(more) - looked) == experts.POOL - experts.RIGHT and len(looked & set(more)) == experts.RIGHT
+      and len(set(p["target_index"] for p in pool if p["prompt"] in looked & set(more))) >= 4, sorted(looked & set(more)))
+for _ in range(20):
+    res = experts.train_router(job, "router")
+    looked.update(more)
+    more = look()
+    if not experts.router_left():
+        break
+check("so he gets through all of them", looked == set(every) and experts.router_left() == 0, (len(looked), len(every), experts.router_left()))
 check("all right: nothing is trained", res["ok"] and "nothing was trained" in res["text"] and all(x["eval"] for x in runs()), res)
+check("graded against the word rules where they are not sure", experts._of("router")["grade"]["rules"][0] == experts._of("router")["grade"]["rules"][2] >= 8 and agent_router.router_proven(), experts._of("router")["grade"])
+experts._change("router", grade=dict(experts._of("router")["grade"], rules=[3, 5, 9]))
+check("worse than the word rules there: the word rules choose", not agent_router.router_proven())
+learn = more
 old = open(lora_trainer.current_lora("router"), "rb").read()
 with open(lora_trainer.current_lora("router"), "wb") as f:
-    f.write(b"GGUF" + json.dumps(learn[4:] + tests).encode())
+    f.write(b"GGUF" + json.dumps([q for q in every if q not in learn[:4]] + tests).encode())
 old = open(lora_trainer.current_lora("router"), "rb").read()
-mode(forget=tests[:3])
+mode(forget=tests[:2])
 res = experts.train_router(job, "router")
 check("worse on the questions he doesn't train on: not kept", res.get("kept") is False and "chose worse" in res["text"] and open(lora_trainer.current_lora("router"), "rb").read() == old, res)
 check("there is something left to do", experts.router_left() > 0)

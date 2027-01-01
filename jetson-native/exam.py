@@ -171,10 +171,10 @@ def holds(path):
 
 # ------------------------------------------------------------------- asking
 
-def _say(system, content, index_id, tokens, before=()):
+def _say(system, content, index_id, tokens, before=(), grammar=None):
     with agent_router.LLM_LOCK:
         return agent_router.llama_chat([{"role": "system", "content": system}] + list(before) + [{"role": "user", "content": content}],
-                                       lora=weight_index.lora_request_for(index_id)[0], max_tokens=tokens, temperature=0.0, timeout=180) or ""
+                                       lora=weight_index.lora_request_for(index_id)[0], max_tokens=tokens, temperature=0.0, timeout=180, **({"grammar": grammar} if grammar else {})) or ""
 
 
 def answer(part, item, trained):
@@ -195,7 +195,8 @@ def answer(part, item, trained):
             got = agent_router.decide(item["q"], agent_router.keyword_route(item["q"]))["index"]
             return "The word rules send it to %s." % got, got == item["a"]
         said = _say(agent_router.router_system_prompt(catalog), item["q"], use, 40,
-                    [{"role": "user", "content": agent_router.ROUTER_FEWSHOT_USER}, {"role": "assistant", "content": agent_router.ROUTER_FEWSHOT_REPLY}])
+                    [{"role": "user", "content": agent_router.ROUTER_FEWSHOT_USER}, {"role": "assistant", "content": agent_router.ROUTER_FEWSHOT_REPLY}],
+                    agent_router.route_grammar([i for i, _line in agent_router.catalog_lines() if i in SKILLS]))
         got = agent_router.decide(item["q"], agent_router.routed(item["q"], said))["index"]
         return "%s (answered by %s)" % (said, got), got == item["a"]
     system = (weight_index.get_index(index_id) or {}).get("system_prompt") or ""

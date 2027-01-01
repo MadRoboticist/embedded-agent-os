@@ -16,7 +16,8 @@ import weight_index
 ABOUT = "about_twisty"
 ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
 ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
-VERSION = 5          # raise it when the file or router.json changes
+VERSION = 6          # raise it when the file, router.json or routing_check.json changes
+CHECK_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "routing_check.json")
 SMALL = "small_talk"
 SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
 SMALL_VERSION = 2
@@ -276,6 +277,12 @@ def install():
     weight_index.ensure_router_index()
     with open(ROUTER_FILE, encoding="utf-8") as f:
         routes = json.load(f)
+    with open(CHECK_FILE, encoding="utf-8") as f:
+        more = json.load(f)
+    for i, qs in more["questions"].items():         # everyday wordings. The word rules were made with them, so they are lessons, not a test for the router
+        if i not in more["topics"]:
+            known = set(" ".join(sorted(words(q))) for q in routes.get(i, []))
+            routes[i] = routes.get(i, []) + [q for q in qs if q not in more["also_right"] and " ".join(sorted(words(q))) not in known]
     old = [r for r in weight_index.load_examples("router", excluded=True) if r.get("source") != SOURCE]
     taken = set(" ".join(sorted(words(r.get("prompt")))) for r in old if r.get("corrected"))
     weight_index.rewrite_examples("router", old + [
