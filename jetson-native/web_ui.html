@@ -723,14 +723,14 @@ body.help-open .wrap { display: none; }
         <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
       </div>
 </div></details>
-<details class="fold" id="cloudPanel" style="display:none;" ontoggle="cloudLoad()"><summary><strong>Train in the cloud</strong><button type="button" class="q" aria-label="What is this?" data-h="A free GPU at Kaggle trains one of his skills, in your own account. Only the skill you pick is sent: its lessons, with what you said to him in them. Lessons with pictures stay here. He deletes the lessons at Kaggle when he has the weights. Then he tests them on lessons that were never sent, and uses them only if he is better with them.">?</button><span class="sum" id="cloudSum"></span></summary><div class="in">
-<form id="cloudKeyForm" style="display:none;" onsubmit="cloudKey(); return false;">
-<div class="small">He needs a key for your Kaggle account. Make one on <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener noreferrer" style="color:#8ab4f8;">Kaggle’s settings page</a> with Generate New Token, and paste it here. It stays on him, in a file only he can read.</div>
-<div class="row" style="margin:6px 0 0;"><input id="cloudKeyIn" type="password" autocomplete="off" aria-label="Kaggle key" placeholder="Paste the Kaggle key" style="flex:1; min-width:120px;"><button type="submit" class="mini" id="cloudKeyGo">Save</button></div>
-</form>
-<div class="small" id="cloudNote" role="status"></div>
-<div id="cloudBox"></div>
-<div class="small" id="cloudWho" style="display:none; margin-top:8px;"><span id="cloudWhoText"></span> <button type="button" class="mini" onclick="cloudKeyAgain()">Change key</button> <button type="button" class="mini bad" onclick="if (confirm('Forget the Kaggle key?')) cloudAct({do: 'forget_key'})">Forget key</button></div>
+<details class="fold" id="pcPanel" ontoggle="pcLoad()"><summary><strong>Train on your PCs</strong><button type="button" class="q" aria-label="What is this?" data-h="Your Windows PCs train his skills while they are on, so that he is free for driving, his map and talking. They ask him at home, and nothing goes to the internet. Lessons with pictures stay with him. He tests what comes back on lessons that were never sent, and uses it only if he is better with it.">?</button><span class="sum" id="pcSum"></span></summary><div class="in">
+<div class="small" id="pcNote" role="status"></div>
+<div id="pcBox"></div>
+<div class="row" style="margin:8px 0 0; flex-wrap:wrap;"><button type="button" class="mini" id="pcAdd" onclick="pcProgram()">Add a PC</button><span class="small" id="pcHow" style="flex:1; min-width:200px;">Open this page on the PC itself and press it there. Then open the downloaded file &ldquo;Twisty trainer&rdquo;. If Windows warns, choose More info, Run anyway. It works only for that one PC.</span></div>
+<div id="pcMore" style="display:none; margin-top:8px;">
+<label class="small"><input type="checkbox" id="pcSelf" onchange="pcAct({do: 'by_himself', on: this.checked})"> He picks skills with new lessons by himself</label>
+<form class="row small" style="margin:6px 0 0; flex-wrap:wrap;" onsubmit="pcAct({do: 'rest', hours: document.getElementById('pcRest').value}); return false;"><label for="pcRest">He trains by himself again after</label> <input id="pcRest" type="number" min="0" max="720" step="1" style="width:70px;"> hours without a PC (0: he always does) <button type="submit" class="mini">Save</button></form>
+</div>
 </div></details>
 <details class="fold" id="methodPanel"><summary><strong>Better ways to train him</strong><button type="button" class="q" aria-label="What is this?" data-h="He learns the same lessons in two or three ways, with the same amount of computing. The way that does best on lessons he has not seen wins. After at least 3 trials a clear winner is used for his real training. If he then does worse in the exam, it is undone. No API is used.">?</button><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:6px 0 0 0; flex-wrap:wrap;"><button class="mini" id="methodBtn" onclick="methodAct({do: 'start'})">Compare now</button>
@@ -3695,63 +3695,72 @@ function expertLoad() {
 }
 setInterval(expertLoad, 7000);
 
-// ---- Training on a GPU at Kaggle (cloud_train.py)
-var cloudSig = '', cloudNewKey = false;
-function cloudAct(o) {
-  return postJSON('/api/train/cloud', o).then(function(r) { cloudSig = ''; cloudShow(r); return r; }).catch(function() { document.getElementById('cloudNote').innerText = 'Not done: he does not answer.'; });
+// ---- Training on the PCs of his owner (pc_train.py)
+var pcSig = '';
+function pcAct(o) {
+  return postJSON('/api/train/pc', o).then(function(r) { pcSig = ''; pcShow(r); return r; }).catch(function() { document.getElementById('pcNote').innerText = 'Not done: he does not answer.'; });
 }
-function cloudKeyAgain() {
-  cloudNewKey = true;
-  document.getElementById('cloudKeyForm').style.display = '';
-  document.getElementById('cloudKeyIn').focus();
-}
-function cloudKey() {
-  var i = document.getElementById('cloudKeyIn'), go = document.getElementById('cloudKeyGo');
-  if (!i.value.trim()) return;
+function pcProgram() {
+  var go = document.getElementById('pcAdd'), note = document.getElementById('pcNote');
   go.disabled = true;
-  document.getElementById('cloudNote').innerText = 'Asking Kaggle...';
-  cloudAct({do: 'key', key: i.value.trim()}).then(function(r) { go.disabled = false; if (r && r.ok) { i.value = ''; cloudNewKey = false; cloudSig = ''; cloudShow(r); } });
+  fetch('/api/pc/program', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then(function(r) {
+    if (!r.ok) return r.json().then(function(e) { throw new Error(e.error); });
+    return r.blob().then(function(b) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(b); a.download = 'Twisty trainer.cmd';
+      document.body.appendChild(a); a.click(); a.remove();
+      note.innerText = 'Downloaded. Open the file on this PC. It shows up here when it is ready, after a few minutes.';
+    });
+  }).catch(function(e) { note.innerText = e.message || 'He does not answer.'; }).then(function() { go.disabled = false; });
 }
-function cloudTrain(e) {
-  if (confirm('Send ' + e.sends + ' lessons of \u201c' + e.name + '\u201d to your Kaggle account? They can contain things that you or others said to him. He keeps ' + (e.lessons - e.sends) + ' back to test the result with.' + (e.pictures ? ' The ' + e.pictures + ' with pictures stay here.' : ''))) cloudAct({do: 'train', id: e.id});
+function pcLeft(s) { return s == null ? '' : s < 90 ? ', about a minute left' : ', about ' + Math.round(s / 60) + ' minutes left'; }
+function pcButton(text, label, f, bad) {
+  var b = document.createElement('button');
+  b.type = 'button'; b.className = 'mini' + (bad ? ' bad' : ''); b.innerText = text; b.setAttribute('aria-label', label); b.style.marginRight = '6px';
+  b.onclick = f;
+  return b;
 }
-function cloudShow(r) {
-  var sig = JSON.stringify(r), box = document.getElementById('cloudBox'), run = r.run;
-  if (sig === cloudSig) return;
-  cloudSig = sig;
-  document.getElementById('cloudKeyForm').style.display = r.account && !cloudNewKey ? 'none' : '';
-  document.getElementById('cloudWho').style.display = r.account ? '' : 'none';
-  document.getElementById('cloudWhoText').innerText = 'Kaggle account ' + r.account + (r.hours ? ', ' + r.hours.left + ' of ' + r.hours.of + ' GPU hours left this week when he last asked' : '') + '.';
-  document.getElementById('cloudNote').innerText = r.error || '';
-  sum('cloudSum', r.busy ? run.name : '');
+function pcShow(r) {
+  var sig = JSON.stringify(r), box = document.getElementById('pcBox');
+  if (sig === pcSig) return;
+  pcSig = sig;
+  if (r.error) document.getElementById('pcNote').innerText = r.error;
+  document.getElementById('pcMore').style.display = r.pcs.length ? '' : 'none';
+  document.getElementById('pcSelf').checked = r.by_himself;
+  if (document.activeElement !== document.getElementById('pcRest')) document.getElementById('pcRest').value = r.rest_h;
+  var work = r.runs.filter(function(e) { return e.state === 'training'; });
+  sum('pcSum', work.length ? work.length + ' training' : r.pcs.filter(function(p) { return p.on; }).length ? 'on' : r.pcs.length ? 'off' : '');
   box.innerHTML = '';
-  if (run) {
-    var d = examBox(run.name, '', run.said + (run.trouble ? ' ' + run.trouble : ''));
-    if (r.busy) {
-      var s = document.createElement('button');
-      s.type = 'button'; s.className = 'mini bad'; s.innerText = 'Stop';
-      s.onclick = function() { if (confirm('Stop this training? His old weights stay.')) cloudAct({do: 'stop'}); };
-      d.appendChild(s);
-    }
+  r.pcs.forEach(function(p) {
+    var has = work.filter(function(e) { return e.pc_name === p.name; })[0];
+    var d = examBox(p.name, '', (p.gpu || 'Processor only') + '. ' + (!p.allowed ? 'Switched off for training.' : !p.on ? 'It is off or away.' : p.note || (has ? 'Training ' + has.name + '.' : 'Ready.')) + (p.old ? ' Its program is older than his: add it again.' : ''));
+    d.appendChild(pcButton(p.allowed ? 'Switch off' : 'Switch on', (p.allowed ? 'Switch off ' : 'Switch on ') + p.name, function() { pcAct({do: 'allow', pc: p.id, on: !p.allowed}); }));
+    d.appendChild(pcButton('Remove', 'Remove ' + p.name, function() { if (confirm('Remove ' + p.name + '? It gets no more lessons. On the PC itself, use \u201cRemove Twisty trainer\u201d in the Start menu.')) pcAct({do: 'forget_pc', pc: p.id}); }, true));
     box.appendChild(d);
-  }
-  if (!r.account || r.busy) return;
+  });
+  r.runs.forEach(function(e) {
+    var d = examBox(e.name, e.progress != null ? Math.round(100 * e.progress) + '%' : '', ''), s = document.createElement('div');
+    s.className = 'small';
+    s.innerText = e.said + (e.state === 'training' && e.phase && e.phase !== 'training' ? ' It is getting ready.' : pcLeft(e.left).replace(', a', ' A') + (e.left == null ? '' : '.')) + (e.trouble ? ' ' + e.trouble : '');
+    d.appendChild(s);
+    d.appendChild(pcButton('Stop', 'Stop training ' + e.name, function() { if (confirm('Stop this training? His old weights stay.')) pcAct({do: 'stop', id: e.id}); }, true));
+    box.appendChild(d);
+  });
+  if (!r.pcs.length) return;
+  if (r.past.length) box.appendChild(examBox('Last: ' + r.past[0].name, '', r.past[0].said));
   if (r.counting) { box.appendChild(examBox('His skills', '', 'He is counting his lessons...')); return; }
   r.skills.forEach(function(e) {
-    var d = examBox(e.name, '', e.ready ? e.lessons + ' lessons' + (e.pictures ? ', and ' + e.pictures + ' with pictures that stay here' : '') + '.' : e.why), b = document.createElement('button');
-    if (e.ready) {
-      b.type = 'button'; b.className = 'mini'; b.innerText = 'Train in the cloud'; b.setAttribute('aria-label', 'Train ' + e.name + ' in the cloud');
-      b.onclick = function() { cloudTrain(e); };
-      d.appendChild(b);
-    }
+    if (e.busy) return;
+    var d = examBox(e.name, '', e.ready ? e.lessons + ' lessons' + (e.pictures ? ', and ' + e.pictures + ' with pictures that stay with him' : '') + '.' : e.why);
+    if (e.ready) d.appendChild(pcButton('Train', 'Train ' + e.name + ' on a PC', function() { pcAct({do: 'train', id: e.id}); }));
     box.appendChild(d);
   });
 }
-function cloudLoad() {
-  if (agentStopped || !trainingShown() || !document.getElementById('cloudPanel').open) return;
-  postJSON('/api/train/cloud', {do: 'state'}).then(function(r) { if (!document.getElementById('cloudKeyGo').disabled) cloudShow(r); }).catch(function() {});
+function pcLoad() {
+  if (agentStopped || !trainingShown() || !document.getElementById('pcPanel').open) return;
+  postJSON('/api/train/pc', {do: 'state'}).then(pcShow).catch(function() {});
 }
-setInterval(cloudLoad, 7000);
+setInterval(pcLoad, 5000);
 
 // ---- Which way of training works best (methods.py)
 var methodSig = '';

@@ -55,7 +55,6 @@ import lookups
 import people_track
 import stitch
 import chat_turns
-import cloud_train
 import conversation_store
 import creep
 import camera_set
@@ -83,6 +82,7 @@ import music
 import music_find
 import not_yet
 import performance
+import pc_train
 import practice
 import study_log
 import terminal
@@ -615,6 +615,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/_robolink/"):
             robolink.answer(self)
             return
+        if path == "/api/pc/talk":          # the PC that trains for him, see pc_train.py
+            self._pc_talk()
+            return
         data = _json_body(self)
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
         if path.startswith("/api/robot/"):
@@ -821,9 +824,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
-        if path == "/api/train/cloud":          # also to look, because Robolink's way in only asks with POST
+        if path == "/api/train/pc":          # also to look, because Robolink's way in only asks with POST
             ok = "application/json" in (self.headers.get("Content-Type") or "")
-            self._json(cloud_train.act(data) if ok else {"ok": False, "error": "JSON only"})
+            self._json(pc_train.act(data) if ok else {"ok": False, "error": "JSON only"})
+            return
+        if path == "/api/pc/program":
+            self._pc_program()
             return
         if path == "/api/train/experts" and data.get("do") in ("add", "teach", "look"):
             self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
@@ -885,6 +891,40 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "deleted": item_id, "count": review_queue.count()})
             return
         self._json({"error": "not found"}, 404)
+
+    def _pc_talk(self):
+        self.close_connection = True        # what is left of a refused one is not read
+        try:
+            if self.headers.get(robolink.THROUGH) or os.environ.get("AGENT_SIM_FROM"):
+                raise pc_train.Denied()
+            out, signed = pc_train.talk(self.headers.get("X-Pc"), self.headers.get("X-Number"), self.headers.get("X-Sign"), int(self.headers.get("Content-Length") or 0), self.rfile.read)
+        except (pc_train.Denied, ValueError, TypeError, AttributeError):
+            self._json({"ok": False}, 403)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("X-Sign", signed)
+        self.end_headers()
+        self.wfile.write(out)
+
+    def _pc_program(self):
+        """The file for his owner's PC. It has the key in it, so it is given out at home only."""
+        if "application/json" not in (self.headers.get("Content-Type") or "") or self.headers.get(robolink.THROUGH) or os.environ.get("AGENT_SIM_FROM"):
+            self._json({"ok": False, "error": "This only works on his own page, on the network at home."}, 403)
+            return
+        try:
+            body = pc_train.program(self.headers.get("Host"))
+        except pc_train.Problem as e:
+            self._json({"ok": False, "error": str(e)}, 409)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", 'attachment; filename="Twisty trainer.cmd"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _song(self):
         """A file for his music. Another web site open in the same browser can't send this header."""
@@ -4088,7 +4128,7 @@ def main():
     except Exception as e:
         print("[idle] could not undo untested training: %s" % e)
     try:
-        cloud_train.start()
+        pc_train.start()
     except Exception as e:
         print("[cloud] %s" % e)
     start_perception_loop()
