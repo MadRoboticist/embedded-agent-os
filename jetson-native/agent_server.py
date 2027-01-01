@@ -58,6 +58,7 @@ import chat_turns
 import conversation_store
 import creep
 import camera_set
+import camera_stream
 import exam
 import experts
 import guest_chat
@@ -1357,32 +1358,10 @@ class Handler(BaseHTTPRequestHandler):
         schedule_exit(SERVER)
 
     def _stream(self, extra=None):
-        self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        try:
-            while not SHUTTING_DOWN.is_set():
-                if extra:
-                    cam = getattr(VISION, extra, None)
-                    jpg = cam.jpeg(640, 70, names=True) if cam else None
-                    if jpg is None:         # the page goes back to the main one
-                        return
-                else:
-                    jpg = VISION.get_latest_jpeg() if VISION else None
-                if jpg is None and VISION is not None:
-                    jpg = VISION.placeholder_jpeg()
-                if jpg:
-                    self.wfile.write(b"--frame\r\n")
-                    self.wfile.write(b"Content-Type: image/jpeg\r\n")
-                    self.wfile.write(("Content-Length: %d\r\n\r\n" % len(jpg)).encode("ascii"))
-                    self.wfile.write(jpg)
-                    self.wfile.write(b"\r\n")
-                    self.wfile.flush()
-                time.sleep(0.08)
-        except (BrokenPipeError, ConnectionResetError, socket.error):
-            return
+        # Each new picture is encoded once and shared by every page; a page gets it when it is new, and a slow page
+        # skips to the newest instead of collecting old ones. See camera_stream.py.
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        camera_stream.serve(self, VISION, query, SHUTTING_DOWN)
 
     def _chat(self, data):
         note_activity()
