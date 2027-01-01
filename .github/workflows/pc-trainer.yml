@@ -3,6 +3,9 @@ name: PC trainer on Windows
 on:
   push:
     paths: ["jetson-native/pc/**", "jetson-native/pc_train.py", "jetson-native/test_pc_windows.py", ".github/workflows/pc-trainer.yml"]
+concurrency:
+  group: pc-trainer-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

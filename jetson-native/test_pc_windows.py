@@ -97,9 +97,17 @@ with open(FILE, "wb") as f:
     f.write(text.replace("\n", "\r\n").encode("utf-8"))
 
 began = time.time()
-done = subprocess.run(["cmd", "/c", FILE], env=dict(os.environ, TWISTY_QUIET="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1500)
-print(done.stdout.decode("utf-8", "replace"), "%d s" % (time.time() - began), flush=True)
-check("it installs", b"Done. It runs" in done.stdout)
+OUT = os.path.join(TMP, "out.txt")           # a file, because what it starts in the background would keep a pipe open
+with open(OUT, "wb") as f:
+    child = subprocess.Popen(["cmd", "/c", FILE], env=dict(os.environ, TWISTY_QUIET="1"), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+over = until(lambda: child.poll() is not None, 900)
+said = open(OUT, "rb").read()
+print(said.decode("utf-8", "replace"), "%d s" % (time.time() - began), flush=True)
+if not over:
+    print(subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'uv|python|powershell|cmd' } | Format-List Name, CommandLine"], stdout=subprocess.PIPE).stdout.decode("utf-8", "replace")[:6000], flush=True)
+check("it installs", over and b"Done. It runs" in said)
+if not over:
+    os._exit(1)
 check("its program says hello", until(lambda: STATE["hello"], 120) and STATE["hello"]["version"] == "test" and not STATE["bad"], STATE["hello"])
 STATE["job"] = True
 check("it trains and brings the weights", until(lambda: STATE["result"], 300) and STATE["result"]["ok"] and STATE["blob"][:4] == b"GGUF", STATE["result"])
