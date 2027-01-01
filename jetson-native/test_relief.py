@@ -244,7 +244,21 @@ if __name__ == "__main__":
     r3.at = -99.0
     r3.step(new, lambda: False)
     check("a broken file: from the photos again", len(made) > 1 and r3.files.get("whole"), made)
+    shown_, tries = r3.files["whole"], []
+    relief.apart = lambda *k: tries.append(r3.state(new)["busy"])            # takes too long, or its process dies
+    new.views[0].pose = stitch.add(new.views[0].pose, (0.3, 0.0, 0.0))
+    new.version += 1
+    for _ in range(3):
+        r3.state(new)
+        r3.step(new, lambda: False)
+        r3.at = min(r3.at, time.monotonic() - 5) if not tries else r3.at
+    check("if it goes wrong, what was there stays, and it waits before the next try", r3.files.get("whole") == shown_ and len(tries) == 1 and r3.at > time.monotonic() + 30, (len(tries), r3.at - time.monotonic()))
+    check("the page hears that the walls are being drawn, and when that is over", tries[:1] == [len(new.views)] and r3.state(new)["busy"] == 0, tries)
     relief.apart = was
+    r3.at = -99.0
+    r3.state(new)
+    r3.step(new, lambda: False)
+    check("the next try shows the new ones", r3.files["whole"] != shown_)
     r.asked = -1e9
     again.version += 1
     check("nor while nobody looks", not r.step(again, lambda: False))

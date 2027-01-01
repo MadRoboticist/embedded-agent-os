@@ -50,12 +50,13 @@ FRESH = 12                      # photos that are shown before they are fitted i
 TILE_W, TILE_H, SHEET = 256, 192, 2048
 SHOWN_W, SHOWN_H = 340, 255     # so large a photo is on the sheet
 CELL = 0.06                     # of the plan of where something stands
-LEVELS = tuple(0.15 * k for k in range(1, 12))      # heights at which it is asked whether something stands there
+LEVELS = tuple(0.2 + 0.25 * k for k in range(7))      # heights at which it is asked whether something stands there
 WALL_STEP, HIGH_STEP = 0.06, 0.1        # a bit of wall
 STEEP, DOUBT = 1.0, 0.05         # how much a vote counts against the length of a wall, and how much it takes to call a place free
 START_M = 1.0                   # a camera doesn't see the floor closer than this
 ALIKE = 0.7                     # how much it counts that the bits beside it show the same photo
 WORTH = 0.001                   # of all walls: how much better they must look for one more photo
+LONGEST_S, AGAIN_S = 1800.0, 60.0      # a TX1 that also trains needs minutes for 300 photos
 ALONE = 0.1                     # square metres: what stands by itself and is smaller is not drawn
 LOOK = "walls 1"                # how surfaces are made. Those that were made in another way are made anew
 
@@ -705,7 +706,7 @@ def _cast(photos, tones):
 
 
 def build(st, stop=lambda: False, only=None, beside=(), known=None):
-    """All surfaces of a map, or only those of some views, with others beside them to compare with. known: [(x, y)] of walls that are shown already: {"tones": {view: (b, g, r)}, "wrong": {view: what in its picture another one denies}, "mesh": bytes, "sheet": JPEG, "corners": how many} or None if there is none or it was stopped.
+    """All surfaces of a map, or only those of some views, with others beside them to compare with. known: [(x, y)] of walls that are shown already: {"tones": {view: (b, g, r)}, "wrong": {view: what in its picture another one denies}, "mesh": bytes, "sheet": JPEG, "corners": how many}, empty if there is none, or None if it was stopped.
     mesh: number of corners, number of triangles (uint32); corners x, y, z in cm and place in the sheet in 1/16384 (int16 x 5, then one of padding if odd); triangles (uint32 x 3)."""
     unplaced = st.unplaced() if hasattr(st, "unplaced") else ()
     with st.lock:
@@ -724,7 +725,7 @@ def build(st, stop=lambda: False, only=None, beside=(), known=None):
         photos.append(img)
         of.append(v)
     if not pieces:
-        return None
+        return {}
     pos = np.array([p.pose for p in pieces])
     near = []
     for b in range(len(pieces)):
@@ -1047,9 +1048,9 @@ def _photos(points, quads, pieces, sure, most, only, stop):
 
 
 def apart(st, stop, only=None, beside=(), known=None):
-    """build(), in the other process."""
+    """build(), in the other process. None: it was stopped or went wrong. Empty: there is nothing to show."""
     pack = Pack(st, only, beside)
-    return APART.call(("build", pack, _never, only, beside, known), stop) if pack.views else None
+    return APART.call(("build", pack, _never, only, beside, known), stop, LONGEST_S) if pack.views else {}
 
 
 def _never():
@@ -1069,13 +1070,14 @@ class Relief(object):
         self.inside, self.shown, self.made = set(), set(), None  # views in the whole, and in the fresh part; what the whole was made of
         self.mark = None                                        # the same as a number that also holds after a restart, see _mark()
         self.asked, self.at = 0.0, 0.0
+        self.busy = 0                                           # so many photos are being made into the whole just now
 
     def state(self, st):
         """For the page. Asking keeps it up to date."""
         self.asked = time.monotonic()
         todo = sum(1 for v in list(st.views) if v.deep is None and v.jpeg)
         mine = self.key is st.key
-        return {"v": self.versions.get("whole") if mine else None, "fresh": self.versions.get("fresh") if mine else None, "todo": todo, "note": NET.note}
+        return {"v": self.versions.get("whole") if mine else None, "fresh": self.versions.get("fresh") if mine else None, "todo": todo, "note": NET.note, "busy": self.busy if mine else 0}
 
     def _put(self, name, got):
         with self.lock:
@@ -1157,7 +1159,8 @@ class Relief(object):
                 np.frombuffer(whole, "<i2", struct.unpack("<I", whole[:4])[0] * 5, 8).reshape(-1, 5)[:, :2] // 20, axis=0) * 0.2 + 0.1)
             if got is None and stop():
                 return True
-            self._put("fresh", got)
+            if got is not None:
+                self._put("fresh", got)
             self.shown = fresh
             return True
         if todo:
@@ -1179,10 +1182,18 @@ class Relief(object):
         if not fresh and self._as_made(mark):     # only something about the floor has changed, or he was off meanwhile
             self.made = now
             return False
-        got = apart(st, stop)
+        self.busy, begun = sum(1 for v in views if v.deep is not None), time.monotonic()
+        try:
+            got = apart(st, stop)
+        finally:
+            self.busy = 0
         self.at = time.monotonic()
-        if got is None and stop():
+        if got is None:
+            if not stop():                      # it went wrong. What is there is better than nothing, and it is tried again
+                print("[relief] the walls could not be drawn after %.0f s, trying again in a minute" % (self.at - begun))
+                self.at += AGAIN_S
             return True
+        print("[relief] the walls of %d photos took %.0f s" % (len(views), self.at - begun))
         if got:
             st.set_seen(got["tones"], got["wrong"])
         self._put("whole", got)

@@ -6925,7 +6925,7 @@ function senseUpdate(st) {
   if (!simGl.sense) simGl.sense = senseStart();
   var o = simGl.sense, now = Date.now(), s = st.stitch;
   if (!s) return;
-  var r = s.relief, grow = !r ? '' : r.note || (r.todo ? 'Working out what stands where in ' + r.todo + (r.todo === 1 ? ' new photo.' : ' new photos.') : '');
+  var r = s.relief, grow = !r ? '' : r.note || (r.todo ? 'Working out what stands where in ' + r.todo + (r.todo === 1 ? ' new photo.' : ' new photos.') : r.busy ? 'Redrawing the walls from ' + r.busy + ' photos. This takes some minutes.' : '');
   if (document.getElementById('mapGrow').innerText !== grow) document.getElementById('mapGrow').innerText = grow;
   if (mapLayer('floor') && s.floor && o.v.floor !== s.floor.v && now - (o.v.floorAt || 0) > 700) {
     var f = s.floor;
