@@ -1046,6 +1046,8 @@ body.help-open .wrap { display: none; }
 <div id="driveRows"></div>
 <button class="mini" id="memLook" onclick="memLoad()">Look</button>
       <div class="small" id="memSum">Shows which programs take up memory and which of them he doesn't need.</div>
+      <div class="subhead">Switch off</div>
+      <div class="small">A tick switches a program off, to save memory. Without a tick it may run. A change takes a restart of the TX1.</div>
       <div id="memItems"></div>
       <div class="row" id="memDo" style="display:none; margin:8px 0; flex-wrap:wrap;"><button class="mini" id="memBtn" onclick="memApply()">Apply and restart TX1</button><span class="small">Ticked programs are off from then on. Untick one to get it back.</span></div>
       <div id="memRest"></div>
@@ -2634,7 +2636,10 @@ function memLoad() {
       tick.type = 'checkbox'; tick.value = i.id; tick.style.cssText = 'flex:none; width:18px; height:18px; margin:2px 0 0;';
       tick.checked = i.want || i.off; tick.disabled = !!i.blocked && !i.off && !i.want;
       tick.onchange = memChanged;
-      head.innerText = i.name + ': ' + (i.off && !i.kb ? 'off' + (i.was ? ', used ' + memSize(i.was) : '') : memSize(i.kb)) + (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
+      var runs = i.kb >= 1024;             // what is left of the desktop can be a helper of less than that
+      head.innerText = i.name + ': ' + (i.off ? runs ? 'switched off, but still running, ' + memSize(i.kb) : 'off now' + (i.was ? ', saves ' + memSize(i.was) : '') : runs ? 'running, ' + memSize(i.kb) : 'not running now') +
+        (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
+      tick.title = 'Ticked: switched off';
       small.className = 'small';
       small.innerText = i.what + ' Without it: ' + i.loses + (i.programs.length ? ' Programs: ' + i.programs.join(', ') + '.' : '') + (i.blocked && !i.off ? ' Can\'t be switched off now: ' + i.blocked : '');
       text.style.cssText = 'min-width:0; overflow-wrap:anywhere;';

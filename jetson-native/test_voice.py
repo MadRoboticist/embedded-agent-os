@@ -255,8 +255,25 @@ v.say("Six.")
 check("a busy speaker is told, and who has it", wait(lambda: "Another program" in v.note and "mpv" in v.note), v.note)
 voice.holder, n = (lambda d: (78, "pulseaudio")), len(Player.all)
 v.say("Six and a half.")
-check("the desktop is asked once to let go of it", wait(lambda: "Turn off Desktop" in v.note) and asked == [1] and len(Player.all) > n + 1, (v.note, asked, len(Player.all) - n))
+check("the desktop is asked once to let go of it", wait(lambda: "PulseAudio" in v.note) and asked == [1] and len(Player.all) > n, (v.note, asked, len(Player.all) - n))
 voice.BUSY_S = 8.0
+
+# Somebody talks to him while he waits for the speaker: that is not his own voice, and his answer still comes
+Player.code, Player.why = 0, b""
+free, told, opened, opens = time.monotonic() + 2.6, [], [], voice.open_up
+voice.holder, voice.open_up, ends = (lambda d: (78, "pulseaudio") if time.monotonic() < free else None), opened.append, voice.end_desktop_sound
+voice.end_desktop_sound, asked[:] = lambda who: told.append(who), []
+n, began = len(Player.all), time.monotonic()
+time.sleep(voice.TAIL_S)
+v.say("Six and five eighths.")
+time.sleep(1.2)
+check("while something else has the speaker he takes nothing he hears for himself", not v.busy() and not v.speaking() and not v.spoke_at(time.monotonic() - 0.1) and len(Player.all) == n)
+check("he speaks when it is free", wait(lambda: len(Player.all) == n + 1, 4) and time.monotonic() >= free, len(Player.all) - n)
+check("PulseAudio was asked, then ended, and the speaker unmuted", asked == [1] and len(told) <= 1 and len(opened) == 1, (asked, told, opened))
+wait(lambda: not v.busy())
+voice.open_up, voice.end_desktop_sound = opens, ends
+Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
+voice.holder = lambda d: None
 
 
 def lets_go():
@@ -264,8 +281,10 @@ def lets_go():
 
 
 voice.free_desktop = lets_go
+voice.holder = lambda d: (78, "pulseaudio") if Player.code else None
+n = len(Player.all)
 v.say("Six and three quarters.")
-check("when it does he says it after all", wait(lambda: v.note == "" and not v.busy()), v.note)
+check("when it does he says it after all", wait(lambda: len(Player.all) > n and v.note == "" and not v.busy()), v.note)
 Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
 play, rates = v._player, []
 
