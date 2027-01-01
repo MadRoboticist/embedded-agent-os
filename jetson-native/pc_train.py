@@ -457,33 +457,24 @@ def _plain(text):
 
 
 def fixed():
-    """The questions that come with him to test which skill he picks, for the skills he has. He is never trained on them."""
+    """The questions of his exam about which skill he picks, for the skills he has. He is never trained on them."""
     with open(exam.QUESTIONS, encoding="utf-8") as f:
-        rows = [(q, i, []) for q, i in json.load(f)["choosing"]]
-    with open(os.path.join(os.path.dirname(exam.QUESTIONS), "routing_check.json"), encoding="utf-8") as f:
-        got = json.load(f)
-    rows += [(q, i, got["also_right"].get(q, [])) for i, qs in got["questions"].items() for q in qs]
+        rows = json.load(f)["choosing"]
     there, seen, out = dict((e["id"], e) for e in weight_index.list_indices() if agent_router.can_answer(e)), set(), []
-    for q, i, also in rows:
+    for q, i in rows:
         if i in there and _plain(q) not in seen:
             seen.add(_plain(q))
             sees = i == "vision_overlay" or "camera" in (there[i].get("tools") or []) and i != "robot_control"
-            out.append({"prompt": q, "reply": json.dumps({"index": i, "use_vision": sees}), "target_index": i, "also": also})
+            out.append({"prompt": q, "reply": json.dumps({"index": i, "use_vision": sees}), "target_index": i})
     return out
 
 
 def _split_router():
-    """Lessons of every skill for the test, and none to send that is one of the fixed questions."""
-    asked, groups = set(_plain(p["prompt"]) for p in fixed()), {}
+    """What he keeps aside for his own tests is never sent. The new router is tested on that, first on what is really put to it."""
+    asked = set(_plain(p["prompt"]) for p in fixed())
     got = [p for p in experts._lessons("router") if _plain(p["prompt"]) not in asked]
-    for p in sorted(got, key=lambda p: (not experts.is_aside(p), _order(p))):
-        groups.setdefault(p["target_index"], []).append(p)
-    tests, turn = [], 0
-    while len(tests) < min(2 * TESTS, len(got) // 8) and turn < len(got):
-        tests += [g[turn] for g in groups.values() if turn < len(g) // 4]       # most of each skill is left to learn from
-        turn += 1
-    tests = tests[:2 * TESTS]
-    out = set(_plain(p["prompt"]) for p in tests)
+    tests = experts.router_tests(got, 2 * experts.TESTS)
+    out = set(_plain(p["prompt"]) for p in got if experts.is_aside(p)) if tests else ()
     return [p for p in got if _plain(p["prompt"]) not in out], tests, 0
 
 
@@ -689,9 +680,11 @@ def pack(index_id, run_id, learn, job=None, tests=()):
     rank = max(lora_trainer.DEFAULTS["rank"], experts.room(index_id))
     for s in by:
         s.pop("about", None)
-    return {"id": run_id, "base": _base(), "eyes": _base("eyes", lora_trainer.mmproj_path()) if any(p["photo"] for p in pictures) else None, "pictures": pictures, "samples": by[n:], "watch": by[:n], "rank": rank, "alpha": float(rank), "layers": max(0, lora_trainer._env_int("AGENT_LORA_LAYERS", 8)),
-            "targets": ["q", "k", "v", "o"], "lr": 5e-4, "batch": 8, "passes": 60, "patience": 4, "enough": 0.005 if index_id == "router" else experts.ENOUGH,        # most of its answer is the same for every skill
-             "seconds": SECONDS, "seed": int(run_id[:8], 16)}
+    # The router learns only a name, and was best after three quick passes. The best pass counts, so more of them do no harm
+    how = {"lr": experts.ROUTER_LR, "batch": 4, "passes": 10, "patience": 3} if index_id == "router" else {"lr": 5e-4, "batch": 8, "passes": 60, "patience": 4}
+    return dict(how, **{"id": run_id, "base": _base(), "eyes": _base("eyes", lora_trainer.mmproj_path()) if any(p["photo"] for p in pictures) else None, "pictures": pictures, "samples": by[n:], "watch": by[:n], "rank": rank, "alpha": float(rank), "layers": max(0, lora_trainer._env_int("AGENT_LORA_LAYERS", 8)),
+            "targets": ["q", "k", "v", "o"], "enough": experts.ENOUGH,
+             "seconds": SECONDS, "seed": int(run_id[:8], 16)})
 
 
 def send(index_id, himself=False):
@@ -863,7 +856,7 @@ def _ends(p, right):
         got = agent_router.routed(text, p["reply"])
     else:
         return False
-    return agent_router.decide(text, got)["index"] in [p["target_index"]] + (p.get("also") or [])
+    return agent_router.decide(text, got)["index"] == p["target_index"]
 
 
 def judge_router(tests, asked, learned, old, new, proven):
@@ -877,6 +870,8 @@ def judge_router(tests, asked, learned, old, new, proven):
     if not all(v is None or math.isfinite(v) for v in new[0]) or not any(v is not None for v in new[0]):
         return "it gives no usable answers", grade, ""
     n, skills = len(tests) + len(unsure), {}
+    put = [(p, x) for p, x in zip(rows[:n], now) if not agent_router.certain(p["prompt"])]           # router_proven() wants him to be no worse there than the word rules
+    grade["rules"] = [sum(x for _, x in put), sum(experts._rules_right([p for p, _ in put])), len(put)]
     for p, a, b in zip(rows[:n], was, now):
         row = skills.setdefault(p["target_index"], [0, 0])
         row[0] += _ends(p, a if proven else None)
