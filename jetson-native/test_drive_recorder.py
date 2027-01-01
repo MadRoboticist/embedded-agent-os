@@ -73,6 +73,13 @@ stat(source="xbox", x=80)
 check("the Xbox doesn't", not svc.driven_by_page() and svc.others_moving() == "xbox")
 stat(source="joy", y=50)
 check("nor the joystick", not svc.driven_by_page() and svc.others_moving() == "joy")
+check("but training stands back for the joystick", svc.driven_by_person())
+stat(source="xbox", x=80)
+check("and for the Xbox", svc.driven_by_person())
+stat(source="xbox", x=0, y=0)
+check("not while the Xbox stick is at rest", not svc.driven_by_person())
+stat()
+check("nor when nobody drives", not svc.driven_by_person())
 
 # ---- words
 row = lambda **k: dict({"x": 0, "y": 0, "dial": 14, "left": 0, "right": 0}, **k)
