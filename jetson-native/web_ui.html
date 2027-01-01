@@ -409,6 +409,9 @@ body.driving #brakeLamp { left: 126px; }
 #stickRange { padding: 4px 2px; font-size: 13px; width: 116px; margin: 2px 0; }
 @media (orientation: landscape) {
   body.full #phoneTabs { display: none; }
+  /* What he does goes to the top, between the buttons and the small pictures: below it would cover the camera's picture */
+  body.full #mapWay, body.full.driving #mapWay { top: 8px; bottom: auto; left: 212px; right: calc(var(--eyes, 0px) + 16px); }
+  body.full.driving #mapWay { top: 44px; left: 8px; }
   body.driving #view.map #simView, body.driving #view:not(.map) .video-stage { position: absolute; left: 196px; right: 196px; top: 0; bottom: 0; }
   body.driving #view.map .video-stage { left: 204px; width: 18%; }
   body.driving #view:not(.map) .video-stage { display: flex; align-items: center; justify-content: center; }
@@ -7201,6 +7204,7 @@ function simEyesPlace(list, w, h, m, ratio) {
   var box = document.getElementById('simEyes'), sig = [list.join(), w, h, m, ratio].join();
   if (box.getAttribute('data-sig') === sig) return;
   box.setAttribute('data-sig', sig); box.innerHTML = '';
+  box.parentNode.style.setProperty('--eyes', (list.length ? (w + m) / ratio : 0) + 'px');      // what is beside them ends there
   list.forEach(function(k, n) {
     var b = document.createElement('button'), t = document.createElement('span');
     b.type = 'button'; b.title = 'What this camera should see by his map'; t.innerText = EYE_NAMES[k];
