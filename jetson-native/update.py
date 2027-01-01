@@ -20,13 +20,16 @@ Python 3.6 compatible.
 import json
 import os
 import pwd
+import contextlib
 import re
 import shutil
+import signal
 import socketserver
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -82,17 +85,62 @@ def give_back(repo):
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+CHECK_S = 90.0                  # the whole check that the page asks for, waiting for other looks included
+_LIMIT = threading.local()
+
+
+class CheckLate(Exception):
+    pass
+
+
 def git(*args, **kw):
     """(ok, output)"""
     repo = kw.get("repo", REPO)
     who = owner(repo)
     as_owner = ["runuser", "-u", who.pw_name, "--", "env", "HOME=" + who.pw_dir] if who else []
+    cmd = as_owner + ["git", "-C", repo] + list(args)
+    limit, until, shortened = kw.get("timeout", 20), getattr(_LIMIT, "until", None), False
+    if until is not None:
+        left = until - time.monotonic()
+        if left <= 0:
+            raise CheckLate()
+        if left < limit:
+            limit, shortened = left, True
     try:
-        p = subprocess.run(as_owner + ["git", "-C", repo] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, env=ENV, timeout=kw.get("timeout", 20))
-        return p.returncode == 0, p.stdout.decode("utf-8", "replace").strip()
+        if until is None:
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, env=ENV, timeout=limit)
+            return p.returncode == 0, p.stdout.decode("utf-8", "replace").strip()
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, env=ENV, start_new_session=True)
+        try:
+            out, _ = p.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            try:                            # also what git started, such as ssh, which may keep its output open
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                p.kill()
+            p.communicate()
+            raise
+        return p.returncode == 0, out.decode("utf-8", "replace").strip()
     except (OSError, subprocess.TimeoutExpired) as e:
+        if shortened and isinstance(e, subprocess.TimeoutExpired):
+            raise CheckLate()
         return False, "git: %s" % ("no answer from GitHub" if isinstance(e, subprocess.TimeoutExpired) else e)
+
+
+@contextlib.contextmanager
+def fetching():
+    """One fetch at a time. A check from the page waits for it only within its time."""
+    until = getattr(_LIMIT, "until", None)
+    if until is None:
+        _FETCHING.acquire()
+    elif not _FETCHING.acquire(timeout=max(0.0, until - time.monotonic())):
+        raise CheckLate()
+    try:
+        yield
+    finally:
+        _FETCHING.release()
 
 
 START = git("rev-parse", "HEAD")        # the version this process runs, whatever is pulled later
@@ -239,12 +287,16 @@ def newer(repo, fetch):
     """What a pull would bring: {version, branch, changes, error}"""
     out = {"changes": []}
     if fetch:
-        with _FETCHING:
+        with fetching():
             give_back(repo)
             ok, text = git("fetch", "--quiet", timeout=60, repo=repo)
             gone = not ok and "couldn't find remote ref" in text
             listed = (ok or gone) and list_branches(repo)
-            FINISHED[repo] = finished(repo) if ok and listed else {}
+            try:
+                FINISHED[repo] = finished(repo) if ok and listed else {}
+            except CheckLate:
+                FINISHED[repo] = {}     # half a list must never be offered for deleting
+                raise
         if not ok:
             out["error"] = explain(text, repo)
         gone = gone or listed and git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1] not in BRANCHES[repo]
@@ -287,7 +339,32 @@ def finished(repo):
         return {}
     if not here() and not (git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", timeout=180, repo=repo)[0] and here()):
         return {}                       # some are unknown here, so nobody can say what builds on what
-    inside = lambda a, b: git("merge-base", "--is-ancestor", a, b, repo=repo)[0]
+    by_git = lambda a, b: git("merge-base", "--is-ancestor", a, b, repo=repo)[0]
+    # One look at the history instead of starting git for every question: there can be hundreds, and the TX1 is slow to start programs
+    graph_ok, graph = git("rev-list", "--parents", *([main] + sorted(set(heads.values()))), repo=repo)
+    parents, known = {}, {}
+    if graph_ok:
+        for l in graph.splitlines():
+            p = l.split()
+            if p:
+                parents[p[0]] = p[1:]
+
+    def inside(a, b):
+        if a == b:
+            return True
+        if not graph_ok or a not in parents or b not in parents:
+            return by_git(a, b)
+        seen = known.get(b)
+        if seen is None:
+            seen, todo = set([b]), [b]
+            while todo:
+                for p in parents.get(todo.pop(), ()):
+                    if p not in seen:
+                        seen.add(p)
+                        todo.append(p)
+            known[b] = seen
+        return a in seen
+
     ok, line = git("rev-list", "--first-parent", main, repo=repo)
     if not ok:
         return {}
@@ -578,6 +655,77 @@ def status(fetch=False, firmware=None, esp32=None):
                                not why and esp32_outdated(base["changes"]) if k == "esp32" else
                                any(f == "jetson-native/" + n for f in files for n in sources)})
     return out
+
+
+_CHECK_LOCK = threading.Lock()
+_CHECKS = []                    # the last checks from the page, newest last
+_CHECK_N = [0]
+
+
+def check_failed(why):
+    return {"ok": False, "check_error": "Could not check for updates. " + why, "boot": BOOT}
+
+
+def page_check(fetch=False, prepare=None):
+    """A check for the page, within CHECK_S. Always an answer: the updates, or why there is none."""
+    began = time.monotonic()
+    _LIMIT.until = began + CHECK_S
+    try:
+        firmware, esp32 = prepare() if prepare else (None, None)
+        out = status(fetch=fetch, firmware=firmware, esp32=esp32)
+        json.dumps(out, allow_nan=False)
+        if time.monotonic() > _LIMIT.until:
+            raise CheckLate()
+        return out
+    except CheckLate:
+        return check_failed("It took longer than %d seconds, so he stopped. GitHub may be slow or the Wi-Fi weak, or another look at GitHub is still going. Try again in a moment." % CHECK_S)
+    except Exception as e:
+        traceback.print_exc()
+        return check_failed("Something went wrong on the robot (%s: %s). His log has the details." % (e.__class__.__name__, str(e)[:200]))
+    finally:
+        _LIMIT.until = None
+        if fetch:
+            print("[update] %s checking for updates took %.1f s" % (time.strftime("%Y-%m-%d %H:%M:%S"), time.monotonic() - began))
+
+
+def begin_check(fetch=False, prepare=None):
+    """Does the check beside everything else. The page asks check_answer() with short requests, so a slow check doesn't need one long connection."""
+    with _CHECK_LOCK:
+        active = [j for j in _CHECKS if not j["done"].is_set()]
+        for j in active:
+            if time.monotonic() - j["began"] > CHECK_S + 10:
+                return check_failed("The last check is still stuck on the robot. Wait a moment and try again.")
+            if j["fetch"] or not fetch:
+                return {"ok": True, "checking": j["id"], "boot": BOOT}
+        _CHECK_N[0] += 1
+        job = {"id": "%s-%d" % (BOOT, _CHECK_N[0]), "fetch": fetch, "began": time.monotonic(), "done": threading.Event(), "result": None}
+
+        def run():
+            try:
+                job["result"] = page_check(fetch, prepare)
+            finally:
+                job["done"].set()
+        t = threading.Thread(target=run, name="check-updates")
+        t.daemon = True
+        try:
+            t.start()
+        except Exception as e:
+            return check_failed("The robot could not start the check (%s). Try again." % e.__class__.__name__)
+        _CHECKS.append(job)
+        del _CHECKS[:-8]
+        return {"ok": True, "checking": job["id"], "boot": BOOT}
+
+
+def check_answer(i):
+    with _CHECK_LOCK:
+        job = next((j for j in _CHECKS if j["id"] == i), None)
+    if job is None:
+        return check_failed("The robot no longer has this check. He may have restarted. Press Check for updates again.")
+    if job["done"].is_set():
+        return job["result"] or check_failed("The check ended without an answer. Try again.")
+    if time.monotonic() - job["began"] > CHECK_S + 10:
+        return check_failed("It took longer than %d seconds. Try again in a moment." % CHECK_S)
+    return {"ok": True, "checking": i, "boot": BOOT, "seconds": int(time.monotonic() - job["began"])}
 
 
 def request_restart():

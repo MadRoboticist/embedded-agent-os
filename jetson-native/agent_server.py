@@ -401,7 +401,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, img, "image/jpeg")
             return
         if path == "/api/update":
-            self._json(update.status())
+            checking = parse_qs(urlparse(self.path).query).get("check")
+            try:
+                out = update.check_answer(checking[0]) if checking else update.status()
+            except Exception as e:
+                traceback.print_exc()
+                out = update.check_failed("Something went wrong on the robot (%s). His log has the details." % e.__class__.__name__)
+            self._json(out)
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
@@ -1262,10 +1268,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "JSON only"}, 415)
             return
         if data.get("action") in ("check", "look"):        # look: only what is known already, without asking GitHub
-            svc = robot_service.SERVICE
-            now = svc.status() if svc else {}
-            self._json(update.status(fetch=data["action"] == "check", firmware=(now.get("stat") or {}).get("fw"),
-                                     esp32=xbox_link.LINK.firmware(now.get("stat"), now.get("pad"))))
+            def prepare():
+                svc = robot_service.SERVICE
+                now = svc.status() if svc else {}
+                return (now.get("stat") or {}).get("fw"), xbox_link.LINK.firmware(now.get("stat"), now.get("pad"))
+            fetch = data["action"] == "check"
+            try:
+                out = update.begin_check(fetch, prepare) if data.get("later") is True else update.page_check(fetch, prepare)
+            except Exception as e:
+                traceback.print_exc()
+                out = update.check_failed("Something went wrong on the robot (%s). His log has the details." % e.__class__.__name__)
+            self._json(out)
             return
         if data.get("action") == "page":
             self._json(update.update_page(data.get("branch")))
