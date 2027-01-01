@@ -600,7 +600,7 @@ class RobotService(object):
             stop = self._estop_since is not None or self._flag("estop")
             who = None if link or stop else self._blocked(now)
         return ("You are the robot Twisty. What is true at this moment: %s What you can do: drive when told how (\"drive forward for 2 seconds\"), go to a spot that is tapped on "
-                "your map, turn once around to take photos for your map, move your arms. You can't explore by yourself yet. If you don't know something, say so." % (
+                "your map, turn once around to take photos for your map, move your arms. You can't explore by yourself yet. You think on an NVIDIA Jetson TX1 computer inside you, not in a cloud. You have two arms that go up and down, and no hands. If you don't know something, say so." % (
                     link if link else "The E-stop is ON, so you can't move." if stop else "The E-stop is off. " + (who or "You have control of your wheels.")))
 
     def put_right(self, reply):
