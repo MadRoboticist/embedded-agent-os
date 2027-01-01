@@ -52,7 +52,7 @@ BETTER = 0.98                   # his mean loss on the test lessons has to fall 
 DRIVING = drive_recorder.INDEX
 ROWS, MOST_PHOTO = 64, 8 << 20          # of a picture in the model, and bytes
 KIND = "pc_test"
-AWAY = ("packing", "waiting", "training", "testing")
+AWAY = ("packing", "waiting", "training", "paused", "testing")
 _LOCK, _WAKE, _THREAD, _SKILLS = threading.RLock(), threading.Event(), [None], {"mark": None, "rows": None, "busy": False}
 _BIG = threading.Lock()
 _LAST, _SEEN, _NOW = {}, {}, {}         # {pc: its last number}, {pc: when it was last heard of}, {run: how far it is}
@@ -120,7 +120,7 @@ def _set(run_id, **what):
             data["runs"] = [r for r in data["runs"] if r is not run]
             data["past"] = ([dict((k, run.get(k)) for k in ("id", "index", "name", "state", "said", "ended", "pc_name"))] + (data.get("past") or []))[:12]
             _NOW.pop(run_id, None)
-            for name in ("pc_job_%s.json", "pc_tests_%s.json", "pc_new_%s.gguf", "pc_pictures_%s.json"):
+            for name in ("pc_job_%s.json", "pc_tests_%s.json", "pc_new_%s.gguf", "pc_pictures_%s.json", "pc_saved_%s.npz"):
                 try:
                     os.remove(_path(name % run_id))
                 except OSError:
@@ -222,7 +222,7 @@ def _free(pc):
     """It trains no more: what it had goes back into the line."""
     for run in _runs():
         if run.get("state") == "training" and run.get("pc") == pc:
-            _set(run["id"], state="waiting", pc=None, pc_name=None, said="Back in the line: %s stopped with it." % (run.get("pc_name") or "the PC"))
+            _set(run["id"], state="waiting", pc=None, pc_name=None, said="%s stopped with it.%s" % (run.get("pc_name") or "The PC", _goes_on(run)))
 
 
 def _quiet(pc):
@@ -265,7 +265,7 @@ def _look_after():
     for run in _runs():
         if run.get("state") == "training" and _quiet(run.get("pc")) > BACK_S:
             # If it was only away, it may go on with it, unless another one took it. So its name stays
-            _set(run["id"], state="waiting", said="Back in the line: %s went away in the middle of it." % (run.get("pc_name") or "the PC"))
+            _set(run["id"], state="waiting", said="%s went away in the middle of it.%s" % (run.get("pc_name") or "The PC", _goes_on(run)))
 
 
 def sign(key, way, n, body):
@@ -281,7 +281,7 @@ def talk(pc, n, signed, size, read):
     if not key or not re.match(r"[0-9]{1,18}$", n) or not re.match(r"[0-9a-f]{64}$", signed) or not 0 < size <= MOST_FILE + 100000:
         raise Denied()
     big = size > 100000
-    if big and (not any(r.get("pc") == pc for r in _runs()) or not _BIG.acquire(True, 60)):
+    if big and (not any(pc in (r.get("pc"), r.get("had")) for r in _runs()) or not _BIG.acquire(True, 60)):
         raise Denied()
     try:
         body = read(size)
@@ -312,8 +312,15 @@ def _offer(pc):
     line = [r for r in _runs() if r.get("state") == "waiting"]
     if len(idle) > len(line) + sum(r.get("state") == "packing" for r in _runs()):
         _by_himself()
-    for p in idle:                  # an older program can't do pictures
-        run = next((r for r in line if not r.get("pictures") or p.get("version") == version()), None)
+    able = lambda p, r: not r.get("pictures") or p.get("version") == version()          # an older program can't do pictures
+    for p in list(idle):            # what a PC had begun it goes on with, though another one could, too
+        run = next((r for r in line if r.get("had") == p["id"] and able(p, r)), None)
+        if run:
+            if p["id"] == pc:
+                return run["id"]
+            line, idle = [r for r in line if r is not run], [q for q in idle if q is not p]
+    for p in idle:
+        run = next((r for r in line if able(p, r)), None)
         if p["id"] == pc:
             return run and run["id"]
         line = [r for r in line if r is not run]
@@ -338,8 +345,10 @@ def _answer(pc, ask, more):
             _there()
         for r in _runs():
             if r.get("state") == "training" and r.get("pc") == pc:
-                _set(r["id"], state="waiting", pc=None, pc_name=None, said="Back in the line: %s was restarted." % now["name"])
-        return {"ok": True, "job": _offer(pc)}, b""
+                _set(r["id"], state="waiting", pc=None, pc_name=None, said="%s was restarted.%s" % (now["name"], _goes_on(r)))
+        has, left = [str(i) for i in ask.get("has") or []][:50], dict((r["id"], r) for r in _runs() if r.get("state") in ("waiting", "training", "paused"))
+        drop = [i for i in has if i not in left or left[i]["state"] == "training" and left[i].get("pc") != pc]
+        return {"ok": True, "job": _offer(pc), "drop": drop}, b""
     if do == "job":
         with _LOCK:
             if run.get("id") != _offer(pc) or not run:
@@ -349,7 +358,7 @@ def _answer(pc, ask, more):
                 _set(run["id"], state="failed", said="What was packed for it is gone. Start it again.")
                 return {"ok": False}, b""
             _NOW.pop(run["id"], None)
-            _set(run["id"], state="training", pc=pc, pc_name=name, said=_says(run, name))
+            _set(run["id"], state="training", pc=pc, had=pc, pc_name=name, said=_says(run, name))
         return {"ok": True, "job": job}, b""
     if do == "base":                # his base model, in pieces. It is public, but not everybody at home should keep him busy with it
         with open(lora_trainer.base_model_path(), "rb") as f:
@@ -376,7 +385,25 @@ def _answer(pc, ask, more):
             _there()
         if mine:
             _NOW[run["id"]] = dict(((k, lora_trainer._finite(ask.get(k))) for k in ("done", "left", "n", "watched", "warm")), phase=str(ask.get("phase"))[:20])
-        return {"ok": True, "go": mine}, b""
+        # keep: it is not over, so it goes on later with what is saved
+        return {"ok": True, "go": mine, "keep": run.get("state") in ("waiting", "paused")}, b""
+    if do == "saved":               # how far it is, for when this PC goes away or another one takes over
+        spent, far = lora_trainer._finite(ask.get("spent")), lora_trainer._finite(ask.get("at"))
+        if not (mine or run.get("had") == pc and run.get("state") in ("waiting", "paused")) or spent is None or far is None or more[:2] != b"PK":
+            return {"ok": False}, b""
+        with open(_path("pc_saved_%s.npz" % run["id"]) + ".tmp", "wb") as f:
+            f.write(more)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(_path("pc_saved_%s.npz" % run["id"]) + ".tmp", _path("pc_saved_%s.npz" % run["id"]))
+        _set(run["id"], spent=spent, far=min(1.0, max(0.0, far)))
+        return {"ok": True}, b""
+    if do == "resume" and mine and run.get("spent") is not None:
+        try:
+            with open(_path("pc_saved_%s.npz" % run["id"]), "rb") as f:
+                return {"ok": True, "spent": run["spent"], "at": run["far"]}, f.read()
+        except (OSError, IOError):
+            return {"ok": False}, b""
     if do == "result" and mine:
         res, name = ask.get("result") if isinstance(ask.get("result"), dict) else {}, run.get("pc_name")
         if res.get("strange") and not _read().get("own_eyes"):
@@ -398,6 +425,12 @@ def _answer(pc, ask, more):
             _begin()
         return {"ok": True}, b""
     return {"ok": False}, b""
+
+
+def _goes_on(run):
+    """What becomes of its progress."""
+    far = max([x for x in (run.get("far"), (_NOW.get(run["id"]) or {}).get("done") if (_NOW.get(run["id"]) or {}).get("n") else None) if x is not None] or [0])
+    return " It goes on at about %d%%." % round(100 * far) if far >= 0.01 else " It begins again soon."
 
 
 def _says(run, name):
@@ -496,7 +529,7 @@ def _takes_drives():
     if data.get("by_himself") is False or not any(p.get("allowed") and p.get("version") == version() for p in _pcs()):
         return ""
     if any(r["index"] == DRIVING for r in data.get("runs") or []):
-        return "One of your PCs trains on them"
+        return "They are with your PCs"
     ready = any(r["id"] == DRIVING and r["ready"] for r in _SKILLS["rows"] or [])
     return leaves_it() if ready and ((data.get("tried") or {}).get(DRIVING) or {}).get("drives") != _queued() else ""
 
@@ -705,6 +738,18 @@ def stop(run_id):
         for j in _jobs():
             if j.get("index") == index_id:
                 lora_trainer.remove_job(j["job_id"])
+
+
+def pause(run_id, on):
+    """It stops where it is, and the PC can do another skill meanwhile. It goes on there later, on any PC."""
+    with _LOCK:
+        run = _run(run_id)
+        if on and run.get("state") in ("waiting", "training"):
+            _set(run_id, state="paused", pc=None, pc_name=None, far=max(run.get("far") or 0, (_NOW.get(run_id) or {}).get("done") or 0 if (_NOW.get(run_id) or {}).get("n") else 0), said="Paused.")
+        elif not on and run.get("state") == "paused":
+            _set(run_id, state="waiting", said="In the line." + _goes_on(run))
+        else:
+            raise Problem("That isn't possible now.")
 
 
 def weights_file(run_id):
@@ -991,29 +1036,35 @@ def state():
         if r["state"] == "training":
             now = _NOW.get(r["id"]) or {}
             row.update(progress=now.get("done"), left=now.get("left"), phase=now.get("phase"), warm=now.get("warm"))
-            if now.get("phase") == "cooling":       # in said, because Robolink shows that as it is
+            if now.get("phase") == "held":
+                row.update(left=None, phase="training", said="%s runs on battery. It goes on when it is plugged in." % (r.get("pc_name") or "The PC"))
+            elif now.get("phase") == "cooling":       # in said, because Robolink shows that as it is
                 row.update(left=None, phase="training", said="%s is too warm%s. It takes a break and goes on by itself." % (r.get("pc_name") or "The PC", "" if row["warm"] is None else " (%d °C)" % row["warm"]))
             elif row["warm"] is not None:
                 row["said"] = "%s Its graphics card is at %d °C." % (row["said"], row["warm"])
             if not _on(r.get("pc")):
                 row["trouble"] = "%s doesn't answer. If it stays away, the skill goes back into the line." % (r.get("pc_name") or "The PC")
+        elif r["state"] == "paused":
+            row.update(progress=r.get("far") or 0)
         elif r["state"] == "waiting":
             row["trouble"] = "No PC is on." if not able else "The program on your PC is older and can't do pictures. Add the PC again on his own page." if r.get("pictures") and not any(p["old"] is False for p in able) else next((p["note"] for p in able if p["note"]), "") if all(p["note"] for p in able) else ""
         runs.append(row)
     rows = skills() if pcs else []
     busy = set(r["index"] for r in runs)
-    return {"ok": True, "pcs": pcs, "runs": runs, "by_himself": data.get("by_himself") is not False, "rest_h": _rest(), "past": (data.get("past") or [])[:5],
+    return {"ok": True, "pcs": pcs, "runs": runs, "by_himself": data.get("by_himself") is not False, "can_pause": True, "rest_h": _rest(), "past": (data.get("past") or [])[:5],
             "skills": [dict(r, busy=r["id"] in busy) for r in rows or []], "counting": rows is None, "least": LEAST}
 
 
 def act(data):
-    """{"do": "state", "train" or "stop" with an id, "by_himself" with on, "rest" with hours, "allow" with a pc and on, or "forget_pc" with a pc}"""
+    """{"do": "state", "train", "stop", "pause" or "resume" with an id, "by_himself" with on, "rest" with hours, "allow" with a pc and on, or "forget_pc" with a pc}"""
     do = data.get("do")
     try:
         if do == "train":
             send(str(data.get("id") or ""))
         elif do == "stop":
             stop(str(data.get("id") or ""))
+        elif do in ("pause", "resume"):
+            pause(str(data.get("id") or ""), do == "pause")
         elif do == "by_himself":
             _keep(by_himself=data.get("on") is True)
         elif do == "rest":

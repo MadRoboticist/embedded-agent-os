@@ -6,6 +6,9 @@ same tokens, and writes the same LoRA file. test_pc_train.py compares the two. I
 Lessons in "watch" are never trained on: the weights from the pass that did best on them are kept, and training ends when more
 passes don't help. No graphics card is needed: the layers that are not trained are worked out only once for each lesson.
 
+How far it is goes into saved.npz every minute, also when a file "pause" shows up, which ends it. Begun again with that file there, it
+goes on where it was, on any PC, with or without a graphics card. While there is a file "hold" it waits.
+
 Needs torch and numpy. lora_train.py job.json base.gguf folder writes weights.gguf and result.json there, and prints a line of JSON
 for every step."""
 import ctypes
@@ -34,7 +37,8 @@ NVML = "nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1"       # comes with
 DRIVER = 528                    # the oldest that CUDA 12.6 runs with on Windows
 SLOW, HOT, COOL = 78, 85, 78       # degrees of the graphics card: more rest from here, a break from here, and on again from here
 OTHERS, LOOK_S = 15, 30.0         # percent of the card that other programs use, from which it holds back, and how often that is looked up
-HEAT, TOLD = {"at": 0.0, "now": None, "lib": None, "rested": 0.0, "alone": False, "looked": 0.0}, {}
+HEAT, TOLD = {"at": 0.0, "now": None, "lib": None, "rested": 0.0, "alone": False, "looked": 0.0, "folder": None, "busy": False}, {}
+SAVE_S, PAUSED = 60.0, 7         # how often it is saved, and how the program ends after a pause
 PART = {"q": "attn_q", "k": "attn_k", "v": "attn_v", "o": "attn_output"}
 
 
@@ -266,6 +270,14 @@ class Model(object):
         share the cooling."""
         if self.device == "cuda":
             torch.cuda.synchronize()
+        if HEAT["folder"] and not HEAT["busy"]:
+            if os.path.exists(os.path.join(HEAT["folder"], "pause")):
+                raise Pause()
+            since = time.time()
+            while os.path.exists(os.path.join(HEAT["folder"], "hold")) and not os.path.exists(os.path.join(HEAT["folder"], "pause")):
+                tell(**dict(TOLD, phase="held"))
+                time.sleep(HEAT_S)
+            HEAT["rested"] += time.time() - since
         worked, warm = time.time() - began, degrees()
         if warm is not None and warm >= HOT:
             since = time.time()
@@ -320,7 +332,7 @@ def measure(model, samples, batch):
 
 def tell(**what):
     """What goes on, and how warm the card is. What was told last is told again during a break."""
-    if what.get("phase") != "cooling":
+    if what.get("phase") not in ("cooling", "held"):
         TOLD.clear()
         TOLD.update(what)
     print(json.dumps(dict(what, warm=degrees())), flush=True)
@@ -413,6 +425,10 @@ def agrees(pack, path):
     return all(math.isfinite(b) and abs(a - b) < 0.01 for a, b in zip(*got))
 
 
+class Pause(Exception):
+    """Somebody wants it to stop here and go on later."""
+
+
 class Wrong(Exception):
     """The card gave numbers that are none."""
 
@@ -424,9 +440,9 @@ class Strange(Exception):
 def see(pack, folder, device):
     """Makes the rows of every picture that came as a photo, beside it, so that he doesn't have to. Some come both ways, to compare."""
     where = lambda n: os.path.join(folder, "pictures", str(n))
-    todo = [n for n, p in enumerate(pack.get("pictures") or []) if p["photo"] and os.path.isfile(where(n) + ".jpg")]
+    todo = [n for n, p in enumerate(pack.get("pictures") or []) if p["photo"] and os.path.isfile(where(n) + ".jpg") and (p["both"] or not os.path.isfile(where(n) + ".emb"))]
     if todo:
-        eyes, width = Eyes(os.path.join(folder, "..", "eyes.gguf"), device), 0
+        eyes, width = Eyes(os.path.join(folder, "..", "..", "eyes.gguf"), device), 0
         for k, n in enumerate(sorted(todo, key=lambda n: not pack["pictures"][n]["both"])):
             began = time.time()
             try:
@@ -500,8 +516,52 @@ def fair_mean(samples, losses):
     return sum(sum(g) / len(g) for g in groups.values()) / len(groups) if groups else None
 
 
+class Saved(object):
+    """How far a training is, in one file without anything in it that could be run."""
+    def __init__(self, folder, pack, names, params, opt):
+        self.file, self.id, self.names, self.params, self.opt, self.at = os.path.join(folder, "saved.npz"), pack.get("id"), names, params, opt, time.time()
+
+    def write(self, weights, **what):
+        """weights: the best ones so far, or None"""
+        got = {"about": np.array(json.dumps(dict(what, id=self.id, names=self.names)))}
+        for i, p in enumerate(self.params):
+            got["p%d" % i] = p.detach().cpu().numpy()
+            if not np.isfinite(got["p%d" % i]).all():
+                return
+            s = self.opt.state.get(p)
+            if s:
+                got.update({"m%d" % i: s["exp_avg"].cpu().numpy(), "v%d" % i: s["exp_avg_sq"].cpu().numpy(), "s%d" % i: np.array(float(s["step"]))})
+            if weights:
+                got["b%d" % i] = weights[i].numpy()
+        with open(self.file + ".new", "wb") as f:
+            np.savez(f, **got)
+        os.replace(self.file + ".new", self.file)
+        with open(self.file + ".json.new", "w", encoding="utf-8") as f:
+            json.dump({"spent": what["spent"], "done": what["done"]}, f)
+        os.replace(self.file + ".json.new", self.file + ".json")
+        self.at = time.time()
+
+    def read(self):
+        """(what was given to write(), the best weights), or (None, None) if there is nothing that fits"""
+        try:
+            with np.load(self.file, allow_pickle=False) as got:
+                what = json.loads(str(got["about"]))
+                if what["id"] != self.id or what["names"] != self.names or any(got["p%d" % i].shape != tuple(p.shape) for i, p in enumerate(self.params)):
+                    return None, None
+                with torch.no_grad():
+                    for i, p in enumerate(self.params):
+                        p.copy_(torch.tensor(got["p%d" % i]))
+                        if "m%d" % i in got:
+                            self.opt.state[p] = {"step": torch.tensor(float(got["s%d" % i])), "exp_avg": torch.tensor(got["m%d" % i]).to(p.device), "exp_avg_sq": torch.tensor(got["v%d" % i]).to(p.device)}
+                return what, [torch.tensor(got["b%d" % i]) for i in range(len(self.params))] if "b0" in got else None
+        except Exception as e:          # none yet, or damaged
+            if os.path.exists(self.file):
+                print("not gone on with: %r" % e, file=sys.stderr)
+            return None, None
+
+
 def train_on(device, pack, path, folder):
-    began = time.time()
+    began, HEAT["busy"] = time.time(), False
     tell(phase="preparing", done=0.0)
     rnd, batch, part = random.Random(pack["seed"]), pack["batch"], 2 if device == "cuda" else pack["batch"]       # part: so many at once
     model = Model(path, device)
@@ -514,19 +574,35 @@ def train_on(device, pack, path, folder):
     rows = everything + watch
     rows.sort(key=lambda s: len(s["tokens"]))           # of one length, so that little is filled up
     model.prepare(rows, part, lambda done: tell(phase="preparing", done=round(done, 3)))
-    before, watch0 = mean(measure(model, everything, part)), fair_mean(watch, measure(model, watch, part))
-    best, kept, waited, history, now, w = watch0, None, 0, [], before, watch0
+    saved = Saved(folder, pack, names, params, opt)
+    had, best_w = saved.read()
+    if had:
+        before, watch0, best, kept, waited, history, now, w, spent, first, skip, seen = (had[k] for k in ("before", "watch0", "best", "kept", "waited", "history", "now", "w", "spent", "n", "i", "seen"))
+        rnd.setstate((had["dice"][0], tuple(had["dice"][1]), had["dice"][2]))
+    else:
+        before, watch0 = mean(measure(model, everything, part)), fair_mean(watch, measure(model, watch, part))
+        best, kept, waited, history, now, w, spent, first, skip, seen = watch0, None, 0, [], before, watch0, 0.0, 1, 0, []
     out = os.path.join(folder, "weights.gguf")
-    save = lambda: write_lora(out, model.arch, pack["alpha"], [(n,) + model.lora[n] for n in names])
-    began, prepared = time.time(), time.time() - began
-    HEAT["rested"] = 0.0            # breaks don't count as time that it trained
-    tell(phase="training", done=0.0, watched=watch0, best=watch0)
-    for n in range(1, pack["passes"] + 1):
+    prepared, clock, HEAT["rested"] = time.time() - began, time.time(), 0.0
+
+    def tick():
+        """Time that it trained. Breaks don't count, nor when the PC slept."""
+        nonlocal spent, clock
+        spent += max(0.0, min(300.0, time.time() - clock - HEAT["rested"]))
+        clock, HEAT["rested"] = time.time(), 0.0
+
+    def store(n, i, done, seen):
+        saved.write(best_w, before=before, watch0=watch0, best=best, kept=kept, waited=waited, history=history, now=now, w=w, spent=spent, n=n, i=i, seen=seen, dice=dice, done=done)
+    done = had["done"] if had else 0.0
+    tell(phase="training", done=done, watched=w, best=best, **({"went_on": done} if had else {}))
+    for n in range(first, pack["passes"] + 1):
+        dice = rnd.getstate()
         learn = one_pass(everything, rnd)
-        seen = []
-        for i in range(0, len(learn), batch):
+        if n != first or not skip:
+            seen, skip = [], 0
+        for i in range(skip, len(learn), batch):
             some = learn[i:i + batch]
-            k = 0
+            k, HEAT["busy"] = 0, True
             while k < len(some):
                 at, size = time.time(), part * 2 if device == "cuda" and HEAT["alone"] else part
                 loss = model.losses(some[k:k + size])
@@ -537,10 +613,16 @@ def train_on(device, pack, path, folder):
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
             opt.zero_grad()
+            HEAT["busy"] = False
+            tick()
             # At most so long: it usually ends earlier, when more passes don't help
-            spent, full = max(0.001, time.time() - began - HEAT["rested"]), n - 1 + len(seen) / len(learn)
-            total = min(pack["seconds"], spent / full * min(pack["passes"], n + pack["patience"] * 2))
-            tell(phase="training", n=n, done=round(min(0.99, spent / total), 3), left=int(max(1, total - spent)), watched=w, best=best)
+            full = n - 1 + len(seen) / len(learn)
+            total = max(1e-3, min(pack["seconds"], spent / full * min(pack["passes"], n + pack["patience"] * 2)))
+            done = round(min(0.99, spent / total), 3)
+            tell(phase="training", n=n, done=done, left=int(max(1, total - spent)), watched=w, best=best)
+            if time.time() - saved.at > SAVE_S or os.path.exists(os.path.join(folder, "pause")):
+                store(n, i + batch, done, seen)
+            model.rest(time.time())
         now = mean(seen)
         w = fair_mean(watch, measure(model, watch, part))
         if not math.isfinite(now) or w is not None and not math.isfinite(w):
@@ -550,16 +632,21 @@ def train_on(device, pack, path, folder):
         history.append([round(now, 4), None if w is None else round(w, 4)])
         if w is None or w < best:
             best, kept, waited = w, n, 0
-            save()
+            best_w = [p.detach().cpu().clone() for p in params]
         else:
             waited += 1
+        tick()
+        if waited >= pack["patience"] or now <= pack["enough"] or spent > pack["seconds"]:
+            break
+        dice = rnd.getstate()
+        store(n + 1, 0, done, [])
         if device == "cuda" and spare()[0] < 0:
             raise Wrong("a game or another program needs its memory")
-        if waited >= pack["patience"] or now <= pack["enough"] or time.time() - began - HEAT["rested"] > pack["seconds"]:
-            break
+    if kept is not None:
+        write_lora(out, model.arch, pack["alpha"], [(n, best_w[2 * i], best_w[2 * i + 1]) for i, n in enumerate(names)])
     return {"ok": kept is not None, "error": "" if kept else "no pass made him better at the lessons that he was watched with", "device": torch.cuda.get_device_name(0) if device == "cuda" else "cpu",
             "loss_start": before, "loss_end": history[kept - 1][0] if kept else now, "watch_start": watch0, "watch_end": best, "kept_pass": kept, "passes": len(history), "history": history,
-            "lessons": len(everything), "seconds": round(prepared + time.time() - began, 1)}
+            "lessons": len(everything), "seconds": round(prepared + spent, 1)}
 
 
 def main():
@@ -571,7 +658,10 @@ def main():
         pack = json.load(f)
     try:
         torch.set_num_threads(max(1, int(os.environ.get("TRAINER_THREADS") or (os.cpu_count() or 2) // 2)))      # the other half is for its owner
+        HEAT["folder"] = sys.argv[3]
         res = train(pack, sys.argv[2], sys.argv[3])
+    except Pause:
+        sys.exit(PAUSED)
     except Exception as e:
         res = {"ok": False, "strange": isinstance(e, Strange), "error": "%s: %s" % (type(e).__name__, str(e)[:300])}
     res["id"] = pack.get("id")
