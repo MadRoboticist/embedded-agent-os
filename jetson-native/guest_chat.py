@@ -69,7 +69,7 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda: (None
     if is_order(text):
         return {"reply": NO_ORDERS, "conversation_id": i}
     known = training_sets.known_index(text)[1]
-    if known:
+    if known and training_sets.built_in(known):      # not what somebody taught him in a conversation of their own
         _keep(i, text, known)
         return {"reply": known, "conversation_id": i}
     why = not_ready()
@@ -87,7 +87,7 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda: (None
             index = "general"
         seen, jpeg = view() if see else (None, None)
         with agent_router.LLM_LOCK:
-            reply, swap, _ = agent_router.execute(text, index, see, seen, before_this, image_jpeg=jpeg)
+            reply, swap, _ = agent_router.execute(text, index, see, seen, before_this, image_jpeg=jpeg, examples=False)        # the examples are from other people's conversations
         if local_agent.parse_tool_calls(swap.get("raw_reply") or ""):       # he wants to look it up. Not for a guest
             reply = ""
     except Exception as e:
