@@ -85,6 +85,17 @@ check("longer: what waits for training and is too short now leaves the queue", r
 check("and the setting is kept", dr.DriveRecorder(lambda: None, lambda: None).shortest() == 6.0)
 n = len(names())
 check("nothing is deleted by that", n == 8 and len(rec.short_ones()) == 4, rec.short_ones())
+at = lambda name: os.path.join(dr.SESSIONS, name)
+real = dr.session_lessons, dr.TEST_EVERY, rec._measure
+dr.session_lessons, dr.TEST_EVERY, rec._measure = lambda path: [((os.path.join(path, "00001.jpg"),), "drive forward with 50% stick for 1 seconds", "?")], 1, lambda job, sessions: None
+rec.set_shortest(3)
+check("whoever asks for lessons gets none of a short one", not rec._unused(at(short[0]), set()) and len(rec._unused(at("20270101-090000"), set())) == 1)
+learn, tests = rec._split([at(short[0])])
+check("nor is one learned from or made a test", not learn and rec._state(at(short[0])) == "new", learn)
+check("a drive that tests him goes on doing that", any("20270101-110000" in f for t in tests for f in t[0]), tests)
+res = rec._train({}, [at(short[0])])
+check("and training says why", not res["ok"] and "less than 3 s" in res["error"], res)
+dr.session_lessons, dr.TEST_EVERY, rec._measure = real
 rec.set_shortest(0)
 brief = drive(1.2)
 check("0: every drive counts", not rec.short_ones() and rec.act("queue", short[:1])["ok"] and len(brief) == 1)
