@@ -12,7 +12,10 @@ when they got worse twice (overfitting) or when there is nothing left to learn. 
          the tests say, unless the numbers themselves broke. Only training that is in the weights counts.
   proven when a test first showed that it does better than guessing. A skill that is tested for that and has never shown it has
          nothing to protect, so everything is kept after its hours, too.
-The router is graded question by question before and after, and learns only from what it gets wrong.
+The router is graded question by question before and after, and learns only from what it gets wrong, first from the questions
+that the word rules are not sure of, because only those are put to it. It goes through all its lessons, a part at a time. New
+weights must choose at least as well as the old ones on questions it never trains on, and it chooses in the chat only where it
+is no worse than the word rules.
 experts.json. Python 3.6. Test: test_experts.py"""
 import base64
 import hashlib
@@ -31,7 +34,9 @@ ONE_IN, LEAST, WATCH = 8, 16, 8         # one lesson in 8, only with 16 lessons 
 ROOM, MOST_ROOM = 8, 32
 SLOWEST, STRIKES, NEW_LESSONS = 0.25, 2, 8
 ENOUGH = 0.08                           # mean loss of a pass: he knows these by heart, more would be overfitting
-POOL, WRONG, RIGHT = 64, 16, 8          # the router: questions to grade, and to learn from
+POOL, WRONG, RIGHT = 96, 48, 24         # the router: questions to grade, and to learn from
+ROUTER_PASSES, ROUTER_LR = 3, 2.5e-3    # tried out with the real model: one pass teaches it next to nothing
+TESTS = 24                              # and those that it is tested with
 KNOWS_ROUTE = 0.1                       # with a trainer that can't tell whether an answer is exactly right
 HOURS, ROUTER_HOURS, MOST_HOURS = 100.0, 1.0, 5000.0      # the router trains for minutes, and every chat depends on it
 _LOCK = threading.RLock()
@@ -240,12 +245,75 @@ def _by_target(pairs, right):
     return out
 
 
+def _mark_of(p):
+    return hashlib.md5(" ".join((p.get("prompt") or "").lower().split()).encode("utf-8")).hexdigest()[:8]
+
+
+def router_tests(got):
+    """The questions that it is tested with and never trains on: of every skill some, first those that are really put to it."""
+    import agent_router
+    if len(got) < LEAST:
+        return []
+    kept = sorted((p for p in got if is_aside(p)), key=_mark_of)
+    return _by_turns(sorted(kept, key=lambda p: agent_router.certain(p["prompt"])))[:TESTS]
+
+
+def _by_turns(pairs):
+    """One of every skill, then the next of each, in the order they come."""
+    n, at = {}, []
+    for i, p in enumerate(pairs):
+        t = p.get("target_index")
+        n[t] = n.get(t, 0) + 1
+        at.append((n[t], i))
+    return [pairs[i] for _, i in sorted(at)]
+
+
+def _router_pool(got, tests, job):
+    """(the lessons for this time, how many he still hasn't looked at after that). What he was told since the last time comes first, then
+    what he hasn't looked at. Some of every skill that he had right are always among them, or he forgets those skills."""
+    import agent_router
+    new = set(r.get("norm") for r in agent_router._router_records() if r.get("corrected") and not r.get("trained"))
+    seen = set(_of("router").get("seen") or [])
+    learn = [p for p in got if not is_aside(p)] if tests else list(got)
+    lora_trainer.dice(job).shuffle(learn)
+    learn.sort(key=lambda p: 0 if agent_router.normalize_route_text(p["prompt"]) in new else 2 if _mark_of(p) in seen else 1)
+    first = [p for p in learn if agent_router.normalize_route_text(p["prompt"]) in new]
+    unseen = _by_turns([p for p in learn if p not in first and _mark_of(p) not in seen])
+    old = _by_turns([p for p in learn if p not in first and _mark_of(p) in seen])
+    pool = (first + unseen)[:POOL - RIGHT]
+    pool += old[:POOL - len(pool)]
+    pool += (first + unseen)[len(pool):POOL] if len(pool) < POOL and not old else []
+    return pool, len(first) + len(unseen) - sum(_mark_of(p) not in seen or p in first for p in pool)
+
+
+def _rules_right(pairs):
+    """Where the word rules alone would send these: 1 if that is right, else 0."""
+    import agent_router
+    return [int(agent_router.decide(p["prompt"], agent_router.keyword_route(p["prompt"]))["index"] == p.get("target_index")) for p in pairs]
+
+
 def train_router(job, reason):
     """Grade it, train it on what it gets wrong, and grade it again. Returns what run_training() returns, with a text."""
     import agent_router
-    pool = agent_router.build_router_training_pairs(max_pairs=POOL)
-    tests = aside("router")
-    learn = [p for p in pool if not is_aside(p)] if tests else pool
+    import judge
+    got_all = agent_router.build_router_training_pairs(max_pairs=100000)
+    tests = router_tests(got_all)
+    learn, unseen = _router_pool(got_all, tests, job)
+    asked = [not agent_router.certain(p["prompt"]) for p in tests]
+    rules = _rules_right(tests)
+
+    def versus(right):
+        """[right by these weights, right by the word rules, of], of the tests that are really put to the router."""
+        rows = [(r or 0, w) for r, w, a in zip(right, rules, asked) if a]
+        return [sum(r for r, _ in rows), sum(w for _, w in rows), len(rows)]
+
+    def saw(right):
+        """Remember which lessons were right, so that the others have their turn next."""
+        ok, wrong_now = set(), set()
+        for p, r in zip(learn, right):
+            (ok if r else wrong_now).add(_mark_of(p))
+        there = set(_mark_of(p) for p in got_all)
+        _change("router", seen=sorted(((set(_of("router").get("seen") or []) | ok) - wrong_now) & there))
     done = lambda: (agent_router.mark_router_examples_trained(), agent_router.record_router_catalog_sig())
     lora_trainer.wait_for_motion(job)
     lora_trainer.rebuild_if_changed(job)
@@ -256,11 +324,13 @@ def train_router(job, reason):
     right = _right(*got)
     known, was_tests = right[:len(learn)], sum(r or 0 for r in right[len(learn):])
     wrong = [p for p, r in zip(learn, known) if r == 0]
-    grade = {"at": time.time(), "by": _by_target(learn + tests, right), "tests": [was_tests, len(tests)], "left": len(wrong)}
+    grade = {"at": time.time(), "by": _by_target(learn + tests, right), "tests": [was_tests, len(tests)], "rules": versus(right[len(learn):]), "left": len(wrong) + unseen}
     _change("router", grade=grade)
+    saw(known)
+    wrong.sort(key=lambda p: agent_router.certain(p["prompt"]))
     if not wrong:
         done()
-        return {"ok": True, "index": "router", "text": "Choosing the right skill: all %d questions right already, so nothing was trained." % len(learn)}
+        return {"ok": True, "index": "router", "text": "Choosing the right skill: all %d questions right already, so nothing was trained." % len(learn) + (" %d others come next." % unseen if unseen else "")}
     keep = [p for p, r in zip(learn, known) if r]
     lora_trainer.dice(job).shuffle(keep)
     keep.sort(key=lambda p, seen={}: seen.setdefault(p.get("target_index"), []).append(1) or len(seen[p.get("target_index")]))      # of every skill some
@@ -276,8 +346,9 @@ def train_router(job, reason):
         r = [x or 0 for x in _right(*now)]
         a, b, c = sum(r[:len(batch)]), sum(r[len(batch):len(batch) + len(held)]), sum(r[len(batch) + len(held):])
         after[:] = [r, a, b, c]
-        if c < was_tests - 1:
-            return "he chose worse on questions he does not train on (%d right before, %d after)" % (was_tests, c)
+        if c < was_tests:
+            why = "he chose worse on questions he does not train on (%d right before, %d after)" % (was_tests, c)
+            return judge.Undecided(why) if c == was_tests - 1 else why          # one less may be chance: not kept, but no harm either
         if a <= len(held) - b:
             return "he did not choose better (%d put right, %d that were right went wrong)" % (a, len(held) - b)
         return ""
@@ -291,8 +362,9 @@ def train_router(job, reason):
         r, a, b, c = after
         now = dict((id(p), v) for p, v in zip(batch + held + tests, r))
         final = [now.get(id(p), v) for p, v in zip(learn + tests, right)]
-        left = sum(v == 0 for v in final[:len(learn)])
-        _change("router", grade={"at": time.time(), "by": _by_target(learn + tests, final), "tests": [c, len(tests)], "left": left})
+        left = sum(v == 0 for v in final[:len(learn)]) + unseen
+        saw(final[:len(learn)])
+        _change("router", grade={"at": time.time(), "by": _by_target(learn + tests, final), "tests": [c, len(tests)], "rules": versus(r[len(batch) + len(held):]), "left": left})
         res["text"] = "Choosing the right skill: %d of the %d he got wrong are right now, %d still to do. On %d questions he never trains on: %d right before, %d after." % (a, len(batch), left, len(tests), was_tests, c) + said_learning(res)
     return res
 

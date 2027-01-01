@@ -196,11 +196,11 @@ lines = agent_router.catalog_lines()
 many = [{"prompt": "tell me about %s" % iid, "reply": json.dumps({"index": iid, "use_vision": False}), "target_index": iid} for iid, _l in lines]
 got = lora_trainer.build_samples("router", many, max_tokens=lora_trainer.train_max_tokens("router"))
 texts = ["".join(sm["tokens"]) for sm in got]
-check("every router sample fits", len(got) == len(many) > 25 and max(len(sm["tokens"]) for sm in got) <= 256, len(got))
+check("every router sample fits", len(got) == len(many) > 25 and max(len(sm["tokens"]) for sm in got) <= lora_trainer.train_max_tokens("router"), len(got))
 check("each keeps its answer and lists the right skill", all(
     m["reply"] in "".join(sm["tokens"][sm["loss_from"] - 1:]) and dict(lines)[m["target_index"]][:20] in t for sm, t, m in zip(got, texts, many)))
-check("other skills are listed too, not always the same", len(set(re.search("Skill indices:.*Reply with", t, re.S).group(0) for t in texts)) > 10
-      and min(t.count("\n- ") for t in texts) >= 2)
+lists = [re.search("Skill indices:.*Reply with", t, re.S).group(0) for t in texts]
+check("other skills are listed too, and few lists do for all, so that the trainer works each out once", 2 <= len(set(lists)) < len(many) / 2 and min(t.count("\n- ") for t in texts) >= 3, (len(set(lists)), len(many)))
 check("a deleted index is not trained", lora_trainer.build_samples("router", [
     {"prompt": "x", "reply": '{"index": "gone"}', "target_index": "gone"}]) == [])
 lora_trainer.tokenize = orig_tok
@@ -233,17 +233,17 @@ real_all = [getattr(agent_server, n) for n in NAMES]
 for name, f in zip(NAMES, [fake("lessons", True, False), fake("drives", True, False), fake("router", True, False), fake("web", "started", "nothing_new")]):
     setattr(agent_server, name, f)
 got = turns(6)
-check("practice, router and web training take turns", got == ["lessons", "router", "web", "drives", "router", "web"], got)
+check("the router first and every other time, practice and web training take turns between", got == ["router", "lessons", "router", "web", "router", "drives"], got)
 got = turns(4, "router")
-check("the router has nothing to do: the others go on", got == ["lessons", "web", "drives", "web"], got)
+check("the router has nothing to do: the others go on", sorted(got) == ["drives", "lessons", "web", "web"] and "web" in got[:2] and "web" in got[2:], got)
 got = turns(4, "web", "drives")
-check("so with web training, and practice without drives", got == ["lessons", "router"] * 2, got)
+check("so with web training, and practice without drives", got in (["lessons", "router"] * 2, ["router", "lessons"] * 2), got)
 check("nothing to do at all", not agent_server.use_idle_time() if does.update(dict.fromkeys(does, False)) is None else False)
-turns(2)
-for k in ("turn", "practiced"):
+before = turns(2)
+for k in ("turn", "practiced", "routed"):
     agent_server.IDLE_STATE.pop(k)                    # a restart
 got = turns(2)
-check("a restart doesn't begin with practice again", got == ["router", "web"], got)
+check("a restart goes on where he was", "router" in got and not set(got) & set(before) - {"router"}, (before, got))
 for name, f in zip(NAMES, real_all):
     setattr(agent_server, name, f)
 

@@ -539,19 +539,50 @@ def train_max_tokens(index_id):
     n = _env_int("AGENT_TRAIN_MAX_TOKENS", 192)
     if index_id == "driving":
         n = max(n, 384)             # several pictures, and what the other sensors say
-    long_one = index_id == "router" or "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or [])
-    return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 256)) if long_one else n
+    if index_id == "router":
+        return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 384))      # most of it is the list, which the trainer works out once
+    return max(n, 256) if "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or []) else n
+
+
+ROUTER_ROOM = 90        # tokens for the question and its answer, after the list of skills
+
+
+def _skill_lists(size, max_tokens):
+    """The lists of skills that the lessons of the router begin with, each as [index ids]. Normally there is one, the same as
+    in the chat, so the trainer works it out once for many lessons. The list grows with every new index. When it doesn't fit any
+    more, there are several that overlap, and every skill is in at least one."""
+    import agent_router
+    catalog = agent_router.catalog_lines()
+    room = max_tokens - ROUTER_ROOM - size(agent_router.router_training_prefix("", ""))
+    if size("\n".join(line for _i, line in catalog)) <= room:
+        return [[i for i, _l in catalog]], dict(catalog)
+    lines = dict((i, line[:160]) for i, line in catalog)
+    ids, costs = [i for i, _l in catalog], dict((i, size(line + "\n")) for i, line in lines.items())
+    random.Random(1).shuffle(ids)
+    lists, at = [], 0
+    while at < len(ids):
+        chosen, left, k = [], room, 0
+        while k < len(ids) and (not chosen or costs[ids[(at + k) % len(ids)]] <= left):
+            chosen.append(ids[(at + k) % len(ids)])
+            left -= costs[chosen[-1]]
+            k += 1
+        lists.append([i for i, _l in catalog if i in chosen])
+        at += max(1, k // 2)            # half of them are in the next list too, among others
+    return lists, lines
 
 
 def build_router_samples(pairs, base_url=None, max_tokens=256):
-    """Samples that end in the routing answer.
-
-    The list of skills grows with every new index and soon does not fit. Each sample then lists the
-    right skill and as many others as fit, a different choice each time, in the usual order."""
+    """Samples that end in the name of the right skill. The rest of the answer is the same for every skill or follows from it:
+    with it in the lesson, nearly all of the loss would be about what he knows anyway."""
     import agent_router
-    catalog = agent_router.catalog_lines()
-    size = lambda text: len(tokenize(text, base_url))
-    costs, samples = {}, []
+    sizes = {}
+
+    def size(text):
+        if text not in sizes:
+            sizes[text] = len(tokenize(text, base_url))
+        return sizes[text]
+    lists, lines = _skill_lists(size, max_tokens)
+    samples = []
     for p in pairs:
         target = p.get("target_index")
         if not target:
@@ -559,30 +590,13 @@ def build_router_samples(pairs, base_url=None, max_tokens=256):
                 target = json.loads(p["reply"]).get("index")
             except (ValueError, AttributeError):
                 target = None
-        lines = dict(catalog)
         if target not in lines:
             continue                    # that index is gone
         prompt = " ".join(p["prompt"].split())[:240]
-        end = " " + p["reply"].strip() + "<end_of_utterance>"
-        if len(lines[target]) > 160:
-            lines[target] = lines[target][:160]
-        others = [iid for iid, _line in catalog if iid != target]
-        random.Random(prompt).shuffle(others)
-        room = max_tokens - size(agent_router.router_training_prefix(prompt, lines[target]) + end)
-        chosen = [target]
-        for iid in others:
-            if iid not in costs:
-                costs[iid] = size(lines[iid] + "\n")
-            if costs[iid] <= room:
-                chosen.append(iid)
-                room -= costs[iid]
-        while True:
-            listed = "\n".join(lines[iid] for iid, _line in catalog if iid in chosen)
-            pre = agent_router.router_training_prefix(prompt, listed)
-            pt, ft = tokenize(pre, base_url), tokenize(pre + end, base_url)
-            if len(ft) <= max_tokens or len(chosen) == 1:
-                break
-            chosen.pop()
+        before, name = ' {"index": "', target + '"'
+        listed = "\n".join(lines[i] for i in random.Random(prompt).choice([x for x in lists if target in x]))
+        pre = agent_router.router_training_prefix(prompt, listed)
+        pt, ft = tokenize(pre + before, base_url), tokenize(pre + before + name, base_url)
         if len(ft) > max_tokens:
             continue
         loss_from = 0
@@ -1743,7 +1757,7 @@ def evaluate(index_id, samples, adapter, job=None):
     return out
 
 
-MEASURE_AT_ONCE = 4             # after so many he says how far he is, and a movement of his costs no more than these
+MEASURE_AT_ONCE = 8             # after so many he says how far he is, and a movement of his costs no more than these
 _MEASURE_LOCK = threading.Lock()
 
 
@@ -1880,11 +1894,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     elif "web_learn" in (reason or "").lower():
         pairs = mix_replay_pairs(index_id, pairs)
     import experts
-    learning = not trial and experts.still_learning(index_id)
+    learning = not trial and experts.still_learning(index_id) and index_id != "router"       # a router that chooses worse is never kept
     aside = []
     if not trial:
         pairs = experts.without_aside(index_id, pairs)
-        if _trainer_supports_flag(binary, "--aside") and not learning:      # with these it may refuse to give any weights
+        if _trainer_supports_flag(binary, "--aside") and not learning and index_id != "router":     # with these it may refuse to give any weights. The router is tested after it, choice by choice
             aside = embed_pictures(experts.aside(index_id), job)
     pairs = mend_pictures(embed_pictures(pairs, job), job)
     aside = mend_pictures(aside, job)
@@ -1947,6 +1961,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         usual, eff_accum = eff_accum, min(method["accum"], max(1, len(samples)))
         hp["steps"] = trial["steps"] if trial else methods.steps_for(dict(method, accum=eff_accum), hp["steps"], usual, len(samples))
         hp["lr"] = method["lr"]
+    if index_id == "router" and not (trial or hparams):
+        hp["steps"] = int(math.ceil(experts.ROUTER_PASSES * len(samples) / float(eff_accum)))
+        hp["lr"] = experts.ROUTER_LR
     if not trial:
         hp["lr"] *= experts.pace(index_id)
         if not init:
@@ -2291,7 +2308,7 @@ def _order_locked():
     """All waiting jobs in the order they run: the operator's by priority, then his own, except where the operator moved them ("place")."""
     waiting = [j for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q)
                if j.get("state") == "queued" and not j.get("cancel_requested")]
-    waiting.sort(key=self_started)
+    waiting.sort(key=lambda j: (self_started(j), j.get("kind") != "router_train"))         # of his own the router first: every question depends on it
     order = sorted([j for j in waiting if j.get("place") is not None], key=lambda j: j["place"])
     if not order:
         return waiting
