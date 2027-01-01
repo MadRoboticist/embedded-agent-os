@@ -605,6 +605,7 @@ class Rider(object):
         return [[n, round(at, 3), base64.b64encode(raw).decode(), list(told), felt, round(since, 3), how, [round(v, 4) for v in pose]] for n, at, raw, told, felt, since, how, pose in list(self.box)]
 
     _did, _how = None, "lost"
+    along = None                            # along.Beside
 
     def _step(self):
         got = self._turn()
@@ -637,6 +638,9 @@ class Rider(object):
         elif self._key is None and pushed and 0 < got[1] - self.at < 1.0:
             self.speed = 0.0, 0.0, self._spin                   # lost for a moment: he still turns, and this scan is as skewed by that as the others
         self.floor.apart = self.apart
+        if self.along is not None:                              # how far he goes is worked out otherwise, too, see along.py
+            x, _, dial = (tuple(told) + (0, 0, 0))[:3] if told else (0, 0, 0)
+            self.along.put(got[1], got[2], s, simulator.shape(), min(0.25, period), x / 100.0 * simulator.pace(dial) * simulator.size("speed"), pushed)
         new = self.floor.feed(got[2], s, told, got[1], felt, self.gyro is not None and self.gyro.live(), self.pose[:2] + (self.total,))
         if new is not None:
             self._tip(s, *new)

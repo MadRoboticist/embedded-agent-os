@@ -30,13 +30,13 @@ KEEP_S = 3.0                    # a measurement that comes later than that is no
 GATE = 4.0                      # so many times as far off as it should be: left out
 LASTS_S = 1.5                   # what was measured so long ago still says that he is seen
 STEP_S = 0.25                   # nothing is carried on by more at once
-SENSORS = "laser", "depth", "cameras", "back", "gyro"
+SENSORS = "laser", "along", "depth", "cameras", "back", "gyro"
 #                    way: noise in m, share it drifts; turn: noise in radians, share
-EXACT = {"laser": (0.012, 0.02, 0.004, 0.015), "depth": (0.02, 0.03, 0.006, 0.03), "cameras": (0.012, 0.06, 0.01, 0.04),
+EXACT = {"laser": (0.012, 0.02, 0.004, 0.015), "along": (0.025, 0.03, None, None), "depth": (0.02, 0.03, 0.006, 0.03), "cameras": (0.012, 0.06, 0.01, 0.04),
          "back": (0.012, 0.06, 0.01, 0.04), "gyro": (None, None, 0.003, 0.01)}
 
 HELD_H, HELD_FADE = 0.1, 1.0     # radians that all together may differ from what the motion sensor has felt; and the turn after which a difference counts a third
-LATER = "laser", "depth"        # those measure the way: once they are seen to follow him, what they said right before counts, too
+LATER = "laser", "along", "depth"        # those measure the way: once they are seen to follow him, what they said right before counts, too
 
 
 class Proof(object):
@@ -87,7 +87,7 @@ class Proof(object):
 
 class Pairs(object):
     """Compares what two sensors saw of the same moments, for the way (0) or the turn (1), and says who must be wrong."""
-    ORDER = "depth", "back", "cameras", "laser", "gyro"         # the slowest first: the others are asked about its moments
+    ORDER = "along", "depth", "back", "cameras", "laser", "gyro"         # the slowest first: the others are asked about its moments
     LEAST, FADE = (0.15, 0.4), (0.4, 1.0)                       # metres and radians: from so much on it tells something; and what it forgets by
     PART, BIT = {"cameras": 0.15, "back": 0.15}, (0.04, 0.02)     # how much of it they may differ: a camera guesses the distance
     WAIT_S, LONELY_S = 1.2, 20.0
@@ -277,7 +277,7 @@ class Fusion(object):
         self.taps, self.rolls, self.exact = taps, rolls, exact
         self._lock = threading.RLock()
         self.go = Channel(0.3, 0.03, 0.4, [EXACT[k][1] or 0.0 for k in SENSORS])
-        self.turn = Channel(0.5, 0.05, 0.8, [EXACT[k][3] for k in SENSORS])
+        self.turn = Channel(0.5, 0.05, 0.8, [EXACT[k][3] or 0.0 for k in SENSORS])
         self.nodes = collections.deque()
         self.base = self._node(None)
         self.out = (0.0, 0.0, 0.0)              # his place as it was told last
@@ -488,8 +488,8 @@ class Fusion(object):
         here, last = (self.nodes[-1] if self.nodes else self.base).pose, self.nodes[-1] if self.nodes else self.base
         d = motion.Motion._from(self.out, here)
         fresh = [[k for k in SENSORS if self.on[c][k] and now - self.used[c].get(k, -99.0) < LASTS_S] for c in (0, 1)]
-        by = next((k for k in ("laser", "depth", "cameras", "back") if k in fresh[0]), None) or ("gyro" if fresh[1] else "wheels")
-        by = "camera" if by in ("cameras", "back") else by
+        by = next((k for k in ("along", "laser", "depth", "cameras", "back") if k in fresh[0]), None) or ("gyro" if fresh[1] else "wheels")
+        by = "camera" if by in ("cameras", "back") else "laser" if by == "along" else by
         saw = bool(fresh[0])
         if not last.aim[0] and not last.aim[1] and math.hypot(d[0], d[1]) < 0.004 and abs(d[2]) < 0.004:
             return (0.0, 0.0, 0.0), 0.0, 0.0, saw, by       # standing, he doesn't tremble about. It isn't lost

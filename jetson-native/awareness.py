@@ -31,6 +31,7 @@ import deep_ride
 import depth
 import eyes
 import floor_cam
+import along
 import fusion
 import gyro
 import lidar
@@ -590,6 +591,8 @@ class Awareness(object):
         each = ", ".join("%s %.2f m %.0f\u00b0" % (k, v[0], math.degrees(v[1])) for k, v in getattr(self.seen, "sums", {}).items())
         if self.fusion is not None:
             print("[awareness] all together: %s" % self.fusion.state())
+        if getattr(self.rider, "along", None) is not None:
+            print("[awareness] how far by the laser scanner since the start, see along.py: %s" % self.rider.along.state())
         tells = ["%s: %s" % (n, ", ".join("%s %d" % (k, c) for k, c in r.why.most_common())) for n, r in (("laser", self.rider), ("depth camera", DEEP)) if r is not None and getattr(r, "why", None)]
         if tells or self.glanced:
             print("[awareness] since the start, while he was told to drive: %s; photos from other spots told his place %dx, and %d tied new photos to old ones, %d were held back" % (
@@ -3104,7 +3107,12 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     MAP.teach, MAP.detect = teach, detect
     MAP.welder, MAP.glance = weld.Welder(apart.Apart(nice=10)), weld.Glance(apart.Apart(nice=2))
     MAP.solid.apart = MAP.glance.other
-    MAP.fusion = fusion.Fusion([fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count), fusion.GyroTap(gyro.GYRO)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both],
+    RIDER.along = along.Beside(gyro.GYRO, apart.Apart())
+
+    def by_laser():
+        got = RIDER.count()
+        return got if got is None or RIDER.along.count() is None else got[:2] + (False, got[3])         # the way is known better by along.py. His turn still counts
+    MAP.fusion = fusion.Fusion([fusion.Tap("laser", by_laser), fusion.Tap("along", RIDER.along.count), fusion.Tap("depth", DEEP.count), fusion.GyroTap(gyro.GYRO)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both],
                                gyro.GYRO.rolls, lambda who: MAP.motion.off["cameras"] if who in ("cameras", "back") else (None, gyro.GYRO.exact()) if who == "gyro" else None)
     if lidar.SCANNER is not None:
         lidar.SCANNER.stands = lambda: (MAP.near.x, MAP.near.y, MAP.near.h)
@@ -3143,7 +3151,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     MAP.front = lambda: next((f for f in (e.frame() for e in both) if f and f[1] is not None), None)
     forget_angles()
     MAP.waits, MAP.rider, MAP.felt = waits, RIDER, gyro.GYRO
-    MAP.taps = lambda: [fusion.Tap("laser", RIDER.count), fusion.Tap("depth", DEEP.count)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both]
+    MAP.taps = lambda: [fusion.Tap("laser", RIDER.count), fusion.Tap("along", RIDER.along.count), fusion.Tap("depth", DEEP.count)] + [fusion.Tap("back" if e.back else "cameras", e.count) for e in both]
     MAP.looks = lambda: [("back camera" if e.back else "front camera", e.frame, simulator.mount(e.back)) for e in both]
     if frame:
         FLOOR = MAP.floor_cam = floor_cam.FloorCam(frame, MAP.floor_seen, lambda: MAP.moves is not None or moving(), lambda: EYES.m.stuck if EYES.m else None)
@@ -3153,6 +3161,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     for e in both:
         e.start()
     lidar.start()
+    RIDER.along.start()
     RIDER.start()
     DEEP.start()
     MAP.start()
@@ -3192,6 +3201,8 @@ def stop():
         FLOOR.stop()
     if RIDER is not None:
         RIDER.stop()
+        if RIDER.along is not None:
+            RIDER.along.stop()
     if DEEP is not None:
         DEEP.stop()
     lidar.stop()
