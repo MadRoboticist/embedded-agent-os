@@ -22,6 +22,7 @@ import urllib.request
 import uuid
 
 import agent_router
+import exam
 import experts
 import lora_trainer
 import study_log
@@ -42,6 +43,7 @@ BETTER = 0.98                   # his mean loss on the test lessons has to fall 
 NEVER = ("driving",)            # it learns from pictures only
 KIND = "cloud_test"
 AWAY = ("packing", "queued", "running", "fetching", "testing")
+READY = False                   # Kaggle allows no commercial use, and another service isn't connected yet. Until then nothing can be sent
 _LOCK, _WAKE, _THREAD, _SKILLS = threading.RLock(), threading.Event(), [None], {"mark": None, "rows": None, "busy": False}
 
 
@@ -230,8 +232,45 @@ def _order(p):
     return hashlib.md5(json.dumps([p.get("prompt"), p.get("reply")]).encode("utf-8")).hexdigest()
 
 
+def _plain(text):
+    return " ".join("".join(c if c.isalnum() else " " for c in str(text).lower().replace("'", "")).split())
+
+
+def fixed():
+    """The questions that come with him to test which skill he picks, for the skills he has. He is never trained on them."""
+    with open(exam.QUESTIONS, encoding="utf-8") as f:
+        rows = [(q, i, []) for q, i in json.load(f)["choosing"]]
+    with open(os.path.join(os.path.dirname(exam.QUESTIONS), "routing_check.json"), encoding="utf-8") as f:
+        got = json.load(f)
+    rows += [(q, i, got["also_right"].get(q, [])) for i, qs in got["questions"].items() for q in qs]
+    there, seen, out = dict((e["id"], e) for e in weight_index.list_indices() if agent_router.can_answer(e)), set(), []
+    for q, i, also in rows:
+        if i in there and _plain(q) not in seen:
+            seen.add(_plain(q))
+            sees = i == "vision_overlay" or "camera" in (there[i].get("tools") or []) and i != "robot_control"
+            out.append({"prompt": q, "reply": json.dumps({"index": i, "use_vision": sees}), "target_index": i, "also": also})
+    return out
+
+
+def _split_router():
+    """Lessons of every skill for the test, and none to send that is one of the fixed questions."""
+    asked, groups = set(_plain(p["prompt"]) for p in fixed()), {}
+    got = [p for p in experts._lessons("router") if _plain(p["prompt"]) not in asked]
+    for p in sorted(got, key=lambda p: (not experts.is_aside(p), _order(p))):
+        groups.setdefault(p["target_index"], []).append(p)
+    tests, turn = [], 0
+    while len(tests) < min(2 * TESTS, len(got) // 8) and turn < len(got):
+        tests += [g[turn] for g in groups.values() if turn < len(g) // 4]       # most of each skill is left to learn from
+        turn += 1
+    tests = tests[:2 * TESTS]
+    out = set(_plain(p["prompt"]) for p in tests)
+    return [p for p in got if _plain(p["prompt"]) not in out], tests, 0
+
+
 def split(index_id):
     """(lessons to send, lessons for the test at home, how many stay home because of their picture)"""
+    if index_id == "router":
+        return _split_router()
     got = experts._lessons(index_id)
     text = [p for p in got if not _pictures(p)]
     aside = sorted((p for p in text if experts.is_aside(p)), key=_order)        # he never trains on these
@@ -267,7 +306,7 @@ def skills():
                     rows.append(_skill(e))
                 except Exception as x:
                     print("[cloud] %s: %r" % (e.get("id"), x))
-            rows = sorted((r for r in rows if r["lessons"] or r["pictures"]), key=lambda r: (not r["ready"], -r["lessons"]))
+            rows = sorted((r for r in rows if r["lessons"] or r["pictures"]), key=lambda r: (not r["ready"], r["id"] != "router", -r["lessons"]))      # every chat depends on the router
         finally:
             _SKILLS.update(rows=rows, mark=mark, busy=False)
     if begin:
@@ -300,7 +339,7 @@ def pack(index_id, run_id, learn):
     """The script for Kaggle with the lessons in it, and how many there are."""
     most = lora_trainer.train_max_tokens(index_id)
     samples = []
-    for p in reversed(learn[-MOST:]):           # the newest first
+    for p in learn[:MOST] if index_id == "router" else reversed(learn[-MOST:]):         # the newest first
         if _run().get("id") != run_id:
             raise Problem("stopped")
         samples += [{"tokens": s["tokens"], "loss_from": s["loss_from"]} for s in lora_trainer.build_samples(index_id, [p], max_tokens=most)]
@@ -322,6 +361,8 @@ def pack(index_id, run_id, learn):
 
 def send(index_id):
     """Somebody pressed the button for this skill."""
+    if not READY:
+        raise Problem("Training in the cloud isn't connected to a service yet.")
     if not _key():
         raise Problem("Enter your Kaggle key first.")
     if not lora_trainer.trainer_binary():
@@ -357,7 +398,7 @@ def _ship(run):
         raise Problem("It has too few lessons without pictures.")
     _same_base()
     script, n = pack(run["index"], run["id"], learn)
-    _write({"id": run["id"], "tests": tests, "learned": learn[-TESTS:]}, "cloud_tests.json")
+    _write({"id": run["id"], "tests": tests, "learned": learn[:4 * TESTS] if run["index"] == "router" else learn[-TESTS:]}, "cloud_tests.json")
     title = "Twisty training " + run["id"]
     slug = title.lower().replace(" ", "-")
     who = _key()
@@ -468,6 +509,43 @@ def judge(tests, learned, old, new):
     return "", (a, b)
 
 
+def _ends(p, right):
+    """Whether this question ends up at its skill. right: whether the router's own choice is right, or None if the word rules choose."""
+    text = p["prompt"]
+    if right is None or agent_router.certain(text):
+        got = agent_router.keyword_route(text)
+    elif right:
+        got = agent_router.routed(text, p["reply"])
+    else:
+        return False
+    return agent_router.decide(text, got)["index"] in [p["target_index"]] + (p.get("also") or [])
+
+
+def judge_router(tests, asked, learned, old, new, proven):
+    """("" or why the new router is not used, its grade, what to say). tests: lessons that were never sent, asked: the fixed questions,
+    old, new: of measure_exact() for tests, those of asked that the rules are not certain of, and learned. proven: whether the old router chooses now.
+    It counts where a question ends up, in the chat as it is now and as it would be."""
+    unsure = [p for p in asked if not agent_router.certain(p["prompt"])]
+    rows = tests + unsure + learned
+    was, now = ([int(x or 0) for x in experts._right(*v)] for v in (old, new))
+    grade = {"at": time.time(), "by": experts._by_target(rows, now), "tests": [sum(now[:len(tests)]), len(tests)], "left": sum(not x for x in now[len(tests) + len(unsure):])}
+    if not all(v is None or math.isfinite(v) for v in new[0]) or not any(v is not None for v in new[0]):
+        return "it gives no usable answers", grade, ""
+    n, skills = len(tests) + len(unsure), {}
+    for p, a, b in zip(rows[:n], was, now):
+        row = skills.setdefault(p["target_index"], [0, 0])
+        row[0] += _ends(p, a if proven else None)
+        row[1] += _ends(p, b)
+    a, b = sum(r[0] for r in skills.values()), sum(r[1] for r in skills.values())
+    said = "Of %d test questions %d go to the right skill, %d before." % (n, b, a)
+    worse = [i for i, r in sorted(skills.items()) if r[1] < r[0] - 1]
+    if b < a or worse:
+        return "he would pick the right skill less often (%d of %d test questions, %d now%s)" % (b, n, a, "; worse for " + ", ".join(study_log._name(i) for i in worse) if worse else ""), grade, said
+    if b < a + 2:                   # one more can be chance. Only questions that the rules are not certain of can change
+        return "he would not clearly pick the right skill more often (%d of %d test questions, %d now)" % (b, n, a), grade, said
+    return "", grade, said
+
+
 def _jobs():
     active, queue = lora_trainer.scheduler_snapshot()
     return [j for j in [active] + list(queue) if j and j.get("kind") == KIND]
@@ -482,7 +560,8 @@ def test(job):
     if saved.get("id") != run["id"] or not os.path.isfile(weights_file()):
         _set(run["id"], state="failed", said="The weights or the test lessons are gone. His old weights stay.")
         return
-    tests, pairs = saved["tests"], saved["tests"] + saved["learned"]
+    tests, asked = saved["tests"], fixed() if index_id == "router" else []
+    pairs = tests + [p for p in asked if not agent_router.certain(p["prompt"])] + saved["learned"]
     lora_trainer.wait_for_motion(job)
     lora_trainer.rebuild_if_changed(job)
     try:
@@ -498,7 +577,11 @@ def test(job):
     if not old or not new or lora_trainer.stop_requested(job):
         return                                              # the loop below asks again
     got = run.get("trained") or {}
-    why, err = judge(tests, saved["learned"], old, new)
+    if index_id == "router":
+        why, grade, better = judge_router(tests, asked, saved["learned"], old, new, agent_router.router_proven())
+    else:
+        why, err = judge(tests, saved["learned"], old, new)
+        better = "" if why else "On %d lessons that were not sent his error fell from %.2f to %.2f." % (len(tests), err[0], err[1])
     why = why or lora_trainer.divergence_reason(got.get("loss_start"), got.get("loss_end")) or ""
     lora_trainer.wait_for_motion(job)
     if lora_trainer.stop_requested(job) or _run().get("id") != run["id"] or _run().get("state") != "testing":
@@ -525,7 +608,13 @@ def test(job):
         lora_trainer.record_training_result(index_id, got.get("loss_end"))
         if experts._of(index_id).get("hours") is None:      # else his own training would be kept on top of these whatever the test says
             experts._change(index_id, hours=0.0)
-        state, said = "kept", "In use. On %d lessons that were not sent his error fell from %.2f to %.2f." % (len(tests), err[0], err[1])
+        state, said = "kept", "In use. " + better
+        if index_id == "router":        # it has to speak for these weights, because router_proven() goes by it
+            experts._change("router", grade=grade)
+            agent_router.mark_router_examples_trained()
+            agent_router.record_router_catalog_sig()
+            if not agent_router.router_proven():
+                said = "Kept, but the word rules go on choosing until he is surer. " + better
     lora_trainer._finish_train_result(job, {"ok": True, "index": index_id, "kept": not why, "text": said}, "Weights from Kaggle: " + said, "")
     _set(run["id"], state=state, said=said)
 
@@ -617,8 +706,8 @@ def state():
     run = dict(data.get("run") or {})
     for k in ("slug",):
         run.pop(k, None)
-    rows = skills()
-    return {"ok": True, "account": who.get("user") or None, "hours": data.get("hours") if who else None, "run": run or None, "busy": run.get("state") in AWAY,
+    rows = skills() if READY else []
+    return {"ok": True, "ready": READY, "account": who.get("user") or None, "hours": data.get("hours") if who else None, "run": run or None, "busy": run.get("state") in AWAY,
             "past": (data.get("past") or [])[:5], "skills": rows or [], "counting": rows is None, "least": LEAST}
 
 
@@ -626,6 +715,8 @@ def act(data):
     """{"do": "state", "key", "forget_key", "train" or "stop"}"""
     do = data.get("do")
     try:
+        if do == "key" and not READY:
+            raise Problem("Training in the cloud isn't connected to a service yet.")
         if do == "key":
             save_key(data.get("key"))
             if _run().get("state") in AWAY:

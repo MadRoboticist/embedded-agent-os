@@ -153,16 +153,37 @@ class Model(object):
         h = self._norm(p + "ffn_norm.weight", x)
         return x + self._lin(p + "ffn_down.weight", F.silu(self._lin(p + "ffn_gate.weight", h)) * self._lin(p + "ffn_up.weight", h))
 
-    def losses(self, samples):
-        """The mean loss of each sample's answer, as the trainer on the robot counts it. Shorter ones are filled up at the end, where nothing looks."""
-        T = max(len(s["tokens"]) for s in samples)
-        toks = torch.tensor([s["tokens"] + [0] * (T - len(s["tokens"])) for s in samples], device=self.device)
-        turn = torch.arange(T, device=self.device, dtype=torch.float32)[:, None] * self.base ** (-torch.arange(0, self.size, 2, device=self.device, dtype=torch.float32) / self.size)
-        cos, sin = turn.cos(), turn.sin()
+    def _below(self, toks, cos, sin):
         with torch.no_grad():
             x = self.embd[toks]
             for i in range(self.first):
                 x = self._layer(i, x, cos, sin)
+        return x
+
+    def prepare(self, samples, batch):
+        """What comes out of the layers that are not trained. It is the same in every pass, so once is enough."""
+        for i in range(0, len(samples), batch):
+            part = samples[i:i + batch]
+            T = max(len(s["tokens"]) for s in part)
+            x = self._below(torch.tensor([s["tokens"] + [0] * (T - len(s["tokens"])) for s in part], device=self.device), *self._angles(T))
+            for n, s in enumerate(part):
+                s["below"] = x[n, :len(s["tokens"])].cpu()
+
+    def _angles(self, T):
+        turn = torch.arange(T, device=self.device, dtype=torch.float32)[:, None] * self.base ** (-torch.arange(0, self.size, 2, device=self.device, dtype=torch.float32) / self.size)
+        return turn.cos(), turn.sin()
+
+    def losses(self, samples):
+        """The mean loss of each sample's answer, as the trainer on the robot counts it. Shorter ones are filled up at the end, where nothing looks."""
+        T = max(len(s["tokens"]) for s in samples)
+        toks = torch.tensor([s["tokens"] + [0] * (T - len(s["tokens"])) for s in samples], device=self.device)
+        cos, sin = self._angles(T)
+        if all("below" in s for s in samples):
+            x = torch.zeros(len(samples), T, self.embd.shape[1], device=self.device)
+            for n, s in enumerate(samples):
+                x[n, :len(s["tokens"])] = s["below"]
+        else:
+            x = self._below(toks, cos, sin)
         for i in range(self.first, self.layers):
             x = self._layer(i, x, cos, sin)
         row, col = [], []
@@ -192,6 +213,8 @@ def train(pack, path, folder):
     opt = torch.optim.AdamW(params, lr=pack["lr"], weight_decay=0.0)
     learn, watch = list(pack["samples"]), pack["watch"]
     mean = lambda v: sum(v) / len(v) if v else None
+    for part in (learn, watch):
+        model.prepare(part, batch)
     before, watch0 = mean(measure(model, learn, batch)), mean(measure(model, watch, batch))
     best, kept, waited, history, now = watch0, None, 0, [], before
     out = os.path.join(folder, "weights.gguf")

@@ -111,7 +111,8 @@ LOADED, LOADS = [], {"ok": True}
 lora_trainer.ensure_lora_loaded = lambda path, weights_changed=None: LOADED.append(path) or dict(LOADS)
 lora_trainer.restart_llama_server = lambda timeout=240: {"ok": True}
 motion_priority.in_use = lambda *a, **k: False
-C.POLL_S = 0.05
+check("nothing can be sent before a service is connected", not C.READY and not C.act({"do": "train", "id": "general"})["ok"] and not C.act({"do": "key", "key": GOOD})["ok"] and not SEEN and C.state()["skills"] == [])
+C.READY, C.POLL_S = True, 0.05
 C.BASE = dict(C.BASE, sha256=__import__("hashlib").sha256(open(MODEL, "rb").read()).hexdigest())
 
 T = "general"
@@ -243,6 +244,39 @@ check("fewer right answers are not better", ok([1.0] * 6, [0.9] * 6, [1] * 6, [0
 check("NaN is never better", ok([1.0] * 6, [float("nan")] * 6))
 check("worse at what he knew is not better", C.judge([0] * 4, [0] * 2, ([1.0] * 4 + [0.1] * 2, None), ([0.5] * 4 + [2.0] * 2, None))[0])
 check("clearly better is", ok([1.0] * 6, [0.6] * 6) == "")
+
+# ---- the router: it counts where questions end up
+import agent_router
+import training_sets
+training_sets.install()
+weight_index.ensure_router_index()
+asked = C.fixed()
+learn, tests, _n = C.split("router")
+say = lambda rows: set(C._plain(p["prompt"]) for p in rows)
+check("the router learns none of the questions that test it", len(asked) > 200 and len(tests) >= 8 and not say(learn) & (say(asked) | say(tests)) and not say(tests) & say(asked), (len(asked), len(tests)))
+check("its test has several skills in it, and leaves most of each to learn", len(set(p["target_index"] for p in tests)) >= 3 and set(p["target_index"] for p in tests) <= set(p["target_index"] for p in learn))
+unsure = [p for p in asked if not agent_router.certain(p["prompt"])]
+n, known = len(tests) + len(unsure), learn[:8]
+all_ = n + len(known)
+grade = lambda old, new, proven=False: C.judge_router(tests, asked, known, ([1.0] * all_, old), ([0.5] * all_, new), proven)
+rules = sum(C._ends(p, None) for p in tests + unsure)
+check("a perfect router beats the word rules", rules < n and grade([0] * all_, [1] * all_)[0] == "", (rules, n, grade([0] * all_, [1] * all_)))
+check("one that knows nothing does not", "less often" in grade([0] * all_, [0] * all_)[0])
+check("one that is only as good as the router he has is not used", grade([1] * all_, [1] * all_, True)[0])
+i = next(t for t in set(p["target_index"] for p in unsure) if sum(p["target_index"] == t for p in unsure) > 3)
+lost = [int(p["target_index"] != i) for p in tests + unsure + known]
+check("nor one that forgets a skill, and it says which", "worse for" in grade([1 - x if p["target_index"] != i else 1 for p, x in zip(tests + unsure + known, [0] * all_)], lost, True)[0] or "less often" in grade([1] * all_, lost, True)[0])
+bad = C.judge_router(tests, asked, known, ([1.0] * all_, [0] * all_), ([float("nan")] * all_, [1] * all_), False)
+check("nor one that gives nothing usable", bad[0])
+T = "router"
+lora_trainer.tokenize = lambda text, base_url=None, timeout=30: [2 + sum(w.encode("utf-8")) % 500 for w in text.split()]
+perfect = lambda i, pairs, adapter, job=None: ([0.01 if adapter == C.weights_file() else 3.0] * len(pairs), [int(adapter == C.weights_file())] * len(pairs))
+lora_trainer.measure_exact = perfect
+C.BASE, _b = dict(C.BASE, sha256=__import__("hashlib").sha256(open(MODEL, "rb").read()).hexdigest()), C._write(dict(C._read(), base=None))
+check("before, the word rules choose", not agent_router.router_proven())
+begin()
+check("a whole training of the router: kept, graded, and it chooses from now on", until(ended, 60) and run()["state"] == "kept" and agent_router.router_proven() and "right skill" in run()["said"], run())
+check("the router is offered first", until(lambda: not C.state()["counting"]) and C.state()["skills"][0]["id"] == "router")
 
 # ---- the GPU trainer against the one on the robot
 py = os.environ.get("TORCH_PYTHON", sys.executable)
