@@ -2311,11 +2311,11 @@ def left_to_pcs(j):
     return RESERVED[0]() if self_started(j) and j.get("kind") not in ("pc_test", "exam") else ""
 
 
-def yield_to_pcs():
-    """A PC came on: what he trains by himself stops here, and waits."""
+def yield_to_pcs(drives=False):
+    """A PC came on: what he trains by himself stops here, and waits. drives: a PC gets the queued drives, so his own training on them does, too."""
     with _SCHED_CV:
         job = _RUNNING_JOB[0]
-        if job and job.get("state") == "running" and not job.get("pause_requested") and self_started(job) and left_to_pcs(job):
+        if job and job.get("state") == "running" and not job.get("pause_requested") and (drives if job.get("kind") == "drive_learn" else self_started(job)) and left_to_pcs(job):
             job.update(pause_requested=True, pause_reason="pc", message="Pausing, because a PC can train for him...")
             _kill_training_procs()
 
@@ -2579,9 +2579,9 @@ def _scheduler_loop():
                        finished=_now())
         with _SCHED_CV:
             requeue = (job.get("pause_requested") and not job.get("cancel_requested")
-                      and (job.get("kind") in ("web_learn", "lesson") or job.get("ram_preempt") or self_started(job))
+                      and (job.get("kind") in ("web_learn", "lesson") or job.get("ram_preempt") or job.get("pause_reason") == "pc" or self_started(job))
                       and not _SHUTDOWN_EVENT.is_set())
-            if requeue and (job.get("ram_preempt") or self_started(job)) and job.get("state") == "done" \
+            if requeue and (job.get("ram_preempt") or job.get("pause_reason") == "pc" or self_started(job)) and job.get("state") == "done" \
                     and isinstance(job.get("result"), dict) and job["result"].get("ok"):
                 requeue = False  # finished successfully just before the pause: nothing to resume
             if requeue:
