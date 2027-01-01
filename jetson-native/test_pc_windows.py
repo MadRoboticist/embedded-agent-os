@@ -109,6 +109,7 @@ check("it installs", over and b"Done. It runs" in said)
 if bad:
     os._exit(1)
 check("its program says hello", until(lambda: STATE["hello"], 120) and STATE["hello"]["version"] == "test" and not STATE["bad"], STATE["hello"])
+check("it says why it doesn't use the card", ("driver is missing" in STATE["hello"]["no_gpu"]) if os.environ.get("TWISTY_CARD") else STATE["hello"]["no_gpu"] == "", STATE["hello"])
 STATE["job"] = True
 check("it trains and brings the weights", until(lambda: STATE["result"], 300) and STATE["result"]["ok"] and STATE["blob"][:4] == b"GGUF", STATE["result"])
 print(STATE["result"], STATE["progress"][-1:])

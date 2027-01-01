@@ -317,7 +317,7 @@ def _answer(pc, ask, more):
     if do == "here":                # it looks for him
         return {"ok": True}, b""
     if do == "hello":               # it has nothing to do
-        now = dict(name=str(ask.get("name") or "PC")[:60], note=str(ask.get("note") or "")[:200], version=str(ask.get("version"))[:20], gpu=str(ask.get("gpu") or "")[:60], cores=int(ask.get("cores") or 0))
+        now = dict(name=str(ask.get("name") or "PC")[:60], note=str(ask.get("note") or "")[:200], version=str(ask.get("version"))[:20], gpu=str(ask.get("gpu") or "")[:60], no_gpu=str(ask.get("no_gpu") or "")[:300].rstrip("."), cores=int(ask.get("cores") or 0))
         had = (_read().get("pcs") or {}).get(pc) or {}
         if any(had.get(k) != v for k, v in now.items()):
             _change_pc(pc, **now)
@@ -702,6 +702,8 @@ def test(job):
             agent_router.record_router_catalog_sig()
             if not agent_router.router_proven():
                 said = "Kept, but the word rules go on choosing until he is surer. " + better
+    if "because" in str(got.get("device")):         # a game needed the card, for example
+        said += " It was trained on the processor%s." % str(got["device"])[len("cpu"):].rstrip(".")
     lora_trainer._finish_train_result(job, {"ok": True, "index": index_id, "kept": not why, "text": said}, "Weights from your PC: " + said, "")
     _set(run["id"], state=state, said=said)
 
@@ -765,7 +767,7 @@ def state():
     data, pcs, runs = _read(), [], []
     for p in _pcs():
         if p.get("name"):
-            pcs.append({"id": p["id"], "name": p["name"], "gpu": p.get("gpu") or "", "on": _on(p["id"]), "allowed": bool(p.get("allowed")), "note": p.get("note") or "", "old": p.get("version") != version()})
+            pcs.append({"id": p["id"], "name": p["name"], "gpu": p.get("gpu") or ("Processor only, because its graphics card can't be used. %s" % p["no_gpu"] if p.get("no_gpu") else ""), "on": _on(p["id"]), "allowed": bool(p.get("allowed")), "note": p.get("note") or "", "old": p.get("version") != version()})
     able = [p for p in pcs if p["on"] and p["allowed"]]
     for r in _runs():
         row = dict(((k, r.get(k)) for k in ("id", "index", "name", "state", "said", "pc_name")), trouble="")

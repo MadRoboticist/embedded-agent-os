@@ -117,6 +117,9 @@ def refused(f):
 C.act({"do": "by_himself", "on": False})
 one = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
 check("a PC shows up once its program ran", C.state()["pcs"] == [] and one.hello() is None and [(p["name"], p["on"], p["allowed"], p["old"]) for p in C.state()["pcs"]] == [("GAMING", True, True, False)], C.state()["pcs"])
+one.raw({"do": "hello", "name": "GAMING", "gpu": "", "no_gpu": "GTX: its driver 456.71 is too old.", "cores": 12, "version": one.s["version"]})
+check("why its card can't be used is shown", C.state()["pcs"][0]["gpu"].endswith("GTX: its driver 456.71 is too old"), C.state()["pcs"])
+one.hello()
 check("the file has all of its parts in it, and no gaps", "{{" not in one.file.replace("{{}}", "") and "def find()" in one.file and "class Model" in one.file and one.s["at"][0] == "http://192.168.1.20:8888")
 check("only his own user can read the keys", os.stat(C._keys_path()).st_mode & 0o77 == 0)
 check("no answer shows a key", one.s["key"] not in json.dumps(C.state()))
@@ -368,9 +371,32 @@ else:
 
     # A card that gets hot: a stand-in for the library of its driver, which reads the degrees from a file
     with open(os.path.join(TMP, "nvml.c"), "w") as f:
-        f.write('#include <stdio.h>\nint nvmlInit_v2(void) { return 0; }\nint nvmlDeviceGetHandleByIndex_v2(unsigned i, void **d) { *d = (void *)0x7f0012345678; return 0; }\n'
-                'int nvmlDeviceGetTemperature(void *d, int s, unsigned *t) { FILE *f = fopen("%s/degrees", "r"); if (!f || d != (void *)0x7f0012345678) return 1; int ok = fscanf(f, "%%u", t); fclose(f); return ok != 1; }\n' % TMP)
+        f.write('#include <stdio.h>\nint nvmlInit_v2(void) { return 0; }\nint nvmlSystemGetDriverVersion(char *v, unsigned n) { snprintf(v, n, "456.71"); return 0; }\nint nvmlDeviceGetUtilizationRates(void *d, unsigned *u) { FILE *f = fopen("%s/use", "r"); if (!f) return 1; int ok = fscanf(f, "%%u", u); fclose(f); u[1] = 0; return ok != 1; }\nint nvmlDeviceGetHandleByIndex_v2(unsigned i, void **d) { *d = (void *)0x7f0012345678; return 0; }\n'
+                'int nvmlDeviceGetTemperature(void *d, int s, unsigned *t) { FILE *f = fopen("%s/degrees", "r"); if (!f || d != (void *)0x7f0012345678) return 1; int ok = fscanf(f, "%%u", t); fclose(f); return ok != 1; }\n'.replace("%s", TMP).replace("%%", "%"))
     subprocess.check_call(["gcc", "-shared", "-fPIC", "-o", os.path.join(TMP, "libnvidia-ml.so.1"), os.path.join(TMP, "nvml.c")])
+
+    sees = lambda cuda, **env: subprocess.check_output([py, "-c", "import sys, torch; sys.path[:0] = [%r]; import lora_train as L; torch.version.cuda = %r; torch.cuda.is_available = lambda: False; print(L.gpu()[1])" % (os.path.join(HERE, "pc"), cuda)], env=dict(os.environ, **env)).decode()
+    check("it says why it can't use a card: an old driver, none, or the wrong program", "456.71 is too old" in sees("12.6", LD_LIBRARY_PATH=TMP) and "missing" in sees("12.6") and "setup" in sees(None), (sees("12.6", LD_LIBRARY_PATH=TMP), sees("12.6"), sees(None)))
+
+    slow = """
+import sys, time
+sys.path[:0] = [%r]
+import lora_train as L
+L.torch.cuda.synchronize, L.LOOK_S = lambda: None, 1e9
+m, out = L.Model.__new__(L.Model), []
+m.device = "cuda"
+for use, warm in ((60, 60), (3, 60), (3, 79)):
+    for name, v in (("use", use), ("degrees", warm)):
+        open(%r + "/" + name, "w").write(str(v))
+    L.HEAT.update(at=0.0, looked=0.0)
+    m.rest(time.time())
+    at = time.time()
+    m.rest(at - 0.4)
+    out.append(round(time.time() - at, 1))
+print(out)
+""" % (os.path.join(HERE, "pc"), TMP)
+    took = json.loads(subprocess.check_output([py, "-c", slow], env=dict(os.environ, LD_LIBRARY_PATH=TMP)).decode())
+    check("it rests for a game, not if it has the card alone, and then again when it is warm", took == [0.4, 0.0, 0.4], took)
 
     def heat(t):
         with open(os.path.join(TMP, "degrees.new"), "w") as f:

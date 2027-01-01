@@ -27,7 +27,7 @@ WINDOWS = os.name == "nt"
 ASK_S, TELL_S, FIND_S = 10.0, 5.0, 60.0
 PYTHON = os.path.join(os.path.dirname(sys.executable), "python.exe") if WINDOWS else sys.executable
 QUIET = {"creationflags": 0x08000000 | 0x00004000} if WINDOWS else {}         # no window, and below normal priority
-GPU = [""]
+GPU, LOOK_S = ["", "", 0.0], 600.0           # its name, or why it can't be used, and when that was looked up
 ALONE = 47811                   # a port of this PC, held so that the program runs only once
 LOCK = threading.Lock()
 
@@ -148,16 +148,28 @@ def awake(on):
 
 
 def card():
-    """Name of the graphics card that the training can use, or ""."""
+    """Finds out which graphics card the training can use, or why it can't use the one in this PC."""
+    try:
+        with open(os.path.join(HERE, "card.txt"), encoding="utf-8") as f:
+            there = f.read().strip()
+    except OSError:
+        there = ""
+    name, why = look()
+    GPU[:] = name, "" if name or not there else "%s: %s" % (there, why), time.monotonic()
+    log("It trains on %s." % (name or "the processor" + (", because its card can't be used. " + GPU[1] if GPU[1] else "")))
+
+
+def look():
     try:
         said = subprocess.run([PYTHON, os.path.join(HERE, "lora_train.py"), "--check"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=300, **QUIET).stdout
-        return json.loads(said.decode("utf-8").splitlines()[-1]).get("gpu") or ""
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        return ""
+        got = json.loads(said.decode("utf-8").splitlines()[-1])
+        return got.get("gpu") or "", str(got.get("why") or "")
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
+        return "", "the test of it failed (%s)" % type(e).__name__
 
 
 def hello():
-    return {"do": "hello", "name": platform.node(), "gpu": GPU[0], "cores": os.cpu_count(), "version": S["version"], "note": "Your PC runs on battery. It begins when it is plugged in." if on_battery() else ""}
+    return {"do": "hello", "name": platform.node(), "gpu": GPU[0], "no_gpu": GPU[1], "cores": os.cpu_count(), "version": S["version"], "note": "Your PC runs on battery. It begins when it is plugged in." if on_battery() else ""}
 
 
 def digest(path):
@@ -280,8 +292,8 @@ def main():
         alone.bind(("127.0.0.1", ALONE))
     except OSError:
         return                  # it runs already
-    GPU[0] = card()
-    log("Started. It trains on %s." % (GPU[0] or "the processor"))
+    log("Started.")
+    card()
     lost = denied = 0
     while True:
         wait = ASK_S
@@ -293,6 +305,8 @@ def main():
             if job:
                 work(job)
                 wait = 1.0
+            elif GPU[1] and time.monotonic() - GPU[2] > LOOK_S:      # a new driver, or it was not ready yet after the start
+                card()
         except Away:
             lost += 1
             if lost == 3:
