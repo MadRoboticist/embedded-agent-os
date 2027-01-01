@@ -38,9 +38,11 @@ import drive_to
 import map_share
 import maps
 import robot_base
+import relief
 import rest
 import robolink_door
 import robot_service
+import simulator
 import stitch
 import weight_index
 import wifi
@@ -218,11 +220,67 @@ def live():
                paused=bool(st.get("agent_paused")), wheels=bool(stat.get("connected")), blocked=(st.get("drive_blocked") if svc else "The robot base is turned off."),
                by={"joy": "the joystick", "xbox": "the Xbox controller"}.get(stat.get("source")) if stat.get("source") in ("joy", "xbox") else None,
                moving=bool(st.get("moving")), speed=int(round(100.0 * st.get("dial", 0) / robot_base.MAX_DIAL)), note=st.get("note") or "",
-               arms="up_down", arm_up=st.get("arm_power"), arm_down=st.get("arm_down"), cameras=[c for c, on in (("front", FRAME("front", 0) is not None), ("back", FRAME("back", 0) is not None)) if on],
+               arms="up_down", arm_up=st.get("arm_power"), arm_down=st.get("arm_down"), cameras=[c for c in ("up", "front", "back") if FRAME(c, 0) is not None], map=awareness.MAP is not None and awareness.MAP.stitch is not None,
                doing=doing(), asleep=rest.asleep(), wifi=wifi.WIFI.where()[0], ip_address=wifi.WIFI.where()[1], way=[], mission=MISSION.words())
     if d is not None and f and d.state == "going":
         out["way"] = [[round(v, 2) for v in stitch.add(f[1], (p[0], p[1], 0.0))[:2]] for p in d.show()["way"]]
     return out
+
+
+MAP_LAYERS = {"floor": "image/jpeg", "shape": "application/octet-stream", "photos": "image/jpeg", "fresh": "application/octet-stream", "freshphotos": "image/jpeg", "stands": "application/json"}
+
+
+class Watched(object):
+    """His map for people who look at it in the app. They may be many, so nothing is worked out for them: they get what is there
+    already. The state is made anew at most twice a second, however many ask, and a layer is asked for only when its number is new."""
+    STATE_S = 0.5
+
+    def __init__(self):
+        self._lock, self._state, self._stands = threading.Lock(), (-1e6, None), (None, b"")
+
+    def state(self):
+        with self._lock:
+            if time.monotonic() - self._state[0] > self.STATE_S:
+                self._state = time.monotonic(), self._now()
+            return self._state[1]
+
+    @staticmethod
+    def _now():
+        w, d = awareness.MAP, drive_to.DRIVE
+        st = w.stitch if w is not None else None
+        if st is None:
+            return {"on": False}
+        r = lambda v: round(float(v), 3)
+        with w._lock:
+            i, x, y, h = (w.m["map"],) + tuple(w._pose())
+            things = [dict(((k, r(t[k])) for k in ("x", "y", "z", "w", "l", "h", "turn")), name=t["name"]) for t in w.m["things"]]
+            walls = [dict((k, r(a[k])) for k in ("x1", "y1", "x2", "y2")) for a in w.m["walls"]]
+        pic, made, size = st.drawn(), relief.RELIEF, simulator.sizes()
+        mine = made.key is st.key           # not made.state(): that has him work on it
+        return {"on": True, "id": i, "name": maps.info(i).get("name") or "", "x": r(x), "y": r(y), "heading": r(h), "sure": w.trusted(), "things": things, "walls": walls,
+                "way": d.show()["way"] if d is not None and d.state == "going" else [], "size": dict((k, r(size[k])) for k in ("width", "height", "back", "axle")),
+                "floor": dict(pic[2], v=pic[0]) if pic else None, "stands": w.solid.version,
+                "shape": made.versions.get("whole") if mine else None, "fresh": made.versions.get("fresh") if mine else None}
+
+    def layer(self, name):
+        """What is behind one of the numbers in state(), or None."""
+        w = awareness.MAP
+        st = w.stitch if w is not None else None
+        if st is None:
+            return None
+        if name == "floor":
+            pic = st.drawn()
+            return pic and pic[1]
+        if name == "stands":
+            with self._lock:
+                if self._stands[0] != (w.m["map"], w.solid.version):
+                    got = w.solid.picture()
+                    self._stands = (w.m["map"], got["v"]), json.dumps({"cell": got["cell"], "cubes": got["cubes"]}).encode("ascii")
+                return self._stands[1]
+        with relief.RELIEF.lock:
+            if relief.RELIEF.key is not st.key:
+                return None
+            return (relief.RELIEF.files.get("fresh" if name.startswith("fresh") else "whole") or (None, None))[name.endswith("photos")]
 
 
 def doing():
@@ -255,6 +313,12 @@ def answer(h):
             width = 640
         jpeg = FRAME((q.get("cam") or ["front"])[0], width)
         return h._send(200, jpeg, "image/jpeg") if jpeg else h._json({"error": "This camera shows nothing."}, 404)
+    if path == "/_robolink/map":
+        return h._json(WATCHED.state())
+    if path.startswith("/_robolink/map/"):
+        name = path[len("/_robolink/map/"):]
+        got = WATCHED.layer(name) if name in MAP_LAYERS else None
+        return h._send(200, got, MAP_LAYERS[name]) if got else h._json({"error": "There is nothing yet."}, 404)
     if h.command != "POST":
         return h._json({"error": "Use POST"}, 405)
     if path == "/_robolink/mission":
@@ -695,6 +759,7 @@ class Mission(object):
 TUNNEL = LINK = MISSION = FRAME = None
 PORT = 8888
 HANDS = Hands()
+WATCHED = Watched()
 
 
 def start(port, frame):

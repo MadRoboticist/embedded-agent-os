@@ -42,8 +42,9 @@ JOB_S = 20.0                # an answer that takes longer is fetched in parts: C
 PASS_MS = 2 * 3600000
 # What somebody with the guest password gets. It is a list of what is allowed, so anything new is closed to guests until it is put here
 GUEST_CHAT = "/api/guest/chat"      # where their chat leads, see guest_chat.py. An agent too old for guests doesn't know it, and does nothing
-GUEST_SEES = ("now", "robot_id", "estopped", "armed", "paused", "wheels", "moving", "speed", "cameras", "doing", "asleep")     # of robolink.live(): not where he is, nor his network
+GUEST_SEES = ("now", "robot_id", "estopped", "armed", "paused", "wheels", "moving", "speed", "cameras", "map", "doing", "asleep")     # of robolink.live(): not his network
 GUEST_BODY = 20000
+MAP = ("/_robolink/map",) + tuple("/_robolink/map/" + k for k in ("floor", "shape", "photos", "fresh", "freshphotos", "stands"))     # to look at only, see MAP_LAYERS in robolink.py
 VISIT_S = 12 * 3600
 TICKET_S = 180              # long enough to carry the link to another browser by hand
 AGENT_S = 10.0              # so long the agent may take for a picture or a command
@@ -364,7 +365,7 @@ class Visitor(http.server.BaseHTTPRequestHandler):
             return self._out(413, {"error": "Too big."})
         if path == "/_robolink/live" and not post:
             return self._app(path, q, b"", lambda got: dict(((k, got[k]) for k in GUEST_SEES if k in got), guest=True))
-        if path == "/_robolink/frame" and not post:
+        if path in ("/_robolink/frame",) + MAP and not post:
             return self._app(path, q, b"")
         if path == "/_robolink/job" and not post:
             return self._job(q, b"")
@@ -406,7 +407,7 @@ class Visitor(http.server.BaseHTTPRequestHandler):
             return self._job(q, body)
         if path == "/_robolink/ticket" and self.command == "POST":
             return self._out(200, {"path": "/_robolink/enter?ticket=" + self.gate.ticket()})
-        if path not in ("/_robolink/live", "/_robolink/frame", "/_robolink/do", "/_robolink/mission"):
+        if path not in ("/_robolink/live", "/_robolink/frame", "/_robolink/do", "/_robolink/mission") + MAP:
             return self._out(404, {"error": "not found"})
         con = http.client.HTTPConnection("127.0.0.1", self.gate.page_port, timeout=AGENT_S)
         try:

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler
 
 TMP = tempfile.mkdtemp()
@@ -19,8 +20,10 @@ os.environ.pop("AGENT_CONFIG_DIR", None)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_router
 import agent_server
+import awareness
 import conversation_store
 import guest_chat
+import relief
 import rest
 import robolink
 import robolink_door
@@ -148,10 +151,37 @@ try:
     # ---- what a guest sees
     code, live = ask("GET", "/_robolink/live", key=GUEST)
     full = ask("GET", "/_robolink/live", key=FULL)[1]
-    check("a guest sees how he is", code == 200 and live["guest"] is True and live["robot_id"] == full["robot_id"] and live["cameras"] == ["front"], live)
-    check("but not where he is, nor his network", not set(live) & {"pose", "way", "map_id", "map_name", "wifi", "ip_address"} and "ip_address" in full and "guest" not in full, live)
+    check("a guest sees how he is", code == 200 and live["guest"] is True and live["robot_id"] == full["robot_id"] and live["cameras"] == ["front"] and live["map"] is False, live)
+    check("but not his network", not set(live) & {"pose", "way", "map_id", "map_name", "wifi", "ip_address"} and "ip_address" in full and "guest" not in full, live)
     check("and his camera", ask("GET", "/_robolink/frame?cam=front&w=320", key=GUEST)[0] == 200)
     check("a pass that ran out, or was made for something else, opens nothing", all(ask("GET", "/_robolink/live", key=k)[0] == 401 for k in (a_pass("guest", -1), a_pass("host"), GUEST[:-1] + ("0" if GUEST[-1] != "0" else "1"))))
+
+    # ---- his map, to look at
+    M = "/_robolink/map"
+    check("without a map he says so", ask("GET", M, key=GUEST) == (200, {"on": False}) and ask("GET", M + "/floor", key=GUEST)[0] == 404)
+    key, picked, was, made = object(), [], (awareness.MAP, relief.RELIEF), relief.Relief()
+    solid = types.SimpleNamespace(version=3, picture=lambda: picked.append(1) or {"v": 3, "cell": 0.1, "at": [7], "cubes": [1, 2, 3]})
+    awareness.MAP = types.SimpleNamespace(
+        _lock=threading.RLock(), solid=solid, _pose=lambda: (1.0, 2.0, 0.5), placed=lambda: True, trusted=lambda: True, stitch=types.SimpleNamespace(key=key, poses=lambda: None, views=[1], drawn=lambda: (7, b"floor", {"x": 0.0, "y": 0.0, "w": 4.0, "l": 5.0})),
+        m={"map": "ab" * 16, "lost": False, "pose": {"err": 0.1}, "things": [dict(id=1, name="sofa", x=1, y=1, z=0, w=1, l=1, h=1, turn=0, told=["secret"])], "walls": [dict(x1=0, y1=0, x2=4, y2=0, count=2)]})
+    made.key, made.files, made.versions = key, {"whole": (b"mesh", b"sheet")}, {"whole": 9}
+    relief.RELIEF = made
+    robolink.WATCHED = robolink.Watched()
+    code, seen = ask("GET", M, key=GUEST)
+    check("the app hears that there is a map", ask("GET", "/_robolink/live", key=GUEST)[1]["map"] is True)
+    check("a guest sees where he is on it", code == 200 and [seen[k] for k in ("on", "id", "x", "y", "heading", "sure", "stands", "shape", "fresh", "way")] == [True, "ab" * 16, 1.0, 2.0, 0.5, True, 3, 9, None, []] and seen["floor"]["v"] == 7, seen)
+    check("and no more of what stands there than its name and place", set(seen["things"][0]) == {"name", "x", "y", "z", "w", "l", "h", "turn"} and set(seen["walls"][0]) == {"x1", "y1", "x2", "y2"}, seen)
+    check("the pictures of it", [ask("GET", M + "/" + k + "?v=9", key=GUEST) for k in ("floor", "shape", "photos")] == [(200, b"floor"), (200, b"mesh"), (200, b"sheet")])
+    check("what isn't there", ask("GET", M + "/fresh", key=GUEST)[0] == 404 and ask("GET", M + "/freshphotos", key=GUEST)[0] == 404)
+    stands = [ask("GET", M + "/stands", key=GUEST)[1] for _ in range(4)]
+    check("many who look are no work for him", stands == [{"cell": 0.1, "cubes": [1, 2, 3]}] * 4 and len(picked) == 1 and robolink.WATCHED.state() is robolink.WATCHED.state() and made.asked == 0.0, (stands, picked, made.asked))
+    check("a layer of another map isn't given", setattr(made, "key", object()) is None and ask("GET", M + "/shape", key=GUEST)[0] == 404)
+    check("the owner sees the same", ask("GET", M, key=FULL)[0] == 200)
+    check("nobody else does", ask("GET", M)[0] == 401 and ask("GET", M, key="1.x")[0] == 401 and ask("GET", M + "/floor", at=page)[0] == 404)
+    check("a guest changes nothing on it, nor gets his photos", ask("POST", M, {"action": "go"}, GUEST)[0] == 403 and all(ask("GET", p, key=GUEST)[0] == 403 for p in (M + "/raw", M + "/eye", M + "/", M + "/../do"))
+          and all(ask(m, p, {} if m == "POST" else None, GUEST)[0] == 401 for m, p in (("GET", "/api/map/raw"), ("GET", "/api/awareness"), ("POST", "/api/awareness"))))
+    awareness.MAP, relief.RELIEF = was
+    robolink.WATCHED = robolink.Watched()
 
     # ---- nothing else is open
     svc.arm()
