@@ -85,6 +85,13 @@ def _written(part):
     return [{"id": _id(part, q, a), "q": q, "a": a} for q, a in rows if frozenset(training_sets.words(q)) not in known]
 
 
+def _on_paper(part):
+    """(what changes with the questions in the file, their ids)"""
+    with open(QUESTIONS, encoding="utf-8") as f:
+        ids = set(_id(part, q, a) for q, a in json.load(f)[part])
+    return _id(sorted(ids)), ids
+
+
 def _pictures():
     """Three questions about each picture that idle learning has held out."""
     import idle_learning
@@ -128,10 +135,15 @@ def _questions(part, state):
     if part == "choosing" and had and state.get("graded") != GRADED:       # until then his choice was graded, not where the question ended up
         had = []
     if part in ("choosing", "himself", "talking"):
-        if part == "choosing" and not had:
-            state.update(items=_written(part), version=(state.get("version") or 0) + 1, graded=GRADED, plain={}, open=None)
-        elif not had:
-            state.update(items=_written(part), version=1)
+        mark, ids = _on_paper(part)
+        if state.get("asks") != mark and not (state.get("asks") is None and all(i["id"] in ids for i in had)):
+            had = []                    # an update brought other questions, or another right answer
+        state["asks"] = mark
+        if not had:
+            plain = state.get("plain") or {}
+            state.update(items=_written(part), version=(state.get("version") or 0) + 1, open=None, plain={} if part == "choosing" else dict((i, plain[i]) for i in ids if i in plain))
+            if part == "choosing":
+                state["graded"] = GRADED
         else:                                   # he has been taught one of them meanwhile: that would be cheating
             ok = set(i["id"] for i in _written(part))
             state["items"] = [i for i in had if i["id"] in ok]
