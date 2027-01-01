@@ -4,6 +4,7 @@ training_sets_data/about_twisty.json holds [[questions], answer] pairs. They go 
 about_twisty. A question that matches one is answered from it at once; one that is only close goes
 to the model with the closest pairs as examples. small_talk.json is the same for the index small_talk.
 """
+import collections
 import json
 import math
 import os
@@ -15,7 +16,7 @@ import weight_index
 ABOUT = "about_twisty"
 ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
 ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
-VERSION = 3          # raise it when the file or router.json changes
+VERSION = 4          # raise it when the file or router.json changes
 SMALL = "small_talk"
 SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
 SMALL_VERSION = 2
@@ -141,27 +142,77 @@ def known_index(text):
     return None, None
 
 
+def own_examples(index_id, text, limit=3):
+    """weight_index.few_shot_messages(), but only of what came with the program."""
+    return [m for q, a, _ in similar(index_id, text, limit) if built_in(a) and q in _CACHE["questions"] for m in ({"role": "user", "content": q}, {"role": "assistant", "content": a})]
+
+
 def built_in(answer):
     """Whether this answer came with the program, rather than from a conversation with somebody."""
     if not _CACHE.get(SOURCE):
-        found = set()
+        found, asked = set(), set()
         for name in (ABOUT_FILE, SMALL_FILE):
             with open(name, encoding="utf-8") as f:
-                found.update(a.strip() for _, a in json.load(f))
-        _CACHE[SOURCE] = found
+                for qs, a in json.load(f):
+                    found.add(a.strip())
+                    asked.update(qs)
+        _CACHE["questions"], _CACHE[SOURCE] = asked, found
     return (answer or "").strip() in _CACHE[SOURCE]
+
+
+_IT = re.compile(r"\b(does|can|is) it(?= (?:have|talk|speak|hear|grab|pick|carry|learn|work|avoid|follow|measure|know|a robot|alive)\b)")
+_HIM = ((re.compile(r"\b(?:the|this|that) robot's\b|\btwisty's\b|\bits\b"), "your"), (re.compile(r"\b(does|is|can|has) (?:(?:the|this|that) robot|twisty)\b"), None))
+_TO_YOU = {"does": "do you", "is": "are you", "can": "can you", "has": "have you"}
+
+
+def as_you(text):
+    """A question about "the robot", in the words of one that is put to him: "what can its hands do", "does the robot have arms"."""
+    t = (text or "").lower().replace(u"\u2019", "'")
+    t = re.sub(r"\bwhere it is\b", "where you are", _IT.sub(lambda m: _TO_YOU[m.group(1)], t))
+    return _HIM[1][0].sub(lambda m: _TO_YOU[m.group(1)], _HIM[0][0].sub("your", t))
+
+
+# His computer, his program and his parts. Nothing of that is in a picture, though "where is" mostly asks for something that is.
+_PARTS = r"(?:hands?|arms?|brain|computer|processor|batter(?:y|ies)|motors?|model|software|program|memory|sensors?|laser scanner|voice|microphone|speaker)"
+_SELF = re.compile(r"^(?:(?:hey|ok|okay|so|and|but|then|twisty)[ ,]+)*(?:"
+                   r"(?:where|how|what|who)(?:'s| is| are| does| do)? (?:all )?(?:this |that |the |your |these )?(?:\w+ )?(?:processing|thinking|computing|computation|brain|software|calculations?)\b"
+                   r"|(?:where|how|what|which)\b(?: \w+)?(?: is| are| does| do)? (?:this|it|you|he) (?:run|runs|running|hosted|processed|computed)\b(?! (?:to|from|into|over|away)\b)"
+                   r"|(?:is|are|does|do) (?:this|it|you|he|all this) (?:run|running|hosted|processed|computed|really )\b.*\b(?:on|in|by|at|locally|robot)\b"
+                   r"|(?:what (?:can|do|does|is|are|kind of|sort of)|which|how many|how (?:do|does)|where (?:is|are)|is|are|do|does|can) (?:\w+ )?your (?:\w+ )?" + _PARTS + r"\b(?! (?:camera|see)\b)"
+                   r")")
+
+
+def about_self(text):
+    """Whether this asks about his computer, his program or his body."""
+    return bool(_SELF.match(" ".join(as_you(text).split())))
+
+
+HOW_KNOWN = "My program tells me: facts about me are written in it, and it checks what it can. I didn't work that out by myself."
+_HOW = re.compile(r"^(?:(?:and|but|so|ok|okay|twisty)[ ,]+)*(?:how (?:do|did|can|would|could) (?:you|he|it) (?:know|find out|tell)(?: (?:that|this|it))?|how come (?:you|he|it) knows? (?:that|this)|(?:are|is) (?:you|he|it) sure(?: (?:about|of) (?:that|this|it))?|who (?:told|says) (?:you )?(?:that|so|this))[ ?.!]*$")
+
+
+def how_known(text, before):
+    """"How do you know that?" after an answer about himself that came from his program, not from the model. before: what he said last. None: another question."""
+    b = (before or "").strip()
+    return HOW_KNOWN if b and (built_in(b) or b == HOW_KNOWN or b in TOLD) and _HOW.match((text or "").strip().lower()) else None
+
+
+TOLD = collections.deque(maxlen=60)         # what he said about himself from what he had just checked
 
 
 def known_answer(text):
     """His answer to a question about himself, or None."""
     best = similar(ABOUT, text, 1, KNOWN)
+    if not best and as_you(text) != (text or "").lower():
+        text = as_you(text)
+        best = similar(ABOUT, text, 1, KNOWN)
     if not best and len((text or "").split()) > 3 and _YOU.search((text or "").lower()) and words(text) <= set(_pairs(ABOUT)[1]) | _FILL:
         best = similar(ABOUT, text, 1, NEARLY)      # in other words, but about him, and with no word that he has no answer for
     return best[0][1] if best and weight_index.get_index(ABOUT) else None
 
 
 def about_question(text):
-    return bool(similar(ABOUT, text, 1, ROUTE))
+    return about_self(text) or bool(similar(ABOUT, text, 1, ROUTE))
 
 
 def _install_small_talk():

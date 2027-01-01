@@ -1285,6 +1285,8 @@ def _has_word(text, words):
 
 def keyword_route(text):
     ids = [e.get("id") for e in weight_index.list_indices()]
+    if training_sets.about_self(text) and (training_sets.ABOUT in ids or "general" in ids):       # no camera sees where he thinks
+        return {"index": training_sets.ABOUT if training_sets.ABOUT in ids else "general", "use_vision": False, "method": "keywords"}
     if is_scene_question(text) and "vision_scene" in ids:
         return {"index": "vision_scene", "use_vision": True, "method": "keywords"}
     if _has_word(text, OVERLAY_WORDS) and "vision_overlay" in ids:
@@ -1723,7 +1725,7 @@ def decide(text, decision, previous=None):
     ids = [e.get("id") for e in entries]
     general = "general" if "general" in ids else (ids[0] if ids else "general")
     chosen = decision.get("method") == "model" and decision.get("index") in ids       # by the trained router
-    if chosen and decision["index"] in ("vision_scene", "vision_overlay") and is_kind_question(text):
+    if chosen and decision["index"] in ("vision_scene", "vision_overlay") and (is_kind_question(text) or training_sets.about_self(text)):
         chosen = False                      # the camera can't answer that
     kw = keyword_route(text)
 
@@ -2003,7 +2005,7 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
         now = FACTS[0]()
         system += "\n" + now if now else ""
     messages = [{"role": "system", "content": system}]
-    fewshot = weight_index.few_shot_messages(index_id, 3, text) if examples else []
+    fewshot = weight_index.few_shot_messages(index_id, 3, text) if examples else training_sets.own_examples(index_id, text)
 
     sg_text = ""
     if isinstance(detections, dict) and detections.get("scene_graph"):

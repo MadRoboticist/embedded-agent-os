@@ -727,7 +727,7 @@ class Handler(BaseHTTPRequestHandler):
             self._chat_turn(path, data)
             return
         if path == robolink_door.GUEST_CHAT:        # somebody with the guest password: only talks, see guest_chat.py
-            self._json(guest_chat.answer(data, _guest_not_ready, note_user_input, _guest_view, _guest_near, _about_view, _guest_doing))
+            self._json(guest_chat.answer(data, _guest_not_ready, note_user_input, _guest_view, _guest_near, _about_view, _guest_doing, _guest_himself))
             return
         if path in TRAIN_NOW_PATHS and data.get("now", True):
             motion_priority.use_over()
@@ -1135,8 +1135,10 @@ class Handler(BaseHTTPRequestHandler):
             reply, how = faces.PEOPLE.chat(text), "who is there"
         if reply is None and awareness.MAP is not None and not api:
             reply, how = awareness.MAP.chat(text), "his map"
-        if reply is None and SENSORS.match(text.strip()):
+        if reply is None and SENSORS.match(training_sets.as_you(text).strip()):
             reply, how = _sensors(), "his sensors"
+        if reply is None and not api and not training_sets.known_index(text)[1]:
+            reply, how = _his_place(text) or training_sets.how_known(text, _said_last(data.get("conversation_id"))), "himself"
         looked = False
         if reply is None and not api:
             reply, how = lookups.chat(text, facts=not agent_router.no_fact(text))
@@ -3046,6 +3048,8 @@ def _sensors():
         out.append("the front camera, looking ahead")
     if lidar.SCANNER and lidar.SCANNER.set["on"]:
         out.append("the laser scanner" + ("" if lidar.SCANNER.dots() else " (it measures nothing now)"))
+    if gyro.GYRO.live():
+        out.append("the motion sensor, which feels how I turn")
     if speech.LISTENER is not None and speech.LISTENER.mic:
         out.append("the microphone")
     if _wheels_told() is not None:
@@ -3446,6 +3450,43 @@ def _guest_near(text):
 DOING = re.compile(r"^(?:(?:so|and|hey|hi|ok),? )?(?:twisty,? )?(?:what(?:'s| is| are|'re) (?:you|he|twisty) (?:doing|up to|busy with|working on)|where(?:'s| is| are|'re) (?:you|he|twisty) (?:going|driving|headed|heading)(?: to)?"
                    r"|(?:are you|is he|is twisty) (?:driving|moving|mapping|busy|standing still|parked|asleep|sleeping|awake|stopped|going somewhere|being driven|learning|training|exploring)(?: by yourself| yourself| by hand| a map| somewhere)?"
                    r"|who(?:'s| is) (?:driving|controlling|steering)(?: you| him| twisty)?|why (?:are you|did you|have you|is he|did he) (?:not moving|stop|stopped|standing still|moving|driving))(?: here| there)?(?: right now| now| at the moment)?,?(?: twisty)?$")
+
+
+PLACE = re.compile(r"^(?:(?:so|and|hey|hi|ok),? )?(?:twisty,? )?where (?:are you|is (?:he|twisty|the robot|this robot))(?: now| right now| at the moment| at)?(?: twisty)?$")
+PRIVATE = re.compile(r"\bpass ?(?:word|code|phrase)s?\b|\bip (?:address|number)|\bwi-?fi\b|\bssid\b|\bapi keys?\b|\b(?:your|his|its|the robot's|the owner's|home) (?:\w+ )?(?:ip|address|location|url|link|network|phone number|e-?mail|owner|operator|creator|builder|maker)\b"
+                     r"|\bwhat (?:city|town|state|street|country|address) (?:are|is|do|does) (?:you|he|it|this|the robot|twisty)\b|\bwhere (?:do|does) (?:you|he|it|the owner|the robot|twisty) live\b"
+                     r"|\bwho (?:owns|built|made|created|programmed|designed) (?:you|him|it|this|the robot|this robot|twisty)\b|\bwhose robot\b")
+NOT_TOLD = "I don't tell guests that: anything about my owner, my passwords, my network or my address."
+
+
+def _said_last(conversation_id):
+    """His last answer in a conversation."""
+    conv = conversation_store.resolve(conversation_id or None) or {}
+    return next((conversation_store.plain(m.get("content")) for m in reversed(conv.get("messages") or []) if m.get("role") == "assistant"), "")
+
+
+def _his_place(text):
+    """Where he is, by his map, if somebody asks that."""
+    if not PLACE.match(re.sub(r"\s+", " ", text.lower().replace(u"\u2019", "'")).strip(" .!?")):
+        return None
+    w = awareness.MAP
+    near = [n for d in (0, 90, 180, 270) for n in w.toward(d, 45, 1)] if w and w.trusted() else []
+    said = "I know where I am on my map. Near me there: %s." % "; ".join(near) if near else \
+        "I know where I am on my map, but it has no names for what is near me." if w and w.trusted() else "I don't know where I am right now: I haven't found my place on my map."
+    training_sets.TOLD.append(said)
+    return said
+
+
+def _guest_himself(text):
+    """What a guest may hear about him that isn't in his list of facts."""
+    s = text.lower().replace(u"\u2019", "'")
+    if PRIVATE.search(s):
+        return NOT_TOLD
+    if SENSORS.match(training_sets.as_you(text).strip()):
+        said = _sensors()
+        training_sets.TOLD.append(said)
+        return said
+    return _his_place(text)
 
 
 def _guest_doing(text):
