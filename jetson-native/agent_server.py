@@ -3256,9 +3256,9 @@ def _camera_frame():
 
 
 def _faces_wait():
-    """Driving by himself needs all the processor time. While a person drives he looks now and then: that is when he meets people."""
+    """Planning and driving by himself need all the processor time. While a person drives he looks now and then: that is when he meets people."""
     drive = drive_to.DRIVE
-    return drive is not None and drive.state == "going" or around.busy()
+    return motion_priority.held() or drive is not None and drive.state in ("looking", "going") or around.busy()
 
 
 def _faces_slow():

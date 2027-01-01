@@ -40,6 +40,7 @@ import awareness
 import creep
 import drive_recorder
 import lidar
+import motion_priority
 import near
 import pid
 import planner
@@ -347,6 +348,7 @@ class DriveTo(object):
             got = {"why": why}
         else:
             try:
+                motion_priority.note_motion()
                 with self._planning:
                     self.free = free
                     got = self._find(goal)
