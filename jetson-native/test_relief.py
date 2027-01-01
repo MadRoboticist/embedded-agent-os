@@ -164,6 +164,35 @@ if __name__ == "__main__":
     o = np.array([ts.to_surface(q) for q in parts(one)[1][:, 0]]) if one["mesh"] else np.array([9.0])
     check("one photo is enough for a first piece of wall", np.median(o) < 0.3, (one["corners"], round(float(np.median(o)), 2)))
 
+    # What his laser map has drawn says where the walls are
+    x0, x1, y0, y1 = room.ROOM
+    edge = [(x, y) for x in np.arange(x0, x1, 0.05) for y in (y0, y1)] + [(x, y) for y in np.arange(y0, y1, 0.05) for x in (x0, x1)]
+    for a, b, c_, d, _ in room.BOXES:
+        edge += [(x, y) for x in np.arange(a, b, 0.05) for y in (c_, d)] + [(x, y) for y in np.arange(c_, d, 0.05) for x in (a, b)]
+    edge = np.array(edge)
+    edge = edge[rnd.rand(len(edge)) < 0.6] + rnd.normal(0, 0.02, (len(edge), 2))[:1]
+    st.show_walls(np.column_stack([edge, np.full(len(edge), 0.3)]))
+    got = relief.build(relief.Pack(st))
+    size, q = parts(got)
+    out = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+    much = np.linalg.norm(out, axis=1)
+    o = np.array([ts.to_surface(s) for s in q.mean(1)])
+    turn = np.degrees(np.arctan2(out[:, 1], out[:, 0])) % 90
+    square = much[np.minimum(turn, 90 - turn) < 3].sum() / much.sum()
+    check("with his laser map the walls stand where it has them", np.median(o) < 0.06 and np.percentile(o, 90) < 0.2, "%.3f, 90%% %.3f" % (np.median(o), np.percentile(o, 90)))
+    check("and they are straight and square to each other", square > 0.8, "%.0f %%" % (100 * square))
+    alone = (np.abs(q.mean(1)[:, 0] + 0.15) < 0.5) & (np.abs(q.mean(1)[:, 1] - 3.4) < 0.45)
+    check("a small thing that stands by itself is no pillar", not alone.any() or q[alone][:, :, 2].max() < 1.3, alone.sum())
+    allv = st.views
+    st.views = allv[:3]
+    few = relief.build(relief.Pack(st))
+    st.views = allv
+    check("three photos and the laser map are enough to begin", few["mesh"] and few["corners"] > 200, few["corners"])
+    mark = relief.Relief._mark(st, st.views)[0]
+    st.show_walls(np.repeat(st._walls, 3, 0))
+    check("much more on the laser map asks for new walls", relief.Relief._mark(st, st.views)[0] != mark)
+    st.show_walls(np.zeros((0, 3)))
+
     # One photo alone can't tell small and close from large and far away. Its neighbours can
     def surface(keep=None):
         got = relief.build(st)

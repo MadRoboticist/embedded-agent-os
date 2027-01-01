@@ -836,7 +836,7 @@ class RobotService(object):
             return {"ok": True, "message": "E-stop cleared. The agent does not have control yet."}
         return {"ok": False, "error": "The Mega kept the E-stop. Check that all sticks are centered."}
 
-    def arm(self, by="The agent took control from the web UI"):
+    def arm(self, by="Take control was pressed on the page"):
         """Ask for autonomy. The Mega refuses while the Xbox is in use."""
         with self._lock:
             now = time.monotonic()
