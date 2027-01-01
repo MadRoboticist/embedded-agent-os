@@ -8,6 +8,7 @@ passes don't help. No graphics card is needed: the layers that are not trained a
 
 Needs torch and numpy. lora_train.py job.json base.gguf folder writes weights.gguf and result.json there, and prints a line of JSON
 for every step."""
+import ctypes
 import json
 import math
 import os
@@ -17,7 +18,6 @@ import sys
 import time
 
 if os.name == "nt":             # torch needs this one from Microsoft, which not every PC has. The installer puts it beside Python
-    import ctypes
     for _d in (os.path.join(sys.prefix, d, "msvcp140.dll") for d in ("", "Scripts", "Lib\\site-packages")):
         if os.path.isfile(_d):
             ctypes.WinDLL(_d)
@@ -29,6 +29,9 @@ import torch.nn.functional as F
 
 SCALAR = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 NOT_OURS, NEEDS = 0.7, 2.0        # GB on a graphics card
+HEAT_S = 3.0
+SLOW, HOT, COOL = 75, 82, 76       # degrees of the graphics card: more rest from here, a break from here, and on again from here
+HEAT, TOLD = {"at": 0.0, "now": None, "lib": None, "rested": 0.0}, {}
 PART = {"q": "attn_q", "k": "attn_k", "v": "attn_v", "o": "attn_output"}
 
 
@@ -189,10 +192,22 @@ class Model(object):
                 s["below"] = x[n, :len(s["tokens"])].clone()
 
     def rest(self, began):
-        """On a graphics card it works half of the time at most, in short bursts, so that a game on it goes on."""
+        """On a graphics card it works half of the time at most, in short bursts, so that a game on it goes on. When the card gets
+        warm it rests longer, and when it is hot it waits, also if it works on the processor: in a laptop both share the cooling."""
         if self.device == "cuda":
             torch.cuda.synchronize()
-            time.sleep(min(1.0, time.time() - began))
+        worked, warm = time.time() - began, degrees()
+        if warm is not None and warm >= HOT:
+            since = time.time()
+            while warm is not None and warm > COOL:
+                tell(**dict(TOLD, phase="cooling"))
+                time.sleep(HEAT_S)
+                warm = degrees()
+            HEAT["rested"] += time.time() - since
+        elif warm is not None and warm >= SLOW:
+            time.sleep(min(5.0, worked * (2 + warm - SLOW)))
+        elif self.device == "cuda":
+            time.sleep(min(1.0, worked))
 
     def _angles(self, T):
         turn = torch.arange(T, device=self.device, dtype=torch.float32)[:, None] * self.base ** (-torch.arange(0, self.size, 2, device=self.device, dtype=torch.float32) / self.size)
@@ -230,7 +245,29 @@ def measure(model, samples, batch):
 
 
 def tell(**what):
-    print(json.dumps(what), flush=True)
+    """What goes on, and how warm the card is. What was told last is told again during a break."""
+    if what.get("phase") != "cooling":
+        TOLD.clear()
+        TOLD.update(what)
+    print(json.dumps(dict(what, warm=degrees())), flush=True)
+
+
+def degrees():
+    """How warm the NVIDIA card is, from the library that comes with its driver, or None. Asked every few seconds at most."""
+    if time.time() - HEAT["at"] >= HEAT_S:
+        HEAT["at"] = time.time()
+        try:
+            if HEAT["lib"] is None:
+                lib, card = ctypes.CDLL("nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1"), ctypes.c_void_p()
+                if lib.nvmlInit_v2() or lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(card)):
+                    raise OSError("no card")
+                HEAT["lib"] = lib, card
+            lib, card = HEAT["lib"]
+            got = ctypes.c_uint()
+            HEAT["now"] = None if lib.nvmlDeviceGetTemperature(card, 0, ctypes.byref(got)) else got.value
+        except (OSError, AttributeError):
+            HEAT.update(now=None, lib=None)
+    return HEAT["now"]
 
 
 def gpu():
@@ -332,6 +369,7 @@ def train_on(device, pack, path, folder):
     out = os.path.join(folder, "weights.gguf")
     save = lambda: write_lora(out, model.arch, pack["alpha"], [(n,) + model.lora[n] for n in names])
     began, prepared = time.time(), time.time() - began
+    HEAT["rested"] = 0.0            # breaks don't count as time that it trained
     tell(phase="training", done=0.0, watched=watch0, best=watch0)
     for n in range(1, pack["passes"] + 1):
         learn = one_pass(everything, rnd)
@@ -348,7 +386,7 @@ def train_on(device, pack, path, folder):
             opt.step()
             opt.zero_grad()
             # At most so long: it usually ends earlier, when more passes don't help
-            spent, full = time.time() - began, n - 1 + len(seen) / len(learn)
+            spent, full = max(0.001, time.time() - began - HEAT["rested"]), n - 1 + len(seen) / len(learn)
             total = min(pack["seconds"], spent / full * min(pack["passes"], n + pack["patience"] * 2))
             tell(phase="training", n=n, done=round(min(0.99, spent / total), 3), left=int(max(1, total - spent)), watched=w, best=best)
         now = mean(seen)
@@ -365,7 +403,7 @@ def train_on(device, pack, path, folder):
             waited += 1
         if device == "cuda" and spare()[0] < 0:
             raise Wrong("a game or another program needs its memory")
-        if waited >= pack["patience"] or now <= pack["enough"] or time.time() - began > pack["seconds"]:
+        if waited >= pack["patience"] or now <= pack["enough"] or time.time() - began - HEAT["rested"] > pack["seconds"]:
             break
     return {"ok": kept is not None, "error": "" if kept else "no pass made him better at the lessons that he was watched with", "device": torch.cuda.get_device_name(0) if device == "cuda" else "cpu",
             "loss_start": before, "loss_end": history[kept - 1][0] if kept else now, "watch_start": watch0, "watch_end": best, "kept_pass": kept, "passes": len(history), "history": history,

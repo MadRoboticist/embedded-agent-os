@@ -346,7 +346,7 @@ def _answer(pc, ask, more):
         if mine:
             _there()
         if mine:
-            _NOW[run["id"]] = dict(((k, lora_trainer._finite(ask.get(k))) for k in ("done", "left", "n", "watched")), phase=str(ask.get("phase"))[:20])
+            _NOW[run["id"]] = dict(((k, lora_trainer._finite(ask.get(k))) for k in ("done", "left", "n", "watched", "warm")), phase=str(ask.get("phase"))[:20])
         return {"ok": True, "go": mine}, b""
     if do == "result" and mine:
         res, name = ask.get("result") if isinstance(ask.get("result"), dict) else {}, run.get("pc_name")
@@ -771,7 +771,11 @@ def state():
         row = dict(((k, r.get(k)) for k in ("id", "index", "name", "state", "said", "pc_name")), trouble="")
         if r["state"] == "training":
             now = _NOW.get(r["id"]) or {}
-            row.update(progress=now.get("done"), left=now.get("left"), phase=now.get("phase"))
+            row.update(progress=now.get("done"), left=now.get("left"), phase=now.get("phase"), warm=now.get("warm"))
+            if now.get("phase") == "cooling":       # in said, because Robolink shows that as it is
+                row.update(left=None, phase="training", said="%s is too warm%s. It takes a break and goes on by itself." % (r.get("pc_name") or "The PC", "" if row["warm"] is None else " (%d °C)" % row["warm"]))
+            elif row["warm"] is not None:
+                row["said"] = "%s Its graphics card is at %d °C." % (row["said"], row["warm"])
             if not _on(r.get("pc")):
                 row["trouble"] = "%s doesn't answer. If it stays away, the skill goes back into the line." % (r.get("pc_name") or "The PC")
         elif r["state"] == "waiting":
