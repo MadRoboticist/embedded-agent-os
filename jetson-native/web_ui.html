@@ -3249,7 +3249,11 @@ function updateFinished(s, body) {
     });
   });
   if (updSaid) { var said = document.createElement('div'); said.className = 'small'; said.setAttribute('role', 'status'); said.innerText = updSaid; box.insertBefore(said, head); }
-  if (!boxes.length && !updSaid) return;
+  var notes = [];
+  if (s.finished_note) notes.push(s.finished_note);
+  if (s.base && s.base.finished_note) notes.push('Robot base: ' + s.base.finished_note);
+  if (!boxes.length && !updSaid && !notes.length) return;
+  notes.forEach(function(text) { var n = document.createElement('div'); n.className = 'small'; n.innerText = text; box.insertBefore(n, head); });
   body.appendChild(box);
   if (!boxes.length) return;
   head.innerText = 'Finished branches on GitHub. All their work is in main, so they can go:';

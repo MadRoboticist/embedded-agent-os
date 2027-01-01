@@ -319,7 +319,9 @@ import drive_to
 half, near_, told = awareness.Awareness(), [], []
 view = {"back": False, "ahead": 0.3, "camera": 1.0, "side": 0.0, "tilt": 15, "fov": 60}
 half.places = lambda: [([(0.0, 1.5, 0.5, 0.0)] * 4, view)]                 # one camera sees something there
-half.depth = lambda: time.sleep(0.5) or half.near.clear()                   # a better one sees that it isn't so
+half.depth = lambda: "deep"                                                 # a better one sees that it isn't so: worked out before _telling,
+half._prepare_distances = lambda deep, now: deep
+half._apply_distances = lambda ready: time.sleep(0.5) or half.near.clear()  # and told under it, slowly here
 half.stitch = None
 d = drive_to.DriveTo(lambda: None, lambda: half) if hasattr(drive_to, "DriveTo") else drive_to.start(lambda: None, lambda: half)
 t = threading.Thread(target=half.tick)

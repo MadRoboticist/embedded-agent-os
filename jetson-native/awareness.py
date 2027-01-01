@@ -370,8 +370,24 @@ class Awareness(object):
         clear what the next one sees there. Whoever drives by it takes _telling first, see whole(), and only then the lock."""
         now, self._took = self._clock(), [0.0, 0.0]
         waiting, begun = self._count(), time.monotonic()
+        seen_places = list(self.places()) if self.places and not waiting else []
+        deep = self.depth() if self.depth else None
+        deep_ready = None
+        if deep:
+            try:
+                deep_ready = self._prepare_distances(deep, now)
+            except Exception as e:                  # one sense less must not cost him the others
+                print("[awareness] distances: %r" % e)
+        swept_ready = None
+        if now - self._swept > 0.5:
+            self._swept, beam = now, self.laser()
+            if len(beam):
+                s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
+                floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
+                swept_ready = ((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
+        self._between(waiting)
         with self._telling:
-            for spots, view in self.places() if self.places and not waiting else []:
+            for spots, view in seen_places:
                 if spots and self.stitch is not None:
                     with self._lock:
                         if self.m["mapping"]:
@@ -381,22 +397,12 @@ class Awareness(object):
                     self.near.viewed(view)              # it gave places, so it isn't dark or covered
                 if self.m["watch"]:
                     self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
-            self._between(waiting)
-            deep = self.depth() if self.depth else None
-            if deep:
-                try:
-                    self._distances(deep, now)
-                except Exception as e:                  # one sense less must not cost him the others
-                    print("[awareness] distances: %r" % e)
-                self._between(waiting)
-            if now - self._swept > 0.5:
-                self._swept, beam = now, self.laser()
-                if len(beam):
-                    s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
-                    floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
-                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
-                    self._between(waiting)
-        if self.moves is None and now - self._voted > VOTE_S:           # that is only for the page, and takes a busy TX1 a while
+            if deep_ready is not None:
+                self._apply_distances(deep_ready)
+            if swept_ready is not None:
+                self.near.swept(*swept_ready)
+        self._between(waiting)
+        if self.moves is None and not motion_priority.held() and now - self._voted > VOTE_S:           # that is only for the page, and takes a busy TX1 a while
             self._voted = now
             self._vote()
             self._between(waiting)
@@ -537,8 +543,8 @@ class Awareness(object):
         to = stitch.where(rel, np.array([q[:2] for q in spots], float)).tolist()
         return [(r, f) + tuple(q[2:]) for (r, f), q in zip(to, spots)]
 
-    def _distances(self, deep, now):
-        """What the depth camera measured a moment ago. He has moved on meanwhile."""
+    def _prepare_distances(self, deep, now):
+        """Transform and pack what the depth camera measured, without holding _telling."""
         stand, free, eye, back, age = deep
         rel = self.fusion.rel(time.monotonic() - age) if self.fusion is not None and self.m["watch"] else None
         rel = stitch.sub((0.0, self.motion.v * age, self.motion.w * age), (0.0, 0.0, 0.0)) if rel is None else rel
@@ -547,10 +553,20 @@ class Awareness(object):
         stand = self._own.without(stand, self.odo)
         # All of it, for the photo of this moment. Whoever keeps it moves it to where the photo was taken
         whole = self.shape() if self.shape else None
-        self._deep = depth.pack(stand, free), self.odo, back, now, (lambda: stitch.where3(rel, whole())) if whole is not None else None, \
-            (rel, whole.taken) if getattr(whole, "taken", None) else None
-        if self.m["watch"]:
-            self.near.add([(r, f, up, 0.0) for r, f, up in stand.tolist()] + [(r, f, 0.0, 0.0) for r, f in free.tolist()], eye, through=True)
+        packed = (depth.pack(stand, free), self.odo, back, now, (lambda: stitch.where3(rel, whole())) if whole is not None else None,
+                  (rel, whole.taken) if getattr(whole, "taken", None) else None)
+        pts = [(r, f, up, 0.0) for r, f, up in stand.tolist()] + [(r, f, 0.0, 0.0) for r, f in free.tolist()] if self.m["watch"] else None
+        return packed, pts, eye
+
+    def _apply_distances(self, ready):
+        packed, pts, eye = ready
+        self._deep = packed
+        if pts is not None and self.m["watch"]:
+            self.near.add(pts, eye, through=True)
+
+    def _distances(self, deep, now):
+        """What the depth camera measured a moment ago. He has moved on meanwhile."""
+        self._apply_distances(self._prepare_distances(deep, now))
 
     def _run(self):
         while not self._stop.wait(0.1):
@@ -1626,11 +1642,11 @@ class Awareness(object):
         stitching does it never got to the end on the robot, and photos that lay wrong stayed so. What comes of it is taken over by _weld()."""
         said = self._clock()
         why = ""
-        while not self._stop.wait(0.05):
+        while not self._stop.wait(0.25):
             try:
                 st = self.stitch
-                if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self.moves is not None:
-                    self._stop.wait(1.0)                    # when he drives himself the TX1 is left to that
+                if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self.moves is not None or motion_priority.held() or self._photos_wait():
+                    self._stop.wait(1.0)                    # when he plans, drives or talks the TX1 is left to that
                     continue
                 got = self.welder.step(st)
                 if got is not None and got != "more":
@@ -1867,7 +1883,7 @@ class Awareness(object):
                 self._restitch_now()
                 self.doing = "waiting until all his sensors say that he stands still" if self.survey is not None else ""
                 self.stitch_now()
-                if self._photos_wait():
+                if self._photos_wait() or self.moves is not None or motion_priority.held():
                     continue                    # everything else has time
                 self.doing = "working out where things stand"
                 self.fit_things()
@@ -1894,7 +1910,8 @@ class Awareness(object):
         while not self._stop.wait(0.5):
             try:
                 st, now = self.stitch, self._clock()
-                if st is None or not st.views or rest.asleep():
+                if st is None or not st.views or rest.asleep() or self.moves is not None or motion_priority.held():
+                    self._stop.wait(0.5)
                     continue
                 begun, still = time.monotonic(), now - self._still_since > 1.5
                 st.unplaced()
@@ -3249,7 +3266,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
                     places=lambda: [(MAP.since(e.places(), e.taken_at), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
-    MAP.welder, MAP.glance = weld.Welder(apart.Apart(nice=10)), weld.Glance(apart.Apart(nice=2))
+    MAP.welder, MAP.glance = weld.Welder(apart.Apart(nice=19)), weld.Glance(apart.Apart(nice=10))
     MAP.solid.apart = MAP.glance.other
     RIDER.along = along.Beside(gyro.GYRO, apart.Apart())
     MAP.walls = RIDER.walls = walls.Walls(MAP, apart.Apart())

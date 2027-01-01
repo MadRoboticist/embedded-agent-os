@@ -813,8 +813,11 @@ class Listener(object):
 
         def each(data, at):
             self._stuck(at)
+            behind = at - self._heard_to >= LATE_S
+            if not behind and not (self._robot.agent_moving() or self._robot.others_moving() or self.music is not None and self.music.playing):
+                return
             said = hear(data)
-            if not said or at - self._heard_to < LATE_S or at - self._beside_at < 2.0:
+            if not said or not behind or at - self._beside_at < 2.0:
                 return
             if self.voice is not None and self.voice.speaking() and self.wake in self.voice.words and "emergency" not in said:
                 return

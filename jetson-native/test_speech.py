@@ -596,11 +596,19 @@ class Ear2(object):
     said = ""
     def beside(self, data):
         return self.said
-ear = Ear2()
+class Ear2Count(Ear2):
+    calls = 0
+    def beside(self, data):
+        self.calls += 1
+        return self.said
+ear = Ear2Count()
 each = late._beside(ear)
-ear.said, late._heard_to = "twisty stop", 10.0
+ear.said, bot.moving, late._heard_to = "twisty stop", False, 10.0
 each(b"", 10.2)
-check("in time, a stop is left to the recognizer", bot.calls == [])
+check("idle and in time: stop-words skips extra recognition", ear.calls == 0 and bot.calls == [], (ear.calls, bot.calls))
+bot.moving = True
+each(b"", 10.2)
+check("in time, a stop is left to the recognizer", ear.calls == 1 and bot.calls == [], (ear.calls, bot.calls))
 each(b"", 12.0)
 each(b"", 12.1)
 check("if it is behind, he stops at once, and once", bot.calls == ["halt"], bot.calls)

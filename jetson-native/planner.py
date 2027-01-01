@@ -179,12 +179,18 @@ class Space(object):
         return all(self.fits(x1 + (x2 - x1) * k / n, y1 + (y2 - y1) * k / n, h) for k in range(n + 1))
 
 
+LOOKED = {}                     # of the last route(): how far he got, for when he gives up looking
+
+
 def route(shape, things, start, target=None, place=None, limit=MAX_S):
     """The way from start (x, y, heading) to a thing of the list, facing it, or to a place (x, y).
     {"points": [(x, y, back)], "face": heading or None}, or {"why": ...}. back: he drives there backwards."""
     begun = time.time()
+    LOOKED.clear()
+    LOOKED.update(expanded=0, best=None, start=None, shifts=0)
     space = Space(shape, things, start)
     goal = (target["x"], target["y"]) if target else place
+    LOOKED["start"] = math.hypot(goal[0] - start[0], goal[1] - start[1])
     xs = [start[0], goal[0]] + [t["x"] + s * max(t["w"], t["l"]) / 2 for t in things for s in (-1, 1)]
     ys = [start[1], goal[1]] + [t["y"] + s * max(t["w"], t["l"]) / 2 for t in things for s in (-1, 1)]
     low, high = (min(xs) - SLACK, min(ys) - SLACK), (max(xs) + SLACK, max(ys) + SLACK)
@@ -225,11 +231,23 @@ def route(shape, things, start, target=None, place=None, limit=MAX_S):
             continue
         points = grid.search(shift, begun + limit, target)
         if points == "late":
-            return {"why": "That is too complicated for me, I found no way in time."}
+            return {"why": _late()}
         if points:
             points = _shorter(space, points, start[2])
             return {"points": points[1:], "face": face(points[-1][0], points[-1][1]) if target else None}
     return {"why": "I see no way to get there."}
+
+
+def _late():
+    """Why he stopped looking: how close he got, and how many places he looked at."""
+    began, best, n = LOOKED.get("start"), LOOKED.get("best"), LOOKED.get("expanded", 0)
+    text = "That is too complicated for me, I found no way in time."
+    if began and best is not None and began > 0.05:
+        pct = max(0, min(100, int(round(100.0 * (1.0 - best / began)))))
+        text += " He got %d%% of the way, %.1f m short, after looking at %d places." % (pct, best, n)
+    elif n:
+        text += " He looked at %d places." % n
+    return text
 
 
 def lines(spots, else_=0.0):
@@ -452,6 +470,10 @@ class _Grid(object):
                 continue
             done.add(n)
             x, y, h = self.where(n)
+            far = math.hypot(self.goal[0] - x, self.goal[1] - y)
+            if LOOKED.get("best") is None or far < LOOKED["best"]:
+                LOOKED["best"] = far
+            LOOKED["expanded"] = LOOKED.get("expanded", 0) + 1
             if self.there(x, y, h):
                 return self._corners(n, came)
             if len(done) % 100 == 0 and time.time() > until:

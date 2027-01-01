@@ -149,6 +149,103 @@ try:
     check("a timeout while finding finished branches offers none", s.get("check_error") and not update.FINISHED.get(robot), s)
     update.git = real_git
 
+    from http.server import BaseHTTPRequestHandler
+    api = {"pulls": {}, "calls": [], "fail": None, "delay": 0}
+
+    class API(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            from urllib.parse import urlsplit, parse_qs
+            u = urlsplit(self.path)
+            api["calls"].append(self.path)
+            if api["delay"]:
+                time.sleep(api["delay"])
+            if api["fail"]:
+                self.send_response(api["fail"]); self.send_header("Content-Length", "0"); self.end_headers()
+                return
+            name = u.path.split("/")[2] + "/" + u.path.split("/")[3]
+            page = int(parse_qs(u.query).get("page", ["1"])[0])
+            pulls = api["pulls"].get(name, [])
+            body = json.dumps(pulls[(page - 1) * 100:page * 100]).encode()
+            try:
+                self.send_response(200); self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    pr = lambda base, state="open": {"state": state, "base": {"ref": base}}
+    sh("git checkout -qb side main && git commit -q --allow-empty -m side && git checkout -qb stacked && git commit -q --allow-empty -m stacked && git checkout -q main && git merge -q --no-ff -m side-merged side && git push -q origin main side stacked", dev)
+    sh("git checkout -qb second && git commit -q --allow-empty -m second && git checkout -q main && git merge -q --no-ff -m second-merged second && git push -q origin main second", dev)
+    sh("git push -q origin main:new-branch", dev)
+    sh("git fetch -q && git checkout -q -b second origin/second", robot)
+    sh("git clone -q -b main origin.git basetest")
+    basetest = os.path.join(T, "basetest")
+
+    for url, want in (("https://github.com/me/agent.git", ("me/agent", None)),
+                      ("git@github.com:me/base.git", ("me/base", None)),
+                      ("ssh://git@ssh.github.com:443/me/base.git", ("me/base", None)),
+                      ("https://user:secret@github.com/me/agent.git", ("me/agent", "secret")),
+                      ("https://example.com/me/agent.git", None), (os.path.join(T, "origin.git"), None)):
+        check("GitHub address " + url.replace("secret", "***"), update.github_name(url) == want, update.github_name(url))
+
+    api_server = agent_server.ThreadingHTTPServer(("127.0.0.1", 0), API)
+    threading.Thread(target=api_server.serve_forever, daemon=True).start()
+    saved = (update.GITHUB_API, update.github_repos, update.github_credential, update.PULLS_S, update.BASE)
+    saved_tokens = dict((k, os.environ.pop(k)) for k in ("GITHUB_TOKEN", "GH_TOKEN") if k in os.environ)
+    try:
+        update.GITHUB_API = "http://127.0.0.1:%d" % api_server.server_address[1]
+        update.github_repos = lambda repo: {("me/base" if repo == basetest else "me/agent"): None}
+        update.github_credential = lambda repo, timeout: None
+        update.BASE = basetest
+        api["pulls"] = {"me/agent": [pr("main"), pr("side", "closed")], "me/base": []}
+        del api["calls"][:]
+        s = ask({"action": "check"})
+        check("a finished branch goes although unfinished work starts from it", not s.get("check_error")
+              and "side" in s.get("finished", {}) and not s.get("finished_note"), s)
+        check("main, the current branch, new and unfinished ones stay", not ({"main", "second", "new-branch", "stacked", "open"} & set(s.get("finished", {}))), s)
+        check("one request for each repository", sorted(c.split("?")[0] for c in api["calls"]) ==
+              ["/repos/me/agent/pulls", "/repos/me/base/pulls"] and all("state=open" in c for c in api["calls"]), api["calls"])
+
+        api["pulls"] = {"me/agent": [pr("main")], "me/base": [pr("side")]}
+        s = ask({"action": "check"})
+        check("an open pull request keeps its base in the robot base", "side" not in s.get("base", {}).get("finished", {})
+              and "second" in s.get("base", {}).get("finished", {}) and "side" in s.get("finished", {}), s)
+
+        api["pulls"] = {"me/agent": [pr("main")] * 100 + [pr("side")], "me/base": []}
+        del api["calls"][:]
+        s = ask({"action": "check"})
+        check("also on a second page", "side" not in s.get("finished", {}) and
+              any("me/agent" in c and "page=2" in c for c in api["calls"]), (api["calls"], s))
+        r = update.delete_finished({"agent": {"side": sh("git rev-parse side", dev)}})
+        check("and deleting it is refused", not r["ok"] and "side" in sh("git ls-remote --heads origin side", dev), r)
+
+        api["pulls"] = {"me/agent": [], "me/base": []}
+        api["fail"] = 403
+        s = ask({"action": "check"})
+        check("when GitHub doesn't say, branches that other work starts from stay, with a note", not s.get("check_error")
+              and "side" not in s.get("finished", {}) and "could not be checked" in s.get("finished_note", "")
+              and "could not be checked" in s.get("base", {}).get("finished_note", ""), s)
+        r = update.delete_finished({"agent": {"side": sh("git rev-parse side", dev)}})
+        check("and they are not deleted then", not r["ok"] and "side" in sh("git ls-remote --heads origin side", dev), r)
+
+        api["fail"] = None
+        api["delay"] = 1.0
+        update.PULLS_S = 0.2
+        t = time.time()
+        got = update.open_pull_bases(robot)
+        check("a GitHub that doesn't answer is given up in time", got is None and time.time() - t < 0.9, time.time() - t)
+        api["delay"] = 0
+        update.PULLS_S = saved[3]
+        time.sleep(1.1)
+        s = ask({"action": "check"})
+        check("the note goes when GitHub answers again", not s.get("finished_note") and "side" in s.get("finished", {}), s)
+    finally:
+        update.GITHUB_API, update.github_repos, update.github_credential, update.PULLS_S, update.BASE = saved
+        os.environ.update(saved_tokens)
+        sh("git checkout -q main", robot)
+        api_server.shutdown()
+        api_server.server_close()
+
     sh("git remote set-url origin /nowhere/origin.git", robot)
     s = done(ask({"action": "check", "later": True}))
     check("when GitHub can't be reached the answer says so", s.get("error") and not s.get("finished"), s)
