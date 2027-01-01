@@ -205,11 +205,9 @@ class DriveTo(object):
     # ------------------------------------------------------------- without his map
 
     def _here(self):
-        """Where he is, in what goal and way are told in. Reads the pose snapshot without locking when available."""
+        """Where he is, in what goal and way are told in. Read live under the lock, as before the pose snapshot: a snapshot is only
+        as new as the last _tell_now(), and a pose put right in between would be missed."""
         w = self.world()
-        snap = w.topics.latest("pose") if hasattr(w, "topics") else None
-        if snap is not None:
-            return snap.value["odo"] if self.free else snap.value["pose"]
         with w._lock:
             return tuple(w.odo) if self.free else w._pose()
 
@@ -241,13 +239,12 @@ class DriveTo(object):
         return self._now_with(self._chart, self._close_now())
 
     def _close_now(self):
-        """What his cameras and the laser scanner have close to him, all of one moment: read from the latest immutable
-        around snapshot without taking _telling, falling back to w.whole() only if no snapshot has been published yet."""
+        """What his cameras and the laser scanner have close to him, all of one moment: that is had at once, but not while
+        a step is half done: then one camera may have cleared what another one is about to see there again.
+        Read live under whole(), not from the "around" snapshot: the laser is asked at this moment (it may have changed since the
+        last tick, or be another laser), and what is close to him may have been cleared or added outside tick(). A snapshot can't
+        promise the collision and footprint checks the obstacles they would have seen before."""
         w = self.world()
-        around = w.topics.latest("around") if hasattr(w, "topics") else None
-        if around is not None:
-            v = around.value
-            return list(v["spots"]), list(v["beam"]), (v["odo"] if self.free else v["pose"]), v["odo"]
         with w.whole():
             return w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here(), tuple(w.odo)
 
@@ -572,20 +569,17 @@ class DriveTo(object):
                     return
                 way, free, was = self.way, self.free, self._seen
             try:
-                w = self.world()
-                around = w.topics.latest("around") if hasattr(w, "topics") else None
-                look_at = min(began, around.at) if around is not None else began
                 now = self._close_now()
-                got = {"at": look_at, "odo": now[3], "some": stitch.np.array(self._around(now), float).reshape(-1, 3), "floor": (self._floor(False), self._floor(True)),
+                got = {"at": began, "odo": now[3], "some": stitch.np.array(self._around(now), float).reshape(-1, 3), "floor": (self._floor(False), self._floor(True)),
                        "map": was["map"] if was and was["free"] == free else [], "free": free, "way": None, "clear": True}
                 self._seen = got                    # what he may run into is known at once, the rest follows
-                self.topics.publish("look", got, at=look_at)
+                self.topics.publish("look", got, at=began)
                 things, pose = self._now_with(self._chart, now, NEAR_M)
                 got = dict(got, map=[(t["x"], t["y"], t["w"] / 2) for t in things if t.get("by") == "map" and math.hypot(t["x"] - pose[0], t["y"] - pose[1]) < 2.5],
                            way=way, clear=way is None or self._clear(things, pose, dict(way, points=list(way["points"]))))
                 if free == self.free:
                     self._seen = got
-                    self.topics.publish("look", got, at=look_at)
+                    self.topics.publish("look", got, at=began)
             except Exception as e:
                 print("[drive_to] look: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][1:3]))
             over.wait(max(0.05, LOOK_S - (self._clock() - began)))

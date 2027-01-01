@@ -65,8 +65,39 @@ check("awareness.tick publishes look, depth, and laser", aw.topics.latest("look"
 aw_ages = aw.topic_ages()
 check("awareness.topic_ages reports fresh ages", aw_ages["pose"] is not None and aw_ages["pose"] < 1.0 and aw_ages["around"] < 1.0, aw_ages)
 
-# 3. DriveTo._close_now() and _here() do NOT block when _telling is held by another thread
+# 3. Collision and footprint checks read what is close to him live, as before the snapshots: the laser is asked at that moment,
+# and what is close to him may be cleared or added outside tick(). The snapshots stay for telemetry and the drive's staleness check.
 dt = drive_to.DriveTo(lambda: None, lambda: aw)
+
+
+def old_close_now():
+    """What _close_now() gave before the snapshots."""
+    with aw.whole():
+        with aw._lock:
+            here = aw._pose()
+        return aw.near.spots(), [p for p in aw.near.things(aw.laser()) if p[2] is None], here, tuple(aw.odo)
+
+
+def same(a, b):
+    return [list(map(tuple, a[0])), list(map(tuple, a[1])), tuple(a[2]), tuple(a[3])] == [list(map(tuple, b[0])), list(map(tuple, b[1])), tuple(b[2]), tuple(b[3])]
+
+
+aw.tick()
+check("after a tick, _close_now sees what the locked read sees", same(dt._close_now(), old_close_now()), (dt._close_now(), old_close_now()))
+was_laser = aw.laser
+aw.laser = lambda: [(0.0, 0.8), (0.3, 0.6)]          # another laser, put there after the last tick, as test_drive_to does
+got = dt._close_now()
+check("a laser put there after the last tick is seen by _close_now", same(got, old_close_now()) and len(got[1]) > 0, (got[1], old_close_now()[1]))
+aw.laser = was_laser
+aw.near.clear()                                         # cleared outside tick()
+check("what is close to him, cleared outside tick(), is seen cleared", same(dt._close_now(), old_close_now()), (dt._close_now(), old_close_now()))
+aw.tick()
+with aw._lock:
+    live = aw._pose()
+aw.m["pose"].update(x=live[0] + 0.3)                     # put right without _tell_now()
+check("_here reads his place live, not the pose snapshot", abs(dt._here()[0] - (live[0] + 0.3)) < 1e-9, (dt._here(), live, aw.topics.value("pose")))
+aw.m["pose"].update(x=live[0])
+
 locked = threading.Event()
 release = threading.Event()
 
@@ -81,15 +112,12 @@ holder = threading.Thread(target=hold_telling)
 holder.daemon = True
 holder.start()
 locked.wait(2.0)
-
 t0 = time.monotonic()
-close_res = dt._close_now()
-here_res = dt._here()
+snap_res = aw.topics.latest("around"), aw.topics.latest("pose"), dt._here()
 elapsed = time.monotonic() - t0
 release.set()
 holder.join(2.0)
-
-check("drive_to._close_now and _here do not block on _telling", elapsed < 0.2 and len(close_res) == 4 and len(here_res) == 3, (elapsed, len(close_res)))
+check("snapshot reads and _here do not block on _telling", elapsed < 0.2 and snap_res[0] is not None and len(snap_res[2]) == 3, (elapsed,))
 
 # 4. Staleness safety check driven by snapshot age (OLD_S)
 stale_at = time.monotonic() - (drive_to.OLD_S + 0.5)
