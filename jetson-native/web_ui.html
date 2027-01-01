@@ -651,6 +651,8 @@ body.help-open .wrap { display: none; }
 </div></details>
 <div class="group">Waiting for you</div>
 <details class="fold" id="drivesPanel"><summary><strong>New drives</strong> <span class="n" id="drivesN"></span><button type="button" class="q" aria-label="What is this?" data-h="Tap a picture to play it. He trains only on the drives you queue. A pause of more than 5 minutes begins a new one. One in four is kept to test him.">?</button><span class="sum"></span></summary><div class="in">
+<div class="setrow"><label for="shortest">Shortest drive to keep <button type="button" class="q" aria-label="What is this?" data-h="In seconds. Only the time in which he is told to move counts, not the time he stands. A drive that is shorter is not kept, and he doesn’t train on it. 0 keeps every drive. Each stop of more than 2 seconds ends a drive, so a package can have short parts. What you labelled stays and counts, however short it is.">?</button><span class="small">seconds of moving</span></label><input id="shortest" type="number" inputmode="decimal" min="0" max="120" step="0.5" style="flex:0 0 90px;" onchange="shortestSet()"></div>
+<div class="row" id="shortRow" style="display:none; align-items:center;"><span class="small" id="shortSay" style="flex:1;"></span><button type="button" class="mini bad" onclick="shortDelete()">Delete them</button></div>
 <div id="drives"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="drivesClear" style="display:none;" onclick="drivesClear('new')">Clear new drives</button><button class="mini good" id="drivesAll" style="display:none;" onclick="drivesQueueAll()">Queue all new drives</button></div>
 </div></details>
@@ -3823,6 +3825,7 @@ function drivesLoad() {
     document.getElementById('drivesTestRow').style.display = res.test ? '' : 'none';
     document.getElementById('drivesGoals').innerText = res.goals || 'Not tested yet.';
     sum('driveSkillSum', res.learned ? '' : 'not trained yet');
+    shortTake(res);
     if (!res.drives || drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
     drivesSig = res.version;
     drivesDraw(res.drives);
@@ -3857,6 +3860,27 @@ function bagsLoad() {
     });
     if (res.small && res.small.busy) { clearTimeout(bagsSoon); bagsSoon = setTimeout(bagsLoad, 2000); }
   }).catch(function() {});
+}
+// The shortest drive that is kept, and those from before that are shorter.
+var shortIds = [];
+function shortTake(res) {
+  var box = document.getElementById('shortest'), n;
+  if (res.shortest === undefined) return;
+  if (document.activeElement !== box) box.value = res.shortest;
+  shortIds = res.short; n = shortIds.length;
+  document.getElementById('shortRow').style.display = n ? '' : 'none';
+  sum('shortSay', n ? n + (n === 1 ? ' saved drive is' : ' saved drives are') + ' shorter than that. He doesn\u2019t train on ' + (n === 1 ? 'it.' : 'them.') : '');
+}
+function shortestSet() {
+  var box = document.getElementById('shortest'), v = parseFloat(box.value);
+  box.blur();
+  if (isNaN(v)) { drivesLoad(); return; }
+  drivePost({action: 'shortest', seconds: v});
+}
+function shortDelete() {
+  var ids = shortIds.slice();
+  if (ids.length && confirm('Delete ' + (ids.length === 1 ? 'the saved drive that is' : 'the ' + ids.length + ' saved drives that are') + ' shorter than ' + document.getElementById('shortest').value
+    + ' s from his SSD? The lessons made from them go too. Drives you labelled and drives he is tested on stay. This cannot be undone.')) drivePost({action: 'delete_short', ids: ids});
 }
 function drivePost(o) {
   postJSON('/api/drives', o).then(function(res) {
@@ -3968,7 +3992,7 @@ function drivesDraw(drives) {
   });
   drivesAll = order;
   ['new', 'done'].forEach(function(l) { document.getElementById(l === 'new' ? 'drivesClear' : 'drivesDoneClear').style.display = order.some(function(d) { return d.list === l; }) ? '' : 'none'; });
-  drivesNew = order.filter(function(d) { return d.list === 'new' && d.parts.some(function(p) { return p.frames.length; }); });
+  drivesNew = order.filter(function(d) { return d.list === 'new' && d.parts.some(function(p) { return p.frames.length && !p.short; }); });
   document.getElementById('drivesAll').style.display = drivesNew.length > 1 ? '' : 'none';
   drivesQueued = order.filter(function(d) { return d.list === 'queue'; });
   queueSig = '';
@@ -4101,6 +4125,8 @@ function driveRow(d) {
   var state = count.training ? 'training now' : count.queued || count['new'] ? '' : !count.trained ? 'kept for testing him' : count.test ? count.test + (count.test === 1 ? ' part' : ' parts') + ' kept for testing him' : '';
   var about = (d.whole ? '' : 'Part ' + d.number + ', ') + driveWhen(d) + ' \u00b7 ' + driveTime(seconds) + (many ? ' in ' + d.parts.length + ' parts' : '') + (by.length ? ' \u00b7 ' + by.join(', ') : '')
     + (state ? ' \u00b7 ' + state : '') + '\n' + moves.join(', ') + (moves.length ? '\nSpeed setting ' + dial + ' of 14' + (reply ? ' \u00b7 wheelbase said ' + reply : '') : '') + (frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
+  var brief = d.parts.filter(function(p) { return p.short; }).length;
+  if (brief) about += '\n' + (many ? brief + ' of ' + d.parts.length + ' parts are' : 'This is') + ' shorter than the shortest drive, so he doesn\u2019t train on ' + (many && brief > 1 ? 'them.' : 'it.');
   if (has.length) about += '\nRecorded with: ' + has.join(', ') + '.';
   if (frames.length) about += '\n' + (unknown ? 'Where he got to was not recorded. He works it out from the pictures when he trains, which doesn\u2019t always succeed.' : knows ? knows + (knows === 1 ? ' moment' : ' moments') + ' to learn from.' : 'No moment to learn from: it is not known where he got to, or the drive is too short.');
   info.innerText = about;
@@ -4112,8 +4138,8 @@ function driveRow(d) {
     bar.appendChild(b);
     return b;
   };
-  if (d.whole && d.list === 'new' && frames.length) button('Queue for training', 'good', function() { driveAct('queue', d); });
-  if (d.whole && d.list === 'done' && count.trained && frames.length) button('Train on more of it', 'good', function() { driveAct('queue', d); });
+  if (d.whole && d.list === 'new' && frames.length && brief < d.parts.length) button('Queue for training', 'good', function() { driveAct('queue', d); });
+  if (d.whole && d.list === 'done' && count.trained && frames.length && brief < d.parts.length) button('Train on more of it', 'good', function() { driveAct('queue', d); });
   if (!count.training) button(d.list === 'queue' ? 'Delete recording' : 'Delete', 'bad', function() { driveAct('delete', d); });
   info.appendChild(bar);
   var came = d.parts.map(function(p) { return p.result || ''; }).filter(function(r, i, all) { return r && all.indexOf(r) === i; });

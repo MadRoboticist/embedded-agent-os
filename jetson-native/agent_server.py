@@ -407,6 +407,8 @@ class Handler(BaseHTTPRequestHandler):
             rec = drive_recorder.RECORDER
             drives = rec.list() if rec else []
             out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None, "goals": rec.status()["goals"] if rec else "", "learned": rec.status()["learned"] if rec else False}
+            if rec:
+                out.update(shortest=rec.shortest(), short=rec.short_ones())
             if parse_qs(urlparse(self.path).query).get("have", [""])[0] != out["version"]:      # the page asks every 3 seconds
                 out["drives"] = drives
             self._json(out)
@@ -676,6 +678,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if rec and data.get("action") == "label":
                 self._json(rec.label(data.get("id"), data.get("text"), data.get("frame"), data.get("remove"), data.get("stuck")))
+                return
+            if rec and data.get("action") in ("shortest", "delete_short"):
+                self._json(rec.set_shortest(data.get("seconds")) if data["action"] == "shortest" else rec.delete_short(data.get("ids")))
                 return
             self._json(rec.act(data.get("action"), data.get("ids")) if rec
                        else {"ok": False, "error": "The recorder is not running."})
