@@ -170,6 +170,9 @@ if __name__ == "__main__":
     d = drive_to.start(lambda: svc, lambda: awareness.MAP)
     wait(lambda: svc.status()["fresh"], 3)
     ask = lambda **k: drive_to.request(k)
+    def inward():
+        """A spot 0.9 m from him towards the middle of the room, whichever way he looks. At the wall he says that he doesn't fit there, and is right."""
+        return stitch.add(m._pose(), (0.0, 0.9 if (WORLD.y < 0.8) == (math.cos(WORLD.h) > 0) else -0.9, 0.0))
     check("not without control", ask(do="plan", x=0.2, y=1.5) is None and "control" in (ask(do="go") or "") and d.state == "ready", d.note)
     svc.arm()
     svc.set_dial(0)
@@ -240,7 +243,7 @@ if __name__ == "__main__":
         # What stands on all of his map takes longer than the whole drive. On the robot, with 330 photos, his look around waited for it and he never got anywhere
         wait(lambda: d.state == "", 5)
         at = WORLD.x, WORLD.y
-        spot = stitch.add(m._pose(), (0.0, 0.9 if WORLD.y < 0.8 else -0.9, 0.0))
+        spot = inward()
         ask(do="plan", x=spot[0], y=spot[1])
         real, asked, over = m.solid_things, [], threading.Event()
         m.solid_things = lambda: asked.append(1) or over.wait(60) and [] or real()
@@ -262,7 +265,7 @@ if __name__ == "__main__":
         quick, eyes.Moves.feed = eyes.Moves.feed, lambda self, *a, **k: time.sleep(0.9) or quick(self, *a, **k)
         time.sleep(2.0)
         at, told, gaps = (WORLD.x, WORLD.y, WORLD.h), [], []
-        spot = stitch.add(m._pose(), (0.0, 0.9 if WORLD.y < 0.8 else -0.9, 0.0))
+        spot = inward()
         ask(do="plan", x=spot[0], y=spot[1])
         ask(do="go")
         end = time.monotonic() + 25
