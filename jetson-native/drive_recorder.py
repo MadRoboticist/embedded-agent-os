@@ -1038,7 +1038,7 @@ class DriveRecorder(object):
         return set(self._which(r.get("image_embs") or ()) for r in weight_index.load_examples(INDEX, excluded=True) if r.get("prompt") != WHAT)
 
     def _unused(self, path, used):
-        return [x for x in session_lessons(path) if self._which(x[0]) not in used]
+        return [] if self.short(path) else [x for x in session_lessons(path) if self._which(x[0]) not in used]
 
     def more(self):
         """Nothing else to do: queue the trained session with the most moves he has not learned from yet. True if there is one."""
@@ -1499,6 +1499,8 @@ class DriveRecorder(object):
         self._ensure_index()
         self._measure(job, sessions)
         learn, tests = self._split(sessions)
+        if sessions and all(map(self.short, sessions)):
+            return {"ok": False, "error": "he was told to move for less than %g s in these drives, the shortest he trains on" % self.shortest()}
         if sessions and not learn:
             return {"ok": True, "lessons": 0, "text": KEPT_FOR_TESTS}
         used = self._used()
@@ -1576,7 +1578,8 @@ class DriveRecorder(object):
                 self._infos.pop(os.path.basename(p), None)
 
     def _split(self, sessions):
-        """(drives to learn from, test moments). Drives he has trained on are never tests."""
+        """(drives to learn from, test moments). Drives he has trained on are never tests. One that is too short is neither."""
+        sessions = [p for p in sessions if not self.short(p)]
         with self._lock:
             has = lambda p, mark: os.path.exists(os.path.join(p, mark))
             tests = [p for p in self._paths() if has(p, "TEST")]
