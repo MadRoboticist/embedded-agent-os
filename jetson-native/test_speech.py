@@ -270,14 +270,19 @@ while not lis._out.empty():
 # ---- a cough, or "huh": Vosk makes such words of noise
 lis = new()
 lis.auto = True
-for opens in ("twisty", "hello twisty", "twisty huh", "twisty uh the"):
+for opens in ("twisty", "hello twisty", "twisty the", "twisty huh"):
     for t in ("huh", "uh", "hm", "um the", "[unk]"):
         lis._attention = 0
         say(opens)
         check("%r, then %r is nothing he answers" % (opens, t), lis._attention > time.monotonic() and say(t) is None and last()[0] == "noise", last())
     check("%r: he goes on waiting for the rest" % opens, say("what time is it") == "what time is it")
 lis._attention = 0
-check("his name and a cough only call him", say("twisty huh") is None and last()[0] == "name" and lis._out.empty() and lis._now.empty(), last())
+check("his name and a noise only call him", say("twisty the") is None and last()[0] == "name", last())
+for t in ("huh", "hmm", "um"):
+    lis._attention = 0
+    check("with his name %r gets the answer that he didn't catch it" % t, say("twisty " + t) == t and speech.training_sets.small_answer(t) == speech.training_sets.SAY_AGAIN, last())
+    lis._attention = 0
+    check("and without it nothing", say(t) is None and last()[0] == "ignored", last())
 check("a greeting with one is still a greeting", say("hi twisty uh") == "hi")
 for t in ("yes", "no", "yeah", "okay", "why", "help"):
     lis._attention = 0

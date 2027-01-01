@@ -60,6 +60,7 @@ import hearing
 import not_yet
 import rest
 import robot_language
+import training_sets
 import voice_log
 import wake_word
 import weight_index
@@ -836,7 +837,13 @@ class Listener(object):
             if not (m or c):            # a cough while he waits for the rest: he goes on waiting
                 self._did("noise", text)
                 return None
-            said = ""                   # "twisty, uh": as if only his name was said
+            # "twisty, huh": he says that he didn't get it, see training_sets.small_answer(). "twisty the": as if only his name was said
+            if self._greeting(text, m) or not (training_sets._FILLER.match(said) and training_sets.small_answer(said)):
+                said = ""
+            else:
+                got = self._meant(said, now)
+                self._attention = now + ATTENTION_S     # the rest may still follow
+                return got
         if self.voice is not None:
             self.voice.warm()
         hello = "" if said else self._greeting(text, m)
