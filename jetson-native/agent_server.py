@@ -445,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if path == "/api/train/history":
-            self._json({"ok": True, "jobs": lora_trainer.history()})
+            self._json({"ok": True, "jobs": lora_trainer.history_for_page()})
             return
         if path == "/api/camera_set":
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})

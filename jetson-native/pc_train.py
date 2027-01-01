@@ -898,11 +898,15 @@ def test(job):
     run = next((r for r in _runs() if r["index"] == job.get("index") and r.get("state") in ("packing", "testing")), None)
     if run is None:
         return
+    if run.get("pc_name"):
+        lora_trainer.update_job(job, pc_name=str(run["pc_name"]))
     if run["state"] == "packing":
         return _pack(run, job)
     index_id, saved, new_file = run["index"], _read("pc_tests_%s.json" % run["id"]), weights_file(run["id"])
     if saved.get("id") != run["id"] or not os.path.isfile(new_file):
-        _set(run["id"], state="failed", said="The weights or the test lessons are gone. His old weights stay.")
+        said = "The weights or the test lessons are gone. His old weights stay."
+        lora_trainer.update_job(job, outcome="failed", message="Test of the weights from your PC: " + said)
+        _set(run["id"], state="failed", said=said)
         return
     drives = index_id == DRIVING and drive_recorder.RECORDER
     tests, asked = saved["tests"], fixed() if index_id == "router" else []
@@ -986,7 +990,7 @@ def step():
                 if not _in_the_way(run):
                     _ship(run)
             elif run.get("state") == "testing" and not any(j.get("index") == run["index"] for j in _jobs()) and not lora_trainer.stop_requested():
-                lora_trainer.submit_job(run["index"], KIND, test, source="pc")
+                lora_trainer.submit_job(run["index"], KIND, test, source="pc", fields={"pc_name": run["pc_name"]} if run.get("pc_name") else None)
         except Problem as e:
             _set(run["id"], state="failed", said=str(e).rstrip(".") + ". His old weights stay.")
         except Exception as e:

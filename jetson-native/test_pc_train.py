@@ -198,12 +198,15 @@ one.ready(job)
 check("a better set is used", until(lambda: over().get("state") == "kept") and len(LOADED) == 1 and lora_trainer.current_lora(T) == LOADED[0], C.state())
 check("nothing of it is left lying about", not [f for f in os.listdir(lora_trainer.TRAIN_DIR) if f.startswith("pc_") and job["id"] in f])
 check("his own training can't undo it without a test", experts.hours(T)[1] == 0 and not experts.in_its_hours(T))
+check("the results say what was trained and on which PC", until(lambda: any(h.get("outcome") == "trained" and h.get("result_title") == "General talk on your GAMING" for h in lora_trainer.history_for_page())), lora_trainer.history_for_page())
 before = lora_trainer.current_lora(T), open(lora_trainer.current_lora(T), "rb").read()
 same = lambda: (lora_trainer.current_lora(T), open(lora_trainer.current_lora(T), "rb").read()) == before
 
 SAY["new"] = 0.99
 whole(b"GGUF" + b"y" * 100)
 check("one that is hardly better is not used", over()["state"] == "refused" and same() and not LOADED, over())
+check("the results say when the PC's weights were not kept", until(lambda: bool(lora_trainer.history_for_page()) and lora_trainer.history_for_page()[0].get("outcome") == "rejected"
+      and lora_trainer.history_for_page()[0].get("result_title") == "General talk on your GAMING"), lora_trainer.history_for_page())
 SAY["new"] = None
 whole(b"GGUF" + b"y" * 100)
 check("one that gives no answers is not used", over()["state"] == "refused" and same(), over())
