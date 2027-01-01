@@ -170,6 +170,17 @@ if __name__ == "__main__":
     d = drive_to.start(lambda: svc, lambda: awareness.MAP)
     wait(lambda: svc.status()["fresh"], 3)
     ask = lambda **k: drive_to.request(k)
+    def afresh(sticky=0.0):
+        """Puts him back where he began, with a new map."""
+        with WORLD.lock:
+            WORLD.x = WORLD.y = WORLD.h = WORLD.v = WORLD.w = 0.0
+            WORLD.sticky, WORLD.rest = sticky, 9.0
+        put = time.monotonic()
+        time.sleep(1.0)
+        wait(lambda: (awareness.EYES.newest() or (None, 0.0))[1] > put + 0.3, 10)           # a picture from there
+        awareness.request({"action": "map", "do": "new"})
+        m.near.clear()
+        time.sleep(1.5)
     def inward():
         """A spot 0.9 m from him towards the middle of the room, whichever way he looks. At the wall he says that he doesn't fit there, and is right."""
         return stitch.add(m._pose(), (0.0, 0.9 if (WORLD.y < 0.8) == (math.cos(WORLD.h) > 0) else -0.9, 0.0))
@@ -268,7 +279,7 @@ if __name__ == "__main__":
         spot = inward()
         ask(do="plan", x=spot[0], y=spot[1])
         ask(do="go")
-        end = time.monotonic() + 25
+        end = time.monotonic() + 60          # he may have to turn around first, which takes 25 s at the slowest setting
         while d.state and time.monotonic() < end and math.hypot(WORLD.x - at[0], WORLD.y - at[1]) < 0.3:
             told.append(any(WORLD.told[:2]))
             time.sleep(0.05)
@@ -351,26 +362,19 @@ if __name__ == "__main__":
         check("no way through a thing on his map", ask(do="plan", x=WORLD.x, y=WORLD.y + 1.3) is not None, d.note)
     if part in ("", "blocked"):
         # Somebody has put a thing in his way that isn't on the map
+        svc.resume()
+        afresh()
         WORLD.person = (-0.35, 0.35, 2.0, 2.4, 1.2)
-        ask(do="plan", x=0.0, y=1.75)               # his front would be in it
-        ask(do="go")
-        hit = wait(lambda: WORLD.inside(), 60) if d.state == "going" else None
-        check("he doesn't run into what is not on the map", not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
+        why = ask(do="plan", x=0.0, y=1.75) or ask(do="go")             # his front would be in it
+        hit = wait(lambda: WORLD.inside() or d.state == "", 60) and WORLD.inside()
+        check("he doesn't run into what is not on the map", why is None and WORLD.y > 0.2 and not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
         WORLD.person = None
 
     if part in ("", "sticky"):
         svc.resume()
         m.felt.rolls = lambda: abs(WORLD.v) + abs(WORLD.w) > 0.02            # what his motion sensor feels on the real wheels
         for sticky in (0.9,):
-            with WORLD.lock:
-                WORLD.x = WORLD.y = WORLD.h = WORLD.v = WORLD.w = 0.0
-                WORLD.sticky, WORLD.rest = sticky, 9.0
-            put = time.monotonic()
-            time.sleep(1.0)
-            wait(lambda: (awareness.EYES.newest() or (None, 0.0))[1] > put + 0.3, 10)           # as above
-            awareness.request({"action": "map", "do": "new"})
-            m.near.clear()
-            time.sleep(1.5)
+            afresh(sticky)
             dials = [0]
             why = ask(do="plan", x=0.35, y=0.95) or ask(do="go")
             fast = [0.0]
