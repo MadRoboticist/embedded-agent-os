@@ -339,7 +339,7 @@ def _answer(pc, ask, more):
     if do == "hello":               # it has nothing to do
         now = dict(name=str(ask.get("name") or "PC")[:60], note=str(ask.get("note") or "")[:200], version=str(ask.get("version"))[:20], gpu=str(ask.get("gpu") or "")[:60], no_gpu=str(ask.get("no_gpu") or "")[:300].rstrip("."), cores=int(ask.get("cores") or 0))
         had = (_read().get("pcs") or {}).get(pc) or {}
-        if not had.get("name"):     # the setup file was opened again on a PC that he knows: it has a new key, and the old one goes
+        if time.time() - (had.get("made") or 0) < 3600:       # the setup file was opened again on a PC that he knows: it has a new key, and the old one goes
             for p in _pcs():
                 if p["id"] != pc and p.get("name") == now["name"] and not _on(p["id"]):
                     _change_pc(pc, allowed=bool(p.get("allowed")))

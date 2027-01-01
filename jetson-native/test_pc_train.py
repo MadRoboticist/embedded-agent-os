@@ -282,9 +282,7 @@ check("a PC that is removed is out at once", refused(two.hello) and [p["name"] f
 again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
 again.hello()
 both = len(C.state()["pcs"])
-C._forget(again.s["pc"])
 C._SEEN[one.s["pc"]] -= C.AWAY_S + 1
-again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
 again.hello()
 check("the setup is run again on the same PC: it is listed once, but another one of that name that is on stays", both == 2 and [p["id"] for p in C.state()["pcs"]] == [again.s["pc"]] and refused(one.hello), C.state()["pcs"])
 one = again
