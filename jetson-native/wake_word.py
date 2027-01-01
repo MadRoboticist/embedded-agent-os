@@ -106,6 +106,22 @@ def find(text, wake, taught=()):
     return (best[1], best[2], False) if best else None
 
 
+# What people say to him with his name at the end. "hey" alone isn't one: it calls him, and the rest comes after it.
+_HELLO = "|".join((
+    "(?:hi|high|hello|howdy|greetings)(?: there| again)?", "hey (?:there|again)", "welcome (?:back|home)",
+    "(?:good )?(?:morning|afternoon|evening)", "good (?:day|night)", "goodnight",
+    "(?:good ?)?bye(?: bye| for now)?", "see you(?: later| soon| tomorrow| again)?",
+    "how are you(?: doing)?(?: today)?", "how's it going", "what's up", "thanks(?: a lot)?", "thank you(?: (?:so|very) much)?",
+    "merry christmas", "happy (?:new year|birthday|easter|halloween|thanksgiving)"))
+_GREETING = re.compile(r"^(?:(?:oh|ah|uh|um|well|okay|ok|and|so|hey) )*((?:%s)(?: (?:and )?(?:%s))*)$" % (_HELLO, _HELLO))
+
+
+def greeting(words):
+    """The greeting if these words before his name are nothing else, or "": "hi" twisty, "good morning" twisty. Not "she said hi" twisty."""
+    m = _GREETING.match(" ".join(words))
+    return re.sub(r"^high\b", "hi", m.group(1)) if m else ""
+
+
 def about_him(before):
     """True for "why did twisty ...", "don't let twisty ...": talk, not a command."""
     return any(w in _ABOUT for w in before)
