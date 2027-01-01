@@ -40,6 +40,7 @@ import lidar
 import maps
 import near
 import performance
+import scheduler
 import sensor_topics
 import scans
 import sight
@@ -1668,7 +1669,14 @@ class Awareness(object):
         while not self._stop.wait(0.25):
             try:
                 st = self.stitch
-                if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self.moves is not None or motion_priority.held() or self._photos_wait():
+                duty = scheduler.knob("weld_duty")
+                if duty is not None:
+                    if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self._photos_wait() or duty <= 0.02:
+                        self._stop.wait(1.0)
+                        continue
+                    if duty < 0.99:
+                        self._stop.wait(min(2.0, 0.25 * (1.0 - duty) / max(0.05, duty)))
+                elif st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self.moves is not None or motion_priority.held() or self._photos_wait():
                     self._stop.wait(1.0)                    # when he plans, drives or talks the TX1 is left to that
                     continue
                 got = self.welder.step(st)
@@ -1933,7 +1941,14 @@ class Awareness(object):
         while not self._stop.wait(0.5):
             try:
                 st, now = self.stitch, self._clock()
-                if st is None or not st.views or rest.asleep() or self.moves is not None or motion_priority.held():
+                sduty = scheduler.knob("stitch_duty")
+                if sduty is not None:
+                    if st is None or not st.views or rest.asleep() or sduty <= 0.02:
+                        self._stop.wait(0.5)
+                        continue
+                    if sduty < 0.99:
+                        self._stop.wait(min(2.0, 0.5 * (1.0 - sduty) / max(0.05, sduty)))
+                elif st is None or not st.views or rest.asleep() or self.moves is not None or motion_priority.held():
                     self._stop.wait(0.5)
                     continue
                 begun, still = time.monotonic(), now - self._still_since > 1.5

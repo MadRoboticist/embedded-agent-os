@@ -82,6 +82,7 @@ import music
 import music_find
 import not_yet
 import performance
+import scheduler
 import pc_train
 import practice
 import study_log
@@ -3989,8 +3990,43 @@ def stop_idle_watcher(wait_s=3.0):
     return not (t is not None and t.is_alive())
 
 
+def _sample_scheduler_state():
+    """Collect live TX1 telemetry and current operating mode for the adaptive scheduler."""
+    aw = awareness.MAP
+    drive = drive_to.DRIVE
+    svc = robot_service.SERVICE
+    look_age = 0.0
+    if aw is not None and hasattr(aw, "topics"):
+        a = aw.topics.age("around")
+        if a is not None:
+            look_age = a
+    if drive is not None and hasattr(drive, "topics"):
+        da = drive.topics.age("look")
+        if da is not None:
+            look_age = max(look_age, da)
+    driving = bool((drive is not None and drive.state == "going") or (svc is not None and svc.agent_moving()))
+    planning = bool((drive is not None and drive.state == "looking") or motion_priority.held())
+    listening = bool(motion_priority.TALKS[0]())
+    mode = "driving" if driving else "planning" if planning else "listening" if listening else "idle"
+    mem = performance.mem_info_mb()
+    state = {
+        "look_age": look_age,
+        "wheel_late": performance.late_gap_s("wheels"),
+        "drive_steps_s": float(drive.rate) if (drive is not None and driving) else 0.0,
+        "voice_lag": performance.late_gap_s("microphone"),
+        "cpu_load": performance.cpu_load(),
+        "gpu_load": performance.gpu_load() / 100.0,
+        "ram_used": mem["used_frac"],
+    }
+    return state, mode, mem["free"]
+
+
 def perception_hz():
     base = max(0.2, min(10.0, _env_float("AGENT_PERCEPTION_HZ", 2.0)))
+    sched_hz = scheduler.knob("detect_hz")
+    if sched_hz is not None:
+        trt_detector.set_rate(sched_hz)
+        return max(0.2, min(10.0, float(sched_hz))) if sched_hz > 0.0 else 0.5
     rate = trt_detector.get_rate()
     if rate is not None and rate > 0.0:
         return max(0.2, min(10.0, float(rate)))
@@ -4001,7 +4037,12 @@ def perception_tick(grab_frame=None, detect_fn=None):
     """One System 1 perception step: run TRT detector (if not training) + update SceneGraph."""
     if SHUTTING_DOWN.is_set() or PERCEPTION_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
-    if motion_priority.moving():
+    sched_hz = scheduler.knob("detect_hz")
+    if sched_hz is not None:
+        trt_detector.set_rate(sched_hz)
+        if sched_hz <= 0.0:
+            return "throttled"
+    elif motion_priority.moving():
         return "motion"
     if rest.asleep():
         trt_detector.apply_trt_policy(True)
@@ -4195,8 +4236,10 @@ def main():
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
                  lambda: simulator.called("front") + (" ok" if VISION.camera_ok else ": %s" % (VISION.camera_error or "no picture"))])
-    performance.start([lambda: {"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
-                                "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())}])
+    scheduler.start(_sample_scheduler_state, low_ram_cb=trt_detector.stop_for_low_ram)
+    performance.start([lambda: dict({"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
+                                     "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())},
+                                    **({"scheduler": scheduler.status()} if scheduler.enabled() else {}))])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     not_yet.hand_over()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
@@ -4222,6 +4265,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        scheduler.stop()
         performance.stop()
         bag.stop()
         alive.stop()
