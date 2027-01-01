@@ -366,6 +366,29 @@ else:
     check("both trainers see the same base model", abs(mean(was) - got["watch_start"]) < 1e-3, (mean(was), got))
     check("and the robot reads the same weights out of its file", got["ok"] and abs(mean(now) - got["watch_end"]) < 1e-3 and mean(now) < mean(was), (mean(now), got))
 
+    # A card that gets hot: a stand-in for the library of its driver, which reads the degrees from a file
+    with open(os.path.join(TMP, "nvml.c"), "w") as f:
+        f.write('#include <stdio.h>\nint nvmlInit_v2(void) { return 0; }\nint nvmlDeviceGetHandleByIndex_v2(unsigned i, void **d) { *d = (void *)0x7f0012345678; return 0; }\n'
+                'int nvmlDeviceGetTemperature(void *d, int s, unsigned *t) { FILE *f = fopen("%s/degrees", "r"); if (!f || d != (void *)0x7f0012345678) return 1; int ok = fscanf(f, "%%u", t); fclose(f); return ok != 1; }\n' % TMP)
+    subprocess.check_call(["gcc", "-shared", "-fPIC", "-o", os.path.join(TMP, "libnvidia-ml.so.1"), os.path.join(TMP, "nvml.c")])
+
+    def heat(t):
+        with open(os.path.join(TMP, "degrees.new"), "w") as f:
+            f.write(str(t))
+        os.replace(os.path.join(TMP, "degrees.new"), os.path.join(TMP, "degrees"))
+    heat(90)
+    child, lines = subprocess.Popen([py, os.path.join(HERE, "pc", "lora_train.py"), os.path.join(TMP, "p.json"), MODEL, TMP], stdout=subprocess.PIPE, env=dict(os.environ, LD_LIBRARY_PATH=TMP)), []
+    threading.Thread(target=lambda: lines.extend(json.loads(l.decode()) for l in child.stdout), daemon=True).start()
+    check("a hot card: the PC takes a break, and says how hot", until(lambda: sum(l["phase"] == "cooling" and l["warm"] == 90 for l in lines) >= 2, 40) and child.poll() is None, lines[-3:])
+    heat(79)
+    time.sleep(7)
+    check("it goes on only when the card is clearly cooler", lines[-1]["phase"] == "cooling" and lines[-1]["warm"] == 79, lines[-3:])
+    heat(60)
+    check("then it trains to the end, as well as before", child.wait(90) == 0 and lines[-1]["phase"] == "training" and lines[-1]["warm"] == 60 and json.load(open(os.path.join(TMP, "result.json")))["watch_end"] == got["watch_end"], lines[-3:])
+    C._write(dict(C._read(), runs=[{"id": "0" * 12, "index": T, "state": "training", "began": 0, "pc_name": "GAMING", "said": "GAMING is training it."}]))
+    said = lambda **now: C._NOW.update({"0" * 12: now}) or C.state()["runs"][0]["said"]
+    check("his page and Robolink say it", "74 \u00b0C" in said(phase="training", warm=74) and "break" in said(phase="cooling", warm=90) and said(phase="training", warm=None) == "GAMING is training it.", said(phase="cooling", warm=90))
+
 print("%d passed, %d failed" % (PASS, FAIL))
 shutil.rmtree(TMP, ignore_errors=True)
 os._exit(1 if FAIL else 0)
