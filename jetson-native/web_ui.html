@@ -5939,6 +5939,7 @@ function heardDraw() {
     if (heard.not_his.indexOf(r.result) >= 0) row.style.opacity = '.65';
     line(at.toLocaleTimeString() + '  \u201c' + r.heard + '\u201d');
     if (r.said) line('Understood: \u201c' + r.said + '\u201d', true);
+    if (r.since !== undefined) line(r.since <= 0 ? 'Heard while he spoke himself' : 'Heard ' + r.since.toFixed(1) + ' s after he spoke', true);
     if (r.reply) line('He said: \u201c' + r.reply + '\u201d' + (r.took >= 1 ? ' after ' + Math.round(r.took) + ' s' : ''), true);
     else if (r.result === 'sent') line(r.took !== undefined ? 'Passed on, he said nothing to it' : now - r.time < 300 ? 'Working on it...' : 'Passed on, no answer was noted', true);
     if (r.result !== 'sent' && (!r.reply || r.result === 'early')) { var w = heard.words[r.result] || r.result; line(w.charAt(0).toUpperCase() + w.slice(1) + (r.error ? ': ' + r.error : ''), true); }

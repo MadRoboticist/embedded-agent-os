@@ -72,6 +72,8 @@ RETRY_S = 60.0                  # after Vosk did not load
 ATTENTION_S = 8.0
 CHAT_S = 300.0                  # chat mode ends after this long without anybody talking to him
 ECHO_S = 3.0
+SAME_SOUND = 0.2        # one or two words that differ less than this from his own are taken for them, see wake_word.difference()
+NEAR_S = 10.0           # the log tells how long after his own words a sentence came, up to this
 TIDY_S = 30.0
 LATE_S = 0.6                    # so far behind, a stop is not left to the recognizer
 KEEP_S = 10.0                   # of sound that waits for the recognizer. What is older is dropped
@@ -712,8 +714,33 @@ class Listener(object):
         own = getattr(self.voice, "words", "") if self.voice is not None else ""
         if not own or self.voice.expects() or self._named(text) or self._sound_at() - getattr(self.voice, "_end", -99.0) > ECHO_S:
             return False
-        words, own = text.split(), set(re.findall(r"[a-z']+", own))
-        return len(words) > 2 and sum(w in own for w in words) >= 0.7 * len(words)
+        words = text.split()
+        if len(words) < 3:
+            return self._scrap(text)
+        own = set(re.findall(r"[a-z']+", own))
+        return sum(w in own for w in words) >= 0.7 * len(words)
+
+    def _scrap(self, text):
+        """Whether one or two words are in what he said last, or sound like it. Never an order, a stop or an answer such as "yes": people say those, too,
+        right after he did, and it is worse to miss them."""
+        words = text.split()
+        own = re.findall(r"[a-z']+", getattr(self.voice, "words", "") if self.voice is not None else "")
+        if not own or not 0 < len(words) < 3 or "stop" in words or words[0] in _ALONE or _is_command(text) or robot_language.answer(text) is not None:
+            return False
+        if all(w in own for w in words):
+            return True
+        n = len(words)                  # as they followed each other: word by word, nearly everything sounds like something
+        return any(wake_word.difference(text, " ".join(own[i:i + n])) <= SAME_SOUND for i in range(len(own) - n + 1))
+
+    def _since_he_spoke(self):
+        """Seconds from his last word to the end of this sentence, 0 if he was still speaking, None if that was long ago. For the log: was it himself?"""
+        if not getattr(self.voice, "words", ""):
+            return None
+        at, spoke = self._at, getattr(self.voice, "spoke_at", None)     # _at once only: a stop beside the recognizer comes from another thread
+        if self.voice.speaking() if at is None or spoke is None else spoke(at):
+            return 0.0
+        gone = (time.monotonic() if at is None else at) - self._waited[0] - getattr(self.voice, "_end", -99.0)
+        return round(max(0.0, gone), 1) if gone < NEAR_S else None
 
     def _sound_at(self):
         """When the sound was recorded that is worked on now."""
@@ -775,7 +802,10 @@ class Listener(object):
         self.heard, self.result, self._result_at = heard, result, time.monotonic()
         if result in ("ignored", "noise") and all(w in _NOISE or w == "[unk]" for w in heard.split()):
             return None                 # a door, a cough
-        return self.record.add(why or result, raw or heard, heard)
+        entry, since = self.record.add(why or result, raw or heard, heard), self._since_he_spoke()
+        if since is not None:
+            self.record.change(entry, since=since)
+        return entry
 
     def final(self, text, command="", after=""):
         """A whole sentence, see Recognizer.feed(). Returns what was understood, or None."""
@@ -886,7 +916,7 @@ class Listener(object):
         own = getattr(self.voice, "words", "") if self.voice is not None else ""
         if all(w in _NOISE for w in words) or "[unk]" in words:
             return "noise"
-        if own and now - getattr(self.voice, "_end", -99.0) < ECHO_S and set(words) <= set(re.findall(r"[a-z']+", own)):
+        if own and self._sound_at() - getattr(self.voice, "_end", -99.0) < ECHO_S and set(words) <= set(re.findall(r"[a-z']+", own)):
             return "noise"              # his own last words, from the other end of the room
         if needs_name(text):
             return "needs name"
@@ -1302,8 +1332,8 @@ class Listener(object):
             self._did("quiet", said, text)
         else:
             # The pass with command words makes orders of what is half drowned in his voice. So it has no say here,
-            # and when only his name came through, the rest has to be said again.
-            self.final(text or self.wake)
+            # and when only his name came through, the rest has to be said again. So it is when the rest is his own words.
+            self.final(self.wake if self._scrap(said) else text or self.wake)
 
     def _own_voice(self, tail=True):
         """Whether he spoke, or played music, when this sound was recorded."""

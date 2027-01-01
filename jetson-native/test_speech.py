@@ -441,6 +441,83 @@ check("and what came after is not", not echo._own_voice())
 echo.chat, echo._at = False, None
 
 
+# ---- he hears himself, also late: what his own voice says must never come back as a message
+class OwnVoice(Mouth):
+    """Speaks from a to b, by the clock of the sound."""
+    words, a, b = "", 0.0, 0.0
+    def spoke_at(self, at, tail=True):
+        return self.a <= at < self.b + (0.7 if tail else 0.0)
+    def expects(self):
+        return self.asks
+    def hush(self, why=""):
+        self.b = self._end = min(self.b, self.now)
+    asks, now = False, 0.0
+
+
+class Script(object):
+    """A recognizer that hears what it is told to."""
+    ear, deaf, quiet_s = None, False, 0.0
+    def __init__(self):
+        self.next = ("partial", "")
+    def reset(self):
+        pass
+    def stop_words(self, data, begin=False):
+        return ""
+    def feed(self, data):
+        got, self.next = self.next, ("partial", "")
+        return got
+
+
+def scene(own, heard, opens=None, delay=0.0, wait=False, chat=False, asks=False):
+    """opens: what somebody says before he answers, who then speaks for 4 s. heard: [(seconds after he began, what is heard)].
+    delay: so late the recognizer gets to all sound. Returns what came through of heard."""
+    l, r, out = new(), Script(), []
+    l._waiting = lambda: wait
+    l.auto, l.voice, l.chat = True, OwnVoice(), chat
+    t = time.monotonic() - delay
+    l.voice.words, l.voice.a, l.voice.b, l.voice._end, l.voice.asks = own, t, t + 4.0, t + 4.0, asks
+    come = {} if not opens else {-5: ("final", opens, "", "")}
+    for at, text in heard:
+        come[int(round(at * 10))] = text if isinstance(text, tuple) else ("partial", text)
+        if not isinstance(text, tuple):
+            come[int(round(at * 10)) + 3] = ("final", text, "", "")
+    for n in range(-6, max(come) + 2):          # a tenth of a second at a time, also where nobody says anything
+        r.next, l.voice.now = come.get(n, ("partial", "")), t + n / 10.0
+        l._chunk(b"\1\1" * 1600, r, t + n / 10.0)
+        if n == -5:
+            while not l._out.empty():
+                l._out.get()
+    for lane in (l._out, l._now):
+        while not lane.empty():
+            out.append(lane.get()[0])
+    return out
+
+
+OWN = "where is my map why are you not able to explore on your own this might be useful for them"
+BEFORE = [None, "twisty", "hello twisty"]
+for late in (0.0, 20.0):                # seconds the recognizer is behind
+    for chat in (False, True):
+        got = [(o, at, w) for o in BEFORE for at in (1.0, 3.9, 4.3, 5.0, 6.0) for w in ("my map", "explorer", "for them", "map", "for then")
+               if scene(OWN, [(at, w)], o, late, chat=chat)]
+        check("scraps of his own voice, %d s late%s" % (late, ", chat mode" if chat else ""), not got, got)
+got = [h for h in ("twisty map", "twisty for them", "where is twisty map") if scene(OWN, [(2.0, h)])]
+check("his name over his voice and then his own words: he waits for the rest", not got, got)
+check("and takes it", scene(OWN, [(2.0, "twisty map"), (4.5, "what time is it")]) == ["what time is it"])
+check("but not himself", not scene(OWN, [(2.0, "twisty"), (3.5, "my map")]))
+for w in ("yes", "no", "go", "cancel"):
+    check("an answer right after he spoke: " + w, scene("say yes or go to do it no or cancel to leave it", [(4.9, w)], wait=True) == [w])
+check("his name right after he spoke", scene(OWN, [(4.9, "twisty where is the map")]) == ["where is the map"] and scene(OWN, [(4.9, "twisty map")]) == ["map"])
+check("and over his voice", scene(OWN, [(2.0, "twisty turn left")]) == ["turn left"])
+check("and an order in his own words", scene("shall i turn left", [(2.0, "twisty turn left")]) == ["turn left"])
+got = [w for w in ("what time", "how far", "good morning", "thanks", "really", "tell me", "who me", "not now", "how come") if not scene(OWN, [(5.0, w)], chat=True)]
+check("somebody else's short words in chat mode", not got, got)
+for at, heard in ((2.0, "twisty stop"), (4.3, "twisty stop"), (4.9, "twisty stop"), (4.9, "emergency stop")):
+    bot.moving, bot.calls = True, []
+    scene("i will stop at the map", [(at, heard)])
+    check("%s, %.1f s after he began to say that himself" % (heard, at), bot.calls == ["estop" if "emergency" in heard else "halt"], bot.calls)
+bot.moving, bot.calls = False, []
+
+
 class Stream(object):
     def __init__(self, n):
         self.n, self.stop = n, threading.Event()
