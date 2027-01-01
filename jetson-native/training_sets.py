@@ -196,7 +196,10 @@ def install():
         {"type": "router_example", "source": SOURCE, "prompt": q, "norm": agent_router.normalize_route_text(q), "target_index": i, "use_vision": i.startswith("vision_"),
          "ideal_reply": json.dumps({"index": i, "use_vision": i.startswith("vision_")}), "trained": False, "updated": time.time(), "index": "router"}
         for i, qs in sorted(routes.items()) for q in qs if " ".join(sorted(words(q))) not in taken])
-    keep = [r for r in weight_index.load_examples(ABOUT, excluded=True) if r.get("source") != SOURCE]
+    had = weight_index.load_examples(ABOUT, excluded=True)
+    # What the list said before and doesn't say any more isn't true any more, also where somebody rated it Good
+    old = set(str(r.get("ideal_reply") or "").strip() for r in had if r.get("source") == SOURCE) - set(a.strip() for _, a in rows)
+    keep = [dict(r, excluded=True) if r.get("type") == "good" and str(r.get("response") or "").strip() in old else r for r in had if r.get("source") != SOURCE]
     new = [{"type": "fix_model_example", "source": SOURCE, "prompt": q, "ideal_reply": a} for qs, a in rows for q in qs]
     weight_index.rewrite_examples(ABOUT, new + keep)
     with weight_index._LOCK:

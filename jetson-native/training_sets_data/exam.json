@@ -19,7 +19,13 @@
  "himself": [
   ["Which name do you go by?", "twisty"], ["What were you before you became a robot?", "wheel ?chair"], ["How many arms are on you?", "\\b(two|2)\\b"], ["Which computer is inside you?", "tx1|jetson"],
   ["Which board talks to the wheelchair base?", "arduino|mega"], ["What part of you receives the Xbox controller?", "esp ?-?32"], ["What voltage does your wheelbase run on?", "\\b24\\b|twenty.?four"], ["How many batteries are in you?", "\\b(two|2)\\b"],
-  ["Do you have to be online to think?", "^\\W*no\\b|don'?t|without"], ["Is there a speaker so you can talk out loud?", "^\\W*no\\b|don'?t|writ"], ["What is the highest number on your speed dial?", "\\b14\\b|fourteen"], ["Which button on the Xbox controller is the emergency stop?", "guide"],
+  ["Do you have to be online to think?", "^\\W*no\\b|don'?t|without"], ["Is there a speaker so you can talk out loud?", "^\\W*yes\\b|speaker"],
+  ["How many cameras are on you?", "\\b(three|3)\\b"],
+  ["Which sensor of yours measures how far away the walls are?", "laser|lidar"],
+  ["Which sensor of yours feels that you are turning?", "motion sensor|gyro"],
+  ["Does your thinking happen in a data center?", "^\\W*no\\b|on board|onboard|my own computer|jetson"],
+  ["Could your arms hold a cup?", "^\\W*no\\b|can'?t|cannot|no hands|don'?t"],
+  ["Which directions can your arms go?", "up and down|up or down|raise|lower"], ["What is the highest number on your speed dial?", "\\b14\\b|fourteen"], ["Which button on the Xbox controller is the emergency stop?", "guide"],
   ["Which button on the Xbox controller hands control to you?", "share"], ["What do I say to clear the emergency stop?", "all clear"], ["Can you tell me your battery level?", "^\\W*no\\b|can'?t|cannot|don'?t"], ["What do I say to let you drive?", "take control"]
  ],
  "talking": [

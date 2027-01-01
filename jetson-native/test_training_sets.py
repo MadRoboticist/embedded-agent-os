@@ -48,6 +48,21 @@ check("a correction replaces it", ts.known_answer(q) == "Call me Twist.")
 shots = weight_index.few_shot_messages(ts.ABOUT, 3, "what is the xbox guide button")
 check("close questions become the examples", "Guide" in shots[-1]["content"], shots)
 
+# ---- an update with other facts
+new = [[["Can you fly?"], "No, I have wheels."]] + rows[1:]
+old_file, ts.ABOUT_FILE, had = ts.ABOUT_FILE, os.path.join(ROOT, "about.json"), ts.VERSION
+with open(ts.ABOUT_FILE, "w", encoding="utf-8") as f:
+    json.dump(new, f)
+for a in (rows[0][1], rows[1][1], "I like the garage."):
+    weight_index.record_example(ts.ABOUT, {"type": "good", "prompt": "Say something about you, number %d" % len(a), "response": a})
+ts.VERSION = had + 1
+check("it is installed", ts.install())
+said = [p["reply"] for p in lora_trainer.training_pairs(ts.ABOUT, limit=10000)]
+check("what isn't in the list any more is no lesson, also where it was rated Good", rows[0][1] not in said and "No, I have wheels." in said, [s for s in said if s == rows[0][1]])
+check("everything else stays", "I like the garage." in said and "Call me Twist." in said and said.count(rows[1][1]) == len(rows[1][0]) + 1, said[-4:])
+ts.ABOUT_FILE, ts.VERSION = old_file, had + 2
+ts.install()
+
 # ---- where questions go
 def goes(text):
     d = agent_router.apply_auto_index(text, agent_router.keyword_route(text))
