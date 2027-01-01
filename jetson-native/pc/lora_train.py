@@ -32,7 +32,7 @@ NOT_OURS, NEEDS = 0.7, 2.0        # GB on a graphics card
 HEAT_S = 3.0
 NVML = "nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1"       # comes with the driver of the card
 DRIVER = 528                    # the oldest that CUDA 12.6 runs with on Windows
-SLOW, HOT, COOL = 75, 82, 76       # degrees of the graphics card: more rest from here, a break from here, and on again from here
+SLOW, HOT, COOL = 78, 85, 78       # degrees of the graphics card: more rest from here, a break from here, and on again from here
 OTHERS, LOOK_S = 15, 30.0         # percent of the card that other programs use, from which it holds back, and how often that is looked up
 HEAT, TOLD = {"at": 0.0, "now": None, "lib": None, "rested": 0.0, "alone": False, "looked": 0.0}, {}
 PART = {"q": "attn_q", "k": "attn_k", "v": "attn_v", "o": "attn_output"}

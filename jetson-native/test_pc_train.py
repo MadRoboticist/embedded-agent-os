@@ -396,7 +396,7 @@ for use, warm in ((60, 60), (3, 60), (3, 79)):
 print(out)
 """ % (os.path.join(HERE, "pc"), TMP)
     took = json.loads(subprocess.check_output([py, "-c", slow], env=dict(os.environ, LD_LIBRARY_PATH=TMP)).decode())
-    check("it rests for a game, not if it has the card alone, and then again when it is warm", took == [0.4, 0.0, 1.0], took)
+    check("it rests for a game, not if it has the card alone, and then again when it is warm", took == [0.4, 0.0, 0.4], took)
 
     def heat(t):
         with open(os.path.join(TMP, "degrees.new"), "w") as f:
