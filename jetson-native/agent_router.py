@@ -1235,11 +1235,15 @@ def llama_chat(messages, lora=None, max_tokens=220, temperature=0.4, timeout=180
         payload["grammar"] = grammar
     try:
         result = _post_json(LLAMA_URL + "/v1/chat/completions", payload, timeout=timeout)
-    except RuntimeError:
-        if not grammar:
+    except RuntimeError as e:
+        again = weight_index.lora_request_again(lora) if "lora adapter not loaded" in str(e) else None
+        if again is not None:                   # another question had them dropped in between
+            payload["lora"] = again
+        elif not grammar:
             raise
-        # Graceful fallback if llama-server rejects grammar on multimodal requests.
-        payload.pop("grammar", None)
+        else:
+            # Graceful fallback if llama-server rejects grammar on multimodal requests.
+            payload.pop("grammar", None)
         result = _post_json(LLAMA_URL + "/v1/chat/completions", payload, timeout=timeout)
     try:
         return (result["choices"][0]["message"]["content"] or "").strip()

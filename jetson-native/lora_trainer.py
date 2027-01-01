@@ -10,7 +10,8 @@ b5488-compatible LoRA GGUF.
 
 llama-server b5488 loads LoRA files only at startup (POST /lora-adapters can
 only change the scale of adapters that were loaded with --lora), so after a
-new adapter is written this module restarts llama-server using the launch
+new adapter is written llama-server loads it while it runs (lora_cache.py), or
+this module restarts llama-server using the launch
 script that start_agent.sh records in <weights>/llama_launch.sh.
 
 Python 3.6 compatible. Stdlib only.
@@ -33,6 +34,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import motion_priority
+import lora_cache
 import weight_index
 
 INDEX_ROOT = weight_index.INDEX_ROOT
@@ -1542,8 +1544,8 @@ def ensure_lora_loaded(path, weights_changed=None):
 
     Skips restarting llama-server when the adapter is already loaded AND its
     weights on disk have not changed. When a new adapter is created or its
-    weights on disk were updated, restarts llama-server (b5488 has no hot
-    reload-from-disk endpoint).
+    weights on disk were updated, llama-server loads the file while it runs
+    (setup_fast_weights.sh). One without that command is restarted.
     """
     real = os.path.realpath(path) if path else ""
     try:
@@ -1556,7 +1558,12 @@ def ensure_lora_loaded(path, weights_changed=None):
             return {"ok": True, "restarted": False, "detail": "adapter already loaded; weights unchanged"}
         if weights_changed is None and mtime is not None and _LOADED_LORA_MTIME.get(real) == mtime:
             return {"ok": True, "restarted": False, "detail": "adapter already loaded with current mtime"}
-    res = restart_llama_server()
+    if real and lora_cache.bring(path, fresh=True):
+        res = {"ok": True, "restarted": False, "detail": "new weights loaded while he went on"}
+    elif real and lora_cache.refused(path):      # a restart would only leave him without a model
+        return {"ok": False, "restarted": False, "detail": "llama-server could not load the new weights; he goes on with the ones he had"}
+    else:
+        res = restart_llama_server()
     if res.get("ok") and real and mtime is not None:
         _LOADED_LORA_MTIME[real] = mtime
     return res
@@ -2147,7 +2154,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     if stop_requested(job):
         return _canceled_result(index_id)
     if job:
-        update_job(job, message="Hot-swapping weights: reloading llama-server with the new LoRA...")
+        update_job(job, message="Loading the new weights...")
     reload_info = ensure_lora_loaded(dest)
     loaded = any(weight_index._same_path(p, dest) for p in _loaded_paths())
     result = {
@@ -2273,7 +2280,24 @@ _SCHED_CV = threading.Condition(TRAIN_LOCK)
 
 def self_started(j):
     """Whether he began this training himself, to use idle time. Everything the operator queued comes first."""
-    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental") or j.get("kind") in ("exam", "method_trial", "drive_contest") and j.get("source") == "idle" or _is_idle_job(j))
+    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental", "pc_test") or j.get("kind") in ("exam", "method_trial", "drive_contest") and j.get("source") == "idle" or _is_idle_job(j))
+
+
+RESERVED = [lambda: ""]         # pc_train.py: why he leaves training to the PCs of his owner now, or ""
+
+
+def left_to_pcs(j):
+    """Why this job waits although nothing else does, or "". What a person asked for never does, nor the test of what a PC trained."""
+    return RESERVED[0]() if self_started(j) and j.get("kind") not in ("pc_test", "exam") else ""
+
+
+def yield_to_pcs():
+    """A PC came on: what he trains by himself stops here, and waits."""
+    with _SCHED_CV:
+        job = _RUNNING_JOB[0]
+        if job and job.get("state") == "running" and not job.get("pause_requested") and left_to_pcs(job):
+            job.update(pause_requested=True, pause_reason="pc", message="Pausing, because a PC can train for him...")
+            _kill_training_procs()
 
 
 def _rank(j):
@@ -2454,6 +2478,10 @@ def _next_job_locked():
         if defer and _job_level(j) >= 2 and not any(_job_level(k) < 2 for k in order[i + 1:]):
             j["message"] = "Waiting until you are idle (responsiveness first)"
             continue
+        why = left_to_pcs(j)
+        if why:
+            j["message"] = why
+            continue
         for q in (_HIGH_Q, _MED_Q, _LOW_Q):
             if j in q:
                 q.remove(j)
@@ -2545,6 +2573,8 @@ def _scheduler_loop():
                     job["message"] = "Paused to free RAM for the camera detector - resumes when idle"
                 elif job.get("pause_reason") == "directed":
                     job["message"] = "Paused for what you queued. It goes on when that is done"
+                elif job.get("pause_reason") == "pc":
+                    job["message"] = "Paused, because a PC can train for him"
                 else:
                     job["message"] = "Paused for Fix model — will resume when queue is empty"
                 job["pause_reason"] = None

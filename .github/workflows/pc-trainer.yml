@@ -1,0 +1,26 @@
+# Tries the program for his owner's Windows PC on a real Windows: installing, training on a tiny model, and removing it.
+name: PC trainer on Windows
+on:
+  push:
+    paths: ["jetson-native/pc/**", "jetson-native/pc_train.py", "jetson-native/test_pc_windows.py", ".github/workflows/pc-trainer.yml"]
+concurrency:
+  group: pc-trainer-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        card: ["", "NVIDIA test"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python jetson-native/test_pc_windows.py
+        env:
+          TWISTY_CARD: ${{ matrix.card }}
+          PYTHONUTF8: "1"

@@ -120,7 +120,9 @@ class Solid(object):
         self._rays, self._floor = [], set()
         self._left = {}                                             # what is left of things whose place was guessed, see rest()
         self._views, self._number = None, self._number + 1          # not worked out here, so _rays is empty: from these photos
-        self.version = 0
+        # Never the same number twice, also after a restart: the page only asks for the cubes when it has changed. After "Start over" it was 1 again,
+        # as before, and what stood on the old map stayed on the page
+        self.version = getattr(self, "version", int(time.time())) + 1
 
     def _built(self):
         """What of him counts for it."""

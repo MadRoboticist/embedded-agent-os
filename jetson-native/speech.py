@@ -51,6 +51,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 
 import numpy as np
@@ -58,6 +59,7 @@ import numpy as np
 import chat_turns
 import hearing
 import not_yet
+import performance
 import rest
 import robot_language
 import training_sets
@@ -68,6 +70,9 @@ import weight_index
 RATE = 16000
 CHUNK = RATE // 10 * 2          # 0.1 s of 16 bit mono
 SCAN_S = 3.0
+NO_SOUND_S = 5.0                # without any sound the microphone is opened again
+NO_SOUND = "no sound came any more"
+STUCK_S = 30.0                  # sound comes in and nobody listens to it
 RETRY_S = 60.0                  # after Vosk did not load
 ATTENTION_S = 8.0
 CHAT_S = 300.0                  # chat mode ends after this long without anybody talking to him
@@ -76,6 +81,8 @@ SAME_SOUND = 0.2        # one or two words that differ less than this from his o
 NEAR_S = 10.0           # the log tells how long after his own words a sentence came, up to this
 TIDY_S = 30.0
 LATE_S = 0.6                    # so far behind, a stop is not left to the recognizer
+GAP_S = 0.3                     # between two bits of sound from the microphone. Longer gaps are counted in performance.log
+EACH_S = 2.0                    # of sound that waits for the stop words
 KEEP_S = 10.0                   # of sound that waits for the recognizer. What is older is dropped
 EARLY_S, EAR_EARLY_S = 0.1, 0.2 # see Recognizer._cut_name(), for Vosk and for the better ear
 SILENT_S = 15.0
@@ -214,18 +221,45 @@ def open_mic(device):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
+def last_words(proc):
+    """Why arecord gave no more sound. If it still runs it is ended first: until then it would be waited for, without an end, and he would hear nothing
+    more although the sound comes back."""
+    try:
+        proc.wait(1)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return NO_SOUND
+    return proc.stderr.read().decode("utf-8", "replace").strip()
+
+
 class Tape(object):
     """Reads the microphone in a thread of its own, so that no sound is lost while the recognizer thinks.
-    each(data, at) is called for every bit at once, in that thread."""
+    each(data, at) is called for every bit as soon as possible, in another thread: it is a recognizer, too, and when the TX1 is busy it takes longer than
+    the sound lasts. While it ran in the thread that reads, the sound came late for everybody then, and after 2 s some of it was lost."""
 
     def __init__(self, stream, each=None):
         self._stream, self._each = stream, each
         self._bits, self._new = collections.deque(), threading.Condition()
         self._end = False
         self.lost = 0.0                 # seconds of sound that were dropped
-        t = threading.Thread(target=self._read, name="microphone")
-        t.daemon = True
-        t.start()
+        self._due = collections.deque(maxlen=int(EACH_S * 10))
+        self._some = threading.Event()
+        for target, name in ((self._read, "microphone"),) + (((self._tell, "stop-words"),) if each is not None else ()):
+            t = threading.Thread(target=target, name=name)
+            t.daemon = True
+            t.start()
+
+    def _tell(self):
+        while True:
+            self._some.wait()
+            self._some.clear()
+            while self._due:
+                try:
+                    self._each(*self._due.popleft())
+                except Exception as e:
+                    print("[speech] stop words: %s" % e)
+            if self._end and not self._due:
+                return
 
     def _read(self):
         while not self._end:
@@ -234,16 +268,16 @@ class Tape(object):
             except (OSError, IOError, ValueError):
                 data = b""
             at = time.monotonic()
+            if len(data) == CHUNK:
+                performance.beat("microphone", GAP_S)
             for tap in TAPS[:] if len(data) == CHUNK else ():
                 try:
                     tap(data, at)
                 except Exception as e:          # his hearing goes on without it
                     print("[speech] a listener failed: %r" % e)
             if len(data) == CHUNK and self._each is not None:
-                try:
-                    self._each(data, at)
-                except Exception as e:
-                    print("[speech] stop words: %s" % e)
+                self._due.append((data, at))
+                self._some.set()
             with self._new:
                 if len(data) < CHUNK:
                     self._end = True
@@ -253,6 +287,8 @@ class Tape(object):
                         self._bits.popleft()
                         self.lost += 0.1
                 self._new.notify()
+        performance.pause("microphone")
+        self._some.set()
 
     def next(self, wait_s=5.0):
         """(sound, when it was recorded), or None at the end."""
@@ -264,6 +300,8 @@ class Tape(object):
 
     def close(self):
         self._end = True
+        self._due.clear()
+        self._some.set()
 
 
 def load_vosk():
@@ -295,6 +333,8 @@ def mic_trouble(why):
         return "The USB microphone stopped sending sound. Trying again. If this stays, replug it, straight into the TX1 if you can."
     if "busy" in why:
         return "Another program is using the microphone. Trying again."
+    if why == NO_SOUND:
+        return "The microphone sent no sound for %d seconds. Trying again. If this stays, replug it, straight into the TX1 if you can." % NO_SOUND_S
     if not why or "No such" in why:
         return "The microphone stopped. Is it still plugged in?"
     return "The microphone stopped: %s. Trying again." % why.splitlines()[-1][:100]
@@ -421,7 +461,7 @@ class Recognizer(object):
             k.Reset()
 
     def beside(self, data):
-        """Like stop_words(), for the thread of the microphone."""
+        """Like stop_words(), for a thread of its own."""
         return self.stop_words(data, k=self._beside)
 
     def stop_words(self, data, begin=False, k=None):
@@ -609,6 +649,7 @@ class Listener(object):
         self._waited = (0.0, 0.0)       # for the log: the silence that ended the last sentence, and from its last sound until the words were there
         self._at = None                 # when the sound was recorded that the recognizer works on
         self._heard_to = 0.0            # and up to when it has got
+        self._told_stuck = False
         self._reload = False
         self._ear_now = None            # the recognizer
         self._item = None               # the last sentence meant for the robot
@@ -746,13 +787,25 @@ class Listener(object):
         """When the sound was recorded that is worked on now."""
         return self._at if self._at is not None else time.monotonic()
 
+    def _stuck(self, at):
+        """Writes down once where the recognizer hangs, if sound comes in and it gets to none of it."""
+        if at - self._heard_to < STUCK_S:
+            if self._told_stuck:
+                self._told_stuck, self.note = False, ""
+        elif not self._told_stuck:
+            self._told_stuck = True
+            self.note = "He hears sound, but his recognition hangs. Only \"stop\" still works. Restart him, and send the log."
+            frame = sys._current_frames().get(getattr(self._thread, "ident", None))
+            print("[speech] %s the recognizer hangs for %.0f s:\n%s" % (time.strftime("%H:%M:%S"), at - self._heard_to, "".join(traceback.format_stack(frame)) if frame else "its thread is gone"))
+
     def _beside(self, recognizer):
-        """What the microphone's thread does with each bit of sound: hear a stop at once, however late the recognizer is."""
+        """What is done with each bit of sound, in a thread of its own: hear a stop at once, however late the recognizer is."""
         hear = getattr(recognizer, "beside", None)
         if hear is None or not self._robot:
             return None
 
         def each(data, at):
+            self._stuck(at)
             said = hear(data)
             if not said or at - self._heard_to < LATE_S or at - self._beside_at < 2.0:
                 return
@@ -1265,10 +1318,10 @@ class Listener(object):
                     looked, better = time.monotonic(), self._find_mic() or find_mic()
                     if better is not None and better[0] != device:
                         return              # a speakerphone was plugged in, and this is a camera's microphone
-                got = tape.next()
+                got = tape.next(NO_SOUND_S)
                 if got is None:
-                    why = proc.stderr.read().decode("utf-8", "replace").strip()
-                    print("[speech] the microphone stopped: %s" % (why or "unplugged"))
+                    why = last_words(proc)
+                    print("[speech] %s the microphone stopped: %s" % (time.strftime("%H:%M:%S"), why or "unplugged"))
                     raise MicStopped(mic_trouble(why))
                 self._chunk(got[0], recognizer, got[1])
                 self._heard_to = got[1]
@@ -1285,7 +1338,10 @@ class Listener(object):
                 proc.communicate(timeout=1)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait()                 # not communicate() again: Python 3.6 can fail on that
+                try:
+                    proc.wait(5)            # not communicate() again: Python 3.6 can fail on that
+                except subprocess.TimeoutExpired:
+                    print("[speech] arecord can't be ended, the sound card hangs")
                 proc.stdout.close()
                 proc.stderr.close()
 

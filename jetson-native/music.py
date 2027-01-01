@@ -139,6 +139,7 @@ class Music(object):
         self._heard = collections.deque(maxlen=60)      # [(from, to)] when it could be heard
         self._since = 0.0
         self._free = threading.Event()          # the speaker is let go
+        self._waited_at = -99.0                 # when he last waited for it, because something else had it
         self._free.set()
         self._load()
         self._thread = threading.Thread(target=self._run, name="music")
@@ -735,6 +736,12 @@ class Music(object):
             self.playing = False
             raise Problem("There is no speaker any more")
         device = speaker[0]
+        who = voice.holder(device)
+        if who is not None and not self._get_speaker(turn, device, who):
+            self.playing, self.note = False, voice.busy_words(who)
+            return False
+        if turn != self._turn or not self.playing or self._must_wait():
+            return False
         rate = voice.mic_rate(device) or 48000          # some speakerphones have one clock for both
         dec, whole, why, begun = self._decode(song, rate), False, b"", self.at
         bits = queue.Queue(20)                          # the decoder goes ahead by 2 seconds
@@ -799,7 +806,11 @@ class Music(object):
                     time.sleep(0.05)
         finally:
             self._turn_off()
-            out.wait()
+            try:
+                out.wait(5)
+            except subprocess.TimeoutExpired:           # the sound card hangs. His voice must not wait for it, too
+                out.kill()
+                print("[music] aplay can't be ended, the sound card hangs")
             self._out = None
             if self._sounds:
                 self._sounds = False
@@ -812,12 +823,36 @@ class Music(object):
                     pass
             self._end(dec, bits)
         if why:
-            self.playing = False
             why = why.decode("utf-8", "replace").strip()
             who = voice.holder(device)
+            if "busy" in why and self._get_speaker(turn, device, who):
+                return False                            # and begins again
+            self.playing = False
             self.note = voice.busy_words(who) if "busy" in why else "The speaker stopped: %s" % why.splitlines()[-1][-100:]
             return False
         return whole and turn == self._turn
+
+    def _get_speaker(self, turn, device, who):
+        """Something else has the speaker: waits some seconds until it is free, and asks the desktop to let go. Returns whether to try again."""
+        now = time.monotonic()
+        if now - self._waited_at < 3 * voice.BUSY_S:    # it was taken again at once: then the page says who has it
+            return False
+        self._waited_at, ended = now, False
+        if who is not None and who[1].startswith("pulseaudio"):
+            print("[music] PulseAudio (%d, %s) has the speaker. Told it: %s" % (who[0], voice.whose(who[0]), voice.free_desktop()))
+        while time.monotonic() - now < voice.BUSY_S:
+            if turn != self._turn or not self.playing or self._must_wait():
+                return True
+            still = voice.holder(device)
+            if not ended and still is not None and still[1].startswith("pulseaudio") and time.monotonic() - now > 2.0:
+                ended = True
+                print("[music] PulseAudio: %s" % voice.end_desktop_sound(still))
+            if still is None:
+                voice.open_up(device)                   # who had it may have left it muted
+                print("[music] the speaker was taken for %.1f s by %s" % (time.monotonic() - now, who))
+                return True
+            time.sleep(0.2)
+        return False
 
     @staticmethod
     def _end(dec, bits):

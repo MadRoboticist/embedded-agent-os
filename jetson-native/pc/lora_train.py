@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Trains a weight set of his on the PC of his owner. trainer.py starts it beside itself, so the memory is free again afterwards.
+
+The counterpart of tx1_lora_train.cpp: it reads the same base model (the quantized GGUF that he runs), computes the same loss for the
+same tokens, and writes the same LoRA file. test_pc_train.py compares the two. It starts from nothing, not from the weights he has.
+Lessons in "watch" are never trained on: the weights from the pass that did best on them are kept, and training ends when more
+passes don't help. No graphics card is needed: the layers that are not trained are worked out only once for each lesson.
+
+Needs torch and numpy. lora_train.py job.json base.gguf folder writes weights.gguf and result.json there, and prints a line of JSON
+for every step."""
+import json
+import math
+import os
+import random
+import struct
+import sys
+import time
+
+if os.name == "nt":             # torch needs this one from Microsoft, which not every PC has. The installer puts it beside Python
+    import ctypes
+    for _d in (os.path.join(sys.prefix, d, "msvcp140.dll") for d in ("", "Scripts", "Lib\\site-packages")):
+        if os.path.isfile(_d):
+            ctypes.WinDLL(_d)
+            break
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+SCALAR = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+NOT_OURS, NEEDS = 0.7, 2.0        # GB on a graphics card
+PART = {"q": "attn_q", "k": "attn_k", "v": "attn_v", "o": "attn_output"}
+
+
+def read_gguf(path):
+    """(numbers and texts, {name: array}). Rows come first in the arrays, as in torch."""
+    raw = np.memmap(path, dtype=np.uint8, mode="r")
+    at = [4]
+
+    def num(kind):
+        v = struct.unpack_from("<" + kind, raw, at[0])[0]
+        at[0] += struct.calcsize("<" + kind)
+        return v
+
+    def text():
+        n = num("Q")
+        at[0] += n
+        return bytes(raw[at[0] - n:at[0]]).decode("utf-8", "replace")
+
+    def value(t):
+        if t == 8:
+            return text()
+        if t == 9:
+            kind, n = num("I"), num("Q")
+            for _ in range(n):
+                value(kind)
+            return None
+        return num(SCALAR[t])
+
+    if bytes(raw[:4]) != b"GGUF" or num("I") not in (2, 3):
+        raise ValueError("%s is not a GGUF file" % path)
+    tensors, n_kv, kv, infos, out = num("Q"), num("Q"), {}, [], {}
+    for _ in range(n_kv):
+        k = text()
+        kv[k] = value(num("I"))
+    for _ in range(tensors):
+        name = text()
+        dims = [num("Q") for _ in range(num("I"))]
+        infos.append((name, dims, num("I"), num("Q")))
+    pad = kv.get("general.alignment") or 32
+    start = (at[0] + pad - 1) // pad * pad
+    for name, dims, kind, off in infos:
+        n, p = int(np.prod(dims)), start + off
+        if kind == 0:
+            a = np.frombuffer(raw[p:p + 4 * n].tobytes(), "<f4")
+        elif kind == 1:
+            a = np.frombuffer(raw[p:p + 2 * n].tobytes(), "<f2").astype(np.float32)
+        elif kind == 8:
+            b = np.asarray(raw[p:p + n // 32 * 34]).reshape(-1, 34)
+            a = (b[:, 2:].view(np.int8) * b[:, :2].copy().view("<f2").astype(np.float32)).reshape(-1)
+        else:
+            raise ValueError("%s is stored in a way this trainer can't read (%d)" % (name, kind))
+        out[name] = a.reshape(dims[::-1])
+    return kv, out
+
+
+def write_lora(path, arch, alpha, loras):
+    """The same file as write_lora() in tx1_lora_train.cpp makes."""
+    s = lambda t: struct.pack("<Q", len(t)) + t.encode()
+    head = b"GGUF" + struct.pack("<IQQ", 3, 2 * len(loras), 4)
+    for k, v in (("general.type", "adapter"), ("general.architecture", arch), ("adapter.type", "lora")):
+        head += s(k) + struct.pack("<I", 8) + s(v)
+    head += s("adapter.lora.alpha") + struct.pack("<If", 6, alpha)
+    data = b""
+    for name, a, b in loras:
+        for end, m in ((".lora_a", a), (".lora_b", b)):
+            m = m.detach().float().cpu().numpy()
+            head += s(name + end) + struct.pack("<IQQIQ", 2, m.shape[1], m.shape[0], 0, len(data))
+            data += m.astype("<f4").tobytes()
+            data += b"\0" * (-len(data) % 32)
+    with open(path, "wb") as f:
+        f.write(head + b"\0" * (-len(head) % 32) + data)
+
+
+class Model(object):
+    def __init__(self, path, device):
+        kv, t = read_gguf(path)
+        self.arch = kv.get("general.architecture")
+        if self.arch != "llama" or kv.get("llama.rope.scaling.type"):
+            raise ValueError("this trainer only knows his usual base model")
+        g = lambda k, d=None: kv.get("llama." + k, d)
+        self.layers, self.heads = g("block_count"), g("attention.head_count")
+        self.kv_heads = g("attention.head_count_kv", self.heads)
+        self.eps, self.base = g("attention.layer_norm_rms_epsilon", 1e-5), g("rope.freq_base", 10000.0)
+        self.w, self.device = dict((k, torch.tensor(v)) for k, v in t.items()), device
+        self._bring([k for k in self.w if not k.startswith("blk.")])
+        self.embd = self.w["token_embd.weight"]
+        self.out = self.w.get("output.weight", self.embd)
+        self.size = self.embd.shape[1] // self.heads
+        self.lora, self.scale, self.first = {}, 1.0, self.layers
+
+    def _bring(self, names, device=None):
+        for k in names:
+            self.w[k] = self.w[k].to(device or self.device)
+
+    def _block(self, i):
+        return [k for k in self.w if k.startswith("blk.%d." % i)]
+
+    def add_lora(self, rank, alpha, layers, targets, seed):
+        gen = torch.Generator().manual_seed(seed)
+        self.scale, self.first = alpha / rank, max(0, self.layers - layers) if layers else 0
+        for i in range(self.first, self.layers):
+            self._bring(self._block(i))
+            for k in targets:
+                name = "blk.%d.%s.weight" % (i, PART[k])
+                out, inp = self.w[name].shape
+                a = ((torch.rand(rank, inp, generator=gen) * 2 - 1) / math.sqrt(inp)).to(self.device).requires_grad_()
+                self.lora[name] = (a, torch.zeros(out, rank, device=self.device, requires_grad=True))
+
+    def _lin(self, name, x):
+        y = x @ self.w[name].T
+        if name in self.lora:
+            a, b = self.lora[name]
+            y = y + (x @ a.T) @ b.T * self.scale
+        return y
+
+    def _norm(self, name, x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.w[name]
+
+    def _turn(self, x, cos, sin):
+        a, b = x[..., 0::2], x[..., 1::2]
+        return torch.stack((a * cos - b * sin, a * sin + b * cos), -1).flatten(-2)
+
+    def _layer(self, i, x, cos, sin):
+        B, T, _ = x.shape
+        p = "blk.%d." % i
+        h = self._norm(p + "attn_norm.weight", x)
+        q = self._lin(p + "attn_q.weight", h).view(B, T, self.heads, self.size).transpose(1, 2)
+        k = self._lin(p + "attn_k.weight", h).view(B, T, self.kv_heads, self.size).transpose(1, 2)
+        v = self._lin(p + "attn_v.weight", h).view(B, T, self.kv_heads, self.size).transpose(1, 2)
+        n = self.heads // self.kv_heads
+        q, k = self._turn(q, cos, sin), self._turn(k, cos, sin).repeat_interleave(n, 1)
+        h = F.scaled_dot_product_attention(q, k, v.repeat_interleave(n, 1), is_causal=True)
+        x = x + self._lin(p + "attn_output.weight", h.transpose(1, 2).reshape(B, T, -1))
+        h = self._norm(p + "ffn_norm.weight", x)
+        return x + self._lin(p + "ffn_down.weight", F.silu(self._lin(p + "ffn_gate.weight", h)) * self._lin(p + "ffn_up.weight", h))
+
+    def prepare(self, samples, batch, step=None):
+        """Works out once for each lesson what comes out of the layers that are not trained. It is the same in every pass, so then
+        they are forgotten. Only one of them at a time is on the graphics card."""
+        parts = []
+        for i in range(0, len(samples), batch):
+            part = samples[i:i + batch]
+            T = max(len(s["tokens"]) for s in part)
+            parts.append((part, self.embd[torch.tensor([s["tokens"] + [0] * (T - len(s["tokens"])) for s in part], device=self.device)].cpu(), self._angles(T)))
+        with torch.no_grad():
+            for i in range(self.first):
+                self._bring(self._block(i))
+                for n, (part, x, turn) in enumerate(parts):
+                    began = time.time()
+                    parts[n] = (part, self._layer(i, x.to(self.device), *turn).cpu(), turn)
+                    self.rest(began)
+                for k in self._block(i):
+                    del self.w[k]
+                if step:
+                    step((i + 1) / self.first)
+        for part, x, _t in parts:
+            for n, s in enumerate(part):
+                s["below"] = x[n, :len(s["tokens"])].clone()
+
+    def rest(self, began):
+        """On a graphics card it works half of the time at most, in short bursts, so that a game on it goes on."""
+        if self.device == "cuda":
+            torch.cuda.synchronize()
+            time.sleep(min(1.0, time.time() - began))
+
+    def _angles(self, T):
+        turn = torch.arange(T, device=self.device, dtype=torch.float32)[:, None] * self.base ** (-torch.arange(0, self.size, 2, device=self.device, dtype=torch.float32) / self.size)
+        return turn.cos(), turn.sin()
+
+    def losses(self, samples):
+        """The mean loss of each sample's answer, as the trainer on the robot counts it. Shorter ones are filled up at the end, where nothing looks."""
+        T = max(len(s["tokens"]) for s in samples)
+        toks = torch.tensor([s["tokens"] + [0] * (T - len(s["tokens"])) for s in samples], device=self.device)
+        cos, sin = self._angles(T)
+        x = torch.zeros(len(samples), T, self.embd.shape[1], device=self.device)
+        for n, s in enumerate(samples):
+            x[n, :len(s["tokens"])] = s["below"]
+        for i in range(self.first, self.layers):
+            x = self._layer(i, x, cos, sin)
+        row, col = [], []
+        for n, s in enumerate(samples):
+            at = range(max(1, s["loss_from"]), len(s["tokens"]))
+            row += [n] * len(at)
+            col += list(at)
+        row, col = torch.tensor(row, device=self.device), torch.tensor(col, device=self.device)
+        each = F.cross_entropy(self._norm("output_norm.weight", x[row, col - 1]) @ self.out.T, toks[row, col], reduction="none")
+        count = torch.zeros(len(samples), device=self.device).index_add(0, row, torch.ones_like(each))
+        return torch.zeros(len(samples), device=self.device).index_add(0, row, each) / count.clamp(min=1)
+
+
+def measure(model, samples, batch):
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(samples), batch):
+            began = time.time()
+            out += model.losses(samples[i:i + batch]).tolist()
+            model.rest(began)
+    return out
+
+
+def tell(**what):
+    print(json.dumps(what), flush=True)
+
+
+def gpu():
+    """Name of an NVIDIA card that really works with this torch, or None."""
+    try:
+        if os.environ.get("TRAINER_CPU") or not torch.cuda.is_available() or torch.cuda.get_device_properties(0).total_memory < 2.5 * (1 << 30):
+            return None
+        x = torch.randn(256, 256)
+        y = x.to("cuda")
+        return torch.cuda.get_device_name(0) if torch.allclose((y @ y.T).cpu(), x @ x.T, atol=1e-2) else None
+    except Exception:
+        return None
+
+
+def spare():
+    """GB on the card that may be used, so that NOT_OURS stays free for what else is on it, such as a game."""
+    free, total = torch.cuda.mem_get_info()
+    return (free + torch.cuda.memory_reserved()) / (1 << 30) - NOT_OURS, total / (1 << 30)
+
+
+def agrees(pack, path):
+    """Whether the card computes the same as the processor, on his real model. GTX 16 cards are known for wrong numbers, though only
+    with half precision, which is never used here."""
+    got = []
+    for device in ("cpu", "cuda"):
+        two = [dict(s) for s in pack["samples"][:2]]
+        model = Model(path, device)
+        model.add_lora(pack["rank"], pack["alpha"], pack["layers"], pack["targets"], pack["seed"])
+        model.prepare(two, 2)
+        got.append(measure(model, two, 2))
+        del model
+        torch.cuda.empty_cache()
+    return all(math.isfinite(b) and abs(a - b) < 0.01 for a, b in zip(*got))
+
+
+class Wrong(Exception):
+    """The card gave numbers that are none."""
+
+
+def train(pack, path, folder):
+    """On the graphics card if there is one that computes right, else on the processor."""
+    if gpu():
+        try:
+            tell(phase="preparing", done=0.0)
+            have, total = spare()
+            if have < NEEDS:
+                raise Wrong("a game or another program needs its memory")
+            torch.cuda.set_per_process_memory_fraction(min(1.0, have / total))      # if it gets short, this ends and not the game
+            if agrees(pack, path):
+                return train_on("cuda", pack, path, folder)
+            why = "its numbers differ from those of the processor"
+        except (Wrong, RuntimeError) as e:          # out of memory, for example because of a game
+            why = str(e).splitlines()[0][:200]
+        torch.cuda.empty_cache()
+        res = train_on("cpu", pack, path, folder)
+        res["device"] = "cpu, because the graphics card could not be used: " + why
+        return res
+    return train_on("cpu", pack, path, folder)
+
+
+def one_pass(learn, rnd):
+    """The lessons of one pass. With groups, every group gets about the same share: else he only learns to name the biggest."""
+    groups = {}
+    for s in learn:
+        groups.setdefault(s.get("group"), []).append(s)
+    if len(groups) < 2:
+        out = list(learn)
+    else:
+        size = min(48, max(len(g) for g in groups.values()))
+        out = [s for g in groups.values() for s in (rnd.sample(g, size) if len(g) >= size else g * min(6, size // len(g)) + rnd.sample(g, size % len(g) if size // len(g) < 6 else 0))]
+    rnd.shuffle(out)
+    return out
+
+
+def fair_mean(samples, losses):
+    """The mean of the groups, or of all if there are none."""
+    groups = {}
+    for s, v in zip(samples, losses):
+        groups.setdefault(s.get("group"), []).append(v)
+    return sum(sum(g) / len(g) for g in groups.values()) / len(groups) if groups else None
+
+
+def train_on(device, pack, path, folder):
+    began = time.time()
+    tell(phase="preparing", done=0.0)
+    rnd, batch, part = random.Random(pack["seed"]), pack["batch"], 2 if device == "cuda" else pack["batch"]       # part: so many at once
+    model = Model(path, device)
+    model.add_lora(pack["rank"], pack["alpha"], pack["layers"], pack["targets"], pack["seed"])
+    names = list(model.lora)
+    params = [p for n in names for p in model.lora[n]]
+    opt = torch.optim.AdamW(params, lr=pack["lr"], weight_decay=0.0)
+    everything, watch = list(pack["samples"]), pack["watch"]
+    mean = lambda v: sum(v) / len(v) if v else None
+    rows = everything + watch
+    rows.sort(key=lambda s: len(s["tokens"]))           # of one length, so that little is filled up
+    model.prepare(rows, part, lambda done: tell(phase="preparing", done=round(done, 3)))
+    before, watch0 = mean(measure(model, everything, part)), fair_mean(watch, measure(model, watch, part))
+    best, kept, waited, history, now, w = watch0, None, 0, [], before, watch0
+    out = os.path.join(folder, "weights.gguf")
+    save = lambda: write_lora(out, model.arch, pack["alpha"], [(n,) + model.lora[n] for n in names])
+    began, prepared = time.time(), time.time() - began
+    tell(phase="training", done=0.0, watched=watch0, best=watch0)
+    for n in range(1, pack["passes"] + 1):
+        learn = one_pass(everything, rnd)
+        seen = []
+        for i in range(0, len(learn), batch):
+            some = learn[i:i + batch]
+            for k in range(0, len(some), part):
+                at = time.time()
+                loss = model.losses(some[k:k + part])
+                (loss.sum() / len(some)).backward()
+                seen += loss.tolist()
+                model.rest(at)
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            opt.step()
+            opt.zero_grad()
+            # At most so long: it usually ends earlier, when more passes don't help
+            spent, full = time.time() - began, n - 1 + len(seen) / len(learn)
+            total = min(pack["seconds"], spent / full * min(pack["passes"], n + pack["patience"] * 2))
+            tell(phase="training", n=n, done=round(min(0.99, spent / total), 3), left=int(max(1, total - spent)), watched=w, best=best)
+        now = mean(seen)
+        w = fair_mean(watch, measure(model, watch, part))
+        if not math.isfinite(now) or w is not None and not math.isfinite(w):
+            if device == "cuda":
+                raise Wrong("it gave numbers that are none")
+            break
+        history.append([round(now, 4), None if w is None else round(w, 4)])
+        if w is None or w < best:
+            best, kept, waited = w, n, 0
+            save()
+        else:
+            waited += 1
+        if device == "cuda" and spare()[0] < 0:
+            raise Wrong("a game or another program needs its memory")
+        if waited >= pack["patience"] or now <= pack["enough"] or time.time() - began > pack["seconds"]:
+            break
+    return {"ok": kept is not None, "error": "" if kept else "no pass made him better at the lessons that he was watched with", "device": torch.cuda.get_device_name(0) if device == "cuda" else "cpu",
+            "loss_start": before, "loss_end": history[kept - 1][0] if kept else now, "watch_start": watch0, "watch_end": best, "kept_pass": kept, "passes": len(history), "history": history,
+            "lessons": len(everything), "seconds": round(prepared + time.time() - began, 1)}
+
+
+def main():
+    if sys.argv[1:] == ["--check"]:
+        torch.ones(2, 2, requires_grad=True).sum().backward()
+        print(json.dumps({"gpu": gpu()}))
+        return
+    with open(sys.argv[1], encoding="utf-8") as f:
+        pack = json.load(f)
+    try:
+        torch.set_num_threads(max(1, int(os.environ.get("TRAINER_THREADS") or (os.cpu_count() or 2) // 2)))      # the other half is for its owner
+        res = train(pack, sys.argv[2], sys.argv[3])
+    except Exception as e:
+        res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:300])}
+    res["id"] = pack.get("id")
+    with open(os.path.join(sys.argv[3], "result.json"), "w", encoding="utf-8") as f:
+        json.dump(res, f)
+
+
+if __name__ == "__main__":
+    main()
