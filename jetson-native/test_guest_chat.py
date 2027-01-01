@@ -27,6 +27,7 @@ import relief
 import rest
 import robolink
 import robolink_door
+import robot_model
 import robot_service
 import training_sets
 import weight_index
@@ -172,7 +173,8 @@ try:
     check("the app hears that there is a map", ask("GET", "/_robolink/live", key=GUEST)[1]["map"] is True)
     check("a guest sees where he is on it", code == 200 and [seen[k] for k in ("on", "id", "x", "y", "heading", "sure", "stands", "shape", "fresh", "way")] == [True, "ab" * 16, 1.0, 2.0, 0.5, True, 3, 9, None, []] and seen["floor"]["v"] == 7, seen)
     check("and no more of what stands there than its name and place", set(seen["things"][0]) == {"name", "x", "y", "z", "w", "l", "h", "turn"} and set(seen["walls"][0]) == {"x1", "y1", "x2", "y2"}, seen)
-    check("the app can draw him as he is", seen["size"]["tow"] is False and abs(seen["size"]["height"] - 53 * 0.0254) < 0.001 and seen["arms"] == svc.arms_at, seen)
+    got = ask("GET", M + "/model", key=GUEST)
+    check("the app can draw him as he is", got[0] == 200 and got[1][:4] == b"glTF" and seen["model"] == robot_model.version() and set(seen["joints"]) == {"left", "right"}, seen)
     check("the pictures of it", [ask("GET", M + "/" + k + "?v=9", key=GUEST) for k in ("floor", "shape", "photos")] == [(200, b"floor"), (200, b"mesh"), (200, b"sheet")])
     check("what isn't there", ask("GET", M + "/fresh", key=GUEST)[0] == 404 and ask("GET", M + "/freshphotos", key=GUEST)[0] == 404)
     stands = [ask("GET", M + "/stands", key=GUEST)[1] for _ in range(4)]
