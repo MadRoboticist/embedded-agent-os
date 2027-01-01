@@ -20,6 +20,7 @@ from apart import Gone
 STEP_M, FASTEST = 0.02, 1.2         # ways that are tried; and metres a second
 NEAR_S, FAR_S, EACH = 0.2, 1.3, 7   # he is compared with so many of the turns between so long ago
 TOL_M = 0.07                        # so close, two points may be the same thing
+RESTS_S = 0.45                      # between two looks while he stands
 KNOT_S, WINDOW_S = 0.5, 3.0         # his speed is open at each of these moments; older ones than that stay as they are
 STEADY = 0.1                        # how much it counts against a speed that it isn't the one before
 LAG_S = 0.45                        # so late it tells: a moment later it knows better
@@ -142,9 +143,9 @@ class Along(object):
 
 # ------------------------------------------------------------- what the other program does, see apart.py
 
-def points(turn, s, shape, period, ahead, spin):
+def points(turn, s, shape, period, ahead, spin, with_up=False):
     """A turn as it was measured: [(degrees, metres)] -> places (right, ahead) from the axle, as if all had been measured at its end, without the floor and
-    himself. ahead, spin: how fast he went and turned."""
+    himself. ahead, spin: how fast he went and turned. with_up: how high above the floor each was measured, too, as a third column."""
     import lidar
     q = np.asarray(turn, float).reshape(-1, 2)
     a = np.radians((-q[:, 0] if s["flip"] else q[:, 0]) + s["turn"])
@@ -157,7 +158,8 @@ def points(turn, s, shape, period, ahead, spin):
     p = np.stack([p[:, 0] * c + p[:, 1] * n, p[:, 1] * c - p[:, 0] * n - ahead * ago], 1)
     front, back, side = shape
     out = (np.abs(p[:, 0]) > side + 0.03) | (p[:, 1] < -back - 0.03) | (p[:, 1] > front + 0.03)
-    return p[out & (up > lidar.lowest(q[:, 1], up, high)) & (up < lidar.CEILING_M)]
+    ok = out & (up > lidar.lowest(q[:, 1], up, high)) & (up < lidar.CEILING_M)
+    return np.column_stack([p, up])[ok] if with_up else p[ok]
 
 
 _here = Along()
@@ -180,6 +182,7 @@ class Beside(object):
     def __init__(self, gyro, apart, clock=time.monotonic):
         self.gyro, self.apart, self._clock = gyro, apart, clock
         self._lock, self._wake, self._quit = threading.Lock(), threading.Event(), False
+        self._last = -99.0
         self._next, self._afresh, self._lost, self._gyro_breaks = None, True, 0, None
         self._got, self._rest, self._off = None, 0.0, 0.0
         self.ms, self.sure = 0.0, [0, 0]
@@ -215,6 +218,9 @@ class Beside(object):
         if job is None:
             return
         at, turn, s, shape, period, guess, told = job
+        if not told and self._rest > 20 and 0.0 <= at - self._last < RESTS_S and abs(getattr(self.gyro, "rate", 0.0) or 0.0) < 0.02:
+            return                                      # he stands: it took a whole core of the TX1 all day
+        self._last = at
         felt = self.gyro.counted(at)
         if felt is None:
             self._afresh = True

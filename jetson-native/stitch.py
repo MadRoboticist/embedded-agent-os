@@ -281,11 +281,12 @@ class View(object):
     """cam: how the camera sits, for a view that another robot gave, and for one of his face camera ("own": UP), as it was measured then.
     None: it is of one of the two others, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
-    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood", "far", "range")
+    __slots__ = ("n", "pose", "held", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood", "far", "range")
 
     def __init__(self):
         self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
         self.odo = None
+        self.held = False                       # whether walls.py told where it was taken, see Stitch.hold()
         self.stood = None                       # what a depth camera saw stand and free then, as depth.pack()
         self.far = None                         # how far away the depth camera measured what is in the picture: FAR_N x FAR_N, millimetres along the way it looks, 0 = not measured
         self.range = None                       # the depth camera's picture of that moment, as depth.keep() made it
@@ -293,7 +294,7 @@ class View(object):
         self.deep, self.shape = None, None      # what relief.py says about it: the bare answer, and (what it was made with, the distances)
 
     def as_dict(self):
-        return {"n": self.n, "pose": list(self.pose), "back": self.back, "size": list(self.size), "named": self.named, "cam": self.cam}
+        return {"n": self.n, "pose": list(self.pose), "back": self.back, "size": list(self.size), "named": self.named, "cam": self.cam, "held": self.held}
 
 
 def new_id():
@@ -373,9 +374,11 @@ class Stitch(object):
             self._unplaced = None, set()
             self.misfit = None              # how far the links are off on the whole, metres
             self.last = {}                  # camera -> its newest view
+            self.fixed = {}                 # number of a view -> its place by walls.py. Nothing else moves it
+            self._walls = np.zeros((0, 3))  # what the laser scanner has drawn, see walls.Walls.places()
             if files and os.path.isdir(self.folder):
                 for name in os.listdir(self.folder):
-                    if name in ("views.json", "restitch.json", "whole.npz", "cubes.npz", "floor.npz") or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
+                    if name in ("views.json", "restitch.json", "walls.npz", "whole.npz", "cubes.npz", "floor.npz") or name.endswith((".npz", ".jpg")) and name.split(".")[0].isdigit():
                         os.remove(os.path.join(self.folder, name))
 
     # ------------------------------------------------------------- the folder
@@ -387,11 +390,34 @@ class Stitch(object):
             self.clear(False)
             self.folder = folder
             self.views, self.links = got or ([], [])
+            self._fix()
             self._last_floor()
 
     def _load(self):
         self.views, self.links = self.read(self.folder)
+        self._fix()
         self._last_floor()
+
+    def _fix(self):
+        self.fixed = dict((v.n, v.pose) for v in self.views if v.held)
+
+    def hold(self, n, pose):
+        """This view was taken there, by the map of the laser scanner."""
+        with self.lock:
+            self.fixed[n] = tuple(float(p) for p in pose)
+            for v in self.views:
+                if v.n == n:
+                    v.held, v.pose = True, self.fixed[n]
+
+    def holds(self):
+        """Whether most of his photos lie where the laser scanner put them. Then they aren't fitted to each other any more."""
+        here = [v.n in self.fixed for v in list(self.views)]
+        return bool(here) and sum(here) * 2 > len(here)
+
+    def show_walls(self, places):
+        with self.lock:
+            self._walls = places
+            self.points_version += 1
 
     def read(self, folder):
         """(views, links) of the map in a folder. With 300 photos that takes half a minute on a busy TX1."""
@@ -408,6 +434,7 @@ class Stitch(object):
             try:                            # one that is broken must not cost him the others
                 v = View()
                 v.n, v.pose, v.back, v.size, v.named, v.cam = d["n"], tuple(d["pose"]), d["back"], tuple(d["size"]), d["named"], d.get("cam")
+                v.held = bool(d.get("held"))
                 path = os.path.join(folder, "%d" % v.n)
                 if os.path.exists(path + ".jpg"):
                     with open(path + ".jpg", "rb") as f:
@@ -462,6 +489,8 @@ class Stitch(object):
             views, links, folder = list(self.views), list(self.links), self.folder
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+            if os.path.exists(os.path.join(folder, "walls.npz")):
+                z.write(os.path.join(folder, "walls.npz"), "walls.npz")
             z.writestr("views.json", json.dumps({
                 "cameras": [self.mount(False), self.mount(True)], "views": [v.as_dict() for v in views],
                 "links": [[a, b, [float(k) for k in p], np.asarray(i).tolist(), how] for a, b, p, i, how in links]}))
@@ -1085,11 +1114,11 @@ class Stitch(object):
             return None                         # looks alike in two directions
         return (pose[0], pose[1], h), n
 
-    def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None, spot=(), sure=False):
+    def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None, spot=(), sure=False, held=False):
         """Put a view on the map. pose: where he believes it was taken. odo: the same by his moves alone, and how far off those
         have become by now, so that the way between two views is known apart from the landmarks. spot: numbers of views from the
         very same spot, where he has only turned since (around.py); sure: the other camera has already told how far. Returns where it was, after everything was fitted together."""
-        lens = self._lens(v)
+        lens, told = self._lens(v), tuple(float(p) for p in pose)        # held: walls.py knows the place, and nothing here moves it
         links, spins, before = [], [], self.last.get(which(v))
         if spot:
             v.odo = odo
@@ -1145,7 +1174,9 @@ class Stitch(object):
             links = [l for l in links if not off(*l)]
             shapes = [l for l in shapes if not off(*l)]
         with self.lock:
-            v.n, v.pose = new_id(), tuple(pose)
+            v.n, v.pose, v.held = new_id(), told if held else tuple(pose), held
+            if held:
+                self.fixed[v.n] = v.pose
             for a, got in lasers + shapes:
                 self.links.append((a.n, v.n) + got)
             for a, got in links:
@@ -1305,10 +1336,14 @@ class Stitch(object):
             if any(l[0] not in here or l[1] not in here for l in self.links):       # one of these would keep him from fitting anything
                 self.links = [l for l in self.links if l[0] in here and l[1] in here]
             views, links = list(self.views), list(self.links)
+        held = [i for i, v in enumerate(views) if v.n in self.fixed]
         if len(views) < 2 or not links:
             return
+        if len(held) == len(views):
+            return self._back(views)
         n, at = len(views), dict((v.n, i) for i, v in enumerate(views))
-        x = np.array([v.pose for v in views], float)
+        x = np.array([self.fixed.get(v.n, v.pose) for v in views], float)
+        stay = np.array([3 * i + k for i in held or [0] for k in range(3)])
         ia, ib = np.array([at[l[0]] for l in links]), np.array([at[l[1]] for l in links])
         z, info = np.array([l[2] for l in links]), np.array([l[3] for l in links])
         for _ in range(rounds):
@@ -1327,11 +1362,11 @@ class Stitch(object):
                 np.add.at(g, (3 * p[:, None] + np.arange(3)), part)
                 for q, jq in ((ia, ja), (ib, jb)):
                     np.add.at(h, (3 * p[:, None, None] + np.arange(3)[None, :, None], 3 * q[:, None, None] + np.arange(3)[None, None, :]), np.einsum("nki,nkl,nlj->nij", jp, m, jq))
-            h[:3] = 0
-            h[:, :3] = 0
+            h[stay] = 0
+            h[:, stay] = 0
             h[range(3 * n), range(3 * n)] += 1e-6
-            h[range(3), range(3)] = 1
-            g[:3] = 0
+            h[stay, stay] = 1
+            g[stay] = 0
             step = np.linalg.solve(h, -g).reshape(n, 3)
             x += np.clip(step, -1.0, 1.0)
             if np.abs(step).max() < 1e-4:
@@ -1347,6 +1382,17 @@ class Stitch(object):
             self.misfit = float(np.sqrt((e[real, :2] ** 2).sum(1).mean())) if real.any() else None
             if moved:
                 self._canvas = None         # drawn anew, with everything in its new place
+                self.version += 1
+                self.points_version += 1
+
+    def _back(self, views):
+        """All of them are held: whatever moved one puts it back."""
+        with self.lock:
+            off = [v for v in views if v.pose != self.fixed[v.n]]
+            for v in off:
+                v.pose = self.fixed[v.n]
+            if off:
+                self._canvas = None
                 self.version += 1
                 self.points_version += 1
 
@@ -1712,6 +1758,7 @@ class Stitch(object):
             if self._dots[0] == self.points_version:
                 return self._dots
             version, views = self.points_version, [(v.pose, v.cloud) for v in self.views if len(v.cloud) and v.n not in unplaced]
+            walls = self._walls
         out = []
         if views:
             all_ = np.concatenate([np.concatenate([where(p, c[:, :2].astype(float)), c[:, 2:]], 1) for p, c in views])
@@ -1729,5 +1776,8 @@ class Stitch(object):
             q = all_[pick]
             color = q[:, 5].astype(int) * 65536 + q[:, 4].astype(int) * 256 + q[:, 3].astype(int)
             out = np.concatenate([(q[:, :3] * 100).round().astype(int), color[:, None]], 1).ravel().tolist()
+        if len(walls):
+            w = walls if len(walls) <= SHOW else walls[np.linspace(0, len(walls) - 1, SHOW).astype(int)]
+            out = out + np.concatenate([(w * 100).round().astype(int), np.full((len(w), 1), 230 * 65536 + 60 * 256 + 60)], 1).ravel().tolist()
         self._dots = (version, out)
         return self._dots

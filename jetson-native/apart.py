@@ -231,6 +231,11 @@ def _solid_rest(*args):
     return solid.apart_rest(*args)
 
 
+def _walls(*args):
+    import walls
+    return walls.work(*args)
+
+
 def _along(*args):
     import along
     return along.work(*args)
@@ -241,7 +246,7 @@ def _tipped(*args):
     return scans.looked_down(*args)
 
 
-JOBS = {"along": _along, "tipped": _tipped, "depth": _depth, "solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
+JOBS = {"walls": _walls, "along": _along, "tipped": _tipped, "depth": _depth, "solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
 
 
 def work():

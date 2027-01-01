@@ -606,6 +606,7 @@ class Rider(object):
 
     _did, _how = None, "lost"
     along = None                            # along.Beside
+    walls = None                            # walls.Walls
 
     def _step(self):
         got = self._turn()
@@ -638,6 +639,8 @@ class Rider(object):
         elif self._key is None and pushed and 0 < got[1] - self.at < 1.0:
             self.speed = 0.0, 0.0, self._spin                   # lost for a moment: he still turns, and this scan is as skewed by that as the others
         self.floor.apart = self.apart
+        if self.walls is not None:                              # the map that it draws, and his place on it
+            self.walls.put(got[1], got[2], s, simulator.shape(), min(0.25, period), float(getattr(self.gyro, "rate", 0.0) or 0.0))
         if self.along is not None:                              # how far he goes is worked out otherwise, too, see along.py
             x, _, dial = (tuple(told) + (0, 0, 0))[:3] if told else (0, 0, 0)
             self.along.put(got[1], got[2], s, simulator.shape(), min(0.25, period), x / 100.0 * simulator.pace(dial) * simulator.size("speed"), pushed)
