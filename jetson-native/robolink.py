@@ -41,8 +41,8 @@ import robot_base
 import relief
 import rest
 import robolink_door
+import robot_model
 import robot_service
-import simulator
 import stitch
 import weight_index
 import wifi
@@ -227,14 +227,13 @@ def live():
     return out
 
 
-MAP_LAYERS = {"floor": "image/jpeg", "shape": "application/octet-stream", "photos": "image/jpeg", "fresh": "application/octet-stream", "freshphotos": "image/jpeg", "stands": "application/json"}
+MAP_LAYERS = {"floor": "image/jpeg", "shape": "application/octet-stream", "photos": "image/jpeg", "fresh": "application/octet-stream", "freshphotos": "image/jpeg", "stands": "application/json", "model": "model/gltf-binary"}
 
 
 class Watched(object):
     """His map for people who look at it in the app. They may be many, so nothing is worked out for them: they get what is there
     already. The state is made anew at most twice a second, however many ask, and a layer is asked for only when its number is new."""
     STATE_S = 0.5
-    SIZES = ("height", "length", "width", "axle", "wheel", "back_camera", "back_off", "back_side", "tow_out", "tow_up")      # what his model in the app is drawn by
 
     def __init__(self):
         self._lock, self._state, self._stands = threading.Lock(), (-1e6, None), (None, b"")
@@ -245,7 +244,8 @@ class Watched(object):
                 self._state = time.monotonic(), self._now()
             return self._state[1]
 
-    def _now(self):
+    @staticmethod
+    def _now():
         w, d = awareness.MAP, drive_to.DRIVE
         st = w.stitch if w is not None else None
         if st is None:
@@ -255,16 +255,17 @@ class Watched(object):
             i, x, y, h = (w.m["map"],) + tuple(w._pose())
             things = [dict(((k, r(t[k])) for k in ("x", "y", "z", "w", "l", "h", "turn")), name=t["name"]) for t in w.m["things"]]
             walls = [dict((k, r(a[k])) for k in ("x1", "y1", "x2", "y2")) for a in w.m["walls"]]
-        pic, made, size = st.drawn(), relief.RELIEF, simulator.sizes()
+        pic, made = st.drawn(), relief.RELIEF
         mine = made.key is st.key           # not made.state(): that has him work on it
         return {"on": True, "id": i, "name": maps.info(i).get("name") or "", "x": r(x), "y": r(y), "heading": r(h), "sure": w.trusted(), "things": things, "walls": walls,
-                "way": d.show()["way"] if d is not None and d.state == "going" else [], "size": dict(((k, r(size[k])) for k in self.SIZES), tow=bool(size["tow"])),
-                "arms": dict((k, r(v)) for k, v in robot_service.SERVICE.arms_at.items()) if robot_service.SERVICE is not None else None,
+                "way": d.show()["way"] if d is not None and d.state == "going" else [], "model": robot_model.version(), "joints": robot_model.joints(),
                 "floor": dict(pic[2], v=pic[0]) if pic else None, "stands": w.solid.version,
                 "shape": made.versions.get("whole") if mine else None, "fresh": made.versions.get("fresh") if mine else None}
 
     def layer(self, name):
         """What is behind one of the numbers in state(), or None."""
+        if name == "model":
+            return robot_model.model()
         w = awareness.MAP
         st = w.stitch if w is not None else None
         if st is None:
