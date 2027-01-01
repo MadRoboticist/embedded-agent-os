@@ -738,7 +738,7 @@ body.help-open .wrap { display: none; }
 <div id="drivesDone"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="drivesDoneClear" style="display:none;" onclick="drivesClear('done')">Clear older drives</button></div>
 </div></details>
-<details class="fold" id="bagsPanel" ontoggle="bagsLoad()"><summary><strong>Full recordings</strong><button type="button" class="q" aria-label="What is this?" data-h="Each time he drives, whoever steers: every reading of every sensor and every command to the Mega, each with its time. They follow Record my driving. The oldest go when they fill 4 GB. Download one to look into what happened.">?</button><span class="sum"></span></summary><div class="in">
+<details class="fold" id="bagsPanel" ontoggle="bagsLoad()"><summary><strong>Full recordings</strong><button type="button" class="q" aria-label="What is this?" data-h="Each time he drives, whoever steers: every reading of every sensor and every command to the Mega, each with its time. They follow Record my driving. The oldest go when they fill 4 GB. Download one to look into what happened. A small copy has all the numbers and one picture a second, in parts that a phone can send.">?</button><span class="sum"></span></summary><div class="in">
 <div id="bags" class="small"></div>
 </div></details>
   </div>
@@ -3746,6 +3746,7 @@ function drivesLoad() {
     drivesDraw(res.drives);
   }).catch(function() {});
 }
+var bagsSoon = 0;
 function bagsLoad() {
   var p = document.getElementById('bagsPanel');
   if (!p.open || agentStopped) return;
@@ -3757,8 +3758,22 @@ function bagsLoad() {
       row.style.margin = '6px 0';
       row.appendChild(document.createTextNode(t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8) + ' ' + t.slice(9, 11) + ':' + t.slice(11, 13) + ':' + t.slice(13, 15) + ', ' + (b.now ? 'recording now' : (b.seconds ? Math.round(b.seconds) + ' s, ' : 'cut short, ') + b.mb + ' MB') + (b.lost ? ', ' + b.lost + ' readings lost' : '') + ' '));
       if (!b.now) { a.href = '/api/bags/file?id=' + encodeURIComponent(b.id); a.download = ''; a.innerText = 'Download'; a.style.color = '#8ab4f8'; row.appendChild(a); }
+      var s = res.small && res.small.id === b.id ? res.small : null;
+      if (s && s.parts.length && !s.busy) s.parts.forEach(function(p, i) {
+        var l = document.createElement('a'), d = document.createElement('div');
+        l.href = '/api/bags/file?id=' + encodeURIComponent(p.file); l.download = ''; l.style.color = '#8ab4f8';
+        l.innerText = 'Small copy, part ' + (i + 1) + ' of ' + s.parts.length + ' (' + p.mb + ' MB)'; d.style.margin = '8px 0 8px 12px'; d.appendChild(l); row.appendChild(d);
+      });
+      else if (s && s.busy) row.appendChild(document.createTextNode(' Making a small copy: ' + Math.round(100 * s.share) + '%'));
+      else if (!b.now) {
+        var make = document.createElement('button'); make.className = 'mini'; make.innerText = 'Small copy'; make.style.marginLeft = '8px';
+        make.onclick = function() { make.disabled = true; postJSON('/api/bags/small', {id: b.id}).then(function(r) { if (!r.ok) alert(r.error); bagsLoad(); }).catch(function(e) { alert('Could not reach the robot: ' + e); make.disabled = false; }); };
+        row.appendChild(make);
+        if (s && s.error) row.appendChild(document.createTextNode(' ' + s.error));
+      }
       box.appendChild(row);
     });
+    if (res.small && res.small.busy) { clearTimeout(bagsSoon); bagsSoon = setTimeout(bagsLoad, 2000); }
   }).catch(function() {});
 }
 function drivePost(o) {

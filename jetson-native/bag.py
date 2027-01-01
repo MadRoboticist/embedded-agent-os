@@ -36,6 +36,8 @@ import sys
 import tarfile
 import threading
 import time
+import zipfile
+import zlib
 
 ROOT = os.path.join(os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", "~/ssd-weights")), "driving")
 BAGS = os.path.join(ROOT, "bags")
@@ -317,23 +319,182 @@ def send(name, out, folder=BAGS, sessions=os.path.join(ROOT, "sessions")):
                 t.add(os.path.join(sessions, d), arcname="%s/%s" % (name, d))
 
 
+# ------------------------------------------------------------- a small copy, for sending it from a phone
+
+SMALL = os.path.join(ROOT, "small")
+PART_MB = 8                     # files of this size have been sent from a phone before
+ONE_S = 1.0                     # so often a picture of each camera and one of distances
+
+
+def packed(what, value, raw):
+    """(line, bytes) of a laser turn or a picture of distances in about a tenth of the room. See Bag.blob()."""
+    import numpy as np
+    if what == "laser":                         # the scanner itself counts in 1/64 degree
+        q = np.frombuffer(raw, np.float32).reshape(-1, 2) * np.array([64.0, 1000.0], np.float32)
+        q = np.where(np.isfinite(q), q, 0).round().clip(0, 65535).astype(np.uint16).T
+        return dict(value, pack="laser"), zlib.compress(_steps(q).tobytes(), 6)
+    p = np.frombuffer(raw, np.uint16).reshape(value["h"], value["w"])[::2, ::2]
+    value = dict(value, pack="depth", w=p.shape[1], h=p.shape[0])
+    if value.get("lens"):
+        value["lens"] = [v / 2.0 for v in value["lens"]]        # the pixels that stay are the even ones, so its middle halves, too
+    return value, zlib.compress(_steps(p).tobytes(), 6)
+
+
+def _steps(a):
+    """What each is more than the one before it in its row: small numbers pack better."""
+    out = a.copy()
+    out[:, 1:] -= a[:, :-1]
+    return out
+
+
+def unpacked(value, raw):
+    import numpy as np
+    rows = 2 if value["pack"] == "laser" else value["h"]
+    a = np.cumsum(np.frombuffer(zlib.decompress(raw), np.uint16).reshape(rows, -1), axis=1, dtype=np.uint16)
+    return (a.T / np.array([64.0, 1000.0])).astype(np.float32).tobytes() if value["pack"] == "laser" else a.tobytes()
+
+
+class Shrink(object):
+    """Makes a small copy of a recording: all numbers, and once a second the pictures. In .zip files that can each be opened alone and sent from a phone.
+    The recording stays as it is. It takes half of a core at most, and waits while he drives."""
+
+    def __init__(self, name, folder=BAGS, out=SMALL, part_mb=PART_MB):
+        self.name, self.path, self.out, self.most = name, os.path.join(folder, name), out, part_mb * 1048576
+        self.share, self.parts, self.error, self.busy = 0.0, [], "", True
+        self._zips, self._n = [], 0
+
+    def start(self):
+        threading.Thread(target=self.run, name="small bag", daemon=True).start()
+        return self
+
+    def run(self):
+        try:
+            self._run()
+        except Exception as e:
+            print("[bag] small copy: %r" % e)
+            self.error = "It didn't work: %s" % str(e)[:150]
+        finally:
+            self.busy = False
+
+    def state(self):
+        return {"id": self.name, "busy": self.busy, "share": round(self.share, 2), "parts": self.parts, "error": self.error}
+
+    def _run(self):
+        if os.path.isdir(self.out):
+            shutil.rmtree(self.out)             # the copy before this one
+        os.makedirs(self.out)
+        st = os.statvfs(self.out)
+        if st.f_bavail * st.f_frsize < MIN_FREE_MB * 1048576:
+            raise OSError("less than %d MB free on the disk" % MIN_FREE_MB)
+        self._about, bag, last = _about(self.path), Bag(self.path, ()), {}
+        total, read = max(1, os.path.getsize(os.path.join(self.path, "bag.jsonl"))), 0
+        self._begin()
+        with open(os.path.join(self.path, "bag.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                begun, read = time.monotonic(), read + len(line)
+                try:
+                    at, what, value = json.loads(line)
+                except ValueError:
+                    continue
+                if what in ("laser", "depth", "pic"):
+                    k = what, value.get("cam")
+                    if what != "laser" and at - last.get(k, -1e9) < ONE_S - 0.05:
+                        continue
+                    raw = bag.blob(value)
+                    if not raw:
+                        continue
+                    last[k] = at
+                    value = dict((a, b) for a, b in value.items() if a not in ("file", "at", "n"))
+                    value, raw = (value, self._less(raw)) if what == "pic" else packed(what, value, raw)
+                    value.update(at=self._bin.tell(), n=len(raw))
+                    self._bin.write(raw)
+                    line = json.dumps([at, what, value], separators=(",", ":")) + "\n"
+                    self.share = min(0.99, read / float(total))
+                    while BAG is not None and BAG.name:
+                        time.sleep(1.0)         # he drives
+                    time.sleep(min(0.5, time.monotonic() - begun))
+                self._text.write(line)
+                if self._bin.tell() + self._text.tell() / 6 > self.most:
+                    self._end()
+                    self._begin()
+        self._end()
+        for n, z in enumerate(self._zips):
+            name = "twisty-small-%s-%dof%d.zip" % (self.name, n + 1, len(self._zips))
+            os.rename(z, os.path.join(self.out, name))
+            self.parts.append({"file": name, "mb": round(os.path.getsize(os.path.join(self.out, name)) / 1048576.0, 1)})
+        self.share = 1.0
+
+    def _less(self, jpg):
+        import cv2
+        import numpy as np
+
+        import vision_detector
+        if len(jpg) < 45000:
+            return jpg
+        img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+        return (vision_detector.small_jpeg(img, 640, 70) if img is not None else None) or jpg
+
+    def _begin(self):
+        self._n += 1
+        self._bin = open(os.path.join(self.out, "bag.bin"), "wb")
+        self._text = open(os.path.join(self.out, "bag.jsonl"), "w", encoding="utf-8")
+
+    def _end(self):
+        self._bin.close()
+        self._text.close()
+        z = os.path.join(self.out, "part%03d" % self._n)
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as f:
+            inside = "%s/part%03d/" % (self.name, self._n)
+            f.writestr(inside + "about.json", json.dumps(dict(self._about, small=True)))
+            f.write(self._text.name, inside + "bag.jsonl")
+            f.write(self._bin.name, inside + "bag.bin", zipfile.ZIP_STORED)
+        os.remove(self._text.name)
+        os.remove(self._bin.name)
+        self._zips.append(z)
+
+
+SHRINK = None
+
+
+def shrink(name):
+    """Begin with a small copy. Returns what is wrong, or None."""
+    global SHRINK
+    if name not in names() or BAG is not None and name == BAG.name:
+        return "There is no such recording."
+    if SHRINK is not None and SHRINK.busy:
+        return None if SHRINK.name == name else "He is making another one. Wait until that is done."
+    if SHRINK is None or SHRINK.name != name or not SHRINK.parts or not all(os.path.exists(os.path.join(SMALL, p["file"])) for p in SHRINK.parts):
+        SHRINK = Shrink(name).start()
+    return None
+
+
+def part(name):
+    """The path of a part of the small copy, or None."""
+    return os.path.join(SMALL, name) if SHRINK is not None and not SHRINK.busy and name in [p["file"] for p in SHRINK.parts] else None
+
+
 # ------------------------------------------------------------- reading one
 
 class Bag(object):
     """One recording. rows: [(when, what, value)] in the order in which things happened, not in which they came."""
 
     def __init__(self, path, only=None):
-        self.path, self.about, self.rows = path, _about(path), []
-        marks = [',"%s",' % k for k in only] if only else None
-        with open(os.path.join(path, "bag.jsonl"), encoding="utf-8") as f:
-            for line in f:
-                if marks and not any(m in line[:40] for m in marks):
-                    continue
-                try:
-                    at, what, value = json.loads(line)
-                except ValueError:
-                    continue                    # cut short by a power loss
-                self.rows.append((at, what, value))
+        """only: these kinds, or all. path may hold the parts of a small copy, unpacked."""
+        parts = [path] if os.path.exists(os.path.join(path, "bag.jsonl")) else [os.path.join(path, d) for d in sorted(os.listdir(path)) if d.startswith("part")]
+        self.path, self.about, self.rows = path, _about(parts[0] if parts else path), []
+        marks = [',"%s",' % k for k in only] if only is not None else None
+        for p in parts if marks != [] else []:
+            with open(os.path.join(p, "bag.jsonl"), encoding="utf-8") as f:
+                for line in f:
+                    if marks and not any(m in line[:40] for m in marks):
+                        continue
+                    try:
+                        at, what, value = json.loads(line)
+                    except ValueError:
+                        continue                    # cut short by a power loss
+                    if p != path and isinstance(value, dict) and "n" in value:
+                        value["part"] = os.path.basename(p)
+                    self.rows.append((at, what, value))
         self.rows.sort(key=lambda r: r[0])
         self._by = {}
 
@@ -352,9 +513,10 @@ class Bag(object):
                     with open(os.path.join(root, value["file"]), "rb") as f:
                         return f.read()
             return None
-        with open(os.path.join(self.path, "bag.bin"), "rb") as f:
+        with open(os.path.join(self.path, value.get("part") or "", "bag.bin"), "rb") as f:
             f.seek(value["at"])
-            return f.read(value["n"])
+            raw = f.read(value["n"])
+        return unpacked(value, raw) if value.get("pack") else raw
 
     def turn(self, value):
         """[(degrees, metres)] of a "laser"."""

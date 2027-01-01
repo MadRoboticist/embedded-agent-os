@@ -247,6 +247,41 @@ check("the laser scanner finds the turn anew from the recording", way and abs(tu
 said = bag.words(last)
 check("and it is told in words", "again:" in said and "laser" in said, said)
 
+# ---- a small copy, for sending it from a phone
+import zipfile
+bag.BAG = b = bag.Recorder(clock=lambda: now[0], pose=lambda: {"at": now[0], "pose": (0, 0, 0), "odo": (0, 0, 0), "by": ""})
+b.cameras = {"main": lambda: vision_detector.Shot(int(now[0] * 20), noise, now[0] - 0.08, 0.02)}
+noise = np.random.RandomState(1).randint(0, 255, (480, 640, 3), np.uint8)
+flat = (np.arange(480 * 640).reshape(480, 640) % 640 + 900).astype(np.uint16)
+for i in range(200):
+    now[0] += 0.05
+    bag.put("cmd", now[0], {"x": 20, "y": 0})
+    bag.put("laser", now[0], {"turn": [(d + 0.5, 1.234 + d / 1000.0) for d in range(360)], "number": i})
+    if bag.wants_depth(now[0]):
+        bag.put("depth", now[0], {"w": 640, "h": 480, "lens": (380.0, 380.0, 320.0, 240.0)}, flat.tobytes())
+    b.step()
+b._shut()
+name = bag.names()[-1]
+big = bag.Bag(os.path.join(bag.BAGS, name))
+was = bag._size(big.path)
+s = bag.Shrink(name, part_mb=0.5)
+s.run()
+check("a small copy is made in parts", not s.error and len(s.parts) >= 2 and not s.busy, s.state())
+to = os.path.join(TMP, "sent")
+for p in s.parts:
+    zipfile.ZipFile(os.path.join(bag.SMALL, p["file"])).extractall(to)
+less = bag.Bag(os.path.join(to, name))
+check("all numbers are in it, to the same moment", all(less.of(k)[0] == big.of(k)[0] for k in ("cmd", "laser", "pose")) and less.of("cmd")[1] == big.of("cmd")[1])
+p, q = np.array(big.turn(big.of("laser")[1][50])), np.array(less.turn(less.of("laser")[1][50]))
+check("the laser scanner's turns to half a millimetre", p.shape == q.shape and np.abs(p - q).max() < 0.0085 and np.abs(p[:, 1] - q[:, 1]).max() < 0.00051, np.abs(p - q).max(0))
+d = less.of("depth")[1]
+check("distances once a second, every second pixel, and the lens that belongs to it", 9 <= len(d) <= 11 and (less.depth(d[0]) == flat[::2, ::2]).all() and d[0]["lens"] == [190.0, 190.0, 160.0, 120.0], len(d))
+check("and a picture", 5 <= len(less.of("pic")[0]) <= 11 and less.blob(less.of("pic")[1][-1])[:2] == b"\xff\xd8", len(less.of("pic")[0]))
+check("the recording itself is as it was", bag._size(big.path) == was and sum(p["mb"] for p in s.parts) < was / 1048576.0 / 2, (was, s.parts))
+bag.SHRINK = s
+check("only what is there can be fetched", bag.part(s.parts[0]["file"]) and not bag.part("../bags") and bag.shrink("../x"))
+bag.BAG = None
+
 # ---- what it costs those who measure and drive
 bag.BAG = b = bag.Recorder().start()
 turn = [(d * 0.8, 2.0) for d in range(450)]
