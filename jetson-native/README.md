@@ -209,7 +209,7 @@ Tap the floor on his map, or a thing and *Go there*, or say "go to the couch". H
 
 Offline, with Vosk (`speech.py`). Without a USB microphone it is off.
 
-- "Twisty, drive forward", or "Twisty", then the rest within 8 seconds. His name may be anywhere in the sentence, and words that sound like it count. The wake word is under Settings, Voice.
+- "Twisty, drive forward", or "Twisty", then the rest within 8 seconds. His name may be anywhere in the sentence, and words that sound like it count. He answers a greeting that ends with it, too: "Hi Twisty", "Good morning, Twisty". "Hey Twisty" only calls him, and he waits for the rest. The wake word is under Settings, Voice.
 - **Better hearing** (`hearing.py`, `hear.c`), *Get it* under Settings, Voice: a better model writes down each finished sentence, Vosk then only listens for his name, commands and stops. 325 MB to download, 100 MB stay.
 - **Listens with** chooses the microphone. If the chosen one is unplugged he uses another until it is back.
 - **Chat mode:** "Twisty, chat mode". He answers without his name in front, until "chat mode off", 5 quiet minutes, sleep or a restart. Driving, control, switching off and learning still need his name. Training stands back meanwhile.
