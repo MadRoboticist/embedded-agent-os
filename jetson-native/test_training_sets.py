@@ -129,8 +129,10 @@ def redo(version):
 
 routes = lambda: [p["prompt"] for p in agent_router.router_training_pairs(limit=500) + agent_router.build_router_training_pairs(max_pairs=500)]
 truth = json.load(open(ts.ROUTER_FILE))
-bad = [(q, i, agent_router.keyword_route(q)["index"]) for i, qs in truth.items() for q in qs if i.startswith("vision_") and agent_router.keyword_route(q)["index"] != i]
-check("the shipped routes agree with the rules", not bad, bad)
+bad = [(q, i, agent_router.keyword_route(q)["index"]) for i, qs in truth.items() for q in qs if i.startswith("vision_") and agent_router.certain(q) and agent_router.keyword_route(q)["index"] != i]
+check("the shipped routes agree with the rules where those are certain", not bad, bad)
+unsure = [q for i, qs in truth.items() for q in qs if not agent_router.certain(q)]
+check("and many are what the router is for: the rules are not certain", len(unsure) >= 50, len(unsure))
 check("and are trained on", set(q for qs in truth.values() for q in qs) <= set(routes()))
 agent_router.record_routing_example("where he sent it", "general", False, source="route:model")
 agent_router.record_routing_example("where he sent the fixed one", "general", False, source="correction:fix_output")

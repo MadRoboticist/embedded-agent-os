@@ -165,13 +165,24 @@ class Busy(object):
     flush = close = kill = lambda self: None
     def poll(self):
         return 1
-    wait = poll
+    def wait(self, timeout=None):
+        return 1
 
 
+was, voice.BUSY_S = voice.BUSY_S, 0.5
 m._player = lambda *a: Busy()
 m.act({"do": "play", "id": b["id"]})
 check("a taken speaker is told, and he doesn't go through the whole queue", wait(lambda: "taken" in m.note) and not m.playing and m.now == b["id"], (m.note, m.playing))
 m._player = player
+voice.BUSY_S, m._waited_at, had, opened, told = 4.0, -99.0, (voice.holder, voice.free_desktop, voice.open_up, voice.end_desktop_sound), [], []
+left = [True]
+voice.holder, voice.open_up = lambda d: (78, "pulseaudio") if left else None, opened.append
+voice.free_desktop, voice.end_desktop_sound = lambda: told.append("asked"), lambda who: told.append("ended") or left.clear()
+m.act({"do": "play", "id": b["id"]})
+check("he takes the speaker from PulseAudio, and unmutes it, before he plays", wait(lambda: m._sounds, 6) and told == ["asked", "ended"] and opened == ["plughw:2,0"], (told, opened, m.note))
+m.stop()
+voice.holder, voice.free_desktop, voice.open_up, voice.end_desktop_sound = had
+voice.BUSY_S = was
 
 
 # ---- a link

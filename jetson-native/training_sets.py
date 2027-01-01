@@ -16,7 +16,8 @@ import weight_index
 ABOUT = "about_twisty"
 ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
 ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
-VERSION = 5          # raise it when the file or router.json changes
+VERSION = 6          # raise it when the file, router.json or routing_check.json changes
+CHECK_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "routing_check.json")
 SMALL = "small_talk"
 SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
 SMALL_VERSION = 2
@@ -117,6 +118,11 @@ def is_goodbye(text):
     return any(p.match(t) for p in _BYE)
 
 
+# Nothing to answer. The model makes up anything from it: "huh" got six questions about maps and robot friends.
+_FILLER = re.compile(r"^(?!u+h+[ -]huh)(?:(?:huh|h+m+|hmph|u+h+|u+m+|eh|er+m?)[\s.,!?-]*)+$")
+SAY_AGAIN = "Sorry, I didn't catch that. Could you say it again?"
+
+
 def small_answer(text):
     """His answer to small talk that he knows, or None. What a person corrected counts at once."""
     low = " ".join((text or "").lower().replace("\u2019", "'").split())
@@ -127,6 +133,8 @@ def small_answer(text):
     best = (similar(SMALL, low, 1, KNOWN) or similar(SMALL, bare, 1, KNOWN) or similar(SMALL, plain, 1, KNOWN)) if bare else None
     if not best and is_goodbye(text):
         best = similar(SMALL, "see you later" if re.search(r"\b(?:see|catch|talk to) (?:you|ya)\b", low) else "i'm outta here", 1, KNOWN)
+    if not best and _FILLER.match(low) and weight_index.get_index(SMALL):
+        best = similar(SMALL, low, 1, KNOWN) or [(low, SAY_AGAIN, 1.0)]
     return best[0][1] if best else None
 
 
@@ -231,8 +239,9 @@ def known_answer(text):
     return best[0][1] if best and weight_index.get_index(ABOUT) else None
 
 
-def about_question(text):
-    return about_self(text) or bool(similar(ABOUT, text, 1, ROUTE))
+def about_question(text, world=False):
+    """world: it is built like a question about the world, so only the same words as a lesson of his count."""
+    return about_self(text) or bool(similar(ABOUT, text, 1, KNOWN if world and (not words(text) & _MINE or re.search(r"\b(?:a|an)\b", text.lower())) else ROUTE))
 
 
 def _install_small_talk():
@@ -268,6 +277,12 @@ def install():
     weight_index.ensure_router_index()
     with open(ROUTER_FILE, encoding="utf-8") as f:
         routes = json.load(f)
+    with open(CHECK_FILE, encoding="utf-8") as f:
+        more = json.load(f)
+    for i, qs in more["questions"].items():         # everyday wordings. The word rules were made with them, so they are lessons, not a test for the router
+        if i not in more["topics"]:
+            known = set(" ".join(sorted(words(q))) for q in routes.get(i, []))
+            routes[i] = routes.get(i, []) + [q for q in qs if q not in more["also_right"] and " ".join(sorted(words(q))) not in known]
     old = [r for r in weight_index.load_examples("router", excluded=True) if r.get("source") != SOURCE]
     taken = set(" ".join(sorted(words(r.get("prompt")))) for r in old if r.get("corrected"))
     weight_index.rewrite_examples("router", old + [

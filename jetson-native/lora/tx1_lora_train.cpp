@@ -526,165 +526,250 @@ static void load_model(Model & m, const std::string & path) {
 }
 
 // ------------------------------------------------------------------ math
-static inline float dot(const float * a, const float * b, int64_t n) {
-    float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-    int64_t i = 0;
-    for (; i + 4 <= n; i += 4) {
-        s0 += a[i] * b[i];
-        s1 += a[i + 1] * b[i + 1];
-        s2 += a[i + 2] * b[i + 2];
-        s3 += a[i + 3] * b[i + 3];
-    }
-    for (; i < n; i++) s0 += a[i] * b[i];
-    return (s0 + s1) + (s2 + s3);
-}
+// Nearly all the time goes into multiplying with the weights. Both directions take 4 tokens by 4 rows of weights at once, so
+// that many independent sums are under way (one sum alone makes the processor wait for itself), and a few columns at a time,
+// so that everything they touch stays in the cache. The compiler turns this into NEON on the Jetson.
+#if defined(__AVX512F__)
+#define VEC_BYTES 64
+#elif defined(__AVX__)
+#define VEC_BYTES 32
+#else
+#define VEC_BYTES 16
+#endif
+typedef float vec __attribute__((vector_size(VEC_BYTES), aligned(4), may_alias));
+static const int VN = VEC_BYTES / 4;
+static const int COLS = 256, ROWS = 16;         // COLS: whole blocks of every quantized type
 
-// Fused Q8_0 dot: s = sum_blocks d_b * sum_j q[j] * x[j]. No temporary float row.
-// Inner 32-wide loop is auto-vectorized by GCC -O3 -march=native -ffast-math
-// (SSE/AVX on x86, NEON on ARM Cortex-A57).
-static inline float dot_q8_0(const uint8_t * qrow, const float * x, int64_t n) {
-    int64_t nb = n / 32;
-    float s = 0.f;
-    for (int64_t b = 0; b < nb; b++) {
-        const uint8_t * blk = qrow + b * 34;
-        uint16_t h;
-        memcpy(&h, blk, 2);
-        float d = g_fp16_lut[h];
-        const int8_t * q = (const int8_t *)(blk + 2);
-        const float * xb = x + b * 32;
-        float sum = 0.f;
-        for (int j = 0; j < 32; j++) sum += (float)q[j] * xb[j];
-        s += d * sum;
-    }
+static inline float vsum(vec v) {
+    float s = 0;
+    for (int i = 0; i < VN; i++) s += v[i];
     return s;
 }
 
-// Fused Q8_0 axpy: acc[i] += g * d_b * q[i]
-static inline void axpy_q8_0(const uint8_t * qrow, float g, float * acc, int64_t n) {
-    int64_t nb = n / 32;
-    for (int64_t b = 0; b < nb; b++) {
-        const uint8_t * blk = qrow + b * 34;
-        uint16_t h;
-        memcpy(&h, blk, 2);
-        float gd = g * g_fp16_lut[h];
-        const int8_t * q = (const int8_t *)(blk + 2);
-        float * ab = acc + b * 32;
-        for (int j = 0; j < 32; j++) ab[j] += gd * (float)q[j];
+static inline float dot(const float * a, const float * b, int64_t n) {
+    vec s0 = {0}, s1 = {0}, s2 = {0}, s3 = {0};
+    int64_t i = 0;
+    for (; i + 4 * VN <= n; i += 4 * VN) {
+        s0 += *(const vec *)(a + i) * *(const vec *)(b + i);
+        s1 += *(const vec *)(a + i + VN) * *(const vec *)(b + i + VN);
+        s2 += *(const vec *)(a + i + 2 * VN) * *(const vec *)(b + i + 2 * VN);
+        s3 += *(const vec *)(a + i + 3 * VN) * *(const vec *)(b + i + 3 * VN);
     }
+    float s = vsum((s0 + s1) + (s2 + s3));
+    for (; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+static inline void axpy(float * y, float a, const float * x, int n) {
+    for (int i = 0; i < n; i++) y[i] += a * x[i];
 }
 
-static std::vector<float> g_rowbuf;
-
-// Y[t][o] = X[t] . W[o] (+ bias) + lora
-static void linear_fwd(const Weight & w, LoRA * lo, float scale, const float * X, float * Y, int T) {
-    int64_t in = w.in, out = w.out;
-    size_t rb = row_bytes(w.t->type, in);
-    #pragma omp parallel
-    {
-        std::vector<float> row(in);
-        // Fused Q8_0 avoids the float row entirely, which wins for a single
-        // token; for T > 1 dequantizing the row once and reusing it across all
-        // T tokens is cheaper than decoding the int8 weights T times.
-        bool q8 = (w.t->type == GT_Q8_0) && T == 1;
-        #pragma omp for schedule(static)
-        for (int64_t o = 0; o < out; o++) {
-            const uint8_t * wr = w.t->data + rb * o;
-            if (!q8) dequant_row(w.t->type, wr, &row[0], in);
-            for (int t = 0; t < T; t++) {
-                float s = q8 ? dot_q8_0(wr, X + (int64_t)t * in, in)
-                             : dot(&row[0], X + (int64_t)t * in, in);
-                if (w.bias) s += w.bias[o];
-                Y[(int64_t)t * out + o] = s;
-            }
-        }
+// out[t][r] += x[t] . w[r], 4 by 4
+static inline void dots_4x4(const float * const * x, const float * const * w, int n, float out[4][4]) {
+    const float * x0 = x[0], * x1 = x[1], * x2 = x[2], * x3 = x[3];
+    const float * w0 = w[0], * w1 = w[1], * w2 = w[2], * w3 = w[3];
+    vec a0 = {0}, a1 = {0}, a2 = {0}, a3 = {0}, b0 = {0}, b1 = {0}, b2 = {0}, b3 = {0};
+    vec c0 = {0}, c1 = {0}, c2 = {0}, c3 = {0}, d0 = {0}, d1 = {0}, d2 = {0}, d3 = {0};
+    int i = 0;
+    for (; i + VN <= n; i += VN) {
+        vec p0 = *(const vec *)(w0 + i), p1 = *(const vec *)(w1 + i), p2 = *(const vec *)(w2 + i), p3 = *(const vec *)(w3 + i);
+        vec q = *(const vec *)(x0 + i);
+        a0 += q * p0; a1 += q * p1; a2 += q * p2; a3 += q * p3;
+        q = *(const vec *)(x1 + i);
+        b0 += q * p0; b1 += q * p1; b2 += q * p2; b3 += q * p3;
+        q = *(const vec *)(x2 + i);
+        c0 += q * p0; c1 += q * p1; c2 += q * p2; c3 += q * p3;
+        q = *(const vec *)(x3 + i);
+        d0 += q * p0; d1 += q * p1; d2 += q * p2; d3 += q * p3;
     }
-    if (lo) {
-        int64_t r = lo->r;
-        lo->h.assign((size_t)T * r, 0.f);
-        for (int t = 0; t < T; t++)
-            for (int64_t k = 0; k < r; k++)
-                lo->h[(int64_t)t * r + k] = dot(&lo->A[k * in], X + (int64_t)t * in, in);
-        #pragma omp parallel for schedule(static)
-        for (int64_t o = 0; o < out; o++) {
-            for (int t = 0; t < T; t++) {
-                float s = 0;
-                for (int64_t k = 0; k < r; k++) s += lo->h[(int64_t)t * r + k] * lo->B[o * r + k];
-                Y[(int64_t)t * out + o] += scale * s;
-            }
-        }
-    }
+    out[0][0] = vsum(a0); out[0][1] = vsum(a1); out[0][2] = vsum(a2); out[0][3] = vsum(a3);
+    out[1][0] = vsum(b0); out[1][1] = vsum(b1); out[1][2] = vsum(b2); out[1][3] = vsum(b3);
+    out[2][0] = vsum(c0); out[2][1] = vsum(c1); out[2][2] = vsum(c2); out[2][3] = vsum(c3);
+    out[3][0] = vsum(d0); out[3][1] = vsum(d1); out[3][2] = vsum(d2); out[3][3] = vsum(d3);
+    for (; i < n; i++)
+        for (int t = 0; t < 4; t++)
+            for (int r = 0; r < 4; r++) out[t][r] += x[t][i] * w[r][i];
 }
 
-// dX[t][i] (+)= sum_o dY[t][o] W[o][i] (+ lora). accumulate if add.
-static void linear_bwd_dx(const Weight & w, LoRA * lo, float scale, const float * dY, float * dX, int T, bool add) {
-    int64_t in = w.in, out = w.out;
-    size_t rb = row_bytes(w.t->type, in);
+// y[t] += sum over r of g[t][r] * w[r], 4 by 4
+static inline void adds_4x4(float * const * y, const float g[4][4], const float * const * w, int n) {
+    const float * w0 = w[0], * w1 = w[1], * w2 = w[2], * w3 = w[3];
+    float * y0 = y[0], * y1 = y[1], * y2 = y[2], * y3 = y[3];
+    // kept in registers: for all the compiler knows, writing y could change g
+    const float g00 = g[0][0], g01 = g[0][1], g02 = g[0][2], g03 = g[0][3];
+    const float g10 = g[1][0], g11 = g[1][1], g12 = g[1][2], g13 = g[1][3];
+    const float g20 = g[2][0], g21 = g[2][1], g22 = g[2][2], g23 = g[2][3];
+    const float g30 = g[3][0], g31 = g[3][1], g32 = g[3][2], g33 = g[3][3];
+    int i = 0;
+    for (; i + VN <= n; i += VN) {
+        vec p0 = *(const vec *)(w0 + i), p1 = *(const vec *)(w1 + i), p2 = *(const vec *)(w2 + i), p3 = *(const vec *)(w3 + i);
+        vec a = *(vec *)(y0 + i), b = *(vec *)(y1 + i), c = *(vec *)(y2 + i), d = *(vec *)(y3 + i);
+        a += p0 * g00; b += p0 * g10; c += p0 * g20; d += p0 * g30;
+        a += p1 * g01; b += p1 * g11; c += p1 * g21; d += p1 * g31;
+        a += p2 * g02; b += p2 * g12; c += p2 * g22; d += p2 * g32;
+        a += p3 * g03; b += p3 * g13; c += p3 * g23; d += p3 * g33;
+        *(vec *)(y0 + i) = a; *(vec *)(y1 + i) = b; *(vec *)(y2 + i) = c; *(vec *)(y3 + i) = d;
+    }
+    for (; i < n; i++)
+        for (int t = 0; t < 4; t++)
+            for (int r = 0; r < 4; r++) y[t][i] += g[t][r] * w[r][i];
+}
+
+// A matrix by rows, quantized or not.
+struct Rows {
+    uint32_t type;
+    const uint8_t * data;
+    int64_t n, width;
+    Rows(const GTensor * t, int64_t n_, int64_t width_) : type(t->type), data(t->data), n(n_), width(width_) {}
+    Rows(const float * p, int64_t n_, int64_t width_) : type(GT_F32), data((const uint8_t *)p), n(n_), width(width_) {}
+    // columns [c, c + k) of row r, in buf if they have to be unpacked
+    const float * part(int64_t r, int64_t c, int64_t k, float * buf) const {
+        const uint8_t * p = data + row_bytes(type, width) * r + row_bytes(type, c);
+        if (type == GT_F32) return (const float *)p;
+        dequant_row(type, p, buf, k);
+        return buf;
+    }
+};
+
+// y[t][r] += x[t] . w[r]
+static void times(const Rows & w, const std::vector<const float *> & x, const std::vector<float *> & y) {
+    int T = (int)x.size();
+    if (!T) return;
     #pragma omp parallel
     {
-        std::vector<float> row(in);
-        std::vector<float> acc((size_t)T * in, 0.f);
-        bool q8 = (w.t->type == GT_Q8_0) && T == 1;
-        #pragma omp for schedule(static)
-        for (int64_t o = 0; o < out; o++) {
-            const uint8_t * wr = w.t->data + rb * o;
-            if (!q8) dequant_row(w.t->type, wr, &row[0], in);
-            for (int t = 0; t < T; t++) {
-                float g = dY[(int64_t)t * out + o];
-                if (g == 0.f) continue;
-                float * a = &acc[(int64_t)t * in];
-                if (q8) {
-                    axpy_q8_0(wr, g, a, in);
-                } else {
-                    for (int64_t i = 0; i < in; i++) a[i] += g * row[i];
+        std::vector<float> buf((ROWS + 4) * COLS);
+        const float * rows[ROWS + 4];
+        for (int64_t c = 0; c < w.width; c += COLS) {
+            int k = (int)std::min<int64_t>(COLS, w.width - c);
+            #pragma omp for schedule(static) nowait
+            for (int64_t r0 = 0; r0 < w.n; r0 += ROWS) {
+                int nr = (int)std::min<int64_t>(ROWS, w.n - r0);
+                for (int r = 0; r < nr; r++) rows[r] = w.part(r0 + r, c, k, &buf[r * COLS]);
+                for (int r = nr; r < nr + 3; r++) rows[r] = rows[nr - 1];
+                for (int t0 = 0; t0 < T; t0 += 4) {
+                    int nt = std::min(4, T - t0);
+                    const float * xs[4];
+                    for (int t = 0; t < 4; t++) xs[t] = x[t0 + std::min(t, nt - 1)] + c;
+                    for (int r = 0; r < nr; r += 4) {
+                        float out[4][4];
+                        dots_4x4(xs, rows + r, k, out);
+                        for (int t = 0; t < nt; t++)
+                            for (int j = 0; j < 4 && r + j < nr; j++) y[t0 + t][r0 + r + j] += out[t][j];
+                    }
                 }
             }
         }
-        #pragma omp critical
-        {
-            for (size_t i = 0; i < acc.size(); i++) {
-                if (add) dX[i] += acc[i]; else dX[i] = acc[i];
-            }
-            add = true;
-        }
     }
-    if (lo) {
-        int64_t r = lo->r;
-        // dh = scale * dY B ; dX += dh A
-        for (int t = 0; t < T; t++) {
-            for (int64_t k = 0; k < r; k++) {
-                float dh = 0;
-                for (int64_t o = 0; o < out; o++) dh += dY[(int64_t)t * out + o] * lo->B[o * r + k];
-                dh *= scale;
-                float * dx = dX + (int64_t)t * in;
-                const float * a = &lo->A[k * in];
-                for (int64_t i = 0; i < in; i++) dx[i] += dh * a[i];
+}
+
+// x[t] += sum over r of y[t][r] * w[r]
+static void times_back(const Rows & w, const std::vector<const float *> & y, const std::vector<float *> & x) {
+    int T = (int)x.size(), quads = (T + 3) / 4;
+    #pragma omp parallel
+    {
+        std::vector<float> buf((ROWS + 4) * COLS), waste(COLS);
+        const float * rows[ROWS + 4];
+        int nth = 1, me = 0;
+#ifdef _OPENMP
+        nth = omp_get_num_threads(); me = omp_get_thread_num();
+#endif
+        int from = (int)((int64_t)quads * me / nth) * 4, to = std::min(T, (int)((int64_t)quads * (me + 1) / nth) * 4);
+        if (from < to) for (int64_t c = 0; c < w.width; c += COLS) {
+            int k = (int)std::min<int64_t>(COLS, w.width - c);
+            for (int64_t r0 = 0; r0 < w.n; r0 += ROWS) {
+                int nr = (int)std::min<int64_t>(ROWS, w.n - r0);
+                for (int r = 0; r < nr; r++) rows[r] = w.part(r0 + r, c, k, &buf[r * COLS]);
+                for (int r = nr; r < nr + 3; r++) rows[r] = rows[nr - 1];
+                for (int t0 = from; t0 < to; t0 += 4) {
+                    int nt = std::min(4, to - t0);
+                    float * xs[4];
+                    for (int t = 0; t < 4; t++) xs[t] = t < nt ? x[t0 + t] + c : &waste[0];
+                    for (int r = 0; r < nr; r += 4) {
+                        float g[4][4] = {{0}}, most = 0;
+                        for (int t = 0; t < nt; t++)
+                            for (int j = 0; j < 4 && r + j < nr; j++) { g[t][j] = y[t0 + t][r0 + r + j]; most = std::max(most, fabsf(g[t][j])); }
+                        if (most > 1e-12f) adds_4x4(xs, g, rows + r, k);
+                    }
+                }
             }
-        }
-        // grads
-        for (int t = 0; t < T; t++) {
-            const float * x = NULL; // filled by caller via separate function
-            (void)x;
         }
     }
 }
 
-static void lora_grads(LoRA * lo, float scale, const float * X, const float * dY, int T) {
-    if (!lo) return;
-    int64_t r = lo->r, in = lo->in, out = lo->out;
-    for (int t = 0; t < T; t++) {
-        // dB[o][k] += scale * dY[t][o] * h[t][k]
-        for (int64_t o = 0; o < out; o++) {
-            float g = scale * dY[(int64_t)t * out + o];
-            if (g == 0.f) continue;
-            for (int64_t k = 0; k < r; k++) lo->gB[o * r + k] += g * lo->h[(int64_t)t * r + k];
+// Y[t][o] = X[t] . W[o] (+ bias) + lora, for the tokens in `which` (NULL: all). The others get 0.
+static void linear_fwd(const Weight & w, LoRA * lo, float scale, const float * X, float * Y, int T, const std::vector<int> * which = NULL) {
+    int64_t in = w.in, out = w.out;
+    std::vector<const float *> x;
+    std::vector<float *> y;
+    std::vector<int> at;
+    for (int i = 0; i < (which ? (int)which->size() : T); i++) {
+        int t = which ? (*which)[i] : i;
+        at.push_back(t); x.push_back(X + (int64_t)t * in); y.push_back(Y + (int64_t)t * out);
+    }
+    std::fill(Y, Y + (int64_t)T * out, 0.f);
+    times(Rows(w.t, out, in), x, y);
+    int64_t r = lo ? lo->r : 0;
+    if (lo) {
+        lo->h.assign((size_t)T * r, 0.f);
+        std::vector<float *> h;
+        for (size_t i = 0; i < at.size(); i++) h.push_back(&lo->h[at[i] * r]);
+        times(Rows(&lo->A[0], r, in), x, h);
+    }
+    if (!lo && !w.bias) return;
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < (int)at.size(); i++) {
+        float * yt = y[i];
+        if (w.bias) for (int64_t o = 0; o < out; o++) yt[o] += w.bias[o];
+        if (lo) {
+            const float * ht = &lo->h[at[i] * r], * B = &lo->B[0];
+            for (int64_t o = 0; o < out; o++) {
+                float s = 0;
+                for (int64_t k = 0; k < r; k++) s += ht[k] * B[o * r + k];
+                yt[o] += scale * s;
+            }
         }
-        for (int64_t k = 0; k < r; k++) {
-            float dh = 0;
-            for (int64_t o = 0; o < out; o++) dh += dY[(int64_t)t * out + o] * lo->B[o * r + k];
-            dh *= scale;
-            const float * x = X + (int64_t)t * in;
-            float * ga = &lo->gA[k * in];
-            for (int64_t i = 0; i < in; i++) ga[i] += dh * x[i];
+    }
+}
+
+// dX[t] += dY[t] . W (+ lora), and the gradients of the adapter. X: what went in on the way forward.
+static void linear_bwd(const Weight & w, LoRA * lo, float scale, const float * X, const float * dY, float * dX, int T) {
+    int64_t in = w.in, out = w.out;
+    std::vector<int> at;                // the tokens that anything depends on
+    std::vector<const float *> dy;
+    std::vector<float *> dx;
+    for (int t = 0; t < T; t++) {
+        const float * g = dY + (int64_t)t * out;
+        int64_t o = 0;
+        while (o < out && g[o] == 0.f) o++;
+        if (o < out) { at.push_back(t); dy.push_back(g); dx.push_back(dX + (int64_t)t * in); }
+    }
+    if (at.empty()) return;
+    times_back(Rows(w.t, out, in), dy, dx);
+    if (!lo) return;
+    int n = (int)at.size();
+    int64_t r = lo->r;
+    std::vector<float> dh((size_t)n * r, 0.f), dh_by_k((size_t)n * r), xs((size_t)n * in);
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; i++) {
+        float * d = &dh[i * r];
+        for (int64_t o = 0; o < out; o++) {
+            const float g = scale * dy[i][o], * b = &lo->B[o * r];
+            for (int64_t k = 0; k < r; k++) d[k] += g * b[k];
+        }
+        for (int64_t k = 0; k < r; k++) dh_by_k[k * n + i] = d[k];
+        memcpy(&xs[(size_t)i * in], X + (int64_t)at[i] * in, in * sizeof(float));
+    }
+    std::vector<const float *> by_token, by_k;
+    std::vector<float *> ga;
+    for (int i = 0; i < n; i++) by_token.push_back(&dh[i * r]);
+    for (int64_t k = 0; k < r; k++) { by_k.push_back(&dh_by_k[k * n]); ga.push_back(&lo->gA[k * in]); }
+    times_back(Rows(&lo->A[0], r, in), by_token, dx);
+    times_back(Rows(&xs[0], n, in), by_k, ga);
+    #pragma omp parallel for schedule(static)
+    for (int64_t o = 0; o < out; o++) {
+        float * gb = &lo->gB[o * r];
+        for (int i = 0; i < n; i++) {
+            const float g = scale * dy[i][o], * h = &lo->h[at[i] * r];
+            for (int64_t k = 0; k < r; k++) gb[k] += g * h[k];
         }
     }
 }
@@ -711,20 +796,23 @@ static void rmsnorm_bwd(const float * x, const float * w, const float * dy, floa
 }
 
 static inline float silu(float x) { return x / (1.0f + expf(-x)); }
-static inline float silu_grad(float x) {
-    float s = 1.0f / (1.0f + expf(-x));
-    return s * (1.0f + x * (1.0f - s));
-}
 
 // ------------------------------------------------------------------ rope
+// cos and sin for every place: [place][half], filled as far as needed
+static std::vector<float> g_cos, g_sin;
+static void rope_ready(Model & m, int places) {
+    int half = m.head_dim / 2;
+    for (int pos = (int)(g_cos.size() / half); pos < places; pos++)
+        for (int i = 0; i < half; i++) {
+            float theta = pos * powf(m.freq_base, -2.0f * i / m.head_dim);
+            g_cos.push_back(cosf(theta)); g_sin.push_back(sinf(theta));
+        }
+}
 static void rope_apply(Model & m, float * v, int pos, bool backward) {
-    int hd = m.head_dim;
-    int half = hd / 2;
+    int half = m.head_dim / 2;
+    const float * cs = &g_cos[(size_t)pos * half], * sn = &g_sin[(size_t)pos * half];
     for (int i = 0; i < half; i++) {
-        float freq = powf(m.freq_base, -2.0f * i / hd);
-        float theta = pos * freq;
-        float c = cosf(theta), s = sinf(theta);
-        if (backward) s = -s;
+        float c = cs[i], s = backward ? -sn[i] : sn[i];
         int i0, i1;
         if (m.rope_neox) { i0 = i; i1 = i + half; }
         else { i0 = 2 * i; i1 = 2 * i + 1; }
@@ -736,7 +824,7 @@ static void rope_apply(Model & m, float * v, int pos, bool backward) {
 
 static LoRA * LP(Model & m, int idx) { return idx < 0 ? NULL : &m.loras[idx]; }
 
-// ------------------------------------------------------------------ forward
+// ------------------------------------------------------------------ what stays the same
 // Stands for one row of image_emb in the tokens of a sample with several pictures.
 static const int PICTURE_TOKEN = -1;
 
@@ -816,281 +904,310 @@ static void frozen_put(uint64_t key, const std::vector<float> & x) {
     if (!ok || rename(tmp.c_str(), path.c_str()) != 0) unlink(tmp.c_str());
 }
 
-static void forward(Model & m, const std::vector<int> & toks, Run & run,
-                    const float * img_emb = NULL, int n_img = 0, int img_pos = 0, const std::vector<int> * after = NULL) {
-    int NT = (int)toks.size();
-    int V = (img_emb && n_img > 0) ? n_img : 0;
-    int ipos = V > 0 ? img_pos : 0;
-    if (ipos < 0) ipos = 0;
-    if (ipos > NT) ipos = NT;
-    int T = NT + V;
-    int E = m.n_embd;
-    run.T = T;
-    run.x.assign((size_t)T * E, 0.f);
+struct Sample {
+    std::vector<int> toks;
+    int loss_from;
+    std::vector<float> img_emb;
+    int n_img;
+    int img_pos;
+    std::vector<int> ask_at, ask_tok;   // how likely is this token at this place?
+    std::vector<int> after;             // the token that each of the last ones follows, if the text has several endings
+    Sample() : loss_from(0), n_img(0), img_pos(0) {}
+};
+
+// ------------------------------------------------------------------ several lessons in one go
+// Lessons of one skill begin with the same text. That text is worked out once, and each lesson goes on from there on its own:
+// it sees the common text and itself, not the others. The result is the same as one after the other.
+struct Layout {
+    std::vector<const Sample *> who;
+    int T, trunk;                                           // tokens in all, and those that all of them begin with
+    std::vector<int> from, len;                             // where the own part of each begins, and how long each is with the common part
+    std::vector<int> place;                                 // the place in its text
+    std::vector<std::vector<std::pair<int, int> > > sees;   // the tokens [a, b) that it sees
+    int at(int i, int t) const { return t < trunk ? t : from[i] + t - trunk; }
+};
+static const int TOGETHER = 512;        // tokens in one go: the memory grows with the square
+
+static bool joins(const Sample & s) { return !s.n_img && s.img_emb.empty() && s.after.empty() && s.ask_at.empty(); }
+
+static Layout lay_out(const std::vector<const Sample *> & who) {
+    Layout g;
+    g.who = who;
+    const Sample & a = *who[0];
+    g.trunk = (int)a.toks.size() + a.n_img;
+    if (who.size() > 1)
+        for (size_t i = 0; i < who.size(); i++) {
+            const Sample & s = *who[i];
+            int n = 0, most = std::min(g.trunk, s.loss_from - 1);       // what comes after the last common token differs
+            while (n < most && s.toks[n] == a.toks[n]) n++;
+            g.trunk = n;
+        }
+    g.T = g.trunk;
+    for (size_t i = 0; i < who.size(); i++) {
+        int n = (int)who[i]->toks.size() + who[i]->n_img;
+        g.from.push_back(g.T); g.len.push_back(n);
+        g.T += n - g.trunk;
+    }
+    for (int t = 0; t < g.trunk; t++) { g.place.push_back(t); g.sees.push_back(std::vector<std::pair<int, int> >(1, std::make_pair(0, t + 1))); }
+    for (size_t i = 0; i < who.size(); i++)
+        for (int t = g.trunk; t < g.len[i]; t++) {
+            std::vector<std::pair<int, int> > see;
+            if (g.trunk) see.push_back(std::make_pair(0, g.trunk));
+            see.push_back(std::make_pair(g.from[i], g.from[i] + t - g.trunk + 1));
+            g.place.push_back(t); g.sees.push_back(see);
+        }
+    // Several endings of one text: each of the last tokens says which token it follows, and sees only that one's past.
+    int tail = (int)a.after.size(), head = g.T - tail;
+    if (tail && head < 1) die("the endings need a text before them");
+    for (int i = 0; i < tail; i++) {
+        int p = a.after[i] + a.n_img, t = head + i;
+        if (p < head - 1 || p >= t) die("a token must follow the end of the text or an earlier ending");
+        g.place[t] = g.place[p] + 1;
+        g.sees[t] = g.sees[p];
+        g.sees[t].push_back(std::make_pair(t, t + 1));
+    }
+    return g;
+}
+
+// Puts samples with the same beginning together. Gives their numbers.
+static std::vector<std::vector<size_t> > in_groups(const std::vector<Sample> & samples, const std::vector<size_t> & which) {
+    std::vector<std::vector<size_t> > out;
+    std::vector<char> done(which.size(), 0);
+    for (size_t i = 0; i < which.size(); i++) {
+        if (done[i]) continue;
+        const Sample & a = samples[which[i]];
+        std::vector<size_t> g(1, which[i]);
+        int trunk = std::min((int)a.toks.size(), a.loss_from - 1), sum = (int)a.toks.size();       // sum: of all, each on its own
+        if (joins(a)) for (size_t j = i + 1; j < which.size(); j++) {
+            const Sample & b = samples[which[j]];
+            if (done[j] || !joins(b)) continue;
+            int n = 0, most = std::min(trunk, b.loss_from - 1);
+            while (n < most && a.toks[n] == b.toks[n]) n++;
+            int all = sum + (int)b.toks.size();
+            if (n < 8 || n * 2 < trunk || all - (int)g.size() * n > TOGETHER) continue;
+            trunk = n; sum = all; done[j] = 1;
+            g.push_back(which[j]);
+        }
+        out.push_back(g);
+    }
+    return out;
+}
+static std::vector<const Sample *> those(const std::vector<Sample> & samples, const std::vector<size_t> & which) {
+    std::vector<const Sample *> out;
+    for (size_t i = 0; i < which.size(); i++) out.push_back(&samples[which[i]]);
+    return out;
+}
+
+// One row after the other for the whole layout, from those of each sample, and back
+static std::vector<float> gather(const Layout & g, const std::vector<std::vector<float> > & each, int E) {
+    std::vector<float> x((size_t)g.T * E);
+    std::copy(each[0].begin(), each[0].begin() + (size_t)g.trunk * E, x.begin());
+    for (size_t i = 0; i < each.size(); i++) std::copy(each[i].begin() + (size_t)g.trunk * E, each[i].end(), x.begin() + (size_t)g.from[i] * E);
+    return x;
+}
+
+// ------------------------------------------------------------------ forward
+static std::vector<float> embed(Model & m, const Sample & sm) {
+    int NT = (int)sm.toks.size(), E = m.n_embd, V = sm.img_emb.empty() ? 0 : sm.n_img;
+    int ipos = V > 0 ? std::max(0, std::min(NT, sm.img_pos)) : 0;
+    std::vector<float> x((size_t)(NT + V) * E, 0.f);
     size_t erb = row_bytes(m.tok_embd->type, E);
-    for (int t = 0; t < ipos; t++) {
-        int id = toks[t];
-        if (id < 0 || id >= m.n_vocab) die("token id out of range");
-        dequant_row(m.tok_embd->type, m.tok_embd->data + erb * id, &run.x[(size_t)t * E], E);
-    }
-    if (V > 0) {
-        memcpy(&run.x[(size_t)ipos * E], img_emb, (size_t)V * E * sizeof(float));
-    }
-    const float * next_row = V > 0 ? NULL : img_emb;
-    for (int t = ipos; t < NT; t++) {
-        int id = toks[t];
+    if (V > 0) memcpy(&x[(size_t)ipos * E], &sm.img_emb[0], (size_t)V * E * sizeof(float));
+    const float * next_row = V > 0 || sm.img_emb.empty() ? NULL : &sm.img_emb[0];
+    for (int t = 0; t < NT; t++) {
+        int id = sm.toks[t];
+        float * to = &x[(size_t)(t < ipos ? t : t + V) * E];
         if (id == PICTURE_TOKEN && next_row) {      // the next row of the sample's pictures
-            memcpy(&run.x[(size_t)(t + V) * E], next_row, (size_t)E * sizeof(float));
+            memcpy(to, next_row, (size_t)E * sizeof(float));
             next_row += E;
             continue;
         }
         if (id < 0 || id >= m.n_vocab) die("token id out of range");
-        dequant_row(m.tok_embd->type, m.tok_embd->data + erb * id, &run.x[(size_t)(t + V) * E], E);
+        dequant_row(m.tok_embd->type, m.tok_embd->data + erb * id, to, E);
     }
-    // Several endings of one text: each of the last tokens says which token it follows, and sees only that one's past.
-    int tail = after ? (int)after->size() : 0, trunk = T - tail;
-    std::vector<int> place(T);
-    std::vector<char> sees((size_t)tail * tail, 0);
-    for (int t = 0; t < T; t++) place[t] = t;
-    for (int i = 0; i < tail; i++) {
-        int p = (*after)[i] + V;
-        if (p < trunk - 1 || p >= trunk + i) die("a token must follow the end of the text or an earlier ending");
-        place[trunk + i] = place[p] + 1;
-        if (p >= trunk) for (int j = 0; j < i; j++) sees[(size_t)i * tail + j] = sees[(size_t)(p - trunk) * tail + j];
-        sees[(size_t)i * tail + i] = 1;
-    }
-    int HD = m.head_dim;
-    int NH = m.n_head, NKV = m.n_head_kv;
-    int QD = NH * HD, KVD = NKV * HD;
-    int grp = NH / NKV;
+    return x;
+}
+
+// Takes x through the layers [first, last). need: the tokens whose result counts in the end (NULL: all).
+static void layers_fwd(Model & m, const Layout & g, std::vector<float> & x, int first, int last, const std::vector<int> * need) {
+    int T = g.T, E = m.n_embd, FF = m.n_ff;
+    int HD = m.head_dim, NH = m.n_head, NKV = m.n_head_kv;
+    int QD = NH * HD, KVD = NKV * HD, grp = NH / NKV;
     float ascale = 1.0f / sqrtf((float)HD);
-    bool frozen = g_frozen.on && m.min_lora_layer > 0;
-    uint64_t fkey = 0;
-    int first_layer = 0;
-    if (frozen) {
-        fkey = words_hash(g_frozen.salt ^ (uint64_t)T, &run.x[0], run.x.size());
-        if (tail) fkey = fnv(fkey, &(*after)[0], tail * sizeof(int));
-        if (frozen_get(fkey, run.x)) { first_layer = m.min_lora_layer; g_frozen.hits++; frozen_ram(fkey, run.x); }
-        else g_frozen.misses++;
-    }
-    for (int il = first_layer; il < m.n_layer; il++) {
-        if (frozen && il == m.min_lora_layer && first_layer == 0) frozen_put(fkey, run.x);
+    rope_ready(m, *std::max_element(g.place.begin(), g.place.end()) + 1);
+    std::vector<int> all;
+    for (int t = 0; t < T; t++) all.push_back(t);
+    for (int il = first; il < last; il++) {
         Layer & L = m.layers[il];
+        // Above the top layer only some tokens count. Of the others that layer needs no more than what the rest looks at.
+        const std::vector<int> & on = need && il == m.n_layer - 1 ? *need : all;
         // Layers below the lowest LoRA layer are frozen and never reached by
         // backward(), so their activations are not needed. Compute into scratch
         // buffers that are dropped at the end of the layer instead of keeping
         // per-layer copies (saves RAM on the 4 GB TX1).
         bool keep = il >= m.min_lora_layer;
         std::vector<float> s_xn, s_qh, s_kh, s_vh, s_att, s_ao, s_fn, s_g, s_u;
-        if (keep) L.x_in = run.x;
+        if (keep) L.x_in = x;
         std::vector<float> & xn = keep ? L.xn : s_xn;
         std::vector<float> & qh = keep ? L.qh : s_qh;
         std::vector<float> & kh = keep ? L.kh : s_kh;
         std::vector<float> & vh = keep ? L.vh : s_vh;
         std::vector<float> & att = keep ? L.att : s_att;
         std::vector<float> & ao = keep ? L.ao : s_ao;
-        xn.assign((size_t)T * E, 0.f);
-        for (int t = 0; t < T; t++) rmsnorm_fwd(&run.x[(size_t)t * E], L.attn_norm, &xn[(size_t)t * E], E, m.eps);
-        qh.assign((size_t)T * QD, 0.f);
-        kh.assign((size_t)T * KVD, 0.f);
-        vh.assign((size_t)T * KVD, 0.f);
-        linear_fwd(L.q, LP(m, L.lq), m.lora_scale, &xn[0], &qh[0], T);
+        xn.resize((size_t)T * E);
+        for (int t = 0; t < T; t++) rmsnorm_fwd(&x[(size_t)t * E], L.attn_norm, &xn[(size_t)t * E], E, m.eps);
+        qh.resize((size_t)T * QD);
+        kh.resize((size_t)T * KVD);
+        vh.resize((size_t)T * KVD);
+        linear_fwd(L.q, LP(m, L.lq), m.lora_scale, &xn[0], &qh[0], T, &on);
         linear_fwd(L.k, LP(m, L.lk), m.lora_scale, &xn[0], &kh[0], T);
         linear_fwd(L.v, LP(m, L.lv), m.lora_scale, &xn[0], &vh[0], T);
+        #pragma omp parallel for schedule(static)
         for (int t = 0; t < T; t++) {
-            for (int h = 0; h < NH; h++) rope_apply(m, &qh[((size_t)t * QD) + h * HD], place[t], false);
-            for (int h = 0; h < NKV; h++) rope_apply(m, &kh[((size_t)t * KVD) + h * HD], place[t], false);
+            for (int h = 0; h < NH; h++) rope_apply(m, &qh[((size_t)t * QD) + h * HD], g.place[t], false);
+            for (int h = 0; h < NKV; h++) rope_apply(m, &kh[((size_t)t * KVD) + h * HD], g.place[t], false);
         }
         att.assign((size_t)NH * T * T, 0.f);
         ao.assign((size_t)T * QD, 0.f);
-        #pragma omp parallel for schedule(static)
+        #pragma omp parallel for schedule(dynamic)
         for (int h = 0; h < NH; h++) {
             int kvh = h / grp;
-            for (int t = 0; t < T; t++) {
+            for (size_t n = 0; n < on.size(); n++) {
+                int t = on[n];
+                const std::vector<std::pair<int, int> > & see = g.sees[t];
                 float * p = &att[((size_t)h * T + t) * T];
                 const float * qv = &qh[(size_t)t * QD + h * HD];
-                float mx = -1e30f;
-                for (int s = 0; s <= t; s++) {
-                    float sc = dot(qv, &kh[(size_t)s * KVD + kvh * HD], HD) * ascale;
-                    p[s] = sc;
-                    if (sc > mx && (s < trunk || sees[(size_t)(t - trunk) * tail + s - trunk])) mx = sc;
-                }
-                float sum = 0;
-                for (int s = 0; s <= t; s++) {
-                    p[s] = s < trunk || sees[(size_t)(t - trunk) * tail + s - trunk] ? expf(p[s] - mx) : 0.f;
-                    sum += p[s];
-                }
-                for (int s = 0; s <= t; s++) p[s] /= sum;
-                for (int s = t + 1; s < T; s++) p[s] = 0;
+                float mx = -1e30f, sum = 0;
+                for (size_t j = 0; j < see.size(); j++)
+                    for (int s = see[j].first; s < see[j].second; s++) {
+                        p[s] = dot(qv, &kh[(size_t)s * KVD + kvh * HD], HD) * ascale;
+                        if (p[s] > mx) mx = p[s];
+                    }
+                for (size_t j = 0; j < see.size(); j++)
+                    for (int s = see[j].first; s < see[j].second; s++) { p[s] = expf(p[s] - mx); sum += p[s]; }
                 float * o = &ao[(size_t)t * QD + h * HD];
-                for (int d = 0; d < HD; d++) o[d] = 0;
-                for (int s = 0; s <= t; s++) {
-                    float a = p[s];
-                    const float * vv = &vh[(size_t)s * KVD + kvh * HD];
-                    for (int d = 0; d < HD; d++) o[d] += a * vv[d];
-                }
+                for (size_t j = 0; j < see.size(); j++)
+                    for (int s = see[j].first; s < see[j].second; s++) {
+                        p[s] /= sum;
+                        axpy(o, p[s], &vh[(size_t)s * KVD + kvh * HD], HD);
+                    }
             }
         }
         std::vector<float> proj((size_t)T * E);
-        linear_fwd(L.o, LP(m, L.lo), m.lora_scale, &ao[0], &proj[0], T);
+        linear_fwd(L.o, LP(m, L.lo), m.lora_scale, &ao[0], &proj[0], T, &on);
         std::vector<float> x_mid((size_t)T * E);
-        for (size_t i = 0; i < x_mid.size(); i++) x_mid[i] = run.x[i] + proj[i];
+        for (size_t i = 0; i < x_mid.size(); i++) x_mid[i] = x[i] + proj[i];
         if (keep) L.x_mid = x_mid;
         std::vector<float> & fn = keep ? L.fn : s_fn;
-        fn.assign((size_t)T * E, 0.f);
+        fn.resize((size_t)T * E);
         for (int t = 0; t < T; t++) rmsnorm_fwd(&x_mid[(size_t)t * E], L.ffn_norm, &fn[(size_t)t * E], E, m.eps);
-        int FF = m.n_ff;
         std::vector<float> & g_pre = keep ? L.g_pre : s_g;
         std::vector<float> & u_pre = keep ? L.u_pre : s_u;
-        g_pre.assign((size_t)T * FF, 0.f);
-        u_pre.assign((size_t)T * FF, 0.f);
-        linear_fwd(L.gate, LP(m, L.lg), m.lora_scale, &fn[0], &g_pre[0], T);
-        linear_fwd(L.up, LP(m, L.lu), m.lora_scale, &fn[0], &u_pre[0], T);
+        g_pre.resize((size_t)T * FF);
+        u_pre.resize((size_t)T * FF);
+        linear_fwd(L.gate, LP(m, L.lg), m.lora_scale, &fn[0], &g_pre[0], T, &on);
+        linear_fwd(L.up, LP(m, L.lu), m.lora_scale, &fn[0], &u_pre[0], T, &on);
         std::vector<float> hid((size_t)T * FF);
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < hid.size(); i++) hid[i] = silu(g_pre[i]) * u_pre[i];
-        if (keep) L.hid = hid;
         std::vector<float> dn((size_t)T * E);
-        linear_fwd(L.down, LP(m, L.ld), m.lora_scale, &hid[0], &dn[0], T);
-        for (size_t i = 0; i < run.x.size(); i++) run.x[i] = x_mid[i] + dn[i];
-        if (!keep) {
-            // make sure nothing stale from an earlier configuration is retained
-            L.x_in.clear(); L.xn.clear(); L.qh.clear(); L.kh.clear(); L.vh.clear();
-            L.att.clear(); L.ao.clear(); L.x_mid.clear(); L.fn.clear();
-            L.g_pre.clear(); L.u_pre.clear(); L.hid.clear();
-        }
+        linear_fwd(L.down, LP(m, L.ld), m.lora_scale, &hid[0], &dn[0], T, &on);
+        for (size_t i = 0; i < x.size(); i++) x[i] = x_mid[i] + dn[i];
+        if (keep) L.hid.swap(hid);
     }
-    run.xf.assign((size_t)T * E, 0.f);
-    for (int t = 0; t < T; t++) rmsnorm_fwd(&run.x[(size_t)t * E], &m.output_norm[0], &run.xf[(size_t)t * E], E, m.eps);
 }
 
-// logits for one position
-static void logits_at(Model & m, const float * xf, float * logits) {
+static void forward(Model & m, const Layout & g, Run & run, const std::vector<int> * need = NULL) {
     int E = m.n_embd;
-    size_t rb = row_bytes(m.output->type, E);
-    bool q8 = (m.output->type == GT_Q8_0);
-    #pragma omp parallel
-    {
-        std::vector<float> row(E); // once per thread, outside the vocab loop
-        #pragma omp for schedule(static)
-        for (int v = 0; v < m.n_vocab; v++) {
-            const uint8_t * wr = m.output->data + rb * v;
-            if (q8) {
-                logits[v] = dot_q8_0(wr, xf, E);
-            } else {
-                dequant_row(m.output->type, wr, &row[0], E);
-                logits[v] = dot(&row[0], xf, E);
+    size_t N = g.who.size();
+    std::vector<std::vector<float> > each;
+    for (size_t i = 0; i < N; i++) each.push_back(embed(m, *g.who[i]));
+    int first = 0;
+    if (g_frozen.on && m.min_lora_layer > 0) {
+        first = m.min_lora_layer;
+        std::vector<uint64_t> keys;
+        std::vector<size_t> miss;
+        for (size_t i = 0; i < N; i++) {
+            const std::vector<int> & after = g.who[i]->after;
+            uint64_t key = words_hash(g_frozen.salt ^ (uint64_t)g.len[i], &each[i][0], each[i].size());
+            if (!after.empty()) key = fnv(key, &after[0], after.size() * sizeof(int));
+            keys.push_back(key);
+            if (frozen_get(key, each[i])) { g_frozen.hits++; frozen_ram(key, each[i]); }
+            else { g_frozen.misses++; miss.push_back(i); }
+        }
+        if (!miss.empty()) {
+            std::vector<const Sample *> who;
+            std::vector<std::vector<float> > part;
+            for (size_t j = 0; j < miss.size(); j++) { who.push_back(g.who[miss[j]]); part.push_back(each[miss[j]]); }
+            Layout sub = lay_out(who);
+            std::vector<float> x = gather(sub, part, E);
+            layers_fwd(m, sub, x, 0, first, NULL);
+            for (size_t j = 0; j < miss.size(); j++) {
+                std::vector<float> & mine = each[miss[j]];
+                for (int t = 0; t < sub.len[j]; t++) memcpy(&mine[(size_t)t * E], &x[(size_t)sub.at((int)j, t) * E], E * sizeof(float));
+                frozen_put(keys[miss[j]], mine);
             }
         }
     }
+    run.T = g.T;
+    run.x = gather(g, each, E);
+    layers_fwd(m, g, run.x, first, m.n_layer, need);
+    run.xf.assign((size_t)g.T * E, 0.f);
+    for (int t = 0; t < g.T; t++) rmsnorm_fwd(&run.x[(size_t)t * E], &m.output_norm[0], &run.xf[(size_t)t * E], E, m.eps);
+}
+
+// What the model expects next after some of the tokens: [which][vocab]
+static void logits_at(Model & m, const Run & run, const int * which, int n, std::vector<float> & lg) {
+    lg.assign((size_t)n * m.n_vocab, 0.f);
+    std::vector<const float *> x;
+    std::vector<float *> y;
+    for (int i = 0; i < n; i++) { x.push_back(&run.xf[(size_t)which[i] * m.n_embd]); y.push_back(&lg[(size_t)i * m.n_vocab]); }
+    times(Rows(m.output, m.n_vocab, m.n_embd), x, y);
 }
 
 // ------------------------------------------------------------------ backward
-static void backward(Model & m, const std::vector<int> & toks, int loss_from, Run & run, double * loss_out, int * nloss_out, int n_img = 0) {
-    int T = run.T;
-    int E = m.n_embd;
-    int FF = m.n_ff;
+// losses: the mean loss of each sample. Each counts the same, however long its answer is.
+static void backward(Model & m, const Layout & g, Run & run, const std::vector<int> & pos, const std::vector<int> & target, const std::vector<int> & owner, std::vector<double> & losses) {
+    int T = g.T, E = m.n_embd, FF = m.n_ff;
     int HD = m.head_dim, NH = m.n_head, NKV = m.n_head_kv;
-    int QD = NH * HD, KVD = NKV * HD;
-    int grp = NH / NKV;
+    int QD = NH * HD, KVD = NKV * HD, grp = NH / NKV;
     float ascale = 1.0f / sqrtf((float)HD);
+    int NP = (int)pos.size(), n_vocab = m.n_vocab;
+    std::vector<int> count(g.who.size(), 0);
+    for (int i = 0; i < NP; i++) count[owner[i]]++;
+    losses.assign(g.who.size(), 0.0);
+    std::vector<double> one(NP);
 
-    int eff_loss_from = loss_from + n_img;
-    std::vector<int> pos;
-    for (int t = 0; t + 1 < T; t++) if (t + 1 >= eff_loss_from) pos.push_back(t);
-    int NP = (int)pos.size();
-    if (NP == 0) die("sample has no target tokens");
-
-    std::vector<float> dxf((size_t)T * E, 0.f);
-    std::vector<double> losses(NP, 0.0);
-    size_t rb = row_bytes(m.output->type, E);
-    bool q8 = (m.output->type == GT_Q8_0);
-    int n_vocab = m.n_vocab;
-    // Batched LM head: each vocab row is read/dequantized once per chunk of up
-    // to 64 target positions (forward), and once more for the backward pass,
-    // instead of twice per target token. lg_all holds at most 64 * n_vocab
-    // floats (~12.6 MB for a 49,280 vocab).
-    const int CHUNK = 64;
-    int Cmax = NP < CHUNK ? NP : CHUNK;
-    std::vector<float> lg_all((size_t)Cmax * n_vocab);
-    for (int p0 = 0; p0 < NP; p0 += CHUNK) {
-        int C = NP - p0;
-        if (C > CHUNK) C = CHUNK;
-
-        // forward: logits for all C positions in this chunk
-        #pragma omp parallel
-        {
-            std::vector<float> row(E);
-            #pragma omp for schedule(static)
-            for (int v = 0; v < n_vocab; v++) {
-                const uint8_t * wr = m.output->data + rb * v;
-                if (q8 && C == 1) {
-                    lg_all[v] = dot_q8_0(wr, &run.xf[(size_t)pos[p0] * E], E);
-                    continue;
-                }
-                dequant_row(m.output->type, wr, &row[0], E); // once per row for the whole chunk
-                for (int ci = 0; ci < C; ci++) {
-                    int t = pos[p0 + ci];
-                    const float * xf = &run.xf[(size_t)t * E];
-                    lg_all[(size_t)ci * n_vocab + v] = dot(&row[0], xf, E);
-                }
-            }
-        }
-
-        // softmax, loss, dlogits (in place) for each position in the chunk
-        for (int ci = 0; ci < C; ci++) {
-            int pi = p0 + ci;
-            int t = pos[pi];
-            int target = toks[(t + 1) - n_img];
-            float * lg = &lg_all[(size_t)ci * n_vocab];
-            float mx = lg[0];
-            for (int v = 1; v < n_vocab; v++) if (lg[v] > mx) mx = lg[v];
+    std::vector<float> dxf((size_t)T * E, 0.f), lg;
+    // at most 64 * n_vocab floats at once (~12.6 MB for a 49,280 vocab)
+    for (int p0 = 0; p0 < NP; p0 += 64) {
+        int C = std::min(64, NP - p0);
+        logits_at(m, run, &pos[p0], C, lg);
+        #pragma omp parallel for schedule(static)
+        for (int c = 0; c < C; c++) {
+            float * l = &lg[(size_t)c * n_vocab];
+            float mx = l[0];
+            for (int v = 1; v < n_vocab; v++) if (l[v] > mx) mx = l[v];
             double sum = 0;
-            for (int v = 0; v < n_vocab; v++) { lg[v] = expf(lg[v] - mx); sum += lg[v]; }
-            losses[pi] = -(log((double)lg[target]) - log(sum));
-            float inv = (float)(1.0 / sum) / NP;
-            for (int v = 0; v < n_vocab; v++) lg[v] = lg[v] * inv - (v == target ? 1.0f / NP : 0.0f);
+            for (int v = 0; v < n_vocab; v++) { l[v] = expf(l[v] - mx); sum += l[v]; }
+            int k = count[owner[p0 + c]], tg = target[p0 + c];
+            one[p0 + c] = -(log((double)l[tg]) - log(sum)) / k;
+            float inv = (float)(1.0 / sum) / k;
+            for (int v = 0; v < n_vocab; v++) l[v] *= inv;
+            l[tg] -= 1.0f / k;
         }
-
-        // backward: dxf[t_ci] += W^T dlogits_ci, dequantizing each row once
-        #pragma omp parallel
-        {
-            std::vector<float> row(E);
-            std::vector<float> acc((size_t)C * E, 0.f);
-            #pragma omp for schedule(static)
-            for (int v = 0; v < n_vocab; v++) {
-                const uint8_t * wr = m.output->data + rb * v;
-                if (q8 && C == 1) {
-                    float g = lg_all[v];
-                    if (fabsf(g) > 1e-12f) axpy_q8_0(wr, g, &acc[0], E);
-                    continue;
-                }
-                bool have_row = false;
-                for (int ci = 0; ci < C; ci++) {
-                    float g = lg_all[(size_t)ci * n_vocab + v];
-                    if (fabsf(g) <= 1e-12f) continue;
-                    if (!have_row) { dequant_row(m.output->type, wr, &row[0], E); have_row = true; } // once per row
-                    float * a = &acc[(size_t)ci * E];
-                    for (int i = 0; i < E; i++) a[i] += g * row[i];
-                }
-            }
-            #pragma omp critical
-            {
-                for (int ci = 0; ci < C; ci++) {
-                    float * dx = &dxf[(size_t)pos[p0 + ci] * E];
-                    const float * a = &acc[(size_t)ci * E];
-                    for (int i = 0; i < E; i++) dx[i] += a[i];
-                }
-            }
-        }
+        std::vector<const float *> y;
+        std::vector<float *> x;
+        for (int c = 0; c < C; c++) { y.push_back(&lg[(size_t)c * n_vocab]); x.push_back(&dxf[(size_t)pos[p0 + c] * E]); }
+        times_back(Rows(m.output, n_vocab, E), y, x);
     }
-    double loss = 0;
-    for (int pi = 0; pi < NP; pi++) loss += losses[pi];
-    *loss_out = loss / NP;
-    *nloss_out = NP;
+    for (int i = 0; i < NP; i++) losses[owner[i]] += one[i];
 
     std::vector<float> dx((size_t)T * E, 0.f);
-    for (int t = 0; t < T; t++)
-        rmsnorm_bwd(&run.x[(size_t)t * E], &m.output_norm[0], &dxf[(size_t)t * E], &dx[(size_t)t * E], E, m.eps);
+    for (int i = 0; i < NP; i++) {
+        size_t t = pos[i];
+        rmsnorm_bwd(&run.x[t * E], &m.output_norm[0], &dxf[t * E], &dx[t * E], E, m.eps);
+    }
 
     // Layers below min_lora_layer have no trainable weights, so there is no
     // need to propagate dx through them.
@@ -1100,99 +1217,99 @@ static void backward(Model & m, const std::vector<int> & toks, int loss_from, Ru
         Layer & L = m.layers[il];
         // dx is gradient wrt layer output (x_mid + down)
         std::vector<float> dmid = dx; // residual path
-        // down
         std::vector<float> dhid((size_t)T * FF, 0.f);
-        linear_bwd_dx(L.down, LP(m, L.ld), m.lora_scale, &dx[0], &dhid[0], T, false);
-        lora_grads(LP(m, L.ld), m.lora_scale, &L.hid[0], &dx[0], T);
+        linear_bwd(L.down, LP(m, L.ld), m.lora_scale, &L.hid[0], &dx[0], &dhid[0], T);
         std::vector<float> dg(dhid.size()), du(dhid.size());
+        #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < dhid.size(); i++) {
-            dg[i] = dhid[i] * L.u_pre[i] * silu_grad(L.g_pre[i]);
-            du[i] = dhid[i] * silu(L.g_pre[i]);
+            float z = L.g_pre[i], s = 1.0f / (1.0f + expf(-z));
+            dg[i] = dhid[i] * L.u_pre[i] * s * (1.0f + z * (1.0f - s));
+            du[i] = dhid[i] * z * s;
         }
         std::vector<float> dfn((size_t)T * E, 0.f);
-        linear_bwd_dx(L.gate, LP(m, L.lg), m.lora_scale, &dg[0], &dfn[0], T, false);
-        lora_grads(LP(m, L.lg), m.lora_scale, &L.fn[0], &dg[0], T);
-        linear_bwd_dx(L.up, LP(m, L.lu), m.lora_scale, &du[0], &dfn[0], T, true);
-        lora_grads(LP(m, L.lu), m.lora_scale, &L.fn[0], &du[0], T);
+        linear_bwd(L.gate, LP(m, L.lg), m.lora_scale, &L.fn[0], &dg[0], &dfn[0], T);
+        linear_bwd(L.up, LP(m, L.lu), m.lora_scale, &L.fn[0], &du[0], &dfn[0], T);
         for (int t = 0; t < T; t++)
             rmsnorm_bwd(&L.x_mid[(size_t)t * E], L.ffn_norm, &dfn[(size_t)t * E], &dmid[(size_t)t * E], E, m.eps);
 
         // attention output projection
         std::vector<float> dao((size_t)T * QD, 0.f);
-        linear_bwd_dx(L.o, LP(m, L.lo), m.lora_scale, &dmid[0], &dao[0], T, false);
-        lora_grads(LP(m, L.lo), m.lora_scale, &L.ao[0], &dmid[0], T);
+        linear_bwd(L.o, LP(m, L.lo), m.lora_scale, &L.ao[0], &dmid[0], &dao[0], T);
 
         std::vector<float> dq((size_t)T * QD, 0.f), dk((size_t)T * KVD, 0.f), dv((size_t)T * KVD, 0.f);
-        #pragma omp parallel for schedule(static)
-        for (int h = 0; h < NH; h++) {
-            int kvh = h / grp;
-            std::vector<float> dp(T);
-            for (int t = 0; t < T; t++) {
-                const float * p = &L.att[((size_t)h * T + t) * T];
-                const float * dao_t = &dao[(size_t)t * QD + h * HD];
-                // dp[s] = dao_t . v_s ; dv_s += p[s] * dao_t
-                float sum = 0;
-                for (int s = 0; s <= t; s++) {
-                    float d = dot(dao_t, &L.vh[(size_t)s * KVD + kvh * HD], HD);
-                    dp[s] = d;
-                    sum += p[s] * d;
-                }
-                const float * qv = &L.qh[(size_t)t * QD + h * HD];
-                for (int s = 0; s <= t; s++) {
-                    float ds = p[s] * (dp[s] - sum) * ascale;
-                    const float * ks = &L.kh[(size_t)s * KVD + kvh * HD];
-                    float * dqt = &dq[(size_t)t * QD + h * HD];
-                    for (int d = 0; d < HD; d++) dqt[d] += ds * ks[d];
-                    // dk shared across group: race? heads in group processed by different threads.
-                }
-            }
-        }
-        // The above has races on dk/dv because grouped heads share kv. Do serial per kv head instead.
-        std::fill(dq.begin(), dq.end(), 0.f);
-        for (int kvh = 0; kvh < NKV; kvh++) {
-            for (int h = kvh * grp; h < (kvh + 1) * grp; h++) {
-                std::vector<float> dp(T);
+        // Heads share their keys and values, so each adds up its own first.
+        #pragma omp parallel
+        {
+            std::vector<float> dp(T), dkh((size_t)T * HD), dvh((size_t)T * HD);
+            #pragma omp for schedule(dynamic)
+            for (int h = 0; h < NH; h++) {
+                int kvh = h / grp;
+                std::fill(dkh.begin(), dkh.end(), 0.f);
+                std::fill(dvh.begin(), dvh.end(), 0.f);
                 for (int t = 0; t < T; t++) {
                     const float * p = &L.att[((size_t)h * T + t) * T];
                     const float * dao_t = &dao[(size_t)t * QD + h * HD];
+                    int d0 = 0;
+                    while (d0 < HD && dao_t[d0] == 0.f) d0++;
+                    if (d0 == HD) continue;
+                    const std::vector<std::pair<int, int> > & see = g.sees[t];
                     float sum = 0;
-                    for (int s = 0; s <= t; s++) {
-                        float d = dot(dao_t, &L.vh[(size_t)s * KVD + kvh * HD], HD);
-                        dp[s] = d;
-                        sum += p[s] * d;
-                        float * dvs = &dv[(size_t)s * KVD + kvh * HD];
-                        for (int d = 0; d < HD; d++) dvs[d] += p[s] * dao_t[d];
-                    }
+                    for (size_t j = 0; j < see.size(); j++)
+                        for (int s = see[j].first; s < see[j].second; s++) {
+                            dp[s] = dot(dao_t, &L.vh[(size_t)s * KVD + kvh * HD], HD);
+                            sum += p[s] * dp[s];
+                            axpy(&dvh[(size_t)s * HD], p[s], dao_t, HD);
+                        }
                     const float * qv = &L.qh[(size_t)t * QD + h * HD];
-                    for (int s = 0; s <= t; s++) {
-                        float ds = p[s] * (dp[s] - sum) * ascale;
-                        const float * ks = &L.kh[(size_t)s * KVD + kvh * HD];
-                        float * dqt = &dq[(size_t)t * QD + h * HD];
-                        for (int d = 0; d < HD; d++) dqt[d] += ds * ks[d];
-                        float * dks = &dk[(size_t)s * KVD + kvh * HD];
-                        for (int d = 0; d < HD; d++) dks[d] += ds * qv[d];
-                    }
+                    float * dqt = &dq[(size_t)t * QD + h * HD];
+                    for (size_t j = 0; j < see.size(); j++)
+                        for (int s = see[j].first; s < see[j].second; s++) {
+                            float ds = p[s] * (dp[s] - sum) * ascale;
+                            axpy(dqt, ds, &L.kh[(size_t)s * KVD + kvh * HD], HD);
+                            axpy(&dkh[(size_t)s * HD], ds, qv, HD);
+                        }
+                }
+                #pragma omp critical
+                for (int t = 0; t < T; t++) {
+                    axpy(&dk[(size_t)t * KVD + kvh * HD], 1.f, &dkh[(size_t)t * HD], HD);
+                    axpy(&dv[(size_t)t * KVD + kvh * HD], 1.f, &dvh[(size_t)t * HD], HD);
                 }
             }
-        }
-        // rope backward
-        for (int t = 0; t < T; t++) {
-            for (int h = 0; h < NH; h++) rope_apply(m, &dq[(size_t)t * QD + h * HD], t, true);
-            for (int h = 0; h < NKV; h++) rope_apply(m, &dk[(size_t)t * KVD + h * HD], t, true);
+            #pragma omp for schedule(static)
+            for (int t = 0; t < T; t++) {
+                for (int h = 0; h < NH; h++) rope_apply(m, &dq[(size_t)t * QD + h * HD], g.place[t], true);
+                for (int h = 0; h < NKV; h++) rope_apply(m, &dk[(size_t)t * KVD + h * HD], g.place[t], true);
+            }
         }
         std::vector<float> dxn((size_t)T * E, 0.f);
-        linear_bwd_dx(L.q, LP(m, L.lq), m.lora_scale, &dq[0], &dxn[0], T, false);
-        lora_grads(LP(m, L.lq), m.lora_scale, &L.xn[0], &dq[0], T);
-        linear_bwd_dx(L.k, LP(m, L.lk), m.lora_scale, &dk[0], &dxn[0], T, true);
-        lora_grads(LP(m, L.lk), m.lora_scale, &L.xn[0], &dk[0], T);
-        linear_bwd_dx(L.v, LP(m, L.lv), m.lora_scale, &dv[0], &dxn[0], T, true);
-        lora_grads(LP(m, L.lv), m.lora_scale, &L.xn[0], &dv[0], T);
+        linear_bwd(L.q, LP(m, L.lq), m.lora_scale, &L.xn[0], &dq[0], &dxn[0], T);
+        linear_bwd(L.k, LP(m, L.lk), m.lora_scale, &L.xn[0], &dk[0], &dxn[0], T);
+        linear_bwd(L.v, LP(m, L.lv), m.lora_scale, &L.xn[0], &dv[0], &dxn[0], T);
 
-        std::vector<float> dxin = dmid;
         for (int t = 0; t < T; t++)
-            rmsnorm_bwd(&L.x_in[(size_t)t * E], L.attn_norm, &dxn[(size_t)t * E], &dxin[(size_t)t * E], E, m.eps);
-        dx.swap(dxin);
+            rmsnorm_bwd(&L.x_in[(size_t)t * E], L.attn_norm, &dxn[(size_t)t * E], &dmid[(size_t)t * E], E, m.eps);
+        dx.swap(dmid);
     }
+}
+
+// One forward and backward for lessons with the same beginning. Gives the sum of their losses.
+static double learn_from(Model & m, const std::vector<const Sample *> & who) {
+    Layout g = lay_out(who);
+    std::vector<int> pos, target, owner;
+    for (size_t i = 0; i < who.size(); i++) {
+        size_t had = pos.size();
+        for (int t = std::max(0, who[i]->loss_from + who[i]->n_img - 1); t + 1 < g.len[i]; t++) {
+            pos.push_back(g.at((int)i, t)); target.push_back(who[i]->toks[t + 1 - who[i]->n_img]); owner.push_back((int)i);
+        }
+        if (pos.size() == had) die("sample has no target tokens");
+    }
+    Run run;
+    forward(m, g, run, &pos);
+    std::vector<double> losses;
+    backward(m, g, run, pos, target, owner, losses);
+    double sum = 0;
+    for (size_t i = 0; i < losses.size(); i++) sum += losses[i];
+    return sum;
 }
 
 // ------------------------------------------------------------------ LoRA setup
@@ -1333,17 +1450,6 @@ static void write_lora(Model & m, const std::string & path, float alpha) {
 }
 
 // ------------------------------------------------------------------ samples (JSON written by lora_trainer.py)
-struct Sample {
-    std::vector<int> toks;
-    int loss_from;
-    std::vector<float> img_emb;
-    int n_img;
-    int img_pos;
-    std::vector<int> ask_at, ask_tok;   // how likely is this token at this place?
-    std::vector<int> after;             // the token that each of the last ones follows, if the text has several endings
-    Sample() : loss_from(0), n_img(0), img_pos(0) {}
-};
-
 // The numbers of "key": [1, 2, 3] between two places of the samples file
 static std::vector<int> int_list(const std::string & s, const char * key, size_t from, size_t to) {
     std::vector<int> out;
@@ -1536,12 +1642,14 @@ static std::vector<Sample> load_samples(const std::string & path, int max_tokens
 
 static void print_top(Model & m, std::vector<Sample> & samples) {
     for (size_t si = 0; si < samples.size() && si < 2; si++) {
-        Sample & sm = samples[si];
-        std::vector<int> prefix(sm.toks.begin(), sm.toks.begin() + sm.loss_from);
+        Sample sm = samples[si];
+        sm.toks.resize(sm.loss_from);
+        sm.after.clear();
         Run run;
-        forward(m, prefix, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos);
-        std::vector<float> lg(m.n_vocab);
-        logits_at(m, &run.xf[(size_t)(run.T - 1) * m.n_embd], &lg[0]);
+        forward(m, lay_out(std::vector<const Sample *>(1, &sm)), run);
+        std::vector<float> lg;
+        int at = run.T - 1;
+        logits_at(m, run, &at, 1, lg);
         float mx = lg[0];
         for (int v = 1; v < m.n_vocab; v++) if (lg[v] > mx) mx = lg[v];
         double sum = 0;
@@ -1578,55 +1686,61 @@ static bool is_number(double v) {
     return ((b >> 52) & 0x7ff) != 0x7ff;
 }
 // exact: whether he would answer exactly this, word for word, if he always takes the likeliest one
+// asked: how likely the tokens are that a sample asks for, as logarithms
 static double eval_loss(Model & m, std::vector<Sample> & samples, std::vector<double> & each, std::vector<int> * exact = NULL, std::vector<std::vector<double> > * asked = NULL) {
     double tot = 0;
     int n = 0;
-    for (size_t i = 0; i < samples.size(); i++) {
-        Run run;
-        const Sample & sm = samples[i];
-        forward(m, sm.toks, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos, sm.after.empty() ? NULL : &sm.after);
-        int T = run.T;
-        int eff_lf = sm.loss_from + sm.n_img;
-        std::vector<float> lg(m.n_vocab);
-        if (!sm.after.empty()) {            // only what is asked: the endings together are no text
-            std::vector<double> odds(sm.ask_at.size(), -1e9);
-            for (int t = eff_lf - 1; t < T; t++) {
-                bool any = false;
-                for (size_t k = 0; k < odds.size(); k++) if (sm.ask_at[k] == t + 1 - sm.n_img) any = true;
-                if (!any || t < 0) continue;
-                logits_at(m, &run.xf[(size_t)t * m.n_embd], &lg[0]);
-                float mx = lg[0];
-                for (int v = 1; v < m.n_vocab; v++) if (lg[v] > mx) mx = lg[v];
-                double sum = 0;
-                for (int v = 0; v < m.n_vocab; v++) sum += exp((double)lg[v] - mx);
-                for (size_t k = 0; k < odds.size(); k++)
-                    if (sm.ask_at[k] == t + 1 - sm.n_img && sm.ask_tok[k] >= 0 && sm.ask_tok[k] < m.n_vocab) odds[k] = ((double)lg[sm.ask_tok[k]] - mx) - log(sum);
+    each.assign(samples.size(), 0);
+    if (exact) exact->assign(samples.size(), 0);
+    if (asked) asked->assign(samples.size(), std::vector<double>());
+    std::vector<size_t> all;
+    for (size_t i = 0; i < samples.size(); i++) all.push_back(i);
+    std::vector<std::vector<size_t> > groups = in_groups(samples, all);
+    for (size_t gi = 0; gi < groups.size(); gi++) {
+        Layout g = lay_out(those(samples, groups[gi]));
+        std::vector<int> pos, mine, local;              // where, of which sample of the group, and its place there
+        for (size_t i = 0; i < g.who.size(); i++) {
+            const Sample & sm = *g.who[i];
+            bool endings = !sm.after.empty();           // only what is asked: the endings together are no text
+            for (int t = std::max(0, sm.loss_from + sm.n_img - 1); t < g.len[i]; t++) {
+                bool any = !endings && t + 1 < g.len[i];
+                for (size_t k = 0; endings && k < sm.ask_at.size(); k++) if (sm.ask_at[k] == t + 1 - sm.n_img) any = true;
+                if (any) { pos.push_back(g.at((int)i, t)); mine.push_back((int)i); local.push_back(t); }
             }
-            if (asked) asked->push_back(odds);
-            each.push_back(0);
-            if (exact) exact->push_back(0);
-            continue;
+            if (asked) (*asked)[groups[gi][i]].assign(sm.ask_at.size(), -1e9);
         }
-        double tot0 = tot;
-        int n0 = n;
-        bool all = true;
-        std::vector<double> odds(sm.ask_at.size(), -1e9);
-        for (int t = 0; t + 1 < T; t++) {
-            if (t + 1 < eff_lf) continue;
-            logits_at(m, &run.xf[(size_t)t * m.n_embd], &lg[0]);
-            float mx = lg[0];
-            for (int v = 1; v < m.n_vocab; v++) if (lg[v] > mx) mx = lg[v];
-            double sum = 0;
-            for (int v = 0; v < m.n_vocab; v++) sum += exp((double)lg[v] - mx);
-            if (lg[sm.toks[(t + 1) - sm.n_img]] < mx) all = false;
-            tot += -(((double)lg[sm.toks[(t + 1) - sm.n_img]] - mx) - log(sum));
-            for (size_t k = 0; k < odds.size(); k++)
-                if (sm.ask_at[k] == t + 1 - sm.n_img && sm.ask_tok[k] >= 0 && sm.ask_tok[k] < m.n_vocab) odds[k] = ((double)lg[sm.ask_tok[k]] - mx) - log(sum);
-            n++;
+        Run run;
+        forward(m, g, run, &pos);
+        std::vector<double> sums(g.who.size(), 0);
+        std::vector<int> counts(g.who.size(), 0), right(g.who.size(), 1);
+        std::vector<float> lg;
+        for (size_t p0 = 0; p0 < pos.size(); p0 += 64) {
+            int C = (int)std::min<size_t>(64, pos.size() - p0);
+            logits_at(m, run, &pos[p0], C, lg);
+            for (int c = 0; c < C; c++) {
+                const float * l = &lg[(size_t)c * m.n_vocab];
+                int i = mine[p0 + c], next = local[p0 + c] + 1 - g.who[i]->n_img;
+                const Sample & sm = *g.who[i];
+                float mx = l[0];
+                for (int v = 1; v < m.n_vocab; v++) if (l[v] > mx) mx = l[v];
+                double sum = 0;
+                for (int v = 0; v < m.n_vocab; v++) sum += expf(l[v] - mx);
+                if (sm.after.empty()) {
+                    float it = l[sm.toks[next]];
+                    if (it < mx) right[i] = 0;
+                    sums[i] += -(((double)it - mx) - log(sum));
+                    counts[i]++;
+                }
+                if (asked) for (size_t k = 0; k < sm.ask_at.size(); k++)
+                    if (sm.ask_at[k] == next && sm.ask_tok[k] >= 0 && sm.ask_tok[k] < m.n_vocab) (*asked)[groups[gi][i]][k] = ((double)l[sm.ask_tok[k]] - mx) - log(sum);
+            }
         }
-        if (asked) asked->push_back(odds);
-        each.push_back(n > n0 ? (tot - tot0) / (n - n0) : 0);
-        if (exact) exact->push_back(all ? 1 : 0);
+        for (size_t i = 0; i < g.who.size(); i++) {
+            size_t at = groups[gi][i];
+            tot += sums[i]; n += counts[i];
+            each[at] = counts[i] ? sums[i] / counts[i] : 0;
+            if (exact) (*exact)[at] = g.who[i]->after.empty() ? right[i] : 0;
+        }
     }
     return n ? tot / n : 0;
 }
@@ -2070,6 +2184,7 @@ int main(int argc, char ** argv) {
     };
     for (step = first_step; step <= steps; step++) {
         double step_loss = 0;
+        std::vector<size_t> now;
         for (int a = 0; a < accum; a++) {
             size_t cur_pass = cursor / samples.size();
             if (cur_pass != shuffled_pass_idx) {
@@ -2077,15 +2192,11 @@ int main(int argc, char ** argv) {
                 shuffled_pass_idx = cur_pass;
             }
             last_sample_idx = order[cursor % samples.size()];
-            Sample & sm = samples[last_sample_idx];
+            now.push_back(last_sample_idx);
             cursor++;
-            Run run;
-            forward(m, sm.toks, run, sm.img_emb.empty() ? NULL : &sm.img_emb[0], sm.n_img, sm.img_pos);
-            double l = 0;
-            int nl = 0;
-            backward(m, sm.toks, sm.loss_from, run, &l, &nl, sm.n_img);
-            step_loss += l;
         }
+        std::vector<std::vector<size_t> > groups = in_groups(samples, now);
+        for (size_t i = 0; i < groups.size(); i++) step_loss += learn_from(m, those(samples, groups[i]));
         if (accum > 1) {
             for (size_t i = 0; i < m.loras.size(); i++) {
                 for (size_t j = 0; j < m.loras[i].gA.size(); j++) m.loras[i].gA[j] /= accum;

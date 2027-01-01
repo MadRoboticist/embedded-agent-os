@@ -14,6 +14,7 @@ counts more than what the photos say. Where it can't tell (a long plain corridor
 
 Places are (right, forward) and poses (x, y, h clockwise) as in stitch.py. Python 3.6. Test: test_scans.py
 """
+import base64
 import collections
 import math
 import threading
@@ -302,7 +303,12 @@ class Floor(object):
     LOOKS, STEP, WAY_S = 36, 0.2, 2.0   # so many are kept; one for so many radians, or for so many seconds of driving
     FIRST, EACH = 7, 2                 # looks for the first answer, and between two
     FINE, TOP = 0.01, 0.66              # steps of the sine of how far it goes down, and the most of it
+    AGAIN = 5                           # so often in a row it must say the same. Twice, if much of what goes down ends there and nothing rivals it
+    RIVAL = 0.35                        # how good a plane may be that goes down elsewhere. A real floor has hardly one: 0.04 to 0.34. But while he turns fast, or his
+                                        # place is a hand's breadth off, walls seem to be seen through all around, and then many planes fit nearly alike
     NEAR, OVER = 0.02, 0.035            # that close to it is the floor; and so much beyond it can't be
+
+    apart = None                            # apart.Apart(): another program does the long part
 
     def __init__(self):
         self.clear()
@@ -345,22 +351,30 @@ class Floor(object):
         height, said = s.get("height", 0.45), self.said
         (_, _, rz), (_, _, fz) = lidar.axes({"tilt": s.get("tilt", 0.0), "lean": s.get("lean", 0.0)})
         was = -rz, -fz
-        got = self.plane(np.stack(self.rows), height, self.passed(np.stack(self.rows), list(self.poses), (s.get("right", 0.0), s.get("ahead", 0.0))))
-        if got is None and self._cut(np.stack(self.rows), height, was)[1] > 0.3:        # it sees through where the floor would be
-            got = 0.0, 0.0
+        asked = np.stack(self.rows), list(self.poses), height, (s.get("right", 0.0), s.get("ahead", 0.0)), was
+        if self.apart is None:
+            got, self.why = looked_down(*asked)
+        else:
+            try:
+                got, self.why = self.apart.ask("tipped", *asked)
+            except apart.Gone:
+                return None                     # the next look comes soon. Never here: beside two busy threads it took 10 to 20 s, and meanwhile nobody saw how far he went
         self.said = got if got is not None and math.hypot(got[0] - was[0], got[1] - was[1]) > (0.03 if len(self.rows) > 0.8 * self.LOOKS else 0.05) else None      # a little otherwise isn't worth what he forgets then
         if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:
             self.times = 1
             return None
-        # Said twice, it is believed as long as nobody has said how it is tipped. Nobody tips a scanner that sits fast on him while he drives, though.
+        # Said a few times in a row, it is believed as long as nobody has said how it is tipped. Nobody tips a scanner that sits fast on him while he drives, though.
         # In a full garage a row of things lies on such a plane, too, and each time that is believed walls come where the floor is. So then it is
         # only believed when it is said again and again, and when he sees through where the floor would be, or much more of the floor lies there
         self.times += 1
+        clear = bool(self.why) and self.why[0] > 0.3 and self.why[4] < 0.15 * self.why[3]
         if math.hypot(*was) > 0.03:
             rows = np.stack(self.rows)
             old, new = self._cut(rows, height, was), self._cut(rows, height, got)
             if self.times < (4 if old[1] > 0.1 else 8) or old[1] <= 0.1 and new[0] < 2.0 * old[0] or new[1] > 0.5 * max(old[1], 0.1):
                 return None
+        elif self.times < (2 if clear else self.AGAIN):
+            return None
         return lidar.tipped(math.atan2(got[0], got[1]), math.hypot(*got))
 
     def _cut(self, rows, height, plane):
@@ -426,7 +440,7 @@ class Floor(object):
         rival = float(score[other].max()) if other.any() else 0.0
         share = hits[best] / seen[best]
         self.why = round(float(share), 2), round(float(past[best] / seen[best]), 2), int(wide[best]), round(float(score[best]), 1), round(rival, 1)
-        if share < 0.08 or past[best] > 0.08 * seen[best] or wide[best] < 12 or rival > 0.7 * score[best]:
+        if share < 0.08 or past[best] > 0.08 * seen[best] or wide[best] < 12 or rival > self.RIVAL * score[best]:
             return None
         p = np.array([r[best], f[best]])
         for _ in range(3):                                  # as exactly as all that lies on it says
@@ -439,6 +453,15 @@ class Floor(object):
         return float(p[0]), float(p[1])
 
     why = ()
+
+
+def looked_down(rows, poses, height, eye, was):
+    """(the plane on which so many looks end, or None; why), for Floor."""
+    f = Floor()
+    got = f.plane(rows, height, f.passed(rows, poses, eye))
+    if got is None and f._cut(rows, height, was)[1] > 0.3:          # it sees through where the floor would be
+        got = 0.0, 0.0
+    return got, f.why
 
 
 class Heading(object):
@@ -514,6 +537,8 @@ class Rider(object):
         self.busy_ms, self.share = 0.0, 0.0
         self._slid = False
         self.leaps = 0                                          # how often it was not believed because his wheels can't have done that
+        self.why = collections.Counter()                        # how each turn of the scanner came out while he was told to drive
+        self.box = collections.deque(maxlen=2500)               # those turns as they were measured, for finding out why it lost him, see rides()
         self._went_at, self._rests = -99.0, None                # when he was last told to go ahead or back; (pose, turned in all) when that had ended
 
     def start(self):
@@ -562,6 +587,28 @@ class Rider(object):
             self.gyro.compare(0.0, None)
 
     def step(self):
+        """True if it had to look closely."""
+        self._did = None
+        n, breaks = self._number, self.breaks
+        out = self._step()
+        if self._did is not None and self._number != n:
+            got, told, felt, since = self._did
+            how = self._how if self.breaks != breaks else "follows" if self.good else "begins"
+            self.why[how] += 1
+            q = np.array(got[2], float).reshape(-1, 2)
+            self.box.append((got[0], got[1], np.stack([q[:, 0] * 64, q[:, 1] * 1000], 1).clip(0, 65535).astype(np.uint16).tobytes(), tuple(told[:3]), felt, since, how, self.pose))
+        return out
+
+    def rides(self):
+        """What the scanner measured on his last drives, for the file of a map: [[number, when, base64 of (degrees * 64, millimetres), told, felt, seconds
+        since the turn before that fitted, how it came out, his place as this one counts it]]"""
+        return [[n, round(at, 3), base64.b64encode(raw).decode(), list(told), felt, round(since, 3), how, [round(v, 4) for v in pose]] for n, at, raw, told, felt, since, how, pose in list(self.box)]
+
+    _did, _how = None, "lost"
+    along = None                            # along.Beside
+    walls = None                            # walls.Walls
+
+    def _step(self):
         got = self._turn()
         now = self._clock()
         if got is None or got[0] == self._number or len(got[2]) < LEAST:
@@ -585,10 +632,18 @@ class Rider(object):
             self.floor.clear()
             self._lose()
         felt = self.gyro.turned(self.at, got[1]) if self.gyro is not None and self.at > 0 and 0 < got[1] - self.at < 1.0 else None
+        if pushed:
+            self._did, self._how = (got, told, felt, got[1] - self.at), "lost"
         if felt is not None:                                    # so he may also turn quickly or start with a jerk
             self.speed = self.speed[:2] + (felt / (got[1] - self.at),)
         elif self._key is None and pushed and 0 < got[1] - self.at < 1.0:
             self.speed = 0.0, 0.0, self._spin                   # lost for a moment: he still turns, and this scan is as skewed by that as the others
+        self.floor.apart = self.apart
+        if self.walls is not None:                              # the map that it draws, and his place on it
+            self.walls.put(got[1], got[2], s, simulator.shape(), min(0.25, period), float(getattr(self.gyro, "rate", 0.0) or 0.0))
+        if self.along is not None:                              # how far he goes is worked out otherwise, too, see along.py
+            x, _, dial = (tuple(told) + (0, 0, 0))[:3] if told else (0, 0, 0)
+            self.along.put(got[1], got[2], s, simulator.shape(), min(0.25, period), x / 100.0 * simulator.pace(dial) * simulator.size("speed"), pushed)
         new = self.floor.feed(got[2], s, told, got[1], felt, self.gyro is not None and self.gyro.live(), self.pose[:2] + (self.total,))
         if new is not None:
             self._tip(s, *new)
@@ -596,6 +651,7 @@ class Rider(object):
         whole = self._take_scan(got[2], min(0.25, period), s)
         scan = self.own.without(whole)
         if len(scan.pts) < FEWER:
+            self._how = "few points"
             self._lose()
             return False
         since = got[1] - self.at
@@ -619,6 +675,7 @@ class Rider(object):
         if older:
             key, base = old, at
         if res is None:
+            self._how = "nothing fits"
             self._lose()
             self._bridge(felt, since)
             self._begin(scan, got[1])
@@ -629,6 +686,7 @@ class Rider(object):
         if felt is not None and abs(went[2] - felt) > ODD_H + 0.06 * abs(felt) * (1 + 1 / max(since, 0.05)):
             # The shape of the room fits somewhere else, too. A turn that the motion sensor didn't feel wasn't one
             self.odd += 1
+            self._how = "not as felt"
             self.seen += went[2]
             with self._lock:
                 self.breaks += 1
@@ -641,6 +699,7 @@ class Rider(object):
         if math.hypot(went[0], went[1]) > LEAP_M + (2.0 if go else 0.3) * since:
             # In an open place a wall looks the same from everywhere along it, and people walk about. He himself doesn't leap
             self.leaps += 1
+            self._how = "leap"
             with self._lock:
                 self.breaks += 1
                 self.speed = (0.0, 0.0, 0.0)
@@ -704,6 +763,7 @@ class Rider(object):
         if abs(a - b) < FAIR * max(abs(a), abs(b)):
             return True
         self.unfair += 1
+        self._how = "turned less than felt"
         self.seen += saw
         with self._lock:
             self.total += a - b + saw
@@ -896,7 +956,7 @@ class Rider(object):
         return math.degrees(self.speed[2])
 
     def state(self):
-        return {"follows": self.live(), "doubted": self.doubted(), "odd": self.odd, "fits": round(100 * self.share), "ms": round(self.busy_ms), "fooled": self.fooled}
+        return {"follows": self.live(), "doubted": self.doubted(), "odd": self.odd, "fits": round(100 * self.share), "ms": round(self.busy_ms), "fooled": self.fooled, "why": dict(self.why)}
 
 
 def of_scanner():

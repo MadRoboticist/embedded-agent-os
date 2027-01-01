@@ -64,6 +64,7 @@ class DeepRider(object):
         self._since = None                                      # from when on the next take() counts
         self.path = [0.0, 0.0]                                  # metres and radians in all, for comparing
         self.breaks, self.looks, self.ms = 0, 0, 0.0
+        self.why = collections.Counter()                        # how each look came out while he was told to go
         self._look = None                                       # since when it works on a picture. That takes the TX1 half a second and more
 
     def start(self):
@@ -152,6 +153,7 @@ class DeepRider(object):
         begun = time.monotonic()
         v = self._view(raw, lens, mount)
         if v is None:
+            self._came("sees nothing")
             self._lose()
             return True
         if self._key is None:
@@ -175,6 +177,7 @@ class DeepRider(object):
             res, sure = self._on_wheels(stitch.sub(self._key_pose, self.pose), res)
         pose = add(self._key_pose, res) if res else None
         went = stitch.sub(self.pose, pose) if res else None
+        self._came("nothing fits, %s" % ("turn felt" if felt is not None else "turn unknown") if res is None else "leap" if math.hypot(went[0], went[1]) > 0.1 + 1.8 * dt else "follows" if sure else "way unknown")
         if res is None or math.hypot(went[0], went[1]) > 0.1 + 1.8 * dt:
             self._lose()
             return True
@@ -189,6 +192,10 @@ class DeepRider(object):
             if math.hypot(d[0], d[1]) > KEY_M or abs(d[2]) > KEY_H:
                 self._key, self._key_pose, self._thumb = v, pose, thumb
         return True
+
+    def _came(self, how):
+        if self.moving():
+            self.why[how] += 1
 
     @staticmethod
     def _on_wheels(last, res):
@@ -275,4 +282,4 @@ class DeepRider(object):
             return (self.at, self.pose, self.way, self.breaks) if self.live() else None
 
     def state(self):
-        return {"live": self.live(), "breaks": self.breaks, "looks": self.looks, "ms": int(self.ms), "path": [round(v, 2) for v in self.path]}
+        return {"live": self.live(), "breaks": self.breaks, "looks": self.looks, "why": dict(self.why), "ms": int(self.ms), "path": [round(v, 2) for v in self.path]}

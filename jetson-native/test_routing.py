@@ -47,6 +47,19 @@ def go(text, says=None):
 
 with open(exam.QUESTIONS, encoding="utf-8") as f:
     questions = json.load(f)["choosing"]
+with open(os.path.join(os.path.dirname(exam.QUESTIONS), "routing_check.json"), encoding="utf-8") as f:
+    varied = json.load(f)
+
+
+def sent():
+    """How many of the differently worded questions end up where they belong, and which don't."""
+    rows = [(q, i) for i, qs in varied["questions"].items() for q in qs if weight_index.get_index(i)]
+    lost = [(q, i, go(q)["index"]) for q, i in rows if go(q)["index"] not in [i] + varied["also_right"].get(q, [])]
+    return len(rows), lost
+
+
+n, lost = sent()
+check("the word rules in everyday wordings: %d of %d" % (n - len(lost), n), len(lost) <= 0.05 * n, lost)
 before = [e["id"] for e in weight_index.list_indices()]
 rules = sum(go(q)["index"] == a for q, a in questions)
 check("untrained: the word rules choose, and the model isn't asked", not asked and rules >= 36, (rules, len(asked)))
@@ -68,6 +81,10 @@ for q in ("my knee hurts when I walk", "I want to know the capital of Japan", "I
     check("not small talk: " + q, go(q)["index"] != "small_talk" and training_sets.small_answer(q) is None, go(q))
 check("nor any question of the exam", not [q for q, a in questions if a != "small_talk" and go(q)["index"] == "small_talk"])
 weight_index.record_example("small_talk", {"type": "correction", "prompt": "Ok Im outta here lol", "response": "OK, see you later!", "correction": "Drive safe!"})
+for q in ("huh", "Huh?", "hmm", "Hmm...", "uh", "um, uh", "eh?"):
+    check("only a filler: " + q, go(q)["index"] == "small_talk" and training_sets.small_answer(q) == training_sets.SAY_AGAIN, (go(q), training_sets.small_answer(q)))
+for q in ("uh huh", "Uh-huh.", "yes", "um what is the capital of France", "what", "huh, where is the drill"):
+    check("more than a filler: " + q, training_sets.small_answer(q) != training_sets.SAY_AGAIN, training_sets.small_answer(q))
 check("a correction counts at once", training_sets.small_answer("ok im outta here lol") == "Drive safe!")
 training_sets.install()
 check("and stays", training_sets.small_answer("ok im outta here lol") == "Drive safe!" and weight_index.is_protected_index(weight_index.get_index("small_talk")))
@@ -90,7 +107,10 @@ check("good at it: it chooses", agent_router.router_proven())
 wrong = [(q, a, go(q, a)["index"]) for q, a in questions if go(q, a)["index"] != a]
 print("     right with the rules %d, with a router that is always right %d, of %d" % (rules, len(questions) - len(wrong), len(questions)))
 check("a right choice is hardly ever overruled", len(wrong) <= 3, wrong)
-check("its choice decides", go("how do airplanes fly", "robot_control")["index"] == "robot_control" and go("how do airplanes fly", "general")["index"] == "general")
+check("its choice decides", go("cats and dogs", "robot_control")["index"] == "robot_control" and go("cats and dogs", "general")["index"] == "general")
+asked.clear()
+check("where the rules are certain, it isn't asked", [go(q, "general")["index"] for q in ("how old are you", "who invented the wheel", "plan a route to the kitchen", "is my car outside", "box the dog", "how are you")]
+      == ["about_twisty", "general", "robot_control", "vision_scene", "vision_overlay", "small_talk"] and not asked, asked)
 check("but drawing and the camera are certain", go("draw a circle around the cup", "general")["index"] == "vision_overlay" and go("what do you see", "vision_scene")["use_vision"]
       and go("is there a person in the room", "general")["index"] == "vision_scene")
 check("a reply that makes no sense: the rules", go("drive forward", "no_such_index")["index"] == "robot_control")
@@ -157,5 +177,31 @@ check("what the router learned about a merged index goes along", weight_index.ge
 agent_router.record_routing_example("what rod for thin steel", "general", False, source="correction:feedback")
 check("a corrected answer doesn't change a confirmed route", [p["target_index"] for p in agent_router.router_training_pairs(500) if "thin steel" in p["prompt"]] == ["welding"])
 shutil.rmtree(W, ignore_errors=True)
+# ---- similar indices that a person made, next to his own, and many of them
+for name, (about, said) in varied["topics"].items():
+    experts.add({"name": name, "about": about, "sayings": said})
+agent_router.router_proven = lambda: False
+n, lost = sent()
+check("with similar indices of a person: %d of %d" % (n - len(lost), n), len(lost) <= 0.05 * n, lost)
+reads = [0]
+real_records, agent_router._router_records = agent_router._router_records, lambda: reads.__setitem__(0, reads[0] + 1) or real_records()
+for q in ("when do I plant tomatoes", "why does my chain squeak", "what do you see"):
+    agent_router.decide(q, agent_router.route(q))
+check("what people said belongs where is read once, not for each message", reads[0] <= 1, reads)
+agent_router.record_routing_example("do crows like shiny things", "garden", False, source="correction:person")
+check("and again when somebody adds one", agent_router.decide("do crows like shiny things", agent_router.route("do crows like shiny things"))["index"] == "garden")
+loaded = [{"id": k, "path": os.path.join(W, "%d.gguf" % k), "scale": 1.0} for k in range(3)]
+open(loaded[1]["path"], "w").close()
+weight_index.get_lora_adapters = lambda *a, **k: loaded
+data = weight_index._read()
+next(e for e in data["adapters"] if e["id"] == "garden")["path"] = loaded[1]["path"]
+weight_index._write(data)
+sent_with, posts = [], []
+agent_router.llama_chat = lambda messages, lora=None, **k: sent_with.append([x["scale"] for x in lora]) or "ok"
+weight_index._http_json = lambda method, *a, **k: posts.append(method)
+swaps = [agent_router.execute("hello", i, False)[1] for i in ("garden", "general", "garden")]
+check("each question carries its own weights, all others off, and nothing else is sent for a switch", sent_with == [[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]] and not posts
+      and [x["lora_applied"] for x in swaps] == [True, False, True], (sent_with, posts))
+
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

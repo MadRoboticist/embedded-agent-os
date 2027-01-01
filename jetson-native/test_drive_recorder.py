@@ -114,6 +114,7 @@ class Place(object):
 
 
 dr.TAIL_S = 0.5
+dr.SHORTEST_S = 0.0         # the drives here are short. test_shortest_drive.py has that setting
 dr.TEST_EVERY = 1000        # the held-out drives have their own part below
 trained, encoded = [], []
 lora_trainer.trainer_binary = lora_trainer.img_embed_binary = lambda: "/bin/true"

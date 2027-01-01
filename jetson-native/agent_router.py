@@ -31,6 +31,7 @@ import api_use
 import chat_turns
 import conversation_store
 import weight_index
+import question_kind
 import training_sets
 import lora_trainer
 
@@ -1234,11 +1235,15 @@ def llama_chat(messages, lora=None, max_tokens=220, temperature=0.4, timeout=180
         payload["grammar"] = grammar
     try:
         result = _post_json(LLAMA_URL + "/v1/chat/completions", payload, timeout=timeout)
-    except RuntimeError:
-        if not grammar:
+    except RuntimeError as e:
+        again = weight_index.lora_request_again(lora) if "lora adapter not loaded" in str(e) else None
+        if again is not None:                   # another question had them dropped in between
+            payload["lora"] = again
+        elif not grammar:
             raise
-        # Graceful fallback if llama-server rejects grammar on multimodal requests.
-        payload.pop("grammar", None)
+        else:
+            # Graceful fallback if llama-server rejects grammar on multimodal requests.
+            payload.pop("grammar", None)
         result = _post_json(LLAMA_URL + "/v1/chat/completions", payload, timeout=timeout)
     try:
         return (result["choices"][0]["message"]["content"] or "").strip()
@@ -1287,8 +1292,16 @@ def keyword_route(text):
     ids = [e.get("id") for e in weight_index.list_indices()]
     if training_sets.about_self(text) and (training_sets.ABOUT in ids or "general" in ids):       # no camera sees where he thinks
         return {"index": training_sets.ABOUT if training_sets.ABOUT in ids else "general", "use_vision": False, "method": "keywords"}
-    if is_scene_question(text) and "vision_scene" in ids:
+    asks = question_kind.kind(text)
+    own = training_sets.ABOUT if training_sets.ABOUT in ids else "general"
+    if asks == question_kind.DRIVING and "robot_control" in ids:
+        return {"index": "robot_control", "use_vision": names_view(text), "method": "keywords"}
+    if (asks == question_kind.VIEW or is_scene_question(text)) and "vision_scene" in ids:
         return {"index": "vision_scene", "use_vision": True, "method": "keywords"}
+    if asks == question_kind.DRAW and "vision_overlay" in ids:
+        return {"index": "vision_overlay", "use_vision": True, "method": "keywords"}
+    if asks in (question_kind.HIMSELF, question_kind.KNOWLEDGE) and own in ids and "general" in ids or _YOU_ARE_RE.match((text or "").lower()) and is_remark(text) or _GREETS_RE.match((text or "").lower()):
+        return {"index": own if asks == question_kind.HIMSELF else "general", "use_vision": False, "method": "keywords"}
     if _has_word(text, OVERLAY_WORDS) and "vision_overlay" in ids:
         return {"index": "vision_overlay", "use_vision": True, "method": "keywords"}
     if _has_word(text, ROBOT_ACTION_WORDS) and "robot_control" in ids:
@@ -1314,11 +1327,11 @@ def _catalog_text():
 def _parse_route_json(reply):
     if not reply:
         return None
-    m = re.search(r"\{.*?\}", reply, re.S)
+    m = re.search(r"\{.*?\}", reply, re.S) or re.search(r"\{[^{}]*\Z", reply)      # route_grammar() ends it after the name
     if not m:
         return None
     try:
-        obj = json.loads(m.group(0))
+        obj = json.loads(m.group(0).rstrip("}") + "}")
     except ValueError:
         return None
     if not isinstance(obj, dict):
@@ -1355,12 +1368,23 @@ def router_proven():
     g = experts.router_grade()
     right, of = (g.get("tests") or [0, 0])[:2]
     by = list((g.get("by") or {}).values())
+    mine, rules, asked = (g.get("rules") or [0, 0, 0])[:3]
+    if asked and mine < rules:          # where he would be asked, the word rules do better
+        return False
     return of >= PROVEN_LEAST and right >= PROVEN_TESTS * of and sum(b[0] for b in by) >= PROVEN_ALL * max(1, sum(b[1] for b in by))
+
+
+def certain(text):
+    """Whether the rules know where this belongs, so that the trained router has nothing to add."""
+    asks = question_kind.kind(text)
+    if asks == question_kind.KNOWLEDGE:                 # or one of his topics is about it
+        return not any((e.get("by_hand") or e.get("auto_created")) and can_answer(e) for e in weight_index.list_indices())
+    return bool(asks or is_small_talk(text) or _DRAW_RE.search(text or "") or is_scene_question(text) or training_sets.about_self(text) or taught(text) is not None)
 
 
 def route(text):
     """Pass 1: the trained router chooses, once it has proven itself. Before that, the word rules, which take no time."""
-    if not router_proven():
+    if not router_proven() or certain(text):            # asking costs two switches of the weights, there and back
         return keyword_route(text)
     request, _ = weight_index.lora_request_for("router")
     messages = [
@@ -1370,10 +1394,18 @@ def route(text):
         {"role": "user", "content": text},
     ]
     try:
-        reply = llama_chat(messages, lora=request, max_tokens=40, temperature=0.0, timeout=120)
+        reply = llama_chat(messages, lora=request, max_tokens=40, temperature=0.0, timeout=120, grammar=route_grammar())
     except Exception:
         reply = None
     return routed(text, reply)
+
+
+def route_grammar(names=None):
+    """The router's answer up to the name of one of his skills. He learns no more than that name (lora_trainer.build_router_samples()),
+    and can't say anything else."""
+    names = names or [i for i, _line in catalog_lines()]
+    quoted = " | ".join(json.dumps(json.dumps(i, ensure_ascii=False), ensure_ascii=False) for i in names)
+    return 'root ::' '= " "? "{\\"index\\": " (%s)' % quoted
 
 
 def routed(text, reply):
@@ -1427,7 +1459,7 @@ CHITCHAT_WORDS = set([
 GENERIC_TOPIC_WORDS = set([
     "joke", "jokes", "weather", "time", "date", "day", "today", "name",
     "story", "help", "question", "questions", "thing", "things", "stuff",
-    "something", "anything", "everything", "one", "way", "bit", "lot",
+    "something", "anything", "everything", "one", "way", "bit", "lot", "mean", "means", "meaning", "word", "words", "tired",
 ])
 
 WEAK_NOUNS = set([
@@ -1585,16 +1617,18 @@ def _similarity(tokens, entry):
             hits += 1
             continue
         for k in keys:
-            if len(st) >= 4 and len(k) >= 4 and (st in k or k in st):
+            if len(st) >= 4 and len(k) >= 4 and (k.startswith(st) or st.startswith(k)):
                 hits += 1
                 break
     return float(hits) / float(len(tokens))
 
 
 def _best_existing(tokens, entries):
-    best, best_score = None, 0.0
+    best, best_score, named = None, 0.0, set(t.rstrip("s").rstrip("e") for t in tokens)
     for entry in entries:
         score = _similarity(tokens, entry)
+        if entry.get("by_hand") and named & set(t.rstrip("s").rstrip("e") for t in content_tokens(str(entry.get("name") or "").replace("_", " "))):
+            score += 0.5                # the person's own name for it is in the sentence
         if score > best_score:
             best_score = score
             best = entry
@@ -1678,10 +1712,14 @@ _INSPECT = ["inspect", "inspection", "pcb"]
 # Somebody says something, rather than asks or tells him to do something: "I'm outta here", "you are so funny", "whatever you do, don't ..."
 _REMARK_RE = re.compile(r"^(?:(?:oh|ok|okay|alright|all right|anyway|right|well|so|wow|hey|yeah|yes|no|man|dude|and|but|just|please|twisty|haha|lol)\W+)*"
                         r"(?:i|im|ive|ill|you|youre|we|were|he|she|they|theyre|its|it|that was|thats|my|your|whatever|dont|do not|be|watch out|look out|have a|"
-                        r"good (?:morning|afternoon|evening|night|job|work|luck|boy|robot)|see you|see ya|nice|happy|merry|thanks|thank you|bye|goodbye|hello|hi|what a|sorry|congratulations)\b")
+                        r"good to see|have fun|have a good|guess what|oh well|hey there|hi there|yo\b|ha\b|good (?:morning|afternoon|evening|night|job|work|luck|boy|robot)|see you|see ya|nice|happy|merry|thanks|cheers|thank you|bye|goodbye|hello|hi|what a|sorry|welcome|congratulations)\b")
 _LAUGH_RE = re.compile(r"\b(?:lol|lmao|rofl|(?:ha){2,}h?)\W*$")
 _ASKS_RE = re.compile(r"\?|\b(?:who|what(?! a\b)|when|where|why|how|which|whether|tell|explain|need|want|wonder|wondering|question|help|give|show|find|look for|write|spell|translate|"
                       r"calculate|recommend|suggest|remember|learn|means?|called|like you to|should|can you|could you|would you|will you|do you|are you|is it|hurts?|sick|pain|bleeding|emergency|fire|smoke)\b")
+
+
+_GREETS_RE = re.compile(r"^(?:it's |its |it is )?(?:good|nice|great|happy) to see (?:you|ya)\b|^see (?:you|ya)\b")
+_YOU_ARE_RE = re.compile(r"^(?:(?:wow|oh|hey|well|so|man|twisty)\W+)*you(?:'re| are| look| sound| were| did)\b")
 
 
 def is_small_talk(text):
@@ -1692,7 +1730,7 @@ def is_small_talk(text):
 def is_remark(text):
     """Whether this says something in passing. Only where nothing else fits: a question, a wish or a complaint is none."""
     low = " ".join((text or "").lower().replace("\u2019", "").replace("'", "").split())
-    if not low or len(low.split()) > 16 or _ASKS_RE.search(low):
+    if not low or len(low.split()) > 16 or _ASKS_RE.search(re.sub(r"^((?:\w+ )?thank(?:s| you)\b.*) help\b", r"\1", low)):
         return False
     return bool(_REMARK_RE.match(low) or _LAUGH_RE.search(low))
 
@@ -1700,12 +1738,28 @@ def is_remark(text):
 CHOSEN = "correction:topic"         # a person chose the topic of this sentence in the chat
 
 
+_SAID = [None, {}]
+
+
+def _said():
+    """{sentence: its last correction that counts}. Read again only when the file changed."""
+    path = weight_index._examples_path("router")
+    try:
+        st = os.stat(path)
+        sig = (path, st.st_mtime, st.st_size, st.st_ino)
+    except OSError:
+        return {}
+    if _SAID[0] != sig:
+        _SAID[:] = [sig, dict((x.get("norm"), (x.get("target_index"), x.get("source"))) for x in _router_records() if x.get("corrected") and not x.get("excluded"))]
+    return _SAID[1]
+
+
 def taught(text, mine=None):
     """The index that a person said this very sentence belongs to, whatever the words look like. Or None."""
     mine = [e for e in weight_index.list_indices() if can_answer(e)] if mine is None else mine
     norm = normalize_route_text(text) if mine else ""
-    said = [x for x in _router_records() if x.get("corrected") and not x.get("excluded") and x.get("norm") == norm] if norm else []
-    return next((e for e in mine if said and said[-1].get("target_index") == e["id"] and (e.get("by_hand") or said[-1].get("source") == CHOSEN)), None)
+    to, source = _said().get(norm) or (None, None) if norm else (None, None)
+    return next((e for e in mine if to == e["id"] and (e.get("by_hand") or source == CHOSEN)), None)
 
 
 def no_fact(text):
@@ -1727,7 +1781,8 @@ def decide(text, decision, previous=None):
     chosen = decision.get("method") == "model" and decision.get("index") in ids       # by the trained router
     if chosen and decision["index"] in ("vision_scene", "vision_overlay") and (is_kind_question(text) or training_sets.about_self(text)):
         chosen = False                      # the camera can't answer that
-    kw = keyword_route(text)
+    kw, asks = keyword_route(text), question_kind.kind(text)
+    chosen = chosen and asks in (None, question_kind.KNOWLEDGE)
 
     def to(index, vision, method):
         decision.update(index=index, use_vision=bool(vision), method=method)
@@ -1743,13 +1798,20 @@ def decide(text, decision, previous=None):
         return to("vision_overlay", True, "keywords")
     # What he knows about himself.
     about = training_sets.ABOUT
-    if about in ids and not chosen and not kw["use_vision"] and not is_chitchat(text) and training_sets.about_question(text):
+    if asks == question_kind.DRIVING and "robot_control" in ids:
+        return to("robot_control", kw["use_vision"], "keywords")
+    passing = bool(_YOU_ARE_RE.match((text or "").lower())) and is_remark(text)
+    if about in ids and not chosen and not passing and not kw["use_vision"] and (asks == question_kind.HIMSELF or not is_chitchat(text) and training_sets.about_question(text, asks == question_kind.KNOWLEDGE)):
         return to(about, False, "keywords")
 
     words = distinctive_tokens(text) or content_tokens(text)
     topics = [e for e in entries if e.get("auto_created") or e.get("by_hand")]
     # A question about the picture gets the picture. Only a camera topic that has been trained is a better place for it.
     follows = is_followup(text)
+    if asks == question_kind.VIEW and len(words) > 1 and not is_scene_question(text):         # "is the honey in the hives ripe", where a person made an index for bees
+        made = next((e for e in topics if e.get("by_hand") and _similarity(words, e) > 0.6), None)
+        if made:
+            return to(made["id"], "camera" in (made.get("tools") or []), "keywords")
     if not follows and (is_scene_question(text) or kw["index"] == "vision_scene" and not chosen):
         topic, score = _best_existing(words, [e for e in topics if "camera" in (e.get("tools") or [])])
         trained = topic is not None and score >= 0.34 and weight_index._has_lora_file(topic)
@@ -1760,7 +1822,7 @@ def decide(text, decision, previous=None):
         if visual or not kw["use_vision"]:
             return to(previous, visual or decision.get("use_vision"), "followup")
     if is_chitchat(text) and not distinctive_tokens(text) and not chosen:
-        return to(general, False, decision.get("method") or "keywords")
+        return to(training_sets.SMALL if small and is_remark(text) else general, False, decision.get("method") or "keywords")
 
     # A topic of his, or one that a person made
     others = [e for e in entries if e.get("id") not in weight_index.PROTECTED_INDICES and e.get("id") != about]
@@ -1997,8 +2059,8 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
     entry = weight_index.get_index(index_id) or weight_index.get_active() or {}
     index_id = entry.get("id", index_id)
-    swap = weight_index.apply_index_weights(index_id)
-    request, _ = weight_index.lora_request_for(index_id)
+    request, matched = weight_index.lora_request_for(index_id)          # goes along with the question, which is the whole switch
+    swap = weight_index.swap_result(index_id, request, matched)
 
     system = entry.get("system_prompt") or "You are a helpful local assistant. Answer briefly."
     if index_id != "vision_overlay":

@@ -183,6 +183,43 @@ for deep in (False, True):
         n = stitch.Stitch(folder=m.folder)
         check("and is so when it is loaded again", len(n.views) == 7 and all((a.far == b.far).all() for a, b in zip(m.views, n.views)) and any(l[4] == "depth" for l in n.links))
         check("a photo's distances need little room", all(len(cv2.imencode(".png", v.far)[1]) < 12000 for v in m.views))
+# the way a photo takes in him: it keeps the picture of distances, also in the map's folder and in the file of it
+if len(sys.argv) < 3:
+    import io
+    import zipfile
+    import awareness
+    cams, got = {"pose": (2.2, 1.2, 0.0)}, {}
+    s = depth.fine(SIZE[0])
+
+    def full(pose):
+        """raw() only measures the pixels that points() looks at. This is a picture without gaps, as the camera gives it."""
+        z = raw(pose)[s // 2::s, s // 2::s]
+        return np.repeat(np.repeat(z, s, 0), s, 1)[:SIZE[1], :SIZE[0]]
+    eye = depth.Depth(lambda: None, lambda which: SITS)
+    eye.floor, eye._typed = (SITS["camera"], SITS["tilt"], SITS["lean"]), [False] + [round(float(SITS.get(k) or 0.0), 3) for k in ("camera", "tilt", "lean", "yaw", "ahead", "side")]
+    at = [100.0]
+    m = awareness.Awareness(shots=lambda: [(scene.picture(SITS, cams["pose"]), (0.0, 0.0, 0.0), None, False, dict(SITS))], clock=lambda: at[0])
+    m.depth, m.shape = eye.take, eye.shape
+    m.map_action({"do": "new", "name": "x"})
+    for _ in range(30):
+        at[0] += 0.3
+        eye.take_in(full(cams["pose"]), LENS, SITS)
+        m.tick()
+        m.stitch_now()
+        if m.stitch.views:
+            break
+    w = m.stitch.views[0] if m.stitch.views else None
+    check("a photo that he takes keeps what the depth camera saw", w is not None and w.range is not None and w.far is not None, (len(m.stitch.views), w and w.far is not None))
+    if w is not None and w.range is not None:
+        q, ok = depth.kept(*w.range)
+        k = points(cams["pose"])
+        off = np.array([(q[ok] - a)[np.linalg.norm(q[ok] - a, axis=1).argmin()] for a in k[::41]])
+        check("at its place", np.abs(np.median(off, 0)).max() < 0.02, np.median(off, 0))
+        m.stitch.save(True)
+        r = stitch.Stitch(folder=m.stitch.folder).views[0].range
+        check("and after a restart", r is not None and (np.asarray(r[0]) == np.asarray(w.range[0])).all() and np.allclose(r[1], w.range[1]))
+        z = zipfile.ZipFile(io.BytesIO(m.stitch.raw({})))
+        check("and it is in the map file", "%d.depth.png" % w.n in z.namelist() and "%d.depth.json" % w.n in z.namelist())
 if len(sys.argv) < 3:
     import subprocess
     check("the same with the small picture that it gives on USB 2", subprocess.call([sys.executable, "-W", "ignore", os.path.abspath(__file__), "480", "270"]) == 0)

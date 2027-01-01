@@ -409,6 +409,9 @@ body.driving #brakeLamp { left: 126px; }
 #stickRange { padding: 4px 2px; font-size: 13px; width: 116px; margin: 2px 0; }
 @media (orientation: landscape) {
   body.full #phoneTabs { display: none; }
+  /* What he does goes to the top, between the buttons and the small pictures: below it would cover the camera's picture */
+  body.full #mapWay, body.full.driving #mapWay { top: 8px; bottom: auto; left: 212px; right: calc(var(--eyes, 0px) + 16px); }
+  body.full.driving #mapWay { top: 44px; left: 8px; }
   body.driving #view.map #simView, body.driving #view:not(.map) .video-stage { position: absolute; left: 196px; right: 196px; top: 0; bottom: 0; }
   body.driving #view.map .video-stage { left: 204px; width: 18%; }
   body.driving #view:not(.map) .video-stage { display: flex; align-items: center; justify-content: center; }
@@ -648,6 +651,8 @@ body.help-open .wrap { display: none; }
 </div></details>
 <div class="group">Waiting for you</div>
 <details class="fold" id="drivesPanel"><summary><strong>New drives</strong> <span class="n" id="drivesN"></span><button type="button" class="q" aria-label="What is this?" data-h="Tap a picture to play it. He trains only on the drives you queue. A pause of more than 5 minutes begins a new one. One in four is kept to test him.">?</button><span class="sum"></span></summary><div class="in">
+<div class="setrow"><label for="shortest">Shortest drive to keep <button type="button" class="q" aria-label="What is this?" data-h="In seconds. The time in which he is told to move counts, added up over the whole drive with all its parts, not the time he stands. If that is enough, every part is kept, however short. A drive that is shorter goes 5 minutes after you stopped driving, and he doesn’t train on it. 0 keeps every drive. One that you labelled counts, however short it is.">?</button><span class="small">seconds of moving in the whole drive</span></label><input id="shortest" type="number" inputmode="decimal" min="0" max="120" step="0.5" style="flex:0 0 90px;" onchange="shortestSet()"></div>
+<div class="row" id="shortRow" style="display:none; align-items:center;"><span class="small" id="shortSay" style="flex:1;"></span><button type="button" class="mini bad" onclick="shortDelete()">Delete them</button></div>
 <div id="drives"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="drivesClear" style="display:none;" onclick="drivesClear('new')">Clear new drives</button><button class="mini good" id="drivesAll" style="display:none;" onclick="drivesQueueAll()">Queue all new drives</button></div>
 </div></details>
@@ -720,6 +725,15 @@ body.help-open .wrap { display: none; }
         <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
       </div>
 </div></details>
+<details class="fold" id="pcPanel" ontoggle="pcLoad()"><summary><strong>Train on your PCs</strong><button type="button" class="q" aria-label="What is this?" data-h="Your Windows PCs train his skills while they are on, so that he is free for driving, his map and talking. They ask him at home, and nothing goes to the internet. The pictures of his lessons go only over the home network. He tests what comes back on lessons that were never sent, and uses it only if he is better with it.">?</button><span class="sum" id="pcSum"></span></summary><div class="in">
+<div class="small" id="pcNote" role="status"></div>
+<div id="pcBox"></div>
+<div class="row" style="margin:8px 0 0; flex-wrap:wrap;"><button type="button" class="mini" id="pcAdd" onclick="pcProgram()">Add a PC</button><span class="small" id="pcHow" style="flex:1; min-width:200px;">Open this page on the PC itself and press it there. Then open the downloaded file &ldquo;Twisty trainer&rdquo;. If Windows warns, choose More info, Run anyway. It works only for that one PC.</span></div>
+<div id="pcMore" style="display:none; margin-top:8px;">
+<label class="small"><input type="checkbox" id="pcSelf" onchange="pcAct({do: 'by_himself', on: this.checked})"> He picks skills with new lessons by himself</label>
+<form class="row small" style="margin:6px 0 0; flex-wrap:wrap;" onsubmit="pcAct({do: 'rest', hours: document.getElementById('pcRest').value}); return false;"><label for="pcRest">He trains by himself again after</label> <input id="pcRest" type="number" min="0" max="720" step="1" style="width:70px;"> hours without a PC (0: he always does) <button type="submit" class="mini">Save</button></form>
+</div>
+</div></details>
 <details class="fold" id="methodPanel"><summary><strong>Better ways to train him</strong><button type="button" class="q" aria-label="What is this?" data-h="He learns the same lessons in two or three ways, with the same amount of computing. The way that does best on lessons he has not seen wins. After at least 3 trials a clear winner is used for his real training. If he then does worse in the exam, it is undone. No API is used.">?</button><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:6px 0 0 0; flex-wrap:wrap;"><button class="mini" id="methodBtn" onclick="methodAct({do: 'start'})">Compare now</button>
         <label class="small"><input type="checkbox" id="methodOn" onchange="methodAct({do: this.checked ? 'on' : 'off'})"> Once a day while he is idle</label>
@@ -734,6 +748,9 @@ body.help-open .wrap { display: none; }
 <details class="fold" id="drivesDonePanel"><summary><strong>Older drives</strong> <span class="n" id="drivesDoneN"></span><button type="button" class="q" aria-label="What is this?" data-h="Trained on, or kept to test him.">?</button><span class="sum"></span></summary><div class="in">
 <div id="drivesDone"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="drivesDoneClear" style="display:none;" onclick="drivesClear('done')">Clear older drives</button></div>
+</div></details>
+<details class="fold" id="bagsPanel" ontoggle="bagsLoad()"><summary><strong>Full recordings</strong><button type="button" class="q" aria-label="What is this?" data-h="Each time he drives, whoever steers: every reading of every sensor and every command to the Mega, each with its time. They follow Record my driving. The oldest go when they fill 4 GB. Download one to look into what happened. A small copy has all the numbers and fewer pictures, in parts that a phone can send.">?</button><span class="sum"></span></summary><div class="in">
+<div id="bags" class="small"></div>
 </div></details>
   </div>
   <div id="sim">
@@ -762,6 +779,8 @@ body.help-open .wrap { display: none; }
 <div class="row" style="flex-wrap:wrap; margin-top:8px;"><button class="mini" onclick="mapNew()">New map</button><button class="mini" onclick="mapName()">Name it</button><button class="mini" onclick="mapPost({action: 'map', do: 'find'})">Where am I?</button><button class="mini bad" onclick="if (confirm('Forget everything on the map he uses now and start it over from where he stands?')) mapPost({action: 'clear'})">Start over</button><button class="mini bad" onclick="mapRemove()">Delete maps</button></div>
 <div id="mapGone" style="display:none; margin-top:10px;"></div>
 <div class="row"><a class="small" href="/api/map/raw" download style="color:#8ab4f8;">Save the photos of this map as a file</a><button type="button" class="q" aria-label="What is this?" data-h="It holds all photos he took here, with whoever is on them, and what his sensors say right now. It goes only to this phone or computer.">?</button></div>
+<div class="row"><button class="mini" onclick="document.getElementById('mapFile').click()">Open a map from a file</button><button type="button" class="q" aria-label="What is this?" data-h="A file that was saved with the line above, by him or by another robot. It becomes a map of its own beside the others, and he uses it at once. Reading it takes a few minutes. Then he looks for his place on it: turn or drive him a little.">?</button><input type="file" id="mapFile" accept=".zip,application/zip" style="display:none;" onchange="mapSend(this)"></div>
+<div class="small" id="mapComing"></div>
 </div></details>
 <details class="fold" id="mapLayers"><summary><strong>What the map shows</strong><span class="sum"></span></summary><div class="in">
 <div id="mapShow">
@@ -874,7 +893,8 @@ body.help-open .wrap { display: none; }
       <div id="speechRow" style="display:none">
         <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
         <div class="setrow" id="speechMicRow" style="display:none"><label for="speechMic">Listens with <button type="button" class="q" aria-label="What is this?" data-h="Talk to him and watch the bar and the words below to compare them. A chosen one that is unplugged is replaced by another until it is back">?</button></label><select id="speechMic" onchange="this.blur(); speechSet({mic: this.value})"></select></div>
-        <div class="setrow"><label for="earLoud">Hear what he hears <button type="button" class="q" aria-label="What is this?" data-h="Plays live what his microphone picks up, on this phone or PC, about a second late. The speaker sign at the bottom left of the picture does the same. The slider is how loud. In the same room use headphones, or he hears himself through you and it can howl. An iPhone must not be on silent. Nothing is recorded. Whoever can open this page can listen">?</button></label><input type="range" id="earLoud" min="1" max="20" value="5" style="width:90px;" aria-label="How loud" oninput="earLoudSet(this.value)"><button class="mini" id="earSet" onclick="earSwitch()">Listen in</button></div>
+        <div class="setrow"><label for="earLoud">Hear what he hears <button type="button" class="q" aria-label="What is this?" data-h="Plays live what his microphone picks up, on this phone or PC, about half a second late, or more when the connection falters. The speaker sign at the bottom left of the picture does the same. The slider is how loud. In the same room use headphones, or he hears himself through you and it can howl. An iPhone must not be on silent. Nothing is recorded. Whoever can open this page can listen">?</button></label><input type="range" id="earLoud" min="1" max="20" value="5" style="width:90px;" aria-label="How loud" oninput="earLoudSet(this.value)"><button class="mini" id="earSet" onclick="earSwitch()">Listen in</button></div>
+        <div class="small" id="earNote"></div>
         <div class="setrow"><label for="speechWake">Wake word <button type="button" class="q" aria-label="What is this?" data-h="What he answers to">?</button></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
         <div class="setrow"><label for="speechTake">Control phrase <button type="button" class="q" aria-label="What is this?" data-h="Say it after the wake word to give him control of the base">?</button></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
         <div class="setrow"><label for="speechChat">Chat mode <button type="button" class="q" aria-label="What is this?" data-h="Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes">?</button></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
@@ -1037,6 +1057,8 @@ body.help-open .wrap { display: none; }
 <div id="driveRows"></div>
 <button class="mini" id="memLook" onclick="memLoad()">Look</button>
       <div class="small" id="memSum">Shows which programs take up memory and which of them he doesn't need.</div>
+      <div class="subhead">Switch off</div>
+      <div class="small">A tick switches a program off, to save memory. Without a tick it may run. A change takes a restart of the TX1.</div>
       <div id="memItems"></div>
       <div class="row" id="memDo" style="display:none; margin:8px 0; flex-wrap:wrap;"><button class="mini" id="memBtn" onclick="memApply()">Apply and restart TX1</button><span class="small">Ticked programs are off from then on. Untick one to get it back.</span></div>
       <div id="memRest"></div>
@@ -1178,10 +1200,30 @@ function viewBesideSet(v) {
 function viewFloorRun(on) {
   if (on === viewFloorOn) return;
   viewFloorOn = on;
-  var img = document.getElementById('camFloor'), me = ++viewFloorAt;
-  if (!on) { img.src = CAM_BLANK; return; }
-  if (camFar) camFetch(img, 'front', function() { return me === viewFloorAt; });
-  else img.src = '/video_feed?main=' + Date.now();
+  viewFloorAt++;
+  if (on) camPair(); else { document.getElementById('camFloor').src = CAM_BLANK; if (!document.hidden && !agentStopped) camShow(); }
+}
+// Two streams beside each other don't keep step: while he turns, one picture is ahead of the other. So here both come together, taken at the
+// same moment, and are changed together.
+function camPair() {
+  var me = viewFloorAt, after = 0, cam = document.getElementById('cam'), below = document.getElementById('camFloor');
+  camFarAt++; cam.src = CAM_BLANK;           // the stream for one picture ends
+  function on() { return me === viewFloorAt && viewFloorOn && !agentStopped; }
+  function put(img, url) { var old = img.src; img.src = url; if (old.indexOf('blob:') === 0) setTimeout(function() { URL.revokeObjectURL(old); }, 500); }
+  (function next() {
+    if (!on()) return;
+    if (document.hidden || !camSecond) { setTimeout(next, 500); return; }
+    var top = camSecond;
+    fetch(camFar ? '/_robolink/frame?w=640&cam=' + (top === 'third' ? 'up' : 'back') + '%2Bfront&after=' + after : '/api/camera/pair?top=' + top + '&after=' + after).then(function(r) { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(function(d) {
+      var n = new DataView(d).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(d, 4, n))), at = 4 + n;
+      var urls = head.sizes.map(function(size) { var u = URL.createObjectURL(new Blob([new Uint8Array(d, at, size)], {type: 'image/jpeg'})); at += size; return u; });
+      return Promise.all(urls.map(function(u) { return new Promise(function(ok, no) { var i = new Image(); i.onload = ok; i.onerror = no; i.src = u; }); })).then(function() {
+        after = head.at;
+        if (on() && top === camSecond) { put(cam, urls[0]); put(below, urls[1]); } else urls.forEach(function(u) { URL.revokeObjectURL(u); });
+        setTimeout(next, 10);
+      });
+    }).catch(function() { after = 0; setTimeout(next, 1500); });
+  })();
 }
 function viewTap() { if (viewIs() === 'map') viewSet(camExtra.indexOf(viewCam) >= 0 ? viewCam : ''); }      // the small camera picture in the map
 // Over the whole page: what it shows then, or null. It stays the same when the phone is turned.
@@ -1300,7 +1342,7 @@ function viewShow() {
 var CAM_BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=';
 function camShow() {
   if (viewStream === 'none') { camFarAt++; document.getElementById('cam').src = CAM_BLANK; }       // nobody sees it: the TX1 needn't send it
-  else camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
+  else if (!viewFloorOn) camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
 }
 var marksN = 0;
 function marksShow() { document.getElementById('marksOff').style.display = marksN && marksCam === camSecond ? '' : 'none'; }
@@ -2605,7 +2647,10 @@ function memLoad() {
       tick.type = 'checkbox'; tick.value = i.id; tick.style.cssText = 'flex:none; width:18px; height:18px; margin:2px 0 0;';
       tick.checked = i.want || i.off; tick.disabled = !!i.blocked && !i.off && !i.want;
       tick.onchange = memChanged;
-      head.innerText = i.name + ': ' + (i.off && !i.kb ? 'off' + (i.was ? ', used ' + memSize(i.was) : '') : memSize(i.kb)) + (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
+      var runs = i.kb >= 1024;             // what is left of the desktop can be a helper of less than that
+      head.innerText = i.name + ': ' + (i.off ? runs ? 'switched off, but still running, ' + memSize(i.kb) : 'off now' + (i.was ? ', saves ' + memSize(i.was) : '') : runs ? 'running, ' + memSize(i.kb) : 'not running now') +
+        (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
+      tick.title = 'Ticked: switched off';
       small.className = 'small';
       small.innerText = i.what + ' Without it: ' + i.loses + (i.programs.length ? ' Programs: ' + i.programs.join(', ') + '.' : '') + (i.blocked && !i.off ? ' Can\'t be switched off now: ' + i.blocked : '');
       text.style.cssText = 'min-width:0; overflow-wrap:anywhere;';
@@ -3658,6 +3703,75 @@ function expertLoad() {
 }
 setInterval(expertLoad, 7000);
 
+// ---- Training on the PCs of his owner (pc_train.py)
+var pcSig = '';
+function pcAct(o) {
+  return postJSON('/api/train/pc', o).then(function(r) { pcSig = ''; pcShow(r); return r; }).catch(function() { document.getElementById('pcNote').innerText = 'Not done: he does not answer.'; });
+}
+function pcProgram() {
+  var go = document.getElementById('pcAdd'), note = document.getElementById('pcNote');
+  go.disabled = true;
+  fetch('/api/pc/program', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then(function(r) {
+    if (!r.ok) return r.json().then(function(e) { throw new Error(e.error); });
+    return r.blob().then(function(b) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(b); a.download = 'Twisty trainer.cmd';
+      document.body.appendChild(a); a.click(); a.remove();
+      note.innerText = 'Downloaded. Open the file on this PC. It shows up here when it is ready, after a few minutes.';
+    });
+  }).catch(function(e) { note.innerText = e.message || 'He does not answer.'; }).then(function() { go.disabled = false; });
+}
+function pcLeft(s) { return s == null ? '' : s < 90 ? ', about a minute left' : ', about ' + Math.round(s / 60) + ' minutes left'; }
+function pcButton(text, label, f, bad) {
+  var b = document.createElement('button');
+  b.type = 'button'; b.className = 'mini' + (bad ? ' bad' : ''); b.innerText = text; b.setAttribute('aria-label', label); b.style.marginRight = '6px';
+  b.onclick = f;
+  return b;
+}
+function pcShow(r) {
+  var sig = JSON.stringify(r), box = document.getElementById('pcBox');
+  if (sig === pcSig) return;
+  pcSig = sig;
+  if (r.error) document.getElementById('pcNote').innerText = r.error;
+  document.getElementById('pcMore').style.display = r.pcs.length ? '' : 'none';
+  document.getElementById('pcSelf').checked = r.by_himself;
+  if (document.activeElement !== document.getElementById('pcRest')) document.getElementById('pcRest').value = r.rest_h;
+  var work = r.runs.filter(function(e) { return e.state === 'training'; });
+  sum('pcSum', work.length ? work.length + ' training' : r.pcs.filter(function(p) { return p.on; }).length ? 'on' : r.pcs.length ? 'off' : '');
+  box.innerHTML = '';
+  r.pcs.forEach(function(p) {
+    var has = work.filter(function(e) { return e.pc_name === p.name; })[0];
+    var d = examBox(p.name, '', (p.gpu || 'Processor only') + '. ' + (!p.allowed ? 'Switched off for training.' : !p.on ? 'It is off or away.' : p.note || (has ? 'Training ' + has.name + '.' : 'Ready.')) + (p.old ? ' Its program is older than his: add it again.' : ''));
+    d.appendChild(pcButton(p.allowed ? 'Switch off' : 'Switch on', (p.allowed ? 'Switch off ' : 'Switch on ') + p.name, function() { pcAct({do: 'allow', pc: p.id, on: !p.allowed}); }));
+    d.appendChild(pcButton('Remove', 'Remove ' + p.name, function() { if (confirm('Remove ' + p.name + '? It gets no more lessons. On the PC itself, use \u201cRemove Twisty trainer\u201d in the Start menu.')) pcAct({do: 'forget_pc', pc: p.id}); }, true));
+    box.appendChild(d);
+  });
+  r.runs.forEach(function(e) {
+    var d = examBox(e.name, e.progress != null ? Math.round(100 * e.progress) + '%' : '', ''), s = document.createElement('div');
+    s.className = 'small';
+    s.innerText = e.said + (e.state === 'training' && e.phase && e.phase !== 'training' ? ' It is getting ready.' : pcLeft(e.left).replace(', a', ' A') + (e.left == null ? '' : '.')) + (e.trouble ? ' ' + e.trouble : '');
+    d.appendChild(s);
+    if (e.state === 'paused') d.appendChild(pcButton('Continue', 'Go on training ' + e.name, function() { pcAct({do: 'resume', id: e.id}); }));
+    else if (e.state === 'waiting' || e.state === 'training') d.appendChild(pcButton('Pause', 'Pause training ' + e.name, function() { pcAct({do: 'pause', id: e.id}); }));
+    d.appendChild(pcButton('Stop', 'Stop training ' + e.name, function() { if (confirm('Stop this training? His old weights stay.')) pcAct({do: 'stop', id: e.id}); }, true));
+    box.appendChild(d);
+  });
+  if (!r.pcs.length) return;
+  if (r.past.length) box.appendChild(examBox('Last: ' + r.past[0].name, '', r.past[0].said));
+  if (r.counting) { box.appendChild(examBox('His skills', '', 'He is counting his lessons...')); return; }
+  r.skills.forEach(function(e) {
+    if (e.busy) return;
+    var d = examBox(e.name, '', e.ready ? e.lessons + ' lessons' + (e.pictures ? ', and ' + e.pictures + ' with pictures that stay with him' : '') + '.' : e.why);
+    if (e.ready) d.appendChild(pcButton('Train', 'Train ' + e.name + ' on a PC', function() { pcAct({do: 'train', id: e.id}); }));
+    box.appendChild(d);
+  });
+}
+function pcLoad() {
+  if (agentStopped || !trainingShown() || !document.getElementById('pcPanel').open) return;
+  postJSON('/api/train/pc', {do: 'state'}).then(pcShow).catch(function() {});
+}
+setInterval(pcLoad, 5000);
+
 // ---- Which way of training works best (methods.py)
 var methodSig = '';
 function methodAct(o) {
@@ -3713,10 +3827,62 @@ function drivesLoad() {
     document.getElementById('drivesTestRow').style.display = res.test ? '' : 'none';
     document.getElementById('drivesGoals').innerText = res.goals || 'Not tested yet.';
     sum('driveSkillSum', res.learned ? '' : 'not trained yet');
+    shortTake(res);
     if (!res.drives || drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
     drivesSig = res.version;
     drivesDraw(res.drives);
   }).catch(function() {});
+}
+var bagsSoon = 0;
+function bagsLoad() {
+  var p = document.getElementById('bagsPanel');
+  if (!p.open || agentStopped) return;
+  fetch('/api/bags').then(function(r) { return r.json(); }).then(function(res) {
+    var box = document.getElementById('bags');
+    box.innerText = res.note || (res.bags.length ? '' : 'Nothing yet. It begins with his next drive.');
+    res.bags.forEach(function(b) {
+      var row = document.createElement('div'), a = document.createElement('a'), t = b.id;
+      row.style.margin = '6px 0';
+      row.appendChild(document.createTextNode(t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8) + ' ' + t.slice(9, 11) + ':' + t.slice(11, 13) + ':' + t.slice(13, 15) + ', ' + (b.now ? 'recording now' : (b.seconds ? Math.round(b.seconds) + ' s, ' : 'cut short, ') + b.mb + ' MB') + (b.lost ? ', ' + b.lost + ' readings lost' : '') + ' '));
+      if (!b.now) { a.href = '/api/bags/file?id=' + encodeURIComponent(b.id); a.download = ''; a.innerText = 'Download'; a.style.color = '#8ab4f8'; row.appendChild(a); }
+      var s = res.small && res.small.id === b.id ? res.small : null;
+      if (s && s.parts.length && !s.busy) s.parts.forEach(function(p, i) {
+        var l = document.createElement('a'), d = document.createElement('div');
+        l.href = '/api/bags/file?id=' + encodeURIComponent(p.file); l.download = ''; l.style.color = '#8ab4f8';
+        l.innerText = 'Small copy, part ' + (i + 1) + ' of ' + s.parts.length + ' (' + p.mb + ' MB)'; d.style.margin = '8px 0 8px 12px'; d.appendChild(l); row.appendChild(d);
+      });
+      else if (s && s.busy) row.appendChild(document.createTextNode(' Making a small copy: ' + Math.round(100 * s.share) + '%'));
+      else if (!b.now) {
+        var make = document.createElement('button'); make.className = 'mini'; make.innerText = 'Small copy'; make.style.marginLeft = '8px';
+        make.onclick = function() { make.disabled = true; postJSON('/api/bags/small', {id: b.id}).then(function(r) { if (!r.ok) alert(r.error); bagsLoad(); }).catch(function(e) { alert('Could not reach the robot: ' + e); make.disabled = false; }); };
+        row.appendChild(make);
+        if (s && s.error) row.appendChild(document.createTextNode(' ' + s.error));
+      }
+      box.appendChild(row);
+    });
+    if (res.small && res.small.busy) { clearTimeout(bagsSoon); bagsSoon = setTimeout(bagsLoad, 2000); }
+  }).catch(function() {});
+}
+// The shortest drive that is kept, and those from before that are shorter.
+var shortIds = [], shortN = 0;
+function shortTake(res) {
+  var box = document.getElementById('shortest'), n;
+  if (res.shortest === undefined) return;
+  if (document.activeElement !== box) box.value = res.shortest;
+  shortIds = res.short; shortN = n = res.short_drives;
+  document.getElementById('shortRow').style.display = n ? '' : 'none';
+  sum('shortSay', n ? n + (n === 1 ? ' saved drive is' : ' saved drives are') + ' shorter than that. He doesn\u2019t train on ' + (n === 1 ? 'it.' : 'them.') : '');
+}
+function shortestSet() {
+  var box = document.getElementById('shortest'), v = parseFloat(box.value);
+  box.blur();
+  if (isNaN(v)) { drivesLoad(); return; }
+  drivePost({action: 'shortest', seconds: v});
+}
+function shortDelete() {
+  var ids = shortIds.slice();
+  if (ids.length && confirm('Delete ' + (shortN === 1 ? 'the saved drive that is' : 'the ' + shortN + ' saved drives that are') + ', with all parts, shorter than ' + document.getElementById('shortest').value
+    + ' s from his SSD? The lessons made from them go too. Drives you labelled and drives he is tested on stay. This cannot be undone.')) drivePost({action: 'delete_short', ids: ids});
 }
 function drivePost(o) {
   postJSON('/api/drives', o).then(function(res) {
@@ -3828,7 +3994,7 @@ function drivesDraw(drives) {
   });
   drivesAll = order;
   ['new', 'done'].forEach(function(l) { document.getElementById(l === 'new' ? 'drivesClear' : 'drivesDoneClear').style.display = order.some(function(d) { return d.list === l; }) ? '' : 'none'; });
-  drivesNew = order.filter(function(d) { return d.list === 'new' && d.parts.some(function(p) { return p.frames.length; }); });
+  drivesNew = order.filter(function(d) { return d.list === 'new' && d.parts.some(function(p) { return p.frames.length && !p.short; }); });
   document.getElementById('drivesAll').style.display = drivesNew.length > 1 ? '' : 'none';
   drivesQueued = order.filter(function(d) { return d.list === 'queue'; });
   queueSig = '';
@@ -3961,6 +4127,8 @@ function driveRow(d) {
   var state = count.training ? 'training now' : count.queued || count['new'] ? '' : !count.trained ? 'kept for testing him' : count.test ? count.test + (count.test === 1 ? ' part' : ' parts') + ' kept for testing him' : '';
   var about = (d.whole ? '' : 'Part ' + d.number + ', ') + driveWhen(d) + ' \u00b7 ' + driveTime(seconds) + (many ? ' in ' + d.parts.length + ' parts' : '') + (by.length ? ' \u00b7 ' + by.join(', ') : '')
     + (state ? ' \u00b7 ' + state : '') + '\n' + moves.join(', ') + (moves.length ? '\nSpeed setting ' + dial + ' of 14' + (reply ? ' \u00b7 wheelbase said ' + reply : '') : '') + (frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
+  var brief = d.parts.filter(function(p) { return p.short; }).length;
+  if (d.whole) about += '\nHe was told to move for ' + driveTime(d.parts[0].whole || 0) + (many || d.parts[0].whole > seconds ? ' in all parts together' : '') + '.' + (brief ? ' That is less than the shortest drive, so he doesn\u2019t train on it.' : '');
   if (has.length) about += '\nRecorded with: ' + has.join(', ') + '.';
   if (frames.length) about += '\n' + (unknown ? 'Where he got to was not recorded. He works it out from the pictures when he trains, which doesn\u2019t always succeed.' : knows ? knows + (knows === 1 ? ' moment' : ' moments') + ' to learn from.' : 'No moment to learn from: it is not known where he got to, or the drive is too short.');
   info.innerText = about;
@@ -3972,8 +4140,8 @@ function driveRow(d) {
     bar.appendChild(b);
     return b;
   };
-  if (d.whole && d.list === 'new' && frames.length) button('Queue for training', 'good', function() { driveAct('queue', d); });
-  if (d.whole && d.list === 'done' && count.trained && frames.length) button('Train on more of it', 'good', function() { driveAct('queue', d); });
+  if (d.whole && d.list === 'new' && frames.length && brief < d.parts.length) button('Queue for training', 'good', function() { driveAct('queue', d); });
+  if (d.whole && d.list === 'done' && count.trained && frames.length && brief < d.parts.length) button('Train on more of it', 'good', function() { driveAct('queue', d); });
   if (!count.training) button(d.list === 'queue' ? 'Delete recording' : 'Delete', 'bad', function() { driveAct('delete', d); });
   info.appendChild(bar);
   var came = d.parts.map(function(p) { return p.result || ''; }).filter(function(r, i, all) { return r && all.indexOf(r) === i; });
@@ -5100,7 +5268,7 @@ function renderRobot(s) {
   brakeLamp(off ? null : s.brake);
   brakeFast = !off && !!s.fresh && !!(st.xbox || st.joy || st.x || st.y);
   if (off) return;
-  var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? (s.agent_paused ? 'you have control' : 'agent in control')
+  var txt = !s.fresh ? 'not connected' : st.estop ? 'E-STOP' : st.autonomy ? (s.agent_paused ? 'you have control' : s.step ? 'drives himself' : 'page has control')
     : st.source === 'xbox' ? 'Xbox in control' : st.source === 'joy' ? 'joystick in control' : 'idle';
   pill.innerText = txt;
   pill.className = 'pill ' + (s.fresh && !st.estop ? 'ok' : 'warn');
@@ -5794,7 +5962,12 @@ function earShow(say) {
   document.getElementById('earSet').innerText = ear ? 'Stop listening' : 'Listen in';
 }
 function earSwitch() {
-  if (ear) { var old = ear; ear = null; old.quit.abort(); old.ctx.close(); earShow(); return; }
+  if (ear) {
+    var old = ear;
+    ear = null; old.quit.abort(); clearInterval(old.watch);
+    if (old.line) { old.line.onmessage = old.line.onclose = null; old.line.close(); }
+    old.ctx.close(); earShow(); earNote(); return;
+  }
   var Ctx = window.AudioContext || window.webkitAudioContext, ctx;
   if (!Ctx) { alert('This browser can\u2019t play it.'); return; }
   try { ctx = new Ctx({sampleRate: EAR_HZ}); } catch (e) { ctx = new Ctx(); }
@@ -5803,12 +5976,42 @@ function earSwitch() {
   gain.gain.value = +document.getElementById('earLoud').value;
   limit.threshold.value = -12; limit.knee.value = 6; limit.ratio.value = 20; limit.attack.value = 0.003; limit.release.value = 0.2;
   gain.connect(limit); limit.connect(ctx.destination);
-  ear = {ctx: ctx, gain: gain, next: 0, lead: 0.2, after: '', quit: new AbortController()};
+  // lead: seconds of sound kept in hand against gaps. It grows when it ran dry, and slowly shrinks again. usual: what really is in hand.
+  // slack: so much more may be in hand before the oldest is left out
+  ear = {ctx: ctx, gain: gain, next: 0, lead: camFar ? 0.7 : 0.35, usual: 0, slack: camFar ? 1.2 : 0.5, held: null, last: 0, gaps: 0, after: '', quit: new AbortController(), line: null, heard: Date.now()};
   ctx.resume();
   earShow('Connecting...');
-  earMore(ear);
+  if (camFar || !window.WebSocket) earAsk(ear); else earLine(ear);
+  ear.watch = setInterval(earNote, 1000);
 }
-function earMore(me) {
+function earNote() {
+  var n = document.getElementById('earNote');
+  n.innerText = ear && ear.next ? 'About ' + (ear.usual + 0.3).toFixed(1) + ' s late, ' + ear.gaps + (ear.gaps === 1 ? ' gap' : ' gaps') + ' so far' : '';
+}
+// At home: a line of its own, beside the few connections that the cameras and the other requests share.
+function earLine(me) {
+  var ws, over = false;
+  function lost() {
+    if (over) return;
+    over = true; clearInterval(dead); ws.onmessage = ws.onclose = null; me.line = null;
+    try { ws.close(); } catch (e) {}
+    if (ear !== me) return;
+    if (!me.lined) { earAsk(me); return; }      // it can't be had here: then with requests
+    earShow('No answer from him. Trying again.');
+    setTimeout(function() { if (ear === me) earLine(me); }, 1000);
+  }
+  try { ws = new WebSocket(location.protocol.replace('http', 'ws') + '//' + location.host + '/api/ears/line'); } catch (e) { earAsk(me); return; }
+  me.line = ws; me.heard = Date.now(); ws.binaryType = 'arraybuffer';
+  var dead = setInterval(function() { if (ear !== me) clearInterval(dead); else if (agentStopped) earSwitch(); else if (Date.now() - me.heard > 4000) lost(); }, 500);
+  ws.onclose = lost;
+  ws.onmessage = function(e) {
+    if (ear !== me) return;
+    me.lined = true; me.heard = Date.now();
+    if (typeof e.data === 'string') { try { earShow(JSON.parse(e.data).error); } catch (x) {} return; }
+    earPlay(me, new Uint8Array(e.data));
+  };
+}
+function earAsk(me) {
   if (ear !== me) return;
   if (agentStopped) { earSwitch(); return; }
   var late = setTimeout(function() { if (ear === me) earShow('No answer from him. Trying again.'); }, 5000);
@@ -5821,14 +6024,13 @@ function earMore(me) {
       if (ear !== me) return;
       me.after = r.headers.get('X-Next');
       earPlay(me, new Uint8Array(a));
-      earShow(me.ctx.state === 'running' ? '' : 'Tap the speaker sign twice to hear him.');
-      earMore(me);
+      earAsk(me);
     });
   }).catch(function(e) {
     if (ear !== me) return;
     if (e.after != null) me.after = e.after;
     earShow(e.say || 'No answer from him. Trying again.');
-    setTimeout(function() { earMore(me); }, 1000);
+    setTimeout(function() { earAsk(me); }, 1000);
   }).then(function() { clearTimeout(late); });
 }
 function earPlay(me, mu) {
@@ -5836,17 +6038,51 @@ function earPlay(me, mu) {
     earMu = new Float32Array(256);
     for (var i = 0; i < 256; i++) { var v = ~i & 255, x = (((v & 15) << 3) + 132 << (v >> 4 & 7)) - 132; earMu[i] = (v & 128 ? -x : x) / 32768; }
   }
-  if (mu.length > EAR_HZ * 1.5) mu = mu.subarray(mu.length - EAR_HZ);      // the connection was held up: what is old is left out
-  var now = me.ctx.currentTime, ahead = me.next - now;
-  if (ahead > 1.5) return;
-  if (ahead < 0) {              // it ran dry: keep more in hand
-    if (me.next) me.lead = Math.min(1, me.lead + 0.1);
-    me.next = now + me.lead;
+  earShow(me.ctx.state === 'running' ? '' : 'Tap the speaker sign twice to hear him.');
+  if (me.ctx.state !== 'running') return;         // nothing is kept for later: it would come late
+  var ahead = me.next - me.ctx.currentTime, d = mu.length / EAR_HZ;
+  if (me.held) { me.held.push(mu); return; }
+  if (ahead < 0) {              // it ran dry. What was held up comes in a bunch: wait a moment for all of it, then go on with the newest
+    me.held = [mu];
+    setTimeout(function() { if (ear === me) earResume(me); }, 40);
+    return;
   }
-  var buf = me.ctx.createBuffer(1, mu.length, EAR_HZ), out = buf.getChannelData(0), src = me.ctx.createBufferSource();
-  for (var k = 0; k < mu.length; k++) out[k] = earMu[mu[k]];
+  me.lead = Math.max(camFar ? 0.4 : 0.25, me.lead - 0.003 * d);
+  // Too much in hand: the oldest of what comes is left out, while what is in hand plays on, until it is live again
+  if (ahead > me.lead + me.slack) me.skip = true;
+  if (me.skip) {
+    var cut = Math.min(mu.length, Math.round((ahead - me.lead) * EAR_HZ));
+    if (cut > 0) { mu = mu.subarray(cut); ahead = Math.min(ahead, me.lead); }
+    if (!mu.length) return;
+    me.skip = false; me.usual = ahead;
+  }
+  me.usual += (ahead - me.usual) * 0.1;
+  earPut(me, mu);
+}
+function earResume(me) {
+  var size = 0, all, at = 0;
+  me.held.forEach(function(m) { size += m.length; });
+  all = new Uint8Array(size);
+  me.held.forEach(function(m) { all.set(m, at); at += m.length; });
+  me.held = null;
+  if (me.next) { me.gaps++; me.lead = Math.min(camFar ? 2 : 1, me.lead + 0.15); }
+  var most = Math.round((me.lead + me.slack / 2) * EAR_HZ);
+  if (size > most) all = all.subarray(size - most);
+  me.next = me.ctx.currentTime + Math.max(0.03, me.lead - all.length / EAR_HZ);
+  me.usual = me.lead; me.skip = false;
+  earPut(me, all);
+}
+function earPut(me, mu) {
+  // A little is made up by playing slightly faster or slower. Nobody hears that, and his clock and the phone's never run quite alike
+  var speed = 1 + Math.max(-0.02, Math.min(0.05, (me.usual - me.lead) * 0.15)), n = Math.round(mu.length / speed);
+  var buf = me.ctx.createBuffer(1, n, EAR_HZ), out = buf.getChannelData(0), src = me.ctx.createBufferSource();
+  for (var k = 0; k < n; k++) {
+    var at = (k + 1) * mu.length / n - 1, lo = Math.floor(at), part = at - lo, a = lo < 0 ? me.last : earMu[mu[lo]];
+    out[k] = part ? a + (earMu[mu[lo + 1]] - a) * part : a;
+  }
+  me.last = earMu[mu[mu.length - 1]];
   src.buffer = buf; src.connect(me.gain); src.start(me.next);
-  me.next += mu.length / EAR_HZ;
+  me.next += n / EAR_HZ;
 }
 // The log of what he heard, see voice_log.py
 var heard = null, heardSig = '';
@@ -5881,6 +6117,7 @@ function heardDraw() {
     if (heard.not_his.indexOf(r.result) >= 0) row.style.opacity = '.65';
     line(at.toLocaleTimeString() + '  \u201c' + r.heard + '\u201d');
     if (r.said) line('Understood: \u201c' + r.said + '\u201d', true);
+    if (r.since !== undefined) line(r.since <= 0 ? 'Heard while he spoke himself' : 'Heard ' + r.since.toFixed(1) + ' s after he spoke', true);
     if (r.reply) line('He said: \u201c' + r.reply + '\u201d' + (r.took >= 1 ? ' after ' + Math.round(r.took) + ' s' : ''), true);
     else if (r.result === 'sent') line(r.took !== undefined ? 'Passed on, he said nothing to it' : now - r.time < 300 ? 'Working on it...' : 'Passed on, no answer was noted', true);
     if (r.result !== 'sent' && (!r.reply || r.result === 'early')) { var w = heard.words[r.result] || r.result; line(w.charAt(0).toUpperCase() + w.slice(1) + (r.error ? ': ' + r.error : ''), true); }
@@ -6483,6 +6720,7 @@ function mapMapsTake(s) {
   mapOptions(pick, s.maps, 0);
   if (document.activeElement !== pick) pick.value = s.id;
   document.getElementById('mapMapping').checked = s.mapping;
+  mapComingShow(s);
   about.innerText = s.lost ? 'He doesn\u2019t know yet where he is on it' : s.unsure ? 'He checks whether he is still where it says' : !s.views ? 'Nothing on it yet. Drive him around' :
     s.views + (s.views === 1 ? ' view' : ' views') + ' (' + (s.views - (s.back_views || 0)) + ' ahead, ' + (s.back_views || 0) + ' back camera' + (s.unplaced ? ', ' + s.unplaced + ' not shown, because he ' + (s.back_known === false ? 'still has to learn from a full turn how his back camera sits' : 'can\u2019t tell yet where they belong') : '') + ')' + (s.misfit != null ? ', they fit together to ' + (s.misfit / 0.0254).toFixed(1) + ' inches' : '') + '.' + (mapState.back_words || s.back_words ? ' His back camera: ' + (mapState.back_words || s.back_words) : '') + ' His place: within ' + (mapState.err / 0.0254).toFixed(0) + ' inches';
   sum('mapMapsSum', mapTitle(mapNow()));
@@ -6760,6 +6998,34 @@ function mapOpen(id) {
   mapSel = null; simShown = null; simTrail = [];
   mapPost({action: 'map', do: 'open', id: id});
 }
+function mapSend(input) {
+  var f = input.files[0], x = new XMLHttpRequest(), note = document.getElementById('mapComing');
+  input.value = '';
+  if (!f) return;
+  x.open('POST', '/api/map/raw?name=' + encodeURIComponent(f.name));
+  x.setRequestHeader('X-Map', '1');
+  x.upload.onprogress = function(e) { note.innerText = 'Sending the map' + (e.total ? ', ' + Math.round(100 * e.loaded / e.total) + '%' : ''); };
+  x.onload = function() {
+    var r = {};
+    try { r = JSON.parse(x.responseText); } catch (e) { r.error = 'He gave no answer.'; }
+    mapSending = false;
+    note.innerText = r.ok ? 'He reads the map' : 'That did not work: ' + (r.error || 'no reason known');
+  };
+  x.onerror = function() { mapSending = false; note.innerText = 'The connection broke off.'; };
+  mapSending = true;
+  x.send(f);
+}
+var mapSending = false, mapCame = '';
+function mapComingShow(s) {
+  var c = s.coming;
+  var now = c ? JSON.stringify(c) : '';
+  var uses = c && c.done && !c.error && c.id === s.id, sig = now + uses + s.lost;
+  if (mapSending || sig === mapCame) return;
+  if (uses && document.activeElement === document.getElementById('mapPickMap')) document.getElementById('mapPickMap').blur();      // or it goes on showing the old one
+  mapCame = sig;
+  document.getElementById('mapComing').innerText = !c ? '' : c.error ? 'That did not work: ' + c.error : uses ? 'Done: he uses \u201c' + (c.name || 'the new map') + '\u201d now. ' + (s.lost ? 'Next he has to find his place on it: turn him slowly on the spot, or drive him a little.' : 'He knows where he is on it.') : c.done ? '' :
+    c.opens ? 'All photos are read. He switches to the new map, that can take a minute' : c.of && c.n === c.of ? 'All ' + c.of + ' photos are read. He saves the map' : 'He reads the map: photo ' + c.n + ' of ' + (c.of || '?');
+}
 function mapNew() {
   var name = prompt('Name of the new map, for example Garage');
   if (name === null) return;
@@ -6844,12 +7110,19 @@ function senseDraw(name, how, cam, model, kind, alpha, size, texture) {
   gl.useProgram(simGl.main);
   ['pos', 'nor', 'col', 'uv'].forEach(function(k) { gl.enableVertexAttribArray(simGl.at[k]); });
 }
-function senseImage(name, url, done) {
+// all: pictures that belong together, {n: how many are still to come, put: []}: they change at once
+function senseImage(name, url, done, all) {
   var o = simGl.sense, img = new Image(), here = simGl;
   if (o.asked[name]) return;
   o.asked[name] = true;
-  img.onerror = function() { o.asked[name] = false; if (name !== 'floor') { delete o.tex[name]; } };
-  img.onload = function() {
+  function come(put) {
+    if (!all) { put(); return; }
+    all.put.push(put);
+    if (--all.n < 1) all.put.forEach(function(f) { f(); });
+  }
+  if (all) all.n++;
+  img.onerror = function() { come(function() { o.asked[name] = false; if (name !== 'floor') { delete o.tex[name]; } }); };
+  img.onload = function() { come(function() {
     o.asked[name] = false;
     if (simGl !== here) return;
     var gl = here.gl;
@@ -6859,7 +7132,7 @@ function senseImage(name, url, done) {
     [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(function(q) { gl.texParameteri(gl.TEXTURE_2D, q[0], q[1]); });
     gl.bindTexture(gl.TEXTURE_2D, here.words);
     done(img); simDrawn = '';
-  };
+  }); };
   img.src = url;
 }
 // The pyramid from a camera to where its picture hangs, for the size of that picture.
@@ -6901,7 +7174,7 @@ function senseUpdate(st) {
   if (!simGl.sense) simGl.sense = senseStart();
   var o = simGl.sense, now = Date.now(), s = st.stitch;
   if (!s) return;
-  var r = s.relief, grow = !r ? '' : r.note || (r.todo ? 'Working out what stands where in ' + r.todo + (r.todo === 1 ? ' new photo.' : ' new photos.') : '');
+  var r = s.relief, grow = !r ? '' : r.note || (r.todo ? 'Working out what stands where in ' + r.todo + (r.todo === 1 ? ' new photo.' : ' new photos.') : r.busy ? 'Redrawing the walls from ' + r.busy + ' photos. This takes some minutes.' : '');
   if (document.getElementById('mapGrow').innerText !== grow) document.getElementById('mapGrow').innerText = grow;
   if (mapLayer('floor') && s.floor && o.v.floor !== s.floor.v && now - (o.v.floorAt || 0) > 700) {
     var f = s.floor;
@@ -6938,9 +7211,10 @@ function senseUpdate(st) {
   }
   if (mapLayer('cone') && now - (o.v.eyeAt || 0) > 400) {
     o.v.eyeAt = now;
-    if (st.eyes && st.eyes.front) senseImage('front', '/api/map/eye?front&t=' + now, function(img) { senseCone(st.size, false, img); }); else delete o.tex.front;
-    if (st.eyes && st.eyes.back) senseImage('back', '/api/map/eye?back&t=' + now, function(img) { senseCone(st.size, true, img); }); else delete o.tex.back;
-    if (st.eyes && st.eyes.up) senseImage('up', '/api/map/eye?face&t=' + now, function(img) { senseCone(st.size, false, img, st.eyes.up); }); else delete o.tex.up;
+    var all = {n: 0, put: []};
+    if (st.eyes && st.eyes.front) senseImage('front', '/api/map/eye?front&t=' + now, function(img) { senseCone(st.size, false, img); }, all); else delete o.tex.front;
+    if (st.eyes && st.eyes.back) senseImage('back', '/api/map/eye?back&t=' + now, function(img) { senseCone(st.size, true, img); }, all); else delete o.tex.back;
+    if (st.eyes && st.eyes.up) senseImage('up', '/api/map/eye?face&t=' + now, function(img) { senseCone(st.size, false, img, st.eyes.up); }, all); else delete o.tex.up;
   }
 }
 function mapRows(st) {
@@ -7180,6 +7454,7 @@ function simEyesPlace(list, w, h, m, ratio) {
   var box = document.getElementById('simEyes'), sig = [list.join(), w, h, m, ratio].join();
   if (box.getAttribute('data-sig') === sig) return;
   box.setAttribute('data-sig', sig); box.innerHTML = '';
+  box.parentNode.style.setProperty('--eyes', (list.length ? (w + m) / ratio : 0) + 'px');      // what is beside them ends there
   list.forEach(function(k, n) {
     var b = document.createElement('button'), t = document.createElement('span');
     b.type = 'button'; b.title = 'What this camera should see by his map'; t.innerText = EYE_NAMES[k];

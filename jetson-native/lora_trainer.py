@@ -10,7 +10,8 @@ b5488-compatible LoRA GGUF.
 
 llama-server b5488 loads LoRA files only at startup (POST /lora-adapters can
 only change the scale of adapters that were loaded with --lora), so after a
-new adapter is written this module restarts llama-server using the launch
+new adapter is written llama-server loads it while it runs (lora_cache.py), or
+this module restarts llama-server using the launch
 script that start_agent.sh records in <weights>/llama_launch.sh.
 
 Python 3.6 compatible. Stdlib only.
@@ -33,6 +34,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import motion_priority
+import lora_cache
 import weight_index
 
 INDEX_ROOT = weight_index.INDEX_ROOT
@@ -537,19 +539,50 @@ def train_max_tokens(index_id):
     n = _env_int("AGENT_TRAIN_MAX_TOKENS", 192)
     if index_id == "driving":
         n = max(n, 384)             # several pictures, and what the other sensors say
-    long_one = index_id == "router" or "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or [])
-    return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 256)) if long_one else n
+    if index_id == "router":
+        return max(n, _env_int("AGENT_ROUTER_TRAIN_MAX_TOKENS", 384))      # most of it is the list, which the trainer works out once
+    return max(n, 256) if "camera" in ((weight_index.get_index(index_id) or {}).get("tools") or []) else n
+
+
+ROUTER_ROOM = 90        # tokens for the question and its answer, after the list of skills
+
+
+def _skill_lists(size, max_tokens):
+    """The lists of skills that the lessons of the router begin with, each as [index ids]. Normally there is one, the same as
+    in the chat, so the trainer works it out once for many lessons. The list grows with every new index. When it doesn't fit any
+    more, there are several that overlap, and every skill is in at least one."""
+    import agent_router
+    catalog = agent_router.catalog_lines()
+    room = max_tokens - ROUTER_ROOM - size(agent_router.router_training_prefix("", ""))
+    if size("\n".join(line for _i, line in catalog)) <= room:
+        return [[i for i, _l in catalog]], dict(catalog)
+    lines = dict((i, line[:160]) for i, line in catalog)
+    ids, costs = [i for i, _l in catalog], dict((i, size(line + "\n")) for i, line in lines.items())
+    random.Random(1).shuffle(ids)
+    lists, at = [], 0
+    while at < len(ids):
+        chosen, left, k = [], room, 0
+        while k < len(ids) and (not chosen or costs[ids[(at + k) % len(ids)]] <= left):
+            chosen.append(ids[(at + k) % len(ids)])
+            left -= costs[chosen[-1]]
+            k += 1
+        lists.append([i for i, _l in catalog if i in chosen])
+        at += max(1, k // 2)            # half of them are in the next list too, among others
+    return lists, lines
 
 
 def build_router_samples(pairs, base_url=None, max_tokens=256):
-    """Samples that end in the routing answer.
-
-    The list of skills grows with every new index and soon does not fit. Each sample then lists the
-    right skill and as many others as fit, a different choice each time, in the usual order."""
+    """Samples that end in the name of the right skill. The rest of the answer is the same for every skill or follows from it:
+    with it in the lesson, nearly all of the loss would be about what he knows anyway."""
     import agent_router
-    catalog = agent_router.catalog_lines()
-    size = lambda text: len(tokenize(text, base_url))
-    costs, samples = {}, []
+    sizes = {}
+
+    def size(text):
+        if text not in sizes:
+            sizes[text] = len(tokenize(text, base_url))
+        return sizes[text]
+    lists, lines = _skill_lists(size, max_tokens)
+    samples = []
     for p in pairs:
         target = p.get("target_index")
         if not target:
@@ -557,30 +590,13 @@ def build_router_samples(pairs, base_url=None, max_tokens=256):
                 target = json.loads(p["reply"]).get("index")
             except (ValueError, AttributeError):
                 target = None
-        lines = dict(catalog)
         if target not in lines:
             continue                    # that index is gone
         prompt = " ".join(p["prompt"].split())[:240]
-        end = " " + p["reply"].strip() + "<end_of_utterance>"
-        if len(lines[target]) > 160:
-            lines[target] = lines[target][:160]
-        others = [iid for iid, _line in catalog if iid != target]
-        random.Random(prompt).shuffle(others)
-        room = max_tokens - size(agent_router.router_training_prefix(prompt, lines[target]) + end)
-        chosen = [target]
-        for iid in others:
-            if iid not in costs:
-                costs[iid] = size(lines[iid] + "\n")
-            if costs[iid] <= room:
-                chosen.append(iid)
-                room -= costs[iid]
-        while True:
-            listed = "\n".join(lines[iid] for iid, _line in catalog if iid in chosen)
-            pre = agent_router.router_training_prefix(prompt, listed)
-            pt, ft = tokenize(pre, base_url), tokenize(pre + end, base_url)
-            if len(ft) <= max_tokens or len(chosen) == 1:
-                break
-            chosen.pop()
+        before, name = ' {"index": "', target + '"'
+        listed = "\n".join(lines[i] for i in random.Random(prompt).choice([x for x in lists if target in x]))
+        pre = agent_router.router_training_prefix(prompt, listed)
+        pt, ft = tokenize(pre + before, base_url), tokenize(pre + before + name, base_url)
         if len(ft) > max_tokens:
             continue
         loss_from = 0
@@ -1542,8 +1558,8 @@ def ensure_lora_loaded(path, weights_changed=None):
 
     Skips restarting llama-server when the adapter is already loaded AND its
     weights on disk have not changed. When a new adapter is created or its
-    weights on disk were updated, restarts llama-server (b5488 has no hot
-    reload-from-disk endpoint).
+    weights on disk were updated, llama-server loads the file while it runs
+    (setup_fast_weights.sh). One without that command is restarted.
     """
     real = os.path.realpath(path) if path else ""
     try:
@@ -1556,7 +1572,12 @@ def ensure_lora_loaded(path, weights_changed=None):
             return {"ok": True, "restarted": False, "detail": "adapter already loaded; weights unchanged"}
         if weights_changed is None and mtime is not None and _LOADED_LORA_MTIME.get(real) == mtime:
             return {"ok": True, "restarted": False, "detail": "adapter already loaded with current mtime"}
-    res = restart_llama_server()
+    if real and lora_cache.bring(path, fresh=True):
+        res = {"ok": True, "restarted": False, "detail": "new weights loaded while he went on"}
+    elif real and lora_cache.refused(path):      # a restart would only leave him without a model
+        return {"ok": False, "restarted": False, "detail": "llama-server could not load the new weights; he goes on with the ones he had"}
+    else:
+        res = restart_llama_server()
     if res.get("ok") and real and mtime is not None:
         _LOADED_LORA_MTIME[real] = mtime
     return res
@@ -1736,7 +1757,7 @@ def evaluate(index_id, samples, adapter, job=None):
     return out
 
 
-MEASURE_AT_ONCE = 4             # after so many he says how far he is, and a movement of his costs no more than these
+MEASURE_AT_ONCE = 8             # after so many he says how far he is, and a movement of his costs no more than these
 _MEASURE_LOCK = threading.Lock()
 
 
@@ -1873,11 +1894,11 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     elif "web_learn" in (reason or "").lower():
         pairs = mix_replay_pairs(index_id, pairs)
     import experts
-    learning = not trial and experts.still_learning(index_id)
+    learning = not trial and experts.still_learning(index_id) and index_id != "router"       # a router that chooses worse is never kept
     aside = []
     if not trial:
         pairs = experts.without_aside(index_id, pairs)
-        if _trainer_supports_flag(binary, "--aside") and not learning:      # with these it may refuse to give any weights
+        if _trainer_supports_flag(binary, "--aside") and not learning and index_id != "router":     # with these it may refuse to give any weights. The router is tested after it, choice by choice
             aside = embed_pictures(experts.aside(index_id), job)
     pairs = mend_pictures(embed_pictures(pairs, job), job)
     aside = mend_pictures(aside, job)
@@ -1940,6 +1961,9 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
         usual, eff_accum = eff_accum, min(method["accum"], max(1, len(samples)))
         hp["steps"] = trial["steps"] if trial else methods.steps_for(dict(method, accum=eff_accum), hp["steps"], usual, len(samples))
         hp["lr"] = method["lr"]
+    if index_id == "router" and not (trial or hparams):
+        hp["steps"] = int(math.ceil(experts.ROUTER_PASSES * len(samples) / float(eff_accum)))
+        hp["lr"] = experts.ROUTER_LR
     if not trial:
         hp["lr"] *= experts.pace(index_id)
         if not init:
@@ -2147,7 +2171,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     if stop_requested(job):
         return _canceled_result(index_id)
     if job:
-        update_job(job, message="Hot-swapping weights: reloading llama-server with the new LoRA...")
+        update_job(job, message="Loading the new weights...")
     reload_info = ensure_lora_loaded(dest)
     loaded = any(weight_index._same_path(p, dest) for p in _loaded_paths())
     result = {
@@ -2273,7 +2297,27 @@ _SCHED_CV = threading.Condition(TRAIN_LOCK)
 
 def self_started(j):
     """Whether he began this training himself, to use idle time. Everything the operator queued comes first."""
-    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental") or j.get("kind") in ("exam", "method_trial", "drive_contest") and j.get("source") == "idle" or _is_idle_job(j))
+    return isinstance(j, dict) and (j.get("kind") in ("router_train", "auto_incremental", "pc_test") or j.get("kind") in ("exam", "method_trial", "drive_contest") and j.get("source") == "idle" or _is_idle_job(j))
+
+
+RESERVED = [lambda: ""]         # pc_train.py: why he leaves training to the PCs of his owner now, or ""
+DRIVES = [lambda: ""]           # the same for the drives that a person queued: a PC takes them, or he does
+
+
+def left_to_pcs(j):
+    """Why this job waits although nothing else does, or "". What a person asked for never does, nor the test of what a PC trained."""
+    if j.get("kind") == "drive_learn":
+        return DRIVES[0]()
+    return RESERVED[0]() if self_started(j) and j.get("kind") not in ("pc_test", "exam") else ""
+
+
+def yield_to_pcs():
+    """A PC came on: what he trains by himself stops here, and waits."""
+    with _SCHED_CV:
+        job = _RUNNING_JOB[0]
+        if job and job.get("state") == "running" and not job.get("pause_requested") and self_started(job) and left_to_pcs(job):
+            job.update(pause_requested=True, pause_reason="pc", message="Pausing, because a PC can train for him...")
+            _kill_training_procs()
 
 
 def _rank(j):
@@ -2284,7 +2328,7 @@ def _order_locked():
     """All waiting jobs in the order they run: the operator's by priority, then his own, except where the operator moved them ("place")."""
     waiting = [j for j in list(_HIGH_Q) + list(_MED_Q) + list(_LOW_Q)
                if j.get("state") == "queued" and not j.get("cancel_requested")]
-    waiting.sort(key=self_started)
+    waiting.sort(key=lambda j: (self_started(j), j.get("kind") != "router_train"))         # of his own the router first: every question depends on it
     order = sorted([j for j in waiting if j.get("place") is not None], key=lambda j: j["place"])
     if not order:
         return waiting
@@ -2454,6 +2498,10 @@ def _next_job_locked():
         if defer and _job_level(j) >= 2 and not any(_job_level(k) < 2 for k in order[i + 1:]):
             j["message"] = "Waiting until you are idle (responsiveness first)"
             continue
+        why = left_to_pcs(j)
+        if why:
+            j["message"] = why
+            continue
         for q in (_HIGH_Q, _MED_Q, _LOW_Q):
             if j in q:
                 q.remove(j)
@@ -2545,6 +2593,8 @@ def _scheduler_loop():
                     job["message"] = "Paused to free RAM for the camera detector - resumes when idle"
                 elif job.get("pause_reason") == "directed":
                     job["message"] = "Paused for what you queued. It goes on when that is done"
+                elif job.get("pause_reason") == "pc":
+                    job["message"] = "Paused, because a PC can train for him"
                 else:
                     job["message"] = "Paused for Fix model — will resume when queue is empty"
                 job["pause_reason"] = None

@@ -328,11 +328,20 @@ class Eye(object):
         if self._next > now:
             time.sleep(self._next - now)
         self._next = max(self._next + self.gap, time.monotonic() - self.gap)
+        self._at, self._stood = time.monotonic(), WORLD.pose()
         return True
+
+    def get(self, what):
+        """As the driver of a real one: when the picture began to come."""
+        import vision_detector
+        return (self._at + vision_detector.EXPOSE_S) * 1000.0 if what == 0 else 0.0
+
+    def retrieve(self):
+        return True, SCENE.picture(self.mount, self._stood, self.name)
 
     def read(self):
         self.grab()
-        return True, SCENE.picture(self.mount, WORLD.pose(), self.name)
+        return self.retrieve()
 
     def isOpened(self):
         return True
@@ -425,7 +434,7 @@ class Deep(object):
     def read(self, use=True, wait=2.0):
         import depth
         time.sleep(max(0.0, self._next - time.monotonic()))
-        self._next = time.monotonic() + 0.17
+        self._next, self.at = time.monotonic() + 0.17, time.monotonic()
         if not use:
             return None
         fx, fy, cx, cy = self.lens

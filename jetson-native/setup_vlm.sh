@@ -6,6 +6,7 @@
 # Usage: bash jetson-native/setup_vlm.sh
 set -euo pipefail
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LLAMA_TAG="b5488"
 CMAKE_VER="3.28.6"
 SSD_ROOT=""
@@ -154,13 +155,18 @@ if [ ! -d "$BUILD_DIR/.git" ]; then
     git clone https://github.com/ggml-org/llama.cpp "$BUILD_DIR"
 fi
 cd "$BUILD_DIR"
-git fetch --tags origin
-git checkout --force "$LLAMA_TAG"
+if [ ! -x build/bin/llama-server ] || [ ! -x build/bin/llama-mtmd-cli ]; then       # a built one keeps its patches
+    git fetch --tags origin
+    git checkout --force "$LLAMA_TAG"
+fi
 
 if [ -x build/bin/llama-server ] && [ -x build/bin/llama-mtmd-cli ]; then
     echo "Already built: build/bin/llama-server and build/bin/llama-mtmd-cli (skipping compile)."
 else
 git checkout -- ggml/src/ggml-cuda/ 2>/dev/null || true
+# Loads and drops weight sets while it runs, see setup_fast_weights.sh
+git checkout -- tools/server/server.cpp tools/server/utils.hpp
+git apply "$HERE/lora/llama-server-swap.patch"
 echo "Applying CUDA 10.2 / sm_53 / GCC 8 patches..."
 python3 - "$BUILD_DIR" <<'PY'
 import os

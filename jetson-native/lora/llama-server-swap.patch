@@ -1,0 +1,301 @@
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+index 07b6131..4ce3102 100644
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -70,6 +70,7 @@ enum server_task_type {
+     SERVER_TASK_TYPE_SLOT_RESTORE,
+     SERVER_TASK_TYPE_SLOT_ERASE,
+     SERVER_TASK_TYPE_SET_LORA,
++    SERVER_TASK_TYPE_SWAP_LORA,
+ };
+ 
+ enum oaicompat_type {
+@@ -220,6 +221,10 @@ struct server_task {
+     // used by SERVER_TASK_TYPE_SET_LORA
+     std::vector<common_adapter_lora_info> set_lora;
+ 
++    // used by SERVER_TASK_TYPE_SWAP_LORA
++    std::string              lora_load;
++    std::vector<std::string> lora_drop;
++
+     server_task(server_task_type type) : type(type) {}
+ 
+     static slot_params params_from_json_cmpl(
+@@ -290,6 +295,7 @@ struct server_task {
+             params.sampling.n_probs = json_value(data, "logprobs", defaults.sampling.n_probs);
+         }
+ 
++        std::unique_lock<std::mutex> lora_lock(lora_list_mutex);
+         if (data.contains("lora")) {
+             if (data.at("lora").is_array()) {
+                 params.lora = parse_lora_request(params_base.lora_adapters, data.at("lora"));
+@@ -299,6 +305,7 @@ struct server_task {
+         } else {
+             params.lora = params_base.lora_adapters;
+         }
++        lora_lock.unlock();
+ 
+         // TODO: add more sanity checks for the input parameters
+ 
+@@ -2165,6 +2172,76 @@ struct server_context {
+         return ret;
+     }
+ 
++    // Take an adapter out of memory. Its place in the list stays, so that the ids of the others don't change.
++    void drop_lora(common_adapter_lora_info & la) {
++        if (la.ptr == nullptr) {
++            return;
++        }
++        llama_synchronize(ctx);
++        llama_clear_adapter_lora(ctx);
++        for (auto & slot : slots) {
++            for (const auto & used : slot.lora) {
++                if (used.scale != 0.0f && used.ptr == la.ptr) {
++                    // what this slot remembers was made with these weights
++                    slot.cache_tokens.clear();
++                    slot.lora.clear();
++                    break;
++                }
++            }
++        }
++        auto & owned = llama_init.lora;
++        for (size_t i = 0; i < owned.size(); ++i) {
++            if (owned[i].get() == la.ptr) {
++                owned.erase(owned.begin() + i);
++                break;
++            }
++        }
++        la.ptr = nullptr;
++    }
++
++    // Drop adapters and load one from its file, again if it is there. Only while no slot is busy. Returns what went wrong.
++    std::string swap_lora(const std::string & load, const std::vector<std::string> & drop) {
++        std::lock_guard<std::mutex> lock(lora_list_mutex);
++        auto & list = params_base.lora_adapters;
++        for (auto & la : list) {
++            if (la.ptr && la.path != load && std::find(drop.begin(), drop.end(), la.path) != drop.end()) {
++                SRV_INF("dropping lora adapter '%s'\n", la.path.c_str());
++                drop_lora(la);
++                la.path.clear();
++                la.scale = 0.0f;
++            }
++        }
++        if (load.empty()) {
++            return "";
++        }
++        const int64_t t0 = ggml_time_us();
++        llama_adapter_lora_ptr fresh(llama_adapter_lora_init(model, load.c_str()));
++        if (!fresh) {
++            return "failed to load lora adapter";
++        }
++        common_adapter_lora_info * place = nullptr;
++        for (auto & la : list) {
++            if (la.ptr && la.path == load) {
++                place = &la;
++                break;
++            }
++            if (!la.ptr && !place) {
++                place = &la;
++            }
++        }
++        if (!place) {
++            list.emplace_back();
++            place = &list.back();
++        }
++        drop_lora(*place);
++        place->path  = load;
++        place->scale = 0.0f;
++        place->ptr   = fresh.get();
++        llama_init.lora.emplace_back(std::move(fresh));
++        SRV_INF("loaded lora adapter '%s' in %.1f ms\n", load.c_str(), (ggml_time_us() - t0) / 1000.0);
++        return "";
++    }
++
+     bool launch_slot_with_task(server_slot & slot, server_task && task) {
+         slot.reset();
+         slot.id_task       = task.id;
+@@ -2173,6 +2250,20 @@ struct server_context {
+         slot.params        = std::move(task.params);
+         slot.prompt_tokens = std::move(task.prompt_tokens);
+ 
++        // the request may have waited while an adapter was loaded again or dropped
++        for (size_t i = 0; i < slot.params.lora.size(); ++i) {
++            auto & la = slot.params.lora[i];
++            if (la.scale == 0.0f) {
++                continue;
++            }
++            const auto & live = params_base.lora_adapters;
++            if (i >= live.size() || live[i].ptr == nullptr || live[i].path != la.path) {
++                send_error(task, "lora adapter not loaded", ERROR_TYPE_INVALID_REQUEST);
++                return false;
++            }
++            la.ptr = live[i].ptr;
++        }
++
+         if (!are_lora_equal(slot.params.lora, slot.lora)) {
+             // if lora is changed, we cannot reuse cached tokens
+             slot.cache_tokens.clear();
+@@ -2922,11 +3013,41 @@ struct server_context {
+                 } break;
+             case SERVER_TASK_TYPE_SET_LORA:
+                 {
+-                    params_base.lora_adapters = std::move(task.set_lora);
++                    {
++                        // only the scales: the list itself may have changed since the request came in
++                        std::lock_guard<std::mutex> lock(lora_list_mutex);
++                        auto & live = params_base.lora_adapters;
++                        for (size_t i = 0; i < live.size(); ++i) {
++                            const bool same = i < task.set_lora.size() && task.set_lora[i].path == live[i].path && live[i].ptr;
++                            live[i].scale = same ? task.set_lora[i].scale : 0.0f;
++                        }
++                    }
+                     auto res = std::make_unique<server_task_result_apply_lora>();
+                     res->id = task.id;
+                     queue_results.send(std::move(res));
+                 } break;
++            case SERVER_TASK_TYPE_SWAP_LORA:
++                {
++                    bool busy = false;
++                    for (auto & slot : slots) {
++                        busy = busy || slot.is_processing();
++                    }
++                    if (busy) {
++                        // the adapter in use must not go away in the middle of an answer
++                        queue_tasks.defer(std::move(task));
++                        break;
++                    }
++                    const std::string err = swap_lora(task.lora_load, task.lora_drop);
++                    if (err.empty()) {
++                        auto res = std::make_unique<server_task_result_apply_lora>();
++                        res->id = task.id;
++                        queue_results.send(std::move(res));
++                    } else {
++                        send_error(task, err, ERROR_TYPE_SERVER);
++                    }
++                    // no slot was taken, so the next one that waits can go on
++                    queue_tasks.pop_deferred_task();
++                } break;
+ 
+         }
+     }
+@@ -3260,6 +3381,7 @@ struct server_context {
+                             && slot.prompt_tokens[slot.n_past] == LLAMA_TOKEN_NULL) {
+                         // process the image
+                         int32_t new_n_past;
++                        common_set_adapter_lora(ctx, slot.lora);
+                         int32_t res = slot.prompt_tokens.process_chunk(ctx, mctx, slot.n_past, slot.id, new_n_past);
+                         int32_t n_pos = new_n_past - slot.n_past;
+ 
+@@ -4748,9 +4870,13 @@ int main(int argc, char ** argv) {
+ 
+     const auto handle_lora_adapters_list = [&](const httplib::Request &, httplib::Response & res) {
+         json result = json::array();
++        std::lock_guard<std::mutex> lock(lora_list_mutex);
+         const auto & loras = ctx_server.params_base.lora_adapters;
+         for (size_t i = 0; i < loras.size(); ++i) {
+             auto & lora = loras[i];
++            if (lora.ptr == nullptr) {
++                continue; // dropped: its id is free
++            }
+             result.push_back({
+                 {"id", i},
+                 {"path", lora.path},
+@@ -4772,7 +4898,10 @@ int main(int argc, char ** argv) {
+         {
+             server_task task(SERVER_TASK_TYPE_SET_LORA);
+             task.id = task_id;
+-            task.set_lora = parse_lora_request(ctx_server.params_base.lora_adapters, body);
++            {
++                std::lock_guard<std::mutex> lock(lora_list_mutex);
++                task.set_lora = parse_lora_request(ctx_server.params_base.lora_adapters, body);
++            }
+             ctx_server.queue_results.add_waiting_task_id(task_id);
+             ctx_server.queue_tasks.post(std::move(task));
+         }
+@@ -4790,6 +4919,30 @@ int main(int argc, char ** argv) {
+         res_ok(res, result->to_json());
+     };
+ 
++    // {"load": path or "", "drop": [paths]}: adapters come and go without a restart. Answers with the list, like GET /lora-adapters.
++    const auto handle_lora_adapters_swap = [&](const httplib::Request & req, httplib::Response & res) {
++        const json body = json::parse(req.body);
++
++        int task_id = ctx_server.queue_tasks.get_new_id();
++        {
++            server_task task(SERVER_TASK_TYPE_SWAP_LORA);
++            task.id = task_id;
++            task.lora_load = json_value(body, "load", std::string());
++            task.lora_drop = json_value(body, "drop", std::vector<std::string>());
++            ctx_server.queue_results.add_waiting_task_id(task_id);
++            ctx_server.queue_tasks.post(std::move(task));
++        }
++
++        server_task_result_ptr result = ctx_server.queue_results.recv(task_id);
++        ctx_server.queue_results.remove_waiting_task_id(task_id);
++
++        if (result->is_error()) {
++            res_error(res, result->to_json());
++            return;
++        }
++        handle_lora_adapters_list(req, res);
++    };
++
+     //
+     // Router
+     //
+@@ -4851,6 +5004,7 @@ int main(int argc, char ** argv) {
+     // LoRA adapters hotswap
+     svr->Get ("/lora-adapters",       handle_lora_adapters_list);
+     svr->Post("/lora-adapters",       handle_lora_adapters_apply);
++    svr->Post("/lora-adapters/swap",  handle_lora_adapters_swap);
+     // Save & load slots
+     svr->Get ("/slots",               handle_slots);
+     svr->Post("/slots/:id_slot",      handle_slots_action);
+diff --git a/tools/server/utils.hpp b/tools/server/utils.hpp
+index fc9f707..b82a995 100644
+--- a/tools/server/utils.hpp
++++ b/tools/server/utils.hpp
+@@ -18,6 +18,7 @@
+ #include "json.hpp"
+ #include "chat.h"
+ 
++#include <mutex>
+ #include <random>
+ #include <sstream>
+ #include <string>
+@@ -997,15 +998,18 @@ static std::vector<llama_token_data> get_token_probabilities(llama_context * ctx
+     return cur;
+ }
+ 
++// the list of loaded adapters changes while the server runs (POST /lora-adapters/swap); HTTP threads read it
++static std::mutex lora_list_mutex;
++
++// adapters that are off don't count, so loading or dropping one of those keeps the prompt cache
+ static bool are_lora_equal(
+         const std::vector<common_adapter_lora_info> & l1,
+         const std::vector<common_adapter_lora_info> & l2) {
+-    if (l1.size() != l2.size()) {
+-        return false;
+-    }
+-    for (size_t i = 0; i < l1.size(); ++i) {
++    for (size_t i = 0; i < std::max(l1.size(), l2.size()); ++i) {
++        const float s1 = i < l1.size() ? l1[i].scale : 0.0f;
++        const float s2 = i < l2.size() ? l2[i].scale : 0.0f;
+         // we don't check lora.path to reduce the time complexity
+-        if (l1[i].scale != l2[i].scale || l1[i].ptr != l2[i].ptr) {
++        if (s1 != s2 || (s1 != 0.0f && l1[i].ptr != l2[i].ptr)) {
+             return false;
+         }
+     }
+@@ -1029,6 +1033,11 @@ static std::vector<common_adapter_lora_info> parse_lora_request(
+         int id      = json_value(entry, "id", -1);
+         float scale = json_value(entry, "scale", 0.0f);
+         if (0 <= id && id < max_idx) {
++            // "path" is optional: it makes sure that this id still is the adapter the client means
++            const std::string path = json_value(entry, "path", std::string());
++            if (scale != 0.0f && (lora[id].ptr == nullptr || (!path.empty() && path != lora[id].path))) {
++                throw std::runtime_error("lora adapter not loaded");
++            }
+             lora[id].scale = scale;
+         } else {
+             throw std::runtime_error("invalid adapter id");

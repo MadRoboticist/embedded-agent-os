@@ -51,6 +51,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 
 import numpy as np
@@ -58,8 +59,10 @@ import numpy as np
 import chat_turns
 import hearing
 import not_yet
+import performance
 import rest
 import robot_language
+import training_sets
 import voice_log
 import wake_word
 import weight_index
@@ -67,12 +70,19 @@ import weight_index
 RATE = 16000
 CHUNK = RATE // 10 * 2          # 0.1 s of 16 bit mono
 SCAN_S = 3.0
+NO_SOUND_S = 5.0                # without any sound the microphone is opened again
+NO_SOUND = "no sound came any more"
+STUCK_S = 30.0                  # sound comes in and nobody listens to it
 RETRY_S = 60.0                  # after Vosk did not load
 ATTENTION_S = 8.0
 CHAT_S = 300.0                  # chat mode ends after this long without anybody talking to him
 ECHO_S = 3.0
+SAME_SOUND = 0.2        # one or two words that differ less than this from his own are taken for them, see wake_word.difference()
+NEAR_S = 10.0           # the log tells how long after his own words a sentence came, up to this
 TIDY_S = 30.0
 LATE_S = 0.6                    # so far behind, a stop is not left to the recognizer
+GAP_S = 0.3                     # between two bits of sound from the microphone. Longer gaps are counted in performance.log
+EACH_S = 2.0                    # of sound that waits for the stop words
 KEEP_S = 10.0                   # of sound that waits for the recognizer. What is older is dropped
 EARLY_S, EAR_EARLY_S = 0.1, 0.2 # see Recognizer._cut_name(), for Vosk and for the better ear
 SILENT_S = 15.0
@@ -102,6 +112,9 @@ W speed up|W resume|W take control|W all clear|W release control|W release|at fi
 W shut down|W shut yourself down|W power off|W restart|W restart yourself|W reboot|W reboot yourself|W restart the computer|W go to sleep|W sleep|W wake up
 W play your intro song|W next song|W pause the music|W music off|W what song is this|W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
 W shut up|W shut the door|W report|W remove it|W remember|W start|W are you asleep|W sit down|W what's up
+hi W|hello W|hey W|good morning W|good afternoon W|good evening W|good night W|thank you W|thanks W|bye W|goodbye W|W hello|W hi|W good morning
+hi|hello|hey|good morning|hi there|hello there|hey there|thank you|hey what|hello how are you|hello W how are you|hi W how are you
+W can you hear me|W what do you see|W who am i|W what time is it|W how are you|W follow me|W what's the weather today|W tell me
 """
 
 _STOP = re.compile(r"\bstop\b")
@@ -211,18 +224,45 @@ def open_mic(device):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
+def last_words(proc):
+    """Why arecord gave no more sound. If it still runs it is ended first: until then it would be waited for, without an end, and he would hear nothing
+    more although the sound comes back."""
+    try:
+        proc.wait(1)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return NO_SOUND
+    return proc.stderr.read().decode("utf-8", "replace").strip()
+
+
 class Tape(object):
     """Reads the microphone in a thread of its own, so that no sound is lost while the recognizer thinks.
-    each(data, at) is called for every bit at once, in that thread."""
+    each(data, at) is called for every bit as soon as possible, in another thread: it is a recognizer, too, and when the TX1 is busy it takes longer than
+    the sound lasts. While it ran in the thread that reads, the sound came late for everybody then, and after 2 s some of it was lost."""
 
     def __init__(self, stream, each=None):
         self._stream, self._each = stream, each
         self._bits, self._new = collections.deque(), threading.Condition()
         self._end = False
         self.lost = 0.0                 # seconds of sound that were dropped
-        t = threading.Thread(target=self._read, name="microphone")
-        t.daemon = True
-        t.start()
+        self._due = collections.deque(maxlen=int(EACH_S * 10))
+        self._some = threading.Event()
+        for target, name in ((self._read, "microphone"),) + (((self._tell, "stop-words"),) if each is not None else ()):
+            t = threading.Thread(target=target, name=name)
+            t.daemon = True
+            t.start()
+
+    def _tell(self):
+        while True:
+            self._some.wait()
+            self._some.clear()
+            while self._due:
+                try:
+                    self._each(*self._due.popleft())
+                except Exception as e:
+                    print("[speech] stop words: %s" % e)
+            if self._end and not self._due:
+                return
 
     def _read(self):
         while not self._end:
@@ -231,16 +271,16 @@ class Tape(object):
             except (OSError, IOError, ValueError):
                 data = b""
             at = time.monotonic()
+            if len(data) == CHUNK:
+                performance.beat("microphone", GAP_S)
             for tap in TAPS[:] if len(data) == CHUNK else ():
                 try:
                     tap(data, at)
                 except Exception as e:          # his hearing goes on without it
                     print("[speech] a listener failed: %r" % e)
             if len(data) == CHUNK and self._each is not None:
-                try:
-                    self._each(data, at)
-                except Exception as e:
-                    print("[speech] stop words: %s" % e)
+                self._due.append((data, at))
+                self._some.set()
             with self._new:
                 if len(data) < CHUNK:
                     self._end = True
@@ -250,6 +290,8 @@ class Tape(object):
                         self._bits.popleft()
                         self.lost += 0.1
                 self._new.notify()
+        performance.pause("microphone")
+        self._some.set()
 
     def next(self, wait_s=5.0):
         """(sound, when it was recorded), or None at the end."""
@@ -261,6 +303,8 @@ class Tape(object):
 
     def close(self):
         self._end = True
+        self._due.clear()
+        self._some.set()
 
 
 def load_vosk():
@@ -292,6 +336,8 @@ def mic_trouble(why):
         return "The USB microphone stopped sending sound. Trying again. If this stays, replug it, straight into the TX1 if you can."
     if "busy" in why:
         return "Another program is using the microphone. Trying again."
+    if why == NO_SOUND:
+        return "The microphone sent no sound for %d seconds. Trying again. If this stays, replug it, straight into the TX1 if you can." % NO_SOUND_S
     if not why or "No such" in why:
         return "The microphone stopped. Is it still plugged in?"
     return "The microphone stopped: %s. Trying again." % why.splitlines()[-1][:100]
@@ -383,6 +429,7 @@ class Recognizer(object):
         self.deaf = False               # what comes in is himself: only his name in it is worth writing down
         self._past = 0.0                # seconds that the command pass has heard so far: its clock goes on
         self._open_s = 0.0              # the same for the open vocabulary
+        self.quiet_s = 0.0              # how long nothing was said any more before the last sentence counted as over
         self.ear, self.trouble, self._retry = None, "", 0.0
         self._get_ear()
 
@@ -417,7 +464,7 @@ class Recognizer(object):
             k.Reset()
 
     def beside(self, data):
-        """Like stop_words(), for the thread of the microphone."""
+        """Like stop_words(), for a thread of its own."""
         return self.stop_words(data, k=self._beside)
 
     def stop_words(self, data, begin=False, k=None):
@@ -458,6 +505,7 @@ class Recognizer(object):
         heard = self._before + " " + text
         audio, self._audio, self._before = bytes(self._audio), bytearray(), ""
         self._live.Reset()
+        self.quiet_s = Pause.ENDS_S
         if self.deaf and self._wake not in heard:
             return "final", "", "", ""      # his own voice, or his music: nobody needs that in writing
         try:
@@ -521,6 +569,7 @@ class Recognizer(object):
             return "final", "", "", ""
         # Both passes count from the start of the sound. Not from their first word: noise before a sentence can stretch that by a second.
         began = self._open_s - len(audio) / 2.0 / RATE
+        self.quiet_s = max(0.0, self._open_s - res["result"][-1].get("end", self._open_s))
         return self._cut_name([(w["word"], w["start"] - began) for w in res["result"]], audio, EARLY_S)
 
 
@@ -541,6 +590,12 @@ def _is_command(text):
 
 # What a room is full of, and what the recognizer makes of noise.
 _NOISE = set("the a an uh um hm hmm huh mm mhm ah oh eh er and but so or i it is in of to you he she they that this there yeah yep okay ok right well like just now then".split())
+# The part of it that says nothing to him either after his name, or while he waits for the rest: "yeah" and "okay" may be an answer
+_FILLER = _NOISE - set("yeah yep okay ok right well like just now then this that there you".split())
+# What changes something when it is done, so that it isn't done on a guess. A stop isn't among them: that is always believed
+_ACTS = ("plan", "until", "around", "creep", "power", "take", "clear", "resume")
+SURE, SURE_LONG = 0.35, 0.6     # an order that differs more than this from the words of the sentence was probably made up by the pass that knows only orders.
+                                # The second is for one to move of three words and more: those don't come from noise so easily, and he hears them badly enough
 _ALONE = set("hello hi thanks why really goodbye bye".split())
 _TEACHES = re.compile(r"^(?:(?:please|can you|could you|go|now) )*(?:learn|study|research|train|teach yourself|forget|remove|delete|erase)\b")
 
@@ -598,9 +653,12 @@ class Listener(object):
         self.getting = ""               # the better ear is being installed: how far
         self.wrong = ""                 # why that failed
         self._loud_at = 0.0
+        self._waited = (0.0, 0.0)       # for the log: the silence that ended the last sentence, and from its last sound until the words were there
         self._at = None                 # when the sound was recorded that the recognizer works on
         self._heard_to = 0.0            # and up to when it has got
+        self._told_stuck = False
         self._reload = False
+        self._ear_now = None            # the recognizer
         self._item = None               # the last sentence meant for the robot
         self._ids = int(time.time())    # so that a page left open does not mix up items after a restart
         self.voice = None               # see voice.py
@@ -704,20 +762,57 @@ class Listener(object):
         own = getattr(self.voice, "words", "") if self.voice is not None else ""
         if not own or self.voice.expects() or self._named(text) or self._sound_at() - getattr(self.voice, "_end", -99.0) > ECHO_S:
             return False
-        words, own = text.split(), set(re.findall(r"[a-z']+", own))
-        return len(words) > 2 and sum(w in own for w in words) >= 0.7 * len(words)
+        words = text.split()
+        if len(words) < 3:
+            return self._scrap(text)
+        own = set(re.findall(r"[a-z']+", own))
+        return sum(w in own for w in words) >= 0.7 * len(words)
+
+    def _scrap(self, text):
+        """Whether one or two words are in what he said last, or sound like it. Never an order, a stop or an answer such as "yes": people say those, too,
+        right after he did, and it is worse to miss them."""
+        words = text.split()
+        own = re.findall(r"[a-z']+", getattr(self.voice, "words", "") if self.voice is not None else "")
+        if not own or not 0 < len(words) < 3 or "stop" in words or words[0] in _ALONE or _is_command(text) or robot_language.answer(text) is not None:
+            return False
+        if all(w in own for w in words):
+            return True
+        n = len(words)                  # as they followed each other: word by word, nearly everything sounds like something
+        return any(wake_word.difference(text, " ".join(own[i:i + n])) <= SAME_SOUND for i in range(len(own) - n + 1))
+
+    def _since_he_spoke(self):
+        """Seconds from his last word to the end of this sentence, 0 if he was still speaking, None if that was long ago. For the log: was it himself?"""
+        if not getattr(self.voice, "words", ""):
+            return None
+        at, spoke = self._at, getattr(self.voice, "spoke_at", None)     # _at once only: a stop beside the recognizer comes from another thread
+        if self.voice.speaking() if at is None or spoke is None else spoke(at):
+            return 0.0
+        gone = (time.monotonic() if at is None else at) - self._waited[0] - getattr(self.voice, "_end", -99.0)
+        return round(max(0.0, gone), 1) if gone < NEAR_S else None
 
     def _sound_at(self):
         """When the sound was recorded that is worked on now."""
         return self._at if self._at is not None else time.monotonic()
 
+    def _stuck(self, at):
+        """Writes down once where the recognizer hangs, if sound comes in and it gets to none of it."""
+        if at - self._heard_to < STUCK_S:
+            if self._told_stuck:
+                self._told_stuck, self.note = False, ""
+        elif not self._told_stuck:
+            self._told_stuck = True
+            self.note = "He hears sound, but his recognition hangs. Only \"stop\" still works. Restart him, and send the log."
+            frame = sys._current_frames().get(getattr(self._thread, "ident", None))
+            print("[speech] %s the recognizer hangs for %.0f s:\n%s" % (time.strftime("%H:%M:%S"), at - self._heard_to, "".join(traceback.format_stack(frame)) if frame else "its thread is gone"))
+
     def _beside(self, recognizer):
-        """What the microphone's thread does with each bit of sound: hear a stop at once, however late the recognizer is."""
+        """What is done with each bit of sound, in a thread of its own: hear a stop at once, however late the recognizer is."""
         hear = getattr(recognizer, "beside", None)
         if hear is None or not self._robot:
             return None
 
         def each(data, at):
+            self._stuck(at)
             said = hear(data)
             if not said or at - self._heard_to < LATE_S or at - self._beside_at < 2.0:
                 return
@@ -767,7 +862,10 @@ class Listener(object):
         self.heard, self.result, self._result_at = heard, result, time.monotonic()
         if result in ("ignored", "noise") and all(w in _NOISE or w == "[unk]" for w in heard.split()):
             return None                 # a door, a cough
-        return self.record.add(why or result, raw or heard, heard)
+        entry, since = self.record.add(why or result, raw or heard, heard), self._since_he_spoke()
+        if since is not None:
+            self.record.change(entry, since=since)
+        return entry
 
     def final(self, text, command="", after=""):
         """A whole sentence, see Recognizer.feed(). Returns what was understood, or None."""
@@ -825,9 +923,20 @@ class Listener(object):
                 said = alone
         if m and wake_word.about_him(m[0]) and _is_command(said):
             said = text                 # "why did twisty turn left" is a question, not a command
+        if said and all(w in _FILLER or w == "[unk]" for w in said.split()) and not (self._waiting() and robot_language.answer(said) is not None):
+            if not (m or c):            # a cough while he waits for the rest: he goes on waiting
+                self._did("noise", text)
+                return None
+            # "twisty, huh": he says that he didn't get it, see training_sets.small_answer(). "twisty the": as if only his name was said
+            if self._greeting(text, m) or not (training_sets._FILLER.match(said) and training_sets.small_answer(said)):
+                said = ""
+            else:
+                got = self._meant(said, now)
+                self._attention = now + ATTENTION_S     # the rest may still follow
+                return got
         if self.voice is not None:
             self.voice.warm()
-        hello = "" if said else self._greeting(text, m)
+        hello = "" if said else self._greeting(text, m) or (wake_word.greeting(c[0]) if c else "")
         if hello:
             got = self._meant(hello, now)
             self._attention = now + ATTENTION_S     # as after his name alone: what he is to do may still follow
@@ -836,7 +945,7 @@ class Listener(object):
             self._attention = now + ATTENTION_S
             self._did("name", text)
             return None
-        return self._meant(said, now)
+        return self._meant(said, now, unsure=not attentive and self._doubtful(text, said))
 
     def chatting(self):
         return self.chat and not rest.asleep()
@@ -867,7 +976,7 @@ class Listener(object):
         own = getattr(self.voice, "words", "") if self.voice is not None else ""
         if all(w in _NOISE for w in words) or "[unk]" in words:
             return "noise"
-        if own and now - getattr(self.voice, "_end", -99.0) < ECHO_S and set(words) <= set(re.findall(r"[a-z']+", own)):
+        if own and self._sound_at() - getattr(self.voice, "_end", -99.0) < ECHO_S and set(words) <= set(re.findall(r"[a-z']+", own)):
             return "noise"              # his own last words, from the other end of the room
         if needs_name(text):
             return "needs name"
@@ -898,8 +1007,19 @@ class Listener(object):
             self._meant(rest, time.monotonic())
         return saved
 
-    def _meant(self, said, now, unnamed=False):
-        """These words are for the robot."""
+    def _doubtful(self, text, said):
+        """Whether neither his name nor the order was heard clearly: the pass that knows only his name and orders took "to see you doing" for "twisty reboot".
+        For a restart and the like a clear name isn't enough."""
+        names = [self.wake] + list(self.names.get(self.wake, ()))
+        cmd = (robot_language.parse(said) or {}).get("cmd")
+        if cmd not in _ACTS or said in self.fixes or cmd != "power" and any(" %s " % n in " %s " % text for n in names):
+            return False
+        words = text.split()
+        return min(wake_word.difference(" ".join(words[i:]), said) for i in range(len(words))) > \
+            (SURE_LONG if cmd == "plan" and len(said.split()) > 2 else SURE)
+
+    def _meant(self, said, now, unnamed=False, unsure=False):
+        """These words are for the robot. unsure: he asks before he does it."""
         self._attention, self._chat_at = 0.0, now
         busy = bool(chat_turns.waiting()) or not self._out.empty()
         instead = chat_turns.correction(said) if busy else None
@@ -928,7 +1048,7 @@ class Listener(object):
             self.log("sent", said, guess, guess)
             try:
                 now = _is_command(guess) or (self._waiting() and robot_language.answer(guess) is not None)
-                (self._now if now else self._out).put_nowait((guess, said, unnamed, entry))
+                (self._now if now else self._out).put_nowait((guess, said, unnamed, entry, unsure))
             except queue.Full:
                 self.record.change(entry, result="busy")
                 self.note = "Still busy with what you said before."
@@ -942,7 +1062,7 @@ class Listener(object):
                 entry = self._did("sent", "wake up", text)
                 self.log("sent", text, "wake up", "wake up")
                 try:
-                    self._now.put_nowait(("wake up", text, False, entry))
+                    self._now.put_nowait(("wake up", text, False, entry, False))
                 except queue.Full:
                     self.record.change(entry, result="busy")
                 return "wake up"
@@ -1069,13 +1189,16 @@ class Listener(object):
     def _sender(self, lane):
         while not self._quit.is_set():
             try:
-                text, heard, unnamed, entry = lane.get(timeout=0.5)
+                text, heard, unnamed, entry, unsure = lane.get(timeout=0.5)
             except queue.Empty:
                 continue
-            began = time.monotonic()
+            began, waited = time.monotonic(), self._waited
             try:
-                res = self._send(text, heard, **({"unnamed": True} if unnamed else {}))
+                res = self._send(text, heard, **dict([("unnamed", True)] * unnamed + [("unsure", True)] * unsure))
                 res = res if isinstance(res, dict) else {}
+                # No words here: this goes into the log of the agent
+                print("[speech] %s a sentence was over after %.1f s of silence, in words %.1f s later, answered after %.1f s (%s)" % (
+                    time.strftime("%H:%M:%S"), waited[0], waited[1], time.monotonic() - began, res.get("route_method") or "-"))
                 self.record.change(entry, result="canceled" if res.get("canceled") else "sent", reply=res.get("reply"), took=round(time.monotonic() - began, 1))
             except Exception as e:
                 print("[speech] no answer to %r: %s" % (text, e))
@@ -1169,6 +1292,8 @@ class Listener(object):
                     if all(w in _NOISE for w in heard.split()):
                         continue
                     said = (got[1] or self._greeting(heard, got)) if got else ""
+                    if all(w in _FILLER for w in said.split()):
+                        said = ""
                     entry = self.record.add("ignored" if got is None else "early", heard, said)
                     self.record.change(entry, time=round(at, 1), **({"reply": reply} if reply else {}))
                     if said:            # else it was not for him, as far as he can tell
@@ -1211,10 +1336,10 @@ class Listener(object):
                     looked, better = time.monotonic(), self._find_mic() or find_mic()
                     if better is not None and better[0] != device:
                         return              # a speakerphone was plugged in, and this is a camera's microphone
-                got = tape.next()
+                got = tape.next(NO_SOUND_S)
                 if got is None:
-                    why = proc.stderr.read().decode("utf-8", "replace").strip()
-                    print("[speech] the microphone stopped: %s" % (why or "unplugged"))
+                    why = last_words(proc)
+                    print("[speech] %s the microphone stopped: %s" % (time.strftime("%H:%M:%S"), why or "unplugged"))
                     raise MicStopped(mic_trouble(why))
                 self._chunk(got[0], recognizer, got[1])
                 self._heard_to = got[1]
@@ -1231,7 +1356,10 @@ class Listener(object):
                 proc.communicate(timeout=1)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait()                 # not communicate() again: Python 3.6 can fail on that
+                try:
+                    proc.wait(5)            # not communicate() again: Python 3.6 can fail on that
+                except subprocess.TimeoutExpired:
+                    print("[speech] arecord can't be ended, the sound card hangs")
                 proc.stdout.close()
                 proc.stderr.close()
 
@@ -1278,8 +1406,8 @@ class Listener(object):
             self._did("quiet", said, text)
         else:
             # The pass with command words makes orders of what is half drowned in his voice. So it has no say here,
-            # and when only his name came through, the rest has to be said again.
-            self.final(text or self.wake)
+            # and when only his name came through, the rest has to be said again. So it is when the rest is his own words.
+            self.final(self.wake if self._scrap(said) else text or self.wake)
 
     def _own_voice(self, tail=True):
         """Whether he spoke, or played music, when this sound was recorded."""
@@ -1315,6 +1443,7 @@ class Listener(object):
                 self.note = ""
         elif now - self._loud_at > SILENT_S:
             self.note = "No sound from the sound card. Is the microphone plugged in?"
+        self._ear_now = recognizer
         got = recognizer.feed(data)
         if self.voice is not None and self._own_voice():
             begin = not self._over
@@ -1351,6 +1480,7 @@ class Listener(object):
     def _heard(self, got):
         self.talking = got[1] if got[0] == "partial" else ""
         if got[0] == "final":
+            self._waited = getattr(self._ear_now, "quiet_s", 0.0), time.monotonic() - self._sound_at()
             self.final(*got[1:])
         else:
             self.partial(got[1])

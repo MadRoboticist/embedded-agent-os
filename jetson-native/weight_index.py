@@ -363,15 +363,40 @@ def lora_request_for(index_id, base_url=None, loaded=None):
             scale = float(entry.get("scale", 1.0))
         except (TypeError, ValueError):
             scale = 1.0
-    has_file = bool(want_path) and os.path.isfile(want_path)
-    request = []
-    matched = False
+    if want_path and os.path.isfile(want_path):
+        import lora_cache
+        if not any(_same_path(item.get("path", ""), want_path) for item in loaded):
+            loaded = lora_cache.bring(want_path, base_url, loaded=loaded) or loaded
+        lora_cache.used(want_path)
+    else:
+        want_path = ""
+    return _only(want_path, scale, loaded)
+
+
+def _only(want_path, scale, loaded):
+    request, matched = [], False
     for item in loaded:
-        use = has_file and _same_path(item.get("path", ""), want_path)
-        if use:
-            matched = True
-        request.append({"id": item.get("id"), "scale": scale if use else 0.0})
+        if want_path and not matched and _same_path(item.get("path", ""), want_path):
+            matched = True                      # the path too: should another set have taken this number, llama-server says so
+            request.append({"id": item.get("id"), "scale": scale, "path": item.get("path")})
+        else:
+            request.append({"id": item.get("id"), "scale": 0.0})
     return request, matched
+
+
+def lora_request_again(request):
+    """The same weights once more, after llama-server said that they made room for others. None if that wasn't about weights."""
+    mine = next((r for r in request or [] if r.get("path") and r.get("scale")), None)
+    if mine is None:
+        return None
+    import lora_cache
+    return _only(mine["path"], mine["scale"], lora_cache.bring(mine["path"]) or get_lora_adapters())[0]
+
+
+def swap_result(index_id, request, matched):
+    """What a switch came to, for the chat's answer."""
+    detail = "LoRA for %s active" % index_id if matched else "no LoRA file for %s; base weights" % index_id if request else "no LoRA adapters loaded; base weights"
+    return {"ok": True, "lora_applied": bool(matched), "detail": detail, "request": request}
 
 
 def apply_index_weights(index_id, base_url=None, timeout=10):
@@ -389,11 +414,7 @@ def apply_index_weights(index_id, base_url=None, timeout=10):
         _http_json("POST", base + "/lora-adapters", request, timeout=timeout)
     except Exception as e:
         return {"ok": False, "lora_applied": False, "detail": "lora switch failed: %s" % e, "request": request}
-    if matched:
-        detail = "LoRA for %s active" % index_id
-    else:
-        detail = "no LoRA file for %s; base weights" % index_id
-    return {"ok": True, "lora_applied": matched, "detail": detail, "request": request}
+    return swap_result(index_id, request, matched)
 
 
 def apply_base_weights(base_url=None):

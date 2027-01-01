@@ -38,6 +38,7 @@ import drive_recorder
 import gyro
 import motion_priority
 import performance
+import bag
 import robot_base
 import robot_language
 import simulator
@@ -209,6 +210,7 @@ class RobotService(object):
             self._wake.wait(PERIOD_S)
             self._wake.clear()
         if self._base is not None:
+            bag.put("cmd", time.monotonic(), {"x": 0, "y": 0, "dial": self.dial})
             self._base.send_drive(0, 0, self.dial)
             if self._reset_base:
                 try:
@@ -260,13 +262,17 @@ class RobotService(object):
         stat = base.poll_status()
         read = time.monotonic()
         with self._lock:
-            now = time.monotonic()
+            now, was = time.monotonic(), self._stat
             if stat is not self._stat:
                 self.told.append((now, (stat.get("x") or 0, stat.get("y") or 0, stat.get("dial") or 0) if stat and stat.get("connected") else None))
             self._stat, self._stat_at = stat, base.status_time
             self._watch_wheels(stat)
             self._watch_button(base)
+            if stat and stat is not was:
+                bag.put("stat", self._stat_at or now, stat)
             imu = getattr(base, "imu", None)
+            for at, line in imu or ():
+                bag.put("imu", at, line)
             for tap in self.taps[:]:
                 tap(now, stat, imu)
             if imu:
@@ -311,12 +317,15 @@ class RobotService(object):
             if waking:
                 args["wake"] = True
         done = time.monotonic()
+        if base.ser is not None and not mute:
+            bag.put("cmd", done, dict(args, x=x, y=y))
         if base.ser is None or not mute and not base.send_drive(x, y, **args):
             self._disconnect("USB link lost, reconnecting")
         performance.took("wheels", (read - begun, now - read, done - now, time.monotonic() - done))
         down = int(round(robot_language.ARM_DOWN[0] * 100))
         if stat and not mute and stat.get("arm_down") not in (None, down) and now - self._gentle_at > 1.0:
             self._gentle_at = now
+            bag.put("cmd", time.monotonic(), {"arm_down": down})
             base.send_arm_down(down)
 
     def _muted(self, now):
@@ -827,7 +836,7 @@ class RobotService(object):
             return {"ok": True, "message": "E-stop cleared. The agent does not have control yet."}
         return {"ok": False, "error": "The Mega kept the E-stop. Check that all sticks are centered."}
 
-    def arm(self, by="The agent took control from the web UI"):
+    def arm(self, by="Take control was pressed on the page"):
         """Ask for autonomy. The Mega refuses while the Xbox is in use."""
         with self._lock:
             now = time.monotonic()

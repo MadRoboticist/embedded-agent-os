@@ -2,6 +2,7 @@
 """Driving to a tapped spot: everything is real but the Mega, the wheels and the room, which are made up. The pictures are drawn, see test_eyes.py."""
 import math
 import os
+import random
 import sys
 import threading
 import time
@@ -9,8 +10,10 @@ import time
 import test_eyes as room            # sets a folder of its own, and leaves without OpenCV
 import cv2
 import numpy as np
+import along
 import awareness
 import drive_to
+import gyro
 import planner
 import robot_service
 import simulator
@@ -34,7 +37,8 @@ class World(object):
         self.x = self.y = self.h = self.v = self.w = 0.0
         self.rest, self.pushed = 9.0, 0.0          # his brake closes at a stop, and takes a moment to open
         self.told, self.at, self.stuck, self.person = (0, 0, 0), time.monotonic(), False, None
-        self.sticky = 0.0
+        self.feels = False          # whether he has a motion sensor: other tests use this world, too, and turn him by hand
+        self.sticky, self.felt, self.gone, self.far = 0.0, 0.0, 0.0, []
         self.lock, self.truth = threading.Lock(), {}
         self.frame, self.dark, self.quit = (0, None), False, False
         threading.Thread(target=self.see, daemon=True).start()
@@ -63,12 +67,38 @@ class World(object):
             self.x += self.v * dt * math.sin(self.h + self.w * dt / 2)
             self.y += self.v * dt * math.cos(self.h + self.w * dt / 2)
             self.h += self.w * dt
+            self.felt += 1.01 * self.w * dt         # no motion sensor is quite right
+            self.gone += 0.98 * self.v * dt         # nor a laser scanner
+
+    def feel(self):
+        """What his motion sensor tells of a turn. Without it only one camera could, and when he turns with sticky wheels nobody knows whether they slip or it
+        is fooled: then he may believe that he has turned."""
+        if not self.feels:
+            return
+        g = gyro.GYRO
+        with self.lock, g._lock:
+            g.zero, g._last, g._at = (0.0, 0.0, 0.0), self.at, self.at
+            g.total, g.rate = self.felt, self.w
+            g._log.append((self.at, self.felt))
+
+    def measure(self):
+        """How far he has gone by his laser scanner, see along.Beside.count(): four times a second, and a moment late. In the dark he shall see nothing at all."""
+        if self.dark:
+            self.far = []
+            return None
+        now = time.monotonic()
+        with self.lock:
+            if not self.far or self.at - self.far[-1][0] >= 0.25:
+                self.far = self.far[-20:] + [(self.at, self.gone + random.gauss(0, 0.005))]
+        got = [p for p in self.far if p[0] <= now - 0.2]
+        return (got[-1][0], (0.0, got[-1][1], 0.0), True, 0) if got else None
 
     def see(self):
         n = 0
         while not self.quit:
             n += 1
             self.go()
+            self.feel()
             at = self.x, self.y, self.h
             img = cv2.cvtColor(np.zeros((480, 640), np.uint8) if self.dark else room.picture(*at, person=self.person), cv2.COLOR_GRAY2BGR)
             self.note(img, at)
@@ -132,11 +162,28 @@ def off(x, y):
 
 if __name__ == "__main__":
     part = sys.argv[1] if len(sys.argv) > 1 else ""
+    WORLD.feels = True
+    if "camera" not in sys.argv[2:]:            # with that: only one camera and the motion sensor. Near a bare wall he can't see then how far he goes, and stops
+        along.Beside.count = lambda self: WORLD.measure()
     svc = robot_service.SERVICE = robot_service.RobotService(Mega, lambda: "made up").start()
     m = awareness.start(None, lambda: svc.wheels(), None, None, frame=lambda: WORLD.frame)
     d = drive_to.start(lambda: svc, lambda: awareness.MAP)
     wait(lambda: svc.status()["fresh"], 3)
     ask = lambda **k: drive_to.request(k)
+    def afresh(sticky=0.0):
+        """Puts him back where he began, with a new map."""
+        with WORLD.lock:
+            WORLD.x = WORLD.y = WORLD.h = WORLD.v = WORLD.w = 0.0
+            WORLD.sticky, WORLD.rest = sticky, 9.0
+        put = time.monotonic()
+        time.sleep(1.0)
+        wait(lambda: (awareness.EYES.newest() or (None, 0.0))[1] > put + 0.3, 10)           # a picture from there
+        awareness.request({"action": "map", "do": "new"})
+        m.near.clear()
+        time.sleep(1.5)
+    def inward():
+        """A spot 0.9 m from him towards the middle of the room, whichever way he looks. At the wall he says that he doesn't fit there, and is right."""
+        return stitch.add(m._pose(), (0.0, 0.9 if (WORLD.y < 0.8) == (math.cos(WORLD.h) > 0) else -0.9, 0.0))
     check("not without control", ask(do="plan", x=0.2, y=1.5) is None and "control" in (ask(do="go") or "") and d.state == "ready", d.note)
     svc.arm()
     svc.set_dial(0)
@@ -163,7 +210,10 @@ if __name__ == "__main__":
     wait(lambda: abs(WORLD.v) + abs(WORLD.w) < 0.01, 3)
     with WORLD.lock:
         WORLD.x = WORLD.y = WORLD.h = 0.0
-    time.sleep(1.0)                                     # he saw that, too
+    # Nobody has carried the real one. Here his next photo must be one from where he stands now, else the new map begins with what he saw from the old place
+    put = time.monotonic()
+    time.sleep(1.0)
+    wait(lambda: (awareness.EYES.newest() or (None, 0.0))[1] > put + 0.3, 10)
     awareness.request({"action": "map", "do": "new"})
     m.near.clear()
     time.sleep(1.5)
@@ -200,16 +250,36 @@ if __name__ == "__main__":
         done = wait(lambda: d.state == "", 80)
         check("and back", done and off(0.0, 0.4) < 0.25, "%s %.2f %.2f, he thinks %.2f %.2f" % (d.note, WORLD.x, WORLD.y, p["x"], p["y"]))
 
+    if part in ("", "map"):
+        # What stands on all of his map takes longer than the whole drive. On the robot, with 330 photos, his look around waited for it and he never got anywhere
+        wait(lambda: d.state == "", 5)
+        at = WORLD.x, WORLD.y
+        spot = inward()
+        ask(do="plan", x=spot[0], y=spot[1])
+        real, asked, over = m.solid_things, [], threading.Event()
+        m.solid_things = lambda: asked.append(1) or over.wait(60) and [] or real()
+        ask(do="go")
+        ages, end = [], time.monotonic() + 30
+        while d.state and time.monotonic() < end:
+            if d._seen:
+                ages.append(time.monotonic() - d._seen["at"])
+            time.sleep(0.05)
+        check("his map isn't worked out before he is there: he goes all the same", len(asked) == 1 and "Done" in d.note and math.hypot(WORLD.x - at[0], WORLD.y - at[1]) > 0.6, (asked, d.note))
+        check("and what he sees around him is never old", ages and max(ages) < 1.5, max(ages or [99]))
+        m.solid_things = real
+        over.set()
+        time.sleep(1.0)
+
     if part in ("", "slow"):
         # Each picture takes 0.9 s, as on his busy TX1. That made him steer every other second only, and his brake never opened
         import eyes
         quick, eyes.Moves.feed = eyes.Moves.feed, lambda self, *a, **k: time.sleep(0.9) or quick(self, *a, **k)
         time.sleep(2.0)
         at, told, gaps = (WORLD.x, WORLD.y, WORLD.h), [], []
-        spot = stitch.add(m._pose(), (0.0, 0.9 if WORLD.y < 0.8 else -0.9, 0.0))
+        spot = inward()
         ask(do="plan", x=spot[0], y=spot[1])
         ask(do="go")
-        end = time.monotonic() + 25
+        end = time.monotonic() + 60          # he may have to turn around first, which takes 25 s at the slowest setting
         while d.state and time.monotonic() < end and math.hypot(WORLD.x - at[0], WORLD.y - at[1]) < 0.3:
             told.append(any(WORLD.told[:2]))
             time.sleep(0.05)
@@ -243,6 +313,8 @@ if __name__ == "__main__":
         check("an old one can't steer", not svc.steer(tok, 1.0, 0.0))
 
     if part in ("", "care"):
+        svc.resume()
+        afresh()                # from where he ended before, the last spot of this part lies right at a box, and he rightly stops before it
         WORLD.stuck = True
         ask(do="plan", x=0.0, y=1.2)
         ask(do="go")
@@ -275,8 +347,10 @@ if __name__ == "__main__":
         check("afterwards his map counts again", not d.free)
         m.m["lost"] = False
         m.correct({"action": "pose", "x": WORLD.x, "y": WORLD.y, "h": WORLD.h})
-        spot = stitch.add(m._pose(), (0.0, -1.0, 0.0))
-        true = stitch.add((WORLD.x, WORLD.y, WORLD.h), (0.0, -1.0, 0.0))
+        # So near that backing up is clearly the shorter way. From 1 m on he may as well turn around, and then he looks at a bare wall here: this one camera
+        # can't tell how he moves towards that, so he stops, as he should
+        spot = stitch.add(m._pose(), (0.0, -0.7, 0.0))
+        true = stitch.add((WORLD.x, WORLD.y, WORLD.h), (0.0, -0.7, 0.0))
         why = ask(do="plan", x=spot[0], y=spot[1]) or ask(do="go")
         wait(lambda: abs(WORLD.v) + abs(WORLD.w) > 0.05, 12)
         m.m["lost"] = True
@@ -290,24 +364,19 @@ if __name__ == "__main__":
         check("no way through a thing on his map", ask(do="plan", x=WORLD.x, y=WORLD.y + 1.3) is not None, d.note)
     if part in ("", "blocked"):
         # Somebody has put a thing in his way that isn't on the map
+        svc.resume()
+        afresh()
         WORLD.person = (-0.35, 0.35, 2.0, 2.4, 1.2)
-        ask(do="plan", x=0.0, y=1.75)               # his front would be in it
-        ask(do="go")
-        hit = wait(lambda: WORLD.inside(), 60) if d.state == "going" else None
-        check("he doesn't run into what is not on the map", not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
+        why = ask(do="plan", x=0.0, y=1.75) or ask(do="go")             # his front would be in it
+        hit = wait(lambda: WORLD.inside() or d.state == "", 60) and WORLD.inside()
+        check("he doesn't run into what is not on the map", why is None and WORLD.y > 0.2 and not hit and "Done" not in d.note, (hit, d.note, d.state, round(WORLD.y, 2)))
         WORLD.person = None
 
     if part in ("", "sticky"):
         svc.resume()
         m.felt.rolls = lambda: abs(WORLD.v) + abs(WORLD.w) > 0.02            # what his motion sensor feels on the real wheels
         for sticky in (0.9,):
-            with WORLD.lock:
-                WORLD.x = WORLD.y = WORLD.h = WORLD.v = WORLD.w = 0.0
-                WORLD.sticky, WORLD.rest = sticky, 9.0
-            time.sleep(1.0)                             # he saw that jump, too
-            awareness.request({"action": "map", "do": "new"})
-            m.near.clear()
-            time.sleep(1.5)
+            afresh(sticky)
             dials = [0]
             why = ask(do="plan", x=0.35, y=0.95) or ask(do="go")
             fast = [0.0]

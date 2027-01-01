@@ -35,6 +35,8 @@ if __name__ == "__main__":
     for tilt in (4, 15, 28):
         got = drive(tilt, there).result()
         check("tilt %d is found" % tilt, got and abs(got[0] - tilt) < 1.2, got)
+    got = drive(37, there, fov=43.0).result()        # his floor camera: all that came out steeper than 37 was thrown away, so he took 33 for right
+    check("tilt 37 is found by a camera that sees only the floor", got and abs(got[0] - 37) < 1.5, got)
     got = drive(4, there, shake=0.25)
     check("also when he shakes", got.result() and abs(got.result()[0] - 4) < 2, (got.result(), len(got.all)))
     got = drive(8, ([(0.04, 0.012)] * 60 + [(-0.04, -0.012)] * 60) * 2)

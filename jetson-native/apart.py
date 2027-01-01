@@ -154,6 +154,11 @@ def _look(n, raw, lens, mount):
     return True
 
 
+def _depth(*a):
+    import depth
+    return depth.look(*a)
+
+
 def _compare(key, n, rel, felt):
     """How the picture n lies over the picture key, "gone" if one of them isn't here (any more)."""
     import deep_ride
@@ -182,10 +187,66 @@ def _pairs(which):
 
 def _lay_out(*args):
     import weld
-    return weld.lay(*args)
+    return weld.tidy(*args)
 
 
-JOBS = {"lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "lay_out": _lay_out}
+def _spare(views, spins, pairs):
+    """The photos came before. Here is where the map has them now."""
+    import weld
+    whole = []
+    for v in views:
+        p = _photos.get(v.n)
+        if p is not None:
+            p.pose = v.pose
+        elif len(_photos) < 1:
+            return "gone"
+        whole.append(p or v)
+    return weld.spare(whole, spins, pairs)
+
+
+def _spins(which):
+    import weld
+    if any(n not in _photos for p in which for n in p):
+        return "gone"
+    return [weld.spin(_photos[a], _photos[b]) for a, b in which]
+
+
+_judge = []
+
+
+def _floor(img, stuck):
+    import floor_cam
+    if not _judge:
+        _judge.append(floor_cam.Judge())
+    return _judge[0].judged(img, stuck)
+
+
+def _solid(*args):
+    import solid
+    return solid.apart_make(*args)
+
+
+def _solid_rest(*args):
+    import solid
+    return solid.apart_rest(*args)
+
+
+def _walls(*args):
+    import walls
+    return walls.work(*args)
+
+
+def _along(*args):
+    import along
+    return along.work(*args)
+
+
+def _tipped(*args):
+    import scans
+    return scans.looked_down(*args)
+
+
+JOBS = {"walls": _walls, "along": _along, "tipped": _tipped, "depth": _depth, "solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
 
 
 def work():
