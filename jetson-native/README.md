@@ -279,9 +279,11 @@ What he knows about himself is `training_sets_data/about_twisty.json`; raise `VE
 
 ## Learning to drive
 
-**Recording** (`drive_recorder.py`): while a person drives, five times a second: the pictures of all cameras, what the laser scanner and the depth camera measure in 36 directions, how fast he turns, whether he rolls, where he is, and the stick. His own motion is not recorded. Kept in `~/ssd-weights/driving`, up to 12 GB, then the oldest go, trained ones first. *Record my driving* is under Settings, Driving and arms.
+**Recording** (`drive_recorder.py`): while a person drives, five times a second: the pictures of all cameras, what the laser scanner and the depth camera measure in 36 directions, how fast he turns, whether he rolls, where he is, and the stick. Kept in `~/ssd-weights/driving`, up to 12 GB, then the oldest go, trained ones first. *Record my driving* is under Settings, Driving and arms.
 
 **New drives** on the Training tab: tap a picture to play one, then *Queue for training* or *Delete*. Nothing is trained on before that. Drives with less than 5 minutes between them are one package. You can say what happened in a drive or at a moment of it. One drive in four is kept for testing.
+
+**His own drives** (`own_drives.py`): when he drives to a spot by himself, that is recorded, too, with every other picture, and kept apart. After the drive the Map tab asks how it was, and all of them are under *His own drives* on the Training tab. *Good*: he trains on it as on a drive of yours. *Bad*: he never does, and you can say what was wrong. Without a grade nothing happens with it. A grade can be changed; if a good one turns bad its lessons go. They are never used to test him. Those that aren't good are kept up to 2 GB.
 
 Two models learn the same question: from here, with what every sensor says, he has to be *there* in 3 seconds, so how is the stick pushed? *There* is where he really was 3 seconds later, as his sensors measured it.
 

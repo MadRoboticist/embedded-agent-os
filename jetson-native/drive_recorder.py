@@ -5,8 +5,8 @@ Records people driving the robot. The operator picks which recordings to train o
 While a person drives (Xbox, built-in joystick or web controls) this saves, 5 times a second,
 what every sensor says, and the wheel, speed dial and arm commands: the pictures of all cameras (each other
 row for those beside the main one), what the laser scanner and the depth camera measure around him, the motion
-sensor, and where he is by all of them together. What he doesn't have, or what fails, is left out. The agent's own motion is never
-recorded. Files are in $AGENT_WEIGHTS_ROOT/driving:
+sensor, and where he is by all of them together. What he doesn't have, or what fails, is left out. Of the agent's own motion only his
+drives to a spot are recorded, apart from these, for a person to grade: own_drives.py. Files are in $AGENT_WEIGHTS_ROOT/driving:
   sessions/<time>/log.jsonl, 00001.jpg, 00001-front.jpg, 00001-back.jpg, ...   one folder per drive. The empty files
                                               QUEUED, TRAINED and TEST mark its state
   lessons/                                    frames and embeddings used for training
@@ -53,6 +53,7 @@ import zlib
 import camera_set
 import lora_trainer
 import motion_priority
+import own_drives
 import robot_language
 import trt_detector
 import weight_index
@@ -60,6 +61,7 @@ import weight_index
 ROOT = os.path.join(weight_index.INDEX_ROOT, "driving")
 SESSIONS = os.path.join(ROOT, "sessions")
 LESSONS = os.path.join(ROOT, "lessons")
+OWN = os.path.join(ROOT, "own")
 SETTINGS = os.path.join(ROOT, "settings.json")
 
 INDEX = "driving"
@@ -383,6 +385,10 @@ class DriveRecorder(object):
         self.steering = None        # steering.Steering, once the cameras run
         self.sensors = None         # sensors(): what the laser scanner, the depth camera and the motion sensor say and where he is, or None
         self.cameras = {}           # {"front" and "back": () -> JPEG or None}, those beside the main one
+        self.himself = lambda: None         # {"drive": which one, "to", "x", "y", "dial"} while he drives to a spot by himself, else None
+        self.how_it_went = lambda: {}       # {"outcome", "note"} of that drive, once it is over
+        self._own = None                    # what is known of the drive that is recorded now, if it is one of those
+        self.own = own_drives.Own(self, OWN, SESSIONS)
         self._each = 0
         self._went = None           # what it had seen at the last row
         self._control = control
@@ -425,7 +431,7 @@ class DriveRecorder(object):
             pass
 
     def start(self):
-        for d in (SESSIONS, LESSONS):
+        for d in (SESSIONS, LESSONS, OWN):
             if not os.path.isdir(d):
                 os.makedirs(d)
         self._upgrade()
@@ -591,10 +597,15 @@ class DriveRecorder(object):
         self._close()
 
     def _tick(self, now):
-        c = self._control() if self.on else None
+        me = self.himself() if self.on else None
+        c = dict({"by": own_drives.BY, "left": 0.0, "right": 0.0}, **dict((k, me[k]) for k in ("x", "y", "dial"))) if me else self._control() if self.on else None
         moving = c is not None and move_words(c) != "wait"
+        if self._own is not None and (not me or me["drive"] != self._own["drive"]) and "outcome" not in self._own:
+            self._own.update(self.how_it_went())        # at once: the next one may begin soon
+        if self._path is not None and c is not None and (me and me["drive"]) != (self._own and self._own["drive"]):
+            self._close()                       # a person took over from him, or he from a person
         self.blind = False
-        if moving:
+        if moving or me and self._path is not None:     # he may stand and look for another way
             self._active_at = now
         row = dict(c or {"by": "", "x": 0, "y": 0, "dial": 0, "left": 0.0, "right": 0.0}, at=now)
         self._feel(row)
@@ -602,7 +613,7 @@ class DriveRecorder(object):
             if c is None:
                 self._recent.clear()
                 return
-            self._recent.append((row, self._grab()))
+            self._recent.append((row, self._picture(me)))
             if not moving:
                 return
             # Start with the last second, so that he also learns what makes a person set off
@@ -612,7 +623,7 @@ class DriveRecorder(object):
                 self.note = "Not recorded at %s: no picture from the camera%s." % (time.strftime("%H:%M"), " (%s)" % why.rstrip(". ") if why else "")
                 self.blind = True
                 return
-            if not self._open(before[0][0]["at"]):
+            if not self._open(before[0][0]["at"], me):
                 return
             for r, jpg in before:
                 self._write(r, jpg)
@@ -620,13 +631,19 @@ class DriveRecorder(object):
             self._close()
             return
         else:
-            self._recent.append((row, self._grab()))
+            self._recent.append((row, self._picture(self._own)))
             self._write(*self._recent[-1])
         self._log.flush()
         self._moving += moving
+        if self._own is not None:               # nobody trains while he drives, and what his eyes see is his own business then
+            return
         self._make_room()
         if self._count % 5 == 0:
             self._watch_view(now)
+
+    def _picture(self, me):
+        """When he drives himself each other row has one, together with those of the other cameras: he needs the processor."""
+        return None if me and self._each % 2 else self._grab()
 
     def _make_room(self):
         """Training goes on while the joystick or the Xbox drives him, but the recording comes first: the trainer gets what is left of the
@@ -704,17 +721,22 @@ class DriveRecorder(object):
                 f.write(more)
         self._log.write(json.dumps(dict((k, v) for k, v in row.items() if k not in ("at", "pics")), sort_keys=True) + "\n")
 
-    def _open(self, now):
+    def _open(self, now, me=None):
         st = os.statvfs(ROOT)
         if st.f_bavail * st.f_frsize < MIN_FREE_MB * 1048576:
             self.note = "Not recording: less than %d MB free on the disk." % MIN_FREE_MB
             return False
         name = time.strftime("%Y%m%d-%H%M%S")
-        path, n = os.path.join(SESSIONS, name), 1
-        while os.path.exists(path):
+        n, there = 1, name
+        while any(os.path.exists(os.path.join(d, there)) for d in (SESSIONS, OWN)):
             n += 1
-            path = os.path.join(SESSIONS, "%s-%d" % (name, n))
+            there = "%s-%d" % (name, n)
+        path = os.path.join(OWN if me else SESSIONS, there)
         os.makedirs(path)
+        self._own = {"drive": me["drive"], "to": me["to"]} if me else None
+        if me:
+            own_drives.write(path, {"to": me["to"]})
+            self.own.last = None
         self._log = open(os.path.join(path, "log.jsonl"), "w")
         self._path, self._began, self._count, self._moving = path, now, 0, 0
         self._slow = False
@@ -725,7 +747,11 @@ class DriveRecorder(object):
         if self._path is None:
             return
         path, self._path = self._path, None
+        own, self._own = self._own, None
         self._log.close()
+        if own is not None and self._moving >= MIN_MOVING_ROWS:
+            own_drives.write(path, dict((k, own.get(k) or "") for k in ("to", "outcome", "note")))
+            self.own.ended(path)
         if self._stills is not None:        # the pictures of the floor that were recorded don't say it later either
             with open(os.path.join(path, "still.json"), "w") as f:
                 json.dump(sum(self._stills) > len(self._stills) / 2.0 if len(self._stills) >= 3 else None, f)
@@ -743,7 +769,7 @@ class DriveRecorder(object):
             sizes = []
             for path in self._paths():
                 sizes.append((self._state(path), path, sum(os.path.getsize(os.path.join(path, f)) for f in os.listdir(path))))
-            total = sum(x[2] for x in sizes)
+            total = sum(x[2] for x in sizes) + self.own.tidy()
             for state in ("trained", "new", "test"):
                 for item in [x for x in sizes if x[0] == state]:
                     if total > MAX_MB * 1048576:
@@ -784,19 +810,25 @@ class DriveRecorder(object):
 
     def _sessions(self):
         """The finished drives as [[path, ...], ...], oldest first: without a long pause between them they belong together."""
-        out, end = [], None
+        out, last, end = [], None, None
         for p in self._paths():
-            span = self._span(p)
-            if out and span and end is not None and span[0] - end <= PAUSE_S:
-                out[-1].append(p)
-            else:
+            if own_drives.his(p):               # each by itself. One between two drives of a person doesn't part those
                 out.append([p])
+                continue
+            span = self._span(p)
+            if last and span and end is not None and span[0] - end <= PAUSE_S:
+                last.append(p)
+            else:
+                last = [p]
+                out.append(last)
             end = max(span[1], end or 0) if span else None
         return out
 
     def _lists(self, group):
-        """{path: "new", "queue" or "done"} for one session. Its test drives go along with the others."""
+        """{path: "new", "queue" or "done"} for one session, "own" for one that he drove. Its test drives go along with the others."""
         states = dict((p, self._state(p)) for p in group)
+        if own_drives.his(group[0]):
+            return dict((p, "queue" if s == "queued" else "own") for p, s in states.items())
         has = set(states.values())
         test = "queue" if "queued" in has else "done" if "trained" in has or "new" not in has else "new"
         return dict((p, {"queued": "queue", "trained": "done", "new": "new"}.get(s, test)) for p, s in states.items())
@@ -944,7 +976,7 @@ class DriveRecorder(object):
 
     def rows(self, drive):
         """What every sensor said at each picture of a drive, for the page."""
-        path = dict((os.path.basename(p), p) for p in self._paths()).get(drive)
+        path = dict((os.path.basename(p), p) for p in self._paths() + self.own.waiting()).get(drive)
         if path is None:
             return None
         log, out = read_log(path), {}
@@ -973,7 +1005,7 @@ class DriveRecorder(object):
         """Newest first, each with its session and the list it is on. Of the sessions that are done, those of the last "limit" drives."""
         with self._lock:
             groups = self._sessions()
-            names = set(os.path.basename(p) for g in groups for p in g)
+            names = set(os.path.basename(p) for p in [p for g in groups for p in g] + self.own.waiting())
             self._infos = dict((k, v) for k, v in self._infos.items() if k in names)
             self._spans = dict((k, v) for k, v in self._spans.items() if k in names)
             out, done = [], 0
@@ -982,7 +1014,7 @@ class DriveRecorder(object):
                 show = done < limit
                 done += sum(v == "done" for v in lists.values())
                 waits = any(lists[p] == "queue" and p not in self._busy and self._state(p) == "queued" for p in g)
-                out += [dict(self._info(p), result=self._result_of(p), session=os.path.basename(g[0]) + ("" if waits and p not in self._busy else "+" if self._busy and lists[p] == "queue" else ""), list=lists[p]) for p in reversed(g) if show or lists[p] != "done"]
+                out += [dict(self._info(p), result=self._result_of(p), session=os.path.basename(g[0]) + ("" if waits and p not in self._busy else "+" if self._busy and lists[p] == "queue" else ""), list=lists[p]) for p in reversed(g) if lists[p] == "queue" or lists[p] != "own" and (show or lists[p] != "done")]
             return out
 
     @staticmethod
@@ -992,16 +1024,16 @@ class DriveRecorder(object):
 
     def frame(self, drive, name):
         """A JPEG, or None. Both arguments come from the browser."""
-        if drive not in os.listdir(SESSIONS) or name not in os.listdir(os.path.join(SESSIONS, drive)) or \
-                not name.endswith(".jpg"):
-            return None
-        with open(os.path.join(SESSIONS, drive, name), "rb") as f:
-            return f.read()
+        for folder in (SESSIONS, OWN):
+            if drive in os.listdir(folder) and name in os.listdir(os.path.join(folder, drive)) and name.endswith(".jpg"):
+                with open(os.path.join(folder, drive, name), "rb") as f:
+                    return f.read()
+        return None
 
     def act(self, action, ids):
         """queue, unqueue or delete the drives named in ids."""
         with self._lock:
-            known = dict((os.path.basename(p), p) for p in self._paths())
+            known = dict((os.path.basename(p), p) for p in self._paths() + (self.own.waiting() if action == "delete" else []))
             paths = [known[i] for i in ids if i in known] if isinstance(ids, list) else []
             if not paths or action not in ("queue", "unqueue", "delete"):
                 return {"ok": False, "error": "That drive is gone."}
@@ -1208,6 +1240,7 @@ class DriveRecorder(object):
             self._busy = tuple(p for p in self.queued() if os.path.basename(p) in (job.get("package") or ()))
         sessions = self._busy
         more = any(self._learned(p) for p in sessions)
+        back = "among his own drives" if sessions and all(map(own_drives.his, sessions)) else "under New drives"
         try:
             res = self._train(job, sessions)
         except Stopped:
@@ -1246,7 +1279,7 @@ class DriveRecorder(object):
             for path in sessions:
                 self._result(path, ("Not trained on more of it: %s" if more else "Not trained: %s") % str(res.get("error"))[:200])
         lora_trainer._finish_train_result(job, res, res.get("text") or "Learned from %d driving moments" % res.get("lessons", 0),
-                                          "Not trained, stays in the queue" if job.get("outcome") == "later" else "Not trained on more of it" if more else "Not trained, back under New drives")
+                                          "Not trained, stays in the queue" if job.get("outcome") == "later" else "Not trained on more of it" if more else "Not trained, back " + back)
 
     @staticmethod
     def _result(path, text):
@@ -1313,6 +1346,7 @@ class DriveRecorder(object):
         return bad, None
 
     def _train(self, job, sessions):
+        back = "among his own drives" if sessions and all(map(own_drives.his, sessions)) else "under New drives"
         self._ensure_index()
         self._measure(job, sessions)
         learn, tests = self._split(sessions)
@@ -1362,7 +1396,7 @@ class DriveRecorder(object):
         if res.get("loss_start") is not None and res.get("loss_end") is not None:
             did += ", error %.2f -> %.2f" % (res["loss_start"], res["loss_end"])
         res["text"] = "%s: %s." % ("Trained and in use" if kept else "Trained, but not in use, because %s. The old weights stay, and these moments stay among his lessons" % why if unclear else
-                                   "Trained, but not kept, because %s. " % why + ("What he learned before stays in use" if any(map(self._learned, sessions)) else "The drives are back under New drives"), did)
+                                   "Trained, but not kept, because %s. " % why + ("What he learned before stays in use" if any(map(self._learned, sessions)) else "The drives are back " + back), did)
         res["text"] += experts.said_learning(res)
         if verdict:
             if kept:
@@ -1398,8 +1432,8 @@ class DriveRecorder(object):
             has = lambda p, mark: os.path.exists(os.path.join(p, mark))
             tests = [p for p in self._paths() if has(p, "TEST")]
             asks = dict((p, session_lessons(p)) for p in tests)
-            trained = [p for p in self._paths() if has(p, "TRAINED")]
-            fresh = [p for p in sessions if p not in tests and p not in trained]
+            trained = [p for p in self._paths() if has(p, "TRAINED") and not own_drives.his(p)]
+            fresh = [p for p in sessions if p not in tests and not has(p, "TRAINED") and not own_drives.his(p)]      # the test is what a person would do
             able = sum(1 for p in tests if asks[p])         # one of which nobody knows where he went tests nothing
             want = (able + len(trained) + len(fresh)) // TEST_EVERY - able
             for path in fresh[1::2] if len(fresh) > 1 else fresh:       # spread out, and not all parts of a session
@@ -1610,7 +1644,7 @@ class DriveRecorder(object):
         """Where he was a few seconds ago, and where he is now, are known by now. So: which move would he have made then to get here, and which one did the person
         make? None if no one is driving, or nothing measures where he is."""
         import goals
-        if self._path is None:
+        if self._path is None or self._own is not None:         # it is about what a person does
             return None
         rows = [dict(r, t=r["at"], n=k) for k, (r, _) in enumerate(list(self._recent))]
         kept = dict((k, jpg) for k, (_, jpg) in enumerate(list(self._recent)))

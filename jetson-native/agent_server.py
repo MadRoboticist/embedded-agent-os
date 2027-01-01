@@ -50,6 +50,7 @@ import agent_router
 import api_use
 import local_agent
 import lookups
+import own_drives
 import people_track
 import stitch
 import chat_turns
@@ -399,9 +400,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
             drives = rec.list() if rec else []
-            out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives), "test": rec.status()["test"] if rec else None, "goals": rec.status()["goals"] if rec else "", "learned": rec.status()["learned"] if rec else False}
+            own = rec.own.list() if rec else []
+            out = {"ok": True, "version": drive_recorder.DriveRecorder.version(drives) + own_drives.Own.version(own), "test": rec.status()["test"] if rec else None, "goals": rec.status()["goals"] if rec else "", "learned": rec.status()["learned"] if rec else False}
             if parse_qs(urlparse(self.path).query).get("have", [""])[0] != out["version"]:      # the page asks every 3 seconds
-                out["drives"] = drives
+                out.update(drives=drives, own=own, own_words=rec.own.words() if rec else "")
             self._json(out)
             return
         if path == "/api/memory":
@@ -613,6 +615,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if rec and data.get("action") == "label":
                 self._json(rec.label(data.get("id"), data.get("text"), data.get("frame"), data.get("remove"), data.get("stuck")))
+                return
+            if rec and data.get("action") == "grade":
+                self._json(rec.own.grade(data.get("id"), data.get("grade"), data.get("why")))
                 return
             self._json(rec.act(data.get("action"), data.get("ids")) if rec
                        else {"ok": False, "error": "The recorder is not running."})
@@ -3010,6 +3015,23 @@ def _sensors_now():
     return out
 
 
+def _own_drive():
+    """For the recorder: where he drives to by himself now, and what his wheels are told meanwhile. None if he doesn't."""
+    drive, svc = drive_to.DRIVE, robot_service.SERVICE
+    if drive is None or svc is None or drive.state != "going" or not drive._token:
+        return None
+    x, y, dial = svc.wheels() or (0, 0, 0)
+    return {"drive": drive._token, "to": drive.name, "x": x, "y": y, "dial": dial}
+
+
+def _own_drive_ended():
+    drive = drive_to.DRIVE
+    if drive is None:
+        return {}
+    with drive._lock:                   # it is written down there in several steps
+        return {"outcome": drive.outcome, "note": drive.note}
+
+
 def _wheels_idle():
     """He is told to move, but nothing changes ahead, and the motion sensor feels nothing: he is switched off or stuck. One of them alone may be wrong.
     Then what the wheels are told still counts, or he would stay where he was on his map while a person drives him."""
@@ -3217,6 +3239,7 @@ def his_map(data=None):
         out = awareness.request(data)
     if drive_to.DRIVE is not None and out.get("size"):
         out["go"] = drive_to.DRIVE.show()
+        out["grade"] = drive_recorder.RECORDER.own.ask() if drive_recorder.RECORDER is not None else None
         turn = around.AROUND
         if turn is not None and not out["go"]["state"] and (turn.busy() or time.monotonic() - turn.ended < 300):
             out["go"] = turn.show()
@@ -3790,6 +3813,7 @@ def start_senses(record=True):
     if robot_service.SERVICE is not None and record:
         drive_recorder.start(robot_service.SERVICE.human_control, _grab_camera_jpeg, lambda: VISION.camera_error)
         drive_recorder.RECORDER.sensors = _sensors_now
+        drive_recorder.RECORDER.himself, drive_recorder.RECORDER.how_it_went = _own_drive, _own_drive_ended
     second = vision_detector.get_second()
     second.start()
     third = vision_detector.get_third()

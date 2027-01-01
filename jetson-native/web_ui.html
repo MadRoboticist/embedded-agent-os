@@ -107,6 +107,7 @@ button[disabled] { opacity: 0.55; cursor: default; }
 .corrected { font-size: 13px; color: #7ee2a8; margin-top: 6px; }
 .corrected .small { color: #9aa7b4; margin-top: 2px; }
 .fb { display: flex; gap: 6px; margin-top: 6px; }
+button.why.on { background: #6b2f2f; border-color: #d98080; outline: 0; }
 .small { font-size: 12px; color: #8b98a5; }
 .modelsel { flex-wrap: wrap; gap: 4px 6px; margin-top: 0; }
 .modelsel label { white-space: nowrap; }
@@ -651,6 +652,10 @@ body.help-open .wrap { display: none; }
 <div id="drives"></div>
 <div class="row" style="justify-content:flex-end;"><button class="mini bad" id="drivesClear" style="display:none;" onclick="drivesClear('new')">Clear new drives</button><button class="mini good" id="drivesAll" style="display:none;" onclick="drivesQueueAll()">Queue all new drives</button></div>
 </div></details>
+<details class="fold" id="ownPanel"><summary><strong>His own drives</strong> <span class="n" id="drivesOwnN"></span><button type="button" class="q" aria-label="What is this?" data-h="The drives he made by himself, to a spot on his map. Tap a picture to play it, then grade it. He trains on the good ones, as on drives of yours. He never trains on a bad one, or on one without a grade. What he learns this way doesn’t drive him yet: How well he drives has the tests.">?</button><span class="sum"></span></summary><div class="in">
+<div class="small" id="drivesOwnWords"></div>
+<div id="drivesOwn"></div>
+</div></details>
 <details class="fold" id="reviewPanel"><summary><strong>Photos to review</strong> <span class="n" id="reviewN"></span><button type="button" class="q" aria-label="What is this?" data-h="Things he wasn’t sure about. Say what it is, and he learns it. Nothing is sent anywhere unless you press the button with the name of an API.">?</button><span class="sum" id="reviewStats"></span></summary><div class="in">
 <div class="small" id="reviewNote"></div>
 <div id="reviewList"></div>
@@ -739,6 +744,7 @@ body.help-open .wrap { display: none; }
   <div id="sim">
     <div id="mapPanel">
       <div id="mapSaid" role="status" style="display:none; margin:6px 2px; padding:8px 10px; border:1px solid #b7791f; border-radius:10px;"></div>
+      <div id="mapGrade" style="display:none; margin:6px 2px; padding:8px 10px; border:1px solid #2b3642; border-radius:10px;"></div>
       <div class="row" style="margin:6px 2px;"><div id="mapNote"></div><button type="button" class="q" id="mapNoteHelp" aria-label="What does this mean?" data-h="">?</button></div>
       <div id="mapAsk" style="display:none; margin:0 0 8px;"></div>
       <div class="small" id="mapBetter" style="display:none;"></div>
@@ -1744,7 +1750,7 @@ function tmKind(j) {
   }
   if (k === 'auto_incremental') return j.source === 'practice' ? 'Practice of what you taught him' : 'Auto incremental training';
   if (k === 'lesson') return 'One answer from the chat';
-  if (k === 'drive_learn') return 'Your driving';
+  if (k === 'drive_learn') return 'Recorded driving';
   if (k === 'drive_contest') return 'Driving, learned again from nothing';
   if (k === 'camera_set') return 'Camera photos';
   if (k === 'router_train') return 'Choosing the right skill';
@@ -3716,7 +3722,72 @@ function drivesLoad() {
     if (!res.drives || drivePlay !== null || (document.activeElement && document.activeElement.className === 'driveLabel')) return;
     drivesSig = res.version;
     drivesDraw(res.drives);
+    ownDraw(res.own || [], res.own_words || '');
   }).catch(function() {});
+}
+// The drives he made by himself, and their grades (own_drives.py). WHY is the same list as there.
+var OWN_WHY = [['bumped', 'Bumped into something'], ['close', 'Too close to something'], ['place', 'Wrong place'], ['stopped', 'Stopped for no reason'], ['detour', 'Strange way there'], ['turning', 'Turned too much'], ['slow', 'Too slow'], ['jerky', 'Jerky']];
+var OWN_ENDS = {done: 'he says he got there', failed: 'he gave up', stopped: 'somebody stopped him'};
+function ownDraw(own, words) {
+  var box = document.getElementById('drivesOwn');
+  count('drivesOwnN', own.filter(function(p) { return !p.grade; }).length, true);
+  sum('drivesOwnWords', words);
+  box.innerHTML = own.length ? '' : '<div class="small">None yet. Tap a spot on his map and press Go.</div>';
+  own.forEach(function(p) { box.appendChild(driveRow({key: 'own ' + p.id, list: 'own', whole: true, parts: [p]})); });
+  if (own.length) listCut(box, 4);
+}
+// Good, Bad, and what was wrong. d: {id, grade, why}. done(answer) once it is saved.
+function gradeBar(d, done) {
+  var box = document.createElement('div'), bar = document.createElement('div'), say = document.createElement('div');
+  var send = function(grade, why) {
+    postJSON('/api/drives', {action: 'grade', id: d.id, grade: grade, why: why}).then(function(res) {
+      if (!res.ok) { say.innerText = res.error; return; }
+      done(res);
+    }).catch(function() { say.innerText = 'Not saved: he does not answer.'; });
+  };
+  bar.className = 'fb'; say.className = 'small'; say.setAttribute('role', 'status');
+  [['good', 'Good'], ['bad', 'Bad']].forEach(function(g) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'mini ' + g[0] + (d.grade === g[0] ? ' on' : ''); b.innerText = g[1];
+    b.setAttribute('aria-pressed', d.grade === g[0] ? 'true' : 'false');
+    b.onclick = function() { send(g[0], g[0] === 'bad' ? d.why : []); };
+    bar.appendChild(b);
+  });
+  box.appendChild(bar);
+  if (d.grade === 'bad') {
+    var ask = document.createElement('div'), all = document.createElement('div');
+    ask.className = 'small'; ask.style.marginTop = '8px'; ask.innerText = 'What was wrong?';
+    all.className = 'fb'; all.style.flexWrap = 'wrap';
+    OWN_WHY.forEach(function(w) {
+      var b = document.createElement('button'), on = d.why.indexOf(w[0]) >= 0;
+      b.type = 'button'; b.className = 'mini why' + (on ? ' on' : ''); b.innerText = w[1]; b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.onclick = function() { send('bad', on ? d.why.filter(function(k) { return k !== w[0]; }) : d.why.concat(w[0])); };
+      all.appendChild(b);
+    });
+    box.appendChild(ask); box.appendChild(all);
+  }
+  box.appendChild(say);
+  return box;
+}
+// On the Map tab, after each drive of his: how was it?
+var mapGradeSig = '', mapGradeNote = '', mapGradeOff = '';
+function mapGradeTake(d) {
+  var box = document.getElementById('mapGrade'), sig = d && d.id !== mapGradeOff ? JSON.stringify([d.id, d.grade, d.why, mapGradeNote]) : '';
+  if (sig === mapGradeSig) return;
+  if (!sig || mapGradeSig.indexOf('["' + d.id + '"') !== 0) mapGradeNote = '';
+  mapGradeSig = sig;
+  box.style.display = sig ? '' : 'none';
+  box.innerHTML = '';
+  if (!sig) return;
+  var head = document.createElement('div'), title = document.createElement('span'), x = document.createElement('button'), note = document.createElement('div');
+  head.style.cssText = 'display:flex; gap:8px; align-items:center;';
+  title.style.flex = '1'; title.innerText = 'How was his drive to ' + (d.to || 'that spot') + '?';
+  x.type = 'button'; x.className = 'mini'; x.innerText = d.grade ? 'Done' : 'Not now';
+  x.onclick = function() { mapGradeOff = d.id; mapGradeTake(d); };
+  head.appendChild(title); head.appendChild(x); box.appendChild(head);
+  box.appendChild(gradeBar(d, function(res) { mapGradeNote = res.note; drivesSig = ''; postJSON('/api/awareness', {}).then(mapTake).catch(mapOffline); }));
+  note.className = 'small'; note.style.marginTop = '6px'; note.innerText = mapGradeNote;
+  box.appendChild(note);
 }
 function drivePost(o) {
   postJSON('/api/drives', o).then(function(res) {
@@ -3909,7 +3980,7 @@ function queuePost(o) {
   }).catch(function(e) { alert('Could not reach the robot: ' + e); });
 }
 function driveRow(d) {
-  var who = {xbox: 'Xbox', joy: 'joystick', web: 'web controls'};
+  var who = {xbox: 'Xbox', joy: 'joystick', web: 'web controls', twisty: 'himself'};
   var many = d.parts.length > 1, frames = [], did = {}, by = [], seconds = 0, dial = 0, reply = '', still = 0, count = {}, sense = document.createElement('div'), has = [], knows = 0, unknown = 0;
   sense.className = 'driveSense';
   d.parts.forEach(function(p, n) {
@@ -3953,14 +4024,15 @@ function driveRow(d) {
         at = i;
         if (i % 2 === 0) tell(i);
         img.src = src(i++);
-      }, 200);
+      }, d.parts[0].by === 'twisty' ? 400 : 200);          // his own have half as many pictures
     };
     row.appendChild(img);
   }
   var moves = Object.keys(did).sort(function(a, b) { return did[b] - did[a]; }).slice(0, 4).map(function(m) { return m + ' ' + driveTime(Math.max(1, did[m])); });
-  var state = count.training ? 'training now' : count.queued || count['new'] ? '' : !count.trained ? 'kept for testing him' : count.test ? count.test + (count.test === 1 ? ' part' : ' parts') + ' kept for testing him' : '';
+  var state = d.list === 'own' ? (count.training ? 'training now' : count.trained ? 'he learned from it' : '') : count.training ? 'training now' : count.queued || count['new'] ? '' : !count.trained ? 'kept for testing him' : count.test ? count.test + (count.test === 1 ? ' part' : ' parts') + ' kept for testing him' : '';
   var about = (d.whole ? '' : 'Part ' + d.number + ', ') + driveWhen(d) + ' \u00b7 ' + driveTime(seconds) + (many ? ' in ' + d.parts.length + ' parts' : '') + (by.length ? ' \u00b7 ' + by.join(', ') : '')
     + (state ? ' \u00b7 ' + state : '') + '\n' + moves.join(', ') + (moves.length ? '\nSpeed setting ' + dial + ' of 14' + (reply ? ' \u00b7 wheelbase said ' + reply : '') : '') + (frames.length ? '' : '\nNo camera frames, so it can\u2019t be used for training.');
+  if (d.parts[0].to) about = 'To ' + d.parts[0].to + (OWN_ENDS[d.parts[0].outcome] ? ': ' + OWN_ENDS[d.parts[0].outcome] : '') + '\n' + about;
   if (has.length) about += '\nRecorded with: ' + has.join(', ') + '.';
   if (frames.length) about += '\n' + (unknown ? 'Where he got to was not recorded. He works it out from the pictures when he trains, which doesn\u2019t always succeed.' : knows ? knows + (knows === 1 ? ' moment' : ' moments') + ' to learn from.' : 'No moment to learn from: it is not known where he got to, or the drive is too short.');
   info.innerText = about;
@@ -3972,6 +4044,7 @@ function driveRow(d) {
     bar.appendChild(b);
     return b;
   };
+  if (d.list === 'own' && !count.training) info.appendChild(gradeBar(d.parts[0], function() { drivesSig = ''; drivesLoad(); }));
   if (d.whole && d.list === 'new' && frames.length) button('Queue for training', 'good', function() { driveAct('queue', d); });
   if (d.whole && d.list === 'done' && count.trained && frames.length) button('Train on more of it', 'good', function() { driveAct('queue', d); });
   if (!count.training) button(d.list === 'queue' ? 'Delete recording' : 'Delete', 'bad', function() { driveAct('delete', d); });
@@ -3984,6 +4057,7 @@ function driveRow(d) {
     hint.innerText = (many ? 'In ' + still + ' of ' + d.parts.length + ' parts the' : 'The') + ' view didn\u2019t change while the wheels were told to move. Did they move?';
     info.appendChild(hint);
   }
+  if (d.parts[0].by === 'twisty') { row.appendChild(info); row.appendChild(sense); return row; }      // graded, not labelled
   var stuck = document.createElement('label'), box = document.createElement('input'), stucks = d.parts.filter(function(p) { return p.stuck; }).length;
   stuck.style.cssText = 'display:block; margin-top:6px;';
   box.type = 'checkbox'; box.checked = stucks === d.parts.length; box.indeterminate = stucks > 0 && !box.checked;
@@ -6399,7 +6473,7 @@ function mapTake(st) {
   st.world = 'known'; st.arms = st.arms || {left: 14, right: 14}; st.roll = mapRoll(st);
   st.way = st.go ? st.go.way : [];
   mapState = st;
-  mapTravel(st.go); mapMapsTake(st.stitch); mapShareTake(st.share);
+  mapTravel(st.go); mapGradeTake(st.grade); mapMapsTake(st.stitch); mapShareTake(st.share);
   if (!simShown) simShown = JSON.parse(JSON.stringify(st));
   document.getElementById('mapTrip').innerText = tripWords(st);
   var wait = st.stitch && st.stitch.waiting;

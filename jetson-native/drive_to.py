@@ -35,6 +35,7 @@ import creep
 import drive_recorder
 import lidar
 import near
+import own_drives
 import pid
 import planner
 import robot_service
@@ -81,7 +82,7 @@ def hand_push(folder=None, most=30, answers=None):
     folder, found = folder or drive_recorder.SESSIONS, []
     answers = {} if answers is None else answers
     try:
-        names = sorted(os.listdir(folder))[-most:]
+        names = [n for n in sorted(os.listdir(folder)) if not own_drives.his(os.path.join(folder, n))][-most:]       # not those he drove himself
     except OSError:
         return None
     for name in names:
