@@ -5,7 +5,8 @@ One line of JSON a minute in performance.log, which "Download his log" on the pa
   cpu       percent of one core, by thread of this program. "other" are the threads of OpenCV and the like, and page requests that are over
   programs  the others that belong to him, each [percent of one core, MB]
   late      for what has to come regularly: [how often it came, longest gap in ms, how many gaps were longer than they may be]
-  took      the longest that each part of one such round took, in ms. "wheels": [reading from the Mega, waiting for others, working it out, sending]
+  took      the longest that each part of one such round took, in ms. "wheels": [reading from the Mega, waiting for others, working it out, sending],
+            "step" of awareness.py: [waiting, working it out], "walls": [waiting for his moves, looking, drawing and saving]
   python    ms that a thread waited too long for its turn: [the usual, one in a hundred, longest]
   tx1       GPU load in percent, warmest part in degrees, MHz of the processor, cores that are on
 Nothing here changes what he does. Python 3.6 compatible, only the standard library. Test: test_performance.py
