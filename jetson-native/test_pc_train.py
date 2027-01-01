@@ -279,6 +279,16 @@ check("stopped: nothing changes", not C.state()["runs"] and over()["state"] == "
 C.act({"do": "forget_pc", "pc": two.s["pc"]})
 check("a PC that is removed is out at once", refused(two.hello) and [p["name"] for p in C.state()["pcs"]] == ["GAMING"])
 
+again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
+again.hello()
+both = len(C.state()["pcs"])
+C._forget(again.s["pc"])
+C._SEEN[one.s["pc"]] -= C.AWAY_S + 1
+again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
+again.hello()
+check("the setup is run again on the same PC: it is listed once, but another one of that name that is on stays", both == 2 and [p["id"] for p in C.state()["pcs"]] == [again.s["pc"]] and refused(one.hello), C.state()["pcs"])
+one = again
+
 # ---- he leaves training to the PCs while they are there
 own = {"kind": "router_train", "source": "router", "index": "router"}
 check("with a PC there, what he would train by himself waits", lora_trainer.left_to_pcs(own) and not lora_trainer.left_to_pcs({"kind": "pc_test", "source": "pc"}) and not lora_trainer.left_to_pcs({"kind": "fix_model"}))
