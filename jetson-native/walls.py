@@ -26,6 +26,7 @@ import zlib
 import numpy as np
 
 from apart import Gone
+import performance
 import quick
 import stitch
 
@@ -218,7 +219,7 @@ class Walls(object):
         self._turns, self._of = [], None                # [[when, turn, turn rate, seconds, his moves added up then]]; the map that this belongs to
         self._next, self._fit, self._bad, self._laid, self._saved, self._shown = 0.0, None, 0, 0, 0.0, 0.0
         self._empty()
-        self.ms, self.count = 0.0, {"fits": 0, "new": 0, "not": 0, "found": 0, "far": 0.0, "gone": 0, "moving_s": 0.0, "moving": 0}
+        self.ms, self.waits, self.count = 0.0, 0.0, {"fits": 0, "new": 0, "not": 0, "found": 0, "far": 0.0, "gone": 0, "moving_s": 0.0, "moving": 0}
         self._pause, self._looked = 3.0, None
 
     def _empty(self):
@@ -248,7 +249,7 @@ class Walls(object):
 
     def state(self):
         """For the log."""
-        return dict(self.count, moving_s=round(self.count["moving_s"]), far=round(self.count["far"], 2), ms=round(self.ms), cells=self._cells, fit=None if self._fit is None else round(self._fit, 2))
+        return dict(self.count, moving_s=round(self.count["moving_s"]), far=round(self.count["far"], 2), ms=round(self.ms), waits=round(self.waits), cells=self._cells, fit=None if self._fit is None else round(self._fit, 2))
 
     # ---- from the scanner
 
@@ -281,9 +282,11 @@ class Walls(object):
             turns = list(self._turns)
         if len(turns) < 3 or now - turns[-1][0] > 1.0:
             return
-        for t in turns:                                 # his moves are told a little late, and then known for 3 s only
-            if t[4] is None or now - t[0] < 2.5:
-                t[4] = him.odo_at(t[0])
+        asked = time.time()
+        late = [t for t in turns if t[4] is None or now - t[0] < 2.5]           # his moves are told a little late, and then known for 3 s only
+        odos, odo, pose, err = him.moves_at([t[0] for t in late])
+        for t, o in zip(late, odos):
+            t[4] = o
         last = turns[-1][4]
         rows = [(t[1], stitch.sub(last, t[4]), t[2], t[3]) for t in turns if turns[-1][0] - t[0] < WINDOW_S]
         moved = max(max(abs(r[1][0]), abs(r[1][1]), 0.3 * abs(r[1][2])) for r in rows)
@@ -300,8 +303,7 @@ class Walls(object):
                     return
             if not him.placed():
                 return                                  # a map without this one, from before: photos have to tell
-            with him._lock:
-                guess, err = stitch.add(him._pose(), stitch.sub(him.odo, last)), him.m["pose"]["err"]
+            guess = stitch.add(pose, stitch.sub(odo, last))
             x, y = [int(g / CELL + MID) for g in guess[:2]]
             a, b = [max(0, min(N - 2 * ROOM, k - ROOM)) for k in (x, y)]
             raw = _packed(self.hit[b:b + 2 * ROOM, a:a + 2 * ROOM])[0]
@@ -309,7 +311,8 @@ class Walls(object):
         except Gone:
             self.count["gone"] += 1
             return
-        self.ms = 0.9 * self.ms + 100.0 * (time.time() - begun)
+        self.ms, self.waits = 0.9 * self.ms + 100.0 * (time.time() - begun), 0.9 * self.waits + 100.0 * (begun - asked)
+        looked = time.time()
         if not self._mine() or not him.placed():
             return
         self._fit, self._good = fit, now
@@ -351,6 +354,7 @@ class Walls(object):
                 him.stitch.show_walls(self.places())
         if now - self._saved > 30.0:
             self.save()
+        performance.took("walls", (begun - asked, looked - begun, time.time() - looked))
 
     def _with(self, new):
         """[the map, how high, cells that are known, what stands] with that on it, worked out in the other program. None without it."""

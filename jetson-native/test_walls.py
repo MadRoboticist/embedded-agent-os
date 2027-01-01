@@ -67,6 +67,10 @@ class Him(object):
     def odo_at(self, at):
         return min(self.past, key=lambda q: abs(q[0] - at))[1]
 
+    def moves_at(self, whens):
+        with self._lock:
+            return [self.odo_at(at) for at in whens], self.odo, self._pose(), self.m["pose"]["err"]
+
     def by_walls(self, was, is_, err, found=False):
         x, y, h = stitch.add(is_, stitch.sub(was, self._pose()))
         self.m["pose"].update(x=x, y=y, h=h)
@@ -226,6 +230,67 @@ while time.time() - t < 40 and w.count["new"] + w.count["fits"] < n + 3:
     time.sleep(0.02)
 check("and in a program of its own it works as here", w.count["new"] + w.count["fits"] >= n + 3, w.state())
 p.close()
+
+# ---- while awareness.py holds its lock nearly all the time, as on the busy robot
+import awareness
+
+m = awareness.Awareness()
+m.stitch, m.m["mapping"], m.m["lost"], m.unsure = him.stitch, True, False, False
+w3, done, seen = walls.Walls(m, None), [False], [START]
+HOLDS_S, went = 0.45, [(0.0, m.odo)]
+
+
+class Slow(Here):
+    def ask(self, name, *args, **k):
+        time.sleep(0.12)                            # as on the robot
+        return Here.ask(self, name, *args)
+
+
+def then(at):
+    with m._lock:
+        time.sleep(0.01)                            # so long he may wait there until Python lets him go on
+        return next((o for t, o in reversed(went) if t <= at), went[0][1])
+
+
+m.odo_at, w3.apart = then, Slow()
+
+
+def steps():
+    while not done[0]:
+        with m._lock:
+            m._settle_walls()
+            time.sleep(HOLDS_S)
+            d = (0.0, 0.2 * HOLDS_S, 0.0) if seen[0][1] < 8.5 else (0.0, 0.0, 0.0)
+            m.odo, seen[0] = stitch.add(m.odo, d), stitch.add(seen[0], d)
+            m.m["pose"].update(zip("xyh", stitch.add(m._pose(), d)))
+            went.append((time.monotonic(), m.odo))
+        time.sleep(0.1)
+
+
+t = threading.Thread(target=steps)
+t.start()
+begun, each = time.monotonic(), []
+while time.monotonic() - begun < 12.0:
+    w3.put(time.monotonic(), turn_at(seen[0]), S, SHAPE, 0.1, 0.0)
+    a = time.monotonic()
+    w3.step()
+    each.append(time.monotonic() - a)
+    time.sleep(0.2)
+done[0] = True
+t.join()
+looks = w3.count["new"] + w3.count["fits"]
+print("looks in 12 s: %d, the longest step %.2f s" % (looks, max(each)))
+check("a look waits for one step of his at most, not for one after the other", looks >= 12 and max(each) < 2 * HOLDS_S, looks, max(each), w3.state())
+m.by_walls(m._pose(), stitch.add(m._pose(), (0.2, 0.0, 0.0)), 0.04)
+x = m._pose()
+m._lock.acquire()
+t = threading.Thread(target=lambda: m.by_walls(x, stitch.add(x, (0.2, 0.0, 0.0)), 0.04))
+t.start()
+t.join(5)
+check("what it found is left there without waiting", not t.is_alive() and m._pose() == x and len(m._owed) == 1)
+m._lock.release()
+p = m.moves_at([])[2]
+check("and counted once, before anybody asks where he is", abs(math.hypot(p[0] - x[0], p[1] - x[1]) - 0.2) < 1e-6 and not m._owed and m.moves_at([])[2] == p, x, p)
 shutil.rmtree(ROOT, ignore_errors=True)
 print("RESULT %d passed, %d failed" % (good, len(bad)))
 sys.exit(1 if bad else 0)

@@ -38,6 +38,7 @@ import gyro
 import lidar
 import maps
 import near
+import performance
 import scans
 import sight
 import apart
@@ -225,6 +226,7 @@ class Awareness(object):
         self.rider = None               # scans.Rider, which follows him by the laser scanner
         self.felt = None                # gyro.Gyro, the motion sensor
         self.walls = None               # walls.Walls, the map that the laser scanner draws, and his place on it
+        self._owed = []                 # [(map, was, is_, err)] from walls.py that isn't counted yet, see by_walls()
         self._lined = 0.0               # when he last lined himself up with the map by it
         self.up = None                  # () -> (picture, when, how the camera sits) of his face camera, or None: see sensors.face_photo()
         self.glance, self.glanced = None, {}    # weld.Glance; how often photos from other spots told where he looks
@@ -284,7 +286,10 @@ class Awareness(object):
     def tick(self):
         """Follow the wheels and the detector. Called a few times a second."""
         now = self._clock()
+        asked = time.monotonic()
         with self._lock:
+            begun = time.monotonic()
+            self._settle_walls()
             gap = 0.0 if self._ticked is None else min(0.5, max(0.0, now - self._ticked))
             self._ticked = now
             w = self.wheels() if self.wheels else None
@@ -372,6 +377,7 @@ class Awareness(object):
                 self._see([{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]],
                             "on_floor": True, "sure": b.get("conf", 0.5) * 0.5} for b in self.tracks() if b.get("box")], [], 0.75, "detector")
             self._save()
+            performance.took("step", (begun - asked, time.monotonic() - begun))
 
     def _watch_turn(self):
         """While nobody knows yet how his back camera sits, its photos of any turn on the spot are kept, whoever turns him: a full one tells it."""
@@ -477,6 +483,13 @@ class Awareness(object):
         with self._lock:
             rel = self.fusion.rel(at) if self.fusion is not None and self.m["watch"] else None
             return tuple(self.odo) if rel is None else stitch.add(self.odo, rel)
+
+    def moves_at(self, whens):
+        """([odo at each of these times], odo, his place, its error) now, all of one moment. The lock is held while he works out a step, so that is asked
+        for once and not for each."""
+        with self._lock:
+            self._settle_walls()
+            return [self.odo_at(at) for at in whens], tuple(self.odo), self._pose(), self.m["pose"]["err"]
 
     def since(self, spots, at):
         """[(right, forward, up, error)] measured from where he stood at that time, from where he stands now. The work on a picture takes up to a second, and he moves on."""
@@ -669,7 +682,26 @@ class Awareness(object):
         return self.walls is not None and self.walls.sure()
 
     def by_walls(self, was, is_, err, found=False):
-        """walls.py: he was not at was, but at is_, some moments ago. found: he didn't know where he is, or was somewhere else than he thought."""
+        """walls.py: he was not at was, but at is_, some moments ago. found: he didn't know where he is, or was somewhere else than he thought.
+        If not, nobody waits here: it is counted with the next step, and before anybody asks by moves_at()."""
+        if not found:
+            self._owed.append((self.m["map"], was, is_, err))
+            if self._lock.acquire(False):
+                try:
+                    self._settle_walls()
+                finally:
+                    self._lock.release()
+            return
+        self._by_walls(was, is_, err, True)
+
+    def _settle_walls(self):
+        """Counts what by_walls() left. With the lock."""
+        while self._owed:
+            at, was, is_, err = self._owed.pop(0)
+            if at == self.m["map"] and self.placed():
+                self._by_walls(was, is_, err, False)
+
+    def _by_walls(self, was, is_, err, found):
         far = math.hypot(was[0] - is_[0], was[1] - is_[1])
         if found:
             self._leap(far, "he found his place by the walls")
