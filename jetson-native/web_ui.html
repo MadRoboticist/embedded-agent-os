@@ -5359,7 +5359,8 @@ function renderRobot(s) {
   var pull = s.steering && s.steering.forward.pull, line = document.getElementById('robotPull');
   line.style.display = pull === null || pull === undefined ? 'none' : '';
   if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
-  robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : s.note)) + (s.training_hold ? ' | training on hold' : ''));
+  var mapMsg = s.map_msg && !s.step && !s.drive_blocked ? s.map_msg : null;      // how a mapping task goes or ended: otherwise only on the Map tab
+  robotMsg(mapMsg ? mapMsg.text : (s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : s.note)) + (s.training_hold ? ' | training on hold' : ''), !!(mapMsg && mapMsg.err));
   padShow(s.controllers);
   robotRealShow(s, st);
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });

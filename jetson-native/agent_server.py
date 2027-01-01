@@ -97,6 +97,7 @@ import rest
 import around
 import depth
 import drive_to
+import map_msgs
 import map_share
 import robolink
 import robolink_door
@@ -545,6 +546,10 @@ class Handler(BaseHTTPRequestHandler):
                 out["brake"] = brake_ear.EAR.state()
             if svc:
                 out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
+            try:
+                out["map_msg"] = map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP)
+            except Exception as e:          # the HUD's own messages must not be lost over this
+                out["map_msg"] = None
             self._json(out)
             return
         if path == "/api/scene_graph":
@@ -3415,6 +3420,7 @@ def his_map(data=None):
         out = awareness.request()
         if why:
             out.update(ok=False, error=why)
+            map_msgs.refused(why)
     elif data.get("action") == "creep":
         why = creep.forget_hand() if data.get("reset") else creep.set_by_hand(data.get("kind"), data.get("which"), data.get("percent"))
         out = awareness.request()

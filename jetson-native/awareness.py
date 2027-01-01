@@ -45,6 +45,7 @@ import sight
 import apart
 import motion
 import motion_priority
+import map_msgs
 import relief
 import rebuild
 import name_map
@@ -63,6 +64,7 @@ PATH = os.path.join(simulator.ROOT, "awareness.json")
 TURN_SPOT_M, TURN_STEP, TURN_FULL, TURN_MOST = 0.35, math.radians(8), math.radians(385), 60     # a turn that tells how the back camera sits: from one spot, a photo each so far, all of it and a little more
 LEAP_M = 1.0                        # metres: moved by more at once on his map, that is written down
 BLINDLY_M = 6.0                 # so far he counts by what his wheels are told alone, while nothing sees how far he really goes
+FAST_V = 0.35                       # metres a second: faster than this, a photo that nothing nearby agrees with stays off the map
 try:
     with open("/proc/sys/kernel/random/boot_id") as _f:
         BOOT = _f.read().strip()        # another one each time that the computer starts
@@ -186,7 +188,8 @@ class Awareness(object):
         self.pulls, self._drove = {}, None      # on the last drive: {what put him elsewhere on the map: [times, metres]}; his place when it began, until it is in the log
         self.trouble = None                     # what last went wrong in tick(), for the page and the file of a map
         self.draws = False                      # whether _draw_floor() runs
-        self.doing, self.votes = "", votes.Votes()              # where the laser scanner hit something again and again, for looking at
+        self.doing, self.votes = "", votes.Votes()
+        self._map_task_note = None          # his map note when a person last started a mapping task, see map_msgs.py              # where the laser scanner hit something again and again, for looking at
         self.solid = solid.Solid()              # what was measured to stand anywhere on this map
         self.shape = None                       # shape() of it
         self.depth, self._deep, self._own = None, None, depth.Own()        # take() of depth.Depth; the newest: (packed, his moves then, back, when)
@@ -1016,6 +1019,12 @@ class Awareness(object):
             else:
                 if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and mine(st.near_views(cam, 0.7, 0.8))):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
+                if (not still and st.views and job is None and not walled and abs(self.motion.v) > FAST_V
+                        and not any(st.alike(a, v) for a in mine(st.near_views(cam, 0.6, 0.35))[:3])):
+                    # Fast, and nothing near where he believes he is looks like this photo: it may be smeared, or he may be somewhere else.
+                    # It stays off the map until he stands or something nearby agrees, rather than drawing the place a second time.
+                    self._hold(v, cam, "he moved fast and nothing near where he believes he is looks like it")
+                    continue
                 pairs = self.glance(st, v, cam, herr) if self.glance is not None and not floor and not walled else []        # in a round, too: else all of it is drawn turned away from what is there
                 before = st.poses()
                 beside = [a for a in mine(st.near_views(cam, 0.6, 0.35)) if a.n not in self._odd][:3]
@@ -1661,6 +1670,13 @@ class Awareness(object):
                 print("[awareness] comparing: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][1:3]))
                 self._stop.wait(5)
 
+    def _hold_again(self, st):
+        """Puts back what the laser scanner held, after comparing couldn't take its result over."""
+        with st.lock:
+            for v in st.views:
+                if v.n in self._held_before:
+                    v.held, v.pose, st.fixed[v.n] = True, self._held_before[v.n], self._held_before[v.n]
+
     def _weld(self):
         """Join the pieces of his map by photos from different spots that show the same, when he stands. True if there was something to do."""
         st = self.stitch
@@ -1673,12 +1689,32 @@ class Awareness(object):
             return True
         if "unseen" in got:
             return self._spare(st, got)
+        freed = False
         if st.holds():
-            return False                        # they lie where the laser scanner says
+            # They lie where the laser scanner says. But if the scanner's map doesn't fit well now, and comparing the photos agrees much
+            # better with another arrangement, the photos win: a part drawn twice is put back onto the old one.
+            agree = got.get("agree") or (0, 0, 0)
+            weak = self.walls is not None and self.walls._fit is not None and self.walls._fit < walls.AGREES
+            if not (weak and agree[1] >= agree[0] + max(5, 0.04 * agree[2])):
+                return False                    # they lie where the laser scanner says
+            freed = True
+            with st.lock:
+                self._held_before = dict(st.fixed)
+                st.fixed = {}
+                for v in st.views:
+                    v.held = False
         before = st.poses()
         if not weld.put(st, got):               # a photo was taken off meanwhile
             self.welder.laid = None
+            if freed:
+                self._hold_again(st)
             return True
+        if freed:
+            with st.lock:
+                for v in st.views:
+                    if v.n in self._held_before:
+                        v.held, st.fixed[v.n] = True, v.pose
+            self.note = "He found he'd been here before and put himself back."
         after = st.poses()
         far = max(math.hypot(after[n][0] - before[n][0], after[n][1] - before[n][1]) for n in after)
         turn = max(abs(stitch.turned(after[n][2] - before[n][2])) for n in after)
@@ -3398,6 +3434,8 @@ def request(data=None):
         return {"ok": False, "error": "His map is not running."}
     data = data if isinstance(data, dict) else {}
     error = None
+    if data.get("action") in ("look", "restitch", "names", "rebuild"):
+        MAP._map_task_note = MAP.note          # from here on, what his map note says is this task's, see map_msgs.py
     if data.get("action") == "look":
         res = MAP.look(data.get("provider"))
         error = res.get("error")
@@ -3418,6 +3456,8 @@ def request(data=None):
         error = MAP.map_action(data)
     elif data.get("action"):
         error = MAP.correct(data)
+    if error and data.get("action") in ("look", "restitch", "names", "rebuild"):
+        map_msgs.refused(error)
     out = MAP.state()
     if lidar.SCANNER:
         out["laser"] = dict(lidar.SCANNER.state(), cubes=MAP.votes.version, **(RIDER.state() if RIDER is not None else {}))
