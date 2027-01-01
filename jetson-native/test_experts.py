@@ -191,7 +191,7 @@ check("taken back after its own test counts as harm too", experts.pace(A) == 0.2
 
 # ---- the router
 job["seed"] = 7
-weight_index.record_example("router", {"type": "router_example", "prompt": "x y z", "norm": "x y z", "target_index": "general", "ideal_reply": "{}", "source": "correction", "corrected": True})
+weight_index.record_example("router", {"type": "router_example", "prompt": "x y z", "norm": "x y z", "target_index": "general", "ideal_reply": json.dumps({"index": "general"}), "source": "correction", "corrected": True})
 pool = agent_router.build_router_training_pairs(max_pairs=100000)
 tests = [p["prompt"] for p in experts.router_tests(pool)]
 every = [p["prompt"] for p in pool if not experts.is_aside(p)]
@@ -211,7 +211,8 @@ g = experts.results()["rows"][0]
 check("by skill", g["id"] == "router" and g["state"] == "expert" and sum(b[1] for b in g["grade"]["by"]) == sum(b[2] for b in g["grade"]["by"]), g)
 runs()
 looked, more = set(learn), look()
-check("the next time he looks at others", not looked & set(more), sorted(looked & set(more)))
+check("the next time he looks at others, and at some of every skill that he had right", len(set(more) - looked) == experts.POOL - experts.RIGHT and len(looked & set(more)) == experts.RIGHT
+      and len(set(p["target_index"] for p in pool if p["prompt"] in looked & set(more))) >= 4, sorted(looked & set(more)))
 for _ in range(20):
     res = experts.train_router(job, "router")
     looked.update(more)
@@ -228,7 +229,7 @@ old = open(lora_trainer.current_lora("router"), "rb").read()
 with open(lora_trainer.current_lora("router"), "wb") as f:
     f.write(b"GGUF" + json.dumps([q for q in every if q not in learn[:4]] + tests).encode())
 old = open(lora_trainer.current_lora("router"), "rb").read()
-mode(forget=tests[:1])
+mode(forget=tests[:2])
 res = experts.train_router(job, "router")
 check("worse on the questions he doesn't train on: not kept", res.get("kept") is False and "chose worse" in res["text"] and open(lora_trainer.current_lora("router"), "rb").read() == old, res)
 check("there is something left to do", experts.router_left() > 0)

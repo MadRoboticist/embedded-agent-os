@@ -1405,7 +1405,7 @@ def route_grammar(names=None):
     and can't say anything else."""
     names = names or [i for i, _line in catalog_lines()]
     quoted = " | ".join(json.dumps(json.dumps(i, ensure_ascii=False), ensure_ascii=False) for i in names)
-    return 'root ::= " "? "{\\"index\\": " (%s)' % quoted
+    return 'root ::' '= " "? "{\\"index\\": " (%s)' % quoted
 
 
 def routed(text, reply):

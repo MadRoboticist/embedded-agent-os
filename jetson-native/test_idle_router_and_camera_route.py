@@ -198,7 +198,7 @@ got = lora_trainer.build_samples("router", many, max_tokens=lora_trainer.train_m
 texts = ["".join(sm["tokens"]) for sm in got]
 check("every router sample fits", len(got) == len(many) > 25 and max(len(sm["tokens"]) for sm in got) <= lora_trainer.train_max_tokens("router"), len(got))
 check("each keeps its answer and lists the right skill", all(
-    m["reply"] in "".join(sm["tokens"][sm["loss_from"] - 1:]) and dict(lines)[m["target_index"]][:20] in t for sm, t, m in zip(got, texts, many)))
+    "".join(sm["tokens"]).endswith('{"index": "%s"' % m["target_index"]) and len("".join(sm["tokens"][sm["loss_from"]:])) < len(m["target_index"]) + 6 and dict(lines)[m["target_index"]][:20] in t for sm, t, m in zip(got, texts, many)))
 lists = [re.search("Skill indices:.*Reply with", t, re.S).group(0) for t in texts]
 check("other skills are listed too, and few lists do for all, so that the trainer works each out once", 2 <= len(set(lists)) < len(many) / 2 and min(t.count("\n- ") for t in texts) >= 3, (len(set(lists)), len(many)))
 check("a deleted index is not trained", lora_trainer.build_samples("router", [
