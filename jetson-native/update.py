@@ -362,7 +362,12 @@ def delete_finished(chosen):
                         ok, said = git("push", *["--force-with-lease=refs/heads/%s:%s" % (n, go[n]) for n in left] + [to]
                                        + [":refs/heads/" + n for n in left], timeout=120, repo=repo)
                         text = text or re.sub(r"//[^/@\s]+@", "//", said)       # an address can have a password in it
-                        if not list_branches(repo):
+                        listed = list_branches(repo)
+                        if ok:                  # git's word counts: GitHub's list can lag behind for a moment
+                            for n in left:
+                                HEADS[repo].pop(n, None)
+                            BRANCHES[repo] = list(HEADS[repo])
+                        elif not listed:
                             left = None
                             break
                         left = [n for n in left if n in HEADS[repo]]
