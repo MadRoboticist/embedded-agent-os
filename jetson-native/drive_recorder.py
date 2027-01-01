@@ -1907,19 +1907,20 @@ class DriveRecorder(object):
         """How many lessons a PC would get now."""
         return len(self._contest_lessons()) + len(self._for_pc([p for p in self.queued() if not os.path.exists(os.path.join(p, "TEST"))]))
 
-    def pc_lessons(self, job):
+    def pc_lessons(self, job, embed=True):
         """{"learn", "new" (the part of it that is not among his lessons yet), "tests", "drives"}, or what went wrong. Only the pictures of the tests are
-        made ready here."""
+        made ready here. embed=False: a PC makes their rows and sends them back, so they are not made here."""
         self._ensure_index()
         drives = self.queued()
         self._measure(job, drives)
         learn, tests = self._split(drives)
         new, old = self._for_pc(learn), self._contest_lessons()
-        _bad, failed = self._encode(job, [t[0] for t in tests])
-        if failed:
-            return failed
+        if embed:
+            _bad, failed = self._encode(job, [t[0] for t in tests])
+            if failed:
+                return failed
         import judge
-        ready = [t for t in self._judged(tests, old + new) if all(os.path.isfile(e) for e in t["image_embs"])]
+        ready = [t for t in self._judged(tests, old + new) if all(os.path.isfile(e) if embed else os.path.isfile(e) or os.path.isfile(f) for e, f in zip(t["image_embs"], t["frames"]))]
         if judge.blocks(ready) < 3:
             return {"ok": False, "error": "his test drives don't show enough different moves yet, and one drive in four is for testing"}
         return {"ok": True, "learn": old + new, "new": new, "tests": tests, "drives": [os.path.basename(p) for p in drives]}
@@ -1927,6 +1928,11 @@ class DriveRecorder(object):
     def pc_test(self, job, saved, path):
         """Weights from a PC against those he has, on the test drives. ("" or why they are not used, the verdict, the exam), or None if he was stopped."""
         try:
+            missing = [f for t in saved["tests"] for f in t[0] if not os.path.isfile(self._emb(f))]
+            if missing:             # rows of the test that the PC did not send back, he makes now
+                _bad, failed = self._encode(job, [t[0] for t in saved["tests"]])
+                if failed and failed.get("canceled"):
+                    return None
             exam, verdict = self._exam(job, [(tuple(f), reply, question) for f, reply, question in saved["tests"]], saved["new"] + self._contest_lessons()), {}
         except Stopped:
             return None
