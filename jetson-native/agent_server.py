@@ -3398,7 +3398,7 @@ def his_map(data=None):
             if around.AROUND is not None and around.AROUND.busy():
                 print("[around] stopped with the button on the page")
             around.stop()
-            why = drive_to.request(data)
+            why = drive_to.request(data, later=True)     # looking for a way can take seconds: the page doesn't wait for it
         out = awareness.request()
         if why:
             out.update(ok=False, error=why)

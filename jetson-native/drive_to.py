@@ -195,6 +195,9 @@ class DriveTo(object):
         self._seen = None                       # what the last look around found, see _look()
         self._chart, self._chart_at = [], 0.0   # what his map says that stands somewhere, see _charted()
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
+        self._planning = threading.Lock()   # one look for a way at a time, see plan()
+        self._look_no = 0              # which look for a way is the newest: an older one that ends later is thrown away
+        self.failed = False         # the last look for a way, asked from the page, found none: the page shows why on the map
 
     # ------------------------------------------------------------- without his map
 
@@ -324,9 +327,12 @@ class DriveTo(object):
             return "I'm not sure enough where I am on the map. Drag my name to where I stand, or drive me past something I know."
         return None
 
-    def plan(self, x=None, y=None, thing=None):
-        """Look for a way and show it. Nothing moves yet."""
+    def plan(self, x=None, y=None, thing=None, look=None):
+        """Look for a way and show it. Nothing moves yet. look: which look of the page this is, see later().
+        Looking can take many seconds on the TX1. It is done without his lock, so that the page can still ask how he is and show the way."""
         with self._lock:
+            if look is not None and look != self._look_no:
+                return {"ok": False, "error": "Stopped."}      # stopped, or another spot tapped, before this look began
             if self.state == "going":
                 self.stop()
             goal, name, self.free = {"id": thing} if thing is not None else {"x": x, "y": y}, "the spot you tapped", False
@@ -334,16 +340,55 @@ class DriveTo(object):
             if not why and self._lost_why():
                 self._free(goal)
                 goal = self.goal
+            free = self.free
             if thing is not None and self.world() is not None:
                 name = next(("the " + t["name"] for t in self.world().m["things"] if t["id"] == thing), name)
-            got = {"why": why} if why else self._find(goal)
+        if why:
+            got = {"why": why}
+        else:
+            try:
+                with self._planning:
+                    self.free = free
+                    got = self._find(goal)
+            except Exception as e:      # he always says why there is no way, also when looking went wrong
+                traceback.print_exc()
+                got = {"why": "Something went wrong while I looked for a way (%s)." % (e.__class__.__name__,)}
+        with self._lock:
+            if look is not None and look != self._look_no:
+                return {"ok": False, "error": "Stopped."}
             if "why" in got:
                 self.state, self.way, self.goal, self.note, self.free = "", None, None, got["why"], False
+                self.failed = look is not None
                 self._log("no way to %s" % name, got["why"])
                 return {"ok": False, "error": got["why"]}
-            self.goal, self.way, self.name, self.state = goal, got, name, "ready"
+            self.goal, self.way, self.name, self.state, self.free, self.failed = goal, got, name, "ready", free, False
             self.note = "This is the way to %s. Press Go and he drives it%s." % (name, ", by what he sees around him, without his map" if self.free else "")
             return {"ok": True}
+
+    def later(self, x=None, y=None, thing=None):
+        """As plan(), for the page: looking goes on beside everything else, and the page asks how it went (show()). Returns what is wrong, if known already."""
+        with self._lock:
+            self._look_no += 1
+            look = self._look_no
+            if self.state == "going":
+                return "He is on his way. Press Stop first."
+            name = "the spot you tapped" if thing is None else next(("the " + t["name"] for t in self.world().m["things"] if t["id"] == thing), "it") if self.world() is not None else "it"
+            self.state, self.way, self.goal, self.free, self.failed = "looking", None, None, False, False
+            self.note = "Looking for a way to %s..." % name
+        t = threading.Thread(target=self._later, args=(look, x, y, thing), name="look-for-way")
+        t.daemon = True
+        t.start()
+        return None
+
+    def _later(self, look, x, y, thing):
+        try:
+            self.plan(x, y, thing, look)
+        except Exception as e:
+            traceback.print_exc()
+            with self._lock:
+                if look == self._look_no:
+                    self.state, self.way, self.goal, self.free, self.failed = "", None, None, False, True
+                    self.note = "Something went wrong while I looked for a way (%s)." % (e.__class__.__name__,)
 
     def go(self):
         with self._lock:
@@ -381,6 +426,9 @@ class DriveTo(object):
 
     def stop(self, note="Stopped."):
         with self._lock:
+            if self.state == "looking":
+                self._look_no += 1         # a look for a way that is still going ends in nothing
+            self.failed = False
             token, self._token = self._token, None
             if token:
                 self._log("ended", note)
@@ -401,7 +449,7 @@ class DriveTo(object):
                     pose, here = w._pose(), self._here()
                 points = [pose] + [stitch.add(pose, stitch.sub(here, (p[0], p[1], 0.0))) if self.free else p for p in way["points"]]
                 points = [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in points]
-            return {"state": self.state, "note": self.note, "way": points, "name": self.name, "rate": round(self.rate, 1)}
+            return {"state": self.state, "note": self.note, "way": points, "name": self.name, "rate": round(self.rate, 1), "failed": self.failed}
 
     # ------------------------------------------------------------- driving
 
@@ -822,14 +870,16 @@ def stop():
         DRIVE.stop()
 
 
-def request(data):
-    """{"do": "plan", "x", "y" or "id"} | {"do": "go"} | {"do": "stop"}. Returns None or what is wrong."""
+def request(data, later=False):
+    """{"do": "plan", "x", "y" or "id"} | {"do": "go"} | {"do": "stop"}. Returns None or what is wrong.
+    later: for the page, looking for a way goes on beside everything else, see DriveTo.later()."""
     if DRIVE is None:
         return "It is not running."
     do = data.get("do")
+    plan = DRIVE.later if later else DRIVE.plan
     if do == "plan":
         if data.get("id") is not None:
-            res = DRIVE.plan(thing=data["id"])
+            res = plan(thing=data["id"])
         else:
             try:
                 x, y = float(data.get("x")), float(data.get("y"))
@@ -837,8 +887,8 @@ def request(data):
                 return "Where to?"
             if not (abs(x) < 100 and abs(y) < 100):
                 return "That is too far away."
-            res = DRIVE.plan(x, y)
-        return res.get("error")
+            res = plan(x, y)
+        return None if later and res is None else res.get("error")
     if do == "go":
         return DRIVE.go().get("error")
     if do == "stop":
