@@ -522,10 +522,10 @@ def _queued():
 def _takes_drives():
     """Why queued drives wait, or "": a PC that can do pictures takes them soon or has them. If that didn't work, he trains on them himself."""
     data = _read()
-    if data.get("by_himself") is False or not any(p.get("allowed") and p.get("version") == version() for p in _pcs()):
-        return ""
     if any(r["index"] == DRIVING for r in data.get("runs") or []):
         return "They are with your PCs"
+    if data.get("by_himself") is False or not any(p.get("allowed") and p.get("version") == version() for p in _pcs()):
+        return ""
     ready = any(r["id"] == DRIVING and r["ready"] for r in _SKILLS["rows"] or [])
     return leaves_it() if ready and ((data.get("tried") or {}).get(DRIVING) or {}).get("drives") != _queued() else ""
 
@@ -705,6 +705,8 @@ def send(index_id, himself=False):
         runs.append({"id": uuid.uuid4().hex[:12], "index": e["id"], "name": name[:1].upper() + name[1:], "state": "packing", "began": time.time(), "first": not himself, "said": "He is packing its lessons."})
         data["runs"] = runs
         _write(data)
+    if e["id"] == DRIVING:
+        lora_trainer.yield_to_pcs(drives=True)          # or its lessons are only packed when his own training on the same drives is over
     _begin()
 
 

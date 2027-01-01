@@ -558,6 +558,7 @@ else:
         import drive_recorder as D
         import goals
         D.RECORDER = rec = D.DriveRecorder(lambda: None, lambda: None)
+        rec.set_shortest(0)                 # the log of these drives is empty
         os.makedirs(D.LESSONS, exist_ok=True)
         MOVES = {"drive forward with 50% stick for 1 seconds": (220, 30, 30), "turn left with 50% stick for 1 seconds": (30, 200, 30), "turn right with 50% stick for 1 seconds": (30, 30, 220)}
 
@@ -591,8 +592,18 @@ else:
         new = [drive(k) for k in range(8, 11)]
         C.pack = lambda *a, **k: dict(was(*a, **k), layers=1, lr=1e-9, passes=1)
         kept_ = lora_trainer.current_lora("driving")
+        began = []
+
+        def himself(job):
+            began.append(job)
+            while not lora_trainer.stop_requested(job):
+                time.sleep(0.02)
+        lora_trainer.submit_job("driving", "drive_learn", himself, source="driving", fields={"package": [os.path.basename(p) for p in new]})
+        own = until(lambda: began)
         C.act({"do": "train", "id": "driving"})
+        check("he trains on them himself when a PC is to do it: he stops, and it gets all of them", own and until(lambda: (mine("driving") or {}).get("state") not in (None, "packing") or over().get("index") == "driving" and not mine("driving"), 30) and len(began) == 1, (mine("driving"), began))
         res = done("driving")
+        check("and he doesn't begin again with what the PC had", len(began) == 1 and not any(j.get("kind") == "drive_learn" for j in lora_trainer.active_jobs()), lora_trainer.active_jobs())
         check("no better at the tests: the old weights stay, and it says so", res["state"] == "refused" and lora_trainer.current_lora("driving") == kept_ and not rec.queued(), (res, [rec._state(p) for p in new]))
         shutil.rmtree(new[0])
         for p in new[1:]:
