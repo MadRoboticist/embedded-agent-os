@@ -170,7 +170,7 @@ The **Map** tab. Only a person begins, opens, joins and deletes maps. When a pla
 
 | | |
 | --- | --- |
-| Photos in 3D | each photo with its shape (`relief.py`), from the depth camera, landmarks and the floor; a small network, MiDaS, fills in the rest. For looking at |
+| Photos in 3D | each photo with its shape (`relief.py`), from the depth camera, landmarks and the floor; a small network, MiDaS, fills in the rest. Where his laser map (`walls.py`) has a wall, it stands there, straight, with the photos on it; gray where only the laser has seen it. For looking at |
 | Green tiles | floor that his cameras see as free, right around him (`near.py`, up to 4 m, forgotten after some minutes) |
 | Orange cubes | what was measured to stand there, anywhere on the map, in squares of 10 cm (`solid.py`). This is what he drives around |
 | Red cubes | what the laser scanner hits now; darker ones were hit from at least three places (`votes.py`) and are only for looking at |
@@ -366,7 +366,7 @@ Those with * are kept by `run.sh autostart on`.
 | Base | `external/overlay/opt/agent/hardware/robot_base.py` (the USB packets), `robot_service.py`, `motion_priority.py`, `steering.py`, `creep.py`, `pid.py`, `xbox_link.py`, `usb_ports.py` |
 | Cameras | `vision_detector.py` (streams), `trt_detector.py` (objects), `scene_graph.py`, `depth.py`, `floor_cam.py`, `sensors.py`, `simulator.py` (his measurements) |
 | Position | `fusion.py`, `awareness.py`, `scans.py`, `lidar.py`, `deep_ride.py`, `eyes.py`, `gyro.py`, `motion.py` |
-| Map | `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
+| Map | `walls.py` (the laser map, and his place on it), `along.py` (how far he goes, by the laser), `stitch.py`, `spots.py`, `level.py`, `relief.py`, `near.py`, `solid.py`, `votes.py`, `maps.py`, `map_share.py`, `rebuild.py`, `restitch.py`, `name_map.py`, `sight.py` |
 | Moving by himself | `planner.py`, `drive_to.py`, `seek.py`, `around.py`, `people_track.py` (whom he follows) |
 | Sound | `speech.py`, `not_yet.py`, `voice_log.py`, `wake_word.py`, `hearing.py`, `listen_in.py`, `voice.py`, `melody.py`, `music.py`, `music_find.py`, `rest.py` |
 | Learning | `lora_trainer.py`, `weight_index.py`, `experts.py`, `judge.py`, `practice.py`, `exam.py`, `methods.py`, `idle_learning.py`, `web_trainer.py`, `camera_set.py`, `review_queue.py`, `custom_classes.py`, `study_log.py`, `training_sets.py` |
