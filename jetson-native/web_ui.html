@@ -8105,7 +8105,7 @@ function rtShow(s) {
   list.innerHTML = html || '<div class="small">No routines yet.</div>';
   document.getElementById('rtMotion').checked = !!s.allow_motion;
   var sel = document.getElementById('rtAction');
-  if (!sel.options.length) (s.actions || []).forEach(function(a) { var o = document.createElement('option'); o.value = a.id; o.textContent = a.label; sel.appendChild(o); });
+  if (!sel.options.length) (s.actions || []).forEach(function(a) { var o = document.createElement('option'); o.value = a.id; o.textContent = a.label; sel.appendChild(o); }); rtFormShow();
 }
 function rtLoad() {
   fetch('/api/routines').then(function(r) { return r.json(); }).then(rtShow).catch(function() {});
