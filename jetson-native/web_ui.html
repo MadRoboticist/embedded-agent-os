@@ -3111,12 +3111,57 @@ function updateDot(n) {
   document.getElementById('updNew').innerText = n ? 'Update available: ' + n + (n === 1 ? ' new change' : ' new changes') : '';
   document.getElementById('updCheck').classList.toggle('new', !!n);
 }
+// The robot checks beside everything else. Every request here is short, and a lost one is asked again.
+function updateAsk(known) {
+  var began = Date.now(), misses = 0, id = null;
+  function short(p, ms) {
+    return new Promise(function(yes, no) {
+      var t = setTimeout(function() { no(new Error('time')); }, ms);
+      p.then(function(v) { clearTimeout(t); yes(v); }, function(e) { clearTimeout(t); no(e); });
+    });
+  }
+  function check(s) {
+    if (!s || typeof s !== 'object') throw new Error('Could not check for updates. The robot sent no answer that this page understands. Try again.');
+    if (s.check_error) throw new Error(s.check_error);
+    return s;
+  }
+  function poll() {
+    return new Promise(function(yes) { setTimeout(yes, 1000); }).then(function() {
+      if (Date.now() - began > 115000) throw new Error('Could not check for updates. The robot did not finish within two minutes. Check the Wi-Fi and try again.');
+      return short(fetch('/api/update?check=' + encodeURIComponent(id)).then(function(r) { return r.json(); }), 10000).then(function(s) {
+        misses = 0;
+        return s;
+      }, function() {
+        misses++;
+        if (misses >= 5) throw new Error('Could not check for updates. The connection to the robot broke off. Check the Wi-Fi, close other tabs of this page and try again.');
+        return {checking: id};
+      }).then(function(s) {
+        check(s);
+        if (s.checking) {
+          var body = document.getElementById('updBody');
+          if (s.seconds >= 5) body.innerText = 'Checking for updates and finished branches... ' + s.seconds + ' s';
+          return poll();
+        }
+        return s;
+      });
+    });
+  }
+  return short(postJSON('/api/update', {action: known ? 'look' : 'check', later: true}), 15000).then(function(s) {
+    check(s);
+    if (!s.checking) return s;
+    id = s.checking;
+    document.getElementById('updBody').innerText = 'Checking for updates and finished branches...';
+    return poll();
+  }, function() {
+    throw new Error('Could not check for updates. The robot did not answer. Check the Wi-Fi, close other tabs of this page and try again.');
+  });
+}
 function updateCheck(known) {
   var btn = document.getElementById('updCheck'), body = document.getElementById('updBody');
   if (updBusy) return;
   updBusy = true;
   btn.disabled = true; btn.innerText = 'Checking...';
-  postJSON('/api/update', {action: known ? 'look' : 'check'}).then(function(s) {
+  updateAsk(known).then(function(s) {
     updateShow(s);
     updateDot(s.waiting);
     updSeen = s.waiting;
@@ -3179,7 +3224,10 @@ function updateCheck(known) {
     if (n) line(s.page_only ? 'Only the web page changes, so he keeps running.' : 'His own code changes too, so he has to restart.');
     if (!s.can_apply) line('Start the agent with "bash jetson-native/run.sh" to update from here.');
     updateFinished(s, body);
-  }).catch(function(e) { body.innerText = 'Could not check: ' + e; }).then(function() {
+  }).catch(function(e) {
+    var why = e && e.message ? e.message : String(e);
+    body.innerText = /^Could not check for updates\./.test(why) ? why : 'Could not show the updates: ' + why + '. Try again.';
+  }).then(function() {
     updBusy = false; btn.disabled = false; btn.innerText = 'Check for updates';
   });
 }
