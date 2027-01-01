@@ -112,6 +112,9 @@ W speed up|W resume|W take control|W all clear|W release control|W release|at fi
 W shut down|W shut yourself down|W power off|W restart|W restart yourself|W reboot|W reboot yourself|W restart the computer|W go to sleep|W sleep|W wake up
 W play your intro song|W next song|W pause the music|W music off|W what song is this|W chat mode|W chat mode on|W chat mode off|chat mode off|W stop chat mode
 W shut up|W shut the door|W report|W remove it|W remember|W start|W are you asleep|W sit down|W what's up
+hi W|hello W|hey W|good morning W|good afternoon W|good evening W|good night W|thank you W|thanks W|bye W|goodbye W|W hello|W hi|W good morning
+hi|hello|hey|good morning|hi there|hello there|hey there|thank you|hey what|hello how are you|hello W how are you|hi W how are you
+W can you hear me|W what do you see|W who am i|W what time is it|W how are you|W follow me|W what's the weather today|W tell me
 """
 
 _STOP = re.compile(r"\bstop\b")
@@ -589,6 +592,10 @@ def _is_command(text):
 _NOISE = set("the a an uh um hm hmm huh mm mhm ah oh eh er and but so or i it is in of to you he she they that this there yeah yep okay ok right well like just now then".split())
 # The part of it that says nothing to him either after his name, or while he waits for the rest: "yeah" and "okay" may be an answer
 _FILLER = _NOISE - set("yeah yep okay ok right well like just now then this that there you".split())
+# What changes something when it is done, so that it isn't done on a guess. A stop isn't among them: that is always believed
+_ACTS = ("plan", "until", "around", "creep", "power", "take", "clear", "resume")
+SURE, SURE_LONG = 0.35, 0.6     # an order that differs more than this from the words of the sentence was probably made up by the pass that knows only orders.
+                                # The second is for one to move of three words and more: those don't come from noise so easily, and he hears them badly enough
 _ALONE = set("hello hi thanks why really goodbye bye".split())
 _TEACHES = re.compile(r"^(?:(?:please|can you|could you|go|now) )*(?:learn|study|research|train|teach yourself|forget|remove|delete|erase)\b")
 
@@ -929,7 +936,7 @@ class Listener(object):
                 return got
         if self.voice is not None:
             self.voice.warm()
-        hello = "" if said else self._greeting(text, m)
+        hello = "" if said else self._greeting(text, m) or (wake_word.greeting(c[0]) if c else "")
         if hello:
             got = self._meant(hello, now)
             self._attention = now + ATTENTION_S     # as after his name alone: what he is to do may still follow
@@ -938,7 +945,7 @@ class Listener(object):
             self._attention = now + ATTENTION_S
             self._did("name", text)
             return None
-        return self._meant(said, now)
+        return self._meant(said, now, unsure=not attentive and self._doubtful(text, said))
 
     def chatting(self):
         return self.chat and not rest.asleep()
@@ -1000,8 +1007,19 @@ class Listener(object):
             self._meant(rest, time.monotonic())
         return saved
 
-    def _meant(self, said, now, unnamed=False):
-        """These words are for the robot."""
+    def _doubtful(self, text, said):
+        """Whether neither his name nor the order was heard clearly: the pass that knows only his name and orders took "to see you doing" for "twisty reboot".
+        For a restart and the like a clear name isn't enough."""
+        names = [self.wake] + list(self.names.get(self.wake, ()))
+        cmd = (robot_language.parse(said) or {}).get("cmd")
+        if cmd not in _ACTS or said in self.fixes or cmd != "power" and any(" %s " % n in " %s " % text for n in names):
+            return False
+        words = text.split()
+        return min(wake_word.difference(" ".join(words[i:]), said) for i in range(len(words))) > \
+            (SURE_LONG if cmd == "plan" and len(said.split()) > 2 else SURE)
+
+    def _meant(self, said, now, unnamed=False, unsure=False):
+        """These words are for the robot. unsure: he asks before he does it."""
         self._attention, self._chat_at = 0.0, now
         busy = bool(chat_turns.waiting()) or not self._out.empty()
         instead = chat_turns.correction(said) if busy else None
@@ -1030,7 +1048,7 @@ class Listener(object):
             self.log("sent", said, guess, guess)
             try:
                 now = _is_command(guess) or (self._waiting() and robot_language.answer(guess) is not None)
-                (self._now if now else self._out).put_nowait((guess, said, unnamed, entry))
+                (self._now if now else self._out).put_nowait((guess, said, unnamed, entry, unsure))
             except queue.Full:
                 self.record.change(entry, result="busy")
                 self.note = "Still busy with what you said before."
@@ -1044,7 +1062,7 @@ class Listener(object):
                 entry = self._did("sent", "wake up", text)
                 self.log("sent", text, "wake up", "wake up")
                 try:
-                    self._now.put_nowait(("wake up", text, False, entry))
+                    self._now.put_nowait(("wake up", text, False, entry, False))
                 except queue.Full:
                     self.record.change(entry, result="busy")
                 return "wake up"
@@ -1171,12 +1189,12 @@ class Listener(object):
     def _sender(self, lane):
         while not self._quit.is_set():
             try:
-                text, heard, unnamed, entry = lane.get(timeout=0.5)
+                text, heard, unnamed, entry, unsure = lane.get(timeout=0.5)
             except queue.Empty:
                 continue
             began, waited = time.monotonic(), self._waited
             try:
-                res = self._send(text, heard, **({"unnamed": True} if unnamed else {}))
+                res = self._send(text, heard, **dict([("unnamed", True)] * unnamed + [("unsure", True)] * unsure))
                 res = res if isinstance(res, dict) else {}
                 # No words here: this goes into the log of the agent
                 print("[speech] %s a sentence was over after %.1f s of silence, in words %.1f s later, answered after %.1f s (%s)" % (

@@ -424,6 +424,27 @@ def answers(text, heard):
     done.append(text)
 
 
+# ---- what he really took it for, from his log: (the open vocabulary, the pass with his name and orders, what follows his name, what goes on, whether he asks first)
+for heard_, orders, rest_, goes, asks in (
+        ("to see you doing", "twisty reboot", "you doing", "reboot", True), ("twisty do", "twisty reboot", "do", "reboot", True),
+        ("twisty reboot", "twisty reboot", "reboot", "reboot", False), ("whiskey restart", "twisty restart", "restart", "restart", False),
+        ("i be to", "twisty turn left", "be to", "turn left", True), ("hostility", "twisty shut down", "", "shut down", True),
+        ("to has the time left", "twisty turn left", "time left", "turn left", False), ("twisty ten less", "twisty turn left", "ten less", "turn left", False),
+        ("speaker tournament for four seconds", "twisty turn left for four seconds", "tournament for four seconds", "turn left for 4 seconds", False),
+        ("twas the backup for two seconds", "twisty back up for two seconds", "the backup for two seconds", "back up for 2 seconds", False),
+        ("hi the", "hi twisty", "", "hi", False), ("your twist", "hello twisty", "", "hello", False), ("electricity", "good morning twisty", "", "good morning", False)):
+    l = new()
+    l.auto = True
+    l.final(heard_, orders, rest_)
+    got = [q.get()[:5] for q in (l._out, l._now) if not q.empty()]
+    check("\"%s\" is \"%s\"%s" % (heard_, goes, ", and he asks first" if asks else ""), len(got) == 1 and got[0][0] == goes and got[0][4] is asks, got)
+l = new()
+l.auto, bot.moving, bot.calls = True, True, []
+l.final("to see it", "twisty stop", "it")
+check("a stop is never asked about", bot.calls == ["halt"] and l._now.empty() and l._out.empty(), bot.calls)
+bot.moving, bot.calls = False, []
+
+
 # ---- his own words, sound that waits, and the better ear
 class Said(Mouth):
     words = "i see a motorcycle and a red tool cart in front of me"

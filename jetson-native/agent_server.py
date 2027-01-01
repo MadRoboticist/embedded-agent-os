@@ -1158,7 +1158,11 @@ class Handler(BaseHTTPRequestHandler):
         typed = str(data.get("message") or data.get("text") or "")
         text = typed if data.get("say") is None else data["say"]
         api = data.get("ask_api") or data.get("ask_grok") or data.get("ask_claude")
-        reply, how = None if api else power_reply(text), "direct command"
+        reply, how = None if api else _sure(data, text), "direct command"
+        if isinstance(reply, tuple):
+            text, reply = reply[0], None
+        if reply is None and not api:
+            reply = power_reply(text)
         if data.get("say") == "":
             reply, data["stopped"] = data["stopped"] or "Stopped.", ""
         cmd = {} if api or reply is not None else robot_language.parse(text) or {}
@@ -2843,6 +2847,20 @@ def _around_told(text):
 
 
 SEEK_FRAME, SEEK_WHY = [None], [""]
+
+
+def _sure(data, text):
+    """Heard, but neither his name nor the order was clear (speech.py): he asks first. Returns what he says, (the order,) once it was confirmed, or None."""
+    pending = ROBOT_PENDING[0]
+    if pending is not None and pending[0][0] == "say":
+        ROBOT_PENDING[0] = None
+        yes = robot_language.answer(text) if time.monotonic() < pending[1] else None
+        if yes is not None:
+            return (pending[0][1],) if yes else "OK, I don't do that."
+    if data.get("unsure") is not True:
+        return None
+    ROBOT_PENDING[0] = ("say", text), time.monotonic() + ROBOT_CONFIRM_S
+    return "I'm not sure I heard that right. Did you say \"%s\"? Say \"go\" or \"cancel\"." % text
 
 
 def robot_plan_waiting():
