@@ -469,6 +469,14 @@ class Awareness(object):
             rel = self.fusion.rel(at) if self.fusion is not None and self.m["watch"] else None
             return tuple(self.odo) if rel is None else stitch.add(self.odo, rel)
 
+    def since(self, spots, at):
+        """[(right, forward, up, error)] measured from where he stood at that time, from where he stands now. The work on a picture takes up to a second, and he moves on."""
+        rel = self.fusion.rel(at) if spots and self.fusion is not None and self.m["watch"] else None
+        if rel is None:
+            return spots
+        to = stitch.where(rel, np.array([q[:2] for q in spots], float)).tolist()
+        return [(r, f) + tuple(q[2:]) for (r, f), q in zip(to, spots)]
+
     def _distances(self, deep, now):
         """What the depth camera measured a moment ago. He has moved on meanwhile."""
         stand, free, eye, back, age = deep
@@ -3049,7 +3057,7 @@ def start(grab, wheels, tracks, ask, frame=None, behind=None, back=None, teach=N
     RIDER.apart, DEEP.apart = apart.Apart(), apart.Apart()      # beside all the rest of him they would be far too slow while he rolls
     seen, waits = by_all(RIDER, both, gyro.GYRO, deep=DEEP, told=wheels or (lambda: None))
     MAP = Awareness(grab, wheels, tracks, ask, seen=seen,
-                    places=lambda: [(e.places(), simulator.mount(e.back)) for e in both], back=back,
+                    places=lambda: [(MAP.since(e.places(), e.taken_at), simulator.mount(e.back)) for e in both], back=back,
                     laser=lambda: lidar.SCANNER.dots() if lidar.SCANNER and lidar.SCANNER.set["on"] else [])
     MAP.teach, MAP.detect = teach, detect
     MAP.welder, MAP.glance = weld.Welder(apart.Apart(nice=10)), weld.Glance(apart.Apart(nice=2))
