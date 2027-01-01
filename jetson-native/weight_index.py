@@ -374,6 +374,12 @@ def lora_request_for(index_id, base_url=None, loaded=None):
     return request, matched
 
 
+def swap_result(index_id, request, matched):
+    """What a switch came to, for the chat's answer."""
+    detail = "LoRA for %s active" % index_id if matched else "no LoRA file for %s; base weights" % index_id if request else "no LoRA adapters loaded; base weights"
+    return {"ok": True, "lora_applied": bool(matched), "detail": detail, "request": request}
+
+
 def apply_index_weights(index_id, base_url=None, timeout=10):
     """POST /lora-adapters so llama-server runs index_id's weights.
 
@@ -389,11 +395,7 @@ def apply_index_weights(index_id, base_url=None, timeout=10):
         _http_json("POST", base + "/lora-adapters", request, timeout=timeout)
     except Exception as e:
         return {"ok": False, "lora_applied": False, "detail": "lora switch failed: %s" % e, "request": request}
-    if matched:
-        detail = "LoRA for %s active" % index_id
-    else:
-        detail = "no LoRA file for %s; base weights" % index_id
-    return {"ok": True, "lora_applied": matched, "detail": detail, "request": request}
+    return swap_result(index_id, request, matched)
 
 
 def apply_base_weights(base_url=None):
