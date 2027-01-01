@@ -244,7 +244,7 @@ try:
         shown = [p["image_url"]["url"] for m in asked[n:] for c in m["messages"] if isinstance(c["content"], list) for p in c["content"] if p["type"] == "image_url"]
         return got.get("reply"), shown
     check("a question about the picture: the model gets the one ahead of him", looked("What color is the wall?")[1] == ["front"], looked("What color is the wall?"))
-    check("and he calls it a guess", looked("What color is the wall?")[0].endswith(guest_chat.GUESS))
+    check("and he calls it a guess", looked("What color is the wall?")[0].endswith(conversation_store.GUESS))
     check("who it is stays his", "Dave" not in json.dumps(asked[-3:]))
     check("behind him", looked("What color is the thing behind you?")[1] == ["back"], looked("What color is the thing behind you?"))
     check("on the floor", looked("What color is the tape on the floor?")[1] == ["floor"], looked("What color is the tape on the floor?"))
@@ -267,6 +267,31 @@ try:
     eyes, agent_server.VISION.third = agent_server.VISION.third, types.SimpleNamespace(jpeg=lambda *a, **k: None)
     check("no picture from ahead: he says so, and doesn't take the floor for it", all(looked(q) == ("I get no picture from my front camera now, so I can't tell.", []) for q in ("what do you see", "What color is the wall?")), looked("what do you see"))
     agent_server.VISION.third = eyes
+    # the same in the owner's chat
+    det.available, seen[0] = lambda: True, [("chair", 0.8)]
+    people, agent_server.faces.PEOPLE = agent_server.faces.PEOPLE, types.SimpleNamespace(context=lambda: "In front of the robot now: Dave", words=lambda cam=None: "" if cam else "Dave", chat=lambda text: None)
+    state, weight_index.llama_state = weight_index.llama_state, lambda *a, **k: None
+    asks = lambda text: ask("POST", "/api/chat", {"message": text}, at=page)[1]
+    n, got = len(asked), asks("what do you see")
+    check("the owner hears what he recognizes, and who it is", got.get("reply") == "With my front camera I recognize a chair. There is Dave." and len(asked) == n, got)
+    check("with its picture, so that the owner can teach him a better answer", agent_server.frame_of(got.get("assistant_message_id")) == pics["front"], got)
+    got = asks("what's behind you?")
+    check("and what is behind him", got.get("reply", "").startswith("With my back camera I recognize a chair.") and len(asked) == n, got)
+    got = asks("What color is the wall?")
+    check("the owner is told what is a guess", got.get("reply", "").endswith(conversation_store.GUESS), got)
+    ask("POST", "/api/feedback", {"type": "bad", "prompt": "What color is the wall?", "response": got["reply"], "index": "vision_scene", "message_id": got["assistant_message_id"]}, at=page)
+    kept = [r for r in weight_index.load_examples("vision_scene") if r.get("type") == "bad"]
+    check("he doesn't learn that remark", kept and kept[-1]["response"] == conversation_store.plain(got["reply"]) != got["reply"], kept[-1:])
+    drew, execute = [], agent_router.execute
+    agent_router.execute = lambda *a, **k: ("Here it is.", {"raw_reply": ""}, [{"type": "box", "x": 1, "y": 1, "w": 5, "h": 5, "label": "wall"}])
+    got = asks("Draw a box around the wall")
+    check("he still draws for the owner", got.get("overlays") and "error" not in got or got.get("error") is None and got.get("overlays"), got)
+    agent_router.execute = execute
+    agent_server.set_overlays([])
+    weight_index.llama_state = state
+    agent_server.faces.PEOPLE = people
+    del said[:]
+    before = json.dumps(conversation_store.list_conversations()), list(agent_server.HISTORY)
     det.available, det.detect_jpeg = real_det
     check("another question shows no picture", looked("Tell me a story about a star")[1] == [])
     check("what is around him comes from his map, without the model", looked("What's near you?") == ("From my map: sofa 6 feet ahead. Close to me: There is a chair to my left.", []) and looked("What is to your left?") == ("There is a chair to my left.", []), looked("What's near you?"))

@@ -257,7 +257,7 @@ def train_lesson(conversation_id, message_id, now=False):
         return {"ok": False, "error": "This message is not used for training."}
     if not lora_trainer.trainer_binary():
         return {"ok": False, "error": "His trainer isn't installed. Run: bash jetson-native/setup_lora_trainer.sh"}
-    question, answer = conversation_store._strip_prefix(user.get("content")), reply.get("corrected") or reply.get("content")
+    question, answer = conversation_store._strip_prefix(user.get("content")), reply.get("corrected") or conversation_store.plain(reply.get("content"))
     active, waiting = lora_trainer.scheduler_snapshot()
     if active and active.get("message_id") == message_id:
         return {"ok": True, "job_id": active["job_id"]}
