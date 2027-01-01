@@ -16,7 +16,7 @@ import weight_index
 ABOUT = "about_twisty"
 ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
 ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
-VERSION = 4          # raise it when the file or router.json changes
+VERSION = 5          # raise it when the file or router.json changes
 SMALL = "small_talk"
 SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
 SMALL_VERSION = 2
@@ -153,7 +153,7 @@ def built_in(answer):
     return (answer or "").strip() in _CACHE[SOURCE]
 
 
-_IT = re.compile(r"\b(does|can|is) it(?= (?:have|talk|speak|hear|grab|pick|carry|learn|work|avoid|follow|measure|know|a robot|alive)\b)")
+_IT = re.compile(r"\b(does|can|is) it(?= (?:have|talk|speak|hear|grab|pick|carry|learn|see|avoid|follow|measure|know|a robot|alive)\b)")
 _HIM = ((re.compile(r"\b(?:the|this|that) robot's\b|\btwisty's\b|\bits\b"), "your"), (re.compile(r"\b(does|is|can|has) (?:(?:the|this|that) robot|twisty)\b"), None))
 _TO_YOU = {"does": "do you", "is": "are you", "can": "can you", "has": "have you"}
 
