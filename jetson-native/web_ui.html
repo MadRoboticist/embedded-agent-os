@@ -3140,6 +3140,7 @@ function updateCheck(known) {
 }
 // Branches on GitHub whose work is all in main. Nothing is deleted until somebody ticks them and says yes.
 // Only on the network at home, like the terminal.
+var updGone = {};       // the last commit of those deleted from this page: a check that began before that still lists them
 function updateFinished(s, body) {
   if (camFar || simOn()) return;
   var boxes = [], box = document.createElement('div'), go = document.createElement('button');
@@ -3148,6 +3149,7 @@ function updateFinished(s, body) {
   head.className = 'small'; box.appendChild(head);
   [['agent', '', s.finished], ['base', 'Robot base: ', (s.base || {}).finished]].forEach(function(p) {
     Object.keys(p[2] || {}).sort().forEach(function(n) {
+      if (updGone[p[0] + ' ' + n] === p[2][n]) return;
       var l = document.createElement('label'), c = document.createElement('input');
       c.type = 'checkbox'; c.checked = true; c.repo = p[0]; c.name = n; c.commit = p[2][n]; c.shown = p[1] + n;
       l.appendChild(c); l.appendChild(document.createTextNode(' ' + p[1] + n)); box.appendChild(l); boxes.push(c);
@@ -3165,8 +3167,16 @@ function updateFinished(s, body) {
     some.forEach(function(c) { names[c.repo][c.name] = c.commit; });
     go.disabled = true; go.innerText = 'Deleting...';
     postJSON('/api/update', {action: 'delete_finished', branches: names}).then(function(res) {
-      if (!res.ok) alert(res.error);
-      updateCheck(true);
+      if (!res.ok) { alert(res.error); updateCheck(true); label(); return; }
+      some.forEach(function(c) { updGone[c.repo + ' ' + c.name] = c.commit; });
+      var now = document.body.contains(box) ? box : document.getElementById('updFinished'), done = document.createElement('div');      // the list may have been made anew meanwhile
+      done.className = 'small'; done.style.marginTop = '12px'; done.setAttribute('role', 'status');
+      done.innerText = (some.length === 1 ? 'Deleted this branch' : 'Deleted these ' + some.length + ' branches') + ' on GitHub: ' + some.map(function(c) { return c.shown; }).join(', ');
+      if (now) now.parentNode.replaceChild(done, now); else document.getElementById('updBody').appendChild(done);
+      var rest = document.createElement('div');
+      updateFinished(s, rest);
+      if (rest.firstChild) { done.parentNode.insertBefore(rest.firstChild, done.nextSibling); }
+      fetch('/api/update').then(function(r) { return r.json(); }).then(function(s) { if (s.version) updateShow(s); }).catch(function() {});      // the choice of versions, and "Last time"
     }).catch(function(e) { alert('Could not delete: ' + e); label(); });
   };
   box.appendChild(go); body.appendChild(box);
