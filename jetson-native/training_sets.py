@@ -134,6 +134,17 @@ def known_index(text):
     return None, None
 
 
+def built_in(answer):
+    """Whether this answer came with the program, rather than from a conversation with somebody."""
+    if not _CACHE.get(SOURCE):
+        found = set()
+        for name in (ABOUT_FILE, SMALL_FILE):
+            with open(name, encoding="utf-8") as f:
+                found.update(a.strip() for _, a in json.load(f))
+        _CACHE[SOURCE] = found
+    return (answer or "").strip() in _CACHE[SOURCE]
+
+
 def known_answer(text):
     """His answer to a question about himself, or None."""
     best = similar(ABOUT, text, 1, KNOWN)

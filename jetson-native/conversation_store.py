@@ -324,6 +324,19 @@ def assistant_meta(result):
     return meta
 
 
+GUESS = " (That is my guess from the picture, and I am often wrong about pictures.)"
+UNSEEN = " (I had no picture for that, so I didn't see it.)"
+
+
+def plain(text):
+    """An answer without the remark that it is a guess, for the model and its training."""
+    t = str(text or "")
+    for end in (GUESS, UNSEEN):
+        if t.endswith(end):
+            t = t[:-len(end)]
+    return t
+
+
 def _strip_prefix(text):
     t = str(text or "").strip()
     low = t.lower()
@@ -443,7 +456,7 @@ def find_assistant_message(conv_id=None, message_id=None, response=None, prompt=
                     if isinstance(m, dict) and m.get("id") == message_id:
                         return c, m
             return (candidates[0] if candidates else None), None
-        resp = str(response or "").strip()
+        resp = plain(response).strip()
         if not resp:
             return (candidates[0] if candidates else None), None
         prm = _strip_prefix(prompt) if prompt else ""
@@ -453,7 +466,7 @@ def find_assistant_message(conv_id=None, message_id=None, response=None, prompt=
                 m = msgs[i]
                 if not isinstance(m, dict) or m.get("role") != "assistant":
                     continue
-                if str(m.get("content") or "").strip() != resp:
+                if plain(m.get("content")).strip() != resp:
                     continue
                 if prm:
                     prev_user = ""

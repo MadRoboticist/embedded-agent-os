@@ -1920,7 +1920,7 @@ def history_messages(history):
         if h.get("index") == "robot_control" or (h["role"] == "user" and n + 1 < len(history) and history[n + 1].get("role") == "assistant"
                                                  and history[n + 1].get("index") == "robot_control"):
             continue
-        txt = history_text(h).strip()
+        txt = conversation_store.plain(history_text(h).strip())
         if not txt:
             continue
         out.append({"role": h["role"], "content": txt})
@@ -1990,8 +1990,8 @@ def _refers_back(text):
 HISTORY_LAST = 4
 
 
-def execute(text, index_id, use_vision, detections=None, history=None, image_jpeg=None, vlm_mode=None):
-    """Pass 2: switch to the index weights and answer."""
+def execute(text, index_id, use_vision, detections=None, history=None, image_jpeg=None, vlm_mode=None, examples=True):
+    """Pass 2: switch to the index weights and answer. examples: show the model saved questions and answers, which come from earlier conversations."""
     is_vlm = VLM_MODE if vlm_mode is None else bool(vlm_mode)
     entry = weight_index.get_index(index_id) or weight_index.get_active() or {}
     index_id = entry.get("id", index_id)
@@ -2003,7 +2003,7 @@ def execute(text, index_id, use_vision, detections=None, history=None, image_jpe
         now = FACTS[0]()
         system += "\n" + now if now else ""
     messages = [{"role": "system", "content": system}]
-    fewshot = weight_index.few_shot_messages(index_id, 3, text)
+    fewshot = weight_index.few_shot_messages(index_id, 3, text) if examples else []
 
     sg_text = ""
     if isinstance(detections, dict) and detections.get("scene_graph"):
@@ -3419,7 +3419,7 @@ def exclude_from_training(prompt, reply, since, excluded=True):
     norm = normalize_route_text(prompt)
     if not norm:
         return 0
-    reply = (reply or "").strip()
+    reply = conversation_store.plain((reply or "").strip())
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(since - 1))
 
     def matches(r):
