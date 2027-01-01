@@ -28,6 +28,7 @@ Python 3.6 compatible (no ThreadingHTTPServer).
 import math
 import os
 import re
+import shutil
 import sys
 import json
 import signal
@@ -35,6 +36,7 @@ import time
 import socket
 import subprocess
 import socketserver
+import tempfile
 import threading
 import traceback
 from urllib.parse import parse_qs, unquote, urlparse
@@ -72,6 +74,7 @@ import trt_detector
 import custom_classes
 import scene_graph
 import drive_recorder
+import bag
 import brake_ear
 import brake_sound
 import motion_priority
@@ -79,6 +82,7 @@ import music
 import music_find
 import not_yet
 import performance
+import pc_train
 import practice
 import study_log
 import terminal
@@ -101,6 +105,7 @@ import faces
 import gyro
 import lidar
 import listen_in
+import maps
 import sensors
 import alive
 import planner
@@ -332,7 +337,9 @@ class Handler(BaseHTTPRequestHandler):
             st = awareness.MAP.stitch if awareness.MAP else None
             if path == "/api/map/eye":
                 back = "back" in self.path
-                img = (VISION.third.jpeg(320, 60) if VISION and VISION.third else None) if "face" in self.path else VISION.second.jpeg(320, 60) if back and VISION and VISION.second else VISION.get_latest_raw_jpeg(320, 60) if VISION and not back else None
+                # The page asks for each camera by itself, all with the same t: then their pictures are from the same moment
+                got = VISION.same_moment("third" if "face" in self.path else "second" if back else "", parse_qs(urlparse(self.path).query).get("t", [""])[0]) if VISION else None
+                img = vision_detector.small_jpeg(got[1], 320, 60) if got else None
             elif path == "/api/map/solid":
                 self._json(awareness.MAP.solid.picture() if awareness.MAP else {"v": 0, "cell": 0.1, "at": []})
                 return
@@ -435,6 +442,38 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/camera_set":
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
             return
+        if path == "/api/bags":
+            self._json({"ok": True, "bags": bag.listed(), "small": bag.SHRINK.state() if bag.SHRINK is not None else None, "note": bag.BAG.note if bag.BAG is not None else "It is turned off."})
+            return
+        if path == "/api/bags/file":
+            name = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+            small = bag.part(name)
+            if small:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(os.path.getsize(small)))
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+                self.end_headers()
+                try:
+                    with open(small, "rb") as f:
+                        shutil.copyfileobj(f, self.wfile)
+                except (BrokenPipeError, ConnectionResetError, socket.error):
+                    self.close_connection = True
+                return
+            if name not in bag.names() or bag.BAG is not None and name == bag.BAG.name:
+                self._json({"ok": False, "error": "There is no such recording."}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-tar")
+            self.send_header("Content-Disposition", 'attachment; filename="twisty-drive-%s.tar"' % name)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                bag.send(name, self.wfile)
+            except (BrokenPipeError, ConnectionResetError, socket.error):
+                pass
+            return
         if path == "/api/drives/rows":
             rec = drive_recorder.RECORDER
             rows = rec.rows(parse_qs(urlparse(self.path).query).get("id", [""])[0]) if rec else None
@@ -448,6 +487,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, img, "image/jpeg")
             return
+        if path == "/api/camera/pair":
+            q = parse_qs(urlparse(self.path).query)
+            both = _camera_pair(q.get("top", [""])[0], q.get("after", [""])[0])
+            if both:
+                self._send(200, both, "application/octet-stream")
+            else:
+                self._json({"ok": False, "error": "One of the two cameras gives no picture."}, 404)
+            return
         if path == "/api/camera":
             second = VISION.second if VISION else None
             third = VISION.third if VISION else None
@@ -457,6 +504,12 @@ class Handler(BaseHTTPRequestHandler):
             lis = speech.LISTENER
             self._json({"wake": lis.wake if lis else speech.WAKE, "mic": lis.mic if lis else None, "take": robot_language.TAKE[0], "help": robot_language.HELP,
                         "custom": [{"say": k, "do": v} for k, v in sorted(robot_language.CUSTOM.items())]})
+            return
+        if path == "/api/ears/line":
+            if stick_line.wanted(self):
+                listen_in.line(self)
+            else:
+                self._json({"ok": False, "error": "This is the line of his microphone."}, 400)
             return
         if path == "/api/ears":
             self._ears()
@@ -562,8 +615,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/music/upload":     # the body is the song itself
             self._song()
             return
+        if path == "/api/map/raw":          # the body is a file with the photos of a map
+            self._map_file()
+            return
         if path.startswith("/_robolink/"):
             robolink.answer(self)
+            return
+        if path == "/api/pc/talk":          # the PC that trains for him, see pc_train.py
+            self._pc_talk()
             return
         data = _json_body(self)
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
@@ -605,6 +664,10 @@ class Handler(BaseHTTPRequestHandler):
             cs = camera_set.SET
             act = {"collect": lambda: cs.collect(True), "pause": lambda: cs.collect(False), "discard": cs.discard, "train": cs.train}.get(data.get("action")) if cs else None
             self._json(act() if act else {"ok": False, "error": "unknown action"})
+            return
+        if path == "/api/bags/small":
+            why = bag.shrink(data.get("id"))
+            self._json({"ok": why is None, "error": why})
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
@@ -767,6 +830,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/train/methods":
             self._json(methods.act(data))
             return
+        if path == "/api/train/pc":          # also to look, because Robolink's way in only asks with POST
+            ok = "application/json" in (self.headers.get("Content-Type") or "")
+            self._json(pc_train.act(data) if ok else {"ok": False, "error": "JSON only"})
+            return
+        if path == "/api/pc/program":
+            self._pc_program()
+            return
         if path == "/api/train/experts" and data.get("do") in ("add", "teach", "look"):
             self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
             return
@@ -828,6 +898,40 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json({"error": "not found"}, 404)
 
+    def _pc_talk(self):
+        self.close_connection = True        # what is left of a refused one is not read
+        try:
+            if self.headers.get(robolink.THROUGH) or os.environ.get("AGENT_SIM_FROM"):
+                raise pc_train.Denied()
+            out, signed = pc_train.talk(self.headers.get("X-Pc"), self.headers.get("X-Number"), self.headers.get("X-Sign"), int(self.headers.get("Content-Length") or 0), self.rfile.read)
+        except (pc_train.Denied, ValueError, TypeError, AttributeError):
+            self._json({"ok": False}, 403)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("X-Sign", signed)
+        self.end_headers()
+        self.wfile.write(out)
+
+    def _pc_program(self):
+        """The file for his owner's PC. It has the key in it, so it is given out at home only."""
+        if "application/json" not in (self.headers.get("Content-Type") or "") or self.headers.get(robolink.THROUGH) or os.environ.get("AGENT_SIM_FROM"):
+            self._json({"ok": False, "error": "This only works on his own page, on the network at home."}, 403)
+            return
+        try:
+            body = pc_train.program(self.headers.get("Host"))
+        except pc_train.Problem as e:
+            self._json({"ok": False, "error": str(e)}, 409)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", 'attachment; filename="Twisty trainer.cmd"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _song(self):
         """A file for his music. Another web site open in the same browser can't send this header."""
         self.close_connection = True        # what is left of a refused one is not read
@@ -839,6 +943,36 @@ class Handler(BaseHTTPRequestHandler):
             song = music.MUSIC.add_file(name, self.rfile, int(self.headers.get("Content-Length") or 0))
             self._json({"ok": True, "song": song})
         except (music.Problem, OSError, IOError, ValueError) as e:
+            self._json({"ok": False, "error": str(e)[:200]})
+
+    def _map_file(self):
+        """A map from a file, see maps.from_photos(). Another web site open in the same browser can't send this header."""
+        self.close_connection = True
+        size = int(self.headers.get("Content-Length") or 0)
+        if not awareness.MAP or awareness.MAP.stitch is None or not self.headers.get("X-Map"):
+            self._json({"ok": False, "error": "His map is not running."})
+            return
+        if not 0 < size <= maps.MAX_PHOTOS:
+            self._json({"ok": False, "error": "A map can have up to %d MB." % (maps.MAX_PHOTOS >> 20)})
+            return
+        if not os.path.isdir(maps.ROOT):
+            os.makedirs(maps.ROOT)
+        got, name = tempfile.mkstemp(suffix=".zip", prefix="map-", dir=maps.ROOT)
+        try:
+            with os.fdopen(got, "wb") as f:     # beside his maps, on the SSD
+                while size:
+                    part = self.rfile.read(min(size, 1 << 16))
+                    if not part:
+                        raise ValueError("The connection broke off before the map was there.")
+                    f.write(part)
+                    size -= len(part)
+            why = awareness.MAP.from_file(name, re.sub(r"\.zip$", "", parse_qs(self.path.partition("?")[2]).get("name", [""])[0])[:60])
+            if why:
+                raise ValueError(why)
+            self._json({"ok": True})
+        except (OSError, IOError, ValueError) as e:
+            if os.path.exists(name):
+                os.remove(name)
             self._json({"ok": False, "error": str(e)[:200]})
 
     @staticmethod
@@ -955,7 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
                 turn.commit()
                 self._no_answer(why, data)
                 return
-            note_user_input(path)
+            note_user_input(path, answers=_ready_answer(text if data.get("say") is None else data["say"], data) is None)
             self._chat(data)
         except chat_turns.Canceled:
             self._json({"ok": True, "reply": "", "canceled": True})
@@ -1244,7 +1378,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             req_provider = None
         override = data.get("index") or None
-        dets, img, camera = _look(text)
+        dets, img, camera = _look(text) if _ready_answer(text, data) is None else (None, None, "")
         req_cid = data.get("conversation_id") or None
         conv = conversation_store.resolve(req_cid)
         if conv is None:
@@ -1292,7 +1426,7 @@ class Handler(BaseHTTPRequestHandler):
                     history=hist,
                     image_jpeg=img,
                 )
-                _call_it_a_guess(result, img)
+                _call_it_a_guess(result, img, text)
         if result.get("error") and result.get("source") == "local" and result.get("route_method") != "local_tool":
             state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL)
             if state:
@@ -2854,8 +2988,9 @@ def _no_idle_work():
     return motion_priority.held() or lora_trainer.paused()
 
 
-def note_user_input(path=""):
-    """User provided input: enter active mode, yield/free RAM, then wake TRT if RAM allows."""
+def note_user_input(path="", answers=True):
+    """User provided input: enter active mode, yield/free RAM, then wake TRT if RAM allows.
+    answers: False if he has the answer already, so that nothing has to make room or start for it."""
     note_activity()
     if path in ("", "/api/chat", "/api/detect"):
         note_use()
@@ -2863,6 +2998,8 @@ def note_user_input(path=""):
         trt_detector.note_user_activity()
     except Exception:
         pass
+    if not answers:
+        return
     # 1) Always yield CPU from a running trainer first.
     try:
         lora_trainer.yield_running_trainer_to_user()
@@ -3011,7 +3148,46 @@ def _sensors_now():
             out["saw"] = ("w" if by["way"] else "") + ("t" if by["turn"] else "")
         else:
             out["saw"] = {"gyro": "t", "wheels": "", "": ""}.get(m.by, "wt")
+    out["ages"] = _ages()
     return out
+
+
+def _about_him():
+    """What a recording of bag.py needs to be understood later: how he is built and set."""
+    m, g, d = awareness.MAP, gyro.GYRO, depth.DEPTH
+    out = {"commit": update.START, "sizes": simulator.sizes(), "mounts": {"main": simulator.mount(), "back": simulator.mount(True)}, "two_ahead": bool(simulator.TWO_AHEAD),
+           "cameras": dict((k, c) for k, c in (("main", VISION.camera_source), ("back", VISION.second and VISION.second.camera), ("front", VISION.third and VISION.third.camera))),
+           "lenses": simulator.LENS, "map": m.m.get("map") if m is not None else None, "lidar": dict(lidar.SCANNER.set) if lidar.SCANNER is not None else None,
+           "gyro": {"zero": g.zero, "up": g.up, "scale": g.scale, "lessons": g.lessons}}
+    if sensors.SENSORS is not None:
+        out["mounts"]["front"] = sensors.SENSORS.face_place()[0]
+    deep = d.newest() if d is not None else None
+    if deep:
+        out["depth"] = {"lens": deep[1], "sits": deep[2], "size": d.size}
+    try:
+        with open(awareness._turn_file(), encoding="utf-8") as f:
+            out["camera_turn"] = json.load(f)
+    except (OSError, IOError, ValueError):
+        pass
+    return out
+
+
+def _ages():
+    """How many seconds ago each of his sensors measured what it says now."""
+    now, at, s, d = time.monotonic(), {}, lidar.SCANNER, depth.DEPTH
+    for name, got in (("main", VISION.fresh_frame() if VISION else None), ("back", VISION.second.frame() if VISION and VISION.second else None),
+                      ("front", VISION.third.frame() if VISION and VISION.third else None)):
+        if got is not None:
+            at[name] = got.at
+    turn = s.newest() if s is not None and s.set["on"] else None
+    if turn:
+        at["scan"] = turn[1]
+    deep = d.newest() if d is not None else None
+    if deep:
+        at["deep"] = deep[3]
+    if gyro.GYRO.live():
+        at["spin"] = gyro.GYRO.counts_at()
+    return dict((k, round(max(0.0, now - v), 3)) for k, v in at.items())
 
 
 def _wheels_idle():
@@ -3136,6 +3312,7 @@ def _follow_see(now):
     if not trt_detector.running():
         relief.NET.let_go()                 # its memory is needed here
         people_track.FOLLOW.starting = True
+    stood = awareness.MAP.odo_at(vision_detector.taken(got)) if awareness.MAP is not None else (0.0, 0.0, 0.0)        # when it was taken: to look at it takes a while
     found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85), 10.0)
     people_track.FOLLOW.starting = False
     if found is None:
@@ -3153,7 +3330,7 @@ def _follow_see(now):
             known = [(s.who, faces.PEOPLE._name(s), list(s.box)) for s in faces.PEOPLE.here() if s.state == "known" and s.cam == ("up" if ahead else "")
                      and time.time() - s.last < 0.4 + faces.PEOPLE.ms / 1000.0]
     lens = stitch.Lens(mount, img.shape[1], img.shape[0])
-    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), tuple(awareness.MAP.odo) if awareness.MAP is not None else (0.0, 0.0, 0.0)
+    return got[0], img, people_track.looks(img, found, lens, deep, np.array(beams) if beams else None, known), stood
 
 
 def _face_told(ref, name, picture):
@@ -3237,6 +3414,14 @@ def his_map(data=None):
     return out
 
 
+def _ready_answer(text, data):
+    """His answer to a greeting, other small talk or a question about himself, which he says without the model and without looking, or None."""
+    if data.get("index") or agent_router.explicit_external_provider(text, *[data.get(k) for k in ("ask_grok", "ask_claude", "ask_api", "provider")]) is not None \
+            or local_agent.detect_direct_command(text):
+        return None
+    return training_sets.known_index(text)[1]
+
+
 def _look(text):
     """(what he recognizes and knows of what is around him, the picture, which camera took it: "" is the main one) for a question: from the camera that it is about."""
     dets = VISION.get_latest_detections() if VISION else None
@@ -3255,7 +3440,12 @@ def _look(text):
     third = getattr(VISION, "third", None)
     above = third.jpeg() if third and not behind and not BACKWARD.search(text) and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
     if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
-        seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
+        seen = {}
+        if agent_router.keyword_route(text)["use_vision"] and trt_detector.available() and not lora_trainer.working():
+            if trt_detector.running():
+                seen = trt_detector.detect_jpeg(above, timeout=3.0)
+            else:                       # it takes up to half a minute to start. The model has the picture, so the answer doesn't wait for it
+                trt_detector.begin()
         img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
         sg_summary = dets["scene_graph"]
     around = awareness.MAP.summary() if awareness.MAP else ""
@@ -3266,6 +3456,16 @@ def _look(text):
         dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
         dets["scene_graph"] = (sg_summary + "\n" if sg_summary else "") + "From his map, may be out of view: " + around
     return dets, img, "second" if behind else "third" if above else ""
+
+
+def _greetings():
+    """What he answers to greetings and thanks. Recorded like the lines of not_yet.py, so that he says it at once and not only when his voice is loaded."""
+    out = []
+    for text in ("hello", "good morning", "good afternoon", "good evening", "good night", "goodbye", "thank you", "how are you", "huh"):
+        a = training_sets.small_answer(text)
+        if a and a not in out:
+            out.append(a)
+    return out
 
 
 def _guest_not_ready():
@@ -3388,8 +3588,12 @@ def _plain_scene(text, index=None):
     return not index and _asks_scene(text) and not training_sets.known_index(text)[1]
 
 
-def _call_it_a_guess(result, jpeg):
+def _call_it_a_guess(result, jpeg, text=""):
     """What the small language model says about a picture is often wrong, and without a picture it makes something up. He says so."""
+    if result.get("index") == "general" and result.get("source") == "local" and result.get("reply") and not result.get("error") and not result.get("tool_used") \
+            and result.get("route_method") not in ("local_tool", "known_answer", "taught") and lookups.is_fact(text):
+        result["reply"] += conversation_store.UNCHECKED         # nothing was found, see lookups.py, so he made that up
+        return
     if result.get("index") != "vision_scene" or result.get("source") != "local" or result.get("route_method") in ("local_tool", "known_answer") \
             or not result.get("reply") or result.get("error") or result.get("overlays") or result.get("tool_used") or (result.get("trt_detector") or {}).get("ok"):
         return
@@ -3453,8 +3657,19 @@ def _about_view(text):
     return bool(BEHIND.search(text) or UPWARD.search(text))
 
 
-def _robolink_frame(camera, width):
-    """A picture for the tele-op app, see robolink.py."""
+def _camera_pair(top, after, width=640, quality=70, names=True):
+    """The pictures of two cameras from the same moment, see VisionSystem.pair()."""
+    try:
+        after = float(after)
+    except (TypeError, ValueError):
+        after = 0.0
+    return VISION.pair(top, after, width, quality, names=names) if VISION is not None and top in ("second", "third") else None
+
+
+def _robolink_frame(camera, width, after=0.0):
+    """A picture for the tele-op app, see robolink.py. "up+front" or "back+front": both of the same moment, for his own page."""
+    if camera in ("up+front", "back+front"):
+        return _camera_pair("third" if camera == "up+front" else "second", after, width, 60, names=False)
     extra = {"back": "second", "up": "third"}.get(camera)
     cam = getattr(VISION, extra, None) if extra else None
     if VISION is None or extra and cam is None:
@@ -3849,6 +4064,9 @@ def start_senses(record=True):
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
     awareness.MAP.told = _wheels_since
+    if record or os.environ.get("ROBOT_BAG") == "sim":          # in the simulator only if it is asked for
+        bag.start(on=lambda: drive_recorder.RECORDER is None or drive_recorder.RECORDER.on, about=_about_him, pose=lambda: awareness.MAP.now,
+                  cameras={"main": VISION.fresh_frame, "back": second.frame, "front": third.frame})
     if drive_recorder.RECORDER is not None:
         drive_recorder.RECORDER.ahead = _view_ahead
         drive_recorder.RECORDER.cameras = {"front": lambda: third.jpeg(512, 80) if simulator.TWO_AHEAD else None, "back": lambda: second.jpeg(512, 80) if second.behind() else None}
@@ -3926,6 +4144,10 @@ def main():
         idle_learning.undo_untested()
     except Exception as e:
         print("[idle] could not undo untested training: %s" % e)
+    try:
+        pc_train.start()
+    except Exception as e:
+        print("[cloud] %s" % e)
     start_perception_loop()
     start_idle_watcher()
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
@@ -3948,7 +4170,7 @@ def main():
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
     motion_priority.ANSWERS[0] = lambda: CHAT_INFLIGHT[0] > 0
     voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
-    voice.VOICE.keep = not_yet.lines()
+    voice.VOICE.keep = not_yet.lines() + _greetings()
     voice.greet(loading=speech.LISTENER.loading)
     update.confirm_later()
     update.look_for_updates()
@@ -3959,6 +4181,7 @@ def main():
         pass
     finally:
         performance.stop()
+        bag.stop()
         alive.stop()
         speech.stop()
         music.stop()

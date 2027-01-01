@@ -254,10 +254,21 @@ class Gyro(object):
             then = self._then(at) if self.live() and self._mark is not None and self._mark[0] == self.breaks else None
             return None if then is None else then - self._mark[1]
 
+    def counted(self, at):
+        """(how often a part is missing, radians to the right in all until then), or None."""
+        with self._lock:
+            total = self._then(at) if self.live() else None
+            return None if total is None else (self.breaks, total)
+
     def count(self):
         """As scans.Rider.count(). It feels only the turn."""
         with self._lock:
             return (self._at, (0.0, 0.0, self.total), False, self.breaks) if self.live() else None
+
+    def counts_at(self):
+        """When it measured what it told last."""
+        with self._lock:
+            return self._at
 
     def rolls(self):
         """Whether he shakes as he does on his wheels, or None if it can't tell."""

@@ -61,6 +61,37 @@ m.correct({"action": "add", "name": "door", "x": -1.0, "y": 3.0})
 m.map_action({"do": "name", "name": "  The  living room "})
 check("named", maps.info(first)["name"] == "The living room")
 
+# He starts over while a photo is still being worked on: that belongs to the map before, and its place, too
+real = m.stitch.look
+
+
+def slow(*a, **k):
+    got = real(*a, **k)
+    if m.m["map"] == first:
+        m.map_action({"do": "new"})
+    return got
+
+
+for what, where_ in (("from a place without a photo", (1.5, -1.0, 2.0)), ("from where he has been", pose)):
+    m.m["pose"].update(x=where_[0], y=where_[1], h=where_[2], err=0.05, herr=0.03)
+    m.stitch.look = slow
+    m._looked_at = -99.0
+    at[0] = where_
+    now[0] += 5
+    m.tick()
+    m.stitch_now()
+    m.stitch.look = real
+    p = m.m["pose"]
+    check("started over during a photo " + what + ": nothing of the old map comes along", m.m["map"] != first and not m.stitch.views and math.hypot(p["x"], p["y"]) < 1e-6 and abs(p["h"]) < 1e-6, (len(m.stitch.views), dict(p)))
+    look_from(m, where_)
+    check("and the next photo begins it where he stands", len(m.stitch.views) == 1 and math.hypot(*m.stitch.views[0].pose[:2]) < 0.05, [v.pose for v in m.stitch.views])
+    new = m.m["map"]
+    m.map_action({"do": "open", "id": first})
+    m.map_action({"do": "remove", "ids": [new]})
+    m.m["lost"] = False
+m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.05, herr=0.03)
+look_from(m, pose)
+
 # the file
 blob = maps.pack(m.stitch, m.m["things"], m.m["walls"], {"id": first, "name": "The living room", "made": 1, "changed": 2, "by": "twisty"})
 z = zipfile.ZipFile(io.BytesIO(blob))
@@ -191,5 +222,113 @@ with open(awareness.PATH, "w") as f:           # as the version before the maps 
     json.dump({"pose": {"x": 1.0, "y": 2.0, "h": 0.5, "err": 0.2}, "things": m.m["things"][:0], "walls": [], "wrong": [], "ratios": [], "watch": True, "next": 7}, f)
 old = awareness.Awareness(clock=lambda: now[0])
 check("a map from the version before goes on", old.state()["x"] == 1.0 and old.state()["stitch"]["herr"] > 0 and maps.good_id(old.m["map"]) and old.m["next"] == 7)
+# A file with the photos of a map, as "Save the photos of this map" writes it, becomes a map of its own
+m = awareness.Awareness(clock=lambda: now[0], shots=lambda: [(t.seen(*at[0]), (0.0, 0.0, 0.0), None, False)])
+m.map_action({"do": "new", "name": "Garage"})
+pose = (0.0, 0.0, 0.0)
+look_from(m, pose)
+for way, turn in OUT[:12]:
+    pose = stitch.add(pose, (0.0, way, turn))
+    m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.05, herr=0.03)
+    look_from(m, pose)
+m.m["things"] = [dict(name="red cart", x=1.0, y=2.0, z=0.0, w=0.5, l=0.8, h=1.0, turn=0.1, err=0.2, sure=0.9, told=["name"], id=1, by="told", count=1, missed=0, seen=0)]
+m.m["walls"] = [dict(x1=0.0, y1=4.0, x2=3.0, y2=4.0, id=2, count=1)]
+blob = m.raw_file()
+file_ = os.path.join(tempfile.mkdtemp(), "a.zip")
+
+
+def as_file(b):
+    with open(file_, "wb") as f:
+        f.write(b)
+    return file_
+
+
+said = []
+new = maps.from_photos(as_file(blob), say=lambda *a: said.append(a))
+st = maps.load(new)
+check("a map from a file with photos: all views where they were", len(st.views) == len(m.stitch.views) > 3 and all(np.allclose(a.pose, b.pose) and a.n == b.n and len(a.at) for a, b in zip(st.views, m.stitch.views)), len(st.views))
+check("its links, things and walls, and its name", len(st.links) == len(m.stitch.links) and maps.beliefs(new)["things"][0]["name"] == "red cart" and len(maps.beliefs(new)["walls"]) == 1 and maps.info(new)["name"] == "Garage", maps.info(new))
+check("he says how far he is", said[-1] == (len(st.views), len(st.views)), said[-1:])
+check("the simulator can take that as its room", len(m.for_simulator(new)[0]) == 2, m.for_simulator(new))
+before = len(maps.every())
+
+
+def without(b, drop=None, **change):
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(b)) as z, zipfile.ZipFile(out, "w") as w:
+        for n in z.namelist():
+            d = z.read(n)
+            if n == "views.json":
+                d = json.loads(d.decode())
+                for k, f in change.items():
+                    d[k] = f(d[k])
+                d = json.dumps(d).encode()
+            if not (drop and n.endswith(drop)):
+                w.writestr(n, d)
+    return out.getvalue()
+
+
+nan = lambda v: [dict(v[0], pose=[float("nan"), 0, 0])] + v[1:]
+for what, b in (("no zip at all", b"hello"), ("no photos", without(blob, ".jpg")), ("no list of them", without(blob, "views.json")), ("a place that is no number", without(blob, None, views=nan)),
+                ("the same photo twice", without(blob, None, views=lambda v: v + v[:1])), ("a path as its number", without(blob, None, views=lambda v: [dict(v[0], n="../../x")])), ("an empty list", without(blob, None, views=lambda v: []))):
+    try:
+        maps.from_photos(as_file(b))
+        why = ""
+    except ValueError as e:
+        why = str(e)
+    check("refused: " + what, why and len(maps.every()) == before, why)
+check("opened from the page", m.from_file(as_file(blob)) is None)
+end = time.time() + 30
+while not m.coming["done"] and time.time() < end:
+    time.sleep(0.05)
+check("then he uses it and looks for his place", m.coming["done"] and not m.coming["error"] and m.m["map"] == m.coming["id"] and m.m["lost"] and not os.path.exists(file_), m.coming)
+# What somebody placed by eye is for the simulator only: it lay beside what he measured, and he could have taken his place from it
+look = dict((k, 0.5) for k in ("x", "y", "z", "w", "l", "h", "turn"))
+eye = {"name": "By eye", "things": [dict(look, name=n, x=k, err=0.4, sure=0.6, told=["name"]) for k, n in enumerate(("hopper", "tank", "bench", "bike"))], "walls": [{"x1": 0, "y1": 0, "x2": 3, "y2": 0}]}
+blob3 = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(blob)) as z, zipfile.ZipFile(blob3, "w") as w:
+    for n in z.namelist():
+        w.writestr(n, json.dumps(eye) if n == "things.json" else z.read(n))
+i = maps.from_photos(as_file(blob3.getvalue()))
+b = maps.beliefs(i)
+check("placed by eye: not on his map", not b["things"] and not b["walls"] and maps.info(i)["views"], b)
+out, _ = m.for_simulator(i)
+check("but in the simulator", sorted(t["name"] for t in out) == ["the bench", "the bike", "the hopper", "the tank", "the wall"], out)
+hand = maps.by_hand(i)
+seen = dict(hand["things"][0], id=99, by="detector", told=[], name="chair", err=0.2)
+b.update(things=hand["things"] + [seen], walls=hand["walls"] + [dict(hand["walls"][0], id=100)])        # as a version before had stored it, and what he measured since
+maps._write(os.path.join(maps.folder(i), "by_hand.json"), {})
+maps.beliefs(i, b)
+check("opened", m.map_action({"do": "open", "id": i}) is None)
+check("on his own drives what was placed by eye doesn't count", len(m.for_simulator()[0]) > len(m.for_simulator(None, False)[0]) == 2)
+check("one that was read in before is put right when he opens it, and what he measured stays", [t["id"] for t in m.m["things"]] == [99] and [w["id"] for w in m.m["walls"]] == [100] and len(maps.by_hand(i)["things"]) == 4, (m.m["things"], m.m["walls"]))
+m.m.update(things=hand["things"] + [seen], walls=hand["walls"])
+m.m["things"][1].update(x=0.7, err=0.12)           # and one that was moved to where something was measured
+m._changed = True
+m._save(True)
+n = awareness.Awareness(shots=lambda: [])
+check("also when he starts with it", [t["id"] for t in n.m["things"]] == [99] and not n.m["walls"], (n.m["walls"], n.m["things"]))
+# A smeared photo makes way for a clear one of the same
+m = awareness.Awareness(clock=lambda: now[0], shots=lambda: [(t.seen(*at[0]), (0.0, 0.0, 0.0), None, False)])
+m.map_action({"do": "new"})
+pose = (0.0, 0.0, 0.0)
+for way, turn in [(0.0, 0.0)] + OUT[:20]:
+    pose = stitch.add(pose, (way * math.sin(turn / 2), way * math.cos(turn / 2), turn))
+    m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.1, herr=0.05)
+    look_from(m, pose)
+st, p = m.stitch, m.m["pose"]
+old = st.views[3]
+clear, n = stitch.cv2.imdecode(np.frombuffer(old.jpeg, np.uint8), 1), len(st.views)
+smear = stitch.cv2.blur(clear, (15, 1))
+v = st.look(smear, old.back, cam=old.cam)
+old.at, old.what, old.spot, old.sure = v.at, v.what, v.spot, v.sure
+old.jpeg = stitch.cv2.imencode(".jpg", smear)[1].tobytes()
+stood = old.pose
+p.update(x=stood[0], y=stood[1], h=stood[2], err=0.05, herr=0.03)
+look_from(m, stood, 3)
+beside = [v for v in st.views if math.hypot(v.pose[0] - stood[0], v.pose[1] - stood[1]) < 0.1 and abs(stitch.turned(v.pose[2] - stood[2])) < 0.05]
+check("a smeared photo makes way for a clear one", old not in st.views and len(beside) == 1 and len(st.views) == n, (old in st.views, len(beside), len(st.views), n))
+look_from(m, stood, 3)
+check("and that one stays", beside[0] in st.views and len(st.views) == n)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)

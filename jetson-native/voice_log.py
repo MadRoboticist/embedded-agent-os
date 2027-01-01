@@ -83,7 +83,7 @@ class Log(object):
         return entry
 
     def change(self, entry, **what):
-        """what: result, said, reply, error, took (seconds until his answer). Nothing happens if the entry is gone."""
+        """what: result, said, reply, error, took (seconds until his answer), since (seconds after his own last word). Nothing happens if the entry is gone."""
         with self._lock:
             row = self._rows.get(entry)
             if row is None:
@@ -111,6 +111,8 @@ class Log(object):
             if r.get("said"):
                 line += "  understood: \"%s\"" % r["said"]
             line += "  -> %s" % WORDS.get(r.get("result"), r.get("result"))
+            if r.get("since") is not None:
+                line += "  [%s]" % ("while he spoke himself" if r["since"] <= 0 else "%.1f s after he spoke" % r["since"])
             if r.get("reply"):
                 line += "  he said: \"%s\"" % r["reply"]
             if r.get("error"):

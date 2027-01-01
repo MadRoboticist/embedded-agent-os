@@ -118,6 +118,11 @@ def is_goodbye(text):
     return any(p.match(t) for p in _BYE)
 
 
+# Nothing to answer. The model makes up anything from it: "huh" got six questions about maps and robot friends.
+_FILLER = re.compile(r"^(?!u+h+[ -]huh)(?:(?:huh|h+m+|hmph|u+h+|u+m+|eh|er+m?)[\s.,!?-]*)+$")
+SAY_AGAIN = "Sorry, I didn't catch that. Could you say it again?"
+
+
 def small_answer(text):
     """His answer to small talk that he knows, or None. What a person corrected counts at once."""
     low = " ".join((text or "").lower().replace("\u2019", "'").split())
@@ -128,6 +133,8 @@ def small_answer(text):
     best = (similar(SMALL, low, 1, KNOWN) or similar(SMALL, bare, 1, KNOWN) or similar(SMALL, plain, 1, KNOWN)) if bare else None
     if not best and is_goodbye(text):
         best = similar(SMALL, "see you later" if re.search(r"\b(?:see|catch|talk to) (?:you|ya)\b", low) else "i'm outta here", 1, KNOWN)
+    if not best and _FILLER.match(low) and weight_index.get_index(SMALL):
+        best = similar(SMALL, low, 1, KNOWN) or [(low, SAY_AGAIN, 1.0)]
     return best[0][1] if best else None
 
 

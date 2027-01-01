@@ -255,8 +255,25 @@ v.say("Six.")
 check("a busy speaker is told, and who has it", wait(lambda: "Another program" in v.note and "mpv" in v.note), v.note)
 voice.holder, n = (lambda d: (78, "pulseaudio")), len(Player.all)
 v.say("Six and a half.")
-check("the desktop is asked once to let go of it", wait(lambda: "Turn off Desktop" in v.note) and asked == [1] and len(Player.all) > n + 1, (v.note, asked, len(Player.all) - n))
+check("the desktop is asked once to let go of it", wait(lambda: "PulseAudio" in v.note) and asked == [1] and len(Player.all) > n, (v.note, asked, len(Player.all) - n))
 voice.BUSY_S = 8.0
+
+# Somebody talks to him while he waits for the speaker: that is not his own voice, and his answer still comes
+Player.code, Player.why = 0, b""
+free, told, opened, opens = time.monotonic() + 2.6, [], [], voice.open_up
+voice.holder, voice.open_up, ends = (lambda d: (78, "pulseaudio") if time.monotonic() < free else None), opened.append, voice.end_desktop_sound
+voice.end_desktop_sound, asked[:] = lambda who: told.append(who), []
+n, began = len(Player.all), time.monotonic()
+time.sleep(voice.TAIL_S)
+v.say("Six and five eighths.")
+time.sleep(1.2)
+check("while something else has the speaker he takes nothing he hears for himself", not v.busy() and not v.speaking() and not v.spoke_at(time.monotonic() - 0.1) and len(Player.all) == n)
+check("he speaks when it is free", wait(lambda: len(Player.all) == n + 1, 4) and time.monotonic() >= free, len(Player.all) - n)
+check("PulseAudio was asked, then ended, and the speaker unmuted", asked == [1] and len(told) <= 1 and len(opened) == 1, (asked, told, opened))
+wait(lambda: not v.busy())
+voice.open_up, voice.end_desktop_sound = opens, ends
+Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
+voice.holder = lambda d: None
 
 
 def lets_go():
@@ -264,8 +281,10 @@ def lets_go():
 
 
 voice.free_desktop = lets_go
+voice.holder = lambda d: (78, "pulseaudio") if Player.code else None
+n = len(Player.all)
 v.say("Six and three quarters.")
-check("when it does he says it after all", wait(lambda: v.note == "" and not v.busy()), v.note)
+check("when it does he says it after all", wait(lambda: len(Player.all) > n and v.note == "" and not v.busy()), v.note)
 Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
 play, rates = v._player, []
 
@@ -361,8 +380,18 @@ class Ear(object):
     kill = wait = terminate
 ears, old_mics, old_open = [], speech.mics, speech.open_mic
 speech.mics, speech.open_mic = (lambda: [v.speaker, ("plughw:5,0", "HD Webcam")]), Ear
-check("the camera's microphone listens", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 25) and ears == ["plughw:5,0"] * 4 + [v.speaker[0]], (v.tested, ears))
+check("the camera's microphone listens", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 25) and ears == ["plughw:5,0"] * 4 + [v.speaker[0], "plughw:5,0"], (v.tested, ears))
 check("and tells which way works", "HD Webcam heard number 2, 3, 4, but not 1" in v.tested and "own microphone heard the beeps" in v.tested, v.tested)
+check("the lost one is played once more, as he speaks", "5. once more" in v.facts and "the second time either" in v.tested, (v.tested, v.facts))
+four, cam = [1, 2, 3, 4], ["Cam"]
+check("only the first sound got lost", "only the first sound" in voice.verdict(four, cam, {"a": [False, True, True, True, True]}))
+check("or something else had the speaker", "could not be played: pulseaudio had" in voice.verdict(four, cam, {"a": [False, True, True, True, True]}, [(1, "pulseaudio had the speaker")]))
+free, told[:] = time.monotonic() + 3.0, []
+old_hold, old_free, ends = voice.holder, voice.free_desktop, voice.end_desktop_sound
+voice.holder = lambda d: (78, "pulseaudio") if time.monotonic() < free else None
+voice.free_desktop, voice.end_desktop_sound = (lambda: "leave it"), lambda who: told.append(who) or "ended it"
+check("here, too, PulseAudio is ended if it keeps the speaker", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 30) and told == [(78, "pulseaudio")] and "ended it" in v.facts, (told, v.facts))
+voice.holder, voice.free_desktop, voice.end_desktop_sound = old_hold, old_free, ends
 speech.mics, speech.open_mic = old_mics, old_open
 check("but only one that is there", not v.configure({"speaker": "Gone"})["ok"] and v.configure({"speaker": "Speakerphone"})["ok"] and v.speaker[1] == "Speakerphone")
 v._all = lambda: []

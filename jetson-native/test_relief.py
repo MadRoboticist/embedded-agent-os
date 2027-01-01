@@ -128,6 +128,81 @@ if __name__ == "__main__":
     check("the photos are on one sheet", img.shape[1] == relief.SHEET and img.shape[0] in (256, 512, 1024, 2048) and img.max() > 100, img.shape)
     check("it can be stopped", relief.build(st, lambda: True) is None)
 
+    # One wall around the open floor, not a sheet for each photo
+    def parts(got):
+        n, m = struct.unpack("<II", got["mesh"][:8])
+        c = np.frombuffer(got["mesh"], "<i2", n * 5, 8).reshape(-1, 5)[:, :3]
+        f = np.frombuffer(got["mesh"], "<u4", m * 3, 8 + (n * 10 + 3) // 4 * 4).reshape(-1, 3)
+        _, same = np.unique(c, axis=0, return_inverse=True)
+        up = np.arange(same.max() + 1)
+        for a, b in np.concatenate([same[f][:, [0, 1]], same[f][:, [1, 2]]]):
+            while up[a] != a:
+                a = up[a]
+            while up[b] != b:
+                b = up[b]
+            up[max(a, b)] = min(a, b)
+        for k in range(len(up)):
+            up[k] = up[up[k]]
+        size = np.bincount(up[same[f[:, 0]]])
+        return size, c[f] / 100.0
+    size, p = parts(got)
+    check("the walls hang together", size.max() > 0.6 * size.sum() and (size > 20).sum() < 8, sorted(size[size > 0])[::-1][:8])
+    out, mid = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), p.mean(1)
+    out /= np.maximum(np.linalg.norm(out, axis=1), 1e-9)[:, None]
+    stood = np.array([v.pose[:2] for v in st.views])
+    near = stood[np.hypot(mid[:, None, 0] - stood[None, :, 0], mid[:, None, 1] - stood[None, :, 1]).argmin(1)]
+    check("and one sees them from where he was", ((near - mid[:, :2]) * out[:, :2]).sum(1).__gt__(0).mean() > 0.9 and abs(out[:, 2]).max() < 0.05)
+    shown = np.unique(c[:, :2] // 20, axis=0) * 0.2 + 0.1
+    last = set(v.n for v in st.views[-4:])
+    again_ = relief.build(st, only=last, beside=set(v.n for v in st.views[:6]), known=shown)
+    alone_ = relief.build(st, only=last, beside=set(v.n for v in st.views[:6]))
+    check("what is shown already is not drawn a second time by the newest photos", again_["corners"] < 0.25 * alone_["corners"], (again_["corners"], alone_["corners"]))
+    allv = st.views
+    st.views = allv[:1]
+    one = relief.build(st)
+    st.views = allv
+    o = np.array([ts.to_surface(q) for q in parts(one)[1][:, 0]]) if one["mesh"] else np.array([9.0])
+    check("one photo is enough for a first piece of wall", np.median(o) < 0.3, (one["corners"], round(float(np.median(o)), 2)))
+
+    # What his laser map has drawn says where the walls are
+    x0, x1, y0, y1 = room.ROOM
+    edge = [(x, y) for x in np.arange(x0, x1, 0.05) for y in (y0, y1)] + [(x, y) for y in np.arange(y0, y1, 0.05) for x in (x0, x1)]
+    for a, b, c_, d, _ in room.BOXES:
+        edge += [(x, y) for x in np.arange(a, b, 0.05) for y in (c_, d)] + [(x, y) for y in np.arange(c_, d, 0.05) for x in (a, b)]
+    edge = np.array(edge)
+    edge = edge[rnd.rand(len(edge)) < 0.6] + rnd.normal(0, 0.02, (len(edge), 2))[:1]
+    st.show_walls(np.column_stack([edge, np.full(len(edge), 0.3)]))
+    got = relief.build(relief.Pack(st))
+    size, q = parts(got)
+    out = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+    much = np.linalg.norm(out, axis=1)
+    o = np.array([ts.to_surface(s) for s in q.mean(1)])
+    turn = np.degrees(np.arctan2(out[:, 1], out[:, 0])) % 90
+    square = much[np.minimum(turn, 90 - turn) < 3].sum() / much.sum()
+    check("with his laser map the walls stand where it has them", np.median(o) < 0.06 and np.percentile(o, 90) < 0.2, "%.3f, 90%% %.3f" % (np.median(o), np.percentile(o, 90)))
+    check("and they are straight and square to each other", square > 0.8, "%.0f %%" % (100 * square))
+    alone = (np.abs(q.mean(1)[:, 0] + 0.15) < 0.5) & (np.abs(q.mean(1)[:, 1] - 3.4) < 0.45)
+    check("a small thing that stands by itself is no pillar", not alone.any() or q[alone][:, :, 2].max() < 1.3, alone.sum())
+    allv = st.views
+    st.views = allv[:3]
+    few = relief.build(relief.Pack(st))
+    st.views = allv
+    check("three photos and the laser map are enough to begin", few["mesh"] and few["corners"] > 200, few["corners"])
+    down, asked, old_ = st.views[2], [], relief._photos
+    down.cam, down.shape = dict(simulator.mount(), tilt=40.0), None
+    relief._photos = lambda points, quads, pieces, *a, **k: asked.append([p.n for p in pieces]) or old_(points, quads, pieces, *a, **k)
+    relief.build(relief.Pack(st))
+    relief._photos, down.cam, down.shape = old_, None, None
+    check("photos of a camera that looks at the floor are not put up on the walls", asked and down.n not in asked[0] and len(asked[0]) > len(st.views) / 2, asked and len(asked[0]))
+    fold = np.array([(x, 0.25 * (x // 0.5 % 2)) for x in np.arange(0, 4, 0.02)] + [(4.0 - 0.02 * k, 3.0) for k in range(200)])
+    half_ = np.arange(len(fold)) >= 200
+    check("where the laser has measured nothing a wall is not folded", len(relief._corners(fold, 1.0, half_)) < 8 < len(relief._corners(fold, 1.0, ~half_)), (
+        len(relief._corners(fold, 1.0, half_)), len(relief._corners(fold, 1.0, ~half_))))
+    mark = relief.Relief._mark(st, st.views)[0]
+    st.show_walls(np.repeat(st._walls, 3, 0))
+    check("much more on the laser map asks for new walls", relief.Relief._mark(st, st.views)[0] != mark)
+    st.show_walls(np.zeros((0, 3)))
+
     # One photo alone can't tell small and close from large and far away. Its neighbours can
     def surface(keep=None):
         got = relief.build(st)
@@ -208,7 +283,21 @@ if __name__ == "__main__":
     r3.at = -99.0
     r3.step(new, lambda: False)
     check("a broken file: from the photos again", len(made) > 1 and r3.files.get("whole"), made)
+    shown_, tries = r3.files["whole"], []
+    relief.apart = lambda *k: tries.append(r3.state(new)["busy"])            # takes too long, or its process dies
+    new.views[0].pose = stitch.add(new.views[0].pose, (0.3, 0.0, 0.0))
+    new.version += 1
+    for _ in range(3):
+        r3.state(new)
+        r3.step(new, lambda: False)
+        r3.at = min(r3.at, time.monotonic() - 5) if not tries else r3.at
+    check("if it goes wrong, what was there stays, and it waits before the next try", r3.files.get("whole") == shown_ and len(tries) == 1 and r3.at > time.monotonic() + 30, (len(tries), r3.at - time.monotonic()))
+    check("the page hears that the walls are being drawn, and when that is over", tries[:1] == [len(new.views)] and r3.state(new)["busy"] == 0, tries)
     relief.apart = was
+    r3.at = -99.0
+    r3.state(new)
+    r3.step(new, lambda: False)
+    check("the next try shows the new ones", r3.files["whole"] != shown_)
     r.asked = -1e9
     again.version += 1
     check("nor while nobody looks", not r.step(again, lambda: False))

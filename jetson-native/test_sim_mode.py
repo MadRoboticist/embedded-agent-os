@@ -118,6 +118,11 @@ for path in ("feedback", "fix", "learn", "robot/controller", "robot/record"):
 check("nothing is written to his real maps", not os.path.exists(os.path.join(ROOT, "awareness.json")), os.listdir(ROOT))
 check("training is the TX1's: same on both", ask("/sim/api/status").get("sim") and "conversation_version" in ask("/sim/api/status"))
 
+r = urllib.request.Request("http://127.0.0.1:%d/sim/api/map/raw?name=x.zip" % PORT, b"no map" * 200000, {"Content-Type": "application/octet-stream", "X-Map": "1"})
+with urllib.request.urlopen(r, timeout=30) as f:
+    r = json.loads(f.read().decode())
+check("a map from a file goes to the simulator", r.get("ok"), r)
+check("and he says what is wrong with it", until(lambda: ((ask("/sim/api/awareness").get("stitch") or {}).get("coming") or {}).get("error"), 15), ask("/sim/api/awareness").get("stitch"))
 pid = sim._proc.pid
 check("another world", ask("/sim/api/world", {"to": "map-one-1"})["ok"] and until(sim.ready, 40), sim.error)
 check("is one of his maps", ask("/sim/api/world")["room"] is None and ask("/sim/api/world")["world"] == "map-one-1")

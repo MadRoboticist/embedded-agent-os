@@ -324,7 +324,9 @@ def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start
     except OSError:
         return None
     _empty_stderr(proc)
+    began = time.monotonic()
     line, timed_out = _read_line_timeout(proc, start_timeout)
+    print("[detector] %s after %.1f s" % ("not ready, given up" if timed_out or not line else "ready", time.monotonic() - began))
     if timed_out or not line:
         err_tail = ""
         try:
@@ -408,6 +410,15 @@ def running():
     return proc is not None and proc.poll() is None
 
 
+def begin():
+    """Start it in the background, if it may run and doesn't yet. Nobody waits for it."""
+    if running() or _DAEMON_PAUSED[0] or _LOCK.locked() or not available():
+        return
+    t = threading.Thread(target=start_daemon, name="detector-start")
+    t.daemon = True
+    t.start()
+
+
 def too_old():
     """Whether the installed detector can only start anew for each picture, which takes seconds."""
     return available() and not (daemon_enabled() and _DAEMON_SUPPORTED[0] and _binary_supports_daemon(find_binary()))
@@ -463,6 +474,8 @@ def daemon_paused():
 
 def resume_daemon():
     """Allow the daemon to start again on the next detection call."""
+    if not _DAEMON_PAUSED[0]:
+        return                          # _LOCK is held for many seconds while it starts, and an answer may be waiting here
     with _LOCK:
         _DAEMON_PAUSED[0] = False
 

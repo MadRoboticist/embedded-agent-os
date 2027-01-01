@@ -25,6 +25,7 @@ import queue
 import random
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -256,8 +257,9 @@ def _record(device, into):
     return stop
 
 
-def verdict(ways, ears, got):
-    """What the other microphones say to it. got: {microphone: [heard() for each way]}."""
+def verdict(ways, ears, got, silent=()):
+    """What the other microphones say to it. got: {microphone: [heard() for each way]}, a fifth one is the first way once more.
+    silent: (number, why) of those that could not be played at all."""
     ask = " Did you hear 1, 2, 3 or 4 beeps in a row, or none?"
     if not ears:
         return "Done. There is no other microphone to check it with." + ask
@@ -266,8 +268,16 @@ def verdict(ways, ears, got):
     if len(good) == len(ways):
         return "The speaker works: %s heard all of the beeps." % names
     if good:
-        return "The speaker works only at times: %s heard number %s, but not %s." % (
+        text = "The speaker works only at times: %s heard number %s, but not %s." % (
             names, ", ".join(str(n + 1) for n in good), ", ".join(str(n + 1) for n in range(len(ways)) if n not in good))
+        again = [got[e][len(ways)] for e in got if len(got[e]) > len(ways)]
+        if 1 in [n for n, _ in silent]:
+            text += " Number 1 could not be played: %s." % dict(silent)[1]
+        elif any(again):
+            text += " Number 1 was heard when it was played again at the end, so only the first sound got lost."
+        elif again:
+            text += " Number 1 wasn't heard the second time either, and that is the way he speaks."
+        return text
     if all(v is None for e in got for v in got[e]):
         return "Done, but %s recorded nothing, so that proves nothing." % names + ask
     return "%s heard the room, but none of the beeps." % names + ask
@@ -337,7 +347,10 @@ def mic_rate(device, root="/proc/asound"):
 
 
 def free_desktop(run=subprocess.Popen):
-    """Ubuntu's desktop takes every sound card for itself, even if it plays nothing. Ask it to let go of the USB ones: it takes them again when it needs them."""
+    """Ubuntu's desktop takes every sound card for itself, even if it plays nothing, and again whenever somebody else is done with one. Each time he had to
+    wait some seconds for the speaker. So it is told to let go of the USB ones and to leave them alone (its profile "off", which it remembers). In Ubuntu's own
+    sound settings they can be given back to it. Returns what it was told, for the log."""
+    told = []
     env = dict(os.environ, LC_ALL="C")
     env.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
 
@@ -347,22 +360,45 @@ def free_desktop(run=subprocess.Popen):
             return p.communicate(timeout=3)[0].decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
             p.kill()
-            p.wait()
+            told.append("%s: no answer" % args[0])
             return ""
     try:
         for line in ask("list", "short", "sinks").splitlines():
             name = (line.split("\t") + [""])[1]
             if name.startswith("alsa_output.usb"):
                 ask("suspend-sink", name, "1")
+        for line in ask("list", "short", "cards").splitlines():
+            name = (line.split("\t") + [""])[1]
+            if name.startswith("alsa_card.usb"):
+                ask("set-card-profile", name, "off")
+                told.append("leave %s alone" % name)
     except OSError:
-        pass                            # no pactl: then it isn't that desktop
+        told.append("there is no pactl")
+    return ", ".join(told) or "it knows no USB sound card, or is another user's"
+
+
+def whose(pid, procs="/proc"):
+    """Under which user and by what a program was started, for the log."""
+    uid = re.search(r"^Uid:\s+(\d+)", _text(os.path.join(procs, str(pid), "status")), re.M)
+    group = re.search(r"(?m)^1:[^:]*:(.*)$", _text(os.path.join(procs, str(pid), "cgroup")))
+    return "user %s, %s" % (uid.group(1) if uid else "?", group.group(1) if group else "?")
+
+
+def end_desktop_sound(who):
+    """It was asked and still has the speaker, so end it. It also runs without the desktop, for the user who is logged in or under whom he runs, so turning
+    the desktop off doesn't always help. It starts again when a program wants it. Returns what happened, for the log."""
+    try:
+        os.kill(who[0], signal.SIGTERM)
+        return "ended it"
+    except OSError as e:
+        return "it can't be ended: %s" % e
 
 
 def busy_words(who):
     if who is None:
         return "The speaker is taken, but no program says that it has it. Unplug it and plug it in again."
     if who[1].startswith("pulseaudio"):
-        return "The TX1's desktop has the speaker and doesn't let go of it. Turn off Desktop under Memory and drives in Settings: Twisty doesn't need it."
+        return "PulseAudio, the sound program of the TX1's Ubuntu, has the speaker, and he could not take it away from it. Restart the TX1, and send his log if it stays."
     return "Another program is using the speaker: %s." % who[1]
 
 
@@ -732,6 +768,7 @@ class Voice(object):
         sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
         try:
             self.first_s = round(time.monotonic() - self._told, 1)
+            print("[voice] first sound %.1f s after the answer, from a recording" % self.first_s)
             self._play(turn, text.lower(), b"\0\0" * int(rate * LEAD_S) + sound, rate)
         finally:
             self._end = time.monotonic()
@@ -870,10 +907,12 @@ class Voice(object):
         got = dict((e[0], []) for e in ears)
         log = ["Device: %s (%s)" % (name, device)]
         own, own_heard = next((m for m in speech.mics() if speech._card(m[0]) == speech._card(device)), None), None
-        ways = (("as he speaks", 48000, 1), ("stereo, 44100 Hz", 44100, 2), ("stereo, its own volume at 40%", 48000, 2), ("stereo, while its own microphone records", 48000, 2))
+        ways = [("as he speaks", 48000, 1), ("stereo, 44100 Hz", 44100, 2), ("stereo, its own volume at 40%", 48000, 2), ("stereo, while its own microphone records", 48000, 2)]
+        plays, silent = list(ways), []
         log.append(usb_way(device))
         try:
-            for n, (what, rate, channels) in enumerate(ways, 1):
+            for n, (what, rate, channels) in enumerate(plays, 1):       # it may grow by one, see the end
+                count = n if n <= len(ways) else 1
                 if turn != self._round or self._moving():
                     self.tested = "Stopped, because he was told to be quiet or began to move."
                     return
@@ -887,11 +926,17 @@ class Voice(object):
                 if who is not None:
                     log.append("\n%s had the speaker." % who[1])
                     if who[1].startswith("pulseaudio"):
-                        free_desktop()
-                end = time.monotonic() + 5.0
+                        log.append("It was told: %s" % free_desktop())
+                end, ended = time.monotonic() + 5.0, False
                 while (holder(device) or any(mic_rate(m[0]) for m in ears + [self.speaker])) and time.monotonic() < end:
+                    who = holder(device)
+                    if who and who[1].startswith("pulseaudio") and not ended and time.monotonic() > end - 3.0:
+                        ended = True
+                        log.append("It still had the speaker: %s" % end_desktop_sound(who))
                     time.sleep(0.1)
-                sound, seen = beeps(n, rate, channels), []
+                if who is not None and holder(device) is None:
+                    open_up(device)             # it may have left it muted
+                sound, seen = beeps(count, rate, channels), []
                 tapes = []
                 for e in ears + ([own] if own and n == 4 else []):
                     tapes.append((e, []))
@@ -924,28 +969,34 @@ class Voice(object):
                         self._proc = None
                     self._busy, self._end = False, time.monotonic()
                 look.join()
+                if proc.returncode:
+                    who = holder(device)
+                    silent.append((n, "%s had the speaker" % who[1] if who else (why.splitlines() or ["it failed"])[-1][-100:]))
                 log.append("\n%d. %s: %s\n%s" % (n, what, why or ("no error" if not proc.returncode else "failed"), "".join(seen)))
                 time.sleep(0.6)
                 for tape in tapes:
                     why = tape[2]() if len(tape) > 2 else "no arecord"
                     data = b"".join(tape[1])
-                    result = heard(data, n)
+                    result = heard(data, count)
                     if tape[0] == own:
                         own_heard = result
                     else:
                         got[tape[0][0]].append(result)
                     log.append("%s: %s, %.1f s, loudest %d %s" % (tape[0][1], {True: "heard it", False: "did not hear it", None: "recorded nothing"}[result],
                                                                  len(data) / 2.0 / speech.RATE, np.abs(np.frombuffer(data[:len(data) // 2 * 2], "<i2").astype(int)).max() if len(data) > 1 else 0, why))
+                if n == len(ways) and ears and not any(g[0] for g in got.values()) and any(any(g) for g in got.values()):
+                    plays.append(("once more as he speaks, one beep", 48000, 1))       # was it the way, or only the first sound?
                 time.sleep(0.6)
             log.append("\nVolume: %s" % (_controls(device) or "it has none of its own"))
             log.append(speech._out(["amixer", "-c", speech._card(device)])[1].strip())
             log.append("\nKernel:\n%s" % "\n".join([l for l in speech._out(["dmesg"])[1].splitlines() if re.search(r"usb|snd|audio|over-?current", l, re.I) and "usb_suspend_both" not in l][-20:]))
-            self.tested = verdict(ways, [e[1] for e in ears], got) + ("" if own is None else " The speaker's own microphone %s." % {
-                True: "heard the beeps, so sound does come out", False: "works, but heard no beeps", None: "recorded nothing"}[own_heard]) + " The details are below."
+            self.tested = verdict(ways, [e[1] for e in ears], got, silent) + ("" if own is None else " The speaker's own microphone %s." % {
+                True: "heard the beeps, so sound does come out", False: "works, but heard no beeps, which is normal: it takes its own sound out", None: "recorded nothing"}[own_heard]) + " The details are below."
         finally:
             self.alone = False
             open_up(device)
             self.facts = "\n".join(log)
+            print("[voice] looked for the fault: %s\n%s" % (self.tested, self.facts))      # for his log
 
     def _look(self):
         found = self._find()
@@ -1032,21 +1083,35 @@ class Voice(object):
 
     def _play(self, turn, words, sound, rate):
         """False if he was told to be quiet. While something else has the speaker he tries to get it for a few seconds."""
-        end, asked = time.monotonic() + BUSY_S, False
+        end, asked, had = time.monotonic() + BUSY_S, 0, None
         while True:
+            # As long as something else has the speaker he isn't heard, so he must not take what he hears for himself
+            who = holder(self.speaker[0]) if self.speaker else None
+            while who is not None and turn == self._round and time.monotonic() < end - BUSY_S / 8:
+                had = who
+                if who[1].startswith("pulseaudio") and asked < 2 and time.monotonic() > end - BUSY_S + asked * 2.0:
+                    asked += 1
+                    print("[voice] PulseAudio (%d, %s) has the speaker. Told it: %s" % (who[0], whose(who[0]), free_desktop() if asked == 1 else end_desktop_sound(who)))
+                time.sleep(0.2)
+                who = holder(self.speaker[0]) if self.speaker else None
+            if had is not None and who is None and self.speaker:
+                open_up(self.speaker[0])        # who had it may have left it muted or turned down, and then he plays and nobody hears it
             with self._lock:
                 if turn != self._round or self.speaker is None:
                     return False
                 # words before busy: who hears him speak wants to know what he says
                 self.words, self._busy = words, True
-                device = self.speaker[0]
+                device, began = self.speaker[0], time.monotonic()
                 proc = self._proc = self._player(device, rate)
             why = b""
             try:
                 why = proc.communicate(sound, timeout=len(sound) / 2.0 / rate + 5.0)[1] or b""
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:       # the sound card hangs. He goes on without this sentence
+                    print("[voice] aplay can't be ended, the sound card hangs")
                 why = b"it hangs"
             finally:
                 with self._lock:
@@ -1054,12 +1119,16 @@ class Voice(object):
             if turn != self._round:
                 return False
             if not proc.returncode:
+                if end - BUSY_S < began - 0.3:
+                    print("[voice] the speaker was taken for %.1f s by %s" % (began - end + BUSY_S, had))
                 return True
             why = why.decode("utf-8", "replace").strip()
             if "busy" not in why:
                 raise Problem("The speaker did not play%s" % (": " + why.splitlines()[-1][-100:] if why else "."))
-            self._busy = False                  # he isn't heard now, so nobody needs to talk over him
+            with self._lock:
+                self._since = None              # he wasn't heard, so nothing of it was himself
             who, hz = holder(device), mic_rate(device)
+            had = who or had
             if time.monotonic() > end:
                 print("[voice] the speaker %s is taken by %s, its microphone runs at %s Hz" % (device, who, hz))
                 raise Problem(busy_words(who))
@@ -1071,9 +1140,6 @@ class Voice(object):
                     old = np.convolve(old, np.ones(k) / k, "same")
                 sound, rate = np.interp(np.arange(n) * float(rate) / hz, np.arange(len(old)), old).astype("<i2").tobytes(), hz
                 continue
-            if who is not None and who[1].startswith("pulseaudio") and not asked:
-                asked = True
-                free_desktop()
             time.sleep(0.4)
 
     def _get_ready(self, maker, files, ready, over):
@@ -1124,6 +1190,7 @@ class Voice(object):
                 if i == 0:
                     sound = b"\0\0" * int(rate * LEAD_S) + sound
                     self.first_s = round(time.monotonic() - self._told, 1)
+                    print("[voice] first sound %.1f s after the answer" % self.first_s)
                 if not self._play(turn, " ".join(lines).lower(), sound + b"\0\0" * int(rate * (0.2 if lines[i][-1:] in ".!?" else 0.03)), rate):
                     return
             if asks:

@@ -39,7 +39,7 @@ if __name__ == "__main__":
     a = relief.Apart()
     check("a job that goes wrong gives nothing", a.call(("build", None)) is None and a.running())
     pid = a.proc.pid
-    check("and the next one is done by the same process", a.call(("build", relief.Pack(type("S", (), {"lock": relief.Pack.lock, "views": [], "links": []})()), relief._never)) is None and a.proc.pid == pid)
+    check("and the next one is done by the same process", a.call(("build", relief.Pack(type("S", (), {"lock": relief.Pack.lock, "views": [], "links": []})()), relief._never)) == {} and a.proc.pid == pid)
     check("a job can be stopped", a.call(("build", None), lambda: True) is None and not a.running())
     check("after that it starts anew", a.call(("build", None)) is None and a.running())
     a.close()

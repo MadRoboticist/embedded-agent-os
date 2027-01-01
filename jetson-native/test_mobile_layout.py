@@ -149,13 +149,17 @@ _map = _view.split('id="simView">', 1)[1].split('id="mapDriveBtn"', 1)[0]
 check("the Drive button belongs to the picture, not to the map alone", 'id="mapDrive"' in _view and _map.count("<div") + 1 == _map.count("</div>"), (_map.count("<div"), _map.count("</div>")))
 check("no tab hides the Drive button", not re.search(r'#mapDriveBtn[^{]*\{[^}]*display:\s*none', style))
 check("full screen keeps E-stop", not re.search(r'body\.(full|driving)[^{]*(#estopBtn|#topBar)\s*[,{][^}]*display:\s*none', style) and "body.full #topBar { position: relative; z-index: 51; }" in style)
+_side = style[style.index("@media (orientation: landscape) {"):style.index("@media (orientation: landscape) and (max-height: 330px)")]
+check("held sideways in full screen, what he does is told at the top, beside the small pictures", re.search(r"body\.full #mapWay[^{]*\{ top: 8px; bottom: auto; [^}]*--eyes", _side) and "setProperty('--eyes'" in srv)
+check("held upright it stays below", "body.full #mapWay" not in style.replace(_side, ""))
 check("opening, closing and turning it let go of the stick", "robotStopHold();" in srv.split("function mapDriveShow(on) {", 1)[1].split("\n}", 1)[0] and "addListener(function() { robotStopHold();" in srv)
 check("all cubes at once are under What the map shows", srv.index('id="mapShow"') < srv.index('id="mapCubes"') < srv.index('data-l="stands"') and srv.count('id="mapCubes"') == 1)
 check("a button for full screen is at the top, on every tab", 'id="fullBtn"' in _topbar and not re.search(r"#fullBtn[^{]*\{[^}]*display:\s*none", style))
 check("the wait for an answer counts seconds", "waitTxt + ' ' + Math.round(" in srv)
 
 check("the floor camera or the expected view can stand beside the front and back cameras", "'+ Floor camera'" in srv and "'+ Expected'" in srv and 'id="camFloor"' in srv)
-check("and is only sent while it is shown", "viewFloorRun(flo && !document.hidden" in srv and "if (!on) { img.src = CAM_BLANK" in srv)
+check("and is only sent while it is shown", "viewFloorRun(flo && !document.hidden" in srv and "if (on) camPair(); else { document.getElementById('camFloor').src = CAM_BLANK" in srv)
+check("both come in one answer and are changed together", "'/api/camera/pair?top='" in srv and "put(cam, urls[0]); put(below, urls[1]);" in srv)
 check("the map can stand beside a camera or in its corner, and a touch on it there sends him nowhere", "'+ Map'" in srv and "'Map in the corner'" in srv and "if (viewMapBeside()) { if (ev === 'pointerup'" in srv)
 
 print("\n%d passed, %d failed" % (PASS, FAIL))

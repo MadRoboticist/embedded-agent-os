@@ -118,6 +118,11 @@ r = mean(lambda: [floor(stands=True), gyro()])
 check("a camera above bare concrete that says he stands doesn't hold him", r[0] < 0.15 and r[2] < 0.25, show(r))
 r = mean(lambda: [laser(stands=True), floor(stands=True), gyro()])
 check("nor two of them", r[0] < 0.15 and r[1] < 0.03, show(r))
+slow = lambda t: t % 12 < 2.5                   # the brake takes a second to open, and the stick is out already
+r = mean(lambda: [laser(), gyro()], stuck=slow, secs=11)
+check("he stands for a second before he rolls: that is not counted as way", r[0] < 0.06, show(r))
+r = mean(lambda: [laser(stands=True), gyro()])
+check("a scanner that never sees him roll still doesn't hold him", r[0] < 0.15, show(r))
 r = mean(lambda: [laser(scale=0.2), deep(), gyro()], wheel=0.8)
 check("nor a scanner that sees a fifth of it, and the depth camera counts", r[0] < 0.1, show(r))
 r = mean(lambda: [laser(stands=True), deep(), floor(), gyro()], wheel=0.7)
@@ -157,5 +162,58 @@ t = time.time()
 f = drive([laser(), deep(), floor(), gyro()], secs=40)[3]
 ms = (time.time() - t) / 400 * 1000
 check("quick enough: %.1f ms a step here" % ms, ms < 12, ms)
+
+class Felt(object):
+    """A motion sensor as gyro.py: it goes on counting while the rest of the program is held up."""
+    def __init__(self):
+        self.log = [(0.0, 0.0)]
+
+    def _then(self, t):
+        return self.log[max(0, min(int(round(t / 0.02)), len(self.log) - 1))][1]
+
+    def count(self): return self.log[-1][0], (0.0, 0.0, self.log[-1][1]), False, 0
+    def turned(self, a, b): return self._then(b) - self._then(a)
+    def counted(self, t): return 0, self._then(t)
+
+
+def rounds(seed, held, leap=0.0, scanner=True, wheels=0.4):
+    """He turns by 25 degrees and rests, again and again. held: the program is held up for so many seconds each time he begins; leap: how far the scanner
+    leaps once; wheels: what they are thought to do of what they do. The largest error."""
+    rnd, felt, s, t, true, w, mw = random.Random(seed), Felt(), laser(), 0.0, (0.0, 0.0, 0.0), 0.0, 0.0
+    f = fusion.Fusion(([fusion.Tap("laser", s.read)] if scanner else []) + [fusion.GyroTap(felt)])
+    at, due, parts, worst, back = (0.0, 0.0, 0.0), 0.1, [], 0.0, 0.0
+    while t < 60:
+        t = round(t + 0.02, 4)
+        aim = 0.22 if t % 8 > 6 else 0.0
+        w += (aim - w) * 0.08
+        true = motion.add(true, (0.0, 0.0, w * 0.02))
+        felt.log.append((t, true[2] + rnd.gauss(0, 0.001)))
+        if leap and abs(t - 30.0) < 0.01:
+            s.pose = motion.add(s.pose, (0.0, 0.0, leap))
+        s.feed(t, true, rnd)
+        parts.append(aim * wheels)
+        if t >= due:
+            steps = []
+            for i in range(0, len(parts), 5):
+                q = parts[i:i + 5]
+                k = 1 - math.exp(-0.02 * len(q) / 0.3)
+                mw += (q[-1] - mw) * k
+                steps.append((0.02 * len(q), (0.0, q[-1]), k, True, (0.0, mw)))
+            parts, was = [], at
+            at = motion.add(at, f.tick(t, steps)[0])
+            worst = max(worst, abs(motion.Motion._from(true, at)[2]))
+            rel = f.rel(t - 0.3)
+            if rel is not None and t > 1:
+                back = max(back, abs(rel[2] + felt.turned(t - 0.3, t)))
+            due = t + (held if held and 5.8 < t % 8 < 5.95 else 0.1)
+    return math.degrees(worst), math.degrees(back), f.held, math.degrees(abs(motion.Motion._from(true, at)[2]))
+
+
+r = [rounds(k, 0) for k in range(3)]
+check("with a motion sensor that is asked: nothing to put right while all goes well", max(q[0] for q in r) < 2 and not any(q[2] for q in r), r)
+r = [rounds(k, 4.6, 0, scanner) for k in range(2) for scanner in (True, False)]
+check("the computer is held up for seconds while he turns: what he felt meanwhile counts", r and max(q[1] for q in r) < 8 and max(q[3] for q in r) < 8, r)
+r = [rounds(k, 0, a) for k, a in enumerate((-2.0, -0.9, 0.9))]
+check("the shape of the room fits turned away: he doesn't turn with it, and a photo of that moment isn't put there either", max(q[0] for q in r) < 7 and max(q[1] for q in r) < 7, r)
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(bool(bad))

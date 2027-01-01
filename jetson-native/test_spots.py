@@ -108,6 +108,13 @@ if __name__ == "__main__":
         of = spots.groups(st.views, st.links)
         check("nothing holds them together", len(set(of.values())) == 3, len(set(of.values())))
         check("only one of them and the newest are shown then", st.unplaced() == set(v.n for v in R[1]), len(st.unplaced()))
+        for v in st.views:
+            v.held = True
+        st.version += 1
+        check("but all whose place his laser map has told", not st.unplaced(), len(st.unplaced()))
+        for v in st.views:
+            v.held = False
+        st.version += 1
         for i, k in ((0, 1), (0, 2)):
             got = spots.tie(st, R[i], R[k])
             d = stitch.sub(true[R[i][0].n], true[R[k][0].n])

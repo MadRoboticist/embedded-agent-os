@@ -249,5 +249,42 @@ if __name__ == "__main__":
     st.forget_scans()
     check("the scanner was tipped otherwise than was said: its points go, those of the photo stay", v.scan is None and len(v.cloud) == 1 and v.cloud[0, 1] == 1.0, v.cloud)
 
+    # The same in a program of its own
+    import apart
+    here, there = made(m2), solid.Solid(lambda: SITS)
+    there.apart = apart.Apart()
+    for _ in range(300):
+        try:
+            there.apart.ask("solid_rest", 0, [])
+            break
+        except apart.Gone:
+            time.sleep(0.1)
+    there._make = None                      # nothing may be done here
+    there.update(m2, 0.0)
+    some = [ghost, table, far]
+    check("in a program of its own it is the same", len(here.cells) and np.array_equal(here.cells, there.cells) and here.things() == there.things() and np.array_equal(here.cubes, there.cubes))
+    check("and what is left of named things too", here.rest(some) == there.rest(some) and there.rest_of(far) == here.rest_of(far))
+    was, ask, v = len(there.things()), there.apart.ask, there.version
+    m2.round(room, 0.2, 0.0)
+    inside, go = threading.Event(), threading.Event()
+    there.apart.ask = lambda *a, **k: inside.set() or go.wait(20) and ask(*a, **k)
+    t = threading.Thread(target=lambda: there.update(m2, 50.0))
+    t.start()
+    inside.wait(20)
+    t0 = time.monotonic()
+    check("while it is worked out anew, whoever asks gets the last at once", there.update(m2, 60.0) is False and len(there.things()) == was and time.monotonic() - t0 < 0.5)
+    go.set()
+    t.join(30)
+    check("and then the new", there.version == v + 1)
+
+    # "Start over" on a map that was worked out only once
+    once, m3 = solid.Solid(lambda: SITS), Map()
+    m3.round(room, 0.0, 0.0)
+    once.update(m3, 0.0)
+    v, had = once.version, len(once.cubes)
+    m3.views, m3.key = [], object()
+    once.update(m3, 50.0)
+    check("started over: nothing stands there, and the page is told", had and not len(once.cubes) and once.version != v, (had, len(once.cubes), v, once.version))
+
     print("\n%d passed, %d failed" % (passed[0], len(fails)))
     sys.exit(1 if fails else 0)

@@ -159,12 +159,12 @@ class Sensors(object):
         return {"camera": v["height"] * simulator.INCH, "tilt": v["tilt"], "fov": got[0] if got else v["fov"], "ahead": v["ahead"] * simulator.INCH, "side": v["right"] * simulator.INCH, "yaw": v["yaw"], "lean": v["lean"], "bend": 0.0, "back": False}
 
     def face_photo(self):
-        """(picture, when it came, how the camera sat) of the face camera for his map, or None. A photo from a camera whose place is only
+        """(picture, when it was taken, how the camera sat) of the face camera for his map, or None. A photo from a camera whose place is only
         guessed would lie wrong on it: so either he has measured by the floor how it sits, as a RealSense does, or somebody has set it."""
         c = self._extra("up")
         got = c.frame() if c is not None and self.is_on("up") else None
         cam, why = self.face_place() if got else (None, "")
-        return (got[1], c.at, dict(cam, own="up")) if cam and not why else None
+        return (got[1], getattr(got, "at", c.at), dict(cam, own="up")) if cam and not why else None
 
     def called(self, which):
         if which in ("front", "up") and self.is_on("up"):
