@@ -767,15 +767,17 @@ class Awareness(object):
             wanted, self._looked_at = True, now
         with self._lock:
             measured, self._measured = self._measured, []
+        key = st.key
         if job is not None and job.get("snap"):
             (shots, moment), measured, still = self._unsnap(job["snap"]), [], True
         else:
-            shots = self._views_now()
-            moment = self._moment
-            if not self._walled() and self._line_up(moment, now, still, job):
+            with self._lock:                    # all of one map: it may be laid aside while he works on them, see _use()
+                shots, key = self._views_now(), st.key
+                moment = self._moment
+            if not self._walled() and self._line_up(moment, now, still, job, key):
                 return
         try:
-            self._take_in(shots, moment, measured, now, still, wanted, job)
+            self._take_in(shots, moment, measured, now, still, wanted, job, key)
         except Exception as e:
             if job is not None:
                 job["error"] = "%s: %s" % (type(e).__name__, str(e)[:120])
@@ -788,7 +790,7 @@ class Awareness(object):
             st.save()
             maps.change(self.m["map"], views=len(st.views), things=len(self.m["things"]), changed=time.time())
 
-    def _line_up(self, moment, now, still, job):
+    def _line_up(self, moment, now, still, job, key):
         """Once a second, where he is by the laser scanner and what it has shown before from here. True if that moved him: photos then come next time."""
         if job is not None or not moment[4] or not self.placed() or not self.stitch.views or now - self._lined < (5.0 if still else 1.0):
             return False
@@ -807,18 +809,27 @@ class Awareness(object):
             with self._lock:                    # as he thought
                 self.m["pose"].update(err=min(err, max(e, 0.03)), herr=min(herr, max(eh, 0.015)))
             return False
-        self._corrected(at, is_, e, eh, "the laser scanner")
+        with self._lock:
+            if self.stitch.key is not key:
+                return True                     # that was on the map before this one
+            self._corrected(at, is_, e, eh, "the laser scanner")
         self.seen_as = "laser"
         return True
 
-    def _take_in(self, shots, moment, measured, now, still, wanted, job):
+    def _take_in(self, shots, moment, measured, now, still, wanted, job, of=None):
+        """of: the key of the map that these photos are about. Once another one is open, or he has started over, they say nothing any more: their places are those
+        of the old one. Put on the new one, a photo drew the room a second time, away from where he stood, and the next photos took him there."""
         st, walled = self.stitch, self._walled()                # walled: he knows where he is, so photos only go where he stands
+        of = st.key if of is None else of
+        other = lambda: self.stitch is not st or st.key is not of
         # The camera that looks ahead and the one behind see what he knows places by. The one that looks at the floor is there so that he runs into
         # nothing: with a camera ahead it only gives the picture of the floor, and where it was taken the others say
         ahead = any(self._which(s) == stitch.UP for s in shots)
         shots = sorted(shots, key=lambda s: {stitch.UP: 0, True: 1, False: 2}[self._which(s)]) if ahead else shots
         moved = None                            # in a round: what the first camera has put right goes for the other one too
         for shot in shots:
+            if other():
+                return
             (img, pose, stuck, back), own = shot[:4], shot[4] if len(shot) > 4 else None
             key = self._which(shot)
             mine = lambda views: [a for a in views if (stitch.which(a) == stitch.UP) == (key == stitch.UP)]      # what the face camera has seen, the one in front may not have
@@ -866,6 +877,8 @@ class Awareness(object):
                 known = [last] if abs(turn) < 0.05 else []
                 if not known and not self.m["mapping"]:
                     continue
+            if other():
+                return
             if floor and (self.unsure or known and job is None):
                 continue
             if self.unsure:
@@ -909,7 +922,8 @@ class Awareness(object):
                 at = stitch.add(cam, (d[0] * k, d[1] * k, d[2] * kh))
                 err, herr, self.seen_as = err * math.sqrt(1 - k), herr * math.sqrt(1 - kh), "views"
                 if still and job is None and not floor and self.m["mapping"] and self._clearer(known[0], v, at, img):
-                    st.keep(v, at, img, err, herr, by_moves, held=walled)
+                    if st.keep(v, at, img, err, herr, by_moves, held=walled, key=of) is None:
+                        return
                     st.take_out({known[0].n}, True)
                     self._stitched = now
                     print("[awareness] a blurred photo made way for a clearer one")
@@ -919,7 +933,9 @@ class Awareness(object):
                 pairs = self.glance(st, v, cam, herr) if self.glance is not None and not floor and not walled else []        # in a round, too: else all of it is drawn turned away from what is there
                 before = st.poses()
                 beside = [a for a in mine(st.near_views(cam, 0.6, 0.35)) if a.n not in self._odd][:3]
-                at = st.keep(v, cam, img, err, herr, by_moves, job["round"] if job is not None else (), moved is not None, walled)
+                at = st.keep(v, cam, img, err, herr, by_moves, job["round"] if job is not None else (), moved is not None, walled, of)
+                if at is None:
+                    return
                 if pairs:                       # before anything is drawn twice: what he sees here he has seen from other spots
                     at = self._tie(v, pairs)
                     no, yes = weld.against(st, v, pairs)
@@ -944,7 +960,10 @@ class Awareness(object):
                 if len(st.views) < 15 and (job is None or len(job["round"]) <= 2):      # all other maps are gone through for that
                     self._seems(v, at)
             is_ = stitch.add(at, (0, 0, math.pi)) if back else at
-            self._corrected(pose, is_, err, herr)
+            with self._lock:
+                if other():
+                    return
+                self._corrected(pose, is_, err, herr)
             if faces:
                 self._faces()
             if job is not None:

@@ -1114,7 +1114,7 @@ class Stitch(object):
             return None                         # looks alike in two directions
         return (pose[0], pose[1], h), n
 
-    def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None, spot=(), sure=False, held=False):
+    def keep(self, v, pose, img, err=0.1, herr=0.05, odo=None, spot=(), sure=False, held=False, key=None):
         """Put a view on the map. pose: where he believes it was taken. odo: the same by his moves alone, and how far off those
         have become by now, so that the way between two views is known apart from the landmarks. spot: numbers of views from the
         very same spot, where he has only turned since (around.py); sure: the other camera has already told how far. Returns where it was, after everything was fitted together."""
@@ -1174,6 +1174,8 @@ class Stitch(object):
             links = [l for l in links if not off(*l)]
             shapes = [l for l in shapes if not off(*l)]
         with self.lock:
+            if key is not None and self.key is not key:
+                return None                     # key: of the map that it was taken for. Another one is open by now
             v.n, v.pose, v.held = new_id(), told if held else tuple(pose), held
             if held:
                 self.fixed[v.n] = v.pose

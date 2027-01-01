@@ -61,6 +61,37 @@ m.correct({"action": "add", "name": "door", "x": -1.0, "y": 3.0})
 m.map_action({"do": "name", "name": "  The  living room "})
 check("named", maps.info(first)["name"] == "The living room")
 
+# He starts over while a photo is still being worked on: that belongs to the map before, and its place, too
+real = m.stitch.look
+
+
+def slow(*a, **k):
+    got = real(*a, **k)
+    if m.m["map"] == first:
+        m.map_action({"do": "new"})
+    return got
+
+
+for what, where_ in (("from a place without a photo", (1.5, -1.0, 2.0)), ("from where he has been", pose)):
+    m.m["pose"].update(x=where_[0], y=where_[1], h=where_[2], err=0.05, herr=0.03)
+    m.stitch.look = slow
+    m._looked_at = -99.0
+    at[0] = where_
+    now[0] += 5
+    m.tick()
+    m.stitch_now()
+    m.stitch.look = real
+    p = m.m["pose"]
+    check("started over during a photo " + what + ": nothing of the old map comes along", m.m["map"] != first and not m.stitch.views and math.hypot(p["x"], p["y"]) < 1e-6 and abs(p["h"]) < 1e-6, (len(m.stitch.views), dict(p)))
+    look_from(m, where_)
+    check("and the next photo begins it where he stands", len(m.stitch.views) == 1 and math.hypot(*m.stitch.views[0].pose[:2]) < 0.05, [v.pose for v in m.stitch.views])
+    new = m.m["map"]
+    m.map_action({"do": "open", "id": first})
+    m.map_action({"do": "remove", "ids": [new]})
+    m.m["lost"] = False
+m.m["pose"].update(x=pose[0], y=pose[1], h=pose[2], err=0.05, herr=0.03)
+look_from(m, pose)
+
 # the file
 blob = maps.pack(m.stitch, m.m["things"], m.m["walls"], {"id": first, "name": "The living room", "made": 1, "changed": 2, "by": "twisty"})
 z = zipfile.ZipFile(io.BytesIO(blob))

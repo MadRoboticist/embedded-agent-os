@@ -163,7 +163,10 @@ if __name__ == "__main__":
     wait(lambda: abs(WORLD.v) + abs(WORLD.w) < 0.01, 3)
     with WORLD.lock:
         WORLD.x = WORLD.y = WORLD.h = 0.0
-    time.sleep(1.0)                                     # he saw that, too
+    # Nobody has carried the real one. Here his next photo must be one from where he stands now, else the new map begins with what he saw from the old place
+    put = time.monotonic()
+    time.sleep(1.0)
+    wait(lambda: (awareness.EYES.newest() or (None, 0.0))[1] > put + 0.3, 10)
     awareness.request({"action": "map", "do": "new"})
     m.near.clear()
     time.sleep(1.5)
