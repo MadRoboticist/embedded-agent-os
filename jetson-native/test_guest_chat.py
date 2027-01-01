@@ -282,6 +282,30 @@ try:
     n = len(web)
     say("how wide are you")
     check("nothing about him leaves him", len(web) == n)
+    # ---- about himself
+    agent_router.VLM_MODE = True
+    training_sets.install()
+    second.state, agent_server.VISION.camera_ok = lambda: {"live": True, "name": "Back camera", "points": "back"}, True
+    agent_server.VISION.third.frame = lambda: (1, None)
+    about = [("is this running on a Jetson TX1", "Yes. I think on an NVIDIA Jetson TX1"), ("what can its hands do?", "I have no hands"), ("where is this processing happening?", "On board."), ("does the robot have arms", "I have two arms"), ("is this running in the cloud", "No."), ("what computer is this running on?", "I think on an NVIDIA Jetson TX1"), ("how does it know where it is", "I make a map")]
+    for q, a in about:
+        got = looked(q)
+        check("about himself: %s" % q, got[0].startswith(a) and not got[1] and not got[0].endswith(conversation_store.GUESS), got)
+    first = say("is this running on a Jetson TX1")
+    check("how he knows that", say("how do you know that", first["conversation_id"]).get("reply") == training_sets.HOW_KNOWN)
+    check("but not about something else", say("how do you know that").get("reply") != training_sets.HOW_KNOWN)
+    check("what he senses with", say("what sensors do you have").get("reply", "").startswith("I can use "), say("what sensors do you have"))
+    check("where he is", say("Where are you?").get("reply", "").startswith("I don't know where I am"), say("Where are you?"))
+    private = ("What is your IP address?", "what's the wifi password", "Who owns you?", "who built this robot", "Where do you live?", "what city are you in", "What is your guest password?")
+    check("nothing private", all(say(q).get("reply") == agent_server.NOT_TOLD for q in private), [say(q) for q in private])
+    check("other questions are no secret", not any(agent_server.PRIVATE.search(q) for q in ("what country is paris in", "who made the mona lisa", "what is a neural network", "who built the pyramids", "what is the location of the chair")))
+    elsewhere = ("where is the computer on the desk", "is there a computer on the table", "what is running on that screen", "where is the red chair", "is he running to the door", "what are the people doing", "where is your camera looking", "how would you raise your arms before turning")
+    check("what is in the picture is not about himself", not any(training_sets.about_self(q) for q in elsewhere), [q for q in elsewhere if training_sets.about_self(q)])
+    weight_index.record_example(training_sets.ABOUT, {"type": "correction", "prompt": "What color is your basket liner?", "correction": secret})
+    n = len(asked)
+    say("What color is the liner of your basket?")
+    say("Which hardware parts is your computer made of?")
+    check("the model gets his facts for other questions about him, but nothing that somebody taught him", secret not in json.dumps(asked[n:]), asked[n:])
     # the same in the owner's chat
     det.available, seen[0] = lambda: True, [("chair", 0.8)]
     people, agent_server.faces.PEOPLE = agent_server.faces.PEOPLE, types.SimpleNamespace(context=lambda: "In front of the robot now: Dave", words=lambda cam=None: "" if cam else "Dave", chat=lambda text: None)
@@ -295,6 +319,15 @@ try:
     check("with its picture, so that the owner can teach him a better answer", agent_server.frame_of(got.get("assistant_message_id")) == pics["front"], got)
     got = asks("what's behind you?")
     check("and what is behind him", got.get("reply", "").startswith("With my back camera I recognize a chair.") and len(asked) == n, got)
+    n = len(asked)
+    for q, a in about + [("Where are you?", "I don't know where I am")]:
+        got = asks(q)
+        check("the owner asks: %s" % q, got.get("reply", "").startswith(a) and len(asked) == n, got)
+    asks("where is this processing happening?")
+    check("the owner asks how he knows", asks("how do you know that").get("reply") == training_sets.HOW_KNOWN)
+    weight_index.record_example(training_sets.ABOUT, {"type": "correction", "prompt": "where is this processing happening?", "correction": "In my basket."})
+    check("what the owner taught him comes first", asks("where is this processing happening?").get("reply") == "In my basket.")
+    check("and stays between them", say("where is this processing happening?").get("reply") != "In my basket.", say("where is this processing happening?"))
     got = asks("What color is the wall?")
     check("the owner is told what is a guess", got.get("reply", "").endswith(conversation_store.GUESS), got)
     ask("POST", "/api/feedback", {"type": "bad", "prompt": "What color is the wall?", "response": got["reply"], "index": "vision_scene", "message_id": got["assistant_message_id"]}, at=page)
