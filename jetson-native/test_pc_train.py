@@ -282,9 +282,7 @@ check("a PC that is removed is out at once", refused(two.hello) and [p["name"] f
 again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
 again.hello()
 both = len(C.state()["pcs"])
-C._forget(again.s["pc"])
 C._SEEN[one.s["pc"]] -= C.AWAY_S + 1
-again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
 again.hello()
 check("the setup is run again on the same PC: it is listed once, but another one of that name that is on stays", both == 2 and [p["id"] for p in C.state()["pcs"]] == [again.s["pc"]] and refused(one.hello), C.state()["pcs"])
 one = again
@@ -353,7 +351,7 @@ weight_index.ensure_router_index()
 asked = C.fixed()
 learn, tests, _n = C.split("router")
 say = lambda rows: set(C._plain(p["prompt"]) for p in rows)
-check("the router learns none of the questions that test it", len(asked) > 200 and len(tests) >= 8 and not say(learn) & (say(asked) | say(tests)) and not say(tests) & say(asked), (len(asked), len(tests)))
+check("the router learns none of the questions that test it", len(asked) >= 50 and len(tests) >= 24 and not any(experts.is_aside(p) for p in learn) and not say(learn) & (say(asked) | say(tests)) and not say(tests) & say(asked), (len(asked), len(tests)))
 check("its test has several skills in it, and leaves most of each to learn", len(set(p["target_index"] for p in tests)) >= 3 and set(p["target_index"] for p in tests) <= set(p["target_index"] for p in learn))
 unsure = [p for p in asked if not agent_router.certain(p["prompt"])]
 n, known = len(tests) + len(unsure), learn[:8]

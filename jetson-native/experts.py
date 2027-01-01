@@ -249,13 +249,13 @@ def _mark_of(p):
     return hashlib.md5(" ".join((p.get("prompt") or "").lower().split()).encode("utf-8")).hexdigest()[:8]
 
 
-def router_tests(got):
+def router_tests(got, most=TESTS):
     """The questions that it is tested with and never trains on: of every skill some, first those that are really put to it."""
     import agent_router
     if len(got) < LEAST:
         return []
     kept = sorted((p for p in got if is_aside(p)), key=_mark_of)
-    return _by_turns(sorted(kept, key=lambda p: agent_router.certain(p["prompt"])))[:TESTS]
+    return _by_turns(sorted(kept, key=lambda p: agent_router.certain(p["prompt"])))[:most]
 
 
 def _by_turns(pairs):
