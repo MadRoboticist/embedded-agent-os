@@ -220,7 +220,7 @@ class Walls(object):
         self._next, self._fit, self._bad, self._laid, self._saved, self._shown = 0.0, None, 0, 0, 0.0, 0.0
         self._empty()
         self.ms, self.waits, self.count = 0.0, 0.0, {"fits": 0, "new": 0, "not": 0, "found": 0, "far": 0.0, "gone": 0, "moving_s": 0.0, "moving": 0}
-        self._pause, self._looked = 3.0, None
+        self._pause, self._looked, self._seen = 3.0, None, None         # _seen: the newest turn of the last look
 
     def _empty(self):
         self.hit, self.high, self._good, self._changed = np.zeros((N, N), np.uint8), np.zeros((N, N), np.uint8), -99.0, False
@@ -284,9 +284,14 @@ class Walls(object):
             return
         asked = time.time()
         late = [t for t in turns if t[4] is None or now - t[0] < 2.5]           # his moves are told a little late, and then known for 3 s only
-        odos, odo, pose, err = him.moves_at([t[0] for t in late])
+        odos, odo, pose, err, until = him.moves_at([t[0] for t in late])
         for t, o in zip(late, odos):
-            t[4] = o
+            t[4] = o if t[0] <= until + 0.02 else None
+        turns = [t for t in turns if t[4] is not None]          # the newest may have to wait until his moves are counted. Else they would count twice
+        if len(turns) < 3 or turns[-1][0] == self._seen:
+            self._next = now
+            return
+        self._seen = turns[-1][0]
         last = turns[-1][4]
         rows = [(t[1], stitch.sub(last, t[4]), t[2], t[3]) for t in turns if turns[-1][0] - t[0] < WINDOW_S]
         moved = max(max(abs(r[1][0]), abs(r[1][1]), 0.3 * abs(r[1][2])) for r in rows)

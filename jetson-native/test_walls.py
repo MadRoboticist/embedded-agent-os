@@ -69,7 +69,9 @@ class Him(object):
 
     def moves_at(self, whens):
         with self._lock:
-            return [self.odo_at(at) for at in whens], self.odo, self._pose(), self.m["pose"]["err"]
+            return [self.odo_at(at) for at in whens], self.odo, self._pose(), self.m["pose"]["err"], self.until
+
+    until = float("inf")
 
     def by_walls(self, was, is_, err, found=False):
         x, y, h = stitch.add(is_, stitch.sub(was, self._pose()))
@@ -291,6 +293,37 @@ check("what it found is left there without waiting", not t.is_alive() and m._pos
 m._lock.release()
 p = m.moves_at([])[2]
 check("and counted once, before anybody asks where he is", abs(math.hypot(p[0] - x[0], p[1] - x[1]) - 0.2) < 1e-6 and not m._owed and m.moves_at([])[2] == p, x, p)
+
+# ---- looking at what is around him takes long. Nobody waits for that
+slow, counts = awareness.Awareness(), []
+slow.places = lambda: time.sleep(0.6) or []
+slow.depth = lambda: time.sleep(0.6)
+count = slow._count
+slow._count = lambda: counts.append(time.monotonic()) or count()
+t = threading.Thread(target=slow.tick)
+t.start()
+time.sleep(0.2)
+a, longest = time.monotonic(), 0.0
+while t.is_alive():
+    b = time.monotonic()
+    slow.moves_at([])
+    longest = max(longest, time.monotonic() - b)
+    time.sleep(0.01)
+t.join()
+check("his place can be asked for while he looks around", longest < 0.2 and time.monotonic() - a > 0.8, longest)
+check("and his moves are counted in between", len(counts) >= 2, counts)
+
+# ---- a turn of the scanner from after the last count waits for the next: where he stood then isn't known yet
+him4 = Him(him.stitch)
+w4, looked = walls.Walls(him4, Here(), clock=lambda: now[0]), []
+w4.apart.ask = lambda *a, **k: (looked.append(1) if a[1] == "here" else None) or Here.ask(w4.apart, *a)
+round_(him4, w4, [START] * 15)
+n, him4.until = len(looked), now[0]
+round_(him4, w4, [START] * 12)
+held = len(looked) - n
+him4.until = float("inf")
+round_(him4, w4, [START] * 15)
+check("a turn from after the last count waits for the next", held <= 1 and len(looked) > n + held, n, held, len(looked))
 shutil.rmtree(ROOT, ignore_errors=True)
 print("RESULT %d passed, %d failed" % (good, len(bad)))
 sys.exit(1 if bad else 0)
