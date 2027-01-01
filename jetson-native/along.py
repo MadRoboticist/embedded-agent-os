@@ -15,6 +15,7 @@ import time
 
 import numpy as np
 
+import quick
 from apart import Gone
 
 STEP_M, FASTEST = 0.02, 1.2         # ways that are tried; and metres a second
@@ -34,6 +35,9 @@ def curve(a, b, turn, d):
     c, s = math.cos(turn), math.sin(turn)
     q = np.stack([b[:, 0] * c + b[:, 1] * s, b[:, 1] * c - b[:, 0] * s], 1).astype(np.float32)
     go = np.outer(d, [math.sin(turn / 2), math.cos(turn / 2)]).astype(np.float32)
+    got = quick.curve(a, q, go, -0.5 / TOL_M ** 2)
+    if got is not None:
+        return got
     m = ((q[None, :, None] + go[:, None, None] - a[None, None].astype(np.float32)) ** 2).sum(3)     # [way, of b, of a]
     k = -0.5 / TOL_M ** 2
     return (np.exp(k * m.min(2)).sum(1) + np.exp(k * m.min(1)).sum(1)) / (len(a) + len(b))
@@ -114,19 +118,25 @@ class Along(object):
         best = None
         was = np.array(self.speeds)
         for start in (was, np.r_[was[:-3], np.full(min(3, len(was)), guess)], np.r_[was[:-3], np.zeros(min(3, len(was)))]):
-            v, g = start.copy(), good(start)
-            for step in (0.16, 0.08, 0.04, 0.02, 0.01):
-                for _ in range(2):
-                    for i in range(len(v)):
-                        for s in (step, -step):
-                            w = v.copy()
-                            w[i] += s
-                            h = good(w)
-                            if h > g:
-                                v, g = w, h
+            v, g = quick.climb(c, part, lo, STEP_M, STEADY / KNOT_S, start) or self._climb(good, start)
             if best is None or g > best[0] + 1e-6:
                 best = g, v
         self.speeds, self.score = list(best[1]), best[0]
+
+    @staticmethod
+    def _climb(good, start):
+        """From there in smaller and smaller steps to what fits best. quick.c does the same."""
+        v, g = start.copy(), good(start)
+        for step in (0.16, 0.08, 0.04, 0.02, 0.01):
+            for _ in range(2):
+                for i in range(len(v)):
+                    for s in (step, -step):
+                        w = v.copy()
+                        w[i] += s
+                        h = good(w)
+                        if h > g:
+                            v, g = w, h
+        return v, g
 
     def _clear(self, t):
         """Whether another speed would fit nearly as well: then it isn't known, as along a bare wall."""
