@@ -16,6 +16,7 @@ right, from where he stood when the map began. The page draws it, simulator.py c
 chat() answers and takes corrections in words.
 """
 import collections
+import contextlib
 import json
 import math
 import os
@@ -202,6 +203,7 @@ class Awareness(object):
         self.ask = ask                  # ask(provider, system, text, jpeg) -> dict
         self._clock = clock
         self._lock = threading.RLock()
+        self._telling = threading.RLock()        # held while what is around him is half told, see tick(). Never to be taken by somebody who has the other one
         self._stop = threading.Event()
         self.busy, self.note = False, ""
         self.teach = None               # teach(provider, jpeg, words): what a picture shows, for the local model
@@ -350,6 +352,13 @@ class Awareness(object):
         self._took = [max(p) for p in zip(self._took, (begun - asked, self._counted - begun))]
         return waiting
 
+    @contextlib.contextmanager
+    def whole(self):
+        """What is around him, his place and his moves, all of one moment and after all his senses have told. For whoever drives by it. That may have to wait
+        for the rest of a step. Who only asks for his place takes the lock alone."""
+        with self._telling, self._lock:
+            yield
+
     def _between(self, waiting):
         """Called between the parts of a step that take long: his moves are counted again if that was too long ago. In this thread, so that what was seen
         always goes with where he stands."""
@@ -357,34 +366,36 @@ class Awareness(object):
 
     def tick(self):
         """Follow the wheels and the detector. Called a few times a second. What is around him takes a busy TX1 a second and more. So nobody has to wait for
-        that: the lock is only held while his moves are counted, and that is done in between, too."""
+        that: the lock is only held while his moves are counted, and that is done in between, too. _telling is held until all his senses have told: one of them may
+        clear what the next one sees there. Whoever drives by it takes _telling first, see whole(), and only then the lock."""
         now, self._took = self._clock(), [0.0, 0.0]
         waiting, begun = self._count(), time.monotonic()
-        for spots, view in self.places() if self.places and not waiting else []:
-            if spots and self.stitch is not None:
-                with self._lock:
-                    if self.m["mapping"]:
-                        p = self.m["pose"]
-                        self._measured = (self._measured + [((p["x"], p["y"], p["h"]), [q[:3] for q in spots], view["back"])])[-20:]
-            if spots:
-                self.near.viewed(view)              # it gave places, so it isn't dark or covered
-            if self.m["watch"]:
-                self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
-        self._between(waiting)
-        deep = self.depth() if self.depth else None
-        if deep:
-            try:
-                self._distances(deep, now)
-            except Exception as e:                  # one sense less must not cost him the others
-                print("[awareness] distances: %r" % e)
+        with self._telling:
+            for spots, view in self.places() if self.places and not waiting else []:
+                if spots and self.stitch is not None:
+                    with self._lock:
+                        if self.m["mapping"]:
+                            p = self.m["pose"]
+                            self._measured = (self._measured + [((p["x"], p["y"], p["h"]), [q[:3] for q in spots], view["back"])])[-20:]
+                if spots:
+                    self.near.viewed(view)              # it gave places, so it isn't dark or covered
+                if self.m["watch"]:
+                    self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
             self._between(waiting)
-        if now - self._swept > 0.5:
-            self._swept, beam = now, self.laser()
-            if len(beam):
-                s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
-                floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
-                self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
+            deep = self.depth() if self.depth else None
+            if deep:
+                try:
+                    self._distances(deep, now)
+                except Exception as e:                  # one sense less must not cost him the others
+                    print("[awareness] distances: %r" % e)
                 self._between(waiting)
+            if now - self._swept > 0.5:
+                self._swept, beam = now, self.laser()
+                if len(beam):
+                    s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
+                    floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
+                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
+                    self._between(waiting)
         if self.moves is None and now - self._voted > VOTE_S:           # that is only for the page, and takes a busy TX1 a while
             self._voted = now
             self._vote()

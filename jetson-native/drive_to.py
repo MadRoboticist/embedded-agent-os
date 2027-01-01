@@ -232,9 +232,10 @@ class DriveTo(object):
         return self._now_with(self._chart, self._close_now())
 
     def _close_now(self):
-        """What his cameras and the laser scanner have close to him, all of one moment: that is had at once."""
+        """What his cameras and the laser scanner have close to him, all of one moment: that is had at once, but not while
+        a step is half done: then one camera may have cleared what another one is about to see there again."""
         w = self.world()
-        with w._lock:
+        with w.whole():
             return w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here(), tuple(w.odo)
 
     def _now_with(self, chart, now, reach=None):

@@ -313,6 +313,27 @@ t.join()
 check("his place can be asked for while he looks around", longest < 0.2 and time.monotonic() - a > 0.8, longest)
 check("and his moves are counted in between", len(counts) >= 2, counts)
 
+# ---- but who drives by what is around him never gets it half told
+import drive_to
+
+half, near_, told = awareness.Awareness(), [], []
+view = {"back": False, "ahead": 0.3, "camera": 1.0, "side": 0.0, "tilt": 15, "fov": 60}
+half.places = lambda: [([(0.0, 1.5, 0.5, 0.0)] * 4, view)]                 # one camera sees something there
+half.depth = lambda: time.sleep(0.5) or half.near.clear()                   # a better one sees that it isn't so
+half.stitch = None
+d = drive_to.DriveTo(lambda: None, lambda: half) if hasattr(drive_to, "DriveTo") else drive_to.start(lambda: None, lambda: half)
+t = threading.Thread(target=half.tick)
+t.start()
+time.sleep(0.2)
+between = len(half.near.spots())
+b = time.monotonic()
+half.moves_at([])
+quick_ = time.monotonic() - b
+got = d._close_now()
+t.join()
+check("half told there is something", between > 0, between)
+check("he drives by it only when all is told, and his place can be had meanwhile", not got[0] and time.monotonic() - b > 0.15 and quick_ < 0.1, got[0], quick_)
+
 # ---- a turn of the scanner from after the last count waits for the next: where he stood then isn't known yet
 him4 = Him(him.stitch)
 w4, looked = walls.Walls(him4, Here(), clock=lambda: now[0]), []
