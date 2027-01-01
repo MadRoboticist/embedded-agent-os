@@ -144,6 +144,17 @@ for i, there in enumerate([(9.0, 9.0, 0.0), (2.0, 9.0, 0.5), (9.0, 9.0, 0.0), (9
     at = m._pose()
     m._corrected(at, (there[0], there[1] + 0.6 * i, there[2]), 0.1, 0.05)
     places.append(m._pose() != at)
+# He has driven a round of 10 m and is back where he began, 1.8 m beside it by his count. That is what makes a map better, and must not wait
+V = lambda n, x, y: types.SimpleNamespace(n=n, pose=(x, y, 0.0))
+m.stitch.views = [V(0, 5.0, 2.0), V(1, 5.0, 7.0), V(2, 3.2, 2.0)]
+m.stitch.links = [(0, 1, (0.0, 5.0, 0.0), None, "moves"), (1, 2, (0.0, -5.0, 0.0), None, "moves")]
+m._claims, m._settled, m.odo, m._drove_m, m.m["pose"] = [], ("a", (0.0, 0.0, 0.0)), (0.0, 0.3, 0.0), 0.3, {"x": 3.2, "y": 2.0, "h": 0.0, "err": 0.1, "herr": 0.1}
+m._corrected((3.2, 2.0, 0.0), (5.0, 2.0, 0.0), 0.1, 0.05)
+check("back from a round he sees where he began, and what he lost on the way is put right at once", m._pose() == (5.0, 2.0, 0.0), m._pose())
+m._settled, m.odo, m._drove_m = ("a", (0.0, 0.0, 0.0)), (0.0, 0.3, 0.0), 0.3
+m._corrected((5.0, 2.0, 0.0), (5.0, 9.0, 3.1), 0.1, 0.05)
+check("but the door at the other end isn't this one", m._pose() == (5.0, 2.0, 0.0), m._pose())
+m.stitch = Map()
 m._claims = []
 m._settled, m.m["watch"] = ("a", (0.0, 0.0, 0.0)), True
 check("with nothing against his place he may drive by his map", m.trusted())

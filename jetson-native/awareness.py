@@ -68,6 +68,7 @@ FOOT = simulator.FOOT
 MAX_THINGS = 80
 MAX_WALLS = 24
 FAR_OFF = 1.0, 0.5      # metres and radians: one photo alone doesn't put him farther away than that
+DRIFT = 0.25, 3.0               # coming back to where he has been shows how far off his count is by now: so much of the way since then, and so many metres at most
 REACH = 0.5, 1.3                # he weighs 300 lb: since his place was last known he is at most so many metres, and so many times what he drove, away from there
 ROOTED_M = 0.2                  # while he stands nothing moves him farther than this at once
 UP_LATE_S = 0.08                # a picture of the face camera is about so old when it comes
@@ -647,7 +648,7 @@ class Awareness(object):
             return True
         began = stitch.add(was, stitch.sub(self.odo, s[1]))
         far, most = math.hypot(is_[0] - began[0], is_[1] - began[1]), REACH[0] + REACH[1] * self._drove_m
-        if far <= most:
+        if far <= most or math.hypot(was[0] - is_[0], was[1] - is_[1]) <= min(DRIFT[1], REACH[0] + DRIFT[0] * self._way_since(is_)):
             return True
         home = stitch.add(is_, stitch.sub(self.odo, (0.0, 0.0, 0.0)))          # where his count began, by this: the same for all who mean the same
         same = [c for c in self._claims if math.hypot(c[0][0] - home[0], c[0][1] - home[1]) < 0.5 and abs(stitch.turned(c[0][2] - home[2])) < 0.25]
@@ -660,6 +661,15 @@ class Awareness(object):
             return False
         self.note = "His place on the map was wrong. Photos from three spots agree on it, so he has put it right. He didn't drive there."
         return True
+
+    def _way_since(self, at):
+        """Metres that he has driven since his photos from near that place were taken. What he has lost on that way shows when he is back there, and then
+        his way and the photos on it are put right, too."""
+        st = self.stitch
+        if st is None or not hasattr(st, "links"):
+            return 0.0
+        then = [v.n for v in list(st.views) if math.hypot(v.pose[0] - at[0], v.pose[1] - at[1]) < 1.5]
+        return sum(math.hypot(l[2][0], l[2][1]) for l in list(st.links) if l[4] == "moves" and min(l[0], l[1]) >= min(then)) if then else 0.0
 
     def _rooted(self):
         """Whether he has been standing since his place was settled. Then nothing but a person can have him somewhere else: if a photo or the walls look like
