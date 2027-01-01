@@ -380,8 +380,18 @@ class Ear(object):
     kill = wait = terminate
 ears, old_mics, old_open = [], speech.mics, speech.open_mic
 speech.mics, speech.open_mic = (lambda: [v.speaker, ("plughw:5,0", "HD Webcam")]), Ear
-check("the camera's microphone listens", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 25) and ears == ["plughw:5,0"] * 4 + [v.speaker[0]], (v.tested, ears))
+check("the camera's microphone listens", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 25) and ears == ["plughw:5,0"] * 4 + [v.speaker[0], "plughw:5,0"], (v.tested, ears))
 check("and tells which way works", "HD Webcam heard number 2, 3, 4, but not 1" in v.tested and "own microphone heard the beeps" in v.tested, v.tested)
+check("the lost one is played once more, as he speaks", "5. once more" in v.facts and "the second time either" in v.tested, (v.tested, v.facts))
+four, cam = [1, 2, 3, 4], ["Cam"]
+check("only the first sound got lost", "only the first sound" in voice.verdict(four, cam, {"a": [False, True, True, True, True]}))
+check("or something else had the speaker", "could not be played: pulseaudio had" in voice.verdict(four, cam, {"a": [False, True, True, True, True]}, [(1, "pulseaudio had the speaker")]))
+free, told[:] = time.monotonic() + 3.0, []
+old_hold, old_free, ends = voice.holder, voice.free_desktop, voice.end_desktop_sound
+voice.holder = lambda d: (78, "pulseaudio") if time.monotonic() < free else None
+voice.free_desktop, voice.end_desktop_sound = (lambda: "leave it"), lambda who: told.append(who) or "ended it"
+check("here, too, PulseAudio is ended if it keeps the speaker", v.configure({"fault": True})["ok"] and wait(lambda: "below" in v.tested, 30) and told == [(78, "pulseaudio")] and "ended it" in v.facts, (told, v.facts))
+voice.holder, voice.free_desktop, voice.end_desktop_sound = old_hold, old_free, ends
 speech.mics, speech.open_mic = old_mics, old_open
 check("but only one that is there", not v.configure({"speaker": "Gone"})["ok"] and v.configure({"speaker": "Speakerphone"})["ok"] and v.speaker[1] == "Speakerphone")
 v._all = lambda: []
