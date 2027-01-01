@@ -149,6 +149,13 @@ lis.voice.on, lis.voice.words = True, "once upon a time"
 n = len(lis.record.rows())
 lis._over_him(("final", "once upon a time", "", ""))
 check("his own voice is not logged", len(lis.record.rows()) == n)
+lis.voice.on, lis.voice._end, lis._waited = False, time.monotonic() - 3.5, (0.5, 0.0)
+lis.final("upon a time")
+check("how long after his own words", top()["result"] == "ignored" and 2.9 <= top()["since"] <= 3.3 and " s after he spoke]" in lis.record.text(), top())
+lis.voice._end -= 60
+lis.final("nice weather again")
+check("not when that was long ago", "since" not in top(), top())
+lis.voice.on = True
 lis._over_him(("final", "whiskey drive forward", "", ""))
 check("said over his voice, his name unclear", top() == {"result": "unsure", "heard": "whiskey drive forward"}, top())
 lis._over_him(("partial", "once upon twisty stop"))
