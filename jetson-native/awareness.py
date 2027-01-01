@@ -68,6 +68,7 @@ FOOT = simulator.FOOT
 MAX_THINGS = 80
 MAX_WALLS = 24
 FAR_OFF = 1.0, 0.5      # metres and radians: one photo alone doesn't put him farther away than that
+REACH = 0.5, 1.3                # he weighs 300 lb: since his place was last known he is at most so many metres, and so many times what he drove, away from there
 ROOTED_M = 0.2                  # while he stands nothing moves him farther than this at once
 UP_LATE_S = 0.08                # a picture of the face camera is about so old when it comes
 REACH_M = 9.0                   # nothing is believed to be farther away
@@ -248,6 +249,7 @@ class Awareness(object):
         self._said = None                       # what he has recognized since he doesn't know where he is, see _by_photos()
         self._glances = [-99.0, 0]              # when to look next, and how often in a row it was not what he expected, see _looks_wrong()
         self._sees = {}                         # {whether it is the back camera: (when, whether there was enough to see for it)}
+        self._drove_m, self._claims = 0.0, []                 # metres driven since then, and who said meanwhile that he is out of reach of it
         self._settled, self._said_rooted = None, -99.0         # (map, his moves added up) when his place was last settled
         self._witness = None                    # where one photo says that he is, while he doubts his place, see _vouched()
         self._faced, self._said_odd = None, -99.0       # which way he looked when he last recognized something, and the sum of the motion sensor then
@@ -322,6 +324,7 @@ class Awareness(object):
                 self.by = all_of if all_of else self.by if waiting and self.by else got[5] if got and len(got) > 5 else "laser" if got and len(got) > 4 and got[4][0] is not None else "gyro" if got and len(got) > 4 else "camera" if saw else "wheels"
                 p, self.odo = self.m["pose"], motion.add(self.odo, (side, way, turn))
                 x, y, h = stitch.add(self._pose(), (side, way, turn))
+                self._drove_m += max(math.hypot(side, way), wheeled[0])
                 self.odo_off = [self.odo_off[0] + off, self.odo_off[1] + hoff]
                 p.update(x=x, y=y, h=_turned(h), err=min(5.0, p["err"] + off), herr=min(1.5, p["herr"] + hoff))
                 self._still_since, self._changed = now, True
@@ -506,7 +509,7 @@ class Awareness(object):
 
     def trusted(self):
         """Whether he may drive by his map: he knows where he is, and what he sees there looks like it."""
-        return self.placed() and not self.strange
+        return self.placed() and not self.strange and len(self._missed) < 2 and len([c for c in self._claims if self._clock() - c[2] < 120.0]) < 2
 
     def _pose(self):
         p = self.m["pose"]
@@ -622,7 +625,9 @@ class Awareness(object):
             if self._clock() - self._said_rooted > 30.0:
                 self._said_rooted = self._clock()
                 print("[awareness] %s would put him %.2f m away, but he hasn't moved since he knew his place: not believed" % (how, far))
-            return
+            return False
+        if far > ROOTED_M and not self._in_reach(was, is_, how):
+            return False
         self._leap(far, how)
         with self._lock:
             pull = self.pulls.setdefault("the laser scanner" if how == "the laser scanner" else "photos", [0, 0.0])
@@ -631,7 +636,30 @@ class Awareness(object):
             x, y, h = stitch.add(is_, stitch.sub(was, self._pose()))
             p.update(x=x, y=y, h=h, err=max(0.03, err), herr=max(0.015, herr))
             self._changed, self._blindly = True, 0.0
-            self._settled = self.m["map"], self.odo
+            self._settled, self._drove_m, self._claims = (self.m["map"], self.odo), 0.0, []
+        return True
+
+    def _in_reach(self, was, is_, how):
+        """Whether he can have driven there from where his place was last known: nobody carries 300 lb about, and he doesn't pop up elsewhere. If it was that
+        place that was wrong, he must see it: three times the same, from spots half a metre apart. Then it is put right, and said openly."""
+        s = self._settled
+        if s is None or s[0] != self.m["map"] or self.m["lost"] or self.unsure or self.carried:
+            return True
+        began = stitch.add(was, stitch.sub(self.odo, s[1]))
+        far, most = math.hypot(is_[0] - began[0], is_[1] - began[1]), REACH[0] + REACH[1] * self._drove_m
+        if far <= most:
+            return True
+        home = stitch.add(is_, stitch.sub(self.odo, (0.0, 0.0, 0.0)))          # where his count began, by this: the same for all who mean the same
+        same = [c for c in self._claims if math.hypot(c[0][0] - home[0], c[0][1] - home[1]) < 0.5 and abs(stitch.turned(c[0][2] - home[2])) < 0.25]
+        if all(math.hypot(c[1][0] - self.odo[0], c[1][1] - self.odo[1]) > 0.5 for c in same):
+            self._claims = self._claims[-9:] + [(home, self.odo, self._clock())]
+            same = same + [None]
+        print("[awareness] %s would put him %.2f m from where his place was known, but he has driven %.2f m since: %s" % (
+            how, far, self._drove_m, "said from three spots, so it was that place that was wrong" if len(same) >= 3 else "not believed"))
+        if len(same) < 3:
+            return False
+        self.note = "His place on the map was wrong. Photos from three spots agree on it, so he has put it right. He didn't drive there."
+        return True
 
     def _rooted(self):
         """Whether he has been standing since his place was settled. Then nothing but a person can have him somewhere else: if a photo or the walls look like
@@ -915,7 +943,7 @@ class Awareness(object):
             return                              # all that is on it he has seen in this round, turning on the spot: he is nowhere else
         if fits:
             if a.n not in self._odd:            # those say nothing: they may come from the other place too
-                self._missed, self._odd = [], set()
+                self._missed, self._odd, self._claims = [], set(), []
         elif fits is False and all(math.hypot(cam[0] - p[0], cam[1] - p[1]) > 0.25 or abs(stitch.turned(cam[2] - p[2])) > 0.3 for p in self._missed):
             # From one place it may be a person who stands before him. From several he has driven past that.
             self._missed.append(cam)
@@ -945,6 +973,7 @@ class Awareness(object):
         self._misses, self._missed, self._odd, self._since, self._calm = 0, [], set(), None, -99.0
         self.note, self.like, self._known_at = "", None, None
         self._settled, self._witness = (self.m["map"], self.odo), None
+        self._drove_m, self._claims = 0.0, []
 
     def _looks_wrong(self):
         """While he works on his map for minutes: now and then a look whether he still sees what should be here. True if not, twice in a row: then
@@ -1033,12 +1062,14 @@ class Awareness(object):
         e = stitch.sub(stitch.add(was[1], stitch.sub(was[2], odo)), here)
         if math.hypot(e[0], e[1]) > 0.35 or abs(e[2]) > 0.2:
             return "maybe"
-        print("[awareness] two photos show that he is elsewhere: %.2f m and %.0f degrees from where he believed" % (math.hypot(d[0], d[1]), math.degrees(d[2])))
         self._other, self._search = None, {}
+        if not self._corrected(pose, at, 0.12, 0.05, "his photos"):
+            self._held = back, cam, now
+            return "held"
+        print("[awareness] two photos show that he is elsewhere: %.2f m and %.0f degrees from where he believed" % (math.hypot(d[0], d[1]), math.degrees(d[2])))
         if self._odd:                           # what he added meanwhile lies at a wrong place
             self.stitch.take_out(self._odd)
         self._odd, self._missed, self._known_at = set(), [], None
-        self._corrected(pose, at, 0.12, 0.05, "his photos")
         self.unsure, self.seen_as = False, "views"
         self.note = "He saw that he is somewhere else on his map than he believed, and has put that right."
         return True
@@ -1177,7 +1208,8 @@ class Awareness(object):
             now = self._pose()
         at, was = stitch.add(found[0], stitch.add(odo, stitch.sub(here, pose))), pose
         print("[awareness] %d photos of this map told him where he is, %.2f m off at most" % (found[2], found[1]))
-        self._corrected(was, at, max(0.1, found[1]), 0.05, "photos from all over his map")
+        if not self._corrected(was, at, max(0.1, found[1]), 0.05, "photos from all over his map"):
+            return False
         self._known_at = self._witness = None
         return True
 
