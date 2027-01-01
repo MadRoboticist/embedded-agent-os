@@ -1038,7 +1038,7 @@ class Handler(BaseHTTPRequestHandler):
                 turn.commit()
                 self._no_answer(why, data)
                 return
-            note_user_input(path)
+            note_user_input(path, answers=_ready_answer(text if data.get("say") is None else data["say"], data) is None)
             self._chat(data)
         except chat_turns.Canceled:
             self._json({"ok": True, "reply": "", "canceled": True})
@@ -1325,7 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             req_provider = None
         override = data.get("index") or None
-        dets, img, camera = _look(text)
+        dets, img, camera = _look(text) if _ready_answer(text, data) is None else (None, None, "")
         req_cid = data.get("conversation_id") or None
         conv = conversation_store.resolve(req_cid)
         if conv is None:
@@ -2935,8 +2935,9 @@ def _no_idle_work():
     return motion_priority.held() or lora_trainer.paused()
 
 
-def note_user_input(path=""):
-    """User provided input: enter active mode, yield/free RAM, then wake TRT if RAM allows."""
+def note_user_input(path="", answers=True):
+    """User provided input: enter active mode, yield/free RAM, then wake TRT if RAM allows.
+    answers: False if he has the answer already, so that nothing has to make room or start for it."""
     note_activity()
     if path in ("", "/api/chat", "/api/detect"):
         note_use()
@@ -2944,6 +2945,8 @@ def note_user_input(path=""):
         trt_detector.note_user_activity()
     except Exception:
         pass
+    if not answers:
+        return
     # 1) Always yield CPU from a running trainer first.
     try:
         lora_trainer.yield_running_trainer_to_user()
@@ -3356,6 +3359,14 @@ def his_map(data=None):
     return out
 
 
+def _ready_answer(text, data):
+    """His answer to a greeting, other small talk or a question about himself, which he says without the model and without looking, or None."""
+    if data.get("index") or agent_router.explicit_external_provider(text, *[data.get(k) for k in ("ask_grok", "ask_claude", "ask_api", "provider")]) is not None \
+            or local_agent.detect_direct_command(text):
+        return None
+    return training_sets.known_index(text)[1]
+
+
 def _look(text):
     """(what he recognizes and knows of what is around him, the picture, which camera took it: "" is the main one) for a question: from the camera that it is about."""
     dets = VISION.get_latest_detections() if VISION else None
@@ -3374,7 +3385,12 @@ def _look(text):
     third = getattr(VISION, "third", None)
     above = third.jpeg() if third and not behind and not BACKWARD.search(text) and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text)) else None
     if above:                       # what he looks at is ahead of him. The camera beside it sees the floor before his wheels
-        seen = trt_detector.detect_jpeg(above, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
+        seen = {}
+        if agent_router.keyword_route(text)["use_vision"] and trt_detector.available() and not lora_trainer.working():
+            if trt_detector.running():
+                seen = trt_detector.detect_jpeg(above, timeout=3.0)
+            else:                       # it takes up to half a minute to start. The model has the picture, so the answer doesn't wait for it
+                trt_detector.begin()
         img, dets = above, {"detections": (seen.get("detections") or []) if seen.get("ok") else [], "scene_graph": "This picture is from the front camera: it looks ahead."}
         sg_summary = dets["scene_graph"]
     around = awareness.MAP.summary() if awareness.MAP else ""
@@ -3385,6 +3401,16 @@ def _look(text):
         dets = dict(dets) if isinstance(dets, dict) else {"detections": list(dets or [])}
         dets["scene_graph"] = (sg_summary + "\n" if sg_summary else "") + "From his map, may be out of view: " + around
     return dets, img, "second" if behind else "third" if above else ""
+
+
+def _greetings():
+    """What he answers to greetings and thanks. Recorded like the lines of not_yet.py, so that he says it at once and not only when his voice is loaded."""
+    out = []
+    for text in ("hello", "good morning", "good afternoon", "good evening", "good night", "goodbye", "thank you", "how are you"):
+        a = training_sets.small_answer(text)
+        if a and a not in out:
+            out.append(a)
+    return out
 
 
 def _guest_not_ready():
@@ -4033,7 +4059,7 @@ def main():
     speech.LISTENER.music = voice.VOICE.music = music.start(_drives_himself)
     motion_priority.ANSWERS[0] = lambda: CHAT_INFLIGHT[0] > 0
     voice.VOICE.chatting = motion_priority.TALKS[0] = speech.LISTENER.chatting
-    voice.VOICE.keep = not_yet.lines()
+    voice.VOICE.keep = not_yet.lines() + _greetings()
     voice.greet(loading=speech.LISTENER.loading)
     update.confirm_later()
     update.look_for_updates()
