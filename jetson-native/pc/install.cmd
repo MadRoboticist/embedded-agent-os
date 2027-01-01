@@ -3,6 +3,8 @@ rem Sets up this PC to train Twisty's skills. Nothing needs administrator rights
 rem What it installs is readable below. To remove it: Start menu, "Remove Twisty trainer".
 title Twisty trainer
 set "TWISTY_SELF=%~f0"
+rem started from a newer PowerShell, the one of Windows would not find its own commands
+set "PSModulePath="
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:TWISTY_SELF); $i=$t.LastIndexOf('#==='+' SETUP'); $d=Join-Path $env:LOCALAPPDATA 'TwistyTrainer'; New-Item -ItemType Directory -Force $d | Out-Null; [IO.File]::WriteAllText((Join-Path $d 'setup.ps1'), $t.Substring($i), (New-Object Text.UTF8Encoding $true)); & (Join-Path $d 'setup.ps1')"
 if "%TWISTY_QUIET%"=="" pause
 exit /b

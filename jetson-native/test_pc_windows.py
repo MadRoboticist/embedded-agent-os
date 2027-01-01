@@ -106,7 +106,7 @@ print(said.decode("utf-8", "replace"), "%d s" % (time.time() - began), flush=Tru
 if not over:
     print(subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'uv|python|powershell|cmd' } | Format-List Name, CommandLine"], stdout=subprocess.PIPE).stdout.decode("utf-8", "replace")[:6000], flush=True)
 check("it installs", over and b"Done. It runs" in said)
-if not over:
+if bad:
     os._exit(1)
 check("its program says hello", until(lambda: STATE["hello"], 120) and STATE["hello"]["version"] == "test" and not STATE["bad"], STATE["hello"])
 STATE["job"] = True
@@ -124,7 +124,7 @@ subprocess.run(["cmd", "/c", FILE], env=dict(os.environ, TWISTY_QUIET="1"), time
 check("a second time takes little", time.time() - began < 240, time.time() - began)
 size = sum(os.path.getsize(os.path.join(d, f)) for d, _s, fs in os.walk(DIR) for f in fs)
 print("It takes %.1f GB" % (size / 1e9))
-subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(DIR, "remove.ps1")], timeout=300)
+subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(DIR, "remove.ps1")], env=dict((k, v) for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"), timeout=300)
 check("it is gone afterwards", not os.path.exists(DIR) and not os.path.exists(os.path.join(startup, "Startup", "Twisty trainer.lnk")), os.path.exists(DIR) and os.listdir(DIR))
 print("%d failed" % len(bad))
 os._exit(1 if bad else 0)
