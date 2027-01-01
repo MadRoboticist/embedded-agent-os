@@ -50,7 +50,7 @@ while IFS= read -r p; do
         ARGS+=(--lora "$p")
         N=$((N+1))
     fi
-done < <(python3 - "$INDEX" "$MODEL" <<'PY'
+done < <(python3 - "$INDEX" "$MODEL" $(grep -q "dropping lora adapter" "$LLAMA_BIN" && echo swap) <<'PY'
 import json, os, struct, sys
 
 def gguf_arch(path):
@@ -94,6 +94,19 @@ except Exception:
     data = {}
 base_arch = gguf_arch(sys.argv[2]) if len(sys.argv) > 2 else None
 seen = set()
+# One that can load sets while it runs (setup_fast_weights.sh) starts with the router and the sets used last. The rest come when they are needed.
+files = []
+try:
+    room = max(2, int(os.environ.get("AGENT_LORA_SETS") or 10))
+except ValueError:
+    room = 10
+
+def when(e):
+    try:
+        return float(e.get("last_used") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
 for e in data.get("adapters", []):
     p = (e.get("path") or e.get("lora_path") or "").strip()
     if not p:
@@ -107,7 +120,9 @@ for e in data.get("adapters", []):
         if la and la != base_arch:
             sys.stderr.write("Skipping LoRA %s (arch %s != base %s)\n" % (full, la, base_arch))
             continue
-    print(full)
+    files.append((e.get("id") != "router", -when(e), full))
+files = [f for _, _, f in files] if sys.argv[3:] != ["swap"] else [f for _, _, f in sorted(files)][:room]
+print("\n".join(files))
 PY
 )
 LAUNCH_HELP="$("$LLAMA_BIN" --help 2>&1 || true)"

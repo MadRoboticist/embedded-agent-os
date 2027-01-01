@@ -10,7 +10,8 @@ b5488-compatible LoRA GGUF.
 
 llama-server b5488 loads LoRA files only at startup (POST /lora-adapters can
 only change the scale of adapters that were loaded with --lora), so after a
-new adapter is written this module restarts llama-server using the launch
+new adapter is written llama-server loads it while it runs (lora_cache.py), or
+this module restarts llama-server using the launch
 script that start_agent.sh records in <weights>/llama_launch.sh.
 
 Python 3.6 compatible. Stdlib only.
@@ -33,6 +34,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import motion_priority
+import lora_cache
 import weight_index
 
 INDEX_ROOT = weight_index.INDEX_ROOT
@@ -1542,8 +1544,8 @@ def ensure_lora_loaded(path, weights_changed=None):
 
     Skips restarting llama-server when the adapter is already loaded AND its
     weights on disk have not changed. When a new adapter is created or its
-    weights on disk were updated, restarts llama-server (b5488 has no hot
-    reload-from-disk endpoint).
+    weights on disk were updated, llama-server loads the file while it runs
+    (setup_fast_weights.sh). One without that command is restarted.
     """
     real = os.path.realpath(path) if path else ""
     try:
@@ -1556,7 +1558,12 @@ def ensure_lora_loaded(path, weights_changed=None):
             return {"ok": True, "restarted": False, "detail": "adapter already loaded; weights unchanged"}
         if weights_changed is None and mtime is not None and _LOADED_LORA_MTIME.get(real) == mtime:
             return {"ok": True, "restarted": False, "detail": "adapter already loaded with current mtime"}
-    res = restart_llama_server()
+    if real and lora_cache.bring(path, fresh=True):
+        res = {"ok": True, "restarted": False, "detail": "new weights loaded while he went on"}
+    elif real and lora_cache.refused(path):      # a restart would only leave him without a model
+        return {"ok": False, "restarted": False, "detail": "llama-server could not load the new weights; he goes on with the ones he had"}
+    else:
+        res = restart_llama_server()
     if res.get("ok") and real and mtime is not None:
         _LOADED_LORA_MTIME[real] = mtime
     return res
@@ -2147,7 +2154,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     if stop_requested(job):
         return _canceled_result(index_id)
     if job:
-        update_job(job, message="Hot-swapping weights: reloading llama-server with the new LoRA...")
+        update_job(job, message="Loading the new weights...")
     reload_info = ensure_lora_loaded(dest)
     loaded = any(weight_index._same_path(p, dest) for p in _loaded_paths())
     result = {
