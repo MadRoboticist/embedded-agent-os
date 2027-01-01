@@ -30,6 +30,9 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
+from urllib.parse import quote, urlsplit, unquote
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -294,6 +297,8 @@ def newer(repo, fetch):
             listed = (ok or gone) and list_branches(repo)
             try:
                 FINISHED[repo] = finished(repo) if ok and listed else {}
+                if not (ok and listed):
+                    FINISHED_NOTE.pop(repo, None)
             except CheckLate:
                 FINISHED[repo] = {}     # half a list must never be offered for deleting
                 raise
@@ -319,6 +324,141 @@ MAIN = "main"
 BRANCHES = {}                   # repo: the names of its branches on GitHub, as of the last look
 HEADS = {}                      # repo: {branch: its last commit}, likewise
 FINISHED = {}                   # repo: {branch: its last commit} of those that can go, likewise
+FINISHED_NOTE = {}              # repo: why the list keeps more branches than it needs to
+GITHUB_API = "https://api.github.com"
+PULLS_S = 5.0                   # all the time for asking which branches open pull requests of one repo go into
+
+
+def github_name(url):
+    # (owner/repo, token in the address or None) of a GitHub address, else None.
+    url = (url or "").strip()
+    token = None
+    m = re.match(r"^(?:[^@/:\s]+@)?github\.com:([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    if not m:
+        try:
+            u = urlsplit(url)
+            host = (u.hostname or "").lower()
+        except ValueError:
+            return None
+        if u.scheme not in ("https", "http", "ssh", "git") or host not in ("github.com", "www.github.com", "ssh.github.com"):
+            return None
+        m = re.match(r"^/([^/]+)/([^/]+?)(?:\.git)?/?$", u.path)
+        if m and u.scheme == "https" and u.password:
+            token = unquote(u.password)
+    if not m or any(x in (".", "..") for x in (m.group(1), m.group(2))):
+        return None
+    return m.group(1) + "/" + m.group(2), token
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None                             # the answer has to come from the address that was asked
+
+
+def github_credential(repo, timeout):
+    # What git's credential helper knows for GitHub, if anything. Never shown or kept.
+    if timeout <= 0:
+        return None
+    who = owner(repo)
+    as_owner = ["runuser", "-u", who.pw_name, "--", "env", "HOME=" + who.pw_dir] if who else []
+    env = dict(ENV, GIT_ASKPASS="", SSH_ASKPASS="", GCM_INTERACTIVE="never")
+    try:
+        p = subprocess.Popen(as_owner + ["git", "-c", "core.askPass=", "-C", repo, "credential", "fill"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        try:
+            out, _ = p.communicate(('protocol=https' + chr(10) + 'host=github.com' + chr(10) * 2).encode(), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                p.kill()
+            return None
+        if p.returncode == 0:
+            for line in out.decode("utf-8", "replace").splitlines():
+                if line.startswith("password=") and line[9:]:
+                    return line[9:]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def github_repos(repo):
+    # GitHub repositories this one fetches from and pushes to: {owner/repo: token in its address or None}.
+    found = {}
+    for args in (("remote", "get-url", "origin"), ("remote", "get-url", "--push", "origin")):
+        ok, url = git(*args, repo=repo)
+        got = github_name(url) if ok else None
+        if got:
+            found[got[0]] = got[1] or found.get(got[0])
+    return found
+
+
+def open_pull_bases(repo):
+    # Branches that open pull requests go into. None when that can't be found out.
+    repos = github_repos(repo)
+    if not repos:
+        return None
+    until = getattr(_LIMIT, "until", None)
+    end = time.monotonic() + PULLS_S
+    if until is not None:
+        if until - time.monotonic() <= 0:
+            raise CheckLate()
+        end = min(end, until)
+    known = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+
+    def ask(name, page, token):
+        left = end - time.monotonic()
+        if left <= 0:
+            raise IOError("no time left")
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "twisty-update"}
+        if token:
+            headers["Authorization"] = "token " + token
+        owner_, name_ = name.split("/", 1)
+        url = "%s/repos/%s/%s/pulls?state=open&per_page=100&page=%d" % (GITHUB_API, quote(owner_, safe=""), quote(name_, safe=""), page)
+        with urllib.request.build_opener(_NoRedirect()).open(urllib.request.Request(url, headers=headers), timeout=left) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    answer = {}
+
+    def work():
+        try:
+            bases = set()
+            for name in sorted(repos):
+                token, page = repos[name] or known, 1
+                while True:
+                    try:
+                        pulls = ask(name, page, token)
+                    except urllib.error.HTTPError as e:
+                        if token or page != 1 or e.code not in (401, 403, 404):
+                            raise
+                        token = github_credential(repo, min(2.0, end - time.monotonic()))
+                        if not token:
+                            raise
+                        pulls = ask(name, page, token)
+                    if not isinstance(pulls, list):
+                        raise ValueError("no list of pull requests")
+                    for pull_ in pulls:
+                        base = pull_.get("base") if isinstance(pull_, dict) else None
+                        ref = base.get("ref") if isinstance(base, dict) else None
+                        if not isinstance(ref, str) or not ref:
+                            raise ValueError("a pull request without a base")
+                        if pull_.get("state", "open") == "open":
+                            bases.add(ref)
+                    if len(pulls) < 100:
+                        break
+                    page += 1
+            answer["bases"] = bases
+        except Exception as e:
+            answer["error"] = e.__class__.__name__     # no address and no login in the log
+
+    t = threading.Thread(target=work, name="open-pull-requests")
+    t.daemon = True
+    t.start()
+    t.join(max(0.0, end - time.monotonic()))       # DNS itself has no timeout: don't wait for it either
+    if t.is_alive() or "bases" not in answer:
+        print("[update] open pull requests of %s unknown: %s" % (repo, "no answer in time" if t.is_alive() else answer.get("error")))
+        return None
+    return answer["bases"]
 
 
 def list_branches(repo):
@@ -331,7 +471,8 @@ def list_branches(repo):
 
 def finished(repo):
     """{branch: its last commit} of the branches on GitHub that are completely in main. Not among them: the one he is on, one
-    without any work yet, and one that unfinished work builds on, as GitHub closes a pull request whose base is deleted."""
+    without any work yet, and one that an open pull request goes into, as GitHub closes a pull request whose base is deleted."""
+    FINISHED_NOTE.pop(repo, None)
     heads = dict(HEADS.get(repo, {}))
     main = heads.pop(MAIN, None)
     here = lambda: all(git("cat-file", "-e", c + "^{commit}", repo=repo)[0] for c in [main] + list(heads.values()))
@@ -365,15 +506,28 @@ def finished(repo):
             known[b] = seen
         return a in seen
 
+    now = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]
+    done, unfinished = {}, []
+    for name, head in heads.items():
+        if inside(head, main):
+            if name != now and head != main:
+                done[name] = head
+        else:
+            unfinished.append(head)
+    if not done:
+        return {}
+    pulls = open_pull_bases(repo)
+    if pulls is not None:
+        return dict((n, h) for n, h in done.items() if n not in pulls)
+
+    # GitHub didn't say which branches open pull requests go into: keep every one that unfinished work starts from, as before
+    FINISHED_NOTE[repo] = "GitHub's open pull requests could not be checked, so finished branches that unfinished work starts from are kept back too"
     ok, line = git("rev-list", "--first-parent", main, repo=repo)
     if not ok:
         return {}
     order = line.split()                # main itself, newest first
-    line, done, bases = set(order), {}, set()
-    for name, head in heads.items():
-        if inside(head, main):
-            done[name] = head
-            continue
+    line, bases = set(order), set()
+    for head in unfinished:
         ok, text = git("rev-list", "--boundary", main + ".." + head, repo=repo)
         if not ok:
             return {}
@@ -390,8 +544,7 @@ def finished(repo):
             low, high = (mid, high) if inside(head, order[mid]) else (low, mid - 1)
         return low + 1 >= len(order) or any(not inside(b, order[low + 1]) for b in ours)
 
-    now = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)[1]
-    return dict((n, h) for n, h in done.items() if n != now and h != main and not built_on(h))
+    return dict((n, h) for n, h in done.items() if not built_on(h))
 
 
 def can_go(repo, now):
@@ -433,7 +586,10 @@ def delete_finished(chosen):
                     problems.append(explain(text, repo))
                     continue
                 go = dict((n, h) for n, h in now.items() if want.get(n) == h)
-                stay += [n for n in want if n not in go and n in HEADS[repo]]
+                kept = [n for n in want if n not in go and n in HEADS[repo]]
+                stay += kept
+                if kept and FINISHED_NOTE.get(repo) and FINISHED_NOTE[repo] not in problems:
+                    problems.append(FINISHED_NOTE[repo])
                 if go:
                     left, text = list(go), ""
                     for to in push_to(repo):
@@ -637,9 +793,10 @@ def status(fetch=False, firmware=None, esp32=None):
     base = newer(BASE, fetch) if os.path.isdir(os.path.join(BASE, ".git")) else {"changes": []}
     count(out, base)
     out["waiting"] = WAITING[0]
-    out["base"] = dict(base, firmware=firmware, esp32=esp32, branches=branches(BASE), finished=can_go(BASE, base.get("branch")))
+    out["base"] = dict(base, firmware=firmware, esp32=esp32, branches=branches(BASE), finished=can_go(BASE, base.get("branch")), finished_note=FINISHED_NOTE.get(BASE, ""))
     out["branches"] = branches(REPO)
     out["finished"] = can_go(REPO, out["branch"])
+    out["finished_note"] = FINISHED_NOTE.get(REPO, "")
     out["page_only"] = page_only()
     sudo = can_sudo()
     out["scripts"] = []
