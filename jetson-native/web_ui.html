@@ -927,7 +927,9 @@ body.help-open .wrap { display: none; }
       <div class="setrow"><label for="linkApp">Address of the app</label><input id="linkApp" type="url" placeholder="https://..." autocomplete="off"></div>
       <div class="setrow"><label for="linkId">His name <button type="button" class="q" aria-label="What is this?" data-h="Robolink lists him under it">?</button></label><input id="linkId" type="text" maxlength="40" autocomplete="off"></div>
       <div class="setrow"><label for="linkPw">His password <button type="button" class="q" aria-label="What is this?" data-h="At least 8 characters. Whoever is signed in to Robolink and knows it can drive him">?</button></label><input id="linkPw" type="password" autocomplete="new-password"></div>
-      <button class="mini good" onclick="linkSave()">Save</button>
+      <div class="setrow"><label for="linkGuest">Guest password <button type="button" class="q" aria-label="What is this?" data-h="Optional, at least 8 characters. Whoever opens him in Robolink with it can watch and chat, but can’t control him, not even with E-STOP">?</button></label><input id="linkGuest" type="password" autocomplete="new-password"></div>
+      <div class="small" id="linkGuestNow" role="status" style="display:none; margin-bottom:6px;"></div>
+      <button class="mini good" onclick="linkSave()">Save</button> <button class="mini" id="linkGuestOff" style="display:none" onclick="linkGuestOff()">Remove guest password</button>
       
     
 <div id="mapShare" style="display:none;">
@@ -6003,6 +6005,7 @@ SimMesh.prototype.sign = function(p, row) {   // four corners from the lower lef
 };
 
 var SIM_STEEL = [0.50, 0.49, 0.47], SIM_GREEN = [0.20, 0.80, 0.16], SIM_CYAN = [0.05, 0.62, 0.78], SIM_BLUE = [0.10, 0.17, 0.42], SIM_BLACK = [0.09, 0.09, 0.10], SIM_BASKET = [0.05, 0.36, 0.24];
+// Robolink draws him too, with a copy of this: src/lib/twistyModel.js in robolink-control.
 // He is drawn as on the photo, 1.35 high, 1.05 long, 0.64 wide, with the big wheels' axle at 0, and stretched to his measurements.
 // Where the bars of an arm hinge, as [y, z]: the upper one at the shoulder, the lower one a gap below it.
 var SIM_ARM = {top: [0.04, 0.92], bar: 0.40, gap: 0.18, lean: [Math.sin(0.35), Math.cos(0.35)]};
@@ -6637,6 +6640,11 @@ function linkTake(s) {
   document.getElementById('linkOn').checked = s.on;
   if (!linkFilled) { linkFilled = true; document.getElementById('linkApp').value = s.app; document.getElementById('linkId').value = s.robot_id; }
   document.getElementById('linkPw').placeholder = s.has_password ? 'Saved' : '';
+  document.getElementById('linkGuest').placeholder = s.has_guest_password ? 'Saved' : 'No guests';
+  document.getElementById('linkGuestOff').style.display = s.has_guest_password ? '' : 'none';
+  var g = document.getElementById('linkGuestNow');
+  g.innerText = !s.on || !s.known || !(s.has_guest_password || s.guests === 'waiting') ? '' : s.guests === 'waiting' ? 'Telling Robolink about the guest password...' : s.guests === 'old app' ? 'Robolink does not know about guests yet. Publish its newest version in Base44.' : s.guests === 'in' ? 'Guests can open him in Robolink with his name and the guest password.' : 'Robolink did not take the guest password. Try another one.';
+  g.style.display = g.innerText ? '' : 'none';
   var bad = s.note.charAt(0) === '!', t;
   if (!s.app || !s.robot_id || !s.has_password) t = 'Fill in the address of your app, and choose a name and a password for him.';
   else if (!s.on) t = 'Off.';
@@ -6667,8 +6675,13 @@ function linkSet(what) {
   return postJSON('/api/robolink', what).then(function(s) { if (s.error) alert(s.error); else linkTake(s); return s; }).catch(function(e) { alert('Could not save that: ' + e); });
 }
 function linkSave() {
-  var pw = document.getElementById('linkPw');
-  linkSet({app: document.getElementById('linkApp').value, robot_id: document.getElementById('linkId').value, password: pw.value}).then(function(s) { if (s && !s.error) pw.value = ''; });
+  var pw = document.getElementById('linkPw'), guest = document.getElementById('linkGuest');
+  var what = {app: document.getElementById('linkApp').value, robot_id: document.getElementById('linkId').value, password: pw.value};
+  if (guest.value) what.guest_password = guest.value;
+  linkSet(what).then(function(s) { if (s && !s.error) pw.value = guest.value = ''; });
+}
+function linkGuestOff() {
+  if (confirm('Remove the guest password? Guests who are connected are out within 15 minutes.')) linkSet({guest_password: ''});
 }
 // ---- Through Robolink a video stream may be held back on the way, so pictures are fetched one by one.
 var camFar = location.protocol === 'https:', camFarAt = 0;

@@ -38,9 +38,11 @@ import drive_to
 import map_share
 import maps
 import robot_base
+import relief
 import rest
 import robolink_door
 import robot_service
+import simulator
 import stitch
 import weight_index
 import wifi
@@ -218,11 +220,68 @@ def live():
                paused=bool(st.get("agent_paused")), wheels=bool(stat.get("connected")), blocked=(st.get("drive_blocked") if svc else "The robot base is turned off."),
                by={"joy": "the joystick", "xbox": "the Xbox controller"}.get(stat.get("source")) if stat.get("source") in ("joy", "xbox") else None,
                moving=bool(st.get("moving")), speed=int(round(100.0 * st.get("dial", 0) / robot_base.MAX_DIAL)), note=st.get("note") or "",
-               arms="up_down", arm_up=st.get("arm_power"), arm_down=st.get("arm_down"), cameras=[c for c, on in (("front", FRAME("front", 0) is not None), ("back", FRAME("back", 0) is not None)) if on],
+               arms="up_down", arm_up=st.get("arm_power"), arm_down=st.get("arm_down"), cameras=[c for c in ("up", "front", "back") if FRAME(c, 0) is not None], map=awareness.MAP is not None and awareness.MAP.stitch is not None,
                doing=doing(), asleep=rest.asleep(), wifi=wifi.WIFI.where()[0], ip_address=wifi.WIFI.where()[1], way=[], mission=MISSION.words())
     if d is not None and f and d.state == "going":
         out["way"] = [[round(v, 2) for v in stitch.add(f[1], (p[0], p[1], 0.0))[:2]] for p in d.show()["way"]]
     return out
+
+
+MAP_LAYERS = {"floor": "image/jpeg", "shape": "application/octet-stream", "photos": "image/jpeg", "fresh": "application/octet-stream", "freshphotos": "image/jpeg", "stands": "application/json"}
+
+
+class Watched(object):
+    """His map for people who look at it in the app. They may be many, so nothing is worked out for them: they get what is there
+    already. The state is made anew at most twice a second, however many ask, and a layer is asked for only when its number is new."""
+    STATE_S = 0.5
+    SIZES = ("height", "length", "width", "axle", "wheel", "back_camera", "back_off", "back_side", "tow_out", "tow_up")      # what his model in the app is drawn by
+
+    def __init__(self):
+        self._lock, self._state, self._stands = threading.Lock(), (-1e6, None), (None, b"")
+
+    def state(self):
+        with self._lock:
+            if time.monotonic() - self._state[0] > self.STATE_S:
+                self._state = time.monotonic(), self._now()
+            return self._state[1]
+
+    def _now(self):
+        w, d = awareness.MAP, drive_to.DRIVE
+        st = w.stitch if w is not None else None
+        if st is None:
+            return {"on": False}
+        r = lambda v: round(float(v), 3)
+        with w._lock:
+            i, x, y, h = (w.m["map"],) + tuple(w._pose())
+            things = [dict(((k, r(t[k])) for k in ("x", "y", "z", "w", "l", "h", "turn")), name=t["name"]) for t in w.m["things"]]
+            walls = [dict((k, r(a[k])) for k in ("x1", "y1", "x2", "y2")) for a in w.m["walls"]]
+        pic, made, size = st.drawn(), relief.RELIEF, simulator.sizes()
+        mine = made.key is st.key           # not made.state(): that has him work on it
+        return {"on": True, "id": i, "name": maps.info(i).get("name") or "", "x": r(x), "y": r(y), "heading": r(h), "sure": w.trusted(), "things": things, "walls": walls,
+                "way": d.show()["way"] if d is not None and d.state == "going" else [], "size": dict(((k, r(size[k])) for k in self.SIZES), tow=bool(size["tow"])),
+                "arms": dict((k, r(v)) for k, v in robot_service.SERVICE.arms_at.items()) if robot_service.SERVICE is not None else None,
+                "floor": dict(pic[2], v=pic[0]) if pic else None, "stands": w.solid.version,
+                "shape": made.versions.get("whole") if mine else None, "fresh": made.versions.get("fresh") if mine else None}
+
+    def layer(self, name):
+        """What is behind one of the numbers in state(), or None."""
+        w = awareness.MAP
+        st = w.stitch if w is not None else None
+        if st is None:
+            return None
+        if name == "floor":
+            pic = st.drawn()
+            return pic and pic[1]
+        if name == "stands":
+            with self._lock:
+                if self._stands[0] != (w.m["map"], w.solid.version):
+                    got = w.solid.picture()
+                    self._stands = (w.m["map"], got["v"]), json.dumps({"cell": got["cell"], "cubes": got["cubes"]}).encode("ascii")
+                return self._stands[1]
+        with relief.RELIEF.lock:
+            if relief.RELIEF.key is not st.key:
+                return None
+            return (relief.RELIEF.files.get("fresh" if name.startswith("fresh") else "whole") or (None, None))[name.endswith("photos")]
 
 
 def doing():
@@ -255,6 +314,12 @@ def answer(h):
             width = 640
         jpeg = FRAME((q.get("cam") or ["front"])[0], width)
         return h._send(200, jpeg, "image/jpeg") if jpeg else h._json({"error": "This camera shows nothing."}, 404)
+    if path == "/_robolink/map":
+        return h._json(WATCHED.state())
+    if path.startswith("/_robolink/map/"):
+        name = path[len("/_robolink/map/"):]
+        got = WATCHED.layer(name) if name in MAP_LAYERS else None
+        return h._send(200, got, MAP_LAYERS[name]) if got else h._json({"error": "There is nothing yet."}, 404)
     if h.command != "POST":
         return h._json({"error": "Use POST"}, 405)
     if path == "/_robolink/mission":
@@ -393,6 +458,7 @@ class Link(object):
         self.note, self.known, self.claimed, self.at, self.relay = "", False, False, 0.0, False
         self._stop, self._wake, self._told, self._told_at = threading.Event(), threading.Event(), None, -1e6
         self._stream, self._opened_at = None, -1e6
+        self.guests = None                                  # whether the app lets guests in, None: it is too old to say
         self.lost, self._sure = False, True                 # lost: the app says that it has no address of him, though he gave one
         self._began, self._saying = time.monotonic(), threading.Lock()
 
@@ -441,7 +507,8 @@ class Link(object):
         st = (svc.status().get("stat") if svc else None) or {}
         url = TUNNEL.url if TUNNEL else None
         # Without a door the app is the only one who can tell people that he is stopped
-        return {"door": {"url": url, "secret": TUNNEL.secret} if url else None, "door_note": TUNNEL.why[:200] if TUNNEL and self.relay and not url else "", "ip_address": wifi.WIFI.where()[1], "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
+        # The app checks passwords, so it has to know the one for guests, too. It is only ever set here: "" takes it away there
+        return {"guest_password": map_share.settings()["guest_password"], "door": {"url": url, "secret": TUNNEL.secret} if url else None, "door_note": TUNNEL.why[:200] if TUNNEL and self.relay and not url else "", "ip_address": wifi.WIFI.where()[1], "map_id": at["map_id"], "map_name": at["map_name"], "estopped": bool(st.get("estop")) if not url else False}, at["pose"]
 
     def tell(self):
         """Raises Problem."""
@@ -455,6 +522,7 @@ class Link(object):
             TUNNEL.set_skew(got["now"] - time.time() * 1000)
         self._sure = news == self._told
         self._told, self._told_at, self.known, self.at = news, time.monotonic(), True, time.time()
+        self.guests = got.get("guests")
         self.lost = bool(news["door"]) and got.get("door") is False
         was, self.claimed = self.claimed, got.get("claimed") is not False
         if self.claimed and not was and map_share.SHARE is not None:
@@ -692,6 +760,7 @@ class Mission(object):
 TUNNEL = LINK = MISSION = FRAME = None
 PORT = 8888
 HANDS = Hands()
+WATCHED = Watched()
 
 
 def start(port, frame):
@@ -723,12 +792,14 @@ def moved():
 
 def state():
     s = map_share.settings()
-    return {"ok": True, "on": s["link"], "app": s["app"], "robot_id": s["robot_id"], "has_password": bool(s["password"]), "known": bool(LINK and LINK.known), "claimed": bool(LINK and LINK.claimed),
+    told = LINK is not None and LINK.known and (LINK._told or {}).get("guest_password") == s["guest_password"]
+    guests = "waiting" if not told else "old app" if LINK.guests is None else "in" if LINK.guests else "none"
+    return {"ok": True, "on": s["link"], "app": s["app"], "robot_id": s["robot_id"], "has_password": bool(s["password"]), "has_guest_password": bool(s["guest_password"]), "guests": guests, "known": bool(LINK and LINK.known), "claimed": bool(LINK and LINK.claimed),
             "note": LINK.note if LINK else "", "at": LINK.at if LINK else 0, "door": bool(TUNNEL and TUNNEL.url), "door_note": TUNNEL.note if TUNNEL else "", "told_door": bool(LINK and (LINK._told or {}).get("door")), "mission": MISSION.words() if MISSION else None}
 
 
 def act(data):
-    """{"on"} or {"app", "robot_id", "password"}, or {"again": true}: try the direct way at once. Returns None or what is wrong."""
+    """{"on"} or {"app", "robot_id", "password"}, {"guest_password"} ("": no guests), or {"again": true}: try the direct way at once. Returns None or what is wrong."""
     if data.get("again"):
         if TUNNEL is not None:
             TUNNEL.moved()
@@ -749,6 +820,12 @@ def act(data):
             return "The password needs at least %d characters." % MIN_PASSWORD
     elif s["app"] != old["app"] and old["app"]:
         return "Type the password, too: it is for another address now."
+    if "guest_password" in data:
+        s["guest_password"] = str(data["guest_password"] or "")
+        if s["guest_password"] and not MIN_PASSWORD <= len(s["guest_password"]) <= 200:
+            return "The guest password needs at least %d characters." % MIN_PASSWORD
+    if s["guest_password"] and s["guest_password"] == s["password"]:
+        return "The guest password must be another one than his own, or guests could drive him."
     if "on" in data:
         s["link"] = data["on"] is True
     if ("app" in data or "robot_id" in data) and not (s["app"] and s["password"]):
