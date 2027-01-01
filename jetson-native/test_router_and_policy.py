@@ -106,7 +106,7 @@ check("training finished -> TRT resumes", (not r["paused"]) and not trt_detector
 
 # threads / nice
 trt_detector.reset_user_activity()
-check("idle training: 4 threads, but the wheels and cameras come first", lora_trainer.train_resource_settings() == (4, 10, "idle"),
+check("idle training: 4 threads, but the wheels and cameras come first", lora_trainer.train_resource_settings() == (4, 19, "idle"),
       str(lora_trainer.train_resource_settings()))
 trt_detector.note_user_activity()
 check("active training: 2 threads, nice 15", lora_trainer.train_resource_settings() == (2, 15, "active"),
