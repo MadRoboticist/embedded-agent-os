@@ -97,6 +97,38 @@ stop[0] = True
 for t in threads:
     t.join()
 check("busy threads don't hold it up", beside < 0.5 * inside, inside, beside)
+# ---- whether the scanner is tipped: 45 ms alone, 10 to 20 s beside two busy threads. He was blind for how far he goes in that time, and went by his stick
+rng = np.random.RandomState(1)
+looks = np.where(rng.rand(36, scans.BINS) > .3, rng.rand(36, scans.BINS) * 4 + .5, 0.0)
+stood = [tuple(v) for v in rng.rand(36, 3)]
+asked = looks, stood, 0.3, (0.0, -0.35), (0.0, 0.0)
+mine = scans.looked_down(*asked)
+stop = [False]
+
+
+def busy():
+    while not stop[0]:
+        sum(range(300))
+
+
+for _ in range(2):
+    threading.Thread(target=busy, daemon=True).start()
+begun = time.monotonic()
+there = a.ask("tipped", *asked)
+took, stop[0] = time.monotonic() - begun, True
+check("how the scanner is tipped is worked out there, too, and quickly", took < 1.0 and there[1] == mine[1] and (there[0] is None) == (mine[0] is None), took, there, mine)
+
+
+class Nobody(object):
+    def ask(self, *args):
+        raise apart.Gone("not yet")
+
+
+f, n = scans.Floor(), [0]
+f.apart, f.plane = Nobody(), lambda *args: n.append(1)
+for i in range(60):
+    f.feed([(d, 2.0 + (d * 7 + i * 31) % 50 / 25.0) for d in range(0, 360, 2)], {"flip": False, "turn": 0.0}, (50, 0), 10.0 + i, 0.3, True, (0.1 * i, 0.0, 0.3 * i))
+check("without that program he leaves it out, and doesn't stop to work on it", len(f.rows) > 20 and n == [0], len(f.rows), n)
 
 # The depth camera's pictures
 import depth                            # noqa: E402

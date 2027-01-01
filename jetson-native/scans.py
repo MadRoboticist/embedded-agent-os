@@ -308,6 +308,8 @@ class Floor(object):
                                         # place is a hand's breadth off, walls seem to be seen through all around, and then many planes fit nearly alike
     NEAR, OVER = 0.02, 0.035            # that close to it is the floor; and so much beyond it can't be
 
+    apart = None                            # apart.Apart(): another program does the long part
+
     def __init__(self):
         self.clear()
 
@@ -349,9 +351,14 @@ class Floor(object):
         height, said = s.get("height", 0.45), self.said
         (_, _, rz), (_, _, fz) = lidar.axes({"tilt": s.get("tilt", 0.0), "lean": s.get("lean", 0.0)})
         was = -rz, -fz
-        got = self.plane(np.stack(self.rows), height, self.passed(np.stack(self.rows), list(self.poses), (s.get("right", 0.0), s.get("ahead", 0.0))))
-        if got is None and self._cut(np.stack(self.rows), height, was)[1] > 0.3:        # it sees through where the floor would be
-            got = 0.0, 0.0
+        asked = np.stack(self.rows), list(self.poses), height, (s.get("right", 0.0), s.get("ahead", 0.0)), was
+        if self.apart is None:
+            got, self.why = looked_down(*asked)
+        else:
+            try:
+                got, self.why = self.apart.ask("tipped", *asked)
+            except apart.Gone:
+                return None                     # the next look comes soon. Never here: beside two busy threads it took 10 to 20 s, and meanwhile nobody saw how far he went
         self.said = got if got is not None and math.hypot(got[0] - was[0], got[1] - was[1]) > (0.03 if len(self.rows) > 0.8 * self.LOOKS else 0.05) else None      # a little otherwise isn't worth what he forgets then
         if self.said is None or said is None or math.hypot(got[0] - said[0], got[1] - said[1]) > 0.03:
             self.times = 1
@@ -446,6 +453,15 @@ class Floor(object):
         return float(p[0]), float(p[1])
 
     why = ()
+
+
+def looked_down(rows, poses, height, eye, was):
+    """(the plane on which so many looks end, or None; why), for Floor."""
+    f = Floor()
+    got = f.plane(rows, height, f.passed(rows, poses, eye))
+    if got is None and f._cut(rows, height, was)[1] > 0.3:          # it sees through where the floor would be
+        got = 0.0, 0.0
+    return got, f.why
 
 
 class Heading(object):
@@ -620,6 +636,7 @@ class Rider(object):
             self.speed = self.speed[:2] + (felt / (got[1] - self.at),)
         elif self._key is None and pushed and 0 < got[1] - self.at < 1.0:
             self.speed = 0.0, 0.0, self._spin                   # lost for a moment: he still turns, and this scan is as skewed by that as the others
+        self.floor.apart = self.apart
         new = self.floor.feed(got[2], s, told, got[1], felt, self.gyro is not None and self.gyro.live(), self.pose[:2] + (self.total,))
         if new is not None:
             self._tip(s, *new)

@@ -41,10 +41,10 @@ def him():
     m._clock, m._pose, m._lock, m.odo = lambda: m.now, lambda: m.at, threading.RLock(), (0.0, 0.0, 0.0)
     m.m, m.felt, m._faced, m._said_odd = {"map": "a"}, None, None, -99.0
     m._settled, m._said_rooted, m._still_since, m._misses, m._since = None, -99.0, 0.0, 0, None
-    m.m["lost"], m.unsure, m.note = False, False, ""
+    m.m["lost"], m.unsure, m.note, m.carried, m.strange, m._drove_m, m._claims = False, False, "", False, False, 0.0, []
     m._held, m._said_held = None, -99.0
     m._search, m._other, m._sees, m._odd, m._missed, m.stitch = {}, None, {}, {7}, [], Map()
-    m._corrected = lambda was, is_, e, eh, how: m.put.append(is_)
+    m._corrected = lambda was, is_, e, eh, how: m.put.append(is_) or True
     return m
 
 
@@ -132,7 +132,31 @@ m._corrected((1.0, 0.0, 0.0), (1.05, 0.0, 0.0), 0.1, 0.05)
 check("but small corrections go on", abs(m._pose()[0] - 1.05) < 1e-6)
 m.odo = (0.0, 0.0, 0.5)
 m._corrected((1.05, 0.0, 0.0), (3.0, 2.0, 1.0), 0.1, 0.05)
-check("and after he has turned he may be put right again", m._pose() == (3.0, 2.0, 1.0), m._pose())
+check("turning on the spot takes nobody 3 m away: he weighs 300 lb and doesn't pop up elsewhere", abs(m._pose()[0] - 1.05) < 1e-6 and len(m._claims) == 1, m._pose())
+m._corrected((1.05, 0.0, 0.0), (3.0, 2.0, 1.0), 0.1, 0.05)
+check("nor if the same is said again from the same spot", abs(m._pose()[0] - 1.05) < 1e-6 and len(m._claims) == 1, (m._pose(), m._claims))
+m._drove_m = 2.5                        # there and back
+m._corrected((1.05, 0.0, 0.0), (3.0, 2.0, 1.0), 0.1, 0.05)
+check("once he has driven so far he may be put right", m._pose() == (3.0, 2.0, 1.0) and m._drove_m == 0.0, m._pose())
+places = []
+for i, there in enumerate([(9.0, 9.0, 0.0), (2.0, 9.0, 0.5), (9.0, 9.0, 0.0), (9.0, 9.0, 0.0)], 1):
+    m._settled, m.odo, m._drove_m = ("a", (0.0, 0.0, 0.0)), (0.0, 0.6 * i, 0.0), 0.6 * i
+    at = m._pose()
+    m._corrected(at, (there[0], there[1] + 0.6 * i, there[2]), 0.1, 0.05)
+    places.append(m._pose() != at)
+m._claims = []
+m._settled, m.m["watch"] = ("a", (0.0, 0.0, 0.0)), True
+check("with nothing against his place he may drive by his map", m.trusted())
+for i in (1, 2):
+    m.odo, m._drove_m, at = (0.0, 0.6 * i, 0.0), 0.6 * i, m._pose()
+    m._corrected(at, (-9.0, 0.6 * i, 0.0), 0.1, 0.05)
+check("two spots say that he is elsewhere: he doesn't move on the map, and doesn't drive by it either", m._pose() == at and not m.trusted(), (at, m._pose()))
+m.now += 200.0
+check("until nothing has said so for a while", m.trusted())
+m._missed = [(0.0, 0.0, 0.0), (0.0, 0.5, 0.0)]
+check("nor does he drive by it when it looks different from two spots than his map says", not m.trusted())
+m._missed = []
+check("it was the place he knew that was wrong: said from three spots it is put right, and he says so", places == [False, False, False, True] and "He didn't drive there" in m.note, (places, m.note))
 
 def doubt(m, back, there, n=40, eyes=2, alike=False):
     """After a start, or on a map with a few photos: what does he make of a photo that the map shows from there?"""

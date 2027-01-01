@@ -231,7 +231,12 @@ def _solid_rest(*args):
     return solid.apart_rest(*args)
 
 
-JOBS = {"depth": _depth, "solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
+def _tipped(*args):
+    import scans
+    return scans.looked_down(*args)
+
+
+JOBS = {"tipped": _tipped, "depth": _depth, "solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
 
 
 def work():
