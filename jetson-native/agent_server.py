@@ -1290,7 +1290,7 @@ class Handler(BaseHTTPRequestHandler):
                     history=hist,
                     image_jpeg=img,
                 )
-                _call_it_a_guess(result, img)
+                _call_it_a_guess(result, img, text)
         if result.get("error") and result.get("source") == "local" and result.get("route_method") != "local_tool":
             state = "loading" if lora_trainer.RELOADING[0] else weight_index.llama_state(agent_router.LLAMA_URL)
             if state:
@@ -3347,8 +3347,12 @@ def _plain_scene(text, index=None):
     return not index and _asks_scene(text) and not training_sets.known_index(text)[1]
 
 
-def _call_it_a_guess(result, jpeg):
+def _call_it_a_guess(result, jpeg, text=""):
     """What the small language model says about a picture is often wrong, and without a picture it makes something up. He says so."""
+    if result.get("index") == "general" and result.get("source") == "local" and result.get("reply") and not result.get("error") and not result.get("tool_used") \
+            and result.get("route_method") not in ("local_tool", "known_answer", "taught") and lookups.is_fact(text):
+        result["reply"] += conversation_store.UNCHECKED         # nothing was found, see lookups.py, so he made that up
+        return
     if result.get("index") != "vision_scene" or result.get("source") != "local" or result.get("route_method") in ("local_tool", "known_answer") \
             or not result.get("reply") or result.get("error") or result.get("overlays") or result.get("tool_used") or (result.get("trt_detector") or {}).get("ok"):
         return
