@@ -21,13 +21,13 @@ SMALL = "small_talk"
 SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
 SMALL_VERSION = 2
 SOURCE = "starter_set"
-KNOWN, NEARLY, ROUTE, LIKE = 0.9, 0.7, 0.62, 0.35
+KNOWN, NEARLY, ROUTE, PART, LIKE = 0.9, 0.7, 0.62, 0.5, 0.35
 _YOU = re.compile(r"\byou(?:r|rs|rself|'re)?\b")
 _FILL = set("should would could will i me now right then there exactly actually kind sort of".split())
 
 _SAME = {"i'm": "i am", "im": "i am", "that's": "that is", "whats": "what is", "what's": "what is", "who's": "who is", "how's": "how is", "you're": "you are", "e-stop": "estop", "emergency stop": "estop",
          "can't": "can not", "don't": "do not", "won't": "will not", "doesn't": "does not", "jetson": "computer", "tx1": "computer",
-         "wheel base": "wheelbase", "controller": "controller", "quick": "fast", "quickly": "fast", "colour": "color"}
+         "wheel base": "wheelbase", "controller": "controller", "quick": "fast", "quickly": "fast", "colour": "color", "batteries": "battery", "buttons": "button"}
 _SKIP = set("a an the please twisty hey ok okay so well just really currently".split())
 _CACHE = {}
 
@@ -52,18 +52,22 @@ def _pairs(index_id):
     except OSError:
         return [], {}
     if _CACHE.get(index_id, (None,))[0] != sig:
-        found = {}
+        found, bad = {}, set()
         for r in weight_index.load_examples(index_id):
             q, kind = (r.get("prompt") or "").strip(), r.get("type")
             a = {"good": r.get("response"), "correction": r.get("correction"), "teacher_correction": r.get("corrected_reply") or r.get("correction"),
                  "fix_model_example": r.get("ideal_reply"), "web_learn_example": r.get("ideal_reply"), "api_answer": r.get("ideal_reply")}.get(kind)
             key = frozenset(words(q))
+            if kind == "bad":
+                bad.add((key, (r.get("response") or "").strip()))
+            elif key and a and a.strip():
+                bad.discard((key, a.strip()))
             if kind == "bad" and key in found and (r.get("response") or "").strip() == found[key][1]:
                 del found[key]                 # he was told this answer is wrong
             elif key and a and a.strip():
                 found.pop(key, None)
                 found[key] = (q, a.strip(), key)
-        rows = list(found.values())
+        rows, _CACHE["bad", index_id] = list(found.values()), bad
         n = {}
         for row in rows:
             for w in row[2]:
@@ -193,14 +197,37 @@ def how_known(text, before):
 TOLD = collections.deque(maxlen=60)         # what he said about himself from what he had just checked
 
 
+# Words for what he is made of and how he is controlled. A question that shares one with a listed question is answered with that fact even if it
+# is worded quite differently. The small model makes things up instead, also with the facts before it: 9 of the exam's 22 questions about himself right.
+_MINE = set("arm hand battery voltage volt sensor camera speaker microphone xbox button bumper joystick estop scanner laser lidar motor brain jetson arduino esp32 wheelbase internet".split())
+_ASKS = (set(["where"]), set(["when"]), set(["who"]), set(["why"]), set(["thi", "that"]), set(["see", "look"]), set(["long"]), set(["old"]))
+
+
+def _same_kind(text, q):
+    """Whether two questions that share most words also ask for the same kind of thing: not "what do you think" and "where do you think"."""
+    a, b = words(text), words(q)
+    return not any(bool(a & k) != bool(b & k) for k in _ASKS)
+
+
+def _closest_fact(text):
+    """The fact about one of his parts that is most like this question, as similar() gives it, or []."""
+    mine = words(text)
+    if not (_YOU.search(text.lower()) and mine & _MINE or "xbox" in mine):
+        return []
+    return [b for b in similar(ABOUT, text, 3, PART)[::-1] if mine & _MINE & words(b[0]) and _same_kind(text, b[0])][:1]
+
+
 def known_answer(text):
     """His answer to a question about himself, or None."""
-    best = similar(ABOUT, text, 1, KNOWN)
+    best = [b for b in similar(ABOUT, text, 1, KNOWN) if _same_kind(text, b[0])]
     if not best and as_you(text) != (text or "").lower():
         text = as_you(text)
         best = similar(ABOUT, text, 1, KNOWN)
     if not best and len((text or "").split()) > 3 and _YOU.search((text or "").lower()) and words(text) <= set(_pairs(ABOUT)[1]) | _FILL:
-        best = similar(ABOUT, text, 1, NEARLY)      # in other words, but about him, and with no word that he has no answer for
+        best = [b for b in similar(ABOUT, text, 1, NEARLY) if _same_kind(text, b[0])]      # in other words, but about him, and with no word that he has no answer for
+    best = best or _closest_fact(text)
+    if best and (frozenset(words(text)), best[0][1]) in _CACHE.get(("bad", ABOUT), ()):
+        return None                         # he was told that this is no answer to it
     return best[0][1] if best and weight_index.get_index(ABOUT) else None
 
 

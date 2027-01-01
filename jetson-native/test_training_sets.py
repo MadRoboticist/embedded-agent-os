@@ -38,6 +38,11 @@ others += ["how fast can a car go", "is the computer on", "how many arms does an
 near = [(q, ts.known_answer(q), ts.known_answer(a)) for q, a in (("what should I call you", "What do I call you?"), ("how fast do you drive", "How fast can you go?"), ("which computer runs you", "What computer do you run on?"), ("What does the guide button do on you?", "What does the Guide button do?"))]
 check("asked in other words", all(g and g == w for _, g, w in near), near)
 check("other questions don't", not [q for q in others if ts.known_answer(q)], [q for q in others if ts.known_answer(q)])
+for q, part in (("How many batteries are in you?", "two 12 volt"), ("Could your arms hold a cup?", "no hands"), ("Which computer is inside you?", "TX1"), ("How long does your battery last?", "can't measure"),
+                ("Which button on the Xbox controller hands control to you?", "Share"), ("is this running on a Jetson TX1", "Yes. I think on"), ("what can its hands do?", "no hands"), ("what sensors does the robot have", "laser scanner")):
+    check("the closest fact: " + q, part in (ts.known_answer(q) or ""), ts.known_answer(q))
+for q in ("what do you think", "what do you call this", "can you see the laser", "what do you see", "is the battery on the table", "what is in your basket", "how does it work", "where is the computer", "who do you like", "do you want to play", "do your sisters have arms and cats"):
+    check("not one of his facts: " + q, ts.known_answer(q) is None, ts.known_answer(q))
 res = local_agent.handle_local_chat("How do I clear the e-stop?")
 check("answered without the model", "all clear" in res["reply"] and res["index"] == ts.ABOUT, res)
 q = "What is your name?"
