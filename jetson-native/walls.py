@@ -27,6 +27,7 @@ import numpy as np
 
 from apart import Gone
 import performance
+import scheduler
 import quick
 import stitch
 
@@ -278,7 +279,14 @@ class Walls(object):
         now, him = self._clock(), self.him
         if now < self._next or him.stitch is None:
             return
-        self._next = now + EVERY_S - 0.1                # the next turn after that
+        duty = scheduler.knob("draw_duty")
+        if duty is not None:
+            if duty <= 0.02:
+                self._next = now + 1.0
+                return
+            self._next = now + max(EVERY_S - 0.1, (EVERY_S - 0.1) / max(0.05, duty))
+        else:
+            self._next = now + EVERY_S - 0.1                # the next turn after that
         if not self._mine():
             self._open()
         with self._lock:

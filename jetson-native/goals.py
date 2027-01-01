@@ -20,6 +20,8 @@ import json
 import math
 import os
 import time
+
+import scheduler
 import zipfile
 import zlib
 
@@ -77,8 +79,15 @@ def steps(path, rows, stop=lambda: False, rest=0.0):
                 got = way, turn
             out.append(got)
         x, y, h, last = m.x, m.y, m.h, r
-        if rest:
-            time.sleep(min(0.2, rest * (time.time() - began)))
+        gduty = scheduler.knob("goals_duty")
+        eff_rest = rest
+        if gduty is not None:
+            if gduty <= 0.02:
+                time.sleep(0.2)
+            else:
+                eff_rest = max(rest, (1.0 - gduty) / max(0.1, gduty))
+        if eff_rest:
+            time.sleep(min(0.2, eff_rest * (time.time() - began)))
     return out
 
 
@@ -598,9 +607,3 @@ def words(res):
         out += " Tests before: %s." % ", ".join("%d%%" % round(100 * p["his"]) for p in past[-6:-1])
     if t["unsafe"]:
         out += " %d times of %d he would have driven on where the person stopped or backed up." % (t["unsafe"], t["stops"])
-    for name, v in sorted(t["without"].items()):
-        out += " Without his %s: %s (with it %s)." % (name, pct(v["without"]), pct(v["with"]))
-    missing = [name for name, _, _ in KINDS if not res["had"].get(name)]
-    if missing:
-        out += " None of the drives he learned from has the %s in it yet." % " or the ".join(missing)
-    return out

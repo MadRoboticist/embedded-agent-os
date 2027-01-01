@@ -2522,6 +2522,148 @@ def history():
         return []
 
 
+_RESULT_SKILLS = {"driving": "Your driving", "router": "Choosing the right skill", "general": "General talk", "small_talk": "Small talk",
+                  "vision_scene": "What he sees", "vision_overlay": "Pointing things out", "robot_control": "Driving plans",
+                  "about_twisty": "Questions about himself"}
+_EXTERNAL_RESULTS = {"pc_test": "Weights from your PC: ", "cloud_test": "Weights from Kaggle: "}
+_RESULT_ALIASES = {"cancelled": "canceled", "canceled": "canceled", "error": "failed", "failed": "failed",
+                   "refused": "rejected", "rejected": "rejected", "trained": "trained", "unclear": "unclear",
+                   "later": "later", "test": "test", "tested": "tested", "prepared": "prepared", "no_change": "no_change"}
+
+
+def _result_outcome(h):
+    """What came of a job, in the words of the Results list. Old saved results are read from what they say."""
+    kind, text = h.get("kind"), str(h.get("text") or "")
+    if not kind and text.startswith(_EXTERNAL_RESULTS["pc_test"]):
+        kind = "pc_test"
+    outcome = _RESULT_ALIASES.get(h.get("outcome")) if isinstance(h.get("outcome"), str) else None
+    if outcome in ("canceled", "failed"):
+        return outcome
+    result = h.get("result") if isinstance(h.get("result"), dict) else {}
+    if kind in _EXTERNAL_RESULTS:
+        prefix = _EXTERNAL_RESULTS[kind]
+        said = text[len(prefix):] if text.startswith(prefix) else text
+        low = said.strip().lower()
+        if low.startswith("not used"):
+            return "rejected"
+        if low.startswith("in use") or low.startswith("kept, but"):
+            return "trained"
+        for kept in (h.get("kept"), result.get("kept")):
+            if isinstance(kept, bool):
+                return "trained" if kept else "rejected"
+        if text == "His lessons are ready for your PC.":
+            return "prepared"
+        if text.startswith(("Test of the weights from your PC:", "Test of the weights from Kaggle:", "Lessons for your PC:", "Training failed:")):
+            return "failed"
+        if outcome:
+            return outcome
+        if text.startswith(("Packing lessons for your PC", "Testing the weights from")):
+            return "later"
+        return "no_change" if not h.get("steps") else "trained"
+
+    if outcome and outcome != "trained":
+        return outcome
+    kept = h.get("kept", result.get("kept"))
+    if kind == "camera_set":
+        if kept == "new" or "The new training is in use." in text or "It is kept all the same" in text:
+            return "trained"
+        if kept in ("before", "plain") or "so the new training was not kept." in text:
+            return "rejected"
+    if kept is False or result.get("rejected") is True:
+        return "rejected"
+    if outcome == "trained":
+        return outcome
+    if kind in ("exam", "method_trial", "drive_contest") and h.get("outcome") in (None, "", "nothing", "done"):
+        if text:
+            return "tested"
+    if kind in ("router_train", "auto_incremental") and ": not kept, because " in text:
+        return "rejected"
+    if kind == "lesson":
+        if text.startswith("Trained, but the new weights were not kept"):
+            return "rejected"
+        if text.startswith("Trained. The new weights were kept"):
+            return "trained"
+    if kind == "fix_model" and (text.startswith("Done. New reply from the updated weights is ready.")
+                               or text.startswith("Restored Fix model training done") or text.startswith("Learned your review")):
+        return "trained"
+    if kind == "web_learn" and text.startswith("Learned '") and text.endswith("LoRA active."):
+        return "trained"
+    if kept is True or h.get("steps"):
+        return "trained"
+    return "no_change"
+
+
+def _friendly_pc(name):
+    name = " ".join(str(name or "").split())
+    if not name or name.upper() == "PC":
+        return ""
+    if name.upper() == "LAPTOP-E332EKGJ":
+        return "Razer"
+    return name
+
+
+def history_for_page():
+    """The results as the page shows them, including results saved before they had these labels. What is saved stays as it is."""
+    jobs = history()
+    out, past, adapters = [], None, None
+    for h in jobs:
+        d = dict(h)
+        d["outcome"] = _result_outcome(h)
+        kind = h.get("kind")
+        text = str(h.get("text") or "")
+        if not kind and text.startswith(_EXTERNAL_RESULTS["pc_test"]):
+            kind = "pc_test"
+        if kind in _EXTERNAL_RESULTS:
+            index = h.get("index") or h.get("skill") or ""
+            skill = h.get("skill_name") if isinstance(h.get("skill_name"), str) else ""
+            if not skill and isinstance(index, str) and index:
+                skill = _RESULT_SKILLS.get(index) or ""
+                if not skill:
+                    if adapters is None:
+                        try:
+                            with open(weight_index.INDEX_FILE, encoding="utf-8") as f:
+                                data = json.load(f)
+                            adapters = [a for a in data.get("adapters", []) if isinstance(a, dict)]
+                        except (OSError, IOError, ValueError, AttributeError, TypeError):
+                            adapters = []
+                    name = next((a.get("name") for a in adapters if a.get("id") == index and a.get("name")), None)
+                    skill = " ".join(str(name or index).replace("_", " ").split())
+                    skill = skill[:1].upper() + skill[1:]
+            if kind == "cloud_test":
+                where = "on Kaggle"
+            else:
+                pc = _friendly_pc(h.get("pc_name"))
+                prefix = _EXTERNAL_RESULTS["pc_test"]
+                if not pc and text.startswith(prefix):
+                    # Earlier versions did not save the PC with the result; the last few runs are still known.
+                    if past is None:
+                        try:
+                            with open(os.path.join(TRAIN_DIR, "pc.json"), encoding="utf-8") as f:
+                                data = json.load(f)
+                            past = [r for r in (data.get("past") or []) if isinstance(r, dict)]
+                        except (OSError, IOError, ValueError, AttributeError, TypeError):
+                            past = []
+                    found = set()
+                    for r in past:
+                        try:
+                            close = abs(float(h.get("at")) - float(r.get("ended"))) <= 10.0
+                        except (TypeError, ValueError):
+                            close = False
+                        if close and r.get("index") == h.get("index") and text == (prefix + str(r.get("said") or ""))[:3000]:
+                            found.add(_friendly_pc(r.get("pc_name")))
+                    if len(found) == 1:
+                        pc = found.pop()
+                where = "on your " + (pc or "PC")
+            if skill:
+                d["result_title"] = skill + " " + where
+            else:
+                d["result_title"] = "Training " + where
+        elif not kind:
+            d["result_title"] = "Training"
+        out.append(d)
+    return out
+
+
 def clear_history():
     """A person clears the list of results. Weights, lessons and the time he spent are not touched."""
     try:
@@ -2539,10 +2681,25 @@ def _remember_job(job):
     state, trained = job.get("state"), job.get("outcome")
     if not trained:
         trained = "trained" if state == "done" and res.get("steps") else {"done": "nothing", "canceled": "canceled"}.get(state, "failed")
+    if job.get("kind") in _EXTERNAL_RESULTS:
+        if state in ("canceled", "cancelled"):
+            trained = "canceled"
+        elif state != "done":
+            trained = "failed"
+        else:
+            trained = _result_outcome({"kind": job.get("kind"), "outcome": job.get("outcome"), "kept": res.get("kept"),
+                                       "text": str(job.get("message") or job.get("error") or ""), "steps": res.get("steps")})
+    elif state == "done" and not job.get("outcome"):
+        normalized = _result_outcome({"kind": job.get("kind"), "outcome": trained, "kept": res.get("kept"),
+                                      "text": str(job.get("message") or job.get("error") or ""), "steps": res.get("steps")})
+        if normalized != "no_change" or job.get("kind") == "camera_set":
+            trained = normalized
     entry = {"kind": job.get("kind"), "index": job.get("index"), "topic": job.get("topic") or job.get("query"), "prompt": str(job.get("prompt") or "")[:90],
              "package": job.get("package"), "outcome": trained, "text": str(job.get("message") or job.get("error") or "")[:3000], "at": time.time(),
              "seconds": int(max(0, time.time() - float(job.get("started_ts") or time.time()))), "steps": res.get("steps"),
              "loss_start": res.get("loss_start"), "loss_end": res.get("loss_end")}
+    if job.get("kind") == "pc_test" and job.get("pc_name"):
+        entry["pc_name"] = str(job["pc_name"])
     try:
         os.makedirs(TRAIN_DIR, exist_ok=True)
         with open(_history_path() + ".tmp", "w", encoding="utf-8") as f:
