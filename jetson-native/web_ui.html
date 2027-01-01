@@ -6007,7 +6007,7 @@ SimMesh.prototype.sign = function(p, row) {   // four corners from the lower lef
 };
 
 var SIM_STEEL = [0.50, 0.49, 0.47], SIM_GREEN = [0.20, 0.80, 0.16], SIM_CYAN = [0.05, 0.62, 0.78], SIM_BLUE = [0.10, 0.17, 0.42], SIM_BLACK = [0.09, 0.09, 0.10], SIM_BASKET = [0.05, 0.36, 0.24];
-// Robolink draws him too, with a copy of this: src/lib/twistyModel.js in robolink-control.
+// For Robolink he builds the same in robot_model.py. test_robot_model.py compares the two.
 // He is drawn as on the photo, 1.35 high, 1.05 long, 0.64 wide, with the big wheels' axle at 0, and stretched to his measurements.
 // Where the bars of an arm hinge, as [y, z]: the upper one at the shoulder, the lower one a gap below it.
 var SIM_ARM = {top: [0.04, 0.92], bar: 0.40, gap: 0.18, lean: [Math.sin(0.35), Math.cos(0.35)]};
