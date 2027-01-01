@@ -238,8 +238,9 @@ def known_answer(text):
     return best[0][1] if best and weight_index.get_index(ABOUT) else None
 
 
-def about_question(text):
-    return about_self(text) or bool(similar(ABOUT, text, 1, ROUTE))
+def about_question(text, world=False):
+    """world: it is built like a question about the world, so only the same words as a lesson of his count."""
+    return about_self(text) or bool(similar(ABOUT, text, 1, KNOWN if world and (not words(text) & _MINE or re.search(r"\b(?:a|an)\b", text.lower())) else ROUTE))
 
 
 def _install_small_talk():
