@@ -291,6 +291,8 @@ What he knows about himself is `training_sets_data/about_twisty.json`; raise `VE
 
 **New drives** on the Training tab: tap a picture to play one, then *Queue for training* or *Delete*. Nothing is trained on before that. Drives with less than 5 minutes between them are one package. You can say what happened in a drive or at a moment of it. One drive in four is kept for testing.
 
+**Shortest drive to keep**, in the same place: a drive in which he is told to move for less than that is not kept and not trained on. 3 seconds at first, 0 keeps every drive. Time in which he stands doesn't count; the 2 seconds in which his brake opens do. Shorter ones that were saved before stay until you press *Delete them*. What you labelled stays and is trained on however short it is, and the drives that test him stay. The recordings of `bag.py` and his map have nothing to do with it.
+
 Two models learn the same question: from here, with what every sensor says, he has to be *there* in 3 seconds, so how is the stick pushed? *There* is where he really was 3 seconds later, as his sensors measured it.
 
 - **The big one**, the index `driving` of the local model: which of eight ways the stick is pushed, and how far.
