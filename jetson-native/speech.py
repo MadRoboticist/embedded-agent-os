@@ -5,7 +5,8 @@ Speech to text from a USB microphone, offline, with Vosk.
 Does nothing until a USB capture device shows up, and goes quiet again when it is unplugged.
 
 What follows the wake word ("Twisty" unless changed), or something that sounds like it, counts,
-wherever it is in the sentence. So does the next sentence within ATTENTION_S if nothing follows it. It is sent like typed chat, so the same rules apply to
+wherever it is in the sentence. So does the next sentence within ATTENTION_S if nothing follows it. A greeting may
+also come before it: "Hi Twisty", "Good morning, Twisty". It is sent like typed chat, so the same rules apply to
 motion, and it can be corrected or excluded from training on the chat message afterwards. With
 "check before sending" on it waits in the text box of the web UI instead. Two things act at once:
 
@@ -657,6 +658,14 @@ class Listener(object):
             return None
         return before, " ".join(after)
 
+    def _greeting(self, text, m):
+        """The greeting that his name ended, or "". m: what _find() got, None if only the command pass heard his name.
+        Then the last word or two are what the other pass took it for."""
+        if m:
+            return wake_word.greeting(m[0])
+        words = text.split()
+        return wake_word.greeting(words[:-1]) or wake_word.greeting(words[:-2])
+
     def _stops(self, text):
         got = self._find(text) if _STOP.search(text) else None
         return got is not None and _stop_first(got[1])
@@ -818,6 +827,11 @@ class Listener(object):
             said = text                 # "why did twisty turn left" is a question, not a command
         if self.voice is not None:
             self.voice.warm()
+        hello = "" if said else self._greeting(text, m)
+        if hello:
+            got = self._meant(hello, now)
+            self._attention = now + ATTENTION_S     # as after his name alone: what he is to do may still follow
+            return got
         if not said:
             self._attention = now + ATTENTION_S
             self._did("name", text)
@@ -1154,10 +1168,11 @@ class Listener(object):
                     got = self._find(heard)
                     if all(w in _NOISE for w in heard.split()):
                         continue
-                    entry = self.record.add("ignored" if got is None else "early", heard, got[1] if got else "")
+                    said = (got[1] or self._greeting(heard, got)) if got else ""
+                    entry = self.record.add("ignored" if got is None else "early", heard, said)
                     self.record.change(entry, time=round(at, 1), **({"reply": reply} if reply else {}))
-                    if got is not None and got[1]:      # else it was not for him, as far as he can tell
-                        self.missed(got[1], heard, reply)
+                    if said:            # else it was not for him, as far as he can tell
+                        self.missed(said, heard, reply)
                 except Exception as e:
                     print("[speech] what was said earlier: %s" % e)
         t = threading.Thread(target=work, name="speech-catch-up")
