@@ -3891,16 +3891,17 @@ def _turn_of(kinds, last):
 
 
 def use_idle_time(now=None):
-    """Start one thing to learn, if nothing is queued: the queue always comes first. Practice, the router, web
+    """Start one thing to learn, if nothing is queued: the queue always comes first. The router comes first and then every other time,
+    as long as it has something to learn, because every question depends on it. Between that practice, web
     training and, once a day, a comparison of training methods take turns. If one has nothing to do, it is the next one's turn. Practice is what he was taught and, every
     other time, the rest of his drives. Whose turn it is survives a restart."""
     if "turn" not in IDLE_STATE:
         try:
             with open(_turns_path()) as f:
                 got = json.load(f)
-            IDLE_STATE.update(turn=got.get("turn"), practiced=got.get("practiced"))
+            IDLE_STATE.update(turn=got.get("turn"), practiced=got.get("practiced"), routed=got.get("routed"))
         except (OSError, IOError, ValueError, AttributeError):
-            IDLE_STATE.update(turn=None, practiced=None)
+            IDLE_STATE.update(turn=None, practiced=None, routed=None)
 
     def practice_turn():
         for kind, run in _turn_of([("lessons", lambda: maybe_practice(now)), ("drives", lambda: maybe_more_of_drives(now))], IDLE_STATE["practiced"]):
@@ -3909,19 +3910,29 @@ def use_idle_time(now=None):
                 return True
         return False
 
+    def save():
+        try:
+            with open(_turns_path() + ".tmp", "w") as f:
+                json.dump({"turn": IDLE_STATE["turn"], "practiced": IDLE_STATE["practiced"], "routed": IDLE_STATE.get("routed")}, f)
+            os.replace(_turns_path() + ".tmp", _turns_path())
+        except (OSError, IOError) as e:
+            print("[idle] can't save whose turn it is: %s" % e)
+
     if maybe_exam(now):                 # takes nobody's turn
         return True
-    for kind, run in _turn_of([("practice", practice_turn), ("router", lambda: maybe_idle_router_training(now)),
-                               ("web", lambda: idle_learn_tick(now) == "started"), ("trial", lambda: maybe_trial(now))], IDLE_STATE["turn"]):
+    if not IDLE_STATE.get("routed") and maybe_idle_router_training(now):
+        IDLE_STATE["routed"] = True
+        save()
+        return True
+    for kind, run in _turn_of([("practice", practice_turn), ("web", lambda: idle_learn_tick(now) == "started"), ("trial", lambda: maybe_trial(now))], IDLE_STATE["turn"]):
         if run():
-            IDLE_STATE["turn"] = kind
-            try:
-                with open(_turns_path() + ".tmp", "w") as f:
-                    json.dump({"turn": kind, "practiced": IDLE_STATE["practiced"]}, f)
-                os.replace(_turns_path() + ".tmp", _turns_path())
-            except (OSError, IOError) as e:
-                print("[idle] can't save whose turn it is: %s" % e)
+            IDLE_STATE.update(turn=kind, routed=False)
+            save()
             return True
+    if maybe_idle_router_training(now):         # nobody else has anything to do
+        IDLE_STATE["routed"] = True
+        save()
+        return True
     return False
 
 
