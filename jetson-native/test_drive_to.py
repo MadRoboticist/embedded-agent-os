@@ -298,8 +298,10 @@ if __name__ == "__main__":
         check("afterwards his map counts again", not d.free)
         m.m["lost"] = False
         m.correct({"action": "pose", "x": WORLD.x, "y": WORLD.y, "h": WORLD.h})
-        spot = stitch.add(m._pose(), (0.0, -1.0, 0.0))
-        true = stitch.add((WORLD.x, WORLD.y, WORLD.h), (0.0, -1.0, 0.0))
+        # So near that backing up is clearly the shorter way. From 1 m on he may as well turn around, and then he looks at a bare wall here: this one camera
+        # can't tell how he moves towards that, so he stops, as he should
+        spot = stitch.add(m._pose(), (0.0, -0.7, 0.0))
+        true = stitch.add((WORLD.x, WORLD.y, WORLD.h), (0.0, -0.7, 0.0))
         why = ask(do="plan", x=spot[0], y=spot[1]) or ask(do="go")
         wait(lambda: abs(WORLD.v) + abs(WORLD.w) > 0.05, 12)
         m.m["lost"] = True
@@ -327,7 +329,9 @@ if __name__ == "__main__":
             with WORLD.lock:
                 WORLD.x = WORLD.y = WORLD.h = WORLD.v = WORLD.w = 0.0
                 WORLD.sticky, WORLD.rest = sticky, 9.0
-            time.sleep(1.0)                             # he saw that jump, too
+            put = time.monotonic()
+            time.sleep(1.0)
+            wait(lambda: (awareness.EYES.newest() or (None, 0.0))[1] > put + 0.3, 10)           # as above
             awareness.request({"action": "map", "do": "new"})
             m.near.clear()
             time.sleep(1.5)
