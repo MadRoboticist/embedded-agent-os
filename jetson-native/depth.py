@@ -33,6 +33,7 @@ try:
 except ImportError:
     fcntl = np = None
 
+import apart
 import near
 import rest
 import simulator
@@ -305,8 +306,24 @@ def fine(w):
 
 def points(raw, lens, far=FAR_M, step=STEP):
     """n x 3: right, down and ahead of the camera in metres. Where two pixels beside each other don't agree, it is the edge of something, or a mistake."""
+    return _points(*some(raw, step) + (lens, far, step))
+
+
+def some(raw, step=STEP):
+    """What points() needs of the picture: a fortieth of it."""
+    return tuple(raw[step // 2::step, step // 2 + k::step].copy() for k in (0, 2))
+
+
+def look(a, b, lens, mount, sits, tall):
+    """All the work on one picture, for apart.py: (how it sits, or None if it doesn't see enough of the floor, whether it sees anything, (what stands, free
+    floor) or None). sits: how it is known to sit so far, or None."""
+    p = _points(a, b, lens)
+    return floor(p, mount) if len(p) > 200 else None, len(p) > 200, sort(p, dict(mount, camera=sits[0], tilt=sits[1], lean=sits[2]), tall) if sits is not None else None
+
+
+def _points(a, b, lens, far=FAR_M, step=STEP):
     fx, fy, cx, cy = lens
-    a, b = [raw[step // 2::step, step // 2 + k::step].astype(np.float32) / 1000.0 for k in (0, 2)]
+    a, b = a.astype(np.float32) / 1000.0, b.astype(np.float32) / 1000.0
     n = min(a.shape[1], b.shape[1])
     a, b = a[:, :n], b[:, :n]
     ok = (a > NEAR_M) & (a < far) & (np.abs(a - b) < 0.03 * a)
@@ -422,6 +439,8 @@ class Depth(object):
         self._lock, self._quit, self._thread = threading.Lock(), threading.Event(), None
         self._new, self._at, self._whole = None, -99.0, None
         self.color = {}                         # {id: what color_of() says about it}
+        # An apart.Apart. In his own program one picture took 2 s with three busy threads beside it instead of 5 ms, and was thrown away as too old
+        self.apart = None
         self._levels, self._typed = collections.deque(maxlen=OF), None
         try:
             with open(PATH, encoding="utf-8") as f:
@@ -497,15 +516,21 @@ class Depth(object):
         if typed != self._typed:                                # somebody put it elsewhere
             self._typed, self.floor = typed, None
             self._levels.clear()
-        p = points(raw, lens)
-        self._level(floor(p, mount) if len(p) > 200 else None)
+        tall, before = simulator.size("height") + 0.15, self.floor
+        ask = some(raw) + (tuple(float(v) for v in lens), dict(mount))
+        try:
+            sits, sees, seen = self.apart.ask("depth", *ask + (before, tall)) if self.apart is not None else look(*ask + (before, tall))
+        except apart.Gone:                                      # his other program is just starting. The next picture comes at once
+            return
+        self._level(sits)
         if self.floor is None:
             self._off()
-            self.note = "He looks for the floor in it, to see how it is tilted. If this stays, check its height and tilt, and that it sees some free floor." if len(p) > 200 else \
+            self.note = "He looks for the floor in it, to see how it is tilted. If this stays, check its height and tilt, and that it sees some free floor." if sees else \
                 "It sees nothing between 1 and 13 feet away."
             return
-        mount = dict(mount, camera=self.floor[0], tilt=self.floor[1], lean=self.floor[2])
-        stand, free = sort(p, mount, simulator.size("height") + 0.15)
+        if seen is None:                                        # only now he knows how it sits
+            seen = look(*ask + (self.floor, tall))[2]
+        mount, (stand, free) = dict(mount, camera=self.floor[0], tilt=self.floor[1], lean=self.floor[2]), seen
         self.live, self.note = True, ""
         with self._lock:
             self._whole = raw, lens, mount
@@ -549,7 +574,12 @@ class Depth(object):
         if got is None:
             return None
         raw, lens, mount = got
-        return lambda: (points(raw, lens, PHOTO_M, fine(raw.shape[1])).dot(axes(mount)) + np.array(eye(mount))).astype(np.float32)
+
+        def whole():
+            return (points(raw, lens, PHOTO_M, fine(raw.shape[1])).dot(axes(mount)) + np.array(eye(mount))).astype(np.float32)
+        s = KEEP_STEP                       # a sixteenth: of a round dozens may be waiting
+        whole.taken = raw[s // 2::s, s // 2::s].copy(), lens, mount
+        return whole
 
     def state(self):
         """For the page."""
@@ -559,6 +589,30 @@ class Depth(object):
 
 
 # ------------------------------------------------------------- kept with a photo
+
+KEEP_STEP = 4                   # every so many pixels of it are kept: 212 x 120
+SITS = ("camera", "tilt", "lean", "yaw", "ahead", "side")
+
+
+def keep(small, lens, mount, rel):
+    """The picture itself, to put the shape of his surroundings together from many of them later: (PNG, 13 numbers: its lens, how the camera sat, and
+    where he stood, from the photo). small: every KEEP_STEPth pixel. rel: that place."""
+    import cv2
+    s = KEEP_STEP
+    png = cv2.imencode(".png", np.minimum(small, 60000).astype(np.uint16))[1]
+    fx, fy, cx, cy = lens
+    return png, np.array([fx / s, fy / s, (cx - s // 2) / s, (cy - s // 2) / s] + [float(mount.get(k) or 0.0) for k in SITS] + [float(v) for v in rel], np.float64)
+
+
+def kept(png, at, far=PHOTO_M):
+    """What keep() kept, as (rows, columns, 3) places (right, forward, up) from the photo, and which of them were measured."""
+    import cv2
+    import stitch
+    z = cv2.imdecode(np.asarray(png, np.uint8), cv2.IMREAD_UNCHANGED).astype(np.float32) / 1000.0
+    v, u = np.mgrid[:z.shape[0], :z.shape[1]]
+    mount = dict(zip(SITS, at[4:10]), back=False)
+    p = np.stack([(u - at[2]) / at[0] * z, (v - at[3]) / at[1] * z, z], 2).reshape(-1, 3)
+    return stitch.where3(tuple(at[10:13]), p.dot(axes(mount)) + np.array(eye(mount))).reshape(z.shape + (3,)), (z > NEAR_M) & (z < far)
 
 def pack(stand, free, limit=1200):
     """Whole centimetres, n x 3 (right, forward, top), top 0 for free floor. The nearest of them."""
@@ -596,6 +650,7 @@ def find_camera():
 def start(sits):
     global DEPTH
     DEPTH = Depth(lambda: find_camera(), sits)
+    DEPTH.apart = apart.Apart()
     if np is not None and fcntl is not None:
         DEPTH.start()
     return DEPTH

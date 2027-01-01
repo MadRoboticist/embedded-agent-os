@@ -154,6 +154,11 @@ def _look(n, raw, lens, mount):
     return True
 
 
+def _depth(*a):
+    import depth
+    return depth.look(*a)
+
+
 def _compare(key, n, rel, felt):
     """How the picture n lies over the picture key, "gone" if one of them isn't here (any more)."""
     import deep_ride
@@ -226,7 +231,7 @@ def _solid_rest(*args):
     return solid.apart_rest(*args)
 
 
-JOBS = {"solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
+JOBS = {"depth": _depth, "solid": _solid, "solid_rest": _solid_rest, "floor": _floor, "lay": _lay, "look": _look, "compare": _compare, "photos": _take, "pairs": _pairs, "spins": _spins, "spare": _spare, "lay_out": _lay_out}
 
 
 def work():

@@ -475,7 +475,8 @@ class Awareness(object):
         stand = self._own.without(stand, self.odo)
         # All of it, for the photo of this moment. Whoever keeps it moves it to where the photo was taken
         whole = self.shape() if self.shape else None
-        self._deep = depth.pack(stand, free), self.odo, back, now, (lambda: stitch.where3(rel, whole())) if whole is not None else None
+        self._deep = depth.pack(stand, free), self.odo, back, now, (lambda: stitch.where3(rel, whole())) if whole is not None else None, \
+            (rel, whole.taken) if getattr(whole, "taken", None) else None
         if self.m["watch"]:
             self.near.add([(r, f, up, 0.0) for r, f, up in stand.tolist()] + [(r, f, 0.0, 0.0) for r, f in free.tolist()], eye, through=True)
 
@@ -527,7 +528,7 @@ class Awareness(object):
                 laser = (laser[0], then) if then else None
             laser = (laser[0], stitch.add(base, laser[1])) if laser else None
             deep = self._deep
-            deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2], deep[4]) if deep and self._clock() - deep[3] < 1.0 else None
+            deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2], deep[4], deep[5]) if deep and self._clock() - deep[3] < 1.0 else None
             self._moment = now, self.odo, list(self.odo_off), self.motion.paths(), laser, deep     # what belongs to these pictures
             return [(s[0], stitch.add(base, s[1])) + tuple(s[2:]) for s in (self.shots() if self.shots else [])]
 
@@ -543,7 +544,7 @@ class Awareness(object):
         if not got:
             return None
         # As files: dozens of them may be waiting
-        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "deep": (deep[0], stitch.sub(now, deep[1]), deep[2], held) if deep else None, "shots": [(stitch.cv2.imencode(".jpg", s[0], [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, s[1])) + tuple(s[2:])
+        return {"odo": odo, "off": off, "paths": paths, "laser": (laser[0], stitch.sub(now, laser[1])) if laser else None, "deep": (deep[0], stitch.sub(now, deep[1]), deep[2], held, deep[4]) if deep else None, "shots": [(stitch.cv2.imencode(".jpg", s[0], [stitch.cv2.IMWRITE_JPEG_QUALITY, 95])[1], stitch.sub(now, s[1])) + tuple(s[2:])
                                                                   for s in sorted(got, key=lambda s: (s[3], self._which(s) == stitch.UP))]}
 
     @staticmethod
@@ -766,6 +767,9 @@ class Awareness(object):
             if moment[5] and moment[5][2] == back and moment[5][3] is not None:
                 was = moment[5][1] if moved is None else stitch.add(moved[1], stitch.sub(moved[0], moment[5][1]))
                 st.measured(v, stitch.where3(stitch.sub(cam, was), moment[5][3]()), img)
+                if moment[5][4] is not None and not back and (own or not ahead):        # once for all photos of this moment
+                    rel, taken = moment[5][4]
+                    v.range = depth.keep(*taken + (stitch.add(stitch.sub(cam, was), rel),))
             if job is not None:
                 job["seen"][key] = v
                 # Every photo of the round is kept, so that each shows most of what the next one does. Only not the same one twice

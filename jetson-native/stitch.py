@@ -281,13 +281,14 @@ class View(object):
     """cam: how the camera sits, for a view that another robot gave, and for one of his face camera ("own": UP), as it was measured then.
     None: it is of one of the two others, and simulator.mount() tells.
     ground: its flat floor as (JPEG, packed mask), for one that came without its picture."""
-    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood", "far")
+    __slots__ = ("n", "pose", "back", "jpeg", "size", "at", "what", "spot", "sure", "hidden", "stuck", "cloud", "named", "flat", "cam", "ground", "deep", "shape", "odo", "scan", "stood", "far", "range")
 
     def __init__(self):
         self.n, self.jpeg, self.stuck, self.flat, self.cam, self.ground, self.named = 0, None, None, None, None, None, False
         self.odo = None
         self.stood = None                       # what a depth camera saw stand and free then, as depth.pack()
         self.far = None                         # how far away the depth camera measured what is in the picture: FAR_N x FAR_N, millimetres along the way it looks, 0 = not measured
+        self.range = None                       # the depth camera's picture of that moment, as depth.keep() made it
         self.scan = None                        # scans.Scan of that moment, from its place
         self.deep, self.shape = None, None      # what relief.py says about it: the bare answer, and (what it was made with, the distances)
 
@@ -417,6 +418,7 @@ class Stitch(object):
                     v.deep = z["deep"] if "deep" in z.files else None
                     v.stood = z["stood"] if "stood" in z.files else None
                     v.far = z["far"] if "far" in z.files else None
+                    v.range = (z["range"], z["range_at"]) if "range" in z.files else None
                     if "scan" in z.files:
                         v.scan = unpack_scan(z["scan"], z["scan_at"])
                     if "floor" in z.files:
@@ -470,6 +472,9 @@ class Stitch(object):
                     z.writestr("%d.stood.json" % v.n, json.dumps(v.stood.tolist()))
                 if v.far is not None:
                     z.writestr("%d.far.json" % v.n, json.dumps(v.far.tolist()))
+                if v.range is not None:
+                    z.writestr("%d.depth.png" % v.n, np.asarray(v.range[0], np.uint8).tobytes())
+                    z.writestr("%d.depth.json" % v.n, json.dumps(np.asarray(v.range[1]).tolist()))
                 if v.scan is not None:
                     pts, at = pack_scan(v.scan)
                     z.writestr("%d.scan.json" % v.n, json.dumps({"mm": pts.tolist(), "at": at.tolist()}))
@@ -495,6 +500,8 @@ class Stitch(object):
             out["stood"] = v.stood
         if v.far is not None:
             out["far"] = v.far
+        if v.range is not None:
+            out["range"], out["range_at"] = v.range
         if v.scan is not None:
             out["scan"], out["scan_at"] = pack_scan(v.scan)
         if v.ground is not None:

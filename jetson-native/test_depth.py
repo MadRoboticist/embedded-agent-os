@@ -6,6 +6,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -13,6 +14,7 @@ T = tempfile.mkdtemp()
 os.environ["AGENT_WEIGHTS_ROOT"] = T
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
+import apart
 import depth as D
 import maps
 import near
@@ -372,6 +374,33 @@ check("after a restart he still knows how it sits", again.take() is not None)
 at["m"] = mount(10)
 again.take_in(raw, LENS, at["m"], 100.0)
 check("somebody typed other numbers: he looks anew", again.take() is None and not again.live)
+
+# ---- what a photo keeps of it, to put the shape of his surroundings together later
+whole = deep.shape()
+rel = (0.3, -0.2, 0.7)
+png, sat = D.keep(*whole.taken + (rel,))
+q, ok = D.kept(png, sat)
+p = stitch.where3(rel, whole())
+off = np.array([(q[ok] - k)[np.linalg.norm(q[ok] - k, axis=1).argmin()] for k in p[::23]])       # its points lie a few centimetres apart, so what counts is no shift
+check("the picture is kept with its place", ok.mean() > 0.2 and np.abs(np.median(off, 0)).max() < 0.01 and np.median(np.linalg.norm(off, axis=1)) < 0.05, (ok.mean(), np.median(off, 0), np.median(np.linalg.norm(off, axis=1))))
+check("and needs little room", len(png) < 40000, len(png))
+
+# ---- beside busy threads: it took 2 s, and was thrown away because it was too old
+busy = [True]
+quick = D.Depth(lambda: None, lambda which: mount(4, 5))
+quick.apart = apart.Apart()
+quick.floor, quick._typed = deep.floor, None
+for _ in range(3):
+    threading.Thread(target=lambda: [None for _ in iter(lambda: busy[0], False)], daemon=True).start()
+took, t0 = [], time.time()
+while len(took) < 12 and time.time() - t0 < 40:
+    t = time.monotonic()
+    quick.take_in(raw, LENS, mount(4, 5), t)
+    took += [time.monotonic() - t] if quick.take() else []
+    time.sleep(0.02)
+busy[0] = False
+quick.apart.close()
+check("busy threads beside it don't make it too old", len(took) == 12 and np.median(took) < 0.4, np.round(took, 2))
 
 given = []
 
