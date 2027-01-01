@@ -4,6 +4,7 @@ training_sets_data/about_twisty.json holds [[questions], answer] pairs. They go 
 about_twisty. A question that matches one is answered from it at once; one that is only close goes
 to the model with the closest pairs as examples. small_talk.json is the same for the index small_talk.
 """
+import collections
 import json
 import math
 import os
@@ -15,18 +16,18 @@ import weight_index
 ABOUT = "about_twisty"
 ABOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "training_sets_data", "about_twisty.json")
 ROUTER_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "router.json")
-VERSION = 3          # raise it when the file or router.json changes
+VERSION = 5          # raise it when the file or router.json changes
 SMALL = "small_talk"
 SMALL_FILE = os.path.join(os.path.dirname(ABOUT_FILE), "small_talk.json")
 SMALL_VERSION = 2
 SOURCE = "starter_set"
-KNOWN, NEARLY, ROUTE, LIKE = 0.9, 0.7, 0.62, 0.35
+KNOWN, NEARLY, ROUTE, PART, LIKE = 0.9, 0.7, 0.62, 0.5, 0.35
 _YOU = re.compile(r"\byou(?:r|rs|rself|'re)?\b")
 _FILL = set("should would could will i me now right then there exactly actually kind sort of".split())
 
 _SAME = {"i'm": "i am", "im": "i am", "that's": "that is", "whats": "what is", "what's": "what is", "who's": "who is", "how's": "how is", "you're": "you are", "e-stop": "estop", "emergency stop": "estop",
          "can't": "can not", "don't": "do not", "won't": "will not", "doesn't": "does not", "jetson": "computer", "tx1": "computer",
-         "wheel base": "wheelbase", "controller": "controller", "quick": "fast", "quickly": "fast", "colour": "color"}
+         "wheel base": "wheelbase", "controller": "controller", "quick": "fast", "quickly": "fast", "colour": "color", "batteries": "battery", "buttons": "button"}
 _SKIP = set("a an the please twisty hey ok okay so well just really currently".split())
 _CACHE = {}
 
@@ -51,18 +52,22 @@ def _pairs(index_id):
     except OSError:
         return [], {}
     if _CACHE.get(index_id, (None,))[0] != sig:
-        found = {}
+        found, bad = {}, set()
         for r in weight_index.load_examples(index_id):
             q, kind = (r.get("prompt") or "").strip(), r.get("type")
             a = {"good": r.get("response"), "correction": r.get("correction"), "teacher_correction": r.get("corrected_reply") or r.get("correction"),
                  "fix_model_example": r.get("ideal_reply"), "web_learn_example": r.get("ideal_reply"), "api_answer": r.get("ideal_reply")}.get(kind)
             key = frozenset(words(q))
+            if kind == "bad":
+                bad.add((key, (r.get("response") or "").strip()))
+            elif key and a and a.strip():
+                bad.discard((key, a.strip()))
             if kind == "bad" and key in found and (r.get("response") or "").strip() == found[key][1]:
                 del found[key]                 # he was told this answer is wrong
             elif key and a and a.strip():
                 found.pop(key, None)
                 found[key] = (q, a.strip(), key)
-        rows = list(found.values())
+        rows, _CACHE["bad", index_id] = list(found.values()), bad
         n = {}
         for row in rows:
             for w in row[2]:
@@ -134,27 +139,100 @@ def known_index(text):
     return None, None
 
 
+def own_examples(index_id, text, limit=3):
+    """weight_index.few_shot_messages(), but only of what came with the program."""
+    return [m for q, a, _ in similar(index_id, text, limit) if built_in(a) and q in _CACHE["questions"] for m in ({"role": "user", "content": q}, {"role": "assistant", "content": a})]
+
+
 def built_in(answer):
     """Whether this answer came with the program, rather than from a conversation with somebody."""
     if not _CACHE.get(SOURCE):
-        found = set()
+        found, asked = set(), set()
         for name in (ABOUT_FILE, SMALL_FILE):
             with open(name, encoding="utf-8") as f:
-                found.update(a.strip() for _, a in json.load(f))
-        _CACHE[SOURCE] = found
+                for qs, a in json.load(f):
+                    found.add(a.strip())
+                    asked.update(qs)
+        _CACHE["questions"], _CACHE[SOURCE] = asked, found
     return (answer or "").strip() in _CACHE[SOURCE]
+
+
+_IT = re.compile(r"\b(does|can|is) it(?= (?:have|talk|speak|hear|grab|pick|carry|learn|see|avoid|follow|measure|know|a robot|alive)\b)")
+_HIM = ((re.compile(r"\b(?:the|this|that) robot's\b|\btwisty's\b|\bits\b"), "your"), (re.compile(r"\b(does|is|can|has) (?:(?:the|this|that) robot|twisty)\b"), None))
+_TO_YOU = {"does": "do you", "is": "are you", "can": "can you", "has": "have you"}
+
+
+def as_you(text):
+    """A question about "the robot", in the words of one that is put to him: "what can its hands do", "does the robot have arms"."""
+    t = (text or "").lower().replace(u"\u2019", "'")
+    t = re.sub(r"\bwhere it is\b", "where you are", _IT.sub(lambda m: _TO_YOU[m.group(1)], t))
+    return _HIM[1][0].sub(lambda m: _TO_YOU[m.group(1)], _HIM[0][0].sub("your", t))
+
+
+# His computer, his program and his parts. Nothing of that is in a picture, though "where is" mostly asks for something that is.
+_PARTS = r"(?:hands?|arms?|brain|computer|processor|batter(?:y|ies)|motors?|model|software|program|memory|sensors?|laser scanner|voice|microphone|speaker)"
+_SELF = re.compile(r"^(?:(?:hey|ok|okay|so|and|but|then|twisty)[ ,]+)*(?:"
+                   r"(?:where|how|what|who)(?:'s| is| are| does| do)? (?:all )?(?:this |that |the |your |these )?(?:\w+ )?(?:processing|thinking|computing|computation|brain|software|calculations?)\b"
+                   r"|(?:where|how|what|which)\b(?: \w+)?(?: is| are| does| do)? (?:this|it|you|he) (?:run|runs|running|hosted|processed|computed)\b(?! (?:to|from|into|over|away)\b)"
+                   r"|(?:is|are|does|do) (?:this|it|you|he|all this) (?:run|running|hosted|processed|computed|really )\b.*\b(?:on|in|by|at|locally|robot)\b"
+                   r"|(?:what (?:can|do|does|is|are|kind of|sort of)|which|how many|how (?:do|does)|where (?:is|are)|is|are|do|does|can) (?:\w+ )?your (?:\w+ )?" + _PARTS + r"\b(?! (?:camera|see)\b)"
+                   r")")
+
+
+def about_self(text):
+    """Whether this asks about his computer, his program or his body."""
+    return bool(_SELF.match(" ".join(as_you(text).split())))
+
+
+HOW_KNOWN = "My program tells me: facts about me are written in it, and it checks what it can. I didn't work that out by myself."
+_HOW = re.compile(r"^(?:(?:and|but|so|ok|okay|twisty)[ ,]+)*(?:how (?:do|did|can|would|could) (?:you|he|it) (?:know|find out|tell)(?: (?:that|this|it))?|how come (?:you|he|it) knows? (?:that|this)|(?:are|is) (?:you|he|it) sure(?: (?:about|of) (?:that|this|it))?|who (?:told|says) (?:you )?(?:that|so|this))[ ?.!]*$")
+
+
+def how_known(text, before):
+    """"How do you know that?" after an answer about himself that came from his program, not from the model. before: what he said last. None: another question."""
+    b = (before or "").strip()
+    return HOW_KNOWN if b and (built_in(b) or b == HOW_KNOWN or b in TOLD) and _HOW.match((text or "").strip().lower()) else None
+
+
+TOLD = collections.deque(maxlen=60)         # what he said about himself from what he had just checked
+
+
+# Words for what he is made of and how he is controlled. A question that shares one with a listed question is answered with that fact even if it
+# is worded quite differently. The small model makes things up instead, also with the facts before it: 9 of the exam's 22 questions about himself right.
+_MINE = set("arm hand battery voltage volt sensor camera speaker microphone xbox button bumper joystick estop scanner laser lidar motor brain jetson arduino esp32 wheelbase internet".split())
+_ASKS = (set(["where"]), set(["when"]), set(["who"]), set(["why"]), set(["thi", "that"]), set(["see", "look"]), set(["long"]), set(["old"]))
+
+
+def _same_kind(text, q):
+    """Whether two questions that share most words also ask for the same kind of thing: not "what do you think" and "where do you think"."""
+    a, b = words(text), words(q)
+    return not any(bool(a & k) != bool(b & k) for k in _ASKS)
+
+
+def _closest_fact(text):
+    """The fact about one of his parts that is most like this question, as similar() gives it, or []."""
+    mine = words(text)
+    if not (_YOU.search(text.lower()) and mine & _MINE or "xbox" in mine):
+        return []
+    return [b for b in similar(ABOUT, text, 3, PART)[::-1] if mine & _MINE & words(b[0]) and _same_kind(text, b[0])][:1]
 
 
 def known_answer(text):
     """His answer to a question about himself, or None."""
-    best = similar(ABOUT, text, 1, KNOWN)
+    best = [b for b in similar(ABOUT, text, 1, KNOWN) if _same_kind(text, b[0])]
+    if not best and as_you(text) != (text or "").lower():
+        text = as_you(text)
+        best = similar(ABOUT, text, 1, KNOWN)
     if not best and len((text or "").split()) > 3 and _YOU.search((text or "").lower()) and words(text) <= set(_pairs(ABOUT)[1]) | _FILL:
-        best = similar(ABOUT, text, 1, NEARLY)      # in other words, but about him, and with no word that he has no answer for
+        best = [b for b in similar(ABOUT, text, 1, NEARLY) if _same_kind(text, b[0])]      # in other words, but about him, and with no word that he has no answer for
+    best = best or _closest_fact(text)
+    if best and (frozenset(words(text)), best[0][1]) in _CACHE.get(("bad", ABOUT), ()):
+        return None                         # he was told that this is no answer to it
     return best[0][1] if best and weight_index.get_index(ABOUT) else None
 
 
 def about_question(text):
-    return bool(similar(ABOUT, text, 1, ROUTE))
+    return about_self(text) or bool(similar(ABOUT, text, 1, ROUTE))
 
 
 def _install_small_talk():
@@ -196,7 +274,10 @@ def install():
         {"type": "router_example", "source": SOURCE, "prompt": q, "norm": agent_router.normalize_route_text(q), "target_index": i, "use_vision": i.startswith("vision_"),
          "ideal_reply": json.dumps({"index": i, "use_vision": i.startswith("vision_")}), "trained": False, "updated": time.time(), "index": "router"}
         for i, qs in sorted(routes.items()) for q in qs if " ".join(sorted(words(q))) not in taken])
-    keep = [r for r in weight_index.load_examples(ABOUT, excluded=True) if r.get("source") != SOURCE]
+    had = weight_index.load_examples(ABOUT, excluded=True)
+    # What the list said before and doesn't say any more isn't true any more, also where somebody rated it Good
+    old = set(str(r.get("ideal_reply") or "").strip() for r in had if r.get("source") == SOURCE) - set(a.strip() for _, a in rows)
+    keep = [dict(r, excluded=True) if r.get("type") == "good" and str(r.get("response") or "").strip() in old else r for r in had if r.get("source") != SOURCE]
     new = [{"type": "fix_model_example", "source": SOURCE, "prompt": q, "ideal_reply": a} for qs, a in rows for q in qs]
     weight_index.rewrite_examples(ABOUT, new + keep)
     with weight_index._LOCK:

@@ -131,6 +131,20 @@ exam.run(job, soon=True)
 h = dict((p["id"], p) for p in exam.results()["parts"])["himself"]
 check("a question that he was taught leaves the exam", h["n"] == len(wrote["himself"]) - 1 and len(h["runs"]) == 3 and h["plain"] == 1 and h["right"] == 1, h["n"])
 
+# an update changes the questions
+wrote["himself"] = wrote["himself"][1:] + [["How much do you weigh now?", "pounds"]]
+exam.QUESTIONS = os.path.join(W, "asks.json")
+with open(exam.QUESTIONS, "w") as f:
+    json.dump(wrote, f)
+n = len(asked)
+exam.run(job, soon=True)
+h = dict((p["id"], p) for p in exam.results()["parts"])["himself"]
+check("other questions after an update: a new exam, and only the new one is asked without his training", h["n"] == len(wrote["himself"]) - 1 and len(h["runs"]) == 1
+      and [q for w, q in asked[n:] if w == "off"] == ["How much do you weigh now?"], (h["n"], len(h["runs"]), asked[n:]))
+n = len(asked)
+exam.run(job, soon=True)
+check("once", len(asked) == n)
+
 # pictures
 P = os.path.join(W, "pics")
 os.makedirs(P)

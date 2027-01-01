@@ -18,6 +18,7 @@ import time
 import agent_router
 import conversation_store
 import local_agent
+import lookups
 import planner
 import robot_language
 import training_sets
@@ -61,7 +62,7 @@ def _keep(i, text, reply):
             _TALKS[i]["lines"] = (_TALKS[i]["lines"] + [{"role": "user", "text": text}, {"role": "assistant", "text": reply}])[-MOST_LINES:]
 
 
-def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: (None, None), near=lambda text: None, about_view=lambda text: False, doing=lambda text: None):
+def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: (None, None), near=lambda text: None, about_view=lambda text: False, doing=lambda text: None, himself=lambda text: None):
     """data: {"message", "conversation_id"}; nothing else in it counts. not_ready(): why he can't answer now, or None. before(): the model is
     about to be asked. view(text): (what the camera that it is about recognizes, its picture), or his whole answer in words. near(text): the answer if
     it asks what is around him, from his map. about_view(text): whether it is a question for a camera anyway. doing(text): the answer if
@@ -72,7 +73,7 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: 
     i, before_this = _talk(data.get("conversation_id"))
     if is_order(text):
         return {"reply": NO_ORDERS, "conversation_id": i}
-    does = doing(text)
+    does = doing(text) or himself(text) or training_sets.how_known(text, before_this[-1]["text"] if before_this else "")
     if does:
         _keep(i, text, does)
         return {"reply": does, "conversation_id": i}
@@ -84,15 +85,21 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: 
     if around:
         _keep(i, text, around)
         return {"reply": around, "conversation_id": i}
-    why = not_ready()
-    if why:
-        return {"reply": why, "conversation_id": i}
     if not _ONE.acquire(False):             # guests don't get to fill the queue of the model
         return {"reply": BUSY, "conversation_id": i}
     try:
+        found = lookups.guest(text, facts=not agent_router.no_fact(text))       # without the model, so also while he drives
+        if found:
+            _keep(i, text, found)
+            return {"reply": found, "conversation_id": i}
+        why = not_ready()
+        if why:
+            return {"reply": why, "conversation_id": i}
         before()
         way = agent_router.keyword_route(text)
         index, see = way["index"], bool(way["use_vision"]) or about_view(text)
+        if index == "general" and training_sets.about_question(text):
+            index = training_sets.ABOUT
         if index == "vision_overlay" or see and not way["use_vision"]:       # nor do they draw on his picture
             index = "vision_scene"
         if weight_index.get_index(index) is None:
@@ -113,4 +120,4 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: 
         _ONE.release()
     reply = (reply or "").strip() or "I have no answer to that. Try asking me in another way."
     _keep(i, text, reply)
-    return {"reply": reply + (conversation_store.GUESS if jpeg else ""), "conversation_id": i}
+    return {"reply": reply + (conversation_store.GUESS if jpeg else conversation_store.UNCHECKED if index == "general" and lookups.is_fact(text) else ""), "conversation_id": i}

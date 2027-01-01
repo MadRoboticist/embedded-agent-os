@@ -29,6 +29,15 @@ T = [datetime.datetime(2026, 12, 30, 15, 5).timestamp()]
 lu._now = lambda: T[0]
 ASKED = []
 PAGES = []
+THINGS = {"moon": [("Q405", "Moon"), ("Q9", "moon")], "space needle": [("Q243", "Space Needle")], "earth": [("Q2", "Earth")], "door": [("Q36794", "door"), ("Q1", "The Door")], "blue whale": [("Q42196", "blue whale")]}
+
+
+def claim(amount, unit, rank="normal"):
+    return {"rank": rank, "mainsnak": {"snaktype": "value", "datavalue": {"value": {"amount": amount, "unit": "http://www.wikidata.org/entity/" + unit}, "type": "quantity"}}}
+
+
+SIZES = {"Q405": {"P2386": [claim("+3474.8", "Q828224")], "P2067": [claim("+7.3", "Q613726")]}, "Q243": {"P2048": [claim("+312", "Q11573"), claim("+300", "Q11573", "deprecated"), claim("+330", "Q11573", "preferred")]},
+         "Q2": {"P2120": [claim("+6371", "Q828224")]}, "Q1": {"P2049": [claim("+80", "Q174728")]}, "Q42196": {"P2067": [claim("+150000", "Q11570")], "P2043": [{"rank": "normal", "mainsnak": {"snaktype": "somevalue"}}, claim("+25", "Q11573")]}}
 
 
 def web(url, **q):
@@ -40,6 +49,10 @@ def web(url, **q):
     if "open-meteo" in url:
         return {"current": {"temperature_2m": 41.3, "apparent_temperature": 33.0, "weather_code": 3, "wind_speed_10m": 12.4},
                 "daily": {"weather_code": [3, 73], "temperature_2m_max": [45.1, 30.0], "temperature_2m_min": [28.0, 19.6], "precipitation_probability_max": [10, None]}}
+    if "wikidata" in url:
+        if q["action"] == "wbsearchentities":
+            return {"search": [{"id": i, "label": l, "match": {"type": "label", "text": l}} for i, l in THINGS.get(q["search"], [])]}
+        return {"entities": {q["ids"]: {"claims": SIZES.get(q["ids"], {})}}}
     return {"query": {"pages": dict((str(i), {"index": i, "title": t, "extract": e, "pageprops": {"disambiguation": ""} if "may refer" in e else {}}) for i, (t, e) in enumerate(PAGES))}} if PAGES else {}
 
 
@@ -116,6 +129,24 @@ private = ["who is Eric", "tell me about Eric", "who are you", "what is your nam
            "how many people are in the room", "what is the password for the router", "tell me a joke", "hello", "how are you", "drive forward", "what is on the left", "I love you", "what do you know about me", "who is there", "when is he coming back"]
 got = [(q, says(q)) for q in private if says(q)]
 check("nothing personal leaves him", len(ASKED) == n and not got, (ASKED[n:], got))
+
+PAGES = []
+all_say("sizes", [("How wide is the moon?", "The Moon is about 2,159 miles across, or 3,475 kilometers, by Wikidata."), ("what is the diameter of the moon", "The Moon is about 2,159 miles across, or 3,475 kilometers, by Wikidata."),
+                  ("how tall is the Space Needle", "The Space Needle is about 1,083 feet tall, or 330 meters, by Wikidata."), ("how big is the earth", "The Earth is about 7,918 miles across, or 12,742 kilometers, by Wikidata."),
+                  ("how long is a blue whale", "Blue whale is about 82 feet long, or 25 meters, by Wikidata."), ("how heavy is a blue whale", "Blue whale weighs about 330,693 pounds, or 150,000 kilograms, by Wikidata."),
+                  ("how wide is the door", None), ("how heavy is the moon", None), ("how deep is a zorb", None)])
+n = len(ASKED)
+check("how big he or a thing here is: nobody is asked", not [q for q in ("how wide are you", "how tall is Eric", "how wide is this box", "how long is your arm") if says(q)] and len(ASKED) == n, ASKED[n:])
+check("what is a fact about the world", lu.is_fact("how wide is the moon") and lu.is_fact("who wrote Hamlet") and not lu.is_fact("how are you") and not lu.is_fact("what is your name") and not lu.is_fact("tell me a story"))
+lu.configure({"town": "paris"})
+before = json.dumps(lu._load(), sort_keys=True)
+got = [lu.guest(q) for q in ("set a timer for 5 minutes", "remind me in 10 minutes to eat", "cancel all timers", "how much time is left on the timer")]
+check("a guest sets no timers", got == [lu.NO_TIMERS] * 4, got)
+check("nor hears where he is", lu.guest("what's the weather") == lu.guest("is it going to rain") == lu.NO_TOWN and lu.guest("you live in Wichita, Kansas") is None and json.dumps(lu._load(), sort_keys=True) == before, lu.guest("what's the weather"))
+check("but may ask the rest", lu.guest("what's the weather in Paris").startswith("In Paris") and lu.guest("what is 2 plus 2") == "That is 4." and lu.guest("what time is it").startswith("It is ") and "2,159 miles" in lu.guest("how wide is the moon"), lu.guest("what's the weather in Paris"))
+n = len(ASKED)
+check("nothing about people he knows", lu.guest("look up Eric") is None and lu.guest("who is Eric") is None and len(ASKED) == n)
+lu.configure({"town": ""})
 
 r = lu.configure({"web": False})
 n = len(ASKED)

@@ -325,13 +325,14 @@ def assistant_meta(result):
 
 
 GUESS = " (That is my guess from the picture, and I am often wrong about pictures.)"
+UNCHECKED = " (I found nothing to check that with, and I often get facts wrong.)"
 UNSEEN = " (I had no picture for that, so I didn't see it.)"
 
 
 def plain(text):
     """An answer without the remark that it is a guess, for the model and its training."""
     t = str(text or "")
-    for end in (GUESS, UNSEEN):
+    for end in (GUESS, UNCHECKED, UNSEEN):
         if t.endswith(end):
             t = t[:-len(end)]
     return t
