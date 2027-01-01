@@ -26,6 +26,7 @@ import zlib
 import numpy as np
 
 from apart import Gone
+import quick
 import stitch
 
 CELL = 0.05
@@ -42,6 +43,7 @@ FOUND, CLEARLY, MANY = 0.55, 0.1, 120       # the same for a place anywhere: sha
 PART = 0.3                          # of the way that he is moved at once, if that happens every half second
 FRESH, AT_ONCE, LESS = 24, 8, 0.6   # so many of the newest drawings aren't on the map yet; so many go onto it at once; what they count beside the older ones
 AGAIN_S = 10.0                      # between two looks over the whole map, while he believes to know his place
+LONG_S = 12.0                       # so long it may take to draw the map, or to look for him anywhere on it, on a busy TX1. Given up, it would begin anew 20 s later
 KNOWN = 800                         # cells that a map needs before he can be found on it
 SURE_S = 12.0
 CAP = 12                            # what was seen more often than that isn't surer: it must be able to go
@@ -87,7 +89,7 @@ def _draw(hit, high, raw, pose, tall):
     somebody has walked on."""
     import cv2
     p = np.frombuffer(raw, np.float32).reshape(-1, 5).astype(float)
-    if not len(p):
+    if not len(p) or quick.draw(hit, high, np.frombuffer(raw, np.float32).reshape(-1, 5), pose, tall, CELL, THROUGH, CAP):
         return
     w, eye = _put(p[:, :2], pose), _put(p[:, 3:5], pose)
     far = np.hypot(*(w - eye).T)
@@ -138,8 +140,7 @@ def here(turns, s, shape, raw, drawn, n, corner, guess, wide):
     hit, new = _unpacked(n, raw)[0], np.zeros((n, n), np.uint8)
     for q, pose in drawn:
         ij, ok = _cells(_put(np.frombuffer(q, np.float32).reshape(-1, 5)[:, :2].astype(float), pose), n, corner)
-        ij = np.unique(ij[ok], axis=0)
-        new[ij[:, 1], ij[:, 0]] += 1
+        new.ravel()[np.unique(ij[ok, 1] * n + ij[ok, 0])] += 1
     if len(p) < 40 or (hit >= 2).sum() + (new >= 2).sum() < 150:
         return tuple(guess), None, len(p), rows
     old, new = _near(hit), _near(new)
@@ -148,6 +149,10 @@ def here(turns, s, shape, raw, drawn, n, corner, guess, wide):
         if wide and step == SEARCH[0][0]:
             far = WIDE
         shifts = np.arange(-far, far + 1e-6, step)
+        got = quick.fit(score.reshape(n, n), near.reshape(n, n), CELL, MID, corner, p, at, guess, shifts, at[2] + np.radians(np.arange(-most, most + 1e-6, turn)), 0.1 if wide else 1.0)
+        if got is not None:
+            at, best = got[0], (got[2], got[0], got[1])
+            continue
         sx, sy = [q.ravel() for q in np.meshgrid(shifts, shifts)]
         c, best = at, None
         for a in np.arange(-most, most + 1e-6, turn):
@@ -177,16 +182,19 @@ def anywhere(turns, s, shape, raw):
         return None
     y0, x0 = max(0, rows[0] - 20), max(0, cols[0] - 20)
     half = half[y0:rows[-1] + 21, x0:cols[-1] + 21]
-    size = cv2.getOptimalDFTSize(max(half.shape) + 160)         # the scanner reaches 7 m: nothing wraps around into the map
-    size += size % 2
-    full, out = np.zeros((size, size), np.float32), []
+    reach = int(np.hypot(p[:, 0], p[:, 1]).max() / (2 * CELL)) + 2          # so nothing wraps around into the map
+    tall, wide = [2 * cv2.getOptimalDFTSize((k + reach + 1) // 2) for k in half.shape]
+    full, out, turned = np.zeros((tall, wide), np.float32), [], {}
     full[:half.shape[0], :half.shape[1]] = half
-    F = cv2.dft(full, flags=cv2.DFT_COMPLEX_OUTPUT)
+    F = cv2.dft(full, nonzeroRows=half.shape[0])
     for deg in range(0, 360, 3):
-        q = (_put(p, (0.0, 0.0, math.radians(deg))) / (2 * CELL)).round().astype(int)
-        k = np.zeros((size, size), np.float32)
-        np.add.at(k, (q[:, 1] % size, q[:, 0] % size), 1.0 / len(q))
-        r = cv2.idft(cv2.mulSpectrums(F, cv2.dft(k, flags=cv2.DFT_COMPLEX_OUTPUT), 0, conjB=True), flags=cv2.DFT_SCALE | cv2.DFT_REAL_OUTPUT)[:half.shape[0], :half.shape[1]]
+        if deg < 180:
+            q = (_put(p, (0.0, 0.0, math.radians(deg))) / (2 * CELL)).round().astype(int)
+            k = np.zeros((tall, wide), np.float32)
+            np.add.at(k, (q[:, 1] % tall, q[:, 0] % wide), 1.0 / len(q))
+            turned[deg] = cv2.dft(k)
+        # Turned by half a turn more, each point is on the other side of him: that is the same with its sign changed
+        r = cv2.idft(cv2.mulSpectrums(F, turned[deg % 180], 0, conjB=deg < 180), flags=cv2.DFT_SCALE, nonzeroRows=half.shape[0])[:half.shape[0], :half.shape[1]]
         m = np.unravel_index(int(r.argmax()), r.shape)
         out.append((float(r[m]), (m[1] + x0) * 2 * CELL - MID * CELL + CELL / 2, (m[0] + y0) * 2 * CELL - MID * CELL + CELL / 2, deg))
     out.sort(reverse=True)
@@ -210,7 +218,8 @@ class Walls(object):
         self._turns, self._of = [], None                # [[when, turn, turn rate, seconds, his moves added up then]]; the map that this belongs to
         self._next, self._fit, self._bad, self._laid, self._saved, self._shown = 0.0, None, 0, 0, 0.0, 0.0
         self._empty()
-        self.ms, self.count = 0.0, {"fits": 0, "new": 0, "not": 0, "found": 0, "far": 0.0}
+        self.ms, self.count = 0.0, {"fits": 0, "new": 0, "not": 0, "found": 0, "far": 0.0, "gone": 0, "moving_s": 0.0, "moving": 0}
+        self._pause, self._looked = 3.0, None
 
     def _empty(self):
         self.hit, self.high, self._good, self._changed = np.zeros((N, N), np.uint8), np.zeros((N, N), np.uint8), -99.0, False
@@ -239,7 +248,7 @@ class Walls(object):
 
     def state(self):
         """For the log."""
-        return dict(self.count, far=round(self.count["far"], 2), ms=round(self.ms), cells=self._cells, fit=None if self._fit is None else round(self._fit, 2))
+        return dict(self.count, moving_s=round(self.count["moving_s"]), far=round(self.count["far"], 2), ms=round(self.ms), cells=self._cells, fit=None if self._fit is None else round(self._fit, 2))
 
     # ---- from the scanner
 
@@ -265,7 +274,7 @@ class Walls(object):
         now, him = self._clock(), self.him
         if now < self._next or him.stitch is None:
             return
-        self._next = now + EVERY_S
+        self._next = now + EVERY_S - 0.1                # the next turn after that
         if not self._mine():
             self._open()
         with self._lock:
@@ -298,11 +307,18 @@ class Walls(object):
             raw = _packed(self.hit[b:b + 2 * ROOM, a:a + 2 * ROOM])[0]
             at, fit, many, p = self.apart.ask("walls", "here", rows, s, shape, raw, self._new, 2 * ROOM, (a, b), guess, err > 0.35 or self._bad > 2)
         except Gone:
+            self.count["gone"] += 1
             return
         self.ms = 0.9 * self.ms + 100.0 * (time.time() - begun)
         if not self._mine() or not him.placed():
             return
         self._fit, self._good = fit, now
+        if moved > 0.03:                                # how often he looks while he drives: twice a second it should be
+            if self._looked is not None and now - self._looked < 60.0:
+                self.count["moving_s"], self.count["moving"] = self.count["moving_s"] + now - self._looked, self.count["moving"] + 1
+            self._looked = now
+        else:
+            self._looked = None
         if fit is not None and fit >= FITS:
             d = at[0] - guess[0], at[1] - guess[1], stitch.turned(at[2] - guess[2])
             part = 1.0 if self._bad > 2 and fit >= AGREES else 1.0 - (1.0 - PART) ** (min(3.0, max(EVERY_S, now - self._put)) / EVERY_S)
@@ -326,8 +342,10 @@ class Walls(object):
                     (self.hit, self.high, self._cells, _), self._new = got, self._new[AT_ONCE:]
         if self._laid > 4:
             self._next = now + RESTING_S
-        if now - self._shown > 3.0 and self._changed:
+        if now - self._shown > self._pause and self._changed:
+            begun = time.time()
             self._shown, got = now, self._with(self._new)
+            self._pause = max(3.0, 8 * (time.time() - begun))           # only for the eye: knowing where he is comes first
             if got is not None and self._mine():
                 self._there = got[3]
                 him.stitch.show_walls(self.places())
@@ -337,7 +355,7 @@ class Walls(object):
     def _with(self, new):
         """[the map, how high, cells that are known, what stands] with that on it, worked out in the other program. None without it."""
         try:
-            raw, high, cells, there = self.apart.ask("walls", "lay", *(_packed(self.hit, self.high) + (new, self._sits[0].get("height", 0.45))))
+            raw, high, cells, there = self.apart.ask("walls", "lay", *(_packed(self.hit, self.high) + (new, self._sits[0].get("height", 0.45))), most_s=LONG_S)
         except Gone:
             return None
         return _unpacked(N, raw, high) + [cells, np.frombuffer(there, np.int16).reshape(-1, 3) / 100.0]
@@ -347,7 +365,7 @@ class Walls(object):
         him = self.him
         rows = [(t[1], stitch.sub(last, t[4]), t[2], t[3]) for t in turns]
         got = self._with(self._new) if self._new else [self.hit]
-        got = self.apart.ask("walls", "anywhere", rows, s, shape, _packed(got[0])[0]) if got is not None else None
+        got = self.apart.ask("walls", "anywhere", rows, s, shape, _packed(got[0])[0], most_s=LONG_S) if got is not None else None
         if got is None or not self._mine():
             return False
         at, fit, other, many = got

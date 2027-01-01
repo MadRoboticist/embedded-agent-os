@@ -35,6 +35,8 @@ def _load(name):
     lib, p, i, d = ctypes.CDLL(name), ctypes.c_void_p, ctypes.c_int, ctypes.c_double
     lib.quick_curve.argtypes, lib.quick_curve.restype = [p, p, i, p, p, i, p, p, i, ctypes.c_float, p, p], None
     lib.quick_climb.argtypes, lib.quick_climb.restype = [p, i, i, p, i, p, d, d, p], d
+    lib.quick_draw.argtypes, lib.quick_draw.restype = [p, p, i, d, p, i, p, d, d, i, p, p], None
+    lib.quick_fit.argtypes, lib.quick_fit.restype = [p, p, i, d, d, i, i, p, i, p, p, p, i, p, i, d, p, p], d
     return lib
 
 
@@ -103,3 +105,37 @@ def climb(c, part, lo, step, steady, start):
         raise ValueError("these don't belong together")
     g = lib.quick_climb(_at(c), c.shape[0], c.shape[1], _at(part), part.shape[1], _at(lo), step, steady, _at(v))
     return v, g
+
+
+_room = {}
+
+
+def draw(hit, high, rows, pose, tall, cell, through, cap):
+    """walls._draw() on both grids, where they are. False without the program."""
+    lib, n = LIB(), len(hit)
+    if lib is None:
+        return False
+    if not (hit.shape == high.shape == (n, n) and hit.dtype == high.dtype == np.uint8 and hit.flags.c_contiguous and high.flags.c_contiguous):
+        raise ValueError("these are no grids")
+    if n not in _room:
+        _room[n] = np.full((n, n), 999.0, np.float32), np.zeros((n, n), np.uint8)
+    rows, pose = np.ascontiguousarray(rows, np.float32), np.array(pose, float)
+    if not np.isfinite(rows).all() or not np.isfinite(pose).all():
+        raise ValueError("places that are none")
+    lib.quick_draw(_at(hit), _at(high), n, cell, _at(rows), len(rows), _at(pose), tall, through, cap, _at(_room[n][0]), _at(_room[n][1]))
+    return True
+
+
+def fit(score, near, cell, middle, corner, points, at, guess, shifts, turns, hold):
+    """((x, y, heading), share there, how good) of the best place, see walls.here(). None without the program."""
+    lib, n = LIB(), len(score)
+    if lib is None:
+        return None
+    score, near = [np.ascontiguousarray(q, np.float32) for q in (score, near)]
+    points, at, guess, shifts, turns = [np.ascontiguousarray(q, float) for q in (points, at, guess, shifts, turns)]
+    if score.shape != (n, n) or near.shape != (n, n) or not all(np.isfinite(q).all() for q in (points, at, guess)):
+        raise ValueError("these don't belong together")
+    idx, best = np.empty(2 * len(points) * len(shifts), np.int32), np.empty(4)
+    good = lib.quick_fit(_at(score), _at(near), n, cell, middle, corner[0], corner[1], _at(points), len(points), _at(at), _at(guess), _at(shifts), len(shifts), _at(turns),
+                         len(turns), hold, _at(idx), _at(best))
+    return tuple(best[:3].tolist()), float(best[3]), good

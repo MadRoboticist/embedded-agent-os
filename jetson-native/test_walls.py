@@ -83,7 +83,7 @@ class Him(object):
 class Here(object):
     gone = False
 
-    def ask(self, name, *args):
+    def ask(self, name, *args, **k):
         if self.gone:
             raise apart.Gone("not yet")
         return apart.JOBS[name](*args)
@@ -214,7 +214,7 @@ him.known, h = True, Here()
 w.apart, h.gone = h, True
 n = dict(w.count)
 round_(him, w, way[:20])
-check("without the other program nothing happens, and nobody waits", w.count == n)
+check("without the other program nothing happens, and nobody waits", w.count == dict(n, gone=w.count["gone"]) and w.count["gone"] > n["gone"], n, w.count)
 st.clear()
 h.gone = False
 round_(him, w, way[:1])
