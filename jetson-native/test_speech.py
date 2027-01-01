@@ -536,6 +536,39 @@ tape = speech.Tape(Stream(130))
 time.sleep(0.3)
 check("what waits too long is dropped, the oldest first, and counted", abs(tape.lost - 3.0) < 0.01 and tape.next(0.1)[0][0] == 99, tape.lost)
 
+# ---- the sound stays away for some seconds, and comes back from the same program
+def paused(first, gap_s, script="import sys, time\nn = 0\nwhile True:\n    sys.stdout.buffer.write(bytes(3200)); sys.stdout.buffer.flush()\n    n += 1\n    time.sleep(%r if n == 3 and sys.argv[1] == '1' else 0.05)"):
+    return subprocess.Popen([sys.executable, "-c", script % gap_s, "1" if first else "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+class Counts(object):
+    ear, deaf, fed, quiet_s = None, False, 0, 0.0
+    def reset(self):
+        pass
+    def feed(self, data):
+        self.fed += 1
+        return "partial", ""
+opened, old = [], (speech.open_mic, speech.Recognizer, speech.find_mic, speech.SCAN_S, speech.NO_SOUND_S, speech.os.path.isdir, speech.mics)
+counts = Counts()
+def open_paused(device):
+    opened.append(paused(not opened, 4.0))
+    return opened[-1]
+speech.open_mic, speech.Recognizer, speech.find_mic, speech.mics = open_paused, (lambda *a: counts), (lambda root="": ("plughw:1,0", "Mic")), (lambda root="": [("plughw:1,0", "Mic")])
+speech.SCAN_S, speech.NO_SOUND_S, speech.os.path.isdir = 0.3, 1.0, lambda path: True
+l = speech.Listener(lambda text, heard: None, bot, lambda: False)
+l.on, l.volume = True, None
+l.start()
+end = time.monotonic() + 8
+while time.monotonic() < end and counts.fed < 15:
+    time.sleep(0.05)
+check("the microphone sends nothing for a while: he opens it again and listens on", counts.fed >= 15 and len(opened) == 2 and opened[0].poll() is not None, (counts.fed, len(opened)))
+l.stop()
+check("and says so meanwhile", "no sound for" in speech.mic_trouble(speech.NO_SOUND))
+for p in opened:
+    p.kill() if p.poll() is None else None
+speech.open_mic, speech.Recognizer, speech.find_mic, speech.SCAN_S, speech.NO_SOUND_S, speech.os.path.isdir, speech.mics = old
+
+
 late = new(lambda text, heard: None)
 bot.moving, bot.calls, late.voice = True, [], None
 class Ear2(object):
@@ -559,7 +592,12 @@ check("a later one counts", bot.calls == ["halt", "halt"])
 ear.said, bot.moving, late._heard_to = "twisty stop", False, 20.0
 each(b"", 30.0)
 check("when nothing moves there is nothing to stop", bot.calls == ["halt", "halt"])
-ear.said = "emergency stop"
+ear.said = ""
+each(b"", 49.0)
+check("a pause of the recognizer is no trouble", late.note == "")
+each(b"", 51.0)
+check("but it says when that hangs", "hangs" in late.note and late._told_stuck, late.note)
+ear.said, late.note, late._heard_to = "emergency stop", "", 30.0
 each(b"", 31.0)
 check("emergency stop always", bot.calls[-1] == "estop")
 bot.calls = []
