@@ -149,6 +149,26 @@ bot.moving = True
 say("whiskey stop")
 check("whiskey, stop: stops too", bot.calls == ["halt"], bot.calls)
 bot.moving, bot.calls = False, []
+for t, want in (("hi twisty", "hi"), ("hello twisty", "hello"), ("good morning twisty", "good morning"), ("good afternoon twisty", "good afternoon"),
+                ("good evening twisty", "good evening"), ("good night twisty", "good night"), ("hey there twisty", "hey there"), ("oh hi twisty", "hi"),
+                ("high twisty", "hi"), ("hello good morning twisty", "hello good morning"), ("hi twisty how are you", "how are you"),
+                ("how are you twisty", "how are you"), ("thank you twisty", "thank you"), ("bye twisty", "bye"),
+                ("hi twisty turn left", "turn left"), ("hey twisty", None), ("she said hi twisty", None), ("i love twisty", None),
+                ("hi", None), ("good morning", None), ("hi whiskey", None), ("good morning misty", None), ("hi there", None)):
+    lis._attention = 0
+    check("greeting: %r" % t, say(t) == want, lis.status())
+for text, com, want in (("hi whiskey", "[unk] twisty", "hi"), ("good morning was he", "[unk] twisty", "good morning"), ("hi was he", "[unk] twisty", "hi"),
+                        ("we like was he", "[unk] twisty", None), ("good morning everybody", "[unk]", None)):
+    lis._attention = 0
+    check("greeting, his name by the second pass: %r" % text, say(text, com) == want, lis.status())
+lis._attention = 0
+check("what he is to do may follow the greeting", say("hi twisty") == "hi" and say("turn left") == "turn left" and say("turn left") is None)
+bot.moving = True
+say("hi twisty")
+check("a greeting doesn't stop him", bot.calls == [], bot.calls)
+say("hi twisty stop")
+check("hi twisty, stop: stops", bot.calls == ["halt"], bot.calls)
+bot.moving, bot.calls = False, []
 check("name first, then the command", say("twisty") is None and say("turn left") == "turn left" and say("turn left") is None)
 say("twisty")
 lis._attention = time.monotonic() - 1
