@@ -262,9 +262,9 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 **When training waits.** He always goes on after the last finished step, also after a restart.
 
 - *Pause all training* holds everything until *Resume training*: what runs, the queue and what he does with nothing queued. It survives a restart and leaves the *Idle learning* switch as it is.
-- While you use him (messages, commands, music, driving from the page, "follow me") and until 90 seconds after (`TRAIN_AFTER_USE`). *Go on now* ends that wait. So do *Fix* and *Learn*, which ask for training.
+- While you use him (messages, commands, music, driving from the page, the Xbox or the joystick, "follow me") and until 90 seconds after (`TRAIN_AFTER_USE`). *Go on now* ends that wait. So do *Fix* and *Learn*, which ask for training.
 - While he moves by himself, and in chat mode.
-- The Xbox and the joystick don't stop it, because the Mega does that driving. The recording of the drive comes first: the trainer gets only what is left of the processor, and waits if fewer than 3.75 new pictures a second are recorded.
+- Driving with the Xbox or the joystick stops it too, since the log of 2027-01-01: training ran during an Xbox drive and the TX1 answered late. It goes on 90 seconds after the last push, as after driving from the page. The object detector and the cameras go on meanwhile. The recording of the drive comes first as well: the trainer gets only what is left of the processor, and waits if fewer than 3.75 new pictures a second are recorded.
 
 **With nothing queued** the router comes first and then every other time, as long as it has something to learn, because every question depends on it. In between the others take turns, also across restarts. *Idle learning: Off* on the Training tab stops all of them, and the exam.
 

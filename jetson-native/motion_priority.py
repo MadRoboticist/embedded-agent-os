@@ -2,7 +2,8 @@
 """
 Gives the TX1 to motion while the agent moves the robot by itself.
 
-People driving with the Xbox, the built-in joystick or the web controls do not trigger this.
+People driving with the Xbox, the built-in joystick or the web controls do not make him hold motion, but training
+stands back for them too: see by_hand below.
 
 From the moment a motion is asked for until HOLD_S after the last movement:
   - running trainer processes save their progress and exit, which frees their CPU, GPU and
@@ -14,8 +15,9 @@ llama-server keeps running because it plans motion. The camera stream keeps runn
 While somebody talks with him in chat mode, training stands back in the same way, so that he answers quickly. The object
 detector goes on then: he may be asked what he sees.
 
-Training also waits while a person uses him: from a message, a command, music, or a drive from the page until USE_S
-after the last one. Looking at the page is no use, and the joystick and the Xbox need no TX1. Everything else goes on then. A drive
+Training also waits while a person uses him: from a message, a command, music, or a drive from the page, the joystick or
+the Xbox until USE_S after the last one. Looking at the page is no use. Everything else goes on then, and so does the object
+detector, so that he keeps up with what his sensors see. A drive
 that is recorded comes before training too, see Recorder._make_room() in drive_recorder.py.
 
 ROBOT_TRAIN_HOLD sets HOLD_S (seconds, default 15), TRAIN_AFTER_USE sets USE_S (default 90).
@@ -138,7 +140,7 @@ def _watch(is_moving, by_hand):
 
 
 def start(is_moving, by_hand=lambda: False):
-    """Both are polled 10 times a second. by_hand: whether a person drives him from the page."""
+    """Both are polled 10 times a second. by_hand: whether a person drives him, from the page, the joystick or the Xbox."""
     if _THREAD[0] is None:
         _QUIT.clear()
         t = threading.Thread(target=_watch, args=(is_moving, by_hand), name="motion-priority")

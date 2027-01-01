@@ -1066,6 +1066,10 @@ class RobotService(object):
     def _pushed(now):
         return max(abs(now["x"]), abs(now["y"])) > 10 or max(abs(now["left"]), abs(now["right"])) > 0.16
 
+    def driven_by_person(self):
+        """Whether a person drives him now, from the page, the joystick or the Xbox. Training stands back for all of them."""
+        return bool(self.driven_by_page() or self.others_moving())
+
     def others_moving(self):
         """"joy" or "xbox" if that moves the wheels or arms now, else None."""
         now = self.human_control()
@@ -1148,7 +1152,7 @@ def start():
         return None
     if SERVICE is None:
         SERVICE = RobotService().start()
-        motion_priority.start(SERVICE.agent_moving, SERVICE.driven_by_page)
+        motion_priority.start(SERVICE.agent_moving, SERVICE.driven_by_person)
     return SERVICE
 
 
