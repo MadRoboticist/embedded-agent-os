@@ -234,6 +234,7 @@ class Watched(object):
     """His map for people who look at it in the app. They may be many, so nothing is worked out for them: they get what is there
     already. The state is made anew at most twice a second, however many ask, and a layer is asked for only when its number is new."""
     STATE_S = 0.5
+    SIZES = ("height", "length", "width", "axle", "wheel", "back_camera", "back_off", "back_side", "tow_out", "tow_up")      # what his model in the app is drawn by
 
     def __init__(self):
         self._lock, self._state, self._stands = threading.Lock(), (-1e6, None), (None, b"")
@@ -244,8 +245,7 @@ class Watched(object):
                 self._state = time.monotonic(), self._now()
             return self._state[1]
 
-    @staticmethod
-    def _now():
+    def _now(self):
         w, d = awareness.MAP, drive_to.DRIVE
         st = w.stitch if w is not None else None
         if st is None:
@@ -258,7 +258,8 @@ class Watched(object):
         pic, made, size = st.drawn(), relief.RELIEF, simulator.sizes()
         mine = made.key is st.key           # not made.state(): that has him work on it
         return {"on": True, "id": i, "name": maps.info(i).get("name") or "", "x": r(x), "y": r(y), "heading": r(h), "sure": w.trusted(), "things": things, "walls": walls,
-                "way": d.show()["way"] if d is not None and d.state == "going" else [], "size": dict((k, r(size[k])) for k in ("width", "height", "back", "axle")),
+                "way": d.show()["way"] if d is not None and d.state == "going" else [], "size": dict(((k, r(size[k])) for k in self.SIZES), tow=bool(size["tow"])),
+                "arms": dict((k, r(v)) for k, v in robot_service.SERVICE.arms_at.items()) if robot_service.SERVICE is not None else None,
                 "floor": dict(pic[2], v=pic[0]) if pic else None, "stands": w.solid.version,
                 "shape": made.versions.get("whole") if mine else None, "fresh": made.versions.get("fresh") if mine else None}
 
