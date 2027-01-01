@@ -313,6 +313,8 @@ if __name__ == "__main__":
         check("an old one can't steer", not svc.steer(tok, 1.0, 0.0))
 
     if part in ("", "care"):
+        svc.resume()
+        afresh()                # from where he ended before, the last spot of this part lies right at a box, and he rightly stops before it
         WORLD.stuck = True
         ask(do="plan", x=0.0, y=1.2)
         ask(do="go")
