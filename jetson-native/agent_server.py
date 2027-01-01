@@ -505,6 +505,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"wake": lis.wake if lis else speech.WAKE, "mic": lis.mic if lis else None, "take": robot_language.TAKE[0], "help": robot_language.HELP,
                         "custom": [{"say": k, "do": v} for k, v in sorted(robot_language.CUSTOM.items())]})
             return
+        if path == "/api/ears/line":
+            if stick_line.wanted(self):
+                listen_in.line(self)
+            else:
+                self._json({"ok": False, "error": "This is the line of his microphone."}, 400)
+            return
         if path == "/api/ears":
             self._ears()
             return

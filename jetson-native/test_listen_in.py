@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -84,7 +85,29 @@ def broken(data, at):
 speech.TAPS.append(broken)
 tape = speech.Tape(io.BytesIO(b"".join(bits)), lambda d, at: seen.append(d))
 kept = [tape.next(2.0)[0] for _ in bits]
+end = time.time() + 2
+while len(seen) < len(bits) and time.time() < end:
+    time.sleep(0.01)
 check("his hearing gets every bit, even if a listener fails", kept == bits and seen == bits)
+del speech.TAPS[:]
+
+# The recognizer for "stop" is slow on a busy TX1: the sound must not wait for it
+came, slow = [], []
+r, w = os.pipe()
+speech.TAPS.append(lambda d, at: came.append(time.monotonic()))
+tape = speech.Tape(os.fdopen(r, "rb"), lambda d, at: (time.sleep(0.15), slow.append(d)))
+late = []
+for b in bits:
+    os.write(w, b)
+    t0 = time.monotonic()
+    tape.next(2.0)
+    late.append(time.monotonic() - t0)
+check("a slow recognizer for stop words holds up neither his hearing nor who listens in", max(late) < 0.1 and len(came) == len(bits) and len(slow) < 6, late)
+os.close(w)
+end = time.time() + 5
+while len(slow) < len(bits) and time.time() < end:
+    time.sleep(0.05)
+check("and it still gets all that it can keep up with", len(slow) == len(bits), len(slow))
 del speech.TAPS[:]
 
 
@@ -133,6 +156,44 @@ threading.Thread(target=feed, args=(bits, 0.05), daemon=True).start()
 got = ask(door, "/api/ears?after=", visit)
 check("whoever is signed in hears him through the door", got[0] == 200 and "octet-stream" in got[1] and got[2].isdigit() and len(got[3]) >= 6400, got[:3])
 gate.stop()
+
+# The line of its own at home
+def line(origin):
+    c = socket.create_connection(server.server_address, 5)
+    c.sendall(("GET /api/ears/line HTTP/1.1\r\nHost: robot:8888\r\nOrigin: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+               "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n" % origin).encode("ascii"))
+    f = c.makefile("rb")
+    first = f.readline()
+    while f.readline() not in (b"\r\n", b""):
+        pass
+    return c, f, first
+
+
+def piece(f):
+    head = bytearray(f.read(2))
+    size = head[1] if head[1] < 126 else int.from_bytes(f.read(2), "big")
+    return head[0] & 15, f.read(size)
+
+
+check("another web page gets no line", b"403" in line("http://elsewhere")[2])
+Lis.on, Lis.state = True, "listening"
+c, f, first = line("http://robot:8888")
+check("his own page gets one", b"101" in first, first)
+threading.Thread(target=feed, args=(bits, 0.05), daemon=True).start()
+began, got = time.monotonic(), []
+while sum(len(g) for g in got) < 1600 * 10 and time.monotonic() - began < 5:
+    kind, data = piece(f)
+    if kind == 2:
+        got.append(data)
+check("the sound comes at once, bit by bit", len(got) >= 8 and time.monotonic() - began < 2, [len(g) for g in got])
+time.sleep(0.5)
+Lis.on = False
+kind = 2
+while kind == 2:
+    kind, data = piece(f)
+check("the line says why there is no sound", "is off" in json.loads(data.decode("utf-8"))["error"])
+c.close()
+f.close()
 
 print("%d passed, %d failed" % (good, bad))
 os._exit(1 if bad else 0)

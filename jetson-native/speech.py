@@ -59,6 +59,7 @@ import numpy as np
 import chat_turns
 import hearing
 import not_yet
+import performance
 import rest
 import robot_language
 import training_sets
@@ -80,6 +81,8 @@ SAME_SOUND = 0.2        # one or two words that differ less than this from his o
 NEAR_S = 10.0           # the log tells how long after his own words a sentence came, up to this
 TIDY_S = 30.0
 LATE_S = 0.6                    # so far behind, a stop is not left to the recognizer
+GAP_S = 0.3                     # between two bits of sound from the microphone. Longer gaps are counted in performance.log
+EACH_S = 2.0                    # of sound that waits for the stop words
 KEEP_S = 10.0                   # of sound that waits for the recognizer. What is older is dropped
 EARLY_S, EAR_EARLY_S = 0.1, 0.2 # see Recognizer._cut_name(), for Vosk and for the better ear
 SILENT_S = 15.0
@@ -231,16 +234,32 @@ def last_words(proc):
 
 class Tape(object):
     """Reads the microphone in a thread of its own, so that no sound is lost while the recognizer thinks.
-    each(data, at) is called for every bit at once, in that thread."""
+    each(data, at) is called for every bit as soon as possible, in another thread: it is a recognizer, too, and when the TX1 is busy it takes longer than
+    the sound lasts. While it ran in the thread that reads, the sound came late for everybody then, and after 2 s some of it was lost."""
 
     def __init__(self, stream, each=None):
         self._stream, self._each = stream, each
         self._bits, self._new = collections.deque(), threading.Condition()
         self._end = False
         self.lost = 0.0                 # seconds of sound that were dropped
-        t = threading.Thread(target=self._read, name="microphone")
-        t.daemon = True
-        t.start()
+        self._due = collections.deque(maxlen=int(EACH_S * 10))
+        self._some = threading.Event()
+        for target, name in ((self._read, "microphone"),) + (((self._tell, "stop-words"),) if each is not None else ()):
+            t = threading.Thread(target=target, name=name)
+            t.daemon = True
+            t.start()
+
+    def _tell(self):
+        while True:
+            self._some.wait()
+            self._some.clear()
+            while self._due:
+                try:
+                    self._each(*self._due.popleft())
+                except Exception as e:
+                    print("[speech] stop words: %s" % e)
+            if self._end and not self._due:
+                return
 
     def _read(self):
         while not self._end:
@@ -249,16 +268,16 @@ class Tape(object):
             except (OSError, IOError, ValueError):
                 data = b""
             at = time.monotonic()
+            if len(data) == CHUNK:
+                performance.beat("microphone", GAP_S)
             for tap in TAPS[:] if len(data) == CHUNK else ():
                 try:
                     tap(data, at)
                 except Exception as e:          # his hearing goes on without it
                     print("[speech] a listener failed: %r" % e)
             if len(data) == CHUNK and self._each is not None:
-                try:
-                    self._each(data, at)
-                except Exception as e:
-                    print("[speech] stop words: %s" % e)
+                self._due.append((data, at))
+                self._some.set()
             with self._new:
                 if len(data) < CHUNK:
                     self._end = True
@@ -268,6 +287,8 @@ class Tape(object):
                         self._bits.popleft()
                         self.lost += 0.1
                 self._new.notify()
+        performance.pause("microphone")
+        self._some.set()
 
     def next(self, wait_s=5.0):
         """(sound, when it was recorded), or None at the end."""
@@ -279,6 +300,8 @@ class Tape(object):
 
     def close(self):
         self._end = True
+        self._due.clear()
+        self._some.set()
 
 
 def load_vosk():
@@ -438,7 +461,7 @@ class Recognizer(object):
             k.Reset()
 
     def beside(self, data):
-        """Like stop_words(), for the thread of the microphone."""
+        """Like stop_words(), for a thread of its own."""
         return self.stop_words(data, k=self._beside)
 
     def stop_words(self, data, begin=False, k=None):
@@ -776,7 +799,7 @@ class Listener(object):
             print("[speech] %s the recognizer hangs for %.0f s:\n%s" % (time.strftime("%H:%M:%S"), at - self._heard_to, "".join(traceback.format_stack(frame)) if frame else "its thread is gone"))
 
     def _beside(self, recognizer):
-        """What the microphone's thread does with each bit of sound: hear a stop at once, however late the recognizer is."""
+        """What is done with each bit of sound, in a thread of its own: hear a stop at once, however late the recognizer is."""
         hear = getattr(recognizer, "beside", None)
         if hear is None or not self._robot:
             return None

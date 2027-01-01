@@ -59,18 +59,25 @@ def frame(data, kind=1):
     return bytes(bytearray([128 | kind])) + (bytes(bytearray([len(data)])) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data
 
 
-def serve(handler, do):
-    """Keeps the line until it ends. do(what, message) carries out one command and returns its answer."""
+def opened(handler):
+    """Opens the line if his own page asks for it. Also for the sound of his microphone, see listen_in.py."""
     handler.close_connection = True
     key = handler.headers.get("Sec-WebSocket-Key")
     if not key or not _own_page(handler.headers):
         handler._json({"ok": False, "error": "This line is for his own page."}, 403)
-        return
-    sock, held = handler.connection, set()
+        return False
     accept = base64.b64encode(hashlib.sha1((key + MAGIC).encode("ascii", "replace")).digest()).decode("ascii")
+    handler.wfile.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" % accept).encode("ascii"))
+    handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return True
+
+
+def serve(handler, do):
+    """Keeps the line until it ends. do(what, message) carries out one command and returns its answer."""
+    sock, held = handler.connection, set()
     try:
-        handler.wfile.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" % accept).encode("ascii"))
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if not opened(handler):
+            return
         sock.settimeout(SILENT_S)
         while True:
             got = read(handler.rfile)

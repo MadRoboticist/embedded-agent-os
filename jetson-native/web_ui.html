@@ -891,7 +891,8 @@ body.help-open .wrap { display: none; }
       <div id="speechRow" style="display:none">
         <div class="setrow"><label for="speechOn">Listen</label><input type="checkbox" id="speechOn" onchange="speechSet({on: this.checked})"></div>
         <div class="setrow" id="speechMicRow" style="display:none"><label for="speechMic">Listens with <button type="button" class="q" aria-label="What is this?" data-h="Talk to him and watch the bar and the words below to compare them. A chosen one that is unplugged is replaced by another until it is back">?</button></label><select id="speechMic" onchange="this.blur(); speechSet({mic: this.value})"></select></div>
-        <div class="setrow"><label for="earLoud">Hear what he hears <button type="button" class="q" aria-label="What is this?" data-h="Plays live what his microphone picks up, on this phone or PC, about a second late. The speaker sign at the bottom left of the picture does the same. The slider is how loud. In the same room use headphones, or he hears himself through you and it can howl. An iPhone must not be on silent. Nothing is recorded. Whoever can open this page can listen">?</button></label><input type="range" id="earLoud" min="1" max="20" value="5" style="width:90px;" aria-label="How loud" oninput="earLoudSet(this.value)"><button class="mini" id="earSet" onclick="earSwitch()">Listen in</button></div>
+        <div class="setrow"><label for="earLoud">Hear what he hears <button type="button" class="q" aria-label="What is this?" data-h="Plays live what his microphone picks up, on this phone or PC, about half a second late, or more when the connection falters. The speaker sign at the bottom left of the picture does the same. The slider is how loud. In the same room use headphones, or he hears himself through you and it can howl. An iPhone must not be on silent. Nothing is recorded. Whoever can open this page can listen">?</button></label><input type="range" id="earLoud" min="1" max="20" value="5" style="width:90px;" aria-label="How loud" oninput="earLoudSet(this.value)"><button class="mini" id="earSet" onclick="earSwitch()">Listen in</button></div>
+        <div class="small" id="earNote"></div>
         <div class="setrow"><label for="speechWake">Wake word <button type="button" class="q" aria-label="What is this?" data-h="What he answers to">?</button></label><input id="speechWake" maxlength="30" autocomplete="off" onchange="speechSet({wake: this.value})"></div>
         <div class="setrow"><label for="speechTake">Control phrase <button type="button" class="q" aria-label="What is this?" data-h="Say it after the wake word to give him control of the base">?</button></label><input id="speechTake" maxlength="30" autocomplete="off" onchange="speechSet({take: this.value})"></div>
         <div class="setrow"><label for="speechChat">Chat mode <button type="button" class="q" aria-label="What is this?" data-h="Talk to him without the wake word. Driving, arms, switching off and learning still need it. Ends after 5 quiet minutes">?</button></label><input type="checkbox" id="speechChat" onchange="speechSet({chat: this.checked})"></div>
@@ -1054,6 +1055,8 @@ body.help-open .wrap { display: none; }
 <div id="driveRows"></div>
 <button class="mini" id="memLook" onclick="memLoad()">Look</button>
       <div class="small" id="memSum">Shows which programs take up memory and which of them he doesn't need.</div>
+      <div class="subhead">Switch off</div>
+      <div class="small">A tick switches a program off, to save memory. Without a tick it may run. A change takes a restart of the TX1.</div>
       <div id="memItems"></div>
       <div class="row" id="memDo" style="display:none; margin:8px 0; flex-wrap:wrap;"><button class="mini" id="memBtn" onclick="memApply()">Apply and restart TX1</button><span class="small">Ticked programs are off from then on. Untick one to get it back.</span></div>
       <div id="memRest"></div>
@@ -2642,7 +2645,10 @@ function memLoad() {
       tick.type = 'checkbox'; tick.value = i.id; tick.style.cssText = 'flex:none; width:18px; height:18px; margin:2px 0 0;';
       tick.checked = i.want || i.off; tick.disabled = !!i.blocked && !i.off && !i.want;
       tick.onchange = memChanged;
-      head.innerText = i.name + ': ' + (i.off && !i.kb ? 'off' + (i.was ? ', used ' + memSize(i.was) : '') : memSize(i.kb)) + (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
+      var runs = i.kb >= 1024;             // what is left of the desktop can be a helper of less than that
+      head.innerText = i.name + ': ' + (i.off ? runs ? 'switched off, but still running, ' + memSize(i.kb) : 'off now' + (i.was ? ', saves ' + memSize(i.was) : '') : runs ? 'running, ' + memSize(i.kb) : 'not running now') +
+        (i.want && !i.off ? ', goes off at the next TX1 restart' : i.off && !i.want ? ', comes back at the next TX1 restart' : i.suggest && !i.off ? ', not needed' : '');
+      tick.title = 'Ticked: switched off';
       small.className = 'small';
       small.innerText = i.what + ' Without it: ' + i.loses + (i.programs.length ? ' Programs: ' + i.programs.join(', ') + '.' : '') + (i.blocked && !i.off ? ' Can\'t be switched off now: ' + i.blocked : '');
       text.style.cssText = 'min-width:0; overflow-wrap:anywhere;';
@@ -5928,7 +5934,12 @@ function earShow(say) {
   document.getElementById('earSet').innerText = ear ? 'Stop listening' : 'Listen in';
 }
 function earSwitch() {
-  if (ear) { var old = ear; ear = null; old.quit.abort(); old.ctx.close(); earShow(); return; }
+  if (ear) {
+    var old = ear;
+    ear = null; old.quit.abort(); clearInterval(old.watch);
+    if (old.line) { old.line.onmessage = old.line.onclose = null; old.line.close(); }
+    old.ctx.close(); earShow(); earNote(); return;
+  }
   var Ctx = window.AudioContext || window.webkitAudioContext, ctx;
   if (!Ctx) { alert('This browser can\u2019t play it.'); return; }
   try { ctx = new Ctx({sampleRate: EAR_HZ}); } catch (e) { ctx = new Ctx(); }
@@ -5937,12 +5948,42 @@ function earSwitch() {
   gain.gain.value = +document.getElementById('earLoud').value;
   limit.threshold.value = -12; limit.knee.value = 6; limit.ratio.value = 20; limit.attack.value = 0.003; limit.release.value = 0.2;
   gain.connect(limit); limit.connect(ctx.destination);
-  ear = {ctx: ctx, gain: gain, next: 0, lead: 0.2, after: '', quit: new AbortController()};
+  // lead: seconds of sound kept in hand against gaps. It grows when it ran dry, and slowly shrinks again. usual: what really is in hand.
+  // slack: so much more may be in hand before the oldest is left out
+  ear = {ctx: ctx, gain: gain, next: 0, lead: camFar ? 0.7 : 0.35, usual: 0, slack: camFar ? 1.2 : 0.5, held: null, last: 0, gaps: 0, after: '', quit: new AbortController(), line: null, heard: Date.now()};
   ctx.resume();
   earShow('Connecting...');
-  earMore(ear);
+  if (camFar || !window.WebSocket) earAsk(ear); else earLine(ear);
+  ear.watch = setInterval(earNote, 1000);
 }
-function earMore(me) {
+function earNote() {
+  var n = document.getElementById('earNote');
+  n.innerText = ear && ear.next ? 'About ' + (ear.usual + 0.3).toFixed(1) + ' s late, ' + ear.gaps + (ear.gaps === 1 ? ' gap' : ' gaps') + ' so far' : '';
+}
+// At home: a line of its own, beside the few connections that the cameras and the other requests share.
+function earLine(me) {
+  var ws, over = false;
+  function lost() {
+    if (over) return;
+    over = true; clearInterval(dead); ws.onmessage = ws.onclose = null; me.line = null;
+    try { ws.close(); } catch (e) {}
+    if (ear !== me) return;
+    if (!me.lined) { earAsk(me); return; }      // it can't be had here: then with requests
+    earShow('No answer from him. Trying again.');
+    setTimeout(function() { if (ear === me) earLine(me); }, 1000);
+  }
+  try { ws = new WebSocket(location.protocol.replace('http', 'ws') + '//' + location.host + '/api/ears/line'); } catch (e) { earAsk(me); return; }
+  me.line = ws; me.heard = Date.now(); ws.binaryType = 'arraybuffer';
+  var dead = setInterval(function() { if (ear !== me) clearInterval(dead); else if (agentStopped) earSwitch(); else if (Date.now() - me.heard > 4000) lost(); }, 500);
+  ws.onclose = lost;
+  ws.onmessage = function(e) {
+    if (ear !== me) return;
+    me.lined = true; me.heard = Date.now();
+    if (typeof e.data === 'string') { try { earShow(JSON.parse(e.data).error); } catch (x) {} return; }
+    earPlay(me, new Uint8Array(e.data));
+  };
+}
+function earAsk(me) {
   if (ear !== me) return;
   if (agentStopped) { earSwitch(); return; }
   var late = setTimeout(function() { if (ear === me) earShow('No answer from him. Trying again.'); }, 5000);
@@ -5955,14 +5996,13 @@ function earMore(me) {
       if (ear !== me) return;
       me.after = r.headers.get('X-Next');
       earPlay(me, new Uint8Array(a));
-      earShow(me.ctx.state === 'running' ? '' : 'Tap the speaker sign twice to hear him.');
-      earMore(me);
+      earAsk(me);
     });
   }).catch(function(e) {
     if (ear !== me) return;
     if (e.after != null) me.after = e.after;
     earShow(e.say || 'No answer from him. Trying again.');
-    setTimeout(function() { earMore(me); }, 1000);
+    setTimeout(function() { earAsk(me); }, 1000);
   }).then(function() { clearTimeout(late); });
 }
 function earPlay(me, mu) {
@@ -5970,17 +6010,51 @@ function earPlay(me, mu) {
     earMu = new Float32Array(256);
     for (var i = 0; i < 256; i++) { var v = ~i & 255, x = (((v & 15) << 3) + 132 << (v >> 4 & 7)) - 132; earMu[i] = (v & 128 ? -x : x) / 32768; }
   }
-  if (mu.length > EAR_HZ * 1.5) mu = mu.subarray(mu.length - EAR_HZ);      // the connection was held up: what is old is left out
-  var now = me.ctx.currentTime, ahead = me.next - now;
-  if (ahead > 1.5) return;
-  if (ahead < 0) {              // it ran dry: keep more in hand
-    if (me.next) me.lead = Math.min(1, me.lead + 0.1);
-    me.next = now + me.lead;
+  earShow(me.ctx.state === 'running' ? '' : 'Tap the speaker sign twice to hear him.');
+  if (me.ctx.state !== 'running') return;         // nothing is kept for later: it would come late
+  var ahead = me.next - me.ctx.currentTime, d = mu.length / EAR_HZ;
+  if (me.held) { me.held.push(mu); return; }
+  if (ahead < 0) {              // it ran dry. What was held up comes in a bunch: wait a moment for all of it, then go on with the newest
+    me.held = [mu];
+    setTimeout(function() { if (ear === me) earResume(me); }, 40);
+    return;
   }
-  var buf = me.ctx.createBuffer(1, mu.length, EAR_HZ), out = buf.getChannelData(0), src = me.ctx.createBufferSource();
-  for (var k = 0; k < mu.length; k++) out[k] = earMu[mu[k]];
+  me.lead = Math.max(camFar ? 0.4 : 0.25, me.lead - 0.003 * d);
+  // Too much in hand: the oldest of what comes is left out, while what is in hand plays on, until it is live again
+  if (ahead > me.lead + me.slack) me.skip = true;
+  if (me.skip) {
+    var cut = Math.min(mu.length, Math.round((ahead - me.lead) * EAR_HZ));
+    if (cut > 0) { mu = mu.subarray(cut); ahead = Math.min(ahead, me.lead); }
+    if (!mu.length) return;
+    me.skip = false; me.usual = ahead;
+  }
+  me.usual += (ahead - me.usual) * 0.1;
+  earPut(me, mu);
+}
+function earResume(me) {
+  var size = 0, all, at = 0;
+  me.held.forEach(function(m) { size += m.length; });
+  all = new Uint8Array(size);
+  me.held.forEach(function(m) { all.set(m, at); at += m.length; });
+  me.held = null;
+  if (me.next) { me.gaps++; me.lead = Math.min(camFar ? 2 : 1, me.lead + 0.15); }
+  var most = Math.round((me.lead + me.slack / 2) * EAR_HZ);
+  if (size > most) all = all.subarray(size - most);
+  me.next = me.ctx.currentTime + Math.max(0.03, me.lead - all.length / EAR_HZ);
+  me.usual = me.lead; me.skip = false;
+  earPut(me, all);
+}
+function earPut(me, mu) {
+  // A little is made up by playing slightly faster or slower. Nobody hears that, and his clock and the phone's never run quite alike
+  var speed = 1 + Math.max(-0.02, Math.min(0.05, (me.usual - me.lead) * 0.15)), n = Math.round(mu.length / speed);
+  var buf = me.ctx.createBuffer(1, n, EAR_HZ), out = buf.getChannelData(0), src = me.ctx.createBufferSource();
+  for (var k = 0; k < n; k++) {
+    var at = (k + 1) * mu.length / n - 1, lo = Math.floor(at), part = at - lo, a = lo < 0 ? me.last : earMu[mu[lo]];
+    out[k] = part ? a + (earMu[mu[lo + 1]] - a) * part : a;
+  }
+  me.last = earMu[mu[mu.length - 1]];
   src.buffer = buf; src.connect(me.gain); src.start(me.next);
-  me.next += mu.length / EAR_HZ;
+  me.next += n / EAR_HZ;
 }
 // The log of what he heard, see voice_log.py
 var heard = null, heardSig = '';
