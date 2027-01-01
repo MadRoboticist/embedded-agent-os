@@ -577,7 +577,7 @@ body.help-open .wrap { display: none; }
       <span id="viewExpectWhy"></span>
       <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">Cameras</button></div>
       <div id="simEyes"></div>
-      <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="mapPost({action: 'go', do: 'stop'})">Stop</button></div>
+      <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="if (mapWayFailed) { mapWayClosed = mapWayFailed; mapWayFailed = ''; document.getElementById('mapWay').style.display = 'none'; } else mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
     <div id="viewFloor"><img id="camFloor" alt="Floor camera"><span>Floor camera</span></div>
     <select id="viewExpect" onchange="viewBesideSet(this.value)" style="display:none;" aria-label="What is shown beside this camera" title="What is shown beside this camera: what it should see by his map, the floor camera, or the map"></select>
@@ -6686,8 +6686,10 @@ function simLaserCubes(st, dots) {
   for (key in now) simCube(m, +key.split(',')[0], +key.split(',')[1], +key.split(',')[2], SIM_CUBE, [1, 0.25, 0.2]);
   return m.v;
 }
+var mapWayClosed = '', mapWayFailed = '';
 function mapTravel(go) {
-  var on = go && go.state;
+  var failed = !!(go && !go.state && go.failed && go.note && go.note !== mapWayClosed);      // no way: the reason stays on the map until he closes it or taps again
+  var on = (go && go.state) || failed;
   if (on) mapSaidGo = 'going';
   else if (mapSaidGo) { mapSaidGo = ''; if (go && go.note) mapSay(go.note); }
   if (mapSaidAt && Date.now() - mapSaidAt > 300000) mapSay('');
@@ -6698,7 +6700,8 @@ function mapTravel(go) {
   mapWent = '';
   document.getElementById('mapWayNote').innerText = go.note;
   document.getElementById('mapWayGo').style.display = go.state === 'ready' ? '' : 'none';
-  document.getElementById('mapWayStop').innerText = go.state === 'ready' ? 'Cancel' : 'Stop';
+  document.getElementById('mapWayStop').innerText = failed ? 'Close' : go.state === 'ready' || go.state === 'looking' ? 'Cancel' : 'Stop';
+  mapWayFailed = failed ? go.note : '';
 }
 function mapTitle(m) { return m.name || 'No name yet'; }
 function mapCount(m) { return m.views + (m.views === 1 ? ' view, ' : ' views, ') + m.things + (m.things === 1 ? ' thing' : ' things'); }
