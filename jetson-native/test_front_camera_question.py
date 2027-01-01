@@ -62,7 +62,7 @@ for built in (False, True):
     for text in ("what color is an apple", "what does the front camera see"):
         ask = urllib.request.Request(page + "/api/chat", json.dumps({"message": text}).encode(), {"Content-Type": "application/json"})
         got = json.loads(urllib.request.urlopen(ask, timeout=60).read().decode())
-        ok = got.get("reply") == "Red."
+        ok = got.get("reply") == ("Red." if "apple" in text else "I get a picture from my front camera, but I can't name what is in it right now.")      # not what the model makes up
         bad += not ok
         print("PASS" if ok else "FAIL", "%r, detector %s" % (text, "there" if built else "missing"), "" if ok else got)
 sys.stdout.flush()

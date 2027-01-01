@@ -128,6 +128,42 @@ if __name__ == "__main__":
     check("the photos are on one sheet", img.shape[1] == relief.SHEET and img.shape[0] in (256, 512, 1024, 2048) and img.max() > 100, img.shape)
     check("it can be stopped", relief.build(st, lambda: True) is None)
 
+    # One wall around the open floor, not a sheet for each photo
+    def parts(got):
+        n, m = struct.unpack("<II", got["mesh"][:8])
+        c = np.frombuffer(got["mesh"], "<i2", n * 5, 8).reshape(-1, 5)[:, :3]
+        f = np.frombuffer(got["mesh"], "<u4", m * 3, 8 + (n * 10 + 3) // 4 * 4).reshape(-1, 3)
+        _, same = np.unique(c, axis=0, return_inverse=True)
+        up = np.arange(same.max() + 1)
+        for a, b in np.concatenate([same[f][:, [0, 1]], same[f][:, [1, 2]]]):
+            while up[a] != a:
+                a = up[a]
+            while up[b] != b:
+                b = up[b]
+            up[max(a, b)] = min(a, b)
+        for k in range(len(up)):
+            up[k] = up[up[k]]
+        size = np.bincount(up[same[f[:, 0]]])
+        return size, c[f] / 100.0
+    size, p = parts(got)
+    check("the walls hang together", size.max() > 0.6 * size.sum() and (size > 20).sum() < 8, sorted(size[size > 0])[::-1][:8])
+    out, mid = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), p.mean(1)
+    out /= np.maximum(np.linalg.norm(out, axis=1), 1e-9)[:, None]
+    stood = np.array([v.pose[:2] for v in st.views])
+    near = stood[np.hypot(mid[:, None, 0] - stood[None, :, 0], mid[:, None, 1] - stood[None, :, 1]).argmin(1)]
+    check("and one sees them from where he was", ((near - mid[:, :2]) * out[:, :2]).sum(1).__gt__(0).mean() > 0.9 and abs(out[:, 2]).max() < 0.05)
+    shown = np.unique(c[:, :2] // 20, axis=0) * 0.2 + 0.1
+    last = set(v.n for v in st.views[-4:])
+    again_ = relief.build(st, only=last, beside=set(v.n for v in st.views[:6]), known=shown)
+    alone_ = relief.build(st, only=last, beside=set(v.n for v in st.views[:6]))
+    check("what is shown already is not drawn a second time by the newest photos", again_["corners"] < 0.25 * alone_["corners"], (again_["corners"], alone_["corners"]))
+    allv = st.views
+    st.views = allv[:1]
+    one = relief.build(st)
+    st.views = allv
+    o = np.array([ts.to_surface(q) for q in parts(one)[1][:, 0]]) if one["mesh"] else np.array([9.0])
+    check("one photo is enough for a first piece of wall", np.median(o) < 0.3, (one["corners"], round(float(np.median(o)), 2)))
+
     # One photo alone can't tell small and close from large and far away. Its neighbours can
     def surface(keep=None):
         got = relief.build(st)
@@ -208,7 +244,21 @@ if __name__ == "__main__":
     r3.at = -99.0
     r3.step(new, lambda: False)
     check("a broken file: from the photos again", len(made) > 1 and r3.files.get("whole"), made)
+    shown_, tries = r3.files["whole"], []
+    relief.apart = lambda *k: tries.append(r3.state(new)["busy"])            # takes too long, or its process dies
+    new.views[0].pose = stitch.add(new.views[0].pose, (0.3, 0.0, 0.0))
+    new.version += 1
+    for _ in range(3):
+        r3.state(new)
+        r3.step(new, lambda: False)
+        r3.at = min(r3.at, time.monotonic() - 5) if not tries else r3.at
+    check("if it goes wrong, what was there stays, and it waits before the next try", r3.files.get("whole") == shown_ and len(tries) == 1 and r3.at > time.monotonic() + 30, (len(tries), r3.at - time.monotonic()))
+    check("the page hears that the walls are being drawn, and when that is over", tries[:1] == [len(new.views)] and r3.state(new)["busy"] == 0, tries)
     relief.apart = was
+    r3.at = -99.0
+    r3.state(new)
+    r3.step(new, lambda: False)
+    check("the next try shows the new ones", r3.files["whole"] != shown_)
     r.asked = -1e9
     again.version += 1
     check("nor while nobody looks", not r.step(again, lambda: False))

@@ -110,7 +110,7 @@ class Page(http.server.BaseHTTPRequestHandler):
 
 class App(http.server.BaseHTTPRequestHandler):
     """Stands in for the functions of the app."""
-    robots, calls, taken, down, mission, loses = {}, [], "taken", False, None, False
+    robots, calls, taken, down, mission, loses, guests = {}, [], "taken", False, None, False, True
 
     def log_message(self, *a):
         pass
@@ -148,7 +148,7 @@ class App(http.server.BaseHTTPRequestHandler):
                 return 409, {"error": "There is a robot with this name already."}
             del App.robots[r]
             App.robots[d["new_id"]] = d["new_password"]
-        return 200, {"claimed": False, "now": time.time() * 1000 + 5000, "mission": False, "door": bool(d.get("door")) and not App.loses}
+        return 200, {**({"guests": bool(d["guest_password"])} if "guest_password" in d and App.guests else {}), "claimed": False, "now": time.time() * 1000 + 5000, "mission": False, "door": bool(d.get("door")) and not App.loses}
 
 
 def serve(handler):
@@ -204,6 +204,19 @@ check("the page says so, never the password", s["known"] and s["door"] and not s
 n = len(App.calls)
 time.sleep(1.5)
 check("then he is quiet, because calls cost", len(App.calls) == n, App.calls[n:])
+guest = lambda: [c[1].get("guest_password") for c in App.calls if c[1].get("action") == "register"][-1]
+check("no guests until somebody wants them", guest() == "" and not s["has_guest_password"] and s["guests"] == "none", s)
+check("a guest password is long enough, and not his own", robolink.act({"guest_password": "short"}) and robolink.act({"guest_password": "correct horse"}) and not robolink.state()["has_guest_password"])
+check("it is set on his page, and he tells the app", robolink.act({"guest_password": "just looking"}) is None and wait(lambda: guest() == "just looking" and robolink.state()["guests"] == "in"), robolink.state())
+check("the page never shows it, and only his own user can read it", "looking" not in json.dumps(robolink.state()) and os.stat(map_share._path()).st_mode & 0o77 == 0)
+check("his own password can't become the same one", robolink.act({"app": app, "robot_id": "twisty", "password": "just looking"}) and map_share.settings()["password"] == "correct horse")
+check("saving the rest leaves it", robolink.act({"app": app, "robot_id": "twisty", "password": ""}) is None and map_share.settings()["guest_password"] == "just looking")
+App.guests = False
+robolink.LINK.wake()
+check("an app that is too old for guests: the page says so", wait(lambda: robolink.state()["guests"] == "old app"), robolink.state())
+App.guests = True
+check("and it can be taken away", robolink.act({"guest_password": ""}) is None and wait(lambda: guest() == "" and robolink.state()["guests"] == "none") and not robolink.state()["has_guest_password"], robolink.state())
+time.sleep(0.5)
 told = [c[1]["door"] for c in App.calls if c[1].get("door")][-1]
 url, key = told["url"], a_pass(told["secret"])
 

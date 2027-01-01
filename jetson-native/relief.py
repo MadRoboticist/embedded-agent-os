@@ -7,8 +7,8 @@ the camera as it is mounted. fit() finds the scale that agrees with both, and a 
 
 From that:
   - only what really is floor is laid flat. What stands on it used to be smeared over the floor behind it.
-  - everything else becomes a surface with the photo on it. Where several photos show a place, the one from closest by is taken,
-    and what it can look through is not there.
+  - one wall is drawn around all that he can look through, as all photos and the laser scanner together say, and the photos are put on that. A surface for
+    each photo looked like shards: one photo's distances are wrong by a tenth and more, and no two of them met.
   - photos of the same spot get the same brightness and color.
 This is for looking at, and for a cleaner floor. What he steers by (near.py) is still only what was measured directly.
 Python 3.6, OpenCV 4.1.1. Test: test_relief.py
@@ -48,7 +48,17 @@ FREE_MB = 350                   # memory that must be free to begin; it takes ab
 CAST = 0.12                     # so much bluer, greener or redder than gray, as a logarithm, all photos together may be
 FRESH = 12                      # photos that are shown before they are fitted in with all the others
 TILE_W, TILE_H, SHEET = 256, 192, 2048
-MOST = (SHEET // TILE_W) * (SHEET // TILE_H)
+SHOWN_W, SHOWN_H = 340, 255     # so large a photo is on the sheet
+CELL = 0.06                     # of the plan of where something stands
+LEVELS = tuple(0.2 + 0.25 * k for k in range(7))      # heights at which it is asked whether something stands there
+WALL_STEP, HIGH_STEP = 0.06, 0.1        # a bit of wall
+STEEP, DOUBT = 1.0, 0.05         # how much a vote counts against the length of a wall, and how much it takes to call a place free
+START_M = 1.0                   # a camera doesn't see the floor closer than this
+ALIKE = 0.7                     # how much it counts that the bits beside it show the same photo
+WORTH = 0.001                   # of all walls: how much better they must look for one more photo
+LONGEST_S, AGAIN_S = 1800.0, 60.0      # a TX1 that also trains needs minutes for 300 photos
+ALONE = 0.1                     # square metres: what stands by itself and is smaller is not drawn
+LOOK = "walls 1"                # how surfaces are made. Those that were made in another way are made anew
 
 
 # ------------------------------------------------------------- the network
@@ -254,7 +264,7 @@ class Pack(object):
 class Packed(object):
     def __init__(self, v, lens, shape):
         self.n, self.pose, self.jpeg, self.deep, self.lens, self.shape = v.n, v.pose, v.jpeg, v.deep, lens, shape
-        self.stuck = v.stuck
+        self.stuck, self.scan = v.stuck, getattr(v, "scan", None)
 
 
 class Net(object):
@@ -673,12 +683,6 @@ def _denied(a, b):
     return cv2.blur(n, (3, 3)) * 9 >= 3
 
 
-def _corners():
-    n = np.arange(WIDE * TALL).reshape(TALL, WIDE)
-    a, b, c, d = n[:-1, :-1].ravel(), n[:-1, 1:].ravel(), n[1:, 1:].ravel(), n[1:, :-1].ravel()
-    return np.concatenate([np.stack([a, d, c], 1), np.stack([a, c, b], 1)])     # turned so that they face the camera
-
-
 def _tones(n, pairs):
     """Brightness for n views (b, g, r as logarithms), so that pairs [(a, b, log b / a, weight)] look alike and all together stay as they are."""
     h, g = np.eye(n) * 0.15, np.zeros((n, 3))
@@ -701,8 +705,8 @@ def _cast(photos, tones):
     return c - np.clip(c, -CAST, CAST)
 
 
-def build(st, stop=lambda: False, only=None, beside=()):
-    """All surfaces of a map, or only those of some views, with others beside them to compare with: {"tones": {view: (b, g, r)}, "wrong": {view: what in its picture another one denies}, "mesh": bytes, "sheet": JPEG, "corners": how many} or None if there is none or it was stopped.
+def build(st, stop=lambda: False, only=None, beside=(), known=None):
+    """All surfaces of a map, or only those of some views, with others beside them to compare with. known: [(x, y)] of walls that are shown already: {"tones": {view: (b, g, r)}, "wrong": {view: what in its picture another one denies}, "mesh": bytes, "sheet": JPEG, "corners": how many}, empty if there is none, or None if it was stopped.
     mesh: number of corners, number of triangles (uint32); corners x, y, z in cm and place in the sheet in 1/16384 (int16 x 5, then one of padding if odd); triangles (uint32 x 3)."""
     unplaced = st.unplaced() if hasattr(st, "unplaced") else ()
     with st.lock:
@@ -721,7 +725,7 @@ def build(st, stop=lambda: False, only=None, beside=()):
         photos.append(img)
         of.append(v)
     if not pieces:
-        return None
+        return {}
     pos = np.array([p.pose for p in pieces])
     near = []
     for b in range(len(pieces)):
@@ -762,39 +766,50 @@ def build(st, stop=lambda: False, only=None, beside=()):
                 pairs.append((a, b) + tone)
     tones = _tones(len(pieces), pairs)
     tones = np.exp(tones - _cast(photos, tones))
-    tri, all_ = _corners(), [_corners()[:0] for _ in pieces]
-    for k, p in enumerate(pieces):
-        if only is not None and p.n not in only:
-            continue
-        z = np.where(p.use, p.z, 1e3)[tri]
-        with np.errstate(invalid="ignore"):
-            ok = p.use[tri].all(1) & (z.max(1) / z.min(1) < 1 + STEP * (128.0 / WIDE) ** 0.5) & p.stands[tri].any(1) & (p.place[:, 2][tri].max(1) > 0.12)
-            # Whole parts are left out, not single corners, and they may lie over each other a little: else there are cracks
-            left = cv2.erode(cv2.medianBlur(gone[k].reshape(TALL, WIDE).astype(np.uint8), 5), np.ones((3, 3), np.uint8)).ravel() > 0
-            ok &= ~left[tri].any(1)
-            if p.n in wrong and p.n not in fixed and (wrong[p.n].ravel() & p.use).sum() > 0.4 * max(1, p.use.sum()):
-                continue                                # the others say that most of it is not so
-        all_[k] = _whole(tri[ok])
-    order = np.argsort([-len(t) for t in all_], kind="mergesort")[:MOST]
+    tones_ = dict((p.n, tuple(float(x) for x in t)) for p, t in zip(pieces, tones))
+    out = {"tones": tones_, "wrong": wrong, "mesh": None, "sheet": None, "corners": 0}
+    plan = _plan(pieces, sure, views, stop)
+    if plan is None:
+        return None if stop() else out
+    for p in pieces:                                    # what lies behind the walls is no floor: that is their foot, smeared over what is behind it
+        bare = (p.use & ~p.stands).reshape(TALL, WIDE)
+        off = bare & (~_inside(plan, p.place[:, :2], 0.1)).reshape(TALL, WIDE)
+        if off.any():
+            wrong[p.n] = wrong.get(p.n, False) | off
+    points, quads = _walls(plan)
+    if known is not None and len(known) and len(quads):        # shown already
+        far = np.full(len(quads), 9.0)
+        at = points[quads][:, :, :2].mean(1)
+        for some in np.array_split(np.asarray(known, float), max(1, len(known) // 500)):
+            far = np.minimum(far, np.hypot(at[:, None, 0] - some[None, :, 0], at[:, None, 1] - some[None, :, 1]).min(1))
+        quads = quads[far > 0.6]
+    if not len(quads):
+        return out
     size = SHEET if only is None else SHEET // 2
-    sheet, corners, faces, n = np.zeros((SHEET, size, 3), np.uint8), [], [], 0
-    across = size // TILE_W
-    for slot, k in enumerate(order):
-        t, p = all_[k], pieces[k]
-        if not len(t):
-            break
-        x0, y0 = slot % across * TILE_W, slot // across * TILE_H
-        sheet[y0:y0 + TILE_H, x0:x0 + TILE_W] = np.clip(photos[k] * tones[k], 0, 255)
-        used, new = np.unique(t, return_inverse=True)
-        uv = (p.at[used] / (p.lens.w, p.lens.h) * (TILE_W, TILE_H) + (x0, y0)) / (size, SHEET) * 16384
-        corners.append(np.concatenate([np.clip(p.place[used] * 100, -32000, 32000), uv], 1).round().astype("<i2"))
+    across = size // SHOWN_W
+    label, pick = _photos(points, quads, pieces, sure, across * (SHEET // SHOWN_H), None if only is None else only, stop)
+    if label is None:
+        return None
+    sheet, corners, faces, n, slot, by = np.zeros((SHEET, size, 3), np.uint8), [], [], 0, 0, dict((v.n, v) for v in views)
+    for s, k in enumerate(pick):
+        q = quads[label == s]
+        if not len(q):
+            continue
+        p = pieces[k]
+        x0, y0 = slot % across * SHOWN_W, slot // across * SHOWN_H
+        slot += 1
+        img = cv2.resize(st._picture(by[p.n]), (SHOWN_W, SHOWN_H), interpolation=cv2.INTER_AREA)
+        sheet[y0:y0 + SHOWN_H, x0:x0 + SHOWN_W] = np.clip(img * tones[k], 0, 255)
+        used, new = np.unique(np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]]), return_inverse=True)
+        at, _, _ = _in_picture(p, points[used])
+        uv = (np.clip(at / (p.lens.w, p.lens.h), 0.004, 0.996) * (SHOWN_W, SHOWN_H) + (x0, y0)) / (size, SHEET) * 16384
+        corners.append(np.concatenate([np.clip(points[used] * 100, -32000, 32000), uv], 1).round().astype("<i2"))
         faces.append(new.reshape(-1, 3) + n)
         n += len(used)
-    out = {"tones": dict((p.n, tuple(float(x) for x in t)) for p, t in zip(pieces, tones)), "wrong": wrong, "mesh": None, "sheet": None, "corners": n}
+    out["corners"] = n
     if n:
         c, f = np.concatenate(corners), np.concatenate(faces).astype("<u4")
-        rows = (int(sum(len(t) > 0 for t in all_)) - 1) // across + 1
-        high = 2 ** int(math.ceil(math.log(max(1, min(SHEET, rows * TILE_H)), 2)))
+        high = 2 ** int(math.ceil(math.log(max(1, min(SHEET, ((slot - 1) // across + 1) * SHOWN_H)), 2)))
         c[:, 4] = np.round(c[:, 4] * (SHEET / float(high)))
         body = c.tobytes()
         out["mesh"] = struct.pack("<II", n, len(f)) + body + b"\0" * (-len(body) % 4) + f.tobytes()
@@ -802,23 +817,240 @@ def build(st, stop=lambda: False, only=None, beside=()):
     return out
 
 
-def _whole(t):
-    """Without crumbs: triangles that hang together with only a few others."""
-    if not len(t):
-        return t
-    pic = np.zeros((TALL, WIDE), np.uint8)
-    pic.ravel()[np.unique(t)] = 1
-    pic = cv2.morphologyEx(pic, cv2.MORPH_OPEN, np.ones((4, 4), np.uint8))          # nor strips
-    n, mark, stats, _ = cv2.connectedComponentsWithStats(pic, connectivity=4)
-    big = stats[:, cv2.CC_STAT_AREA] >= 40
-    big[0] = False
-    return t[big[mark.ravel()[t]].all(1)]
+# ------------------------------------------------------------- walls
+
+class Plan(object):
+    """Where he can go and look, and where something stands, from above. free: 0 to 1, by x and y. low: the corner of it on the map."""
+    __slots__ = ("free", "low")
 
 
-def apart(st, stop, only=None, beside=()):
-    """build(), in the other process."""
+def _in_picture(p, q):
+    """Places on the map in the picture of a piece: (x and y in it, whether they are in front of it, distance along its axis)."""
+    c, s, dx, dy = math.cos(p.pose[2]), math.sin(p.pose[2]), q[:, 0] - p.pose[0], q[:, 1] - p.pose[1]
+    q = np.stack([dx * c - dy * s, dx * s + dy * c, q[:, 2]], 1)
+    at, front = p.lens.pixels(q)
+    return at, front, p.lens.depth(q)
+
+
+def _votes(pieces, sure, stop):
+    """For columns of CELL x CELL, at the heights LEVELS: how much speaks for it that one can look through there, minus how much for it that something
+    stands there. One photo's distances are wrong by a tenth and more, and each in another way. Most of them together are right."""
+    all_ = np.concatenate([p.place[p.use, :2] for p in pieces] + [np.array([p.pose[:2]]) for p in pieces])
+    low, top = np.percentile(all_, 1, 0), np.percentile(all_, 99, 0)
+    stood = np.array([p.pose[:2] for p in pieces])
+    low, top = np.minimum(low, stood.min(0) - 0.3) - 0.3, np.maximum(top, stood.max(0) + 0.3) + 0.3
+    n = tuple(np.ceil((top - low) / CELL).astype(int))
+    votes, levels = np.zeros((n[0] * n[1], len(LEVELS)), np.float32), np.array(LEVELS)
+    a, b = np.meshgrid(np.arange(n[0]), np.arange(n[1]), indexing="ij")
+    at = np.column_stack([a.ravel(), b.ravel()]) * CELL + low
+    for p, su in zip(pieces, sure):
+        if stop():
+            return None, None, None
+        d = at - np.array(p.pose[:2])
+        r, c, s = np.hypot(d[:, 0], d[:, 1]), math.cos(p.pose[2]), math.sin(p.pose[2])
+        ahead = p.rays[:, :2].mean(0)
+        ahead = ahead / max(1e-6, np.hypot(*ahead))
+        k = np.nonzero((r < FAR_M + 0.5) & ((d[:, 0] * c - d[:, 1] * s) * ahead[0] + (d[:, 0] * s + d[:, 1] * c) * ahead[1] > 0.5 * r))[0]
+        if not len(k):
+            continue
+        q = np.column_stack([np.repeat(at[k], len(levels), 0), np.tile(levels, len(k))])
+        i = (k[:, None] * len(levels) + np.arange(len(levels))).ravel()
+        xy, front, z = _in_picture(p, q)
+        ok = front & (z > 0.2) & (xy[:, 0] > 0) & (xy[:, 1] > 0) & (xy[:, 0] < p.lens.w) & (xy[:, 1] < p.lens.h)
+        xy, z, i = xy[ok], z[ok], i[ok]
+        j = (xy[:, 1] * TALL / p.lens.h).astype(int) * WIDE + (xy[:, 0] * WIDE / p.lens.w).astype(int)
+        there = np.where(p.use[j], np.nan_to_num(p.z[j]), 0.0)
+        ok = there > 0
+        z, i, j, there = z[ok], i[ok], j[ok], there[ok]
+        rough, much = 0.06 * there + 0.05, np.where(p.whole[j], 1.0, 0.5) * np.where(p.held[j], 2.0, 1.0) / (su * (0.3 + there))
+        votes.ravel()[i] += np.where(z < there - rough, much, np.where((z >= there - 0.2 * rough) & (z < there + 2 * rough + CELL) & p.stands[j], -much, 0.0)).astype(np.float32)
+    return votes.reshape(n + (len(levels),)), low, n
+
+
+def _by_laser(votes, low, n, views, poses):
+    """What the laser scanner hit, and what it went through before: exact, but only at its height."""
+    import stitch
+    k = [i for i, z in enumerate(LEVELS) if z < 0.5]
+    for v in views:
+        scan = getattr(v, "scan", None)
+        if scan is None or v.n not in poses or not len(scan.pts):
+            continue
+        q, eye = stitch.where(poses[v.n], scan.pts.astype(float)), stitch.where(poses[v.n], np.array([scan.eye], float))[0]
+        d = np.hypot(q[:, 0] - eye[0], q[:, 1] - eye[1])
+        q, d = q[(d > 0.5) & (d < FAR_M)], d[(d > 0.5) & (d < FAR_M)]
+        t = np.arange(0.0, FAR_M, CELL)
+        way = (eye + (q - eye)[:, None] / d[:, None, None] * t[None, :, None])[t[None] < d[:, None] - 0.15]
+        for some, much in ((way, 0.3), (q, -0.9)):
+            i = np.floor((some - low) / CELL + 0.5).astype(int)
+            i = np.unique(i[((i >= 0) & (i < np.array(n))).all(1)], axis=0)
+            for z in k:
+                votes[i[:, 0], i[:, 1], z] += much
+
+
+def _shortest(c, rounds=600):
+    """0 to 1 for each place: 1 where c is above 0 and 0 where it is below, but with an edge as short as can be, so that a few wrong places don't count.
+    (Least sum of the edge's length and of what speaks against it, by Chambolle and Pock.)"""
+    c = c.astype(np.float32)
+    u = (c > 0).astype(np.float32)
+    bar, px, py = u.copy(), np.zeros_like(u), np.zeros_like(u)
+    for _ in range(rounds):
+        px[:-1] += 0.35 * (bar[1:] - bar[:-1])
+        py[:, :-1] += 0.35 * (bar[:, 1:] - bar[:, :-1])
+        m = np.maximum(1.0, np.sqrt(px * px + py * py))
+        px /= m
+        py /= m
+        d = px + py
+        d[1:] -= px[:-1]
+        d[:, 1:] -= py[:, :-1]
+        new = np.clip(u + 0.35 * (d + c), 0, 1)
+        bar, u = 2 * new - u, new
+    return u
+
+
+def _plan(pieces, sure, views, stop):
+    votes, low, n = _votes(pieces, sure, stop)
+    if votes is None:
+        return None
+    _by_laser(votes, low, n, views, dict((p.n, p.pose) for p in pieces))
+    known = votes != 0                                  # at heights that nobody looked at nothing speaks for either
+    half = (known.sum(2) + 1) // 2                      # something stands there if it blocks half of the height
+    c = np.cumsum(np.sort(np.where(known, np.clip(votes, -1.5, 1.5), 9.0), 2), 2)
+    c = c.reshape(-1, len(LEVELS))[np.arange(half.size), np.maximum(half - 1, 0).ravel()].reshape(half.shape) / np.maximum(half, 1)
+    usual = np.percentile(np.abs(c[half > 0]), 80) if half.any() else 1.0       # with only a few photos little speaks for anything, but it is all there is
+    c = np.where(half > 0, STEEP * c / min(1.0, max(2 * usual, 0.1)) - DOUBT, -0.15)     # where he never looked he can't go either
+    i = np.floor((np.array([p.pose[:2] for p in pieces]) - low) / CELL + 0.5).astype(int)
+    here = np.zeros(n, np.uint8)
+    here[np.clip(i[:, 0], 0, n[0] - 1), np.clip(i[:, 1], 0, n[1] - 1)] = 1
+    c[cv2.dilate(here, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 0] = 2.0          # where he was nothing stands
+    c[[0, -1]] = c[:, [0, -1]] = -20.0
+    u = _shortest(c)
+    k, mark, stats, _ = cv2.connectedComponentsWithStats((u > 0.5).astype(np.uint8), connectivity=4)
+    wide = int(round(2 * START_M / CELL)) + 1
+    near = cv2.dilate(here, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (wide, wide))) > 0
+    u[~np.isin(mark, np.unique(mark[near]))] = 0.0      # only what begins at a place where he was
+    k, mark, stats, _ = cv2.connectedComponentsWithStats((u <= 0.5).astype(np.uint8), connectivity=4)
+    for q in range(1, k):
+        if stats[q, cv2.CC_STAT_AREA] * CELL ** 2 < ALONE:
+            u[mark == q] = 1.0
+    plan = Plan()
+    plan.free, plan.low = u, low
+    return plan
+
+
+def _inside(plan, q, more=0.0):
+    """Whether places lie where he can go and look, or at most so many metres beside that."""
+    free = (plan.free > 0.5).astype(np.uint8)
+    if more:
+        m = int(round(more / CELL))
+        free = cv2.dilate(free, np.ones((2 * m + 1, 2 * m + 1), np.uint8))
+    i = np.floor((np.nan_to_num(q) - plan.low) / CELL + 0.5).astype(int)
+    ok = ((i >= 0) & (i < np.array(free.shape))).all(1)
+    out = np.zeros(len(q), bool)
+    out[ok] = free[i[ok, 0], i[ok, 1]] > 0
+    return out
+
+
+def _walls(plan):
+    """The edge of the free part, drawn up to HIGH_M: (corners, x y z; four of them for each bit of wall, so turned that one sees it from the free side)."""
+    big = cv2.GaussianBlur(cv2.resize(plan.free, None, fx=4, fy=4, interpolation=cv2.INTER_LINEAR), (0, 0), 3.0)
+    lines = cv2.findContours((big > 0.5).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)[-2]
+    rows, points, quads, n = np.linspace(0.0, HIGH_M, int(round(HIGH_M / HIGH_STEP)) + 1), [], [], 0
+    for line in lines:
+        p = np.column_stack([line[:, 0, 1], line[:, 0, 0]]).astype(float)                # first x, then y of the map
+        if len(p) < 24:
+            continue
+        k = np.exp(-0.5 * (np.arange(-12, 13) / 5.0) ** 2)
+        p = np.stack([np.convolve(np.concatenate([p[-12:, a], p[:, a], p[:12, a]]), k / k.sum(), "valid") for a in (0, 1)], 1)
+        way = np.append(0, np.cumsum(np.hypot(*(np.roll(p, -1, 0) - p).T)))
+        m = max(6, int(round(way[-1] / 4 * CELL / WALL_STEP)))
+        t = np.arange(m) * way[-1] / m
+        p = np.stack([np.interp(t, way, np.append(p[:, a], p[0, a])) for a in (0, 1)], 1)
+        ahead = np.roll(p, -1, 0) - p
+        side = np.stack([-ahead[:, 1], ahead[:, 0]], 1) / np.maximum(np.hypot(ahead[:, 0], ahead[:, 1]), 1e-6)[:, None]
+        at = lambda q: big[np.clip(q[:, 0].astype(int), 0, big.shape[0] - 1), np.clip(q[:, 1].astype(int), 0, big.shape[1] - 1)]
+        mid = p + ahead / 2
+        if (at(mid + 3 * side) - at(mid - 3 * side)).sum() > 0:      # the free side is on the left: seen from there it must run to the left
+            p = p[::-1]
+        p = (p + 0.5) / 4.0 * CELL - 0.5 * CELL + plan.low
+        points.append(np.column_stack([np.repeat(p, len(rows), 0), np.tile(rows, m)]))
+        a, b = np.meshgrid(np.arange(m), np.arange(len(rows) - 1), indexing="ij")
+        a, b = a.ravel(), b.ravel()
+        i = lambda c, r: n + (c % m) * len(rows) + r
+        quads.append(np.stack([i(a, b), i(a + 1, b), i(a + 1, b + 1), i(a, b + 1)], 1))
+        n += m * len(rows)
+    if not points:
+        return np.zeros((0, 3)), np.zeros((0, 4), int)
+    return np.concatenate(points), np.concatenate(quads)
+
+
+def _photos(points, quads, pieces, sure, most, only, stop):
+    """Which photo is shown on which bit of wall: (number in the second, or -1, for each; [number of the piece]). As few as will do, and each of them over as
+    much as possible: every border between two photos is a break."""
+    f = points[quads]
+    mid, out = f.mean(1), np.cross(f[:, 2] - f[:, 0], f[:, 3] - f[:, 1])
+    out /= np.maximum(np.linalg.norm(out, axis=1), 1e-9)[:, None]
+    good, past, hit = np.zeros((len(quads), len(pieces)), np.float32), np.zeros(len(quads)), np.zeros(len(quads))
+    for k, p in enumerate(pieces):
+        if stop():
+            return None, None
+        if only is not None and p.n not in only:
+            continue
+        at, front, z = _in_picture(p, mid)
+        m = 0.02 * p.lens.w
+        i = np.nonzero(front & (z > 0.2) & (z < FAR_M * 1.1) & (at[:, 0] > m) & (at[:, 1] > m) & (at[:, 0] < p.lens.w - m) & (at[:, 1] < p.lens.h - m))[0]
+        if not len(i):
+            continue
+        at, z = at[i], z[i]
+        to = np.array(p.lens.eye(p.pose))[:3] - mid[i]
+        far = np.linalg.norm(to, axis=1)
+        flat = (to * out[i]).sum(1) / far
+        # What another bit of wall hides from there
+        grid, j = np.full(24 * 32, 99.0), (at[:, 1] * 24 / p.lens.h).astype(int) * 32 + (at[:, 0] * 32 / p.lens.w).astype(int)
+        np.minimum.at(grid, j[flat > 0], z[flat > 0])
+        grid = grid.reshape(24, 32).astype(np.float32)
+        grid = np.minimum(grid, cv2.medianBlur(grid, 3)).ravel()
+        seen = (z < grid[j] * 1.12 + 0.12) & (flat > 0.08)
+        there = _pick(p.deep, at, p.lens)
+        with np.errstate(invalid="ignore"):
+            same, beyond = np.abs(z - there) < 0.2 * z + 0.1, there > 1.35 * z + 0.3
+        edge = np.minimum(np.minimum(at[:, 0], p.lens.w - at[:, 0]) / p.lens.w, np.minimum(at[:, 1], p.lens.h - at[:, 1]) / p.lens.h)
+        g = np.where(seen, np.maximum(flat, 0) ** 0.7 / (0.5 + far) * np.minimum(1.0, edge / 0.1 + 0.3) * np.where(same, 1.0, 0.3) / sure[k], 0.0)
+        good[i, k] = g
+        past[i] += g * beyond / 0.3
+        hit[i] += g * ~beyond
+    good[past > 2 * hit] = 0.0                          # he looks through there: no wall, only the end of what he knows
+    best = good.max(1)
+    pick, now = [], np.zeros(len(quads), np.float32)
+    share = (best > 0) / np.maximum(best, 1e-6)
+    for _ in range(min(most, len(pieces))):
+        more = (np.maximum(good - now[:, None], 0) * share[:, None]).sum(0)
+        k = int(more.argmax())
+        if more[k] <= WORTH * max(1, (best > 0).sum()):
+            break
+        pick.append(k)
+        now = np.maximum(now, good[:, k])
+    if not pick:
+        return np.full(len(quads), -1), []
+    good = good[:, pick]
+    bare = good.max(1) <= 0
+    good = np.where(good > 0, good / np.maximum(good.max(1), 1e-6)[:, None], -9.0)
+    e = np.concatenate([np.sort(quads[:, [a, (a + 1) % 4]], 1) for a in range(4)])
+    i, order = np.tile(np.arange(len(quads)), 4), np.lexsort((e[:, 1], e[:, 0]))
+    two = (e[order][1:] == e[order][:-1]).all(1)
+    a, b = i[order][1:][two], i[order][:-1][two]
+    a, b = np.concatenate([a, b]), np.concatenate([b, a])
+    label, rnd = good.argmax(1), np.random.RandomState(0)
+    for _ in range(24):
+        beside = np.bincount(a * len(pick) + label[b], minlength=good.size).reshape(good.shape)
+        label = np.where(rnd.rand(len(quads)) < 0.6, (good + ALIKE * beside).argmax(1), label)
+    label[bare] = -1
+    return label, pick
+
+
+def apart(st, stop, only=None, beside=(), known=None):
+    """build(), in the other process. None: it was stopped or went wrong. Empty: there is nothing to show."""
     pack = Pack(st, only, beside)
-    return APART.call(("build", pack, _never, only, beside), stop) if pack.views else None
+    return APART.call(("build", pack, _never, only, beside, known), stop, LONGEST_S) if pack.views else {}
 
 
 def _never():
@@ -838,13 +1070,14 @@ class Relief(object):
         self.inside, self.shown, self.made = set(), set(), None  # views in the whole, and in the fresh part; what the whole was made of
         self.mark = None                                        # the same as a number that also holds after a restart, see _mark()
         self.asked, self.at = 0.0, 0.0
+        self.busy = 0                                           # so many photos are being made into the whole just now
 
     def state(self, st):
         """For the page. Asking keeps it up to date."""
         self.asked = time.monotonic()
         todo = sum(1 for v in list(st.views) if v.deep is None and v.jpeg)
         mine = self.key is st.key
-        return {"v": self.versions.get("whole") if mine else None, "fresh": self.versions.get("fresh") if mine else None, "todo": todo, "note": NET.note}
+        return {"v": self.versions.get("whole") if mine else None, "fresh": self.versions.get("fresh") if mine else None, "todo": todo, "note": NET.note, "busy": self.busy if mine else 0}
 
     def _put(self, name, got):
         with self.lock:
@@ -859,7 +1092,7 @@ class Relief(object):
     def _mark(st, views):
         """What the surfaces of these views depend on: which ones are shown, where they lie, and how their cameras sit."""
         off, views = st.unplaced(), [v for v in views if v.deep is not None]
-        text = "\n".join("%d %d %r" % (v.n, v.n in off, st._lens(v).key) for v in views)
+        text = LOOK + "\n".join("%d %d %r" % (v.n, v.n in off, st._lens(v).key) for v in views)
         return hashlib.sha1(text.encode("utf-8")).hexdigest(), np.array([v.pose for v in views], float).reshape(-1, 3)
 
     def _as_made(self, mark):
@@ -920,10 +1153,14 @@ class Relief(object):
             around = [v for v in views if v.n in self.inside]
             last = [v.pose for v in views if v.n in fresh][-1]
             around = sorted(around, key=lambda v: math.hypot(v.pose[0] - last[0], v.pose[1] - last[1]))[:6]
-            got = apart(st, stop, fresh, set(v.n for v in around))
+            with self.lock:
+                whole = (self.files.get("whole") or (None,))[0]
+            got = apart(st, stop, fresh, set(v.n for v in around), None if whole is None else np.unique(
+                np.frombuffer(whole, "<i2", struct.unpack("<I", whole[:4])[0] * 5, 8).reshape(-1, 5)[:, :2] // 20, axis=0) * 0.2 + 0.1)
             if got is None and stop():
                 return True
-            self._put("fresh", got)
+            if got is not None:
+                self._put("fresh", got)
             self.shown = fresh
             return True
         if todo:
@@ -945,10 +1182,18 @@ class Relief(object):
         if not fresh and self._as_made(mark):     # only something about the floor has changed, or he was off meanwhile
             self.made = now
             return False
-        got = apart(st, stop)
+        self.busy, begun = sum(1 for v in views if v.deep is not None), time.monotonic()
+        try:
+            got = apart(st, stop)
+        finally:
+            self.busy = 0
         self.at = time.monotonic()
-        if got is None and stop():
+        if got is None:
+            if not stop():                      # it went wrong. What is there is better than nothing, and it is tried again
+                print("[relief] the walls could not be drawn after %.0f s, trying again in a minute" % (self.at - begun))
+                self.at += AGAIN_S
             return True
+        print("[relief] the walls of %d photos took %.0f s" % (len(views), self.at - begun))
         if got:
             st.set_seen(got["tones"], got["wrong"])
         self._put("whole", got)
