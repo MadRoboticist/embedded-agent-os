@@ -723,6 +723,15 @@ body.help-open .wrap { display: none; }
         <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
       </div>
 </div></details>
+<details class="fold" id="cloudPanel" ontoggle="cloudLoad()"><summary><strong>Train in the cloud</strong><button type="button" class="q" aria-label="What is this?" data-h="A free GPU at Kaggle trains one of his skills, in your own account. Only the skill you pick is sent: its lessons, with what you said to him in them. Lessons with pictures stay here. He deletes the lessons at Kaggle when he has the weights. Then he tests them on lessons that were never sent, and uses them only if he is better with them.">?</button><span class="sum" id="cloudSum"></span></summary><div class="in">
+<form id="cloudKeyForm" style="display:none;" onsubmit="cloudKey(); return false;">
+<div class="small">He needs a key for your Kaggle account. Make one on <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noopener noreferrer" style="color:#8ab4f8;">Kaggle’s settings page</a> with Generate New Token, and paste it here. It stays on him, in a file only he can read.</div>
+<div class="row" style="margin:6px 0 0;"><input id="cloudKeyIn" type="password" autocomplete="off" aria-label="Kaggle key" placeholder="Paste the Kaggle key" style="flex:1; min-width:120px;"><button type="submit" class="mini" id="cloudKeyGo">Save</button></div>
+</form>
+<div class="small" id="cloudNote" role="status"></div>
+<div id="cloudBox"></div>
+<div class="small" id="cloudWho" style="display:none; margin-top:8px;"><span id="cloudWhoText"></span> <button type="button" class="mini" onclick="cloudKeyAgain()">Change key</button> <button type="button" class="mini bad" onclick="if (confirm('Forget the Kaggle key?')) cloudAct({do: 'forget_key'})">Forget key</button></div>
+</div></details>
 <details class="fold" id="methodPanel"><summary><strong>Better ways to train him</strong><button type="button" class="q" aria-label="What is this?" data-h="He learns the same lessons in two or three ways, with the same amount of computing. The way that does best on lessons he has not seen wins. After at least 3 trials a clear winner is used for his real training. If he then does worse in the exam, it is undone. No API is used.">?</button><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:6px 0 0 0; flex-wrap:wrap;"><button class="mini" id="methodBtn" onclick="methodAct({do: 'start'})">Compare now</button>
         <label class="small"><input type="checkbox" id="methodOn" onchange="methodAct({do: this.checked ? 'on' : 'off'})"> Once a day while he is idle</label>
@@ -3685,6 +3694,64 @@ function expertLoad() {
   }).catch(function() {});
 }
 setInterval(expertLoad, 7000);
+
+// ---- Training on a GPU at Kaggle (cloud_train.py)
+var cloudSig = '', cloudNewKey = false;
+function cloudAct(o) {
+  return postJSON('/api/train/cloud', o).then(function(r) { cloudSig = ''; cloudShow(r); return r; }).catch(function() { document.getElementById('cloudNote').innerText = 'Not done: he does not answer.'; });
+}
+function cloudKeyAgain() {
+  cloudNewKey = true;
+  document.getElementById('cloudKeyForm').style.display = '';
+  document.getElementById('cloudKeyIn').focus();
+}
+function cloudKey() {
+  var i = document.getElementById('cloudKeyIn'), go = document.getElementById('cloudKeyGo');
+  if (!i.value.trim()) return;
+  go.disabled = true;
+  document.getElementById('cloudNote').innerText = 'Asking Kaggle...';
+  cloudAct({do: 'key', key: i.value.trim()}).then(function(r) { go.disabled = false; if (r && r.ok) { i.value = ''; cloudNewKey = false; cloudSig = ''; cloudShow(r); } });
+}
+function cloudTrain(e) {
+  if (confirm('Send ' + e.sends + ' lessons of \u201c' + e.name + '\u201d to your Kaggle account? They can contain things that you or others said to him. He keeps ' + (e.lessons - e.sends) + ' back to test the result with.' + (e.pictures ? ' The ' + e.pictures + ' with pictures stay here.' : ''))) cloudAct({do: 'train', id: e.id});
+}
+function cloudShow(r) {
+  var sig = JSON.stringify(r), box = document.getElementById('cloudBox'), run = r.run;
+  if (sig === cloudSig) return;
+  cloudSig = sig;
+  document.getElementById('cloudKeyForm').style.display = r.account && !cloudNewKey ? 'none' : '';
+  document.getElementById('cloudWho').style.display = r.account ? '' : 'none';
+  document.getElementById('cloudWhoText').innerText = 'Kaggle account ' + r.account + (r.hours ? ', ' + r.hours.left + ' of ' + r.hours.of + ' GPU hours left this week when he last asked' : '') + '.';
+  document.getElementById('cloudNote').innerText = r.error || '';
+  sum('cloudSum', r.busy ? run.name : '');
+  box.innerHTML = '';
+  if (run) {
+    var d = examBox(run.name, '', run.said + (run.trouble ? ' ' + run.trouble : ''));
+    if (r.busy) {
+      var s = document.createElement('button');
+      s.type = 'button'; s.className = 'mini bad'; s.innerText = 'Stop';
+      s.onclick = function() { if (confirm('Stop this training? His old weights stay.')) cloudAct({do: 'stop'}); };
+      d.appendChild(s);
+    }
+    box.appendChild(d);
+  }
+  if (!r.account || r.busy) return;
+  if (r.counting) { box.appendChild(examBox('His skills', '', 'He is counting his lessons...')); return; }
+  r.skills.forEach(function(e) {
+    var d = examBox(e.name, '', e.ready ? e.lessons + ' lessons' + (e.pictures ? ', and ' + e.pictures + ' with pictures that stay here' : '') + '.' : e.why), b = document.createElement('button');
+    if (e.ready) {
+      b.type = 'button'; b.className = 'mini'; b.innerText = 'Train in the cloud'; b.setAttribute('aria-label', 'Train ' + e.name + ' in the cloud');
+      b.onclick = function() { cloudTrain(e); };
+      d.appendChild(b);
+    }
+    box.appendChild(d);
+  });
+}
+function cloudLoad() {
+  if (agentStopped || !trainingShown() || !document.getElementById('cloudPanel').open) return;
+  postJSON('/api/train/cloud', {do: 'state'}).then(function(r) { if (!document.getElementById('cloudKeyGo').disabled) cloudShow(r); }).catch(function() {});
+}
+setInterval(cloudLoad, 7000);
 
 // ---- Which way of training works best (methods.py)
 var methodSig = '';

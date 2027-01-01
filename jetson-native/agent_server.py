@@ -55,6 +55,7 @@ import lookups
 import people_track
 import stitch
 import chat_turns
+import cloud_train
 import conversation_store
 import creep
 import camera_set
@@ -819,6 +820,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/train/methods":
             self._json(methods.act(data))
+            return
+        if path == "/api/train/cloud":          # also to look, because Robolink's way in only asks with POST
+            ok = "application/json" in (self.headers.get("Content-Type") or "")
+            self._json(cloud_train.act(data) if ok else {"ok": False, "error": "JSON only"})
             return
         if path == "/api/train/experts" and data.get("do") in ("add", "teach", "look"):
             self._json(experts.add(data) if data["do"] == "add" else experts.teach(data) if data["do"] == "teach" else experts.look(_ahead_jpeg()[0]))
@@ -4082,6 +4087,10 @@ def main():
         idle_learning.undo_untested()
     except Exception as e:
         print("[idle] could not undo untested training: %s" % e)
+    try:
+        cloud_train.start()
+    except Exception as e:
+        print("[cloud] %s" % e)
     start_perception_loop()
     start_idle_watcher()
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
