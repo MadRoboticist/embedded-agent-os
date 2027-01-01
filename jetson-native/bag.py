@@ -235,7 +235,7 @@ class Recorder(object):
             begun = time.monotonic()
             jpg = vision_detector.small_jpeg(got[1], 640, 80)
             self._pics[cam] = got[0], now
-            self._next_pic = now + (time.monotonic() - begun) / PICTURES
+            self._next_pic = now + min(1.0, (time.monotonic() - begun) / PICTURES)        # one that had to wait for the processor is no reason to see nothing for long
             if jpg:
                 self._write(vision_detector.taken(got), "pic", {"cam": cam, "off": getattr(got, "off", None)}, jpg)
             return
