@@ -3406,7 +3406,7 @@ def _look(text):
 def _greetings():
     """What he answers to greetings and thanks. Recorded like the lines of not_yet.py, so that he says it at once and not only when his voice is loaded."""
     out = []
-    for text in ("hello", "good morning", "good afternoon", "good evening", "good night", "goodbye", "thank you", "how are you"):
+    for text in ("hello", "good morning", "good afternoon", "good evening", "good night", "goodbye", "thank you", "how are you", "huh"):
         a = training_sets.small_answer(text)
         if a and a not in out:
             out.append(a)

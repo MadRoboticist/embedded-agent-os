@@ -87,7 +87,7 @@ def ask(text):
 
 
 trt_detector._DAEMON_PAUSED[0] = True   # he was training
-for text, says in (("good morning", "Good morning! I'm ready when you are."), ("hello", "Hello! Good to see you."), ("who are you", "I'm Twisty")):
+for text, says in (("good morning", "Good morning! I'm ready when you are."), ("hello", "Hello! Good to see you."), ("who are you", "I'm Twisty"), ("huh", "Sorry, I didn't catch that.")):
     got, took = ask(text)
     check("%r is answered at once" % text, got.get("reply", "").startswith(says) and took < 2, (got, took))
 check("and the detector isn't started for that", not trt_detector._LOCK.locked() and trt_detector.daemon_paused())

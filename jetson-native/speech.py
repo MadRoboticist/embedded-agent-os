@@ -60,6 +60,7 @@ import hearing
 import not_yet
 import rest
 import robot_language
+import training_sets
 import voice_log
 import wake_word
 import weight_index
@@ -544,6 +545,8 @@ def _is_command(text):
 
 # What a room is full of, and what the recognizer makes of noise.
 _NOISE = set("the a an uh um hm hmm huh mm mhm ah oh eh er and but so or i it is in of to you he she they that this there yeah yep okay ok right well like just now then".split())
+# The part of it that says nothing to him either after his name, or while he waits for the rest: "yeah" and "okay" may be an answer
+_FILLER = _NOISE - set("yeah yep okay ok right well like just now then this that there you".split())
 _ALONE = set("hello hi thanks why really goodbye bye".split())
 _TEACHES = re.compile(r"^(?:(?:please|can you|could you|go|now) )*(?:learn|study|research|train|teach yourself|forget|remove|delete|erase)\b")
 
@@ -830,6 +833,17 @@ class Listener(object):
                 said = alone
         if m and wake_word.about_him(m[0]) and _is_command(said):
             said = text                 # "why did twisty turn left" is a question, not a command
+        if said and all(w in _FILLER or w == "[unk]" for w in said.split()) and not (self._waiting() and robot_language.answer(said) is not None):
+            if not (m or c):            # a cough while he waits for the rest: he goes on waiting
+                self._did("noise", text)
+                return None
+            # "twisty, huh": he says that he didn't get it, see training_sets.small_answer(). "twisty the": as if only his name was said
+            if self._greeting(text, m) or not (training_sets._FILLER.match(said) and training_sets.small_answer(said)):
+                said = ""
+            else:
+                got = self._meant(said, now)
+                self._attention = now + ATTENTION_S     # the rest may still follow
+                return got
         if self.voice is not None:
             self.voice.warm()
         hello = "" if said else self._greeting(text, m)
@@ -1177,6 +1191,8 @@ class Listener(object):
                     if all(w in _NOISE for w in heard.split()):
                         continue
                     said = (got[1] or self._greeting(heard, got)) if got else ""
+                    if all(w in _FILLER for w in said.split()):
+                        said = ""
                     entry = self.record.add("ignored" if got is None else "early", heard, said)
                     self.record.change(entry, time=round(at, 1), **({"reply": reply} if reply else {}))
                     if said:            # else it was not for him, as far as he can tell

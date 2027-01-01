@@ -68,6 +68,10 @@ for q in ("my knee hurts when I walk", "I want to know the capital of Japan", "I
     check("not small talk: " + q, go(q)["index"] != "small_talk" and training_sets.small_answer(q) is None, go(q))
 check("nor any question of the exam", not [q for q, a in questions if a != "small_talk" and go(q)["index"] == "small_talk"])
 weight_index.record_example("small_talk", {"type": "correction", "prompt": "Ok Im outta here lol", "response": "OK, see you later!", "correction": "Drive safe!"})
+for q in ("huh", "Huh?", "hmm", "Hmm...", "uh", "um, uh", "eh?"):
+    check("only a filler: " + q, go(q)["index"] == "small_talk" and training_sets.small_answer(q) == training_sets.SAY_AGAIN, (go(q), training_sets.small_answer(q)))
+for q in ("uh huh", "Uh-huh.", "yes", "um what is the capital of France", "what", "huh, where is the drill"):
+    check("more than a filler: " + q, training_sets.small_answer(q) != training_sets.SAY_AGAIN, training_sets.small_answer(q))
 check("a correction counts at once", training_sets.small_answer("ok im outta here lol") == "Drive safe!")
 training_sets.install()
 check("and stays", training_sets.small_answer("ok im outta here lol") == "Drive safe!" and weight_index.is_protected_index(weight_index.get_index("small_talk")))

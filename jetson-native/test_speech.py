@@ -267,6 +267,35 @@ lis.configure({"take": "take control"})
 while not lis._out.empty():
     lis._out.get_nowait()
 
+# ---- a cough, or "huh": Vosk makes such words of noise
+lis = new()
+lis.auto = True
+for opens in ("twisty", "hello twisty", "twisty the", "twisty huh"):
+    for t in ("huh", "uh", "hm", "um the", "[unk]"):
+        lis._attention = 0
+        say(opens)
+        check("%r, then %r is nothing he answers" % (opens, t), lis._attention > time.monotonic() and say(t) is None and last()[0] == "noise", last())
+    check("%r: he goes on waiting for the rest" % opens, say("what time is it") == "what time is it")
+lis._attention = 0
+check("his name and a noise only call him", say("twisty the") is None and last()[0] == "name", last())
+for t in ("huh", "hmm", "um"):
+    lis._attention = 0
+    check("with his name %r gets the answer that he didn't catch it" % t, say("twisty " + t) == t and speech.training_sets.small_answer(t) == speech.training_sets.SAY_AGAIN, last())
+    lis._attention = 0
+    check("and without it nothing", say(t) is None and last()[0] == "ignored", last())
+check("a greeting with one is still a greeting", say("hi twisty uh") == "hi")
+for t in ("yes", "no", "yeah", "okay", "why", "help"):
+    lis._attention = 0
+    say("twisty")
+    check("%r is an answer" % t, say(t) == t, last())
+say("twisty")
+check("the command pass may know better", say("huh", "turn left") == "turn left")
+bot.moving, bot.calls = True, []
+say("twisty")
+say("uh stop")
+check("and a stop with one stops him", len(bot.calls) == 1, bot.calls)
+bot.moving, bot.calls, lis._attention = False, [], 0
+
 # ---- chat mode
 lis = new()
 lis.auto = True
