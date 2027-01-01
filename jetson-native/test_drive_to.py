@@ -37,6 +37,7 @@ class World(object):
         self.x = self.y = self.h = self.v = self.w = 0.0
         self.rest, self.pushed = 9.0, 0.0          # his brake closes at a stop, and takes a moment to open
         self.told, self.at, self.stuck, self.person = (0, 0, 0), time.monotonic(), False, None
+        self.feels = False          # whether he has a motion sensor: other tests use this world, too, and turn him by hand
         self.sticky, self.felt, self.gone, self.far = 0.0, 0.0, 0.0, []
         self.lock, self.truth = threading.Lock(), {}
         self.frame, self.dark, self.quit = (0, None), False, False
@@ -72,6 +73,8 @@ class World(object):
     def feel(self):
         """What his motion sensor tells of a turn. Without it only one camera could, and when he turns with sticky wheels nobody knows whether they slip or it
         is fooled: then he may believe that he has turned."""
+        if not self.feels:
+            return
         g = gyro.GYRO
         with self.lock, g._lock:
             g.zero, g._last, g._at = (0.0, 0.0, 0.0), self.at, self.at
@@ -159,6 +162,7 @@ def off(x, y):
 
 if __name__ == "__main__":
     part = sys.argv[1] if len(sys.argv) > 1 else ""
+    WORLD.feels = True
     if "camera" not in sys.argv[2:]:            # with that: only one camera and the motion sensor. Near a bare wall he can't see then how far he goes, and stops
         along.Beside.count = lambda self: WORLD.measure()
     svc = robot_service.SERVICE = robot_service.RobotService(Mega, lambda: "made up").start()

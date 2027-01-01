@@ -41,6 +41,7 @@ URL = "https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx"
 SHA = "2d8c6cb8f415229daf1eb041024208e2608c9f98e17c81cc7c6ecb449c56fd58"
 SIZE, KEPT = 256, 128           # what the network takes; what is kept of its answer
 WIDE, TALL = 64, 48             # corners of the surface of a photo
+DOWN = 0.17                     # a camera that looks so much (sine) farther down than the others is for the floor: its photos were put up on the walls
 FAR_M, HIGH_M = 6.0, 2.3        # farther or higher than this is not shown: a ceiling would cover the room
 USUAL = (0.9, 0.28)             # 1 / distance = this * answer / 1000 + that, for 78 photos of a room with measured distances; it varies by half
 ODD = 0.26                      # a photo in which everything is this much larger or smaller (as a logarithm) than in the others has the wrong size
@@ -60,10 +61,11 @@ WORTH = 0.001                   # of all walls: how much better they must look f
 LONGEST_S, AGAIN_S = 1800.0, 60.0      # a TX1 that also trains needs minutes for 300 photos
 ALONE = 0.1                     # square metres: what stands by itself and is smaller is not drawn
 STRAIGHT_M, LONG_M, SQUARE = 0.1, 0.5, math.radians(12)     # walls by his laser map: bends smaller than this are none; how long a straight piece is; so nearly square is square
-BARE_M = 0.5                    # so high is drawn what only the laser has seen
-GRAY = (120, 112, 104)
+BARE_M = 0.5                    # so high at least is what the laser has seen
+ROUGH_M = 0.6                   # where his laser map has nothing the line is only guessed from photos: bends smaller than this are left out there
+NARROW_M = 0.4                  # a narrower strip of a photo that stands by itself shows nothing anybody would recognize
 SMALL = 0.8                     # square metres: what stands by itself and is no larger is no piece of a wall, and is only drawn as high as it is seen
-LOOK = "walls 2"                # how surfaces are made. Those that were made in another way are made anew
+LOOK = "walls 3"                # how surfaces are made. Those that were made in another way are made anew
 
 
 # ------------------------------------------------------------- the network
@@ -774,10 +776,13 @@ def build(st, stop=lambda: False, only=None, beside=(), known=None):
     tones = np.exp(tones - _cast(photos, tones))
     tones_ = dict((p.n, tuple(float(x) for x in t)) for p, t in zip(pieces, tones))
     out = {"tones": tones_, "wrong": wrong, "mesh": None, "sheet": None, "corners": 0}
+    every, most = pieces, min(p.lens.st for p in pieces) + DOWN
+    up = [k for k, p in enumerate(pieces) if p.lens.st <= most]             # his floor camera knows nothing of walls
+    pieces, sure, tones = [pieces[k] for k in up], [sure[k] for k in up], tones[up]
     plan = _plan(pieces, sure, views, stop, getattr(st, "laser_map", None))
     if plan is None:
         return None if stop() else out
-    for p in pieces:                                    # what lies behind the walls is no floor: that is their foot, smeared over what is behind it
+    for p in every:                                    # what lies behind the walls is no floor: that is their foot, smeared over what is behind it
         bare = (p.use & ~p.stands).reshape(TALL, WIDE)
         off = bare & (~_inside(plan, p.place[:, :2], 0.1)).reshape(TALL, WIDE)
         if off.any():
@@ -801,6 +806,8 @@ def build(st, stop=lambda: False, only=None, beside=(), known=None):
     label, pick = _photos(points, quads, pieces, sure, across * (SHEET // SHOWN_H), None if only is None else only, stop, laser)
     if label is None:
         return None
+    if laser is not None:
+        label = _wide(points, quads, label)
     sheet, corners, faces, n, slot, by = np.zeros((SHEET, size, 3), np.uint8), [], [], 0, 0, dict((v.n, v) for v in views)
     for s, k in enumerate(pick):
         q = quads[label == s]
@@ -817,18 +824,6 @@ def build(st, stop=lambda: False, only=None, beside=(), known=None):
         corners.append(np.concatenate([np.clip(points[used] * 100, -32000, 32000), uv], 1).round().astype("<i2"))
         faces.append(new.reshape(-1, 3) + n)
         n += len(used)
-    if laser is not None:                               # where no photo shows what the laser has seen: a low gray wall
-        q = quads[(label < 0) & laser & (points[quads][:, :, 2].max(1) <= BARE_M + 0.01)]
-        last = across * (SHEET // SHOWN_H)
-        if len(q):
-            x0, y0 = (slot % across * SHOWN_W, slot // across * SHOWN_H) if slot < last else (0, SHEET - 8)
-            sheet[y0:y0 + 8, x0:x0 + 8] = GRAY
-            slot = min(slot + 1, last)
-            used, new = np.unique(np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]]), return_inverse=True)
-            uv = np.tile([(x0 + 4.0) / size * 16384, (y0 + 4.0) / SHEET * 16384], (len(used), 1))
-            corners.append(np.concatenate([np.clip(points[used] * 100, -32000, 32000), uv], 1).round().astype("<i2"))
-            faces.append(new.reshape(-1, 3) + n)
-            n += len(used)
     out["corners"] = n
     if n:
         c, f = np.concatenate(corners), np.concatenate(faces).astype("<u4")
@@ -906,7 +901,10 @@ def _by_laser(votes, low, n, views, poses):
         way = (eye + (q - eye)[:, None] / d[:, None, None] * t[None, :, None])[t[None] < d[:, None] - 0.15]
         for some, much in ((way, 0.3), (q, -0.9)):
             i = np.floor((some - low) / CELL + 0.5).astype(int)
-            i = np.unique(i[((i >= 0) & (i < np.array(n))).all(1)], axis=0)
+            i = i[((i >= 0) & (i < np.array(n))).all(1)]
+            if not len(i):                      # the TX1's numpy can't do that with nothing
+                continue
+            i = np.unique(i, axis=0)
             for z in k:
                 votes[i[:, 0], i[:, 1], z] += much
 
@@ -1016,9 +1014,23 @@ def _inside(plan, q, more=0.0):
     return out
 
 
-def _straight(p, unit):
-    """A closed line in straight pieces, as walls are: long ones lie along the line, and square to each other if they nearly do. unit: metres of a step."""
-    q = cv2.approxPolyDP(p.astype(np.float32)[:, None], STRAIGHT_M / unit, True)[:, 0].astype(float)
+def _corners(p, unit, sure):
+    """The corners of a closed line. Where it isn't sure only the large bends count: what photos guess there was drawn as a folded screen."""
+    if sure.all() or not sure.any():
+        return cv2.approxPolyDP(p.astype(np.float32)[:, None], (STRAIGHT_M if sure.all() else ROUGH_M) / unit, True)[:, 0].astype(float)
+    first = int(np.nonzero(sure != np.roll(sure, 1))[0][0])
+    p, sure = np.roll(p, -first, 0), np.roll(sure, -first)
+    cuts, out = np.append(np.nonzero(np.append(True, sure[1:] != sure[:-1]))[0], len(p)), []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        some = np.concatenate([p[a:b], p[[b % len(p)]]]).astype(np.float32)
+        out.append(cv2.approxPolyDP(some[:, None], (STRAIGHT_M if sure[a] else ROUGH_M) / unit, False)[:-1, 0])
+    return np.concatenate(out).astype(float)
+
+
+def _straight(p, unit, sure=None):
+    """A closed line in straight pieces, as walls are: long ones lie along the line, and square to each other if they nearly do. unit: metres of a step.
+    sure: where his laser map has something."""
+    q = _corners(p, unit, np.ones(len(p), bool) if sure is None else sure)
     if len(q) < 4:
         return p
     at = np.array([int(np.hypot(*(p - a).T).argmin()) for a in q])
@@ -1066,6 +1078,7 @@ def _walls(plan):
     """The edge of the free part, drawn up to HIGH_M: (corners, x y z; four of them for each bit of wall, so turned that one sees it from the free side)."""
     big = cv2.GaussianBlur(cv2.resize(plan.free, None, fx=4, fy=4, interpolation=cv2.INTER_LINEAR), (0, 0), 3.0)
     lines = cv2.findContours((big > 0.5).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)[-2]
+    near = None if plan.laser is None else cv2.dilate(plan.laser.astype(np.uint8), np.ones((7, 7), np.uint8))
     rows, points, quads, n = np.linspace(0.0, HIGH_M, int(round(HIGH_M / HIGH_STEP)) + 1), [], [], 0
     for line in lines:
         p = np.column_stack([line[:, 0, 1], line[:, 0, 0]]).astype(float)                # first x, then y of the map
@@ -1074,7 +1087,10 @@ def _walls(plan):
         k = np.exp(-0.5 * (np.arange(-12, 13) / 5.0) ** 2)
         p = np.stack([np.convolve(np.concatenate([p[-12:, a], p[:, a], p[:12, a]]), k / k.sum(), "valid") for a in (0, 1)], 1)
         if plan.laser is not None:
-            p = _straight(p, CELL / 4)
+            sure = near[np.clip((p[:, 0] / 4).astype(int), 0, near.shape[0] - 1), np.clip((p[:, 1] / 4).astype(int), 0, near.shape[1] - 1)] > 0
+            gap = np.ones(2 * int(round(LONG_M / 2 / CELL * 4)) + 1)                 # a short gap in what the laser has seen is none
+            sure = np.convolve(np.concatenate([sure[-len(gap):], sure, sure[:len(gap)]]), gap, "same")[len(gap):-len(gap)] > 0.25 * len(gap)
+            p = _straight(p, CELL / 4, sure)
         way = np.append(0, np.cumsum(np.hypot(*(np.roll(p, -1, 0) - p).T)))
         m = max(6, int(round(way[-1] / 4 * CELL / WALL_STEP)))
         t = np.arange(m) * way[-1] / m
@@ -1095,6 +1111,29 @@ def _walls(plan):
     if not points:
         return np.zeros((0, 3)), np.zeros((0, 4), int)
     return np.concatenate(points), np.concatenate(quads)
+
+
+def _wide(points, quads, label):
+    """label, see _photos(), without the strips that stand by themselves and are narrower than NARROW_M."""
+    tall, label = int(round(HIGH_M / HIGH_STEP)) + 1, label.copy()
+    a, b = quads[:, 0] // tall, quads[:, 1] // tall             # the columns of corners that a bit of wall stands between
+    i = np.nonzero(label >= 0)[0]
+    of = np.arange(len(points) // tall)
+    while True:
+        low = np.minimum(of[a[i]], of[b[i]])
+        new = of.copy()
+        np.minimum.at(new, a[i], low)
+        np.minimum.at(new, b[i], low)
+        new = new[new]
+        if (new == of).all():
+            break
+        of = new
+    at, group = points[::tall, :2], of[a[i]]
+    for g in np.unique(group):
+        some = at[np.unique(np.concatenate([a[i][group == g], b[i][group == g]]))]
+        if np.hypot(*(some.max(0) - some.min(0))) < NARROW_M:
+            label[i[group == g]] = -1
+    return label
 
 
 def _photos(points, quads, pieces, sure, most, only, stop, laser=None):

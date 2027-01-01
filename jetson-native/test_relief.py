@@ -188,6 +188,16 @@ if __name__ == "__main__":
     few = relief.build(relief.Pack(st))
     st.views = allv
     check("three photos and the laser map are enough to begin", few["mesh"] and few["corners"] > 200, few["corners"])
+    down, asked, old_ = st.views[2], [], relief._photos
+    down.cam, down.shape = dict(simulator.mount(), tilt=40.0), None
+    relief._photos = lambda points, quads, pieces, *a, **k: asked.append([p.n for p in pieces]) or old_(points, quads, pieces, *a, **k)
+    relief.build(relief.Pack(st))
+    relief._photos, down.cam, down.shape = old_, None, None
+    check("photos of a camera that looks at the floor are not put up on the walls", asked and down.n not in asked[0] and len(asked[0]) > len(st.views) / 2, asked and len(asked[0]))
+    fold = np.array([(x, 0.25 * (x // 0.5 % 2)) for x in np.arange(0, 4, 0.02)] + [(4.0 - 0.02 * k, 3.0) for k in range(200)])
+    half_ = np.arange(len(fold)) >= 200
+    check("where the laser has measured nothing a wall is not folded", len(relief._corners(fold, 1.0, half_)) < 8 < len(relief._corners(fold, 1.0, ~half_)), (
+        len(relief._corners(fold, 1.0, half_)), len(relief._corners(fold, 1.0, ~half_))))
     mark = relief.Relief._mark(st, st.views)[0]
     st.show_walls(np.repeat(st._walls, 3, 0))
     check("much more on the laser map asks for new walls", relief.Relief._mark(st, st.views)[0] != mark)

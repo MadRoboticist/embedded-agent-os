@@ -736,7 +736,8 @@ class Stitch(object):
         if self._unplaced[0] == key:
             return self._unplaced[1]
         seen = spots.shown(views, links)
-        out = set(v.n for v in views if v.n not in seen)
+        # Where his laser map told the place it is known, whatever the photos know of each other: on a good map of the whole garage 191 of 203 were hidden
+        out = set(v.n for v in views if v.n not in seen and not v.held)
         if not self.mount(True).get("known", True):     # nobody knows yet how the back camera sits: its floor would float in the air
             out |= set(v.n for v in views if v.back and v.cam is None)
         if out != self._unplaced[1]:
