@@ -99,6 +99,7 @@ import around
 import depth
 import drive_to
 import map_msgs
+import timers
 import map_share
 import robolink
 import robolink_door
@@ -254,6 +255,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/video_feed":
             self._stream("second" if "second" in self.path else "third" if "third" in self.path else None)
+            return
+        if path == "/api/routines":
+            self._json(timers.listing())
             return
         if path == "/api/train/status":
             job = None
@@ -639,6 +643,13 @@ class Handler(BaseHTTPRequestHandler):
             self._pc_talk()
             return
         data = _json_body(self)
+        if path == "/api/routines":
+            # A JSON content type cannot be sent cross-site without a preflight, so other web pages cannot add routines.
+            if "application/json" not in (self.headers.get("Content-Type") or "").lower():
+                self._json({"ok": False, "error": "Content-Type must be application/json"}, 415)
+            else:
+                self._json(timers.change(data if isinstance(data, dict) else {}))
+            return
         # Robot commands come first: note_user_input() can wait seconds for training to yield.
         if path.startswith("/api/robot/"):
             self._robot(path[len("/api/robot/"):], data)
@@ -4243,8 +4254,10 @@ def main():
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
                  lambda: simulator.called("front") + (" ok" if VISION.camera_ok else ": %s" % (VISION.camera_error or "no picture"))])
     scheduler.start(_sample_scheduler_state, low_ram_cb=trt_detector.stop_for_low_ram)
+    timers.start(say=lambda text: _tell_in_chat(text, "his routines"), photo=_grab_camera_jpeg)
     performance.start([lambda: dict({"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
                                      "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())},
+                                    timers.performance_more(),
                                     **({"scheduler": scheduler.status()} if scheduler.enabled() else {}))])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     not_yet.hand_over()
