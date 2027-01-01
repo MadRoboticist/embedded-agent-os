@@ -22,6 +22,7 @@ import urllib.request
 
 import face_net
 import rest
+import scheduler
 from face_net import cv2, np
 
 DIR = os.path.join(os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights"), "faces")
@@ -769,6 +770,11 @@ class People(object):
 
     def _pause(self, here, took):
         """How long until the next look. Training goes on meanwhile, so then he only hurries for a face he has to make out."""
+        hz = scheduler.knob("faces_hz")
+        if hz is not None:
+            if hz <= 0.02:
+                return SLOW_S
+            return max(1.0 / hz, 3 * took)
         pause = max(EVERY_S, 3 * took)          # never more than a third of the time
         if not self.slow():
             return pause

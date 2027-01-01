@@ -27,6 +27,7 @@ import numpy as np
 
 from apart import Gone
 import performance
+import scheduler
 import quick
 import stitch
 
@@ -240,8 +241,11 @@ class Walls(object):
         self.save()
 
     def sure(self):
-        """Whether he goes by this map now. Then photos don't tell where he is."""
-        return self._clock() - self._good < SURE_S and self.him.placed() and self._mine()
+        """Whether he goes by this map now. Then photos don't tell where he is.
+        Only while what the scanner sees fits the map: a look that fits badly still counts as a look, and before, that kept photos from
+        telling where he is while the scanner itself didn't know. Photos taken then went on the map where he believed he was, as a second copy."""
+        return (self._clock() - self._good < SURE_S and self.him.placed() and self._mine()
+                and (self._fit is None or self._fit >= FITS))
 
     def _mine(self):
         st = self.him.stitch
@@ -275,7 +279,14 @@ class Walls(object):
         now, him = self._clock(), self.him
         if now < self._next or him.stitch is None:
             return
-        self._next = now + EVERY_S - 0.1                # the next turn after that
+        duty = scheduler.knob("draw_duty")
+        if duty is not None:
+            if duty <= 0.02:
+                self._next = now + 1.0
+                return
+            self._next = now + max(EVERY_S - 0.1, (EVERY_S - 0.1) / max(0.05, duty))
+        else:
+            self._next = now + EVERY_S - 0.1                # the next turn after that
         if not self._mine():
             self._open()
         with self._lock:

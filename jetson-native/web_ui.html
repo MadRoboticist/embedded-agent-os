@@ -1792,7 +1792,9 @@ function tmKind(j) {
   if (k === 'router_train') return 'Choosing the right skill';
   if (k === 'exam') return 'Exam';
   if (k === 'method_trial') return 'Comparing training methods';
-  return k;
+  if (k === 'pc_test') return 'Training on your PC';
+  if (k === 'cloud_test') return 'Training on Kaggle';
+  return 'Training';
 }
 function tmNum(x, d) {
   if (x === null || x === undefined || x === '' || isNaN(parseFloat(x))) return '-';
@@ -3375,13 +3377,13 @@ function resultsLoad() {
     resultSig = sig;
     document.getElementById('resultsClear').style.display = res.jobs.length ? '' : 'none';
     box.innerHTML = res.jobs.length ? '' : '<div class="small">Nothing yet.</div>';
-    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], unclear: ["Can't tell yet", '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], nothing: ['Finished', '#9aa7b4']};
+    var looks = {trained: ['Trained', '#3ddc84'], rejected: ['Not kept', '#ffd23f'], unclear: ["Can't tell yet", '#ffd23f'], later: ['Not yet', '#ffd23f'], failed: ['Not trained', '#ff8a80'], canceled: ['Canceled', '#9aa7b4'], test: ['Kept for tests', '#9aa7b4'], tested: ['Tested', '#9aa7b4'], prepared: ['Ready for training', '#9aa7b4'], no_change: ['No changes', '#9aa7b4'], nothing: ['No changes', '#9aa7b4']};
     res.jobs.forEach(function(j) {
       var row = document.createElement('div'), head = document.createElement('div'), what = document.createElement('div'), say = looks[j.outcome] || looks.nothing, tag = document.createElement('strong');
       row.style.cssText = 'border-top:1px solid #263043; padding:8px 0; overflow-wrap:anywhere;';
       tag.innerText = say[0]; tag.style.color = say[1];
       head.appendChild(tag);
-      head.appendChild(document.createTextNode(' \u00b7 ' + tmKind(j) + (j['package'] && j['package'].length ? ': ' + driveWhen({whole: true, parts: j['package'].map(function(id) { return {id: id}; })}) : j.topic ? ': ' + j.topic : j.prompt ? ': \u201c' + j.prompt + '\u201d' : '')));
+      head.appendChild(document.createTextNode(' \u00b7 ' + (j.result_title || tmKind(j)) + (j['package'] && j['package'].length ? ': ' + driveWhen({whole: true, parts: j['package'].map(function(id) { return {id: id}; })}) : j.topic ? ': ' + j.topic : j.prompt ? ': \u201c' + j.prompt + '\u201d' : '')));
       what.className = 'small';
       what.innerText = new Date(j.at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) + ', after ' + driveTime(j.seconds) + '. ' + j.text;
       row.appendChild(head); row.appendChild(what); box.appendChild(row);
@@ -5359,7 +5361,8 @@ function renderRobot(s) {
   var pull = s.steering && s.steering.forward.pull, line = document.getElementById('robotPull');
   line.style.display = pull === null || pull === undefined ? 'none' : '';
   if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
-  robotMsg((s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : s.note)) + (s.training_hold ? ' | training on hold' : ''));
+  var mapMsg = s.map_msg && !s.step && !s.drive_blocked ? s.map_msg : null;      // how a mapping task goes or ended: otherwise only on the Map tab
+  robotMsg(mapMsg ? mapMsg.text : (s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : s.note)) + (s.training_hold ? ' | training on hold' : ''), !!(mapMsg && mapMsg.err));
   padShow(s.controllers);
   robotRealShow(s, st);
   var held = ROBOT_BTNS.filter(function(n, i) { return (st.btns || 0) & (1 << i); });

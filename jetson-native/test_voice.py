@@ -275,6 +275,40 @@ voice.open_up, voice.end_desktop_sound = opens, ends
 Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
 voice.holder = lambda d: None
 
+# PulseAudio starts again as a new process right after it was ended: he ends that one too, and speaks
+ended_pids = []
+def end_it(who):
+    ended_pids.append(who[0])
+    return "ended it"
+def holder_again(d):
+    if len(ended_pids) >= 2:
+        Player.code, Player.why = 0, b""
+        return None
+    return (79, "pulseaudio") if ended_pids else (78, "pulseaudio")
+Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
+voice.holder, voice.end_desktop_sound, voice.open_up = holder_again, end_it, opened.append
+voice.free_desktop = lambda: asked.append(1) or "asked"
+asked[:] = []
+n = len(Player.all)
+v.note = ""
+v.say("Six and seven eighths.")
+check("PulseAudio came back as a new process: he ends it again and speaks", wait(lambda: len(Player.all) > n and not v.busy(), 12)
+      and ended_pids == [78, 79] and v.note == "", (ended_pids, v.note, len(Player.all) - n))
+voice.open_up, voice.end_desktop_sound = opens, ends
+Player.code, Player.why = 1, b"aplay: main: audio open error: Device or resource busy"
+voice.holder = lambda d: None
+
+# A reply he will not say aloud says why in the log
+import contextlib
+out = io.StringIO()
+was_typed = v.set["typed"]
+v.set["typed"] = False
+with contextlib.redirect_stdout(out):
+    refused = v.say("Typed words.", typed=True)
+    empty = v.say("😀")
+v.set["typed"] = was_typed
+check("a reply that stays in the chat says why", not refused and "typed message" in out.getvalue() and (empty or "nothing in the answer" in out.getvalue()), out.getvalue())
+
 
 def lets_go():
     Player.code, Player.why = 0, b""

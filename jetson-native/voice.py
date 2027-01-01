@@ -87,6 +87,8 @@ WARM_S = 180.0          # the program stays loaded this long after he spoke
 QUIET_S = 5.0           # nobody wanted anything of his voice for so long: time to record what he may need while it isn't loaded
 MAKE_S = 40.0           # for one sentence, while he trains
 BUSY_S = 8.0            # so long he tries to get a speaker that something else has. The desktop lets go after 5 when it plays nothing
+PULSE_ENDS = 4          # so often he ends a PulseAudio that has the speaker, or a new one that took it again, for one sentence
+PULSE_AGAIN_S = 1.0     # after ending it he waits this long before ending the one that holds the speaker now
 TONE_HZ = 48000
 LEAD_S = 0.25           # many speakerphones swallow the first moment
 ANSWER_S = 10.0         # after a question of his, a name counts without the wake word
@@ -700,16 +702,21 @@ class Voice(object):
     def say(self, text, typed=False, asks=False, anyway=False):
         """Say it as soon as he is done with what he is saying. typed: it answers a typed message.
         asks: he wants to know a name. anyway: even while he sleeps."""
-        if not self.set["on"] or (typed and not self.set["typed"]) or (rest.asleep() and not anyway) or self._quit.is_set() \
-                or self.speaker is None or not self._ready(self.set["voice"]):
+        why = "his voice is switched off" if not self.set["on"] else "it answers a typed message, and he doesn't speak those" if typed and not self.set["typed"] \
+            else "he sleeps" if rest.asleep() and not anyway else "he is stopping" if self._quit.is_set() \
+            else "there is no USB speaker" if self.speaker is None else "his voice isn't on him yet" if not self._ready(self.set["voice"]) else ""
+        if why:
+            print("[voice] not spoken, only in the chat: %s" % why)
             return False
         lines = quick(spoken(text, self._wake()))
         if not lines:
+            print("[voice] not spoken, only in the chat: nothing in the answer can be said aloud")
             return False
         self._told = time.monotonic()
         try:
             self._todo.put_nowait((self._round, lines, asks))
         except queue.Full:
+            print("[voice] not spoken, only in the chat: %d sentences were already waiting to be said" % self._todo.qsize())
             return False
         return True
 
@@ -1034,6 +1041,8 @@ class Voice(object):
                     self._record()
                 continue
             if item[0] != self._round or not self.set["on"] or self.speaker is None or not self._ready(self.set["voice"]):
+                print("[voice] not spoken, only in the chat: %s" % ("he was told to be quiet before it was his turn" if item[0] != self._round
+                      else "his voice is switched off" if not self.set["on"] else "there is no USB speaker" if self.speaker is None else "his voice isn't on him yet"))
                 continue
             test = item[0] == self._test and bool(item[1])
             tones = False
@@ -1084,14 +1093,26 @@ class Voice(object):
     def _play(self, turn, words, sound, rate):
         """False if he was told to be quiet. While something else has the speaker he tries to get it for a few seconds."""
         end, asked, had = time.monotonic() + BUSY_S, 0, None
+        ended, ended_at, came_back = [], -99.0, 0       # PulseAudio processes he ended for this sentence, when, and how often a new one took the speaker again
         while True:
             # As long as something else has the speaker he isn't heard, so he must not take what he hears for himself
             who = holder(self.speaker[0]) if self.speaker else None
             while who is not None and turn == self._round and time.monotonic() < end - BUSY_S / 8:
                 had = who
-                if who[1].startswith("pulseaudio") and asked < 2 and time.monotonic() > end - BUSY_S + asked * 2.0:
-                    asked += 1
-                    print("[voice] PulseAudio (%d, %s) has the speaker. Told it: %s" % (who[0], whose(who[0]), free_desktop() if asked == 1 else end_desktop_sound(who)))
+                if who[1].startswith("pulseaudio"):
+                    now = time.monotonic()
+                    if asked == 0:
+                        asked = 1
+                        print("[voice] PulseAudio (%d, %s) has the speaker. Told it: %s" % (who[0], whose(who[0]), free_desktop()))
+                    elif (not ended or now - ended_at >= PULSE_AGAIN_S) and len(ended) < PULSE_ENDS and now > end - BUSY_S + 2.0:
+                        # It starts again when a program wants it, often at once and as a new process. Ending it only once left the new one holding the speaker.
+                        if ended and who[0] not in ended:
+                            came_back += 1
+                            print("[voice] PulseAudio (%d) took the speaker again after he ended %d" % (who[0], ended[-1]))
+                        if who[0] not in ended:
+                            ended.append(who[0])
+                        ended_at = now
+                        print("[voice] PulseAudio (%d, %s) has the speaker. Told it: %s" % (who[0], whose(who[0]), end_desktop_sound(who)))
                 time.sleep(0.2)
                 who = holder(self.speaker[0]) if self.speaker else None
             if had is not None and who is None and self.speaker:
@@ -1117,10 +1138,12 @@ class Voice(object):
                 with self._lock:
                     self._proc = None
             if turn != self._round:
+                print("[voice] cut off while playing: he was told to be quiet")
                 return False
             if not proc.returncode:
                 if end - BUSY_S < began - 0.3:
                     print("[voice] the speaker was taken for %.1f s by %s" % (began - end + BUSY_S, had))
+                print("[voice] played %.1f s%s" % (len(sound) / 2.0 / rate, " (PulseAudio had the speaker, ended %d times)" % len(ended) if ended else ""))
                 return True
             why = why.decode("utf-8", "replace").strip()
             if "busy" not in why:
@@ -1130,7 +1153,8 @@ class Voice(object):
             who, hz = holder(device), mic_rate(device)
             had = who or had
             if time.monotonic() > end:
-                print("[voice] the speaker %s is taken by %s, its microphone runs at %s Hz" % (device, who, hz))
+                print("[voice] the speaker %s is taken by %s, its microphone runs at %s Hz%s" % (device, who, hz,
+                      "; PulseAudio was ended %d times and came back %d times" % (len(ended), came_back) if ended else ""))
                 raise Problem(busy_words(who))
             if who is None and hz and hz != rate:
                 old = np.frombuffer(sound, "<i2")
@@ -1169,15 +1193,19 @@ class Voice(object):
         self._ahead = threading.Thread(target=self._get_ready, args=(self._maker, files, ready, over), name="voice-ahead")
         self._ahead.daemon = True
         self._ahead.start()
+        said_n = 0
         try:
             for i in range(len(files)):
                 if turn != self._round or i and self._moving():
+                    print("[voice] stopped saying it after %d of %d parts: %s" % (said_n, len(files), "he was told to be quiet" if turn != self._round else "he moves, and he hears orders better when he is quiet"))
                     return
                 if self._moving() and self._wake() in lines[i].lower():
+                    print("[voice] a part with his name in it was left out while he moves: it could sound like '%s stop' to himself" % self._wake())
                     continue            # it would sound like "Twisty stop" to himself, and he would stop. It is in the chat
                 n = -1
                 while n < i:
                     if turn != self._round or i and self._moving():        # he hears orders better when he is quiet
+                        print("[voice] stopped saying it after %d of %d parts: %s" % (said_n, len(files), "he was told to be quiet" if turn != self._round else "he moves, and he hears orders better when he is quiet"))
                         return
                     try:
                         n, rate, sound, wrong = ready.get(timeout=0.1)
@@ -1192,7 +1220,11 @@ class Voice(object):
                     self.first_s = round(time.monotonic() - self._told, 1)
                     print("[voice] first sound %.1f s after the answer" % self.first_s)
                 if not self._play(turn, " ".join(lines).lower(), sound + b"\0\0" * int(rate * (0.2 if lines[i][-1:] in ".!?" else 0.03)), rate):
+                    print("[voice] stopped saying it after %d of %d parts: he was told to be quiet" % (said_n, len(files)))
                     return
+                said_n += 1
+            if not said_n:
+                print("[voice] not spoken, only in the chat: none of its %d parts could be said while he moves" % len(files))
             if asks:
                 self._asked = time.monotonic()
         finally:

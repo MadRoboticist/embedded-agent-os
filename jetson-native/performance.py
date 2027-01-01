@@ -11,6 +11,7 @@ One line of JSON a minute in performance.log, which "Download his log" on the pa
   tx1       GPU load in percent, warmest part in degrees, MHz of the processor, cores that are on
 Nothing here changes what he does. Python 3.6 compatible, only the standard library. Test: test_performance.py
 """
+import collections
 import glob
 import json
 import os
@@ -21,13 +22,17 @@ ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights
 PATH = os.path.join(ROOT, "performance.log")
 EVERY_S = 60.0
 LOOK_S = 0.1                # between two looks at how long a thread waits for its turn
+GPU_SAMPLE_S = 0.25         # how often GPU load is sampled so short TensorRT bursts are caught
+GPU_PATHS = ["/sys/devices/gpu.0/load", "/sys/devices/57000000.gpu/load"]
 MOST = 4 << 20              # bytes, about a week; then the older half goes
 PROGRAMS = ("llama-server", "tx1-detect", "tx1-lora-train", "tx1-img-embed", "hear", "piper", "cloudflared", "ffmpeg", "arecord", "aplay")
 TICK = os.sysconf("SC_CLK_TCK")
 
 _NAMES = {}                 # number of a thread in the system -> its name here
 _TOOK = {}                  # what -> [longest of each part]
-_BEATS = {}                 # what -> [when last, how often, longest gap, too long]
+_BEATS = {}                 # what -> [when last, how often, longest gap, too long, last gap, most_s]
+_GPU_RECENT = collections.deque(maxlen=40)   # (monotonic_ts, percent)
+_CPU_PREV = [None]          # (idle, total) from /proc/stat
 _LOCK = threading.Lock()
 
 
@@ -59,13 +64,24 @@ def beat(what, most_s):
     """Called each time by what has to come regularly, at least every most_s."""
     now = time.monotonic()
     with _LOCK:
-        b = _BEATS.setdefault(what, [None, 0, 0.0, 0])
+        b = _BEATS.setdefault(what, [None, 0, 0.0, 0, 0.0, most_s])
+        b[5] = most_s
         if b[0] is not None:
             gap = now - b[0]
             b[1] += 1
             b[2] = max(b[2], gap)
             b[3] += gap > most_s
+            b[4] = gap
         b[0] = now
+
+
+def late_gap_s(what):
+    """Most recent observed beat gap (seconds) for `what`, or 0.0 if none."""
+    with _LOCK:
+        b = _BEATS.get(what)
+        if not b:
+            return 0.0
+        return float(b[4])
 
 
 def took(what, parts):
@@ -92,7 +108,7 @@ def _late():
     with _LOCK:
         out = dict((k, [b[1], int(b[2] * 1000), b[3]]) for k, b in _BEATS.items() if b[1])
         for b in _BEATS.values():
-            b[1:] = [0, 0.0, 0]
+            b[1:4] = [0, 0.0, 0]
     return out
 
 
@@ -158,8 +174,82 @@ def _number(paths, by=1.0):
     return max(got) if got else None
 
 
-def _tx1():
-    out = {"gpu": _number(["/sys/devices/gpu.0/load", "/sys/devices/57000000.gpu/load"], 10.0),
+def sample_gpu(paths=None):
+    """Read instantaneous TX1 GPU load in percent (0..100), or None if not available."""
+    return _number(GPU_PATHS if paths is None else paths, 10.0)
+
+
+def record_gpu_sample(val=None, now=None):
+    """Record a GPU load sample into the rolling window for the scheduler and logger."""
+    g = sample_gpu() if val is None else val
+    if g is None:
+        return None
+    ts = time.monotonic() if now is None else float(now)
+    with _LOCK:
+        _GPU_RECENT.append((ts, float(g)))
+    return float(g)
+
+
+def gpu_load(window_s=5.0, now=None):
+    """Recent average GPU load in percent (0..100) over window_s, or instant sample if no history."""
+    ts = time.monotonic() if now is None else float(now)
+    with _LOCK:
+        vals = [v for t, v in _GPU_RECENT if ts - t <= window_s]
+    if vals:
+        return sum(vals) / float(len(vals))
+    g = sample_gpu()
+    return 0.0 if g is None else float(g)
+
+
+def gpu_peak(window_s=5.0, now=None):
+    """Recent peak GPU load in percent (0..100) over window_s."""
+    ts = time.monotonic() if now is None else float(now)
+    with _LOCK:
+        vals = [v for t, v in _GPU_RECENT if ts - t <= window_s]
+    if vals:
+        return max(vals)
+    g = sample_gpu()
+    return 0.0 if g is None else float(g)
+
+
+def cpu_load():
+    """System-wide CPU load fraction (0.0..1.0) from /proc/stat deltas."""
+    first = _text("/proc/stat").splitlines()
+    if not first or not first[0].startswith("cpu "):
+        return 0.0
+    parts = [int(x) for x in first[0].split()[1:] if x.isdigit()]
+    if len(parts) < 4:
+        return 0.0
+    idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+    total = sum(parts)
+    with _LOCK:
+        prev = _CPU_PREV[0]
+        _CPU_PREV[0] = (idle, total)
+    if prev is None or total <= prev[1]:
+        return 0.0
+    dt = float(total - prev[1])
+    di = float(idle - prev[0])
+    return max(0.0, min(1.0, (dt - di) / dt))
+
+
+def mem_info_mb():
+    """Return dict with free (MemAvailable MB), total (MemTotal MB), and used_frac (0..1)."""
+    m = dict((l.split(":")[0], int(l.split()[1]) >> 10) for l in _text("/proc/meminfo").splitlines() if ":" in l)
+    total = float(m.get("MemTotal", 0))
+    free = float(m.get("MemAvailable", m.get("MemFree", 0)))
+    used_frac = max(0.0, min(1.0, (total - free) / total)) if total > 0 else 0.0
+    return {"free": free, "total": total, "used_frac": used_frac}
+
+
+def _tx1(gpu_samples=None):
+    if gpu_samples:
+        gpu_avg = sum(gpu_samples) / float(len(gpu_samples))
+        gpu_max = max(gpu_samples)
+    else:
+        gpu_avg = sample_gpu()
+        gpu_max = gpu_avg
+    out = {"gpu": gpu_avg,
+           "gpu_peak": gpu_max,
            "warmest": _number([p for p in glob.glob("/sys/class/thermal/thermal_zone*/temp") if "PMIC" not in _text(os.path.join(os.path.dirname(p), "type"))], 1000.0),
            "mhz": _number(glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq"), 1000.0),
            "cores": len(os.sched_getaffinity(0))}
@@ -169,7 +259,7 @@ def _tx1():
 class Performance(object):
     def __init__(self, more=()):
         """more: functions that each give a dict to add to the line."""
-        self.more, self._stop, self._waits = list(more), threading.Event(), []
+        self.more, self._stop, self._waits, self._gpu_samples = list(more), threading.Event(), [], []
         self._was = self._count()
 
     @staticmethod
@@ -192,10 +282,11 @@ class Performance(object):
             programs[name] = [was[0] + int(round(did * k)), was[1] + _own_mb(pid)]
         m = dict((l.split(":")[0], int(l.split()[1]) >> 10) for l in _text("/proc/meminfo").splitlines() if ":" in l)
         waits, self._waits = sorted(self._waits), []
+        gpu_samples, self._gpu_samples = self._gpu_samples, []
         out = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "s": int(round(t1 - t0)),
                "mem": {"agent": _own_mb("self"), "free": m.get("MemAvailable", 0), "swap": m.get("SwapTotal", 0) - m.get("SwapFree", 0)},
                "cpu": dict((n, int(round(t * k))) for n, t in sorted(cpu.items(), key=lambda c: -c[1]) if t * k >= 0.5), "programs": programs, "late": _late(), "took": _longest(),
-               "python": [round(waits[int(p * (len(waits) - 1))], 1) for p in (0.5, 0.99, 1.0)] if waits else [], "tx1": _tx1()}
+               "python": [round(waits[int(p * (len(waits) - 1))], 1) for p in (0.5, 0.99, 1.0)] if waits else [], "tx1": _tx1(gpu_samples)}
         for get in self.more:
             try:
                 out.update(get())
@@ -219,14 +310,22 @@ class Performance(object):
             print("[performance] %s" % e)
 
     def _run(self):
-        due = time.monotonic() + EVERY_S
+        now = time.monotonic()
+        due = now + EVERY_S
+        gpu_due = now
         while True:
             t = time.monotonic()
             if self._stop.wait(LOOK_S):
                 return
-            self._waits.append(max(0.0, time.monotonic() - t - LOOK_S) * 1000)
-            if time.monotonic() >= due:
-                due = time.monotonic() + EVERY_S
+            now = time.monotonic()
+            self._waits.append(max(0.0, now - t - LOOK_S) * 1000)
+            if now >= gpu_due:
+                gpu_due = now + GPU_SAMPLE_S
+                g = record_gpu_sample(now=now)
+                if g is not None:
+                    self._gpu_samples.append(g)
+            if now >= due:
+                due = now + EVERY_S
                 try:
                     self.note()
                 except Exception as e:              # nobody needs this enough for it to disturb him

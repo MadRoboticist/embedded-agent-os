@@ -40,11 +40,14 @@ import lidar
 import maps
 import near
 import performance
+import scheduler
+import sensor_topics
 import scans
 import sight
 import apart
 import motion
 import motion_priority
+import map_msgs
 import relief
 import rebuild
 import name_map
@@ -63,6 +66,7 @@ PATH = os.path.join(simulator.ROOT, "awareness.json")
 TURN_SPOT_M, TURN_STEP, TURN_FULL, TURN_MOST = 0.35, math.radians(8), math.radians(385), 60     # a turn that tells how the back camera sits: from one spot, a photo each so far, all of it and a little more
 LEAP_M = 1.0                        # metres: moved by more at once on his map, that is written down
 BLINDLY_M = 6.0                 # so far he counts by what his wheels are told alone, while nothing sees how far he really goes
+FAST_V = 0.35                       # metres a second: faster than this, a photo that nothing nearby agrees with stays off the map
 try:
     with open("/proc/sys/kernel/random/boot_id") as _f:
         BOOT = _f.read().strip()        # another one each time that the computer starts
@@ -186,7 +190,8 @@ class Awareness(object):
         self.pulls, self._drove = {}, None      # on the last drive: {what put him elsewhere on the map: [times, metres]}; his place when it began, until it is in the log
         self.trouble = None                     # what last went wrong in tick(), for the page and the file of a map
         self.draws = False                      # whether _draw_floor() runs
-        self.doing, self.votes = "", votes.Votes()              # where the laser scanner hit something again and again, for looking at
+        self.doing, self.votes = "", votes.Votes()
+        self._map_task_note = None          # his map note when a person last started a mapping task, see map_msgs.py              # where the laser scanner hit something again and again, for looking at
         self.solid = solid.Solid()              # what was measured to stand anywhere on this map
         self.shape = None                       # shape() of it
         self.depth, self._deep, self._own = None, None, depth.Own()        # take() of depth.Depth; the newest: (packed, his moves then, back, when)
@@ -204,6 +209,7 @@ class Awareness(object):
         self._clock = clock
         self._lock = threading.RLock()
         self._telling = threading.RLock()        # held while what is around him is half told, see tick(). Never to be taken by somebody who has the other one
+        self.topics = sensor_topics.TopicBus(clock=time.monotonic)
         self._stop = threading.Event()
         self.busy, self.note = False, ""
         self.teach = None               # teach(provider, jpeg, words): what a picture shows, for the local model
@@ -378,7 +384,7 @@ class Awareness(object):
                 deep_ready = self._prepare_distances(deep, now)
             except Exception as e:                  # one sense less must not cost him the others
                 print("[awareness] distances: %r" % e)
-        swept_ready = None
+        swept_ready, beam = None, None
         if now - self._swept > 0.5:
             self._swept, beam = now, self.laser()
             if len(beam):
@@ -397,10 +403,15 @@ class Awareness(object):
                     self.near.viewed(view)              # it gave places, so it isn't dark or covered
                 if self.m["watch"]:
                     self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
+            if seen_places:
+                self.topics.publish("look", {"count": len(seen_places), "spots": sum(len(sp) for sp, _ in seen_places)})
             if deep_ready is not None:
                 self._apply_distances(deep_ready)
+                self.topics.publish("depth", {"odo": tuple(self.odo), "back": bool(deep_ready[0][2]), "points": len(deep_ready[1]) if deep_ready[1] is not None else 0})
             if swept_ready is not None:
                 self.near.swept(*swept_ready)
+                self.topics.publish("laser", {"origin": swept_ready[0], "count": len(swept_ready[1]), "floor": len(swept_ready[2])})
+            self._publish_around(beam)
         self._between(waiting)
         if self.moves is None and not motion_priority.held() and now - self._voted > VOTE_S:           # that is only for the page, and takes a busy TX1 a while
             self._voted = now
@@ -689,7 +700,23 @@ class Awareness(object):
 
     def _tell_now(self):
         """One thing that is put there whole, so nobody needs the lock to read it. The lock may be taken for longer than a step of his drive."""
-        self.now = {"at": time.monotonic(), "pose": self._pose(), "odo": tuple(self.odo), "by": self.by, "lost": not self.trusted(), "err": self.m["pose"]["err"]}
+        at = time.monotonic()
+        snap = {"at": at, "pose": self._pose(), "odo": tuple(self.odo), "by": self.by, "lost": not self.trusted(), "err": self.m["pose"]["err"]}
+        self.now = snap
+        self.topics.publish("pose", snap, at=at)
+
+    def _publish_around(self, beam=None):
+        """Publish an immutable all-senses-told snapshot so drive_to never blocks on _telling."""
+        at = time.monotonic()
+        raw_beam = self.laser() if beam is None else beam
+        spots = tuple(self.near.spots())
+        beam_things = tuple(p for p in self.near.things(raw_beam) if p[2] is None)
+        with self._lock:
+            pose, odo = self._pose(), tuple(self.odo)
+        self.topics.publish("around", {"at": at, "spots": spots, "beam": beam_things, "pose": pose, "odo": odo}, at=at)
+
+    def topic_ages(self, now=None):
+        return self.topics.ages(now=now)
 
     def _believed(self, side, way, saw):
         """(side, way) to count. With an empty battery or a caught wheel he is told to drive and doesn't: while nothing sees how far he
@@ -1016,6 +1043,12 @@ class Awareness(object):
             else:
                 if not still and st.views and (len(v.at) < stitch.SMEARED or abs(self.motion.w) > 0.35 and mine(st.near_views(cam, 0.7, 0.8))):
                     continue                    # a turn smears the photo. There will be a better one when he turns slower
+                if (not still and st.views and job is None and not walled and abs(self.motion.v) > FAST_V
+                        and not any(st.alike(a, v) for a in mine(st.near_views(cam, 0.6, 0.35))[:3])):
+                    # Fast, and nothing near where he believes he is looks like this photo: it may be smeared, or he may be somewhere else.
+                    # It stays off the map until he stands or something nearby agrees, rather than drawing the place a second time.
+                    self._hold(v, cam, "he moved fast and nothing near where he believes he is looks like it")
+                    continue
                 pairs = self.glance(st, v, cam, herr) if self.glance is not None and not floor and not walled else []        # in a round, too: else all of it is drawn turned away from what is there
                 before = st.poses()
                 beside = [a for a in mine(st.near_views(cam, 0.6, 0.35)) if a.n not in self._odd][:3]
@@ -1645,7 +1678,14 @@ class Awareness(object):
         while not self._stop.wait(0.25):
             try:
                 st = self.stitch
-                if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self.moves is not None or motion_priority.held() or self._photos_wait():
+                duty = scheduler.knob("weld_duty")
+                if duty is not None:
+                    if st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self._photos_wait() or duty <= 0.02:
+                        self._stop.wait(1.0)
+                        continue
+                    if duty < 0.99:
+                        self._stop.wait(min(2.0, 0.25 * (1.0 - duty) / max(0.05, duty)))
+                elif st is None or self.welder is None or self._welded is not None or self.survey is not None or self.building or rest.asleep() or self.moves is not None or motion_priority.held() or self._photos_wait():
                     self._stop.wait(1.0)                    # when he plans, drives or talks the TX1 is left to that
                     continue
                 got = self.welder.step(st)
@@ -1661,6 +1701,13 @@ class Awareness(object):
                 print("[awareness] comparing: %r at %s" % (e, traceback.extract_tb(sys.exc_info()[2])[-1][1:3]))
                 self._stop.wait(5)
 
+    def _hold_again(self, st):
+        """Puts back what the laser scanner held, after comparing couldn't take its result over."""
+        with st.lock:
+            for v in st.views:
+                if v.n in self._held_before:
+                    v.held, v.pose, st.fixed[v.n] = True, self._held_before[v.n], self._held_before[v.n]
+
     def _weld(self):
         """Join the pieces of his map by photos from different spots that show the same, when he stands. True if there was something to do."""
         st = self.stitch
@@ -1673,12 +1720,32 @@ class Awareness(object):
             return True
         if "unseen" in got:
             return self._spare(st, got)
+        freed = False
         if st.holds():
-            return False                        # they lie where the laser scanner says
+            # They lie where the laser scanner says. But if the scanner's map doesn't fit well now, and comparing the photos agrees much
+            # better with another arrangement, the photos win: a part drawn twice is put back onto the old one.
+            agree = got.get("agree") or (0, 0, 0)
+            weak = self.walls is not None and self.walls._fit is not None and self.walls._fit < walls.AGREES
+            if not (weak and agree[1] >= agree[0] + max(5, 0.04 * agree[2])):
+                return False                    # they lie where the laser scanner says
+            freed = True
+            with st.lock:
+                self._held_before = dict(st.fixed)
+                st.fixed = {}
+                for v in st.views:
+                    v.held = False
         before = st.poses()
         if not weld.put(st, got):               # a photo was taken off meanwhile
             self.welder.laid = None
+            if freed:
+                self._hold_again(st)
             return True
+        if freed:
+            with st.lock:
+                for v in st.views:
+                    if v.n in self._held_before:
+                        v.held, st.fixed[v.n] = True, v.pose
+            self.note = "He found he'd been here before and put himself back."
         after = st.poses()
         far = max(math.hypot(after[n][0] - before[n][0], after[n][1] - before[n][1]) for n in after)
         turn = max(abs(stitch.turned(after[n][2] - before[n][2])) for n in after)
@@ -1910,7 +1977,14 @@ class Awareness(object):
         while not self._stop.wait(0.5):
             try:
                 st, now = self.stitch, self._clock()
-                if st is None or not st.views or rest.asleep() or self.moves is not None or motion_priority.held():
+                sduty = scheduler.knob("stitch_duty")
+                if sduty is not None:
+                    if st is None or not st.views or rest.asleep() or sduty <= 0.02:
+                        self._stop.wait(0.5)
+                        continue
+                    if sduty < 0.99:
+                        self._stop.wait(min(2.0, 0.5 * (1.0 - sduty) / max(0.05, sduty)))
+                elif st is None or not st.views or rest.asleep() or self.moves is not None or motion_priority.held():
                     self._stop.wait(0.5)
                     continue
                 begun, still = time.monotonic(), now - self._still_since > 1.5
@@ -3398,6 +3472,8 @@ def request(data=None):
         return {"ok": False, "error": "His map is not running."}
     data = data if isinstance(data, dict) else {}
     error = None
+    if data.get("action") in ("look", "restitch", "names", "rebuild"):
+        MAP._map_task_note = MAP.note          # from here on, what his map note says is this task's, see map_msgs.py
     if data.get("action") == "look":
         res = MAP.look(data.get("provider"))
         error = res.get("error")
@@ -3418,6 +3494,8 @@ def request(data=None):
         error = MAP.map_action(data)
     elif data.get("action"):
         error = MAP.correct(data)
+    if error and data.get("action") in ("look", "restitch", "names", "rebuild"):
+        map_msgs.refused(error)
     out = MAP.state()
     if lidar.SCANNER:
         out["laser"] = dict(lidar.SCANNER.state(), cubes=MAP.votes.version, **(RIDER.state() if RIDER is not None else {}))

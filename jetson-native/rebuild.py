@@ -99,7 +99,9 @@ def _wait(p, stop, most_s, line=None):
                 raise Failed("")
             if time.monotonic() > end:
                 raise Failed("It took too long, so he gave it up.")
-            if motion_priority.held() != held:
+            # Only while he moves by himself. held() is also set while somebody talks with him in chat mode, and that could hold a
+            # task a person started for as long as the chat goes on. Planning and driving by himself still pause it, for a while.
+            if motion_priority.moving() != held:
                 held = not held
                 p.send_signal(signal.SIGSTOP if held else signal.SIGCONT)
             if line is not None:

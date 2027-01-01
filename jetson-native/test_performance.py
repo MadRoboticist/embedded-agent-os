@@ -66,5 +66,23 @@ check("it doesn't grow for ever", os.path.getsize(p.PATH) < p.MOST and json.load
 import io
 import zipfile
 check("it is in his log for the page", "performance.log" in zipfile.ZipFile(io.BytesIO(alive.log())).namelist())
+# GPU rolling sampling catches bursts between minute boundaries
+gpu_file = os.path.join(os.environ["AGENT_WEIGHTS_ROOT"], "gpu_load")
+open(gpu_file, "w").write("0\n")
+orig_gpu_paths, orig_gpu_s = p.GPU_PATHS, p.GPU_SAMPLE_S
+p.EVERY_S, p.GPU_PATHS, p.GPU_SAMPLE_S = 60.0, [gpu_file], 0.05
+p._GPU_RECENT.clear()
+glog = p.Performance()
+glog.start()
+time.sleep(0.08)
+open(gpu_file, "w").write("650\n")   # 65.0% GPU load burst
+time.sleep(0.15)
+open(gpu_file, "w").write("0\n")
+time.sleep(0.08)
+glog.stop()
+gline = glog.line()
+check("gpu burst sampled across window (not lost as 0)", gline["tx1"].get("gpu", 0) > 0 and gline["tx1"].get("gpu_peak", 0) >= 60, gline["tx1"])
+check("rolling gpu_load and gpu_peak feed scheduler", p.gpu_load(5.0) > 0 and p.gpu_peak(5.0) >= 60, (p.gpu_load(5.0), p.gpu_peak(5.0)))
+p.GPU_PATHS, p.GPU_SAMPLE_S = orig_gpu_paths, orig_gpu_s
 print("RESULT", "failed" if bad else "all passed")
 sys.exit(1 if bad else 0)
