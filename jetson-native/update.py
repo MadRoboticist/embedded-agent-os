@@ -47,6 +47,7 @@ SCRIPTS = {
     "speech": ("Speech to text (first install)", ["bash", "setup_speech.sh"], True, ("setup_speech.sh", "vosk_compat.cpp")),
     "trainer": ("Trainer (rebuild)", ["bash", "setup_lora_trainer.sh"], False,
                 ("setup_lora_trainer.sh", "lora/tx1_lora_train.cpp", "lora/tx1_img_embed.cpp")),
+    "weights": ("Swap weights without a restart (rebuild)", ["bash", "setup_fast_weights.sh"], True, ("setup_fast_weights.sh", "lora/llama-server-swap.patch")),
     "detector": ("Object detector (rebuild)", ["bash", "setup_detector.sh"], True, ("setup_detector.sh", "detector/tx1_detect.cpp")),
     "mega": ("Mega firmware: flash the robot base", ["bash", os.path.join(BASE, "scripts", "flash_mega.sh")]
              + [p for p in [os.environ.get("ROBOT_PORT", "").strip()] if p], False, ()),
@@ -56,7 +57,7 @@ SCRIPTS = {
     "autostart_off": ("Stop starting by itself when the TX1 powers on", ["bash", "run.sh", "autostart", "off"], True, ()),
     "vlm": ("Local model and llama.cpp (an hour or more)", ["bash", "setup_vlm.sh"], True, ()),
 }
-ORDER = ["mega", "esp32", "trainer", "detector", "vlm", "speech", "autostart", "autostart_off"]
+ORDER = ["mega", "esp32", "trainer", "weights", "detector", "vlm", "speech", "autostart", "autostart_off"]
 UNIT = os.environ.get("AGENT_UNIT") or "/etc/systemd/system/twisty-agent.service"      # see run.sh
 
 ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes", LC_ALL="C.UTF-8")

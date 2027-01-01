@@ -21,6 +21,7 @@ Then, from inside the repository, once each:
 | Script | What for |
 | --- | --- |
 | `jetson-native/setup_vlm.sh` | builds llama.cpp b5488 for the TX1 and fetches the local model, SmolVLM-500M (Q8_0) with its picture part. An hour or more |
+| `jetson-native/setup_fast_weights.sh` | teaches llama-server to load and drop weight sets while it runs, so that new weights need no restart. Compiles one file in the folder of the step before; `--undo` goes back |
 | `jetson-native/setup_lora_trainer.sh` | builds the trainer, `tx1-lora-train`, and `tx1-img-embed`, which needs the llama.cpp of the step before |
 | `jetson-native/setup_detector.sh` | builds the object detector, YOLOv5n with TensorRT |
 | `jetson-native/setup_speech.sh` | speech to text with Vosk. Without sudo |
@@ -246,6 +247,7 @@ The **People** tab (`faces.py`, `face_net.py`). He recognizes faces that somebod
 
 - *Add an index*: name, what it is for, things you would say, and whether he has to look at something. *Add a lesson*: a question and its right answer, with a picture if it needs one. Until there are weights he goes by the lessons as examples.
 - *Reset* sets the weights aside, he learns again from the same lessons. *Delete* takes the lessons as well, and the index itself unless the software needs it. Files stay on the SSD, renamed to end in `.off`.
+- **In memory** (`lora_cache.py`): the router, the two indices he uses most, and the ones used last, 10 in all (`AGENT_LORA_SETS`). One that is missing is loaded when a question needs it, and the one unused for longest makes room. New weights are loaded while he goes on. This needs `setup_fast_weights.sh`; without it llama-server loads every set at the start and restarts for new weights.
 - **Who answers:** a drawing request, a question about the picture and a sentence you gave an index go by fixed rules. For the rest the trained router chooses, once it got at least 3 in 4 right on questions it never trained on; until then word rules do, which look at how a question is built (`question_kind.py`) and then at its words. The trained router is asked only where the rules are not certain, because asking costs two switches. A switch itself is a number that goes along with the question; what takes time is that the model reads the instructions of the other index anew. `training_sets_data/routing_check.json` has questions in everyday wordings that `test_routing.py` sends through the rules. No index is made from a message. Topics he made that way earlier get no messages unless they have weights or 3 lessons; the Training tab lists the others with a button to delete them.
 - Once an hour, while idle, similar indices that he made by himself are merged, and those unused for 14 days with next to nothing in them are put away (`AGENT_INDEX_PRUNE_DAYS`).
 - One lesson in eight is never trained on, except what a person or an API taught him. The trainer stops when those get worse. A training that did harm is refused, and the next one is gentler or gets more room.
