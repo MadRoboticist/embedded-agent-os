@@ -250,7 +250,7 @@ check("and it is told in words", "again:" in said and "laser" in said, said)
 # ---- a small copy, for sending it from a phone
 import zipfile
 bag.BAG = b = bag.Recorder(clock=lambda: now[0], pose=lambda: {"at": now[0], "pose": (0, 0, 0), "odo": (0, 0, 0), "by": ""})
-b.cameras = {"main": lambda: vision_detector.Shot(int(now[0] * 20), noise, now[0] - 0.08, 0.02)}
+b.cameras = dict((k, lambda: vision_detector.Shot(int(now[0] * 20), noise, now[0] - 0.08, 0.02)) for k in ("main", "front"))
 noise = np.random.RandomState(1).randint(0, 255, (480, 640, 3), np.uint8)
 flat = (np.arange(480 * 640).reshape(480, 640) % 640 + 900).astype(np.uint16)
 for i in range(200):
@@ -275,8 +275,11 @@ check("all numbers are in it, to the same moment", all(less.of(k)[0] == big.of(k
 p, q = np.array(big.turn(big.of("laser")[1][50])), np.array(less.turn(less.of("laser")[1][50]))
 check("the laser scanner's turns to half a millimetre", p.shape == q.shape and np.abs(p - q).max() < 0.0085 and np.abs(p[:, 1] - q[:, 1]).max() < 0.00051, np.abs(p - q).max(0))
 d = less.of("depth")[1]
-check("distances once a second, every second pixel, and the lens that belongs to it", 9 <= len(d) <= 11 and (less.depth(d[0]) == flat[::2, ::2]).all() and d[0]["lens"] == [190.0, 190.0, 160.0, 120.0], len(d))
-check("and a picture", 5 <= len(less.of("pic")[0]) <= 11 and less.blob(less.of("pic")[1][-1])[:2] == b"\xff\xd8", len(less.of("pic")[0]))
+check("all pictures of distances, every second pixel, and the lens that belongs to it", len(d) == len(big.of("depth")[0]) >= 19 and (less.depth(d[0]) == flat[::2, ::2]).all() and d[0]["lens"] == [190.0, 190.0, 160.0, 120.0], len(d))
+shots = lambda g, cam: [t for t, v in zip(*g.of("pic")) if v["cam"] == cam]
+near = lambda g, t: min(abs(t - p) for p in shots(g, "front"))
+check("for each of them the nearest picture of the camera ahead, at its own time", all(near(less, t) == near(big, t) for t in big.of("depth")[0]) and less.blob(less.of("pic")[1][-1])[:2] == b"\xff\xd8")
+check("and one of the others every 2 seconds", 2 <= len(shots(less, "main")) <= 6 and len(shots(big, "main")) > len(shots(less, "main")), (len(shots(less, "main")), len(shots(big, "main"))))
 check("the recording itself is as it was", bag._size(big.path) == was and sum(p["mb"] for p in s.parts) < was / 1048576.0 / 2, (was, s.parts))
 bag.SHRINK = s
 check("only what is there can be fetched", bag.part(s.parts[0]["file"]) and not bag.part("../bags") and bag.shrink("../x"))

@@ -26,6 +26,7 @@ Environment: ROBOT_BAG=0 turns it off, ROBOT_BAG_MAX_MB (default 4000) is how mu
 Python 3.6 compatible. Test: test_bag.py
 """
 import array
+import bisect
 import collections
 import itertools
 import json
@@ -323,7 +324,7 @@ def send(name, out, folder=BAGS, sessions=os.path.join(ROOT, "sessions")):
 
 SMALL = os.path.join(ROOT, "small")
 PART_MB = 8                     # files of this size have been sent from a phone before
-ONE_S = 1.0                     # so often a picture of each camera and one of distances
+OTHERS_S = 2.0                  # so often a picture of the cameras that don't look ahead
 
 
 def packed(what, value, raw):
@@ -355,7 +356,8 @@ def unpacked(value, raw):
 
 
 class Shrink(object):
-    """Makes a small copy of a recording: all numbers, and once a second the pictures. In .zip files that can each be opened alone and sent from a phone.
+    """Makes a small copy of a recording: all numbers, all pictures of distances, and for each of those the
+    picture of the camera ahead that is nearest in time. In .zip files that can each be opened alone and sent from a phone.
     The recording stays as it is. It takes half of a core at most, and waits while he drives."""
 
     def __init__(self, name, folder=BAGS, out=SMALL, part_mb=PART_MB):
@@ -387,18 +389,19 @@ class Shrink(object):
         if st.f_bavail * st.f_frsize < MIN_FREE_MB * 1048576:
             raise OSError("less than %d MB free on the disk" % MIN_FREE_MB)
         self._about, bag, last = _about(self.path), Bag(self.path, ()), {}
+        keep = self._wanted()
         total, read = max(1, os.path.getsize(os.path.join(self.path, "bag.jsonl"))), 0
         self._begin()
         with open(os.path.join(self.path, "bag.jsonl"), encoding="utf-8") as f:
-            for line in f:
+            for number, line in enumerate(f):
                 begun, read = time.monotonic(), read + len(line)
                 try:
                     at, what, value = json.loads(line)
                 except ValueError:
                     continue
                 if what in ("laser", "depth", "pic"):
-                    k = what, value.get("cam")
-                    if what != "laser" and at - last.get(k, -1e9) < ONE_S - 0.05:
+                    k = value.get("cam")
+                    if what == "pic" and number not in keep and (k == self._ahead or at - last.get(k, -1e9) < OTHERS_S - 0.1):
                         continue
                     raw = bag.blob(value)
                     if not raw:
@@ -424,15 +427,41 @@ class Shrink(object):
             self.parts.append({"file": name, "mb": round(os.path.getsize(os.path.join(self.out, name)) / 1048576.0, 1)})
         self.share = 1.0
 
+    def _wanted(self):
+        """The numbers of the lines with the pictures of the camera ahead that are to be kept. It and the depth camera are mostly the same device."""
+        pics, deep = {}, []
+        with open(os.path.join(self.path, "bag.jsonl"), encoding="utf-8") as f:
+            for number, line in enumerate(f):
+                if ',"pic",' in line[:40] or ',"depth",' in line[:40]:
+                    try:
+                        at, what, value = json.loads(line)
+                    except ValueError:
+                        continue
+                    if what == "depth":
+                        deep.append(at)
+                    else:
+                        pics.setdefault(value.get("cam"), []).append((at, number))
+        self._ahead = "front" if "front" in pics else "main"
+        some = sorted(pics.get(self._ahead, []))
+        if not deep:                            # no depth camera: one a second
+            deep = [some[0][0] + i for i in range(int(some[-1][0] - some[0][0]) + 1)] if some else []
+        times, out = [q[0] for q in some], set()
+        for at in deep:
+            i = bisect.bisect_left(times, at)
+            near = [j for j in (i - 1, i) if 0 <= j < len(some)]
+            if near:
+                out.add(some[min(near, key=lambda j: abs(times[j] - at))][1])
+        return out
+
     def _less(self, jpg):
         import cv2
         import numpy as np
 
         import vision_detector
-        if len(jpg) < 45000:
+        if len(jpg) < 70000:
             return jpg
         img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
-        return (vision_detector.small_jpeg(img, 640, 70) if img is not None else None) or jpg
+        return (vision_detector.small_jpeg(img, 640, 80) if img is not None else None) or jpg
 
     def _begin(self):
         self._n += 1
