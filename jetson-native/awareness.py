@@ -78,7 +78,8 @@ REACH_M = 9.0                   # nothing is believed to be farther away
 MOVERS = ("person", "man", "woman", "child", "dog", "cat")
 MOVER_S = 45.0                  # they are forgotten after this
 SIGHT_S = 3.0                   # between looks for what he knows, while he stands
-ONCE_S = 600.0                 # what only the detector saw, and hardly, is forgotten after this
+COUNT_S, VOTE_S = 0.15, 1.5     # his moves are counted again after so long within a step; the scanner votes for the page this often
+ONCE_S = 600.0                  # what only the detector saw, and hardly, is forgotten after this
 SAME = {"sofa": "couch", "settee": "couch", "loveseat": "couch", "television": "tv", "tv monitor": "tv", "tvmonitor": "tv", "monitor": "tv",
         "dining table": "table", "diningtable": "table", "coffee table": "table", "desk": "table", "potted plant": "plant", "pottedplant": "plant",
         "cardboard box": "box", "bookshelf": "shelf", "bookcase": "shelf", "man": "person", "woman": "person", "human": "person", "office chair": "chair"}
@@ -190,6 +191,7 @@ class Awareness(object):
         self.depth, self._deep, self._own = None, None, depth.Own()        # take() of depth.Depth; the newest: (packed, his moves then, back, when)
         self._beam = None                       # what the laser scanner saw when the picture at hand was taken [(right, forward, up)]. None: it sees it now
         self.near, self._swept = near.Near(clock), 0.0
+        self._voted, self._counted, self._took = -99.0, 0.0, [0.0, 0.0]         # when his scanner voted last, when his moves were counted; the longest wait and count
         self.floor_cam = None                   # floor_cam.FloorCam: what stands on the floor ahead, by each picture alone
         self.steering = steering.Steering()
         self.motion = motion.Motion(self.steering)
@@ -283,8 +285,8 @@ class Awareness(object):
 
     # ------------------------------------------------------------- where he is
 
-    def tick(self):
-        """Follow the wheels and the detector. Called a few times a second."""
+    def _count(self):
+        """His moves since the last time, and so his place: with the lock, and quick. Whether the cameras are still at work on theirs."""
         now = self._clock()
         asked = time.monotonic()
         with self._lock:
@@ -344,28 +346,50 @@ class Awareness(object):
                 except Exception as e:
                     print("[awareness] turn: %r" % e)
             self._tell_now()
-            for spots, view in self.places() if self.places and not waiting else []:
-                if spots and self.stitch is not None and self.m["mapping"]:
-                    p = self.m["pose"]
-                    self._measured = (self._measured + [((p["x"], p["y"], p["h"]), [q[:3] for q in spots], view["back"])])[-20:]
-                if spots:
-                    self.near.viewed(view)              # it gave places, so it isn't dark or covered
-                if self.m["watch"]:
-                    self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
-            deep = self.depth() if self.depth else None
-            if deep:
-                try:
-                    self._distances(deep, now)
-                except Exception as e:                  # one sense less must not cost him the others
-                    print("[awareness] distances: %r" % e)
-            if now - self._swept > 0.5:
-                self._swept, beam = now, self.laser()
-                if len(beam):
-                    s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
-                    floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
-                    self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
-                if self.moves is None:          # that is only for the page, and takes a busy TX1 a while
-                    self._vote()
+            self._counted = time.monotonic()
+        self._took = [max(p) for p in zip(self._took, (begun - asked, self._counted - begun))]
+        return waiting
+
+    def _between(self, waiting):
+        """Called between the parts of a step that take long: his moves are counted again if that was too long ago. In this thread, so that what was seen
+        always goes with where he stands."""
+        return self._count() if time.monotonic() - self._counted > COUNT_S else waiting
+
+    def tick(self):
+        """Follow the wheels and the detector. Called a few times a second. What is around him takes a busy TX1 a second and more. So nobody has to wait for
+        that: the lock is only held while his moves are counted, and that is done in between, too."""
+        now, self._took = self._clock(), [0.0, 0.0]
+        waiting, begun = self._count(), time.monotonic()
+        for spots, view in self.places() if self.places and not waiting else []:
+            if spots and self.stitch is not None:
+                with self._lock:
+                    if self.m["mapping"]:
+                        p = self.m["pose"]
+                        self._measured = (self._measured + [((p["x"], p["y"], p["h"]), [q[:3] for q in spots], view["back"])])[-20:]
+            if spots:
+                self.near.viewed(view)              # it gave places, so it isn't dark or covered
+            if self.m["watch"]:
+                self.near.add(spots, (-view["ahead"] if view["back"] else view["ahead"], view["camera"], (-1 if view["back"] else 1) * (view.get("side") or 0.0)))
+        self._between(waiting)
+        deep = self.depth() if self.depth else None
+        if deep:
+            try:
+                self._distances(deep, now)
+            except Exception as e:                  # one sense less must not cost him the others
+                print("[awareness] distances: %r" % e)
+            self._between(waiting)
+        if now - self._swept > 0.5:
+            self._swept, beam = now, self.laser()
+            if len(beam):
+                s = lidar.SCANNER.set if lidar.SCANNER is not None else lidar.DEFAULTS
+                floor = [q[:3] for q in lidar.SCANNER.beams() if not q[3] and abs(q[2]) < lidar.FLOOR_M] if lidar.SCANNER is not None else []
+                self.near.swept((s["right"], s["ahead"], s["height"]), [(r, f, u) for (r, f), u in zip(beam, lidar_heights(beam))], floor)
+                self._between(waiting)
+        if self.moves is None and now - self._voted > VOTE_S:           # that is only for the page, and takes a busy TX1 a while
+            self._voted = now
+            self._vote()
+            self._between(waiting)
+        with self._lock:
             for th in list(self.m["things"]):
                 gone = MOVER_S if th["name"] in MOVERS else ONCE_S if th["by"] == "detector" and th["sure"] < 0.3 else None
                 if gone and not th["told"] and now - th["seen"] > gone:
@@ -377,7 +401,7 @@ class Awareness(object):
                 self._see([{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]],
                             "on_floor": True, "sure": b.get("conf", 0.5) * 0.5} for b in self.tracks() if b.get("box")], [], 0.75, "detector")
             self._save()
-            performance.took("step", (begun - asked, time.monotonic() - begun))
+        performance.took("step", tuple(self._took) + (time.monotonic() - begun,))
 
     def _watch_turn(self):
         """While nobody knows yet how his back camera sits, its photos of any turn on the spot are kept, whoever turns him: a full one tells it."""
@@ -462,7 +486,9 @@ class Awareness(object):
             return
         try:
             close = self.near.picture()
-            self.votes.feed(s.beams(), s.set, self._pose(), self.m.get("map"), (self.near.x, self.near.y, self.near.h), close["free"], close["stands"])
+            with self._lock:
+                pose, key = self._pose(), self.m.get("map")
+            self.votes.feed(s.beams(), s.set, pose, key, (self.near.x, self.near.y, self.near.h), close["free"], close["stands"])
         except Exception as e:
             print("[awareness] votes: %r" % e)
 
@@ -485,11 +511,12 @@ class Awareness(object):
             return tuple(self.odo) if rel is None else stitch.add(self.odo, rel)
 
     def moves_at(self, whens):
-        """([odo at each of these times], odo, his place, its error) now, all of one moment. The lock is held while he works out a step, so that is asked
-        for once and not for each."""
+        """([odo at each of these times], odo, his place, its error, until when (time.monotonic) his moves are counted) now, all of one moment. What was
+        measured after that was measured somewhere else, and nobody knows yet where."""
         with self._lock:
             self._settle_walls()
-            return [self.odo_at(at) for at in whens], tuple(self.odo), self._pose(), self.m["pose"]["err"]
+            return [self.odo_at(at) for at in whens], tuple(self.odo), self._pose(), self.m["pose"]["err"], \
+                self.fusion.until() if self.fusion is not None and self.m["watch"] else float("inf")
 
     def since(self, spots, at):
         """[(right, forward, up, error)] measured from where he stood at that time, from where he stands now. The work on a picture takes up to a second, and he moves on."""

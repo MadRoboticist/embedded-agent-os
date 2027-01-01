@@ -506,6 +506,11 @@ class Fusion(object):
             felt = tap.between(at, self.nodes[-1].t) if got is not None and tap is not None and self.nodes and at < self.nodes[-1].t else None
             return got if felt is None or abs(got[2] + felt) <= HELD_H / 2 else (got[0], got[1], -felt)
 
+    def until(self):
+        """The moment up to which his moves are counted."""
+        with self._lock:
+            return self.nodes[-1].t if self.nodes else float("inf")
+
     def _rel(self, at):
         with self._lock:
             if self.base.t is None or at < self.base.t - 0.05:

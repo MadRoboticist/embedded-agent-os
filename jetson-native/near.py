@@ -145,25 +145,40 @@ class Near(object):
                     self.free[c] = now
             if self.low:
                 self._seen_through((here[0], here[1], eye[1]), [(x, y, 0.0) for x, y in floor])
-            for x, y, up in [(x, y, 0.0) for x, y in floor] + sights:
+            for q, z in self._passed(here, [(x, y, 0.0) for x, y in floor] + sights, eye[1], now):
                 # the line of sight went through here above the floor: what was believed to stand in it is gone
-                far = math.hypot(x - here[0], y - here[1])
-                for i in range(3 if up else 0, int(far / (CELL / 2)) + 1):
-                    k = 1 - i * CELL / 2 / max(far, 0.01)
-                    q = self._cell(here[0] + (x - here[0]) * k, here[1] + (y - here[1]) * k)
-                    s = self.stands.get(q)
-                    z = eye[1] * (1 - k) + up * k
-                    if s and s[2] < now and z < s[1] - 0.15:
-                        levels = self._levels[q]
-                        for n in [n for n, v in sorted(levels.items(), reverse=True) if min(n * LAYER, v[1] - 0.22) <= z < ((n + 1) * LAYER if n + 1 in levels else v[1] - 0.15)]:
-                            levels[n][0] -= 0.5
-                            if levels[n][0] <= 0:       # gone, and with it what stood on it
-                                while levels.pop(n, None):
-                                    n += 1
-                        if levels:
-                            self._sum(q, s[2])
-                        else:
-                            self._drop(q)
+                s = self.stands.get(q)
+                if s and s[2] < now and z < s[1] - 0.15:
+                    levels = self._levels[q]
+                    for n in [n for n, v in sorted(levels.items(), reverse=True) if min(n * LAYER, v[1] - 0.22) <= z < ((n + 1) * LAYER if n + 1 in levels else v[1] - 0.15)]:
+                        levels[n][0] -= 0.5
+                        if levels[n][0] <= 0:       # gone, and with it what stood on it
+                            while levels.pop(n, None):
+                                n += 1
+                    if levels:
+                        self._sum(q, s[2])
+                    else:
+                        self._drop(q)
+
+    def _passed(self, here, ends, high, now):
+        """The lines of sight from here, high up, to these ends (x, y, up): [(square that one passes where something stands, how high it is there)]. What
+        was measured now, or is lower than the line, isn't among it. Step by step in Python this took a busy TX1 half a second."""
+        old = [(c, s[1] - 0.15) for c, s in self.stands.items() if s[2] < now]
+        if not ends or not old:
+            return []
+        e, cells = np.array(ends, float), np.array([c for c, _ in old])
+        low, size = cells.min(0), np.ptp(cells, axis=0) + 1
+        top = np.full(size, -np.inf)
+        top[cells[:, 0] - low[0], cells[:, 1] - low[1]] = [t for _, t in old]
+        far = np.array([math.hypot(x - here[0], y - here[1]) for x, y, _ in ends])[:, None]
+        n = np.arange(int(far.max() / (CELL / 2)) + 1)[None, :]
+        k = 1 - n * CELL / 2 / np.maximum(far, 0.01)
+        i = np.floor((here[0] + (e[:, :1] - here[0]) * k) / CELL).astype(int) - low[0]
+        j = np.floor((here[1] + (e[:, 1:2] - here[1]) * k) / CELL).astype(int) - low[1]
+        z = high * (1 - k) + e[:, 2:] * k
+        ok = (n >= np.where(e[:, 2:] != 0, 3, 0)) & (n <= (far / (CELL / 2)).astype(int)) & (i >= 0) & (j >= 0) & (i < size[0]) & (j < size[1])
+        ok &= z < top[np.where(ok, i, 0), np.where(ok, j, 0)]
+        return list(zip(zip((i[ok] + low[0]).tolist(), (j[ok] + low[1]).tolist()), z[ok].tolist()))
 
     @staticmethod
     def _down(view):
