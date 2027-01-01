@@ -28,6 +28,7 @@ Python 3.6 compatible (no ThreadingHTTPServer).
 import math
 import os
 import re
+import shutil
 import sys
 import json
 import signal
@@ -441,10 +442,23 @@ class Handler(BaseHTTPRequestHandler):
             self._json(camera_set.SET.status() if camera_set.SET else {"ok": False, "error": "It is not running."})
             return
         if path == "/api/bags":
-            self._json({"ok": True, "bags": bag.listed(), "note": bag.BAG.note if bag.BAG is not None else "It is turned off."})
+            self._json({"ok": True, "bags": bag.listed(), "small": bag.SHRINK.state() if bag.SHRINK is not None else None, "note": bag.BAG.note if bag.BAG is not None else "It is turned off."})
             return
         if path == "/api/bags/file":
             name = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+            small = bag.part(name)
+            if small:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(os.path.getsize(small)))
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+                self.end_headers()
+                try:
+                    with open(small, "rb") as f:
+                        shutil.copyfileobj(f, self.wfile)
+                except (BrokenPipeError, ConnectionResetError, socket.error):
+                    self.close_connection = True
+                return
             if name not in bag.names() or bag.BAG is not None and name == bag.BAG.name:
                 self._json({"ok": False, "error": "There is no such recording."}, 404)
                 return
@@ -640,6 +654,10 @@ class Handler(BaseHTTPRequestHandler):
             cs = camera_set.SET
             act = {"collect": lambda: cs.collect(True), "pause": lambda: cs.collect(False), "discard": cs.discard, "train": cs.train}.get(data.get("action")) if cs else None
             self._json(act() if act else {"ok": False, "error": "unknown action"})
+            return
+        if path == "/api/bags/small":
+            why = bag.shrink(data.get("id"))
+            self._json({"ok": why is None, "error": why})
             return
         if path == "/api/drives":
             rec = drive_recorder.RECORDER
