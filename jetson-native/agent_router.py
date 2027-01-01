@@ -1920,7 +1920,7 @@ def history_messages(history):
         if h.get("index") == "robot_control" or (h["role"] == "user" and n + 1 < len(history) and history[n + 1].get("role") == "assistant"
                                                  and history[n + 1].get("index") == "robot_control"):
             continue
-        txt = history_text(h).strip()
+        txt = conversation_store.plain(history_text(h).strip())
         if not txt:
             continue
         out.append({"role": h["role"], "content": txt})
@@ -3419,7 +3419,7 @@ def exclude_from_training(prompt, reply, since, excluded=True):
     norm = normalize_route_text(prompt)
     if not norm:
         return 0
-    reply = (reply or "").strip()
+    reply = conversation_store.plain((reply or "").strip())
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(since - 1))
 
     def matches(r):
