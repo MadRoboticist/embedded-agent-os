@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: python -m pip install numpy pillow
       - run: python jetson-native/test_pc_windows.py
         env:
           TWISTY_CARD: ${{ matrix.card }}

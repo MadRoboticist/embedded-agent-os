@@ -6,6 +6,7 @@ against the real agent_server handler, and compared with the real tx1-lora-train
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -56,16 +57,51 @@ lora_trainer.ensure_lora_loaded = lambda path, weights_changed=None: LOADED.appe
 lora_trainer.restart_llama_server = lambda timeout=240: {"ok": True}
 motion_priority.in_use = lambda *a, **k: False
 C.POLL_S = 0.05
+def write_eyes(path, out=128, embd=32, ff=64, heads=4, layers=2, size=64, patch=8, fold=4, f16=True, seed=3, gelu=True):
+    """A file as the one he looks at pictures with, with made-up numbers in it."""
+    import numpy as np
+    s = lambda t: struct.pack("<Q", len(t)) + t.encode()
+    kv = []
+    kv.append(s("general.architecture") + struct.pack("<I", 8) + s("clip"))
+    kv.append(s("clip.projector_type") + struct.pack("<I", 8) + s("idefics3"))
+    for k, v in (("clip.has_vision_encoder", 1), ("clip.use_gelu", int(gelu))):
+        kv.append(s(k) + struct.pack("<IB", 7, v))
+    for k, v in (("embedding_length", embd), ("feed_forward_length", ff), ("block_count", layers), ("projection_dim", out), ("attention.head_count", heads), ("image_size", size), ("patch_size", patch), ("projector.scale_factor", fold)):
+        kv.append(s("clip.vision." + k) + struct.pack("<II", 4, v))
+    kv.append(s("clip.vision.attention.layer_norm_epsilon") + struct.pack("<If", 6, 1e-6))
+    for k in ("image_mean", "image_std"):
+        kv.append(s("clip.vision." + k) + struct.pack("<IIQ3f", 9, 6, 3, .5, .5, .5))
+    r = np.random.RandomState(seed)
+    n = lambda sd, *shape: (r.randn(*shape) * sd).astype("<f4")
+    t = [("mm.model.fc.weight", n(.02, out, embd * fold * fold), f16), ("v.patch_embd.weight", n(.03, embd, 3, patch, patch), f16), ("v.patch_embd.bias", n(.02, embd), 0),
+         ("v.position_embd.weight", n(.3, (size // patch) ** 2, embd), 0), ("v.post_ln.weight", 1 + n(.1, embd), 0), ("v.post_ln.bias", n(.1, embd), 0)]
+    for i in range(layers):
+        p = "v.blk.%d." % i
+        for a, (o, d) in (("attn_q", (embd, embd)), ("attn_k", (embd, embd)), ("attn_v", (embd, embd)), ("attn_out", (embd, embd)), ("ffn_down", (ff, embd)), ("ffn_up", (embd, ff))):
+            t += [(p + a + ".weight", n(1.2 / d ** .5, o, d), f16), (p + a + ".bias", n(.05, o), 0)]
+        for a in ("ln1", "ln2"):
+            t += [(p + a + ".weight", 1 + n(.1, embd), 0), (p + a + ".bias", n(.1, embd), 0)]
+    info = b""
+    chunks, at = [], 0
+    for name, a, half in t:
+        raw = (a.astype("<f2") if half else a).tobytes()
+        info += s(name) + struct.pack("<I", a.ndim) + b"".join(struct.pack("<Q", d) for d in a.shape[::-1]) + struct.pack("<IQ", int(half), at)
+        raw += b"\0" * (-len(raw) % 32)
+        chunks.append(raw)
+        at += len(raw)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(t), len(kv)) + b"".join(kv) + info
+    with open(path, "wb") as f:
+        f.write(head + b"\0" * (-len(head) % 32) + b"".join(chunks))
+
+
 T = "general"
 weight_index.update_index_config(T, system_prompt="Hi.")
 for i in range(40):
     weight_index.log_example(T, {"type": "correction", "prompt": "What is %d plus 1?" % i, "correction": "It is %d." % (i + 1)})
-weight_index.log_example(T, {"type": "correction", "prompt": "SECRET PICTURE", "correction": "A cat.", "image_path": MODEL, "image_emb": MODEL})
 
 # ---- what may leave the house
 learn, tests, pictures = C.split(T)
 words = lambda rows: set(p["prompt"] for p in rows)
-check("lessons with a picture stay at home", pictures == 1 and "SECRET PICTURE" not in words(learn) | words(tests), (pictures,))
 check("no test lesson is among those that are sent", len(tests) >= 4 and not words(learn) & words(tests) and len(learn) + len(tests) == 40, (len(learn), len(tests)))
 check("the same lessons are kept each time", words(C.split(T)[1]) == words(tests))
 
@@ -130,8 +166,7 @@ check("nor with one of his answers", refused(lambda: one.raw({"do": "hello"}, wa
 check("nor with a big file that he didn't ask for", refused(lambda: one.raw({"do": "result"}, b"x" * 200000)))
 until(lambda: not C.state()["counting"])
 rows = dict((r["id"], r) for r in C.state()["skills"])
-check("the page is told what would be sent", rows[T]["lessons"] == 40 and rows[T]["sends"] == len(learn) and rows[T]["pictures"] == 1 and rows[T]["ready"], rows.get(T))
-check("driving is not offered", "driving" not in rows and not C.act({"do": "train", "id": "driving"})["ok"])
+check("the page is told what would be sent", rows[T]["lessons"] == 40 and rows[T]["sends"] == len(learn) and rows[T]["pictures"] == 0 and rows[T]["ready"], rows.get(T))
 
 # ---- a whole training
 real_measure = lora_trainer.measure_exact
@@ -216,10 +251,43 @@ check("or the other one takes over, and then it is told to stop", jc["id"] == ja
 two.hello()
 check("a PC that was restarted begins again", C.state()["runs"][0]["state"] == "waiting" and "restarted" in C.state()["runs"][0]["said"], C.state()["runs"])
 jc = (one.hello(), two.take())[1] or one.take()
+
+# ---- pausing, and going on where it was
+i = jc["id"]
+two.raw({"do": "progress", "id": i, "phase": "training", "n": 3, "done": 0.4})
+check("its progress is kept with him", two.raw({"do": "saved", "id": i, "spent": 120.0, "at": 0.4}, b"PK" + b"s" * 300000)[0]["ok"] and not one.raw({"do": "saved", "id": i, "spent": 1.0, "at": 0.1}, b"PKx")[0]["ok"])
+C.act({"do": "pause", "id": i})
+state = C.state()["runs"][0]
+check("paused by hand: the PC is told to stop and to keep it", state["state"] == "paused" and state["progress"] == 0.4 and two.raw({"do": "progress", "id": i})[0] == {"ok": True, "go": False, "keep": True}, state)
+check("and what it saves then still arrives", two.raw({"do": "saved", "id": i, "spent": 150.0, "at": 0.5}, b"PK" + b"t" * 300000)[0]["ok"])
+got = two.raw({"do": "hello", "name": "OFFICE", "gpu": "", "cores": 16, "version": two.s["version"], "has": [i, "f" * 12]})[0]
+check("while it is paused nobody gets it, and the PC drops only what is over", got["job"] is None and got["drop"] == ["f" * 12] and one.hello() is None, got)
+check("paused twice is not possible", not C.act({"do": "pause", "id": i})["ok"])
+C.act({"do": "resume", "id": i})
+check("Continue: it goes on at 50%", "50%" in C.state()["runs"][0]["said"] and C.state()["runs"][0]["state"] == "waiting", C.state()["runs"])
+check("the PC that had it gets it again, though the other one is faster", one.hello() is None and two.hello() == i)
+C.act({"do": "allow", "pc": two.s["pc"], "on": False})
+jd = one.take()
+got, more = one.raw({"do": "resume", "id": i})
+check("if that is gone, another one goes on from the same place", jd["id"] == i and got["spent"] == 150.0 and more == b"PK" + b"t" * 300000, got)
+check("and the first one drops it", two.raw({"do": "hello", "name": "OFFICE", "gpu": "", "cores": 16, "version": two.s["version"], "has": [i]})[0]["drop"] == [i])
+C.act({"do": "allow", "pc": two.s["pc"], "on": True})
+one.raw({"do": "progress", "id": i, "phase": "held", "n": 4, "done": 0.5})
+check("on battery it waits, and the page says so", "battery" in C.state()["runs"][0]["said"] and C.state()["runs"][0]["state"] == "training")
 C.act({"do": "stop", "id": ja["id"]})
-check("stopped: nothing changes", not C.state()["runs"] and over()["state"] == "stopped" and same() and two.raw({"do": "progress", "id": ja["id"]})[0]["go"] is False)
+check("stopped: nothing changes", not C.state()["runs"] and over()["state"] == "stopped" and same() and one.raw({"do": "progress", "id": ja["id"]})[0] == {"ok": True, "go": False, "keep": False} and not [f for f in os.listdir(lora_trainer.TRAIN_DIR) if ja["id"] in f])
 C.act({"do": "forget_pc", "pc": two.s["pc"]})
 check("a PC that is removed is out at once", refused(two.hello) and [p["name"] for p in C.state()["pcs"]] == ["GAMING"])
+
+again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
+again.hello()
+both = len(C.state()["pcs"])
+C._forget(again.s["pc"])
+C._SEEN[one.s["pc"]] -= C.AWAY_S + 1
+again = PC("GAMING", "NVIDIA GeForce GTX 1660 Ti", 12)
+again.hello()
+check("the setup is run again on the same PC: it is listed once, but another one of that name that is on stays", both == 2 and [p["id"] for p in C.state()["pcs"]] == [again.s["pc"]] and refused(one.hello), C.state()["pcs"])
+one = again
 
 # ---- he leaves training to the PCs while they are there
 own = {"kind": "router_train", "source": "router", "index": "router"}
@@ -351,7 +419,7 @@ else:
         C.act({"do": "train", "id": T})
         run = {}
         check("it trains, and he tests it with his own trainer", until(lambda: not mine(T) or run.update(mine(T)), 80) and over()["index"] == T and over()["state"] == "kept", (over(), mine(T)))
-        check("nothing of the lessons is left on the PC", until(lambda: not os.path.exists(os.path.join(FOLDER, "work")), 5) and os.path.isfile(os.path.join(FOLDER, "base.gguf")), os.listdir(FOLDER))
+        check("nothing of the lessons is left on the PC", until(lambda: not os.listdir(os.path.join(FOLDER, "work")), 5) and os.path.isfile(os.path.join(FOLDER, "base.gguf")), os.listdir(FOLDER))
     finally:
         child.kill()
         print(open(os.path.join(FOLDER, "trainer.log")).read())
@@ -363,11 +431,224 @@ else:
             json.dump(what, f)
     subprocess.check_call([py, os.path.join(HERE, "pc", "lora_train.py"), os.path.join(TMP, "p.json"), MODEL, TMP], stdout=subprocess.DEVNULL)
     got = json.load(open(os.path.join(TMP, "result.json")))
+    # The same training, paused and killed again and again: it must come to the same weights
+    os.makedirs(os.path.join(TMP, "broken"))
+    steps = [py, "-c", "import sys; sys.path[:0] = [%r]; import lora_train as L; L.SAVE_S = 0; sys.argv = ['x', %r, %r, %r]; L.main()" % (os.path.join(HERE, "pc"), os.path.join(TMP, "p.json"), MODEL, os.path.join(TMP, "broken"))]
+    ends = []
+    for how in ("pause", "kill", "pause", "hold", "end"):
+        child = subprocess.Popen(steps, stdout=subprocess.PIPE)
+        new = 0
+        for line in child.stdout:
+            new += "n" in json.loads(line.decode())
+            if new == 7 and how == "kill":
+                child.kill()
+            elif new == 7 and how == "pause":
+                open(os.path.join(TMP, "broken", "pause"), "w").close()
+            elif how == "hold" and new == 3 and not os.path.exists(os.path.join(TMP, "broken", "hold")):
+                open(os.path.join(TMP, "broken", "hold"), "w").close()
+            elif how == "hold" and json.loads(line.decode())["phase"] == "held":
+                open(os.path.join(TMP, "broken", "pause"), "w").close()
+        ends.append(child.wait())
+        for f in ("pause", "hold"):
+            if os.path.exists(os.path.join(TMP, "broken", f)):
+                os.remove(os.path.join(TMP, "broken", f))
+    again = json.load(open(os.path.join(TMP, "broken", "result.json")))
+    check("paused, killed and held in between, it comes to the same", ends == [7, -9, 7, 7, 0] and len(again["history"]) == len(got["history"]) and all(abs(a - b) < 2e-3 for x, y in zip(again["history"], got["history"]) for a, b in zip(x, y)), (ends, again["history"], got["history"]))
     look = lambda *more: json.loads(subprocess.check_output([BIN, "--model", MODEL, "--samples", os.path.join(TMP, "s.json"), "--eval-only"] + list(more), stderr=subprocess.DEVNULL).decode().splitlines()[-1])["losses"]
     was, now = look(), look("--init", os.path.join(TMP, "weights.gguf"))
     mean = lambda v: sum(v) / len(v)
     check("both trainers see the same base model", abs(mean(was) - got["watch_start"]) < 1e-3, (mean(was), got))
     check("and the robot reads the same weights out of its file", got["ok"] and abs(mean(now) - got["watch_end"]) < 1e-3 and mean(now) < mean(was), (mean(now), got))
+
+    # ---- pictures, with a small file of the kind he looks at them with. The PC makes the rows, he only those of the test
+    import numpy as np
+    import web_trainer
+    from PIL import Image
+    sys.path.append(os.path.join(HERE, "pc"))
+    import lora_train as L
+    EYES = os.path.join(TMP, "mmproj.gguf")
+    write_eyes(EYES)
+    eyes, HIS, OFF = L.Eyes(EYES, "cpu"), [], [0.0]
+
+    def look(path, out_path=None, job=None):
+        HIS.append(path)
+        rows = eyes.look(path)
+        (rows + OFF[0] * np.roll(rows, 1, 1)).astype("<f4").tofile(out_path)
+        return {"ok": True}
+    web_trainer.encode_image_embedding, lora_trainer.EMB_WIDTH, C.ROWS = look, 128, 4
+    lora_trainer.img_embed_binary, lora_trainer.mmproj_path = lambda: BIN, lambda: EYES
+    lora_trainer.measure_exact = real_measure
+    rnd = np.random.RandomState(1)
+
+    def photo(path, color):
+        Image.fromarray(np.clip(np.array(color) + rnd.randint(-20, 20, (48, 64, 3)), 0, 255).astype("uint8")).save(path, "JPEG", quality=90)
+    SEE, COLORS = "vision_scene", {"red": (220, 30, 30), "green": (30, 200, 30), "blue": (30, 30, 220)}
+    os.makedirs(os.path.join(TMP, "seen"))
+
+    def see(part, n=48):
+        for i in range(n):
+            word, f = sorted(COLORS)[i % 3], os.path.join(TMP, "seen", "%s%d.jpg" % (part, i))
+            photo(f, COLORS[word])
+            weight_index.log_example(SEE, {"type": "correction", "prompt": "Color?", "correction": "It is %s." % word, "image_path": f})
+    weight_index.update_index_config(SEE, system_prompt="Hi.")
+    see("a")
+    learn, tests, _n = C.split(SEE)
+    about = lambda ps: set(C._about(p) for p in ps)
+    check("lessons with pictures take part, and no picture is in both", len([p for p in learn if C._views(p)]) >= 36 and len(tests) >= 4 and not about(learn) & about(tests), (len(learn), len(tests)))
+    C.act({"do": "forget_pc", "pc": C.state()["pcs"][0]["id"]})
+
+    def program(folder):
+        text = C.program("127.0.0.1:%d" % PORT).decode().replace("\r\n", "\n")
+        os.makedirs(folder, exist_ok=True)
+        for name in ("settings.json", "trainer.py", "lora_train.py"):
+            mark = "Save '%s' @'\n" % name
+            with open(os.path.join(folder, name), "w") as f:
+                f.write(text[text.index(mark) + len(mark):].split("\n'@")[0])
+        return json.load(open(os.path.join(folder, "settings.json")))
+    me = program(FOLDER)
+    was = C.pack
+    C.pack = lambda *a, **k: PACKS.append(dict(was(*a, **k), layers=3, lr=3e-3, passes=15)) or PACKS[-1]
+    PACKS = []
+    child = subprocess.Popen([py, os.path.join(FOLDER, "trainer.py")], env=dict(os.environ, TRAINER_THREADS="3"))
+    done = lambda i, s=100: until(lambda: not mine(i), s) and over()
+    try:
+        until(lambda: C.state()["pcs"], 30)
+        C.act({"do": "train", "id": SEE})
+        res = done(SEE)
+        check("it trains on pictures, and he tests it", res and res["index"] == SEE and res["state"] == "kept", (res, mine(SEE), open(os.path.join(FOLDER, "trainer.log")).read()[-500:]))
+        check("he made only the rows of the test pictures himself", len(set(HIS)) == sum(1 for t in tests if C._views(t)), (len(HIS), len(tests)))
+        here = [os.path.join(TMP, "seen", "a%d.emb.bin" % i) for i in range(48)]
+        check("and has those of all others from the PC", all(lora_trainer.whole_picture(f) for f in here) and all(np.allclose(np.fromfile(f, "<f4"), eyes.look(f[:-8] + ".jpg").ravel(), atol=1e-4) for f in here))
+        p = PACKS[-1]
+        check("the pictures have the same places for both trainers", all(len(s["pictures"]) * 4 == sum(t < 0 for t in s["tokens"]) for s in p["samples"] if s.get("pictures")) and len(p["pictures"]) > 30 and p["eyes"])
+        # Both trainers, the same lessons with pictures
+        os.makedirs(os.path.join(TMP, "w", "work", "q", "pictures"))
+        child.send_signal(signal.SIGSTOP)           # or it would ask for this one
+        C._write(dict(C._read(), runs=[{"id": "0" * 12, "index": SEE, "state": "packing", "began": 0}]))
+        q = dict(was(SEE, "0" * 12, learn), layers=3, lr=3e-3, passes=4)
+        files = C._read("pc_pictures_%s.json" % ("0" * 12))["files"]
+        check("the same pictures are not sent as photos again", not any(x["photo"] for x in q["pictures"]))
+        C._write(dict(C._read(), runs=[]))
+        for n, (e, _f) in enumerate(files):
+            shutil.copy(e, os.path.join(TMP, "w", "work", "q", "pictures", "%d.emb" % n))
+        with open(os.path.join(TMP, "q.json"), "w") as f:
+            json.dump(q, f)
+        subprocess.check_call([py, os.path.join(HERE, "pc", "lora_train.py"), os.path.join(TMP, "q.json"), MODEL, os.path.join(TMP, "w", "work", "q")], stdout=subprocess.DEVNULL)
+        with open(os.path.join(TMP, "s.json"), "w") as f:
+            json.dump({"samples": [dict({"tokens": s["tokens"], "loss_from": s["loss_from"]}, **({"image_emb": "\n".join(files[k][0] for k in s["pictures"])} if s.get("pictures") else {})) for s in q["watch"]]}, f)
+        saw = json.load(open(os.path.join(TMP, "w", "work", "q", "result.json")))
+        eye = lambda *more: json.loads(subprocess.check_output([BIN, "--model", MODEL, "--samples", os.path.join(TMP, "s.json"), "--eval-only"] + list(more), stderr=subprocess.DEVNULL).decode().splitlines()[-1])["losses"]
+        was_, now_ = eye(), eye("--init", os.path.join(TMP, "w", "work", "q", "weights.gguf"))
+        mean_ = lambda v: sum(v) / len(v)
+        check("both trainers see the same in lessons with pictures", saw["ok"] and abs(mean_(was_) - saw["watch_start"]) < 1e-3 and abs(mean_(now_) - saw["watch_end"]) < 1e-3, (mean_(was_), mean_(now_), saw))
+
+        child.send_signal(signal.SIGCONT)
+
+        # A PC that sees in another way than he does
+        OFF[0] = 1.0
+        for f in here:
+            os.remove(f)
+        C._keep(tried={})
+        del HIS[:], PACKS[:]
+        C.act({"do": "train", "id": SEE})
+        res = done(SEE)
+        check("a PC that sees differently: he makes them himself, and it trains with his", C._read().get("own_eyes") is True and res["state"] in ("kept", "refused") and len(set(HIS)) >= 40 and len(PACKS) == 2 and not any(x["photo"] for x in PACKS[1]["pictures"]), (res, len(HIS), len(PACKS)))
+        OFF[0] = 0.0
+        C._keep(own_eyes=False)
+
+        # ---- driving
+        import drive_recorder as D
+        import goals
+        D.RECORDER = rec = D.DriveRecorder(lambda: None, lambda: None)
+        os.makedirs(D.LESSONS, exist_ok=True)
+        MOVES = {"drive forward with 50% stick for 1 seconds": (220, 30, 30), "turn left with 50% stick for 1 seconds": (30, 200, 30), "turn right with 50% stick for 1 seconds": (30, 30, 220)}
+
+        def drive(k, n=12):
+            path = os.path.join(D.SESSIONS, "20270101-1%d%d000" % (k // 6, k % 6))
+            os.makedirs(path)
+            open(os.path.join(path, "log.jsonl"), "w").close()
+            for i in range(n):
+                for cam in ("front", "floor"):
+                    photo(os.path.join(path, "%05d-%s.jpg" % (i, cam)), MOVES[sorted(MOVES)[i % 3]])
+            open(os.path.join(path, "QUEUED"), "w").close()
+            return path
+        D.session_lessons = lambda path: [(tuple(os.path.join(path, "%05d-%s.jpg" % (i, cam)) for cam in ("front", "floor")), sorted(MOVES)[i % 3], "Go?") for i in range(12)] if os.path.isdir(path) else []
+        goals.went = lambda *a, **k: [1]
+        paths = [drive(k) for k in range(8)]
+        del HIS[:], PACKS[:]
+        check("queued drives count", until(lambda: not C.state()["counting"] and any(r["id"] == "driving" and r["ready"] and r["lessons"] == 96 for r in C.state()["skills"]), 20), C.state()["skills"])
+        C._keep(tried=dict((r["id"], {"at": time.time(), "lessons": r["lessons"]}) for r in C.state()["skills"] if r["id"] != "driving"))
+        C._there()
+        check("by default he leaves them to the PC", lora_trainer.left_to_pcs({"kind": "drive_learn"}) == "" and C.act({"do": "by_himself", "on": True}) and lora_trainer.left_to_pcs({"kind": "drive_learn"}))
+        check("and it takes them by itself", until(lambda: mine("driving") or over().get("index") == "driving", 40), C.state())
+        C.act({"do": "by_himself", "on": False})
+        res = done("driving")
+        states = [rec._state(p) for p in paths]
+        check("his driving is trained there, and better at his test drives", res and res["state"] == "kept" and "never trained on" in res["said"], (res, open(os.path.join(FOLDER, "trainer.log")).read()[-400:]))
+        check("the drives are marked as after his own training", states.count("test") == 2 and states.count("trained") == 6 and not rec.queued() and "PC" in rec._result_of(paths[0]), states)
+        check("their lessons are his now, with pictures that he never had to make", len(rec._contest_lessons()) == 72 and len(HIS) <= 48, (len(rec._contest_lessons()), len(HIS)))
+        tests = [os.path.basename(p) for p in paths if rec._state(p) == "test"]
+        check("no moment of a test drive was sent", len(tests) == 2 and len(PACKS[-1]["samples"]) + len(PACKS[-1]["watch"]) == 72, len(PACKS[-1]["samples"]))
+        check("queued drives that the PC could not do are his again", lora_trainer.left_to_pcs({"kind": "drive_learn"}) == "")
+        new = [drive(k) for k in range(8, 11)]
+        C.pack = lambda *a, **k: dict(was(*a, **k), layers=1, lr=1e-9, passes=1)
+        kept_ = lora_trainer.current_lora("driving")
+        C.act({"do": "train", "id": "driving"})
+        res = done("driving")
+        check("no better at the tests: the old weights stay, and it says so", res["state"] == "refused" and lora_trainer.current_lora("driving") == kept_ and not rec.queued(), (res, [rec._state(p) for p in new]))
+        shutil.rmtree(new[0])
+        for p in new[1:]:
+            rec._mark(p, "QUEUED", True)
+        C.act({"do": "train", "id": "driving"})
+        C.act({"do": "stop", "id": mine("driving")["id"]})
+        check("stopped: the drives are back under New drives", not rec.queued() and over()["state"] == "stopped")
+        # ---- the real program is ended in the middle, and goes on, also on another PC
+        C.pack = lambda *a, **k: PACKS.append(dict(was(*a, **k), layers=3, lr=1e-4, passes=90, patience=90, enough=0.0)) or PACKS[-1]
+        weight_index.log_example(SEE, {"type": "correction", "prompt": "New?", "correction": "Yes."})
+
+        def quick(folder):
+            """So that it saves every moment."""
+            for name, a, b in (("lora_train.py", "SAVE_S, PAUSED = 60.0", "SAVE_S, PAUSED = 0.3"), ("trainer.py", "FIND_S, SEND_S = 10.0, 5.0, 60.0, 120.0", "FIND_S, SEND_S = 1.0, 0.5, 60.0, 1.0")):
+                text = open(os.path.join(folder, name)).read()
+                assert a in text
+                open(os.path.join(folder, name), "w").write(text.replace(a, b))
+
+        def begin(folder, port):
+            text = open(os.path.join(folder, "trainer.py")).read().replace("ALONE = 47811", "ALONE = %d" % port)
+            open(os.path.join(folder, "trainer.py"), "w").write(text)
+            return subprocess.Popen([py, os.path.join(folder, "trainer.py")], env=dict(os.environ, TRAINER_THREADS="2"), start_new_session=True)
+        child.kill()
+        child.wait()
+        quick(FOLDER)
+        child = begin(FOLDER, 47811)
+        C.act({"do": "train", "id": SEE})
+        check("it saves how far it is", until(lambda: (C._run(mine(SEE).get("id")) or {}).get("far", 0) > 0.1, 60), C._read().get("runs"))
+        os.killpg(child.pid, signal.SIGKILL)        # the power goes
+        child.wait()
+        i, far = mine(SEE)["id"], C._run(mine(SEE)["id"])["far"]
+        C._NOW.clear()
+        child = begin(FOLDER, 47811)
+        seen = []
+        check("the PC was restarted: it goes on where it was", until(lambda: mine(SEE).get("state") == "training" and (C._NOW.get(i) or {}).get("n") and (seen.append(C._NOW[i]["done"]) or True), 60) and seen[0] >= far * 0.6 and "from where it was" in open(os.path.join(FOLDER, "trainer.log")).read(), (far, seen, mine(SEE)))
+        C.act({"do": "pause", "id": i})
+        check("paused by hand, the program waits and keeps it", until(lambda: "Paused." in open(os.path.join(FOLDER, "trainer.log")).read(), 50) and os.path.isfile(os.path.join(FOLDER, "work", i, "saved.npz")) and mine(SEE)["state"] == "paused")
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        C.act({"do": "forget_pc", "pc": C.state()["pcs"][0]["id"]})
+        OTHER = os.path.join(TMP, "other-pc")
+        program(OTHER)
+        quick(OTHER)
+        C.act({"do": "resume", "id": i})
+        child = begin(OTHER, 47812)
+        res = done(SEE)
+        log_ = open(os.path.join(OTHER, "trainer.log")).read()
+        check("another PC goes on with it, to the end and through his test", res["id"] == i and res["state"] in ("kept", "refused") and "from where it was" in log_ and "Done" in log_, (res, log_[-500:]))
+    finally:
+        child.kill()
+        C.pack = was
+        print(open(os.path.join(FOLDER, "trainer.log")).read())
+    C._write(dict(C._read(), runs=[]))
+    T = "vision_overlay"
 
     # A card that gets hot: a stand-in for the library of its driver, which reads the degrees from a file
     with open(os.path.join(TMP, "nvml.c"), "w") as f:

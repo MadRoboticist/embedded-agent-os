@@ -16,7 +16,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(os.environ["LOCALAPPDATA"], "TwistyTrainer")
 KEY, PC = "ab" * 32, "0" * 12
-STATE = {"job": None, "result": None, "blob": b"", "hello": None, "progress": [], "bad": 0}
+STATE = {"rows": [], "saved": None, "paused": False, "job": None, "result": None, "blob": b"", "hello": None, "progress": [], "bad": 0}
 bad = []
 
 
@@ -49,9 +49,21 @@ class Twisty(http.server.BaseHTTPRequestHandler):
             got["job"] = JOB
         elif ask["do"] == "base":
             more = MODEL[ask["from"]:ask["from"] + (1 << 20)]
+        elif ask["do"] == "eyes":
+            more = EYES[ask["from"]:ask["from"] + (1 << 20)]
+        elif ask["do"] == "picture":
+            more = PHOTO
+        elif ask["do"] == "rows":
+            STATE["rows"].append(len(blob))
+        elif ask["do"] == "saved":
+            STATE["saved"] = (ask, blob)
+        elif ask["do"] == "resume":
+            got["ok"] = False
         elif ask["do"] == "progress":
             STATE["progress"].append(ask)
-            got["go"] = True
+            got["go"] = bool(STATE["paused"]) or not ask.get("n")         # once in the middle of it somebody presses Pause
+            if not got["go"]:
+                got["keep"] = STATE["paused"] = True
         elif ask["do"] == "result":
             STATE.update(result=ask["result"], blob=blob)
         out = json.dumps(got).encode() + b"\n" + more
@@ -79,10 +91,18 @@ exec(src[src.index("def write_model"):src.index("# Not named tx1-lora-train")])
 TMP = tempfile.mkdtemp()
 write_model(os.path.join(TMP, "m.gguf"))
 MODEL = open(os.path.join(TMP, "m.gguf"), "rb").read()
+src = open(os.path.join(HERE, "test_pc_train.py"), encoding="utf-8").read()
+exec(src[src.index("def write_eyes"):src.index('T = "general"')])
+write_eyes(os.path.join(TMP, "e.gguf"))
+EYES = open(os.path.join(TMP, "e.gguf"), "rb").read()
+from PIL import Image
+Image.new("RGB", (64, 48), (200, 30, 30)).save(os.path.join(TMP, "p.jpg"))
+PHOTO = open(os.path.join(TMP, "p.jpg"), "rb").read()
 rnd = random.Random(1)
 lessons = [{"tokens": [5 + k, 9, 7] + [40 + k] * 6, "loss_from": 3} for k in range(40)]
-JOB = {"id": "1" * 12, "base": {"sha256": hashlib.sha256(MODEL).hexdigest(), "size": len(MODEL)}, "samples": lessons[4:], "watch": lessons[:4], "rank": 8, "alpha": 8.0, "layers": 2,
-       "targets": ["q", "k", "v", "o"], "lr": 5e-3, "batch": 8, "passes": 5, "patience": 4, "enough": 0.0, "seconds": 300, "seed": 1}
+lessons[5:8] = [{"tokens": [5, -1, -1, -1, -1, 7] + [40 + k] * 6, "loss_from": 6, "pictures": [0]} for k in range(3)]
+JOB = {"id": "1" * 12, "eyes": {"sha256": hashlib.sha256(EYES).hexdigest(), "size": len(EYES)}, "pictures": [{"photo": True, "both": False}], "base": {"sha256": hashlib.sha256(MODEL).hexdigest(), "size": len(MODEL)}, "samples": lessons[4:], "watch": lessons[:4], "rank": 8, "alpha": 8.0, "layers": 2,
+       "targets": ["q", "k", "v", "o"], "lr": 5e-3, "batch": 8, "passes": 4000, "patience": 4000, "enough": 0.0, "seconds": 25, "seed": 1}
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Twisty)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 PORT = server.server_address[1]
@@ -113,8 +133,10 @@ check("it says why it doesn't use the card", ("driver is missing" in STATE["hell
 STATE["job"] = True
 check("it trains and brings the weights", until(lambda: STATE["result"], 300) and STATE["result"]["ok"] and STATE["blob"][:4] == b"GGUF", STATE["result"])
 print(STATE["result"], STATE["progress"][-1:])
+check("paused in the middle, it saved how far it was and went on from there", STATE["paused"] and STATE["saved"] and STATE["saved"][1][:2] == b"PK" and "from where it was" in open(os.path.join(DIR, "trainer.log"), encoding="utf-8").read(), STATE["saved"] and STATE["saved"][0])
+check("it made the rows of a photo", STATE["rows"] == [4 * 4 * 128], STATE["rows"])
 check("it got better", STATE["result"] and STATE["result"].get("watch_end", 9) < STATE["result"].get("watch_start", 0), STATE["result"])
-check("nothing of the lessons is left", until(lambda: not os.path.exists(os.path.join(DIR, "work")), 20))
+check("nothing of the lessons is left", until(lambda: not os.listdir(os.path.join(DIR, "work")), 20))
 startup = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs")
 check("it starts with Windows, and can be removed", os.path.isfile(os.path.join(startup, "Startup", "Twisty trainer.lnk")) and os.path.isfile(os.path.join(startup, "Remove Twisty trainer.lnk")), os.listdir(startup))
 print(open(os.path.join(DIR, "trainer.log"), encoding="utf-8").read())

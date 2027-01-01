@@ -725,7 +725,7 @@ body.help-open .wrap { display: none; }
         <button class="mini bad" id="csDiscard" onclick="csDiscard()">Delete new pictures</button>
       </div>
 </div></details>
-<details class="fold" id="pcPanel" ontoggle="pcLoad()"><summary><strong>Train on your PCs</strong><button type="button" class="q" aria-label="What is this?" data-h="Your Windows PCs train his skills while they are on, so that he is free for driving, his map and talking. They ask him at home, and nothing goes to the internet. Lessons with pictures stay with him. He tests what comes back on lessons that were never sent, and uses it only if he is better with it.">?</button><span class="sum" id="pcSum"></span></summary><div class="in">
+<details class="fold" id="pcPanel" ontoggle="pcLoad()"><summary><strong>Train on your PCs</strong><button type="button" class="q" aria-label="What is this?" data-h="Your Windows PCs train his skills while they are on, so that he is free for driving, his map and talking. They ask him at home, and nothing goes to the internet. The pictures of his lessons go only over the home network. He tests what comes back on lessons that were never sent, and uses it only if he is better with it.">?</button><span class="sum" id="pcSum"></span></summary><div class="in">
 <div class="small" id="pcNote" role="status"></div>
 <div id="pcBox"></div>
 <div class="row" style="margin:8px 0 0; flex-wrap:wrap;"><button type="button" class="mini" id="pcAdd" onclick="pcProgram()">Add a PC</button><span class="small" id="pcHow" style="flex:1; min-width:200px;">Open this page on the PC itself and press it there. Then open the downloaded file &ldquo;Twisty trainer&rdquo;. If Windows warns, choose More info, Run anyway. It works only for that one PC.</span></div>
@@ -3751,6 +3751,8 @@ function pcShow(r) {
     s.className = 'small';
     s.innerText = e.said + (e.state === 'training' && e.phase && e.phase !== 'training' ? ' It is getting ready.' : pcLeft(e.left).replace(', a', ' A') + (e.left == null ? '' : '.')) + (e.trouble ? ' ' + e.trouble : '');
     d.appendChild(s);
+    if (e.state === 'paused') d.appendChild(pcButton('Continue', 'Go on training ' + e.name, function() { pcAct({do: 'resume', id: e.id}); }));
+    else if (e.state === 'waiting' || e.state === 'training') d.appendChild(pcButton('Pause', 'Pause training ' + e.name, function() { pcAct({do: 'pause', id: e.id}); }));
     d.appendChild(pcButton('Stop', 'Stop training ' + e.name, function() { if (confirm('Stop this training? His old weights stay.')) pcAct({do: 'stop', id: e.id}); }, true));
     box.appendChild(d);
   });
