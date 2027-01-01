@@ -30,8 +30,11 @@ import torch.nn.functional as F
 SCALAR = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 NOT_OURS, NEEDS = 0.7, 2.0        # GB on a graphics card
 HEAT_S = 3.0
+NVML = "nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1"       # comes with the driver of the card
+DRIVER = 528                    # the oldest that CUDA 12.6 runs with on Windows
 SLOW, HOT, COOL = 75, 82, 76       # degrees of the graphics card: more rest from here, a break from here, and on again from here
-HEAT, TOLD = {"at": 0.0, "now": None, "lib": None, "rested": 0.0}, {}
+OTHERS, LOOK_S = 15, 30.0         # percent of the card that other programs use, from which it holds back, and how often that is looked up
+HEAT, TOLD = {"at": 0.0, "now": None, "lib": None, "rested": 0.0, "alone": False, "looked": 0.0}, {}
 PART = {"q": "attn_q", "k": "attn_k", "v": "attn_v", "o": "attn_output"}
 
 
@@ -192,8 +195,9 @@ class Model(object):
                 s["below"] = x[n, :len(s["tokens"])].clone()
 
     def rest(self, began):
-        """On a graphics card it works half of the time at most, in short bursts, so that a game on it goes on. When the card gets
-        warm it rests longer, and when it is hot it waits, also if it works on the processor: in a laptop both share the cooling."""
+        """While something else uses the graphics card it works half of the time at most, in short bursts, so that a game goes on.
+        When the card gets warm it rests longer, and when it is hot it waits, also if it works on the processor: in a laptop both
+        share the cooling."""
         if self.device == "cuda":
             torch.cuda.synchronize()
         worked, warm = time.time() - began, degrees()
@@ -205,9 +209,13 @@ class Model(object):
                 warm = degrees()
             HEAT["rested"] += time.time() - since
         elif warm is not None and warm >= SLOW:
-            time.sleep(min(5.0, worked * (2 + warm - SLOW)))
-        elif self.device == "cuda":
+            time.sleep(min(5.0, worked * max((1 + warm - SLOW) / 2, 0 if HEAT["alone"] or self.device == "cpu" else 1)))
+        elif self.device == "cuda" and not HEAT["alone"]:
             time.sleep(min(1.0, worked))
+        if self.device == "cuda" and time.time() - HEAT["looked"] > LOOK_S:
+            time.sleep(1.2)         # its own work is out of the number by then
+            use = others()
+            HEAT.update(alone=use is not None and use < OTHERS, looked=time.time())
 
     def _angles(self, T):
         turn = torch.arange(T, device=self.device, dtype=torch.float32)[:, None] * self.base ** (-torch.arange(0, self.size, 2, device=self.device, dtype=torch.float32) / self.size)
@@ -258,7 +266,7 @@ def degrees():
         HEAT["at"] = time.time()
         try:
             if HEAT["lib"] is None:
-                lib, card = ctypes.CDLL("nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1"), ctypes.c_void_p()
+                lib, card = ctypes.CDLL(NVML), ctypes.c_void_p()
                 if lib.nvmlInit_v2() or lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(card)):
                     raise OSError("no card")
                 HEAT["lib"] = lib, card
@@ -270,16 +278,52 @@ def degrees():
     return HEAT["now"]
 
 
-def gpu():
-    """Name of an NVIDIA card that really works with this torch, or None."""
+def others():
+    """How many percent of the time the card was at work in the last second, or None. Asked while this program does nothing."""
+    got = (ctypes.c_uint * 2)()
     try:
-        if os.environ.get("TRAINER_CPU") or not torch.cuda.is_available() or torch.cuda.get_device_properties(0).total_memory < 2.5 * (1 << 30):
-            return None
+        degrees()
+        return None if HEAT["lib"] is None or HEAT["lib"][0].nvmlDeviceGetUtilizationRates(HEAT["lib"][1], got) else got[0]
+    except (OSError, AttributeError):
+        return None
+
+
+def driver():
+    """Version of the NVIDIA driver, such as "546.33", or None if there is none that works."""
+    try:
+        lib, text = ctypes.CDLL(NVML), ctypes.create_string_buffer(96)
+        return None if lib.nvmlInit_v2() or lib.nvmlSystemGetDriverVersion(text, 96) else text.value.decode("ascii", "replace")
+    except (OSError, AttributeError):
+        return None
+
+
+def gpu():
+    """(name of an NVIDIA card that really works with this torch, "") or (None, why not)"""
+    try:
+        if os.environ.get("TRAINER_CPU"):
+            return None, "it is turned off for this"
+        if not torch.version.cuda:
+            return None, "the setup did not see it. Open the setup file again"
+        if not torch.cuda.is_available():
+            has = driver()
+            if not has:
+                return None, "its NVIDIA driver is missing or does not run. Install the newest one and restart the PC"
+            if int(has.split(".")[0]) < DRIVER:
+                return None, "its NVIDIA driver %s is too old. Install the newest one and restart the PC" % has
+            try:
+                torch.cuda.init()
+                why = "no card answers"
+            except Exception as e:
+                why = str(e).splitlines()[0][:120]
+            return None, "it does not start (driver %s): %s" % (has, why)
+        have = torch.cuda.get_device_properties(0).total_memory / (1 << 30)
+        if have < 2.5:
+            return None, "it has only %.1f GB of memory" % have
         x = torch.randn(256, 256)
         y = x.to("cuda")
-        return torch.cuda.get_device_name(0) if torch.allclose((y @ y.T).cpu(), x @ x.T, atol=1e-2) else None
-    except Exception:
-        return None
+        return (torch.cuda.get_device_name(0), "") if torch.allclose((y @ y.T).cpu(), x @ x.T, atol=1e-2) else (None, "it computes wrong numbers")
+    except Exception as e:
+        return None, "it does not work: %s" % (str(e).splitlines() or [type(e).__name__])[0][:120]
 
 
 def spare():
@@ -309,7 +353,7 @@ class Wrong(Exception):
 
 def train(pack, path, folder):
     """On the graphics card if there is one that computes right, else on the processor."""
-    if gpu():
+    if gpu()[0]:
         try:
             tell(phase="preparing", done=0.0)
             have, total = spare()
@@ -376,11 +420,13 @@ def train_on(device, pack, path, folder):
         seen = []
         for i in range(0, len(learn), batch):
             some = learn[i:i + batch]
-            for k in range(0, len(some), part):
-                at = time.time()
-                loss = model.losses(some[k:k + part])
+            k = 0
+            while k < len(some):
+                at, size = time.time(), part * 2 if device == "cuda" and HEAT["alone"] else part
+                loss = model.losses(some[k:k + size])
                 (loss.sum() / len(some)).backward()
                 seen += loss.tolist()
+                k += size
                 model.rest(at)
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
@@ -413,7 +459,7 @@ def train_on(device, pack, path, folder):
 def main():
     if sys.argv[1:] == ["--check"]:
         torch.ones(2, 2, requires_grad=True).sum().backward()
-        print(json.dumps({"gpu": gpu()}))
+        print(json.dumps(dict(zip(("gpu", "why"), gpu()))))
         return
     with open(sys.argv[1], encoding="utf-8") as f:
         pack = json.load(f)

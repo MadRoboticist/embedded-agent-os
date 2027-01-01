@@ -28,7 +28,14 @@ function Link($where, $name, $target, $arguments) {
 try {
   if (-not [Environment]::Is64BitOperatingSystem) { throw 'This needs a 64-bit Windows.' }
   $card = ''
-  try { $card = (& nvidia-smi --query-gpu=name --format=csv,noheader 2>$null | Select-Object -First 1) } catch { }
+  # Windows knows of the card also while it sleeps, or if its driver is old or missing. Only then the driver is asked
+  try { $card = Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like '*VEN_10DE*' } | Select-Object -First 1 -ExpandProperty Name } catch { }
+  if (-not $card) {
+    foreach ($smi in 'nvidia-smi', "$env:SystemRoot\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe") {
+      try { $card = & $smi --query-gpu=name --format=csv,noheader | Select-Object -First 1 } catch { }
+      if ($card) { break }
+    }
+  }
   if ($env:TWISTY_CARD) { $card = $env:TWISTY_CARD }          # to test this without a card
   $need = if ($card) { 10 } else { 4 }
   if ((Get-PSDrive ($dir.Substring(0, 1))).Free -lt $need * 1GB) { throw "This needs $need GB of free disk space." }
@@ -79,10 +86,12 @@ Start-Sleep 3
   Remove-Item $env:UV_CACHE_DIR -Recurse -Force -ErrorAction SilentlyContinue
   $said = & $py (Join-Path $dir 'lora_train.py') --check
   if ($LASTEXITCODE -ne 0) { throw 'The training library does not run on this PC.' }
-  $works = ($said | Select-Object -Last 1 | ConvertFrom-Json).gpu
+  $check = $said | Select-Object -Last 1 | ConvertFrom-Json
+  $works = $check.gpu
+  Save 'card.txt' "$card"
   if ($works) { Write-Host "          It will train on your $works." }
-  elseif ($card) { Write-Host "          Your $card can't be used, so it will train on the processor. A newer NVIDIA driver may help: then run this file again." }
-  else { Write-Host '          It will train on the processor.' }
+  elseif ($card) { Write-Host "          It will train on the processor, because your $card can't be used: $($check.why)." }
+  else { Write-Host '          It will train on the processor. Windows shows no NVIDIA card in this PC.' }
 
   Write-Host '  3 of 3  Starting it...'
   $pyw = Join-Path $dir 'venv\Scripts\pythonw.exe'
