@@ -4,6 +4,7 @@
 A small language model makes such things up, and training doesn't change that. So they are answered here, before the model is asked:
   time, date, sums, timers   on the robot
   the weather                Open-Meteo, free and without a key, below 10,000 requests a day and not for commercial use. It gets the name of the town
+  sizes                      Wikidata, Wikipedia's tables of numbers: "how wide is the moon". It gets the name of the thing
   facts                      Wikipedia. It gets the words of the question, and only if they sound like a question about the world:
                              nothing with "you", "my", "this" or the name of somebody he knows
 
@@ -333,10 +334,10 @@ def start(tell, knows=None):
 
 # ------------------------------------------------------------------------ the internet
 
-def _get(url, **query):
+def _get(url, MOST=400000, **query):
     req = urllib.request.Request(url + "?" + urllib.parse.urlencode(query), headers={"User-Agent": "home-robot-lookup/1.0 (python-urllib)"})
     with urllib.request.urlopen(req, timeout=WAIT_S) as r:
-        return json.loads(r.read(400000).decode("utf-8", "replace"))
+        return json.loads(r.read(MOST).decode("utf-8", "replace"))
 
 
 SKY = {0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast", 45: "foggy", 48: "freezing fog", 51: "light drizzle", 53: "drizzle", 55: "heavy drizzle", 56: "freezing drizzle", 57: "freezing drizzle",
@@ -463,6 +464,84 @@ def _pages(words):
     return [(p["title"], _tidy(p.get("extract") or "")) for p in pages if p.get("title") and p.get("extract") and "disambiguation" not in (p.get("pageprops") or {})]
 
 
+# How wide, tall, long or heavy something is. Articles mostly say that in a table, which their text doesn't have; Wikidata has the same numbers.
+_SIZE = re.compile(r"^(?:how (?P<how>wide|big|large|tall|high|long|deep|heavy)(?: across)? (?:is|are|was)|what is the (?P<noun>diameter|width|height|length|depth|weight|mass) of) (?:(?:the|an?) )?(?P<what>[\w][\w .,'&-]{1,60})$")
+_WIDE, _TALL = ("P2386", "P2120", "P2049"), ("P2048", "P2044")      # diameter, radius, width; height, how high it lies
+_ASKS_FOR = {"wide": _WIDE, "diameter": _WIDE[:2], "width": _WIDE[::-1], "big": _WIDE + ("P2048",), "large": _WIDE + ("P2048",), "tall": _TALL, "high": _TALL, "height": _TALL,
+             "long": ("P2043",), "length": ("P2043",), "deep": ("P4511",), "depth": ("P4511",), "heavy": ("P2067",), "weight": ("P2067",), "mass": ("P2067",)}
+_IS = {"P2386": "{} across", "P2120": "{} across", "P2049": "{} wide", "P2048": "{} tall", "P2044": "{} high", "P2043": "{} long", "P4511": "{} deep", "P2067": None}
+_METRES = {"Q11573": 1.0, "Q828224": 1000.0, "Q174728": 0.01, "Q174789": 0.001, "Q3710": 0.3048, "Q253276": 1609.344, "Q218593": 0.0254}
+_KILOS = {"Q11570": 1.0, "Q41803": 0.001, "Q191118": 1000.0, "Q100995": 0.45359237}
+
+
+def _round(n):
+    """Three or four figures, as somebody would say it."""
+    return "{:,.0f}".format(n) if n >= 100 else ("%.1f" % n).rstrip("0").rstrip(".") if n >= 1 else ("%.2g" % n)
+
+
+def _measured(claims, prop):
+    """(metres or kilograms) by Wikidata, or None. The preferred number, else the first; a radius counts twice."""
+    rows = [c for c in claims.get(prop) or [] if c.get("rank") != "deprecated"]
+    for c in sorted(rows, key=lambda c: c.get("rank") != "preferred"):
+        v = ((c.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
+        unit = (_KILOS if prop == "P2067" else _METRES).get(str(v.get("unit") or "").rsplit("/", 1)[-1])
+        try:
+            n = float(v.get("amount")) * (unit or 0)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            return 2 * n if prop == "P2120" else n
+    return None
+
+
+def _size(s):
+    m = _SIZE.match(s)
+    if not m or not _for_the_world(s) or not _load()["web"]:
+        return None
+    what, props = m.group("what").strip(), _ASKS_FOR[m.group("how") or m.group("noun")]
+    try:
+        api = "https://www.wikidata.org/w/api.php"
+        found = _get(api, action="wbsearchentities", search=what, language="en", type="item", limit=5, format="json").get("search") or []
+        hit = next((f for f in found if what in (str(f.get("label") or "").lower(), str((f.get("match") or {}).get("text") or "").lower())), None)       # only the best known of that name
+        if hit is None:
+            return None
+        claims = ((_get(api, action="wbgetentities", ids=hit["id"], props="claims", format="json", MOST=8000000).get("entities") or {}).get(hit["id"]) or {}).get("claims") or {}
+    except Exception as e:
+        print("[lookups] wikidata: %s" % e)
+        return None
+    for p in props:
+        n = _measured(claims, p)
+        if n is None:
+            continue
+        name = (hit.get("label") or what) if hit.get("label", "")[:1].isupper() else what
+        name = ("the " if re.search(r"\b(?:is|are|was|of) the %s$" % re.escape(what), s) and not name.lower().startswith("the ") else "") + name
+        if p == "P2067":
+            if n >= 1e7:
+                return None                     # a number that nobody can say
+            return "%s%s weighs about %s pounds, or %s kilograms, by Wikidata." % (name[:1].upper(), name[1:], _round(n / 0.45359237), _round(n))
+        said = "%s miles" % _round(n / 1609.344) if n >= 1609 * 1.5 and p != "P2044" and p != "P2048" else "%s feet" % _round(n / 0.3048) if n >= 0.6 else "%s inches" % _round(n / 0.0254)
+        metric = "%s kilometers" % _round(n / 1000) if n >= 2000 and p != "P2044" and p != "P2048" else "%s meters" % _round(n) if n >= 1 else "%s centimeters" % _round(n * 100)
+        return "%s%s is about %s, or %s, by Wikidata." % (name[:1].upper(), name[1:], _IS[p].format(said), metric)
+    return None
+
+
+_NUMBERS_AND_NAMES = re.compile(r"^(?:who|when|where|which|how)\b|^what (?:year|date|country|city|state|planet|animal|language|element|metal)\b|^what (?:is|was|are|were) the (?:[\w-]+ ){1,4}(?:of|in)\b|^what (?:is|was) the [a-z]+est\b")
+
+
+def _names_somebody(s):
+    return re.search(r"\b(?:%s)\b" % "|".join(re.escape(str(n).lower()) for n in list(_KNOWS[0]()) + ["twisty"] if n), s)
+
+
+def _for_the_world(s):
+    return not _HERE.search(re.sub(r"^what do you know about|^tell me about", "", s)) and not _names_somebody(s)
+
+
+def is_fact(text):
+    """Whether this asks for a number, a name or a date from the world. What the small language model says to that is often made up."""
+    s = _plain(text)
+    return len(s) <= 200 and bool(_FACT.match(s) and _NUMBERS_AND_NAMES.match(s) or _SIZE.match(s)) and _for_the_world(s)
+
+
 def _facts(s):
     m = _ABOUT.match(s)
     asked = bool(m) and m.group("ask") in ("look up", "search wikipedia for")
@@ -470,7 +549,7 @@ def _facts(s):
         return None
     words = m.group("what") if m else s
     want = _roots(words) - (set() if m and len(words.split()) < 3 else _LITTLE)
-    if not want or not asked and (_HERE.search(re.sub(r"^what do you know about|^tell me about", "", s)) or re.search(r"\b(?:%s)\b" % "|".join(re.escape(str(n).lower()) for n in list(_KNOWS[0]()) + ["twisty"] if n), s)):
+    if not want or not asked and not _for_the_world(s):
         return None
     if not _load()["web"]:
         return OFF if asked else None
@@ -505,8 +584,25 @@ def chat(text, web=True, facts=True):
     s = _plain(text)
     if not s or len(s) > 200:
         return None, None
-    for ask, how in ((_clock, "his clock"), (_sum, "his calculator"), (_timer, "his timers")) + (((_weather, "Open-Meteo"),) + (((_facts, "Wikipedia"),) if facts else ()) if web else ()):
+    for ask, how in ((_clock, "his clock"), (_sum, "his calculator"), (_timer, "his timers")) + (((_weather, "Open-Meteo"),) + (((_size, "Wikidata"), (_facts, "Wikipedia")) if facts else ()) if web else ()):
         got = ask(s)
         if got:
             return got, how
     return None, None
+
+
+NO_TIMERS, NO_TOWN = "I only set timers for my owner.", "I don't tell guests which town I am in. Ask me about the weather in a place, like \"weather in Paris\"."
+
+
+def guest(text, facts=True):
+    """The same for a guest, or None: nothing is set or changed, and the town where he is stays his."""
+    s = _plain(text)
+    if not s or len(s) > 200:
+        return None
+    t = digits(s)
+    if _WANTS.match(t) or _OFF.match(t) or _LEFT.match(t) and "timer" in t or any(p.match(t) for p in _START):
+        return NO_TIMERS
+    m = next((m for m in (p.match(s) for p in _WEATHERS) if m), None)
+    if m and not m.group("place"):
+        return NO_TOWN
+    return _clock(s) or _sum(s) or m and _weather(s) or (_for_the_world(s) and (_size(s) or _facts(s)) if facts else None) or None

@@ -27,6 +27,7 @@ import awareness
 import conversation_store
 import drive_to
 import guest_chat
+import lookups
 import relief
 import rest
 import simulator
@@ -267,6 +268,20 @@ try:
     eyes, agent_server.VISION.third = agent_server.VISION.third, types.SimpleNamespace(jpeg=lambda *a, **k: None)
     check("no picture from ahead: he says so, and doesn't take the floor for it", all(looked(q) == ("I get no picture from my front camera now, so I can't tell.", []) for q in ("what do you see", "What color is the wall?")), looked("what do you see"))
     agent_server.VISION.third = eyes
+    # ---- looking things up
+    web, real_get = [], lookups._get
+    lookups._get = lambda url, **q: web.append(url) or ({"search": [{"id": "Q405", "label": "Moon"}]} if q.get("search") == "moon" else {"entities": {"Q405": {"claims": {"P2386": [{"rank": "normal", "mainsnak": {"datavalue": {"value": {"amount": "+3474.8", "unit": "http://www.wikidata.org/entity/Q828224"}}}}]}}}} if "ids" in q else {})
+    n = len(asked)
+    check("a guest asks how wide the moon is", "2,159 miles" in say("how wide is the moon").get("reply", "") and len(asked) == n, say("how wide is the moon"))
+    drive_to.DRIVE = types.SimpleNamespace(state="going")
+    check("also while he drives", "2,159 miles" in say("How wide is the moon?").get("reply", ""))
+    drive_to.DRIVE = None
+    check("what he can't check he says", say("who invented the zorb machine").get("reply", "").endswith(conversation_store.UNCHECKED), say("who invented the zorb machine"))
+    check("a guest sets no timers", say("set a timer for 5 minutes").get("reply") in (lookups.NO_TIMERS, guest_chat.NO_ORDERS) and not lookups.state()["timers"], say("set a timer for 5 minutes"))
+    check("and doesn't hear the town", say("what is the weather").get("reply") == lookups.NO_TOWN, say("what is the weather"))
+    n = len(web)
+    say("how wide are you")
+    check("nothing about him leaves him", len(web) == n)
     # ---- about himself
     agent_router.VLM_MODE = True
     training_sets.install()
@@ -296,6 +311,9 @@ try:
     people, agent_server.faces.PEOPLE = agent_server.faces.PEOPLE, types.SimpleNamespace(context=lambda: "In front of the robot now: Dave", words=lambda cam=None: "" if cam else "Dave", chat=lambda text: None)
     state, weight_index.llama_state = weight_index.llama_state, lambda *a, **k: None
     asks = lambda text: ask("POST", "/api/chat", {"message": text}, at=page)[1]
+    check("the owner asks how wide the moon is", "2,159 miles" in asks("how wide is the moon").get("reply", ""))
+    check("the owner hears what isn't checked", asks("who invented the zorb machine").get("reply", "").endswith(conversation_store.UNCHECKED), asks("who invented the zorb machine"))
+    lookups._get = real_get
     n, got = len(asked), asks("what do you see")
     check("the owner hears what he recognizes, and who it is", got.get("reply") == "With my front camera I recognize a chair. There is Dave." and len(asked) == n, got)
     check("with its picture, so that the owner can teach him a better answer", agent_server.frame_of(got.get("assistant_message_id")) == pics["front"], got)

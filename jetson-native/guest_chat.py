@@ -18,6 +18,7 @@ import time
 import agent_router
 import conversation_store
 import local_agent
+import lookups
 import planner
 import robot_language
 import training_sets
@@ -84,12 +85,16 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: 
     if around:
         _keep(i, text, around)
         return {"reply": around, "conversation_id": i}
-    why = not_ready()
-    if why:
-        return {"reply": why, "conversation_id": i}
     if not _ONE.acquire(False):             # guests don't get to fill the queue of the model
         return {"reply": BUSY, "conversation_id": i}
     try:
+        found = lookups.guest(text, facts=not agent_router.no_fact(text))       # without the model, so also while he drives
+        if found:
+            _keep(i, text, found)
+            return {"reply": found, "conversation_id": i}
+        why = not_ready()
+        if why:
+            return {"reply": why, "conversation_id": i}
         before()
         way = agent_router.keyword_route(text)
         index, see = way["index"], bool(way["use_vision"]) or about_view(text)
@@ -115,4 +120,4 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: 
         _ONE.release()
     reply = (reply or "").strip() or "I have no answer to that. Try asking me in another way."
     _keep(i, text, reply)
-    return {"reply": reply + (conversation_store.GUESS if jpeg else ""), "conversation_id": i}
+    return {"reply": reply + (conversation_store.GUESS if jpeg else conversation_store.UNCHECKED if index == "general" and lookups.is_fact(text) else ""), "conversation_id": i}
