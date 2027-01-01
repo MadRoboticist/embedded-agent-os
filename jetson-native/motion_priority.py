@@ -127,7 +127,7 @@ def _watch(is_moving, by_hand):
                     print("[motion] training stopped")
                 if motion and not applied:
                     applied = True
-                    trt_detector.pause_daemon()
+                    trt_detector.soft_pause_daemon("motion")
             if applied and not motion:
                 applied = False
                 trt_detector.apply_trt_policy(lora_trainer.working())

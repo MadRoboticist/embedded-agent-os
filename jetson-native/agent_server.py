@@ -3990,7 +3990,11 @@ def stop_idle_watcher(wait_s=3.0):
 
 
 def perception_hz():
-    return max(0.2, min(10.0, _env_float("AGENT_PERCEPTION_HZ", 2.0)))
+    base = max(0.2, min(10.0, _env_float("AGENT_PERCEPTION_HZ", 2.0)))
+    rate = trt_detector.get_rate()
+    if rate is not None and rate > 0.0:
+        return max(0.2, min(10.0, float(rate)))
+    return base
 
 
 def perception_tick(grab_frame=None, detect_fn=None):
@@ -4025,6 +4029,8 @@ def perception_tick(grab_frame=None, detect_fn=None):
             dets = res.get("detections") or []
     elif trt_detector.is_available():
         res = trt_detector.detect_jpeg(jpg, timeout=5.0)
+        if res.get("throttled"):
+            return "throttled"
         if res.get("ok"):
             dets = res.get("detections") or []
     SCENE_GRAPH.update(dets, frame_jpeg=jpg)

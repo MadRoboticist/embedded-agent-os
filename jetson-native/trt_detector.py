@@ -195,11 +195,14 @@ _DAEMON_BINARY = [""]
 _DAEMON_ENGINE = [""]
 _DAEMON_SUPPORTED = [True]   # Flipped to False if binary rejects --daemon
 _DAEMON_HELP_CACHE = {}      # (binary path, time, size) -> bool
-IDLE_S = 90.0
+IDLE_S = 0.0                 # 0 = stay warm while idle (no cold-start kill); set > 0 to exit after idle seconds
+MAX_RATE_HZ = 10.0
 _LAST_USE = [0.0]
 _DAEMON_PAUSED = [False]
 _DAEMON_FRAMES = [0]
 _DAEMON_LAST_MS = [None]
+_RATE_HZ = [None]            # None = unconstrained, 0.0 = warm-paused (throttled), >0 = max Hz
+_LAST_DETECT_TS = [0.0]
 
 
 def daemon_enabled():
@@ -296,13 +299,17 @@ def _binary_supports_daemon(binary):
 
 
 def _leave_when_idle(proc):
-    """It keeps some hundred MB: nobody has asked it for IDLE_S, so it ends. The next question starts it again."""
+    """Keeps the daemon warm when IDLE_S <= 0; exits on idle only if IDLE_S > 0, or on low RAM when paused."""
     while proc.poll() is None:
-        time.sleep(min(5.0, IDLE_S))
+        idle_s = float(IDLE_S or 0.0)
+        time.sleep(min(5.0, idle_s) if idle_s > 0.0 else 5.0)
         with _LOCK:
             if _DAEMON_PROC[0] is not proc:
                 return
-            if time.monotonic() - _LAST_USE[0] > IDLE_S and not needed():
+            if idle_s > 0.0 and time.monotonic() - _LAST_USE[0] > idle_s and not needed():
+                _stop_daemon_locked()
+                return
+            if _DAEMON_PAUSED[0] and not needed() and not ram_ok_for_trt():
                 _stop_daemon_locked()
                 return
 
@@ -381,12 +388,57 @@ def stop_daemon():
 
 
 def pause_daemon():
-    """Pause and stop the daemon (e.g. while LoRA training needs the 4 GB RAM). Not while he looks for something as he moves."""
+    """Hard pause and stop the daemon (frees GPU/CUDA RAM, e.g. for low memory or sleep). Not while needed()."""
     with _LOCK:
         if needed():                    # asked again here: starting it may have held the lock for long
             return
         _DAEMON_PAUSED[0] = True
+        _RATE_HZ[0] = 0.0
         _stop_daemon_locked()
+
+
+def soft_pause_daemon(reason="throttled"):
+    """Warm-pause the daemon: throttle rate to 0 Hz without killing the process (avoids 10-14 s cold starts)."""
+    with _LOCK:
+        if needed():
+            return
+        _DAEMON_PAUSED[0] = True
+        _RATE_HZ[0] = 0.0
+        _TRT_PAUSE_REASON[0] = str(reason or "throttled")
+
+
+def stop_for_low_ram(reason="low_memory"):
+    """Explicit shutdown path when free RAM is below the safety floor."""
+    with _LOCK:
+        if needed():
+            return False
+        _DAEMON_PAUSED[0] = True
+        _RATE_HZ[0] = 0.0
+        _TRT_PAUSE_REASON[0] = str(reason or "low_memory")
+        _stop_daemon_locked()
+        return True
+
+
+def set_rate(hz):
+    """Set target maximum detection rate in Hz. None = unconstrained, 0 = warm-paused (no kill), >0 = max Hz."""
+    if hz is None:
+        _RATE_HZ[0] = None
+        return None
+    val = max(0.0, min(MAX_RATE_HZ, float(hz)))
+    _RATE_HZ[0] = val
+    if val <= 0.0 and not needed():
+        _DAEMON_PAUSED[0] = True
+        if not _TRT_PAUSE_REASON[0]:
+            _TRT_PAUSE_REASON[0] = "throttled"
+    elif val > 0.0 and _DAEMON_PAUSED[0] and _TRT_PAUSE_REASON[0] in ("throttled", "motion", "training_idle", ""):
+        _DAEMON_PAUSED[0] = False
+        _TRT_PAUSE_REASON[0] = ""
+    return val
+
+
+def get_rate():
+    """Return current target rate in Hz (None if unconstrained, 0.0 if warm-paused)."""
+    return _RATE_HZ[0]
 
 
 _NEEDED_UNTIL = [0.0]
@@ -473,11 +525,15 @@ def daemon_paused():
 
 
 def resume_daemon():
-    """Allow the daemon to start again on the next detection call."""
+    """Allow the daemon to serve detections again (instant if already warm)."""
     if not _DAEMON_PAUSED[0]:
+        if _RATE_HZ[0] == 0.0:
+            _RATE_HZ[0] = None
         return                          # _LOCK is held for many seconds while it starts, and an answer may be waiting here
     with _LOCK:
         _DAEMON_PAUSED[0] = False
+        if _RATE_HZ[0] == 0.0:
+            _RATE_HZ[0] = None
 
 
 def reset_daemon_support():
@@ -510,6 +566,8 @@ def daemon_status():
             "mode": mode,
             "frames": int(_DAEMON_FRAMES[0]),
             "last_ms": _DAEMON_LAST_MS[0],
+            "rate_hz": _RATE_HZ[0],
+            "warm": bool(running and _DAEMON_PAUSED[0]),
         }
 
 
@@ -541,8 +599,8 @@ def _detect_via_daemon_locked(proc, tmp_path, conf, iou, max_det, timeout):
     return data
 
 
-def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply_custom=True, start_timeout=None):
-    """Run tx1-detect on a JPEG (persistent daemon when available, else one-shot)."""
+def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply_custom=True, start_timeout=None, force=False):
+    """Run tx1-detect on a JPEG (persistent daemon when available, else one-shot). Respects rate throttling when not force/needed."""
     if not jpeg_bytes:
         return _fail("no camera frame")
     binary = find_binary()
@@ -551,6 +609,16 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
         return _fail("tx1-detect is not built yet (%s)" % SETUP_HINT, available=False)
     if not engine:
         return _fail("yolov5n.engine is not built yet (%s)" % SETUP_HINT, available=False)
+    if not force and not needed():
+        rate = _RATE_HZ[0]
+        if _DAEMON_PAUSED[0] or (rate is not None and rate <= 0.0):
+            return {"ok": False, "throttled": True, "paused": True,
+                    "error": "detector throttled (%s)" % (trt_pause_reason() or "rate=0"),
+                    "detections": [], "available": True, "daemon": running()}
+        if rate is not None and rate > 0.0:
+            if time.monotonic() - _LAST_DETECT_TS[0] < (1.0 / rate):
+                return {"ok": False, "throttled": True, "error": "rate limited",
+                        "detections": [], "available": True, "daemon": running()}
     with _LOCK:
         tmp_path = None
         proc = None
@@ -634,6 +702,7 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
                 elapsed = round((time.time() - t0) * 1000.0, 1)
             _DAEMON_FRAMES[0] += 1
             _DAEMON_LAST_MS[0] = round(elapsed, 1)
+            _LAST_DETECT_TS[0] = time.monotonic()
             return {"ok": True, "detections": dets, "elapsed_ms": elapsed,
                     "width": data.get("width"), "height": data.get("height"),
                     "available": True, "daemon": used_daemon}
@@ -1037,23 +1106,26 @@ def trt_should_pause(training, now=None, mem_mb=None):
 
 
 def apply_trt_policy(training, now=None, mem_mb=None, start=False):
-    """Pause or resume the TRT daemon according to the active/idle policy."""
+    """Throttle or stop/resume the TRT daemon according to the active/idle policy.
+    Low RAM and sleep perform a real shutdown; motion and idle training warm-pause (rate=0) so the daemon never cold-starts."""
     pause, reason = trt_should_pause(training, now=now, mem_mb=mem_mb)
     if pause:
-        pause_daemon()
-        _TRT_PAUSE_REASON[0] = reason
+        if reason in ("low_memory", "asleep") or (mem_mb is not None and not ram_ok_for_trt(mem_mb)):
+            stop_for_low_ram(reason)
+        else:
+            soft_pause_daemon(reason)
     else:
         was_paused = bool(_DAEMON_PAUSED[0])
         resume_daemon()
         _TRT_PAUSE_REASON[0] = ""
-        if start and was_paused:
+        if start and was_paused and not running():
             try:
                 t = threading.Thread(target=start_daemon)
                 t.daemon = True
                 t.start()
             except Exception:
                 pass
-    return {"paused": pause, "reason": reason, "mode": responsiveness_mode(now)}
+    return {"paused": pause, "reason": reason, "mode": responsiveness_mode(now), "warm": running(), "rate_hz": _RATE_HZ[0]}
 
 
 def trt_pause_reason():
