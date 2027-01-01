@@ -383,6 +383,7 @@ class Recognizer(object):
         self.deaf = False               # what comes in is himself: only his name in it is worth writing down
         self._past = 0.0                # seconds that the command pass has heard so far: its clock goes on
         self._open_s = 0.0              # the same for the open vocabulary
+        self.quiet_s = 0.0              # how long nothing was said any more before the last sentence counted as over
         self.ear, self.trouble, self._retry = None, "", 0.0
         self._get_ear()
 
@@ -458,6 +459,7 @@ class Recognizer(object):
         heard = self._before + " " + text
         audio, self._audio, self._before = bytes(self._audio), bytearray(), ""
         self._live.Reset()
+        self.quiet_s = Pause.ENDS_S
         if self.deaf and self._wake not in heard:
             return "final", "", "", ""      # his own voice, or his music: nobody needs that in writing
         try:
@@ -521,6 +523,7 @@ class Recognizer(object):
             return "final", "", "", ""
         # Both passes count from the start of the sound. Not from their first word: noise before a sentence can stretch that by a second.
         began = self._open_s - len(audio) / 2.0 / RATE
+        self.quiet_s = max(0.0, self._open_s - res["result"][-1].get("end", self._open_s))
         return self._cut_name([(w["word"], w["start"] - began) for w in res["result"]], audio, EARLY_S)
 
 
@@ -598,9 +601,11 @@ class Listener(object):
         self.getting = ""               # the better ear is being installed: how far
         self.wrong = ""                 # why that failed
         self._loud_at = 0.0
+        self._waited = (0.0, 0.0)       # for the log: the silence that ended the last sentence, and from its last sound until the words were there
         self._at = None                 # when the sound was recorded that the recognizer works on
         self._heard_to = 0.0            # and up to when it has got
         self._reload = False
+        self._ear_now = None            # the recognizer
         self._item = None               # the last sentence meant for the robot
         self._ids = int(time.time())    # so that a page left open does not mix up items after a restart
         self.voice = None               # see voice.py
@@ -1072,10 +1077,13 @@ class Listener(object):
                 text, heard, unnamed, entry = lane.get(timeout=0.5)
             except queue.Empty:
                 continue
-            began = time.monotonic()
+            began, waited = time.monotonic(), self._waited
             try:
                 res = self._send(text, heard, **({"unnamed": True} if unnamed else {}))
                 res = res if isinstance(res, dict) else {}
+                # No words here: this goes into the log of the agent
+                print("[speech] %s a sentence was over after %.1f s of silence, in words %.1f s later, answered after %.1f s (%s)" % (
+                    time.strftime("%H:%M:%S"), waited[0], waited[1], time.monotonic() - began, res.get("route_method") or "-"))
                 self.record.change(entry, result="canceled" if res.get("canceled") else "sent", reply=res.get("reply"), took=round(time.monotonic() - began, 1))
             except Exception as e:
                 print("[speech] no answer to %r: %s" % (text, e))
@@ -1315,6 +1323,7 @@ class Listener(object):
                 self.note = ""
         elif now - self._loud_at > SILENT_S:
             self.note = "No sound from the sound card. Is the microphone plugged in?"
+        self._ear_now = recognizer
         got = recognizer.feed(data)
         if self.voice is not None and self._own_voice():
             begin = not self._over
@@ -1351,6 +1360,7 @@ class Listener(object):
     def _heard(self, got):
         self.talking = got[1] if got[0] == "partial" else ""
         if got[0] == "final":
+            self._waited = getattr(self._ear_now, "quiet_s", 0.0), time.monotonic() - self._sound_at()
             self.final(*got[1:])
         else:
             self.partial(got[1])

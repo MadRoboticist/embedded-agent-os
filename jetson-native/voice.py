@@ -732,6 +732,7 @@ class Voice(object):
         sound = (np.frombuffer(sound, "<i2") * (self.set["volume"] / 100.0) ** 2).astype("<i2").tobytes()
         try:
             self.first_s = round(time.monotonic() - self._told, 1)
+            print("[voice] first sound %.1f s after the answer, from a recording" % self.first_s)
             self._play(turn, text.lower(), b"\0\0" * int(rate * LEAD_S) + sound, rate)
         finally:
             self._end = time.monotonic()
@@ -1039,7 +1040,7 @@ class Voice(object):
                     return False
                 # words before busy: who hears him speak wants to know what he says
                 self.words, self._busy = words, True
-                device = self.speaker[0]
+                device, began = self.speaker[0], time.monotonic()
                 proc = self._proc = self._player(device, rate)
             why = b""
             try:
@@ -1054,6 +1055,8 @@ class Voice(object):
             if turn != self._round:
                 return False
             if not proc.returncode:
+                if end - BUSY_S < began - 0.3:
+                    print("[voice] the speaker was taken for %.1f s" % (began - end + BUSY_S))
                 return True
             why = why.decode("utf-8", "replace").strip()
             if "busy" not in why:
@@ -1124,6 +1127,7 @@ class Voice(object):
                 if i == 0:
                     sound = b"\0\0" * int(rate * LEAD_S) + sound
                     self.first_s = round(time.monotonic() - self._told, 1)
+                    print("[voice] first sound %.1f s after the answer" % self.first_s)
                 if not self._play(turn, " ".join(lines).lower(), sound + b"\0\0" * int(rate * (0.2 if lines[i][-1:] in ".!?" else 0.03)), rate):
                     return
             if asks:
