@@ -22,7 +22,7 @@ import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WORK, BASE = os.path.join(HERE, "work"), os.path.join(HERE, "base.gguf")
+WORK, BASE, EYES = os.path.join(HERE, "work"), os.path.join(HERE, "base.gguf"), os.path.join(HERE, "eyes.gguf")
 WINDOWS = os.name == "nt"
 ASK_S, TELL_S, FIND_S = 10.0, 5.0, 60.0
 PYTHON = os.path.join(os.path.dirname(sys.executable), "python.exe") if WINDOWS else sys.executable
@@ -180,11 +180,11 @@ def digest(path):
     return h.hexdigest()
 
 
-def fetch_base(base, job):
-    """His base model, once. Half of it is kept if he goes away."""
-    if os.path.isfile(BASE) and os.path.getsize(BASE) == base["size"] and digest(BASE) == base["sha256"]:
+def fetch_base(base, job, path=BASE, do="base"):
+    """His base model, or with do="eyes" what he looks at pictures with, once. Half of it is kept if he goes away."""
+    if os.path.isfile(path) and os.path.getsize(path) == base["size"] and digest(path) == base["sha256"]:
         return True
-    part = BASE + ".part"
+    part = path + ".part"
     while True:
         have = os.path.getsize(part) if os.path.isfile(part) else 0
         if have >= base["size"]:
@@ -192,7 +192,7 @@ def fetch_base(base, job):
         if not say("progress", id=job, phase="fetching", done=round(have / base["size"], 3))[0].get("go"):
             return False
         for _ in range(8):
-            _a, more = say("base", **{"from": have})
+            _a, more = say(do, **{"from": have})
             if not more:
                 break
             with open(part, "ab") as f:
@@ -203,8 +203,39 @@ def fetch_base(base, job):
     if digest(part) != base["sha256"]:
         os.remove(part)
         raise ValueError("his base model did not arrive whole")
-    os.replace(part, BASE)
+    os.replace(part, path)
     return True
+
+
+def fetch_pictures(job):
+    """The pictures of the lessons, as photos or as what he made of them. One that he has no more is left out, with its lessons."""
+    folder, told = os.path.join(WORK, "pictures"), 0.0
+    os.makedirs(folder, exist_ok=True)
+    for n, p in enumerate(job["pictures"]):
+        for kind, want in (("photo", p["photo"]), ("rows", not p["photo"] or p["both"])):
+            path = os.path.join(folder, "%d.%s" % (n, "jpg" if kind == "photo" else "emb"))
+            if not want or os.path.isfile(path):
+                continue
+            if time.monotonic() - told > TELL_S:
+                told = time.monotonic()
+                if not say("progress", id=job["id"], phase="fetching", done=round(n / len(job["pictures"]), 3))[0].get("go"):
+                    return False
+            got, more = say("picture", id=job["id"], n=n, kind=kind)
+            if got.get("ok"):
+                with open(path + ".part", "wb") as f:
+                    f.write(more)
+                os.replace(path + ".part", path)
+    return True
+
+
+def bring_rows(job):
+    """What this PC made of the photos goes back to him, so that he never has to do it himself."""
+    for n, p in enumerate(job.get("pictures") or []):
+        path = os.path.join(WORK, "pictures", "%d.emb" % n)
+        if p["photo"] and not p["both"] and os.path.isfile(path):
+            with open(path, "rb") as f:
+                rows = f.read()
+            patient(lambda: say("rows", rows, 60, id=job["id"], n=n))
 
 
 def patient(what):
@@ -232,6 +263,10 @@ def work(job_id):
     try:
         try:
             if not patient(lambda: fetch_base(job["base"], job_id)):
+                return
+            if job.get("eyes") and not patient(lambda: fetch_base(job["eyes"], job_id, EYES, "eyes")):
+                return
+            if job.get("pictures") and not patient(lambda: fetch_pictures(job)):
                 return
             with open(os.path.join(WORK, "job.json"), "w", encoding="utf-8") as f:
                 json.dump(job, f)
@@ -266,6 +301,8 @@ def work(job_id):
                 errors.seek(0)
                 res = {"ok": False, "error": "it ended early (%s). %s" % (child.returncode, errors.read()[-300:].strip().replace("\n", " "))}
             errors.close()
+            if not res.get("strange"):
+                bring_rows(job)
         except (OSError, ValueError, KeyError) as e:
             res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
         blob = b""

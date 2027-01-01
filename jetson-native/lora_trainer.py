@@ -2284,10 +2284,13 @@ def self_started(j):
 
 
 RESERVED = [lambda: ""]         # pc_train.py: why he leaves training to the PCs of his owner now, or ""
+DRIVES = [lambda: ""]           # the same for the drives that a person queued: a PC takes them, or he does
 
 
 def left_to_pcs(j):
     """Why this job waits although nothing else does, or "". What a person asked for never does, nor the test of what a PC trained."""
+    if j.get("kind") == "drive_learn":
+        return DRIVES[0]()
     return RESERVED[0]() if self_started(j) and j.get("kind") not in ("pc_test", "exam") else ""
 
 
@@ -2295,7 +2298,7 @@ def yield_to_pcs():
     """A PC came on: what he trains by himself stops here, and waits."""
     with _SCHED_CV:
         job = _RUNNING_JOB[0]
-        if job and job.get("state") == "running" and not job.get("pause_requested") and left_to_pcs(job):
+        if job and job.get("state") == "running" and not job.get("pause_requested") and self_started(job) and left_to_pcs(job):
             job.update(pause_requested=True, pause_reason="pc", message="Pausing, because a PC can train for him...")
             _kill_training_procs()
 

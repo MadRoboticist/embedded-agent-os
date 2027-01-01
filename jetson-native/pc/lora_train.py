@@ -58,9 +58,8 @@ def read_gguf(path):
             return text()
         if t == 9:
             kind, n = num("I"), num("Q")
-            for _ in range(n):
-                value(kind)
-            return None
+            got = [value(kind) for _ in range(n)]
+            return got if n <= 64 else None
         return num(SCALAR[t])
 
     if bytes(raw[:4]) != b"GGUF" or num("I") not in (2, 3):
@@ -106,6 +105,68 @@ def write_lora(path, arch, alpha, loras):
             data += b"\0" * (-len(data) % 32)
     with open(path, "wb") as f:
         f.write(head + b"\0" * (-len(head) % 32) + data)
+
+
+class Eyes(object):
+    """What tx1_img_embed.cpp does with llama.cpp: a picture becomes 64 rows that take the place of words. From his own file for that."""
+    def __init__(self, path, device):
+        kv, t = read_gguf(path)
+        g = lambda k: kv["clip.vision." + k]
+        if kv.get("clip.projector_type") != "idefics3" or kv.get("clip.use_silu") or "v.blk.0.ln1.weight" not in t or any(k.endswith(("_norm.weight", ".ls1.weight", "ffn_gate.weight")) or k.startswith(("v.pre_ln", "v.class_embd")) for k in t):
+            raise ValueError("this trainer doesn't know how he looks at pictures")
+        self.size, self.patch, self.heads, self.layers, self.eps = g("image_size"), g("patch_size"), g("attention.head_count"), g("block_count"), g("attention.layer_norm_epsilon")
+        self.fold, self.mean, self.std, self.exact = g("projector.scale_factor"), g("image_mean"), g("image_std"), kv.get("clip.use_gelu")
+        self.device, self.w = device, dict((k, torch.tensor(v).to(device)) for k, v in t.items())
+        for i in range(self.layers):            # older files have these two the wrong way round, and llama.cpp goes by their shape
+            up, down = ("v.blk.%d.ffn_%s." % (i, k) for k in ("up", "down"))
+            if self.w[down + "weight"].shape[1] == g("embedding_length"):
+                for k in ("weight", "bias"):
+                    self.w[up + k], self.w[down + k] = self.w[down + k], self.w[up + k]
+
+    def _fit(self, a):
+        """Resized and put in the middle of a black square. The same numbers as resize_and_pad_image() in clip.cpp of llama.cpp."""
+        ny, nx = a.shape[:2]
+        sw, sh = np.float32(self.size) / np.float32(nx), np.float32(self.size) / np.float32(ny)
+        w, h = (self.size, min(int(math.ceil(np.float32(ny) * sw)), self.size)) if sw < sh else (min(int(math.ceil(np.float32(nx) * sh)), self.size), self.size)
+
+        def along(a, n, to):
+            """Cubic between four neighbours, along the first axis."""
+            at = np.float32(n) / np.float32(to) * np.arange(to, dtype=np.float32)
+            i = at.astype(int)
+            d = (at - i).reshape((-1,) + (1,) * (a.ndim - 1)).astype(np.float64)
+            p = [a[np.clip(i + k, 0, n - 1)].astype(np.float64) for k in (-1, 0, 1, 2)]
+            d0, d2, d3 = p[0] - p[1], p[2] - p[1], p[3] - p[1]
+            return p[1] + (-d0 / 3 + d2 - d3 / 6) * d + (d0 / 2 + d2 / 2) * d * d + (-d0 / 6 - d2 / 2 + d3 / 6) * d * d * d
+        wide = along(a.transpose(1, 0, 2), nx, w).transpose(1, 0, 2)
+        got = np.clip(np.floor(along(wide, ny, h) + 0.5), 0, 255)
+        out, x, y = np.zeros((self.size, self.size, 3)), (self.size - w) // 2, (self.size - h) // 2
+        out[y:y + h, x:x + w] = got
+        return out
+
+    def _lin(self, name, x):
+        return x @ self.w[name + ".weight"].T + self.w[name + ".bias"]
+
+    def _norm(self, name, x):
+        return F.layer_norm(x, x.shape[-1:], self.w[name + ".weight"], self.w[name + ".bias"], self.eps)
+
+    def look(self, file):
+        from PIL import Image
+        with Image.open(file) as im:
+            a = (self._fit(np.asarray(im.convert("RGB"))) / 255 - self.mean) / self.std
+        with torch.no_grad():
+            x = F.conv2d(torch.tensor(a.transpose(2, 0, 1)[None], dtype=torch.float32, device=self.device), self.w["v.patch_embd.weight"], self.w["v.patch_embd.bias"], stride=self.patch)
+            x = x[0].flatten(1).T + self.w["v.position_embd.weight"]
+            n, e = x.shape
+            for i in range(self.layers):
+                p = "v.blk.%d." % i
+                h = self._norm(p + "ln1", x)
+                q, k, v = (self._lin(p + "attn_" + c, h).view(1, n, self.heads, e // self.heads).transpose(1, 2) for c in "qkv")
+                x = x + self._lin(p + "attn_out", F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(n, e))
+                h = self._lin(p + "ffn_up", self._norm(p + "ln2", x))
+                x = x + self._lin(p + "ffn_down", F.gelu(h, approximate="tanh") if self.exact else h * torch.sigmoid(1.702 * h))
+            x, s, f = self._norm("v.post_ln", x), self.size // self.patch, self.fold
+            x = x.view(s, s // f, e * f).transpose(0, 1).reshape(s // f, s // f, e * f * f).transpose(0, 1).reshape(-1, e * f * f)
+            return (x @ self.w["mm.model.fc.weight"].T).cpu().numpy().astype("<f4")
 
 
 class Model(object):
@@ -178,7 +239,12 @@ class Model(object):
         for i in range(0, len(samples), batch):
             part = samples[i:i + batch]
             T = max(len(s["tokens"]) for s in part)
-            parts.append((part, self.embd[torch.tensor([s["tokens"] + [0] * (T - len(s["tokens"])) for s in part], device=self.device)].cpu(), self._angles(T)))
+            x = self.embd[torch.tensor([[max(0, t) for t in s["tokens"]] + [0] * (T - len(s["tokens"])) for s in part], device=self.device)].cpu()
+            for n, s in enumerate(part):        # the rows of its pictures take the places of the tokens below 0
+                if s.get("pictures"):
+                    at = [k for k, t in enumerate(s["tokens"]) if t < 0]
+                    x[n, at] = torch.tensor(np.concatenate([np.fromfile(f, "<f4").reshape(-1, x.shape[2]) for f in s["pictures"]]))
+            parts.append((part, x, self._angles(T)))
         with torch.no_grad():
             for i in range(self.first):
                 self._bring(self._block(i))
@@ -224,7 +290,7 @@ class Model(object):
     def losses(self, samples):
         """The mean loss of each sample's answer, as the trainer on the robot counts it. Shorter ones are filled up at the end, where nothing looks."""
         T = max(len(s["tokens"]) for s in samples)
-        toks = torch.tensor([s["tokens"] + [0] * (T - len(s["tokens"])) for s in samples], device=self.device)
+        toks = torch.tensor([[max(0, t) for t in s["tokens"]] + [0] * (T - len(s["tokens"])) for s in samples], device=self.device)
         cos, sin = self._angles(T)
         x = torch.zeros(len(samples), T, self.embd.shape[1], device=self.device)
         for n, s in enumerate(samples):
@@ -351,8 +417,42 @@ class Wrong(Exception):
     """The card gave numbers that are none."""
 
 
+class Strange(Exception):
+    """This PC sees pictures in another way than he does."""
+
+
+def see(pack, folder, device):
+    """Makes the rows of every picture that came as a photo, beside it, so that he doesn't have to. Some come both ways, to compare."""
+    where = lambda n: os.path.join(folder, "pictures", str(n))
+    todo = [n for n, p in enumerate(pack.get("pictures") or []) if p["photo"] and os.path.isfile(where(n) + ".jpg")]
+    if todo:
+        eyes, width = Eyes(os.path.join(folder, "..", "eyes.gguf"), device), 0
+        for k, n in enumerate(sorted(todo, key=lambda n: not pack["pictures"][n]["both"])):
+            began = time.time()
+            try:
+                got = eyes.look(where(n) + ".jpg")
+            except (OSError, ValueError):       # a damaged photo: only its lessons are left out
+                continue
+            if pack["pictures"][n]["both"]:
+                his = np.fromfile(where(n) + ".emb", "<f4").reshape(got.shape)
+                same = float(((got * his).sum(1) / np.linalg.norm(got, axis=1) / np.linalg.norm(his, axis=1)).mean())
+                if not same > 0.98:
+                    raise Strange("it sees pictures in another way than he does (%.3f)" % same)
+            elif np.isfinite(got).all():
+                got.tofile(where(n) + ".new")
+                os.replace(where(n) + ".new", where(n) + ".emb")
+            Model.rest(eyes, began)
+            tell(phase="looking", done=round((k + 1) / len(todo), 3))
+    for rows in ("samples", "watch"):
+        pack[rows] = [dict(s, pictures=[where(n) + ".emb" for n in s["pictures"]]) if s.get("pictures") else s for s in pack[rows]]
+        pack[rows] = [s for s in pack[rows] if all(os.path.isfile(f) for f in s.get("pictures") or ())]
+    if len(pack["samples"]) < 8:
+        raise ValueError("too few of the pictures arrived")
+
+
 def train(pack, path, folder):
     """On the graphics card if there is one that computes right, else on the processor."""
+    names = dict((rows, pack[rows]) for rows in ("samples", "watch"))
     if gpu()[0]:
         try:
             tell(phase="preparing", done=0.0)
@@ -360,15 +460,21 @@ def train(pack, path, folder):
             if have < NEEDS:
                 raise Wrong("a game or another program needs its memory")
             torch.cuda.set_per_process_memory_fraction(min(1.0, have / total))      # if it gets short, this ends and not the game
+            see(pack, folder, "cuda")
+            torch.cuda.empty_cache()
             if agrees(pack, path):
                 return train_on("cuda", pack, path, folder)
             why = "its numbers differ from those of the processor"
-        except (Wrong, RuntimeError) as e:          # out of memory, for example because of a game
+        except (Wrong, Strange, RuntimeError) as e:          # out of memory, for example because of a game
             why = str(e).splitlines()[0][:200]
         torch.cuda.empty_cache()
+        pack.update(names)
+        see(pack, folder, "cpu")
         res = train_on("cpu", pack, path, folder)
         res["device"] = "cpu, because the graphics card could not be used: " + why
         return res
+    tell(phase="preparing", done=0.0)
+    see(pack, folder, "cpu")
     return train_on("cpu", pack, path, folder)
 
 
@@ -467,7 +573,7 @@ def main():
         torch.set_num_threads(max(1, int(os.environ.get("TRAINER_THREADS") or (os.cpu_count() or 2) // 2)))      # the other half is for its owner
         res = train(pack, sys.argv[2], sys.argv[3])
     except Exception as e:
-        res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:300])}
+        res = {"ok": False, "strange": isinstance(e, Strange), "error": "%s: %s" % (type(e).__name__, str(e)[:300])}
     res["id"] = pack.get("id")
     with open(os.path.join(sys.argv[3], "result.json"), "w", encoding="utf-8") as f:
         json.dump(res, f)

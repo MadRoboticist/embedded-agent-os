@@ -10,7 +10,10 @@
 
 Every question and answer is signed with the key, which is never sent again, so nobody else at home can fetch lessons or hand him
 weights. It is not encrypted, as his page isn't, and it doesn't work through Robolink. Robolink can only look, start, stop, and
-turn a PC off for this. What is never sent: lessons with a picture, and those for the test.
+turn a PC off for this. What is never sent: the lessons for the test. Of their pictures up to three are, without the lessons.
+Pictures go as photos, if he hasn't turned them into rows for the model yet: the PC does that, too, and sends them back, so that he
+never has to. To be sure that it sees as he does, it compares a few that he has made himself.
+His driving is trained in the same way. What is sent and the test come from drive_recorder.py.
 While a PC is there, and a day after, he trains nothing by himself (leaves_it()), so that he is free for driving, his map and talking.
 pc.json says how far he is. Python 3.6, standard library only. Test: test_pc_train.py"""
 import hashlib
@@ -20,12 +23,14 @@ import math
 import os
 import re
 import secrets
+import shutil
 import socket
 import threading
 import time
 import uuid
 
 import agent_router
+import drive_recorder
 import exam
 import experts
 import lora_trainer
@@ -34,7 +39,7 @@ import study_log
 import weight_index
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pc")
-LEAST = 24                      # lessons without pictures. With fewer there are too few left to test with
+LEAST = 24                      # lessons. With fewer there are too few left to test with
 TESTS, MOST = 16, 3000          # at most so many lessons are kept for the test, and so many are sent
 MOST_FILE, PIECE = 64 << 20, 4 << 20
 SECONDS = 3600                  # of training, at most
@@ -44,7 +49,8 @@ REST_H, MOST_REST_H = 24.0, 720.0           # so long after a PC was last there 
 POLL_S = 15.0
 NEW_LESSONS, AGAIN_S = 8, 12 * 3600.0       # by himself he sends a skill again after so many new lessons, and not sooner
 BETTER = 0.98                   # his mean loss on the test lessons has to fall at least to this part of what it was
-NEVER = ("driving",)            # it learns from pictures only
+DRIVING = drive_recorder.INDEX
+ROWS, MOST_PHOTO = 64, 8 << 20          # of a picture in the model, and bytes
 KIND = "pc_test"
 AWAY = ("packing", "waiting", "training", "testing")
 _LOCK, _WAKE, _THREAD, _SKILLS = threading.RLock(), threading.Event(), [None], {"mark": None, "rows": None, "busy": False}
@@ -59,6 +65,10 @@ class Problem(Exception):
 
 class Denied(Exception):
     """It doesn't have the key."""
+
+
+class Paused(Exception):
+    """Something more important came. It is done again later."""
 
 
 def _path(name="pc.json"):
@@ -110,7 +120,7 @@ def _set(run_id, **what):
             data["runs"] = [r for r in data["runs"] if r is not run]
             data["past"] = ([dict((k, run.get(k)) for k in ("id", "index", "name", "state", "said", "ended", "pc_name"))] + (data.get("past") or []))[:12]
             _NOW.pop(run_id, None)
-            for name in ("pc_job_%s.json", "pc_tests_%s.json", "pc_new_%s.gguf"):
+            for name in ("pc_job_%s.json", "pc_tests_%s.json", "pc_new_%s.gguf", "pc_pictures_%s.json"):
                 try:
                     os.remove(_path(name % run_id))
                 except OSError:
@@ -296,14 +306,17 @@ def talk(pc, n, signed, size, read):
 def _offer(pc):
     """The id of what this PC is to do. Of the PCs that have nothing to do, the best one gets the first in the line."""
     at_work = set(r.get("pc") for r in _runs() if r.get("state") == "training")
-    idle = [p["id"] for p in _pcs() if p.get("allowed") and not p.get("note") and _on(p["id"]) and p["id"] not in at_work]
-    if pc not in idle:
+    idle = [p for p in _pcs() if p.get("allowed") and not p.get("note") and _on(p["id"]) and p["id"] not in at_work]
+    if pc not in [p["id"] for p in idle]:
         return None
     line = [r for r in _runs() if r.get("state") == "waiting"]
     if len(idle) > len(line) + sum(r.get("state") == "packing" for r in _runs()):
         _by_himself()
-    place = idle.index(pc)
-    return line[place]["id"] if place < len(line) else None
+    for p in idle:                  # an older program can't do pictures
+        run = next((r for r in line if not r.get("pictures") or p.get("version") == version()), None)
+        if p["id"] == pc:
+            return run and run["id"]
+        line = [r for r in line if r is not run]
 
 
 def _answer(pc, ask, more):
@@ -342,6 +355,22 @@ def _answer(pc, ask, more):
         with open(lora_trainer.base_model_path(), "rb") as f:
             f.seek(max(0, int(ask.get("from") or 0)))
             return {"ok": True}, f.read(PIECE)
+    if do == "eyes":                # and what he looks at pictures with
+        with open(lora_trainer.mmproj_path(), "rb") as f:
+            f.seek(max(0, int(ask.get("from") or 0)))
+            return {"ok": True}, f.read(PIECE)
+    if do in ("picture", "rows") and mine:
+        files, k = _read("pc_pictures_%s.json" % run["id"]).get("files") or [], int(ask.get("n"))
+        if not 0 <= k < len(files):
+            return {"ok": False}, b""
+        emb, photo = files[k]
+        if do == "rows":            # what the PC made of a photo. He only takes it where he has none, and of the right size
+            return {"ok": _take_rows(emb, photo, more)}, b""
+        try:
+            with open(photo if ask.get("kind") == "photo" else emb, "rb") as f:
+                return {"ok": True}, f.read(MOST_PHOTO)
+        except (OSError, IOError):  # the drive was deleted meanwhile
+            return {"ok": False}, b""
     if do == "progress":
         if mine:
             _there()
@@ -350,7 +379,11 @@ def _answer(pc, ask, more):
         return {"ok": True, "go": mine}, b""
     if do == "result" and mine:
         res, name = ask.get("result") if isinstance(ask.get("result"), dict) else {}, run.get("pc_name")
-        if not res.get("ok"):
+        if res.get("strange") and not _read().get("own_eyes"):
+            _keep(own_eyes=True)
+            _set(run["id"], state="packing", pc=None, pc_name=None, said="%s sees pictures differently (%s), so he prepares them himself now, which takes longer." % (name, str(res.get("error"))[:200].rstrip(".")))
+            _begin()
+        elif not res.get("ok"):
             _set(run["id"], state="failed", said="The training on %s did not work: %s. His old weights stay." % (name, str(res.get("error"))[:300].rstrip(".")))
         elif more[:4] != b"GGUF":
             _set(run["id"], state="failed", said="%s sent no weights. His old weights stay." % name)
@@ -416,32 +449,72 @@ def _split_router():
     return [p for p in got if _plain(p["prompt"]) not in out], tests, 0
 
 
+def _beside(emb):
+    """The photo that this was made from, or ""."""
+    return next((f for f in (emb[:-len(".emb.bin")] + e for e in (".jpg", ".jpeg", ".png", ".webp")) if os.path.isfile(f)), "")
+
+
+def _views(p):
+    """[(where the rows of a picture of this lesson are or belong, its photo or "")]"""
+    if p.get("image_embs"):
+        return list(zip(p["image_embs"], p.get("photos") or [_beside(e) for e in p["image_embs"]]))
+    if p.get("image_emb"):
+        return [(p["image_emb"], p.get("image_path") or _beside(p["image_emb"]))]
+    return [(lora_trainer._emb_path(p["image_path"]), p["image_path"])] if p.get("image_path") else []
+
+
+def _about(p):
+    """Lessons with the same are about the same thing: one of them in the test and the other sent would tell him the answer."""
+    return "|".join(sorted(e for e, _ in _views(p))) or " ".join(p["prompt"].lower().split())
+
+
 def split(index_id):
-    """(lessons to send, lessons for the test at home, how many stay home because of their picture)"""
+    """(lessons to send, lessons for the test at home, how many of them have a picture that only he could do)"""
     if index_id == "router":
         return _split_router()
     got = experts._lessons(index_id)
-    text = [p for p in got if not _pictures(p)]
-    aside = sorted((p for p in text if experts.is_aside(p)), key=_order)        # he never trains on these
-    want = min(TESTS, max(4, len(text) // 8))
+    if not (lora_trainer.img_embed_binary() and lora_trainer.mmproj_path()):         # then he can't look at the test pictures
+        got = [p for p in got if all(lora_trainer.whole_picture(e) for e, _ in _views(p))]
+    aside = sorted((p for p in got if experts.is_aside(p)), key=_order)         # he never trains on these
+    want = min(TESTS, max(4, len(got) // 8))
     tests = aside[:want]
     if len(tests) < want:           # he may have learned these, which speaks for the weights he has
-        tests += sorted((p for p in text if not experts.is_aside(p)), key=_order)[:want - len(tests)]
-    asked = set(" ".join(p["prompt"].lower().split()) for p in tests)
-    return [p for p in text if " ".join(p["prompt"].lower().split()) not in asked], tests, len(got) - len(text)
+        tests += sorted((p for p in got if not experts.is_aside(p)), key=_order)[:want - len(tests)]
+    asked = set(_about(p) for p in tests)
+    return [p for p in got if _about(p) not in asked], tests, 0
+
+
+def _queued():
+    """The drives that a person queued for training."""
+    rec = drive_recorder.RECORDER
+    return sorted(os.path.basename(p) for p in rec.queued()) if rec else []
+
+
+def _takes_drives():
+    """Why queued drives wait, or "": a PC that can do pictures takes them soon or has them. If that didn't work, he trains on them himself."""
+    data = _read()
+    if data.get("by_himself") is False or not any(p.get("allowed") and p.get("version") == version() for p in _pcs()):
+        return ""
+    if any(r["index"] == DRIVING for r in data.get("runs") or []):
+        return "One of your PCs trains on them"
+    ready = any(r["id"] == DRIVING and r["ready"] for r in _SKILLS["rows"] or [])
+    return leaves_it() if ready and ((data.get("tried") or {}).get(DRIVING) or {}).get("drives") != _queued() else ""
 
 
 def _skill(e):
     i = e.get("id")
-    learn, tests, pictures = split(i)
+    if i == DRIVING:
+        learn, tests, pictures = [None] * (drive_recorder.RECORDER.pc_count() if drive_recorder.RECORDER else 0), [], 0
+    else:
+        learn, tests, pictures = split(i)
     n = len(learn) + len(tests)
     return {"id": i, "name": "Choosing the right skill" if i == "router" else study_log._name(i)[:1].upper() + study_log._name(i)[1:], "lessons": n, "sends": len(learn), "pictures": pictures,
-            "ready": n >= LEAST, "why": "" if n >= LEAST else "It has %d lessons without pictures, and needs %d." % (n, LEAST)}
+            "ready": n >= LEAST, "why": "" if n >= LEAST else "It has %d lessons, and needs %d." % (n, LEAST)}
 
 
 def skills():
     """Every skill with lessons, or None while he is counting. That takes seconds on the TX1."""
-    mark = experts._mark()
+    mark = [experts._mark(), _queued()]
     with _LOCK:
         begin = not _SKILLS["busy"] and mark != _SKILLS["mark"]
         if begin:
@@ -450,7 +523,7 @@ def skills():
     def work():
         rows = []
         try:
-            for e in [{"id": "router"}] + [e for e in weight_index.list_indices() if e.get("id") not in ("router", None) + NEVER]:
+            for e in [{"id": "router"}] + ([{"id": DRIVING}] if drive_recorder.RECORDER else []) + [e for e in weight_index.list_indices() if e.get("id") not in ("router", DRIVING, None)]:
                 try:
                     rows.append(_skill(e))
                 except Exception as x:
@@ -463,37 +536,112 @@ def skills():
     return _SKILLS["rows"]
 
 
-def _base():
+def _base(name="base", path=None):
     """What the PC needs to know of the model that he runs. Reading it takes a while, so that is remembered."""
-    path = lora_trainer.base_model_path()
+    path = path or lora_trainer.base_model_path()
     if not path:
         raise Problem("His base model is missing.")
     st = os.stat(path)
     mark = [path, st.st_size, int(st.st_mtime)]
-    got = _read().get("base") or {}
+    got = _read().get(name) or {}
     if got.get("mark") != mark:
         h = hashlib.sha256()
         with open(path, "rb") as f:
             for part in iter(lambda: f.read(1 << 20), b""):
                 h.update(part)
         got = {"mark": mark, "sha256": h.hexdigest()}
-        _keep(base=got)
+        _keep(**{name: got})
     return {"sha256": got["sha256"], "size": st.st_size}
 
 
-def pack(index_id, run_id, learn):
+def _take_rows(emb, photo, rows):
+    """Keeps what a PC made of a photo."""
+    if lora_trainer.whole_picture(emb) or not photo or len(rows) != 4 * ROWS * lora_trainer.EMB_WIDTH:
+        return lora_trainer.whole_picture(emb)
+    jpg = emb[:-len(".emb.bin")] + ".jpg"
+    try:
+        if not _beside(emb):        # he could make it anew, and old ones are deleted by the name of the photo
+            shutil.copyfile(photo, jpg)
+        with open(emb + ".pc", "wb") as f:
+            f.write(rows)
+        os.replace(emb + ".pc", emb)
+    except (OSError, IOError) as e:
+        print("[pc] %s" % e)
+    return lora_trainer.whole_picture(emb)
+
+
+def _sample(index_id, p, most, files, job):
+    """This lesson in tokens, or []. Its pictures get a number in files, {rows: (number, photo)}."""
+    views, stand_in = _views(p), _path("pc_stand_in.emb.bin")
+    for emb, photo in views:
+        if lora_trainer.whole_picture(emb):
+            continue
+        if not photo or not os.path.isfile(photo) or os.path.getsize(photo) > MOST_PHOTO:
+            return []
+        if _read().get("own_eyes"):
+            import web_trainer
+            if _beside(emb) != photo and not _beside(emb):
+                shutil.copyfile(photo, emb[:-len(".emb.bin")] + ".jpg")
+            if not web_trainer.encode_image_embedding(photo, out_path=emb, job=job).get("ok"):
+                return []
+    if views:                       # only the number of rows counts for the tokens
+        size = 4 * ROWS * lora_trainer.EMB_WIDTH
+        if not os.path.isfile(stand_in) or os.path.getsize(stand_in) != size:
+            with open(stand_in, "wb") as f:
+                f.write(b"\0" * size)
+        now = [e if lora_trainer.whole_picture(e) else stand_in for e, _ in views]
+        p = dict((k, v) for k, v in p.items() if not k.startswith("image_"))
+        p.update({"image_embs": now} if len(now) > 1 else {"image_emb": now[0]})
+    out = []
+    for s in lora_trainer.build_samples(index_id, [p], max_tokens=most):
+        row = {"tokens": list(s["tokens"]), "loss_from": s["loss_from"]}
+        if views:
+            if len(views) == 1:
+                rows, at = os.path.getsize(now[0]) // (4 * lora_trainer.EMB_WIDTH), s["image_pos"]
+                row["tokens"][at:at] = [lora_trainer.PICTURE_TOKEN] * rows
+                row["loss_from"] += rows
+            row["pictures"] = [files.setdefault(e, (len(files), photo))[0] for e, photo in views]
+        out.append(row)
+    return out
+
+
+def pack(index_id, run_id, learn, job=None, tests=()):
     """What the PC gets to train on."""
-    most, samples = lora_trainer.train_max_tokens(index_id), []
-    for p in learn[:MOST] if index_id == "router" else learn[-MOST:]:
+    most, samples, files = lora_trainer.train_max_tokens(index_id), [], {}
+    for n, p in enumerate(learn[:MOST] if index_id == "router" else learn[-MOST:]):
         if _run(run_id).get("state") != "packing":
             raise Problem("Stopped")
-        while _in_the_way() and _run(run_id):
+        while _in_the_way() and _run(run_id) and not (job and lora_trainer.stop_requested(job)):
             time.sleep(0.5)
-        samples += [dict({"tokens": s["tokens"], "loss_from": s["loss_from"]}, **({"group": p["target_index"]} if index_id == "router" else {})) for s in lora_trainer.build_samples(index_id, [p], max_tokens=most)]
+        if job and lora_trainer.stop_requested(job):
+            raise Paused()
+        if job and n % 20 == 0:
+            lora_trainer.update_job(job, message="Packing lessons for your PC: %d of %d..." % (n, len(learn)))
+        # group: each gets the same share, so that he doesn't only learn the most common one. about: what belongs together
+        more = {"group": p["target_index"]} if index_id == "router" else {"group": drive_recorder.kind(p["reply"]) or "what", "about": drive_recorder.DriveRecorder._which(p["image_embs"])[0]} if index_id == DRIVING else \
+            {"about": _about(p)} if _views(p) else {}
+        samples += [dict(s, **more) for s in _sample(index_id, p, most, files, job)]
     if len(samples) < 8:
         raise Problem("Too few of its lessons fit into his memory.")
+    pictures = [{"photo": not lora_trainer.whole_picture(e), "both": False} for e in files]
+    if any(p["photo"] for p in pictures):
+        have = [(e, f) for p in tests for e, f in _views(p) if f and os.path.isfile(f) and lora_trainer.whole_picture(e) and e not in files][:3]
+        for e, f in have:
+            files.setdefault(e, (len(files), f))
+        pictures += [{"photo": True, "both": True}] * (len(files) - len(pictures))
+    _write({"files": [[e, f] for e, (_n, f) in files.items()]}, "pc_pictures_%s.json" % run_id)
     by = sorted(samples, key=lambda s: hashlib.md5(json.dumps(s["tokens"]).encode("ascii")).hexdigest())
     n = min(32, len(by) // 8)
+    abouts = {}
+    for s in by:
+        abouts.setdefault(s.get("about"), []).append(s)
+    if len(abouts) > 1:             # whole drives, or all about a picture: else what he is watched with is almost what he learns
+        watch = []
+        for k in sorted((k for k in abouts if k), key=lambda k: hashlib.md5(k.encode("utf-8")).hexdigest()):
+            if len(watch) < n and len(abouts[k]) <= len(by) // 4:
+                watch += abouts[k]
+        if watch:
+            by, n = watch[:48] + [s for s in by if not any(s is w for w in watch)], min(48, len(watch))
     if index_id == "router":        # some of every skill to watch, or it ends when he only knows the one with the most lessons
         groups = {}
         for s in by:
@@ -501,7 +649,9 @@ def pack(index_id, run_id, learn):
         watch = [s for g in groups.values() for s in g[:min(8, len(g) // 4)]]
         by, n = watch + [s for s in by if not any(s is w for w in watch)], len(watch)
     rank = max(lora_trainer.DEFAULTS["rank"], experts.room(index_id))
-    return {"id": run_id, "base": _base(), "samples": by[n:], "watch": by[:n], "rank": rank, "alpha": float(rank), "layers": max(0, lora_trainer._env_int("AGENT_LORA_LAYERS", 8)),
+    for s in by:
+        s.pop("about", None)
+    return {"id": run_id, "base": _base(), "eyes": _base("eyes", lora_trainer.mmproj_path()) if any(p["photo"] for p in pictures) else None, "pictures": pictures, "samples": by[n:], "watch": by[:n], "rank": rank, "alpha": float(rank), "layers": max(0, lora_trainer._env_int("AGENT_LORA_LAYERS", 8)),
             "targets": ["q", "k", "v", "o"], "lr": 5e-4, "batch": 8, "passes": 60, "patience": 4, "enough": 0.005 if index_id == "router" else experts.ENOUGH,        # most of its answer is the same for every skill
              "seconds": SECONDS, "seed": int(run_id[:8], 16)}
 
@@ -512,8 +662,8 @@ def send(index_id, himself=False):
         raise Problem("Set up a PC first, on his own page.")
     if not lora_trainer.trainer_binary():
         raise Problem("His own trainer is missing, and he needs it for the test. Run: bash jetson-native/setup_lora_trainer.sh")
-    e = {"id": "router"} if index_id == "router" else weight_index.get_index(index_id)
-    if not e or e.get("id") in NEVER:
+    e = {"id": index_id} if index_id == "router" or index_id == DRIVING and drive_recorder.RECORDER else weight_index.get_index(index_id)
+    if not e:
         raise Problem("This skill can't be trained on a PC.")
     with _LOCK:
         data = _read()
@@ -536,7 +686,8 @@ def _by_himself():
     for r in skills() or []:
         t = tried.get(r["id"]) or {}
         new = r["lessons"] - (t.get("lessons") or 0)
-        if r["ready"] and r["id"] not in busy and (not t or new >= NEW_LESSONS and time.time() - t["at"] > AGAIN_S):
+        drives = _queued() if r["id"] == DRIVING else []
+        if r["ready"] and r["id"] not in busy and (not t or drives and drives != t.get("drives") or new >= NEW_LESSONS and time.time() - t["at"] > AGAIN_S):
             due.append((r["id"] != "router", -new, r["id"]))
     if due:
         try:
@@ -548,6 +699,8 @@ def _by_himself():
 def stop(run_id):
     """Ends it, wherever it is. His weights stay as they are."""
     index_id = _run(run_id).get("index")
+    if index_id == DRIVING and drive_recorder.RECORDER:         # as with a training of his own: canceled, they are back under New drives
+        drive_recorder.RECORDER._unqueue(drive_recorder.RECORDER.queued())
     if _set(run_id, state="stopped", said="Stopped. His old weights stay."):
         for j in _jobs():
             if j.get("index") == index_id:
@@ -558,19 +711,70 @@ def weights_file(run_id):
     return _path("pc_new_%s.gguf" % run_id)
 
 
-def _ship(run):
-    learn, tests, _n = split(run["index"])
-    if len(learn) + len(tests) < LEAST:
-        raise Problem("It has too few lessons without pictures.")
-    job = pack(run["index"], run["id"], learn)
-    _write(job, "pc_job_%s.json" % run["id"])
-    _write({"id": run["id"], "tests": tests, "learned": learn[:24] if run["index"] == "router" else learn[-TESTS:]}, "pc_tests_%s.json" % run["id"])
+def _tried(index_id, lessons):
     with _LOCK:
         data = _read()
-        data["tried"] = dict(data.get("tried") or {}, **{run["index"]: {"at": time.time(), "lessons": len(learn) + len(tests)}})
+        data["tried"] = dict(data.get("tried") or {}, **{index_id: dict({"at": time.time(), "lessons": lessons}, **({"drives": _queued()} if index_id == DRIVING else {}))})
         _write(data)
-    n = len(job["samples"]) + len(job["watch"])
-    _set(run["id"], state="waiting", lessons=n, tests=len(tests), said="In the line, with %d lessons." % n)
+
+
+def _ship(run, job=None):
+    """job: of his line of trainings. With pictures it is needed, because he may have to look at some for the test."""
+    more = {}
+    if run["index"] == DRIVING:
+        if job is None:
+            return _ask_for_job(run)
+        rec = drive_recorder.RECORDER
+        if rec is None:
+            raise Problem("His recorder of drives is not running.")
+        _tried(DRIVING, rec.pc_count())
+        got = rec.pc_lessons(job)
+        if lora_trainer.stop_requested(job):
+            raise Paused()
+        if not got.get("ok"):
+            raise Problem("Not sent, because %s." % got.get("error"))
+        learn, tests, more = got["learn"], got["tests"], {"new": got["new"], "drives": got["drives"]}
+        seen = [{"image_embs": [rec._emb(f) for f in t[0]], "photos": list(t[0])} for t in tests]
+    else:
+        learn, tests, _n = split(run["index"])
+        if job is None and any(_pictures(p) for p in learn + tests):
+            return _ask_for_job(run)
+        if job is not None:
+            tests = lora_trainer.embed_pictures(tests, job)
+            if lora_trainer.stop_requested(job):
+                raise Paused()
+            tests = [p for p in tests if all(lora_trainer.whole_picture(e) for e, _ in _views(p))]
+        seen = tests
+    if len(learn) + len(tests) < LEAST:
+        raise Problem("It has too few lessons.")
+    packed = pack(run["index"], run["id"], learn, job, seen)
+    _write(packed, "pc_job_%s.json" % run["id"])
+    ready = [p for p in learn if all(lora_trainer.whole_picture(e) for e, _ in _views(p))]
+    _write(dict({"id": run["id"], "tests": tests, "learned": ready[:24] if run["index"] == "router" else ready[-TESTS:]}, **more), "pc_tests_%s.json" % run["id"])
+    _tried(run["index"], len(learn) + (0 if run["index"] == DRIVING else len(tests)))
+    n = len(packed["samples"]) + len(packed["watch"])
+    _set(run["id"], state="waiting", lessons=n, tests=len(tests), pictures=len(packed["pictures"]), said="In the line, with %d lessons%s." % (n, " and %d pictures" % len(packed["pictures"]) if packed["pictures"] else ""))
+
+
+def _ask_for_job(run):
+    if not any(j.get("index") == run["index"] for j in _jobs()) and not lora_trainer.stop_requested():
+        lora_trainer.submit_job(run["index"], KIND, test, source="pc")
+
+
+def _pack(run, job):
+    """Packing, in the line of his trainings."""
+    lora_trainer.wait_for_motion(job)
+    lora_trainer.update_job(job, message="Packing lessons for your PC...")
+    try:
+        _ship(run, job)
+    except (Paused, drive_recorder.Stopped):
+        return                              # step() asks again
+    except Exception as e:
+        said = str(e).rstrip(".") + ". His old weights stay."
+        _set(run["id"], state="failed", said=said)
+        lora_trainer._finish_train_result(job, {"ok": False, "error": said}, "", "Lessons for your PC")
+        return
+    lora_trainer._finish_train_result(job, {"ok": True, "index": run["index"]}, "His lessons are ready for your PC.", "")
 
 
 # ---------------------------------------------------------------- the test at home
@@ -644,31 +848,41 @@ def _jobs():
 
 def test(job):
     """In the line of his trainings, so never beside one, and not while he drives."""
-    run = next((r for r in _runs() if r["index"] == job.get("index") and r.get("state") == "testing"), None)
+    run = next((r for r in _runs() if r["index"] == job.get("index") and r.get("state") in ("packing", "testing")), None)
     if run is None:
         return
+    if run["state"] == "packing":
+        return _pack(run, job)
     index_id, saved, new_file = run["index"], _read("pc_tests_%s.json" % run["id"]), weights_file(run["id"])
     if saved.get("id") != run["id"] or not os.path.isfile(new_file):
         _set(run["id"], state="failed", said="The weights or the test lessons are gone. His old weights stay.")
         return
+    drives = index_id == DRIVING and drive_recorder.RECORDER
     tests, asked = saved["tests"], fixed() if index_id == "router" else []
     pairs = tests + [p for p in asked if not agent_router.certain(p["prompt"])] + saved["learned"]
     lora_trainer.wait_for_motion(job)
     lora_trainer.rebuild_if_changed(job)
     try:
-        lora_trainer.update_job(job, message="Testing the weights from your PC: how good he is without them...")
-        old = lora_trainer.measure_exact(index_id, pairs, lora_trainer.current_lora(index_id), job)
-        lora_trainer.update_job(job, message="Testing the weights from your PC: how good he is with them...")
-        new = old and lora_trainer.measure_exact(index_id, pairs, new_file, job)
+        if drives:
+            driven = drives.pc_test(job, saved, new_file)
+            if driven is None:
+                return
+        else:
+            lora_trainer.update_job(job, message="Testing the weights from your PC: how good he is without them...")
+            old = lora_trainer.measure_exact(index_id, pairs, lora_trainer.current_lora(index_id), job)
+            lora_trainer.update_job(job, message="Testing the weights from your PC: how good he is with them...")
+            new = old and lora_trainer.measure_exact(index_id, pairs, new_file, job)
     except RuntimeError as e:
         said = "The test failed: %s. His old weights stay." % str(e)[:200]
         lora_trainer._finish_train_result(job, {"ok": False, "error": said}, "", "Test of the weights from your PC")
         _set(run["id"], state="failed", said=said)
         return
-    if not old or not new or lora_trainer.stop_requested(job):
+    if not drives and (not old or not new) or lora_trainer.stop_requested(job):
         return                                              # the loop below asks again
     got = run.get("trained") or {}
-    if index_id == "router":
+    if drives:
+        why, better = driven[0], ""
+    elif index_id == "router":
         why, grade, better = judge_router(tests, asked, saved["learned"], old, new, agent_router.router_proven())
     else:
         why, err = judge(tests, saved["learned"], old, new)
@@ -689,8 +903,10 @@ def test(job):
                 lora_trainer.set_aside_lora(index_id)
                 lora_trainer.restart_llama_server()
     experts.learned(index_id, summary, why, "pc", harm=False)        # it says nothing about his own training
+    if drives:
+        better = drives.pc_done(saved, why, driven[1], driven[2])
     if why:
-        said, state = "Not used, because %s. His old weights stay." % why, "refused"
+        said, state = ("Not used, because %s. His old weights stay. %s" % (why, better if drives else "")).strip(), "refused"
     else:
         lora_trainer.record_training_result(index_id, got.get("loss_end"))
         if experts._of(index_id).get("hours") is None:      # else his own training would be kept on top of these whatever the test says
@@ -710,6 +926,7 @@ def test(job):
 
 lora_trainer.register_job_rebuilder(KIND, lambda spec: test)
 lora_trainer.RESERVED[0] = leaves_it
+lora_trainer.DRIVES[0] = _takes_drives
 
 
 # ---------------------------------------------------------------- packing and testing. For the rest the PC asks
@@ -781,7 +998,7 @@ def state():
             if not _on(r.get("pc")):
                 row["trouble"] = "%s doesn't answer. If it stays away, the skill goes back into the line." % (r.get("pc_name") or "The PC")
         elif r["state"] == "waiting":
-            row["trouble"] = "No PC is on." if not able else next((p["note"] for p in able if p["note"]), "") if all(p["note"] for p in able) else ""
+            row["trouble"] = "No PC is on." if not able else "The program on your PC is older and can't do pictures. Add the PC again on his own page." if r.get("pictures") and not any(p["old"] is False for p in able) else next((p["note"] for p in able if p["note"]), "") if all(p["note"] for p in able) else ""
         runs.append(row)
     rows = skills() if pcs else []
     busy = set(r["index"] for r in runs)

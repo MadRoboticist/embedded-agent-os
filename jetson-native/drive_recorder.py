@@ -1759,6 +1759,77 @@ class DriveRecorder(object):
         self._quit.wait(1.0)
         return {"his": his or "no idea", "yours": kind(yours), "aim": aim and [round(v, 2) for v in aim], "seconds": round(took, 2 if took < 1 else 1), "how": how}
 
+    # ------------------------------------------------------------- training on the PCs of his owner (pc_train.py)
+
+    def _for_pc(self, learn):
+        """Every moment of these drives, and of those he learned from before, that is not among his lessons yet."""
+        used = self._used()
+        known = set((tuple(r.get("image_embs") or ()), r.get("ideal_reply")) for r in weight_index.load_examples(INDEX, excluded=True))
+        drives = learn + [p for p in self._paths() if self._learned(p) and p not in learn and not os.path.exists(os.path.join(p, "TEST"))]
+        found = [x for p in drives for x in self._unused(p, used)]
+        found += [(f, text, WHAT) for p in learn for f, text in label_lessons(p) if (tuple(self._emb(x) for x in f), text) not in known]
+        return [{"prompt": question, "reply": reply, "source": "driving", "image_embs": [self._emb(f) for f in frames], "photos": list(frames)} for frames, reply, question in found]
+
+    def pc_count(self):
+        """How many lessons a PC would get now."""
+        return len(self._contest_lessons()) + len(self._for_pc([p for p in self.queued() if not os.path.exists(os.path.join(p, "TEST"))]))
+
+    def pc_lessons(self, job):
+        """{"learn", "new" (the part of it that is not among his lessons yet), "tests", "drives"}, or what went wrong. Only the pictures of the tests are
+        made ready here."""
+        self._ensure_index()
+        drives = self.queued()
+        self._measure(job, drives)
+        learn, tests = self._split(drives)
+        new, old = self._for_pc(learn), self._contest_lessons()
+        _bad, failed = self._encode(job, [t[0] for t in tests])
+        if failed:
+            return failed
+        import judge
+        ready = [t for t in self._judged(tests, old + new) if all(os.path.isfile(e) for e in t["image_embs"])]
+        if judge.blocks(ready) < 3:
+            return {"ok": False, "error": "his test drives don't show enough different moves yet, and one drive in four is for testing"}
+        return {"ok": True, "learn": old + new, "new": new, "tests": tests, "drives": [os.path.basename(p) for p in drives]}
+
+    def pc_test(self, job, saved, path):
+        """Weights from a PC against those he has, on the test drives. ("" or why they are not used, the verdict, the exam), or None if he was stopped."""
+        try:
+            exam, verdict = self._exam(job, [(tuple(f), reply, question) for f, reply, question in saved["tests"]], saved["new"] + self._contest_lessons()), {}
+        except Stopped:
+            return None
+        if exam is None:
+            return "his test drives can't tell which weights are better", {}, None
+        why = self._check(job, exam, verdict)(path)
+        return None if lora_trainer.stop_requested(job) else (why, verdict, exam)
+
+    def pc_done(self, saved, why, verdict, exam):
+        """Marks the drives and keeps their lessons, as after his own training. Returns what to say of the test."""
+        import judge
+        kept, unclear = not why, isinstance(why, judge.Undecided)
+        if kept or unclear:             # the lessons are true either way. The PC sent what it made of their pictures
+            for p in saved["new"]:
+                if all(lora_trainer.whole_picture(e) for e in p["image_embs"]):
+                    weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving", "ideal_reply": p["reply"], "image_embs": p["image_embs"]})
+        said = ""
+        if verdict:
+            if kept:
+                verdict["odds"] = verdict["got"]
+            said = self._said(dict(verdict, used=kept)).strip() + self._who_leads(exam, verdict["odds"])
+        with self._lock:
+            paths = [p for p in self.queued() if os.path.basename(p) in saved["drives"]]
+            if why and not unclear:
+                self._rest(paths)
+            for p in paths:
+                test = os.path.exists(os.path.join(p, "TEST"))
+                self._mark(p, "QUEUED", False)
+                if not test and (kept or unclear):
+                    self._mark(p, "TRAINED", True)
+                self._result(p, KEPT_FOR_TESTS if test else ("Trained on a PC, and in use. " if kept else "Trained on a PC, but not in use, because %s. " % why) + said)
+            self._drop_jobs()
+            self._recount()
+        self._save(test=said)
+        return said
+
 
 RECORDER = None
 

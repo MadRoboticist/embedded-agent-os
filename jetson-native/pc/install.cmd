@@ -16,7 +16,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'TwistyTrainer'
 $uvVersion = '0.14.0'
 $uvSha = '4599E5FCAB7F4EB1C1524C2EAD0A95F825971B5D32015CDC22477193B4B7E27F'
 $torch = '2.14.0'          # with CUDA 12.6: the newest that also runs with an older NVIDIA driver
-$packages = 'numpy==2.6.0', 'msvc-runtime==14.51.36231'
+$packages = 'numpy==2.6.0', 'msvc-runtime==14.51.36231', 'pillow==13.0.0'
 
 function Save($name, $text) { [IO.File]::WriteAllText((Join-Path $dir $name), $text, (New-Object Text.UTF8Encoding $false)) }
 function Uv { & (Join-Path $dir 'uv.exe') @args; if ($LASTEXITCODE -ne 0) { throw "uv stopped with $LASTEXITCODE" } }
