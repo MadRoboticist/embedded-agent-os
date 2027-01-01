@@ -158,7 +158,8 @@ check("a button for full screen is at the top, on every tab", 'id="fullBtn"' in 
 check("the wait for an answer counts seconds", "waitTxt + ' ' + Math.round(" in srv)
 
 check("the floor camera or the expected view can stand beside the front and back cameras", "'+ Floor camera'" in srv and "'+ Expected'" in srv and 'id="camFloor"' in srv)
-check("and is only sent while it is shown", "viewFloorRun(flo && !document.hidden" in srv and "if (!on) { img.src = CAM_BLANK" in srv)
+check("and is only sent while it is shown", "viewFloorRun(flo && !document.hidden" in srv and "if (on) camPair(); else { document.getElementById('camFloor').src = CAM_BLANK" in srv)
+check("both come in one answer and are changed together", "'/api/camera/pair?top='" in srv and "put(cam, urls[0]); put(below, urls[1]);" in srv)
 check("the map can stand beside a camera or in its corner, and a touch on it there sends him nowhere", "'+ Map'" in srv and "'Map in the corner'" in srv and "if (viewMapBeside()) { if (ev === 'pointerup'" in srv)
 
 print("\n%d passed, %d failed" % (PASS, FAIL))

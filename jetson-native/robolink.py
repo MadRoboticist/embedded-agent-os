@@ -313,8 +313,9 @@ def answer(h):
             width = max(160, min(1280, int((q.get("w") or ["640"])[0])))
         except ValueError:
             width = 640
-        jpeg = FRAME((q.get("cam") or ["front"])[0], width)
-        return h._send(200, jpeg, "image/jpeg") if jpeg else h._json({"error": "This camera shows nothing."}, 404)
+        cam = (q.get("cam") or ["front"])[0].replace(" ", "+")            # a plus in an address may come as a space
+        jpeg = FRAME(cam, width, (q.get("after") or [""])[0]) if "+" in cam else FRAME(cam, width)
+        return h._send(200, jpeg, "application/octet-stream" if "+" in cam else "image/jpeg") if jpeg else h._json({"error": "This camera shows nothing."}, 404)
     if path == "/_robolink/map":
         return h._json(WATCHED.state())
     if path.startswith("/_robolink/map/"):

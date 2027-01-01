@@ -118,7 +118,7 @@ if __name__ == "__main__":
 
         def film():
             while True:
-                when = time.monotonic() + awareness.UP_LATE_S     # the picture shows this moment, and it takes a while to draw it
+                when = time.monotonic()     # the picture shows this moment, and it takes a while to draw it
                 above[0] = cv2.cvtColor(td.room.picture(W.x, W.y, W.h, arm=False, mount=FACE), cv2.COLOR_GRAY2BGR), when, dict(FACE, own="up")
                 time.sleep(0.45)        # to draw it takes this test more time than a camera does
         threading.Thread(target=film, daemon=True).start()
