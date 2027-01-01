@@ -111,6 +111,7 @@ for _ in range(8):
 check("a sofa is a couch, not a second one", len(m.state()["things"]) == 2, m.state()["things"])
 check("looking again from the same place makes him hardly surer", get("couch")["sure"] < 0.8 and get("couch")["err"] >= err - 1e-6, (sure, get("couch")))
 check("names he uses are suggested to the API", "couch" in asked[-1][1], asked[-1])
+check("what is ahead, and not behind", any("couch" in t for t in m.toward(0)) and not m.toward(180), (m.toward(0), m.toward(180)))
 check("the summary", "couch" in m.summary() and "feet" in m.summary() and "left" in m.summary(), m.summary())
 
 # ---- corrections win

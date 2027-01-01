@@ -3269,8 +3269,14 @@ NEAR = re.compile(r"^(?:(?:hey |ok )?twisty,? )?(?:what(?:'s| is| things are| do
 
 def _guest_near(text):
     """What is around him by his map, for a guest who asks. Reading only: awareness.MAP.chat(), which others get, also takes corrections."""
-    m = NEAR.match(re.sub(r"\s+", " ", text.lower().replace(u"\u2019", "'")).strip(" .!?"))
-    if not m or not awareness.MAP:
+    s = re.sub(r"\s+", " ", text.lower().replace(u"\u2019", "'")).strip(" .!?")
+    if not awareness.MAP:
+        return None
+    m = re.match(r"^(?:(?:hey |ok )?twisty,? )?(?:where(?:'s| is| are)|how far (?:away )?(?:is|are)) (?:the |your |a )?([a-z' -]{2,40}?)(?: from you| away)?$", s)
+    if m:
+        return awareness.MAP.where(m.group(1))
+    m = NEAR.match(s)
+    if not m:
         return None
     if m.group("side"):
         return awareness.MAP.close_words({"left": (5, 6, 7), "right": (1, 2, 3)}[m.group("side")]) or None
@@ -3313,14 +3319,62 @@ def _guest_doing(text):
     return "I am standing still." + learns
 
 
+SCENE = re.compile(r"^(?:(?:so|and|hey|hi|ok),? )?(?:twisty,? )?(?:(?:can you |could you |please )?(?:tell me |describe )?what (?:do |can |are |does )?(?:you|he|twisty|your [a-z]+ camera) (?:see|sees|seeing|looking at|notice)|what(?:'s| is| are|'re)(?: (?:there|that))?"
+                   r"|(?:can you |could you |please )?describe (?:the |your |this )?(?:room|scene|surroundings|view|place|area|picture|workshop|garage)|(?:is|are) (?:there )?(?:anybody|anyone|somebody|someone|anything|something|people)(?: there)?"
+                   r"|(?:do|can) you see (?:anybody|anyone|somebody|someone|anything|something|people))(?P<rest>(?:,? (?:in|on|at|of|to|the|a|your|you|him|front|ahead|behind|back|floor|ground|there|here|around|right|now|room|view|camera|picture|with|from|through|near|twisty|moment))*)$")
+SURE = 0.45         # from here on he tells a guest that something is there
+
+
+def _guest_scene(text):
+    """Whether somebody wants to know what there is to see, and not something about one thing in it."""
+    s = re.sub(r"\s+", " ", text.lower().replace(u"\u2019", "'")).strip(" .!?")
+    m = SCENE.match(s)
+    return bool(m and (not re.search(r"what(?:'s| is| are|'re)\b", s) or re.search(r"\b(?:see|seeing|looking|noticing|there|here|front|ahead|behind|back|around|near|room|view|picture|floor|ground)\b", s)))
+
+
+def _count_words(labels):
+    """"a chair, 2 bottles"."""
+    out = []
+    for n in sorted(set(labels), key=labels.index):
+        k = labels.count(n)
+        out.append("%d %s" % (k, "people" if n == "person" else n if n.endswith("s") else n + "s") if k > 1 else n if n.endswith("s") else ("an " if n[:1] in "aeiou" else "a ") + n)
+    return ", ".join(out)
+
+
 def _guest_view(text):
-    """(what he recognizes, the picture) for a guest, like for everybody, but without who is there. A string: why he can't look there."""
+    """(what he recognizes, the picture) for the language model, if a guest asks something about the picture. Otherwise his answer. What there is
+    to see comes from his detector and his map only: the small language model takes a dark workshop for a road sign."""
     if not VISION:
-        return None, None
-    second = getattr(VISION, "second", None)
-    if BEHIND.search(text) and not (second and second.set["points"] == "back" and second.jpeg()):
-        return "I can't look behind me now."
-    return _look(text)
+        return "My cameras are off, so I can't see anything."
+    second, third = getattr(VISION, "second", None), getattr(VISION, "third", None)
+    if BEHIND.search(text):
+        name, jpeg = "back", second.jpeg() if second and second.set["points"] == "back" else None
+        if not jpeg:
+            return "I get no picture from behind me now, so I can't tell."
+    else:
+        ahead = third is not None and (UPWARD.search(text) or simulator.TWO_AHEAD and not DOWNWARD.search(text))
+        jpeg = third.jpeg() if ahead else VISION.get_latest_raw_jpeg(max_width=512, quality=80)
+        name = "front" if ahead or not simulator.TWO_AHEAD else "floor"
+        if not jpeg:
+            return "I get no picture from my %s camera now, so I can't tell." % name
+    if agent_router.VLM_MODE and not _guest_scene(text):
+        dets, jpeg = _look(text)
+        return (dets, jpeg) if jpeg else "I get no picture from my %s camera now, so I can't tell." % name
+    got = trt_detector.detect_jpeg(jpeg, timeout=3.0) if trt_detector.available() and not lora_trainer.working() else {}
+    labels = [str(d.get("label") or "") for d in got.get("detections") or [] if (d.get("conf") or 0) >= SURE and d.get("label")]
+    w, known = awareness.MAP, []
+    if w and w.trusted() and name != "floor":
+        known = w.toward(180 if name == "back" else 0)
+    out = []
+    if labels:
+        out.append("With my %s camera I recognize %s." % (name, _count_words(labels)))
+    elif got.get("ok"):
+        out.append("I get a picture from my %s camera, but I recognize nothing in it for sure." % name)
+    else:
+        out.append("I get a picture from my %s camera, but I can't name what is in it right now." % name)
+    if known:
+        out.append("From my map, %s me: %s." % ("behind" if name == "back" else "ahead of", "; ".join(known)))
+    return " ".join(out)
 
 
 def _about_view(text):

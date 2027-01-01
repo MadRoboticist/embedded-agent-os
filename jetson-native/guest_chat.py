@@ -25,6 +25,7 @@ import weight_index
 MOST_TEXT = 1000
 KEEP_S, MOST_TALKS, MOST_LINES = 3600.0, 20, 8
 NO_ORDERS = "You are here as a guest, so I don't do what I'm told, but I like to talk."
+GUESS = " (That is my guess from the picture, and I am often wrong about pictures.)"
 BUSY = "I am still thinking about another guest's question. Ask me again in a moment."
 # Orders that others than robot_language.py understand, or that only the model would answer, as if he did it
 ORDER = re.compile(r"^(?:(?:hey|ok|okay|please|now|twisty|just|can you|could you|will you|would you|i want you to)[, ]+)*"
@@ -62,7 +63,7 @@ def _keep(i, text, reply):
 
 def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: (None, None), near=lambda text: None, about_view=lambda text: False, doing=lambda text: None):
     """data: {"message", "conversation_id"}; nothing else in it counts. not_ready(): why he can't answer now, or None. before(): the model is
-    about to be asked. view(text): (what the camera that it is about recognizes, its picture), or in words why not. near(text): the answer if
+    about to be asked. view(text): (what the camera that it is about recognizes, its picture), or his whole answer in words. near(text): the answer if
     it asks what is around him, from his map. about_view(text): whether it is a question for a camera anyway. doing(text): the answer if
     it asks what he is doing."""
     text = str(data.get("message") or "").strip()[:MOST_TEXT]
@@ -98,6 +99,7 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: 
             index = "general"
         got = view(text) if see else (None, None)
         if isinstance(got, str):
+            _keep(i, text, got)
             return {"reply": got, "conversation_id": i}
         seen, jpeg = got
         with agent_router.LLM_LOCK:
@@ -111,4 +113,4 @@ def answer(data, not_ready=lambda: None, before=lambda: None, view=lambda text: 
         _ONE.release()
     reply = (reply or "").strip() or "I have no answer to that. Try asking me in another way."
     _keep(i, text, reply)
-    return {"reply": reply, "conversation_id": i}
+    return {"reply": reply + (GUESS if jpeg else ""), "conversation_id": i}

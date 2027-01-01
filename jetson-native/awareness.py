@@ -2377,6 +2377,22 @@ class Awareness(object):
             things = sorted([t for t in self.m["things"] if t["sure"] >= 0.3], key=lambda t: self._from_me(t["x"], t["y"])[0])[:most]
             return "; ".join("%s %s%s" % (t["name"], self.words(t), "" if t["sure"] >= 0.6 else " (not sure)") for t in things)
 
+    def where(self, name):
+        """Where the things with this name are by his map, or None if it has none."""
+        with self._lock:
+            hits = self._find(name)
+            if not hits:
+                return None
+            return "The %s is %s%s." % (hits[0]["name"], self.words(hits[0]), " I'm not sure about it." if hits[0]["sure"] < 0.6 else "") \
+                if len(hits) == 1 else "I know %d: %s." % (len(hits), "; ".join("one %s" % self.words(t) for t in hits[:4]))
+
+    def toward(self, deg, wide=50, most=5):
+        """The things on his map that he is sure of in one direction (degrees to the right of ahead), nearest first, in words."""
+        with self._lock:
+            got = [(self._from_me(t["x"], t["y"]), t) for t in self.m["things"] if t["sure"] >= 0.6]
+            got = sorted([(d, t["name"], self.words(t)) for (d, b), t in got if abs((math.degrees(b) - deg + 180) % 360 - 180) <= wide])
+            return ["%s %s" % (name, where) for _, name, where in got[:most]]
+
     def chat(self, text):
         """Answer a question about the map or take a correction, or None if the message is something else."""
         s = re.sub(r"\s+", " ", str(text or "").lower().replace(u"\u2019", "'")).strip().rstrip(".!? ")
@@ -2402,11 +2418,7 @@ class Awareness(object):
                         {"left": "to the left of", "right": "to the right of", "ahead": "in front of"}.get(where, where), " and a camera looks there" if where != "ahead" else "")
             m = re.match(r"^(?:where(?:'s| is| are)|how far (?:away )?is) (?:the |my |your |a )?([a-z' -]{2,40}?)(?: from you| away)?$", s)
             if m:
-                hits = self._find(m.group(1))
-                if not hits:
-                    return None
-                return "The %s is %s%s." % (hits[0]["name"], self.words(hits[0]), " I'm not sure about it." if hits[0]["sure"] < 0.6 else "") \
-                    if len(hits) == 1 else "I know %d: %s." % (len(hits), "; ".join("one %s" % self.words(t) for t in hits[:4]))
+                return self.where(m.group(1))
             m = re.match(r"^(?:there is|there's|there are) no ([a-z' -]{2,40}?)(?: there| here| in (?:the|this) room)?$", s) or \
                 re.match(r"^(?:forget|remove) (?:about )?the ([a-z' -]{2,40}?)(?: from your map)?$", s)
             if m:
