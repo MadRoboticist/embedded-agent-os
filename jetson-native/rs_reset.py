@@ -26,7 +26,8 @@ SYS = "/sys/bus/usb/devices"
 DEV = "/dev/bus/usb"
 REALSENSE = "8086"
 REAL_NAMES = {"0ad3": "D415", "0ad4": "D430", "0b07": "D435", "0b3a": "D435i", "0b5b": "D405", "0b5c": "D455", "0b64": "L515", "0b48": "SR305"}
-STALL_S = 2.0               # no picture for so long: it stalled
+STALL_S = 5.0               # no picture from any reader for so long: it stalled (was 2 s: a busy consumer took longer than that)
+STALL_CHECKS = 2            # and on so many checks in a row
 GONE_S = 3.0                # not on USB for so long, after it was: it is lost
 CHECK_S = 0.5
 REOPEN_WAIT_S = 4.0         # after opening again, so long to see pictures before the next step
@@ -37,7 +38,10 @@ MAX_TRIES = 6               # in any WINDOW_S
 WINDOW_S = 600.0
 BACKOFF_S = (0.0, 5.0, 15.0, 30.0, 60.0)
 USBDEVFS_RESET = 0x5514
+STALL_REOPENS = 2           # a stall while it is on USB: opened again so many times, then left alone until pictures come
+STALL_AGAIN_S = 20.0        # between those
 
+FRESH_S = 1.5               # a picture this new: it is giving pictures now
 USB2_NOTE = "Front camera is on USB 2, so it runs slower. Try another port or cable."
 
 
@@ -163,6 +167,8 @@ class Guard(object):
         self._usb2_since = None
         self._last_port = None
         self._usb2_said = False
+        self._late_checks = 0
+        self._stall_reopens = 0
         self._quit = threading.Event()
         self._thread = None
 
@@ -199,9 +205,22 @@ class Guard(object):
 
     def status(self):
         """For the page. Never waits on USB."""
+        fresh = None
+        try:
+            pics = self.pictures() or {}
+            now = self.clock()
+            ts = [pics.get(k) for k in ("depth", "color") if pics.get(k) is not None]
+            if ts:
+                busy = pics.get("busy") or {}
+                fresh = any(busy.values()) or now - max(ts) <= FRESH_S
+        except Exception:
+            fresh = None
         with self.lock:
-            return {"message": self.message, "state": self.state, "usb": self.usb_link, "dropouts": self.dropouts,
-                    "recovered": self.recovered, "tries": self._try, "usb2_tries": self.usb2_tries}
+            message = self.message
+            if fresh and self.state in ("down", "resetting") and "USB 2" not in message:
+                message = ""            # pictures are coming now: don't tell the page it dropped out
+            return {"message": message, "state": self.state, "usb": self.usb_link, "dropouts": self.dropouts,
+                    "recovered": self.recovered, "tries": self._try, "usb2_tries": self.usb2_tries, "fresh": fresh}
 
     def wants_reopen(self, seen):
         """A stream that opened at generation `seen` asks: should it close and open again?"""
@@ -223,14 +242,19 @@ class Guard(object):
             self._was_there = now
         why = ""
         if cam is None:
+            self._late_checks = 0
             if self._seen_once and self._was_there is not None and now - self._was_there > GONE_S:
                 why = "lost"
         else:
             since = self._late(now, pics)
-            if since and self._down_since is None:
+            self._late_checks = self._late_checks + 1 if since else 0
+            if since and self._down_since is None and self._late_checks >= STALL_CHECKS:
                 why = "stalled"
             elif self._down_since is not None:
                 why = self._why
+        if cam is None and self._down_since is not None and self._why == "stalled" and self._seen_once and self._was_there is not None and now - self._was_there > GONE_S:
+            self._why = "lost"           # it stalled, and then left USB: from now on the USB steps are allowed
+            self._step = 1
         if self._down_since is None and why:
             self._begin(now, why, cam)
         if self._down_since is not None:
@@ -245,17 +269,21 @@ class Guard(object):
     def _late(now, pics):
         """Whether a stream of it gives no pictures. A closed color stream only counts if the depth gives none either:
         somebody may just have switched the front camera off."""
-        late = dict((k, pics.get(k) is not None and now - pics[k] > STALL_S) for k in ("depth", "color"))
-        if late["color"] and not pics.get("color_open", True) and pics.get("depth") is not None and not late["depth"]:
-            late["color"] = False
-        return late["depth"] or late["color"]
+        busy = pics.get("busy") or {}
+        late = dict((k, pics.get(k) is not None and now - pics[k] > STALL_S and not busy.get(k)) for k in ("depth", "color"))
+        # A picture from any reader of it counts: one stream still giving pictures means the camera is not stalled,
+        # whatever another reader of it does (paused, switched off, or busy).
+        known = [k for k in ("depth", "color") if pics.get(k) is not None]
+        return bool(known) and all(late[k] for k in known)
 
     def _begin(self, now, why, cam):
         self._down_since, self._why, self._step, self._try = now, why, 0, 0
+        self._stall_reopens = 0
         self.dropouts += 1
         with self.lock:
             self.state = "down"
-            self.message = "Front camera dropped out%s, resetting it (try 1)" % (" (lost on USB)" if why == "lost" else "")
+            self.message = ("Front camera dropped out (lost on USB), resetting it (try 1)" if why == "lost"
+                            else "Front camera sends no pictures, opening it again")
         self._say("dropped out: %s" % ("it is not on USB any more" if why == "lost" else "no picture for %.0f s" % STALL_S),
                   "dropout %d" % self.dropouts)
 
@@ -285,6 +313,22 @@ class Guard(object):
 
     def _recover(self, now, cam):
         if now < self._next or self._acting:
+            return
+        if self._why == "stalled" and cam is not None:
+            # There on USB, just no pictures: only open its streams again, never a USB reset, port switch or power cycle.
+            if self._stall_reopens >= STALL_REOPENS:
+                with self.lock:
+                    self.state = "down"
+                    self.message = "Front camera sends no pictures, though it is on USB. It is left alone until pictures come again."
+                return
+            self._stall_reopens += 1
+            self._try += 1
+            self.generation += 1
+            with self.lock:
+                self.state = "resetting"
+                self.message = "Front camera sends no pictures, opening it again (%d of %d)" % (self._stall_reopens, STALL_REOPENS)
+            self._say("no pictures: opening it again (%d of %d)" % (self._stall_reopens, STALL_REOPENS))
+            self._next = self.clock() + STALL_AGAIN_S
             return
         if not self._allowed(now):
             with self.lock:
@@ -384,6 +428,23 @@ GUARD = None
 _LAST = {"depth": None, "color": None}       # when a picture last came
 _OPENED = {"depth": None, "color": None}     # when its stream was opened, while it is open
 _ENDED = {"depth": None, "color": None}      # when its stream last closed, if it was open
+_BUSY = {"depth": None, "color": None}       # since when its reader works on a picture it has read, if it does
+BUSY_MOST_S = 30.0          # a reader busy longer than this is stuck, and counts as giving nothing again
+
+
+def enabled():
+    return os.environ.get("FRONT_CAMERA_WATCH", "1").strip().lower() not in ("0", "off", "no", "false")
+
+
+def saw_color(camera):
+    """A color picture came from camera (its id, "usb:8086:0b07:..."). Counted if it is the RealSense."""
+    if isinstance(camera, str) and camera.startswith("usb:" + REALSENSE + ":"):
+        _LAST["color"] = time.monotonic()
+
+
+def busy(which, on):
+    """Its reader is working on a picture it has read (on), or is done and reads again (off)."""
+    _BUSY[which] = time.monotonic() if on else None
 
 
 def saw(which):
@@ -399,6 +460,7 @@ def opened(which):
 
 
 def closed(which):
+    _BUSY[which] = None
     if _OPENED[which] is not None:
         _ENDED[which] = time.monotonic()
     _OPENED[which] = None
@@ -417,11 +479,16 @@ def _pictures():
         out[k] = max(ts) if ts else None
     out["used"] = any(out[k] is not None for k in ("depth", "color"))
     out["color_open"] = _OPENED["color"] is not None
+    now = time.monotonic()
+    out["busy"] = dict((k, _BUSY[k] is not None and now - _BUSY[k] <= BUSY_MOST_S) for k in ("depth", "color"))
     return out
 
 
 def start():
     global GUARD
+    if not enabled():
+        print("[front camera] watching it is off (FRONT_CAMERA_WATCH=0)")
+        return None
     if GUARD is None:
         import rest
         GUARD = Guard(pictures=_pictures, asleep=rest.asleep)

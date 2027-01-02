@@ -1421,10 +1421,12 @@ function camShow() {
 }
 // The picture as a stream that the page reads itself, so it knows how old each picture is. Where the browser can't read a
 // stream as it comes, the picture stays an ordinary video stream in the <img>, as before.
-var camStreamAt = 0, camStreamStop = null;
+var camStreamAt = 0, camStreamStop = null, camAgeSeen = null, camAgeSeenAt = 0;
 function camAgeShow(age) {
   var el = document.getElementById('camAge');
   if (!el) return;
+  camAgeSeen = age;
+  camAgeSeenAt = performance.now();
   if (age === null) { el.className = ''; return; }
   el.innerText = 'picture ' + (age < 10 ? age.toFixed(1) : Math.round(age)) + ' s old';
   el.className = 'on' + (age > 1 ? ' late' : '');
@@ -5466,6 +5468,8 @@ function frontCamShow(f) {
   var el = document.getElementById('frontCamNote');
   if (!el) return;
   var text = f && f.message ? f.message + (f.dropouts ? ' · dropped out ' + f.dropouts + (f.dropouts === 1 ? ' time' : ' times') : '') : '';
+  // The picture on the page is fresh: don't say the front camera dropped out.
+  if (text && /dropped out|sends no pictures/.test(text) && camAgeSeen !== null && camAgeSeen + (performance.now() - camAgeSeenAt) / 1000 < 1.5) text = '';
   el.innerText = text;
   el.className = text ? 'on' : '';
 }

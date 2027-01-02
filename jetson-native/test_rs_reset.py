@@ -87,26 +87,107 @@ def run(g, clock, seconds, step=0.5):
         clock.t += step
 
 
-# ---- a stall: open again, then reset
+# ---- a stall while it is on USB: opened again, never a USB reset
 g, w, usb, clock, said = make()
 run(g, clock, 3)
 check("while it gives pictures nothing is done", not usb.did and g.status()["dropouts"] == 0 and g.status()["message"] == "", (usb.did, g.status()))
 w.gives = False
 run(g, clock, 1.0)
 check("a stall is counted once", g.status()["dropouts"] == 1 and g.status()["state"] in ("down", "resetting"), g.status())
-check("the page says it dropped out", g.status()["message"].startswith("Front camera dropped out"), g.status())
+check("the page says it sends no pictures", g.status()["message"].startswith("Front camera sends no pictures"), g.status())
 run(g, clock, 1)
-check("first it is opened again", g.generation == 1 and not usb.did, (g.generation, usb.did))
-w.fixes["reset"] = True
-run(g, clock, 40)
-check("then a USB reset, which brings it back", usb.did == ["reset"], usb.did)
+check("it is opened again", g.generation == 1 and not usb.did, (g.generation, usb.did))
+w.fixes["reopen"] = True
+run(g, clock, 3)
+w.gives = True
+run(g, clock, 2)
 check("and it says it is back", g.status()["recovered"] == 1 and g.status()["message"] == "", g.status())
 check("each event is logged and noted for performance.log", any("dropped out" in s for s in said) and any(s.startswith("event front camera") for s in said) and any("back after" in s for s in said), said)
 
-# ---- nothing helps: the steps go on in order, with waits, and stop at the cap
+# ---- a stall that stays, while it is on USB: opened again a few times, never a USB-level reset
 g, w, usb, clock, said = make()
 run(g, clock, 2)
 w.gives = False
+run(g, clock, 300)
+check("a frame stall never triggers a USB-level reset", not usb.did, usb.did)
+check("it is opened again at most %d times" % rs_reset.STALL_REOPENS, g.generation == rs_reset.STALL_REOPENS, g.generation)
+check("then it says it is left alone until pictures come", "left alone" in g.status()["message"], g.status())
+w.gives = True
+run(g, clock, 2)
+check("pictures again: it is back", g.status()["recovered"] == 1 and g.status()["message"] == "", g.status())
+
+# ---- one late check is not a stall, and less than STALL_S is not either
+g, w, usb, clock, said = make()
+run(g, clock, 2)
+w.gives = False
+g.check()
+check("late on one check only: no dropout yet", g.status()["dropouts"] == 0, g.status())
+w.gives = True
+clock.t += 0.5
+g.check()
+w.gives = False
+clock.t += 0.5
+g.check()
+check("late, fine, late: still no dropout", g.status()["dropouts"] == 0, g.status())
+check("the stall threshold is about 5 s", rs_reset.STALL_S >= 5.0, rs_reset.STALL_S)
+g, w, usb, clock, said = make()
+w.pictures = lambda: {"depth": clock() - 4.0, "color": clock() - 4.0, "used": True, "color_open": True}
+run(g, clock, 5)
+check("4 s without a picture is not a stall", g.status()["dropouts"] == 0, g.status())
+
+# ---- a busy consumer isn't a stall
+rs_reset._LAST.update(depth=None, color=None)
+rs_reset._OPENED.update(depth=None, color=None)
+rs_reset._ENDED.update(depth=None, color=None)
+rs_reset.opened("depth")
+rs_reset.saw("depth")
+rs_reset._OPENED["depth"] -= 8.0
+rs_reset.busy("depth", True)
+rs_reset._LAST["depth"] -= 8.0
+pics = rs_reset._pictures()
+check("a consumer busy with a picture it read is not late", pics["busy"]["depth"] and not rs_reset.Guard._late(time.monotonic(), pics), pics)
+rs_reset.busy("depth", False)
+pics = rs_reset._pictures()
+check("once it reads again, 8 s without a picture is late", rs_reset.Guard._late(time.monotonic(), pics), pics)
+rs_reset.closed("depth")
+
+# ---- fresh color frames from any reader keep it alive
+rs_reset._LAST.update(depth=None, color=None)
+rs_reset._OPENED.update(depth=None, color=None)
+rs_reset._ENDED.update(depth=None, color=None)
+rs_reset.opened("depth")
+rs_reset.opened("color")
+rs_reset._OPENED["depth"] -= 8.0
+rs_reset._OPENED["color"] -= 8.0
+rs_reset._LAST["depth"] = time.monotonic() - 8.0
+rs_reset._LAST["color"] = time.monotonic() - 8.0
+rs_reset.saw_color("usb:046d:0825:abc")
+check("another camera's picture doesn't count", rs_reset.Guard._late(time.monotonic(), rs_reset._pictures()))
+rs_reset.saw_color("usb:8086:0b07:012345678901")
+check("fresh RealSense color frames from the main view keep it alive", not rs_reset.Guard._late(time.monotonic(), rs_reset._pictures()))
+rs_reset._LAST["color"] = time.monotonic() - 8.0
+rs_reset.saw("depth")
+check("fresh depth frames keep it alive while the color reader idles", not rs_reset.Guard._late(time.monotonic(), rs_reset._pictures()))
+g = rs_reset.Guard(look=lambda: {"port": "1-2", "speed": "5000", "usb2": False, "bus": 1, "dev": 4}, pictures=rs_reset._pictures, clock=time.monotonic, log=lambda t: None, event=lambda *a: None)
+check("the page is told pictures are fresh", g.status()["fresh"] is True, g.status())
+rs_reset._LAST["depth"] = time.monotonic() - 8.0
+g.state, g.message = "resetting", "Front camera sends no pictures, opening it again (1 of 2)"
+check("with no fresh picture the page shows the note", g.status()["message"] != "" and g.status()["fresh"] is False, g.status())
+rs_reset.saw("depth")
+check("with a fresh picture the page doesn't claim a dropout", g.status()["message"] == "", g.status())
+rs_reset.closed("depth")
+rs_reset.closed("color")
+
+# ---- the switch
+os.environ["FRONT_CAMERA_WATCH"] = "0"
+check("FRONT_CAMERA_WATCH=0 turns the watcher off", not rs_reset.enabled() and rs_reset.start() is None and rs_reset.GUARD is None)
+os.environ.pop("FRONT_CAMERA_WATCH")
+check("by default it is on", rs_reset.enabled())
+
+# ---- lost on USB and nothing helps: the steps go on in order, with waits, and stop at the cap
+g, w, usb, clock, said = make()
+run(g, clock, 2)
+w.there, w.gives = False, False
 t0 = clock()
 at = []
 last = None
@@ -118,14 +199,15 @@ while clock() < t0 + 590:
             at.append((round(clock() - t0, 1), list(usb.did), g.generation))
         last = key
     clock.t += 0.5
-check("the steps are: open again, reset, port off and on, power", [a[1] for a in at][:3] == [["reset"], ["reset", "replug"], ["reset", "replug", "power"]] and at[0][2] == 1, at[:6])
+check("lost on USB: opened again, then its port switched off and on (a reset needs it on USB)", [a[1] for a in at][:2] == [[], ["replug"]] and at[0][2] == 1, at[:6])
+check("and no USB reset or power cycle while it is not on USB", "reset" not in usb.did and "power" not in usb.did, usb.did)
 tries = len(usb.did) + g.generation
 check("at most %d tries in 10 minutes" % rs_reset.MAX_TRIES, tries <= rs_reset.MAX_TRIES, (tries, at))
 gaps = [b[0] - a[0] for a, b in zip(at, at[1:])]
-check("with growing waits between tries", len(gaps) >= 3 and gaps[-1] > gaps[0], gaps)
+check("with waits between tries", len(gaps) >= 1 and min(gaps) >= 4.0, gaps)
 check("and it says when it gives up for now", "didn't help" in g.status()["message"], g.status())
 run(g, clock, 120)
-check("after 10 minutes it tries again", len(usb.did) + g.generation > tries, (tries, len(usb.did) + g.generation))
+check("after 10 minutes it tries again", any(x.startswith("try 7") for x in said), [x for x in said if x.startswith("try")])
 
 # ---- lost on USB
 g, w, usb, clock, said = make()
@@ -157,7 +239,7 @@ g.clock = time.monotonic
 w.clock = time.monotonic
 g.start()
 try:
-    w.gives = False
+    w.usb2 = True
     time.sleep(12.0)
     worst = 0.0
     for _ in range(40):

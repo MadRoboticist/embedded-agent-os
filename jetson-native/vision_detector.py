@@ -830,6 +830,7 @@ class VisionSystem(object):
                     self._wake.wait(0.5)
                     continue
             if garbled(frame):          # never shown, and nothing is learned from it
+                rs_reset.saw_color(self.camera_source)    # it came, though broken
                 bad += 1
                 self._no_picture()
                 self.camera_error = "The camera sent a garbled picture. Restarting it..."
@@ -841,6 +842,7 @@ class VisionSystem(object):
                     self._wake.wait(GARBLED_CLOSED_S if restarts <= 5 else 10.0)
                 continue
             bad = restarts = 0
+            rs_reset.saw_color(self.camera_source)    # the main view may be the RealSense that looks ahead
             self.camera_ok = True
             self.camera_error = ""
             frames += 1
@@ -1148,8 +1150,7 @@ class SecondCamera(object):
                         self._nothing()
                         continue
                 if garbled(frame):          # the main view restarts a camera for this; here a pause does
-                    if self._born is not None:
-                        rs_reset.saw("color")
+                    rs_reset.saw_color(self.camera)
                     bad += 1
                     if bad >= 3:
                         bad = 0
@@ -1159,8 +1160,7 @@ class SecondCamera(object):
                         self._nothing()
                     continue
                 bad = 0
-                if self._born is not None:
-                    rs_reset.saw("color")
+                rs_reset.saw_color(self.camera)
                 if self.set["flip"]:
                     frame = frame[::-1, ::-1].copy()
                 with self.lock:

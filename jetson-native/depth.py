@@ -511,7 +511,12 @@ class Depth(object):
                     at = getattr(s, "at", now)
                     if bag.wants_depth(at):
                         bag.put("depth", at, {"w": raw.shape[1], "h": raw.shape[0], "lens": s.lens}, raw.tobytes())
-                    self.take_in(raw, s.lens, self.sits(which), at)
+                    rs_reset.busy("depth", True)      # working on it: this time is not a stall of the camera
+                    try:
+                        self.take_in(raw, s.lens, self.sits(which), at)
+                    finally:
+                        rs_reset.busy("depth", False)
+                        rs_reset.saw("depth")
                 if now - checked > 5.0:
                     checked, again = now, self.find()
                     if not again or again[0] != which or self.sits(which) is None:
