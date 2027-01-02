@@ -50,6 +50,7 @@ TALKS = [lambda: False]           # whether chat mode is on. agent_server.py put
 ANSWERS = [lambda: False]         # whether he is still at an answer. agent_server.py puts it here
 _USED = [None]                    # when a person last used him
 _THREAD = [None]
+ON_DRIVE = [None]                 # relief.py: remember every drive, even a short one between two looks
 
 
 def held():
@@ -61,8 +62,18 @@ def moving():
     return _HELD.is_set() and time.monotonic() - _LAST[0] <= HOLD_S
 
 
+def drive_event(why):
+    f = ON_DRIVE[0]
+    if f is not None:
+        try:
+            f(why)
+        except Exception:
+            pass
+
+
 def note_motion():
     """A motion was requested or is under way. Cheap: the work happens in the watcher thread."""
+    drive_event("he is driving by himself")
     if _THREAD[0] is None:
         return
     with _LOCK:
@@ -112,7 +123,10 @@ def _watch(is_moving, by_hand):
                 note_motion()
                 note_use()
             talks = TALKS[0]()
-            if talks or by_hand():
+            hand = by_hand()
+            if hand:
+                drive_event("a person is driving him")
+            if talks or hand:
                 note_use()
             with _LOCK:
                 motion = time.monotonic() - _LAST[0] <= HOLD_S

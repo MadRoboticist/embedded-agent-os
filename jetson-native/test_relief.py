@@ -335,6 +335,14 @@ if __name__ == "__main__":
     s = r.state(live)
     check("and when he stands it becomes one", s["v"] and not s["fresh"] and not s["todo"], s)
     relief.NET = net
+    import subprocess
+    g = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_relief_gate.py")],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    for line in g.stdout.splitlines():
+        if line.startswith("FAIL") or "Traceback" in line:
+            print(line)
+    check("relief runs only when idle, with memory to spare, for new pictures", g.returncode == 0,
+          "" if g.returncode == 0 else g.stdout)
     print("RESULT %d passed, %d failed" % (good, bad))
     sys.stdout.flush()
     sys.exit(1 if bad else 0)

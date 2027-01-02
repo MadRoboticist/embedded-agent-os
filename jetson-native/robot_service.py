@@ -925,6 +925,7 @@ class RobotService(object):
             self._moved_by = by
             self._person_drove_at = time.monotonic()
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
+        motion_priority.drive_event("a person is driving him")
         self._wake.set()
         return {"ok": True, "seconds": seconds}
 
@@ -1187,6 +1188,7 @@ _STICK_LINE_AT = [None]
 def note_stick_line():
     """The page's driving controls are open: it says so every 5 s."""
     _STICK_LINE_AT[0] = time.monotonic()
+    motion_priority.drive_event("the driving controls are open")
 
 
 def stick_line_open():

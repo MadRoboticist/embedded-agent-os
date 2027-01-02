@@ -290,6 +290,7 @@ def build_robot_status():
         return d.show().get("plan") if d is not None and d.state == "looking" else None
     out["plan"], parts["plan"] = _gather_part("plan", _plan_part, None)
     out["front_camera"], parts["front_camera"] = _gather_part("front_camera", rs_reset.status, None)
+    out["relief"] = relief.GATE.status()       # kept by relief's own watch; waits for nothing
     return out, parts
 
 
@@ -2780,7 +2781,7 @@ def _sleeping():
         trt_detector.reset_user_activity()
         LAST_ACTIVITY_TS[0] = 0.0
         trt_detector.apply_trt_policy(True)
-        relief.NET.let_go()
+        relief.NET.let_go("he is asleep")
     except Exception as e:
         print("[sleep] %r" % e)
     while rest.asleep() and not SHUTTING_DOWN.is_set():
@@ -2976,7 +2977,7 @@ def _seek_look():
     if got[0] == SEEK_FRAME[0]:
         return None                         # the same picture again says nothing about where he is now
     if not trt_detector.running():
-        relief.NET.let_go()                 # its memory is needed here
+        relief.NET.let_go("the object detector needs the memory")
     jpeg = vision_detector.small_jpeg(got[1], 640, 85)
     seen, why = trt_detector.look_moving(jpeg)
     if seen is None:
@@ -3483,7 +3484,7 @@ def _follow_see(now):
         if why:
             return why
     if not trt_detector.running():
-        relief.NET.let_go()                 # its memory is needed here
+        relief.NET.let_go("the object detector needs the memory")
         people_track.FOLLOW.starting = True
     stood = awareness.MAP.odo_at(vision_detector.taken(got)) if awareness.MAP is not None else (0.0, 0.0, 0.0)        # when it was taken: to look at it takes a while
     found, why = trt_detector.look_moving(vision_detector.small_jpeg(got[1], 640, 85), 10.0)
@@ -4320,6 +4321,7 @@ def start_senses(record=True):
     second.start()
     third = vision_detector.get_third()
     third.start()
+    relief.GATE.enable()                # draw walls only while he is idle and has memory to spare
     awareness.start(_grab_camera_jpeg, _wheels_told, _boxes_seen, _map_picture, _camera_frame, second.behind,
                     lambda: second.jpeg() if second.behind() else None, _map_lesson, _map_detect)
     awareness.MAP.told = _wheels_since
@@ -4421,7 +4423,7 @@ def main():
                                      "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())},
                                     **(timers.performance_more() or {}),
                                     **({"scheduler": scheduler.status()} if scheduler.enabled() else {}),
-                                     detector=trt_detector.resident_status())])
+                                     detector=trt_detector.resident_status(), relief=relief.GATE.status())])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     not_yet.hand_over()
     start_robot_status_keeper()

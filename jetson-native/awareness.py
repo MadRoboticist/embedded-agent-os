@@ -2012,15 +2012,29 @@ class Awareness(object):
         return self.m["map"], len(st.views), st.version, os.path.getmtime(name_map.path(st)) if os.path.exists(name_map.path(st)) else 0
 
     def _painting(self):
-        """What the photos show, in 3D: also while a person drives him, so that the page shows the place growing. When he drives himself
-        the TX1 is left to that."""
+        """What the photos show, in 3D: relief draws new wall pictures while he is idle and has memory to spare."""
         while not self._stop.wait(0.15):
             try:
                 still = self._clock() - self._still_since > 1.5
                 # after a move of his own the rest is held up for a while, but what he saw on the way should show
                 stop = lambda: self._stop.is_set() or self._photos_wait() or rest.asleep() or trt_detector.needed() or motion_priority.held() and self._clock() - self._still_since < 1.5
                 # Also while he looks for his place, but then only while he stands: without them nobody can tell whether it is the right map
-                if self.stitch is None or self.m["lost"] and not still or self.moves is not None or stop() or not relief.RELIEF.step(self.stitch, stop, still):
+                held_back = self.stitch is None or self.m["lost"] and not still or self.moves is not None or stop()
+                if held_back and relief.GATE.enabled and relief.APART.proc is not None:
+                    if self._stop.is_set():
+                        why = "the map was stopped"
+                    elif self.moves is not None:
+                        why = "he is driving by himself"
+                    elif rest.asleep():
+                        why = "he is asleep"
+                    elif trt_detector.needed():
+                        why = "the object detector needs the memory"
+                    elif self._photos_wait():
+                        why = "photos are being put on the map"
+                    else:
+                        why = relief.GATE.interrupted() or "the work was held back"
+                    relief.APART.finish(why)
+                if held_back or not relief.RELIEF.step(self.stitch, stop, still):
                     self._stop.wait(0.4)
             except Exception as e:
                 print("[awareness] painting: %r" % e)
@@ -2052,6 +2066,8 @@ class Awareness(object):
 
     def stop(self):
         self._stop.set()
+        if relief.GATE.enabled:
+            relief.APART.close("the map was stopped")
         with self._lock:
             self._save(True)
             if self.stitch is not None:

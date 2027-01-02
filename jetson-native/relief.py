@@ -19,6 +19,7 @@ import math
 import os
 import pickle
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -46,7 +47,10 @@ FAR_M, HIGH_M = 6.0, 2.3        # farther or higher than this is not shown: a ce
 USUAL = (0.9, 0.28)             # 1 / distance = this * answer / 1000 + that, for 78 photos of a room with measured distances; it varies by half
 ODD = 0.26                      # a photo in which everything is this much larger or smaller (as a logarithm) than in the others has the wrong size
 STEP = 0.08                     # neighbouring corners whose distance differs by more than this share don't belong together
-FREE_MB = 350                   # memory that must be free to begin; it takes about 140
+FREE_MB = 650                   # memory that must still be free after relief starts; on the TX1 it takes about 235-260 MB and up to 62% CPU
+DEFAULT_MB = 260                # what it is expected to take until its own memory has been measured
+STOP_MB = 400                   # a running worker stops when free memory falls below this
+QUIET_S = 60.0                  # seconds without driving, open driving controls, drive_to or seek before it may start
 CAST = 0.12                     # so much bluer, greener or redder than gray, as a logarithm, all photos together may be
 FRESH = 12                      # photos that are shown before they are fitted in with all the others
 TILE_W, TILE_H, SHEET = 256, 192, 2048
@@ -148,32 +152,269 @@ def _free_mb():
         return 1e6
 
 
+class Gate(object):
+    """The walls are drawn only while he is idle, has room in memory, and has new pictures for them."""
+
+    def __init__(self):
+        self.enabled = False
+        self.clock = time.monotonic
+        self.last, self.last_why = None, ""
+        self.thread = None
+        self.pending = 0
+        self.reason = "no new wall pictures waiting"
+        self.samples, self.sum, self.peak, self.now_mb, self.sampled_at = 0, 0.0, None, None, 0.0
+        self.mem_lock = threading.Lock()
+
+    def enable(self, watch=True):
+        self.enabled = True
+        if watch and self.thread is None:
+            import motion_priority
+            motion_priority.ON_DRIVE[0] = self.note
+            self.thread = threading.Thread(target=self._watch, name="relief-watch", daemon=True)
+            self.thread.start()
+
+    def note(self, why):
+        self.last, self.last_why = self.clock(), why
+
+    def activity(self):
+        """What keeps him from being idle now, or ""."""
+        mods = sys.modules
+        rs = mods.get("robot_service")
+        svc = getattr(rs, "SERVICE", None) if rs is not None else None
+        sk = getattr(mods.get("seek"), "SEEK", None)
+        if sk is not None and sk.busy():
+            return "he is looking for something"
+        dr = getattr(mods.get("drive_to"), "DRIVE", None)
+        if dr is not None and dr.state == "going":
+            return "he is driving to a place"
+        if svc is not None:
+            if getattr(svc, "planning", False) or getattr(svc, "_plan", None) or getattr(svc, "_plan_step", None) is not None or getattr(svc, "_trip", None):
+                return "he is driving by himself"
+            if svc.driven_by_person():
+                return "a person is driving him"
+            at = getattr(svc, "_person_drove_at", None)
+            if at is not None:
+                # same clock in the robot; a test may give the gate another one
+                age = time.monotonic() - at
+                if 0 <= age < QUIET_S and (self.last is None or self.clock() - age > self.last):
+                    self.last, self.last_why = self.clock() - age, "a person is driving him"
+        if rs is not None and rs.stick_line_open():
+            return "the driving controls are open"
+        w = getattr(mods.get("awareness"), "MAP", None)
+        if w is not None and getattr(w, "moves", None) is not None:
+            return "he is driving by himself"
+        return ""
+
+    def training(self):
+        lt = sys.modules.get("lora_trainer")
+        if lt is None:
+            return False
+        if lt._RUNNING_JOB[0] is not None:
+            return True
+        for p in list(lt._TRAINER_PROCS):
+            if p.poll() is None:
+                return True
+        try:
+            return any(j.get("state") == "running" for j in list(lt._JOBS.values()))
+        except RuntimeError:
+            return True
+
+    def interrupted(self):
+        """Why a worker that runs must stop, or "". The 60 quiet seconds also keep a new one from starting."""
+        if not self.enabled:
+            return ""
+        try:
+            act = self.activity()
+            if act:
+                self.note(act)
+                return act
+            now = self.clock()
+            if self.last is not None and now - self.last < QUIET_S:
+                return "waiting until he has been idle for %d s (%s)" % (QUIET_S, self.last_why)
+            if self.training():
+                return "training is running on the TX1"
+            free = _free_mb()
+            if free < STOP_MB:
+                return "free memory is low (%.0f MB, stops below %d MB)" % (free, STOP_MB)
+            return ""
+        except Exception as e:
+            return "could not check whether he is idle: %r" % (e,)
+
+    def size(self):
+        return self.sum / self.samples if self.samples else float(DEFAULT_MB)
+
+    def needed(self):
+        return FREE_MB + self.size()
+
+    def blocked(self, running=False):
+        """Why relief may not start or go on, or ""."""
+        if not self.enabled:
+            return ""
+        why = self.interrupted()
+        if why or running:
+            return why
+        free = _free_mb()
+        if free < FREE_MB or free - self.size() < FREE_MB:
+            return "not enough free memory (%.0f MB; needs %.0f MB to leave %d MB after taking about %.0f MB)" % (
+                free, self.needed(), FREE_MB, self.size())
+        return ""
+
+    def sample(self, proc, force=False):
+        if proc is None or proc.poll() is not None:
+            return
+        now = time.monotonic()
+        if not force and (now - self.sampled_at < 2.0):
+            return
+        self.sampled_at = now
+        try:
+            import trt_detector
+            got = trt_detector.memory_now(proc.pid)
+        except Exception:
+            return
+        if not got or got.get("total_mb") is None or got["total_mb"] <= 0:
+            return
+        v = float(got["total_mb"])
+        with self.mem_lock:
+            self.samples += 1
+            self.sum += v
+            self.now_mb = v
+            self.peak = v if self.peak is None else max(self.peak, v)
+
+    def tick(self):
+        if not self.enabled:
+            return
+        why = self.interrupted()
+        p = APART.proc
+        if p is not None and p.poll() is None:
+            if why:
+                APART.close(why, only=p)
+            elif APART.completed and self is GATE:
+                self.sample(p, force=False)
+        # reap a worker that was stopped between jobs
+        if APART.proc is not None and APART.proc.poll() is not None and APART.lock.acquire(False):
+            try:
+                APART._kill("the worker ended unexpectedly")
+            finally:
+                APART.lock.release()
+        if APART.running():
+            return
+        if not self.pending:
+            return
+        if APART.idle_waiting:
+            return
+        blocked = self.blocked(False)
+        if blocked:
+            self.reason = blocked
+
+    def _watch(self):
+        wait = threading.Event()
+        while True:
+            try:
+                self.tick()
+            except Exception as e:
+                print("[relief] watch: %r" % (e,), flush=True)
+            wait.wait(0.2)
+
+    def status(self):
+        p = APART.proc
+        running = p is not None and p.poll() is None
+        if running:
+            state, reason = "running", "working on new wall pictures"
+        else:
+            reason = self.reason
+            state = "waiting" if self.pending else "idle"
+        return {
+            "state": state,
+            "running": running,
+            "reason": reason,
+            "waiting": self.pending,
+            "memory": {
+                "avg_mb": round(self.size(), 1),
+                "now_mb": self.now_mb if running else None,
+                "max_mb": None if self.peak is None else round(self.peak, 1),
+                "samples": self.samples,
+            },
+            "start_free_mb": int(math.ceil(self.needed())),
+            "stop_free_mb": STOP_MB,
+        }
+
+
+GATE = Gate()
+
+def _command():
+    cmd = [sys.executable, "-c", "import relief; relief.work()"]
+    if shutil.which("nice"):
+        cmd = ["nice", "-n", "19"] + cmd
+    if shutil.which("ionice"):
+        cmd = ["ionice", "-c", "3"] + cmd       # idle I/O class; the process is inherited by the next one
+    return cmd
+
+
 class Apart(object):
     """The heavy work, in a process of its own that comes last when others need the processor. In this one it would hold up
     everything else, above all the noticing of how he moves."""
 
     def __init__(self):
         self.proc, self.used, self.lock = None, 0.0, threading.Lock()
+        self.life = threading.RLock()
+        self.announced, self.stopped_why, self.completed, self.idle_waiting = False, "", False, False
+
+    def _gated(self):
+        return GATE.enabled and self is APART
 
     def running(self):
-        return self.proc is not None and self.proc.poll() is None
+        p = self.proc
+        return p is not None and p.poll() is None
+
+    def _said_stopped(self, p, why):
+        if p is not None and self.announced:
+            self.announced = False
+            self.stopped_why = why
+            print("[relief] stopped: %s" % why, flush=True)
+            if self is APART:
+                GATE.reason = why
 
     def call(self, job, stop=lambda: False, most_s=240.0):
         """The answer, or None if it was stopped or went wrong."""
         with self.lock:
             try:
+                gated = self._gated()
+                if self.proc is not None and not self.running():
+                    self._kill("the worker ended unexpectedly")
                 if not self.running():
+                    if gated:
+                        why = GATE.blocked(False)
+                        if stop() and not why:
+                            why = "the work was held back"
+                        if why:
+                            GATE.reason = why
+                            return None
                     here = os.path.dirname(os.path.abspath(__file__))
-                    self.proc = subprocess.Popen(["nice", "-n", "15", sys.executable, "-c", "import relief; relief.work()"], cwd=here, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                 env=dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2"))
+                    with self.life:
+                        self.stopped_why = ""
+                        self.completed = False
+                        self.proc = subprocess.Popen(_command(), cwd=here, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                     env=dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2"))
+                        self.announced = True
+                        detail = "%d wall pictures waiting, %.0f MB free" % (GATE.pending, _free_mb()) if gated else "work was asked for"
+                        print("[relief] started: %s" % (("he is idle and has new wall pictures; " + detail) if gated else detail), flush=True)
+                p = self.proc
                 data = pickle.dumps(job, 4)
-                self.proc.stdin.write(struct.pack("<Q", len(data)) + data)
-                self.proc.stdin.flush()
+                p.stdin.write(struct.pack("<Q", len(data)) + data)
+                p.stdin.flush()
                 end, got, want = time.monotonic() + most_s, b"", None
-                parts, n, fd = [], 0, self.proc.stdout.fileno()
+                parts, n, fd = [], 0, p.stdout.fileno()
                 while want is None or n < want:
-                    if stop() or time.monotonic() > end:
-                        self._kill()
+                    why = GATE.interrupted() if gated else ""
+                    if not why and stop():
+                        why = "the work was held back"
+                    if not why and time.monotonic() > end:
+                        why = "the work took longer than %.0f s" % most_s
+                    if why:
+                        self._kill(why)
+                        return None
+                    if self.stopped_why and p.poll() is not None:
+                        self._kill(self.stopped_why)
                         return None
                     if not select.select([fd], [], [], 0.1)[0]:
                         continue
@@ -187,38 +428,57 @@ class Apart(object):
                         want, parts, n = struct.unpack("<Q", got[:8])[0], [got[8:]], n - 8
                 self.used = time.monotonic()
                 ok, out = pickle.loads(b"".join(parts))
+                if gated:
+                    self.completed = True
+                    GATE.sample(p, force=True)
                 if not ok:
                     print("[relief] %s" % out)
                 return out if ok else None
             except (OSError, ValueError, pickle.PickleError, EOFError) as e:
-                print("[relief] the process for it: %s" % e)
-                self._kill()
+                if self.stopped_why:
+                    self._kill(self.stopped_why)
+                else:
+                    print("[relief] the process for it: %s" % e)
+                    self._kill("the process failed: %s" % e)
                 return None
 
-    def _kill(self):
-        p, self.proc = self.proc, None
-        if p is not None:
-            try:
-                p.kill()
-                p.wait(5)
-                p.stdin.close()
-                p.stdout.close()
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                pass
+    def _kill(self, why="the work was held back"):
+        with self.life:
+            p, self.proc = self.proc, None
+            if p is not None:
+                try:
+                    p.kill()
+                    p.wait(5)
+                    p.stdin.close()
+                    p.stdout.close()
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    pass
+                finally:
+                    self._said_stopped(p, why)
 
-    def close(self):
+    def close(self, why="its memory is needed elsewhere", only=None):
         """Give its memory back. A job that is under way is given up."""
-        p = self.proc
-        if p is not None:
+        with self.life:
+            p = self.proc
+            if p is not None and (only is None or p is only):
+                self._said_stopped(p, why)
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+
+    def finish(self, why):
+        """End the worker between jobs and close its pipes."""
+        if self.proc is not None and self.lock.acquire(False):
             try:
-                p.kill()
-            except OSError:
-                pass
+                self._kill(why)
+            finally:
+                self.lock.release()
 
     def rest(self):
         if self.running() and time.monotonic() - self.used > 30 and self.lock.acquire(False):
             try:
-                self._kill()
+                self._kill("nothing was asked for a while")
             finally:
                 self.lock.release()
 
@@ -309,9 +569,12 @@ class Net(object):
 
     def near(self, img):
         """How near everything in a BGR picture is, KEPT x KEPT, larger is nearer, without any scale. None if he can't tell now."""
+        gated = GATE.enabled
+        if gated and GATE.blocked(APART.running()):
+            return None
         if not self.ready():
             return None
-        if not APART.running() and _free_mb() < FREE_MB:
+        if not APART.running() and _free_mb() < (GATE.needed() if gated else FREE_MB):
             self.note = "Too little memory is free to work out what stands where. It goes on when there is more."
             return None
         self.note = ""
@@ -334,9 +597,9 @@ class Net(object):
         """Give the memory back when nothing was asked for a while."""
         APART.rest()
 
-    def let_go(self):
+    def let_go(self, why="its memory is needed elsewhere"):
         """Something more urgent needs the memory."""
-        APART.close()
+        APART.close(why)
 
 
 NET = Net()
@@ -1224,13 +1487,16 @@ class Relief(object):
         self.mark = None                                        # the same as a number that also holds after a restart, see _mark()
         self.asked, self.at = 0.0, 0.0
         self.busy = 0                                           # so many photos are being made into the whole just now
+        self.retry_at = 0.0
 
     def state(self, st):
         """For the page. Asking keeps it up to date."""
         self.asked = time.monotonic()
         todo = sum(1 for v in list(st.views) if v.deep is None and v.jpeg)
         mine = self.key is st.key
-        return {"v": self.versions.get("whole") if mine else None, "fresh": self.versions.get("fresh") if mine else None, "todo": todo, "note": NET.note, "busy": self.busy if mine else 0}
+        worker = GATE.status()
+        return {"v": self.versions.get("whole") if mine else None, "fresh": self.versions.get("fresh") if mine else None, "todo": todo, "note": NET.note, "busy": self.busy if mine else 0,
+                "state": worker["state"], "reason": worker["reason"], "worker": worker}
 
     def _put(self, name, got):
         with self.lock:
@@ -1304,6 +1570,111 @@ class Relief(object):
                 self.forget_but_asked()
                 self.key = st.key
             self._load(st)
+        if GATE.enabled and self is RELIEF:
+            return self._gated_step(st, stop, still)
+        return self._step(st, stop, still)
+
+    def _gated_step(self, st, stop, still=True):
+        """Only new wall pictures, and only while he is idle with memory to spare. Ends the worker when they are done."""
+        looked = time.monotonic() - self.asked < 20
+        views = list(st.views)
+        todo = [v for v in views if v.deep is None and v.jpeg]
+        fresh = set(v.n for v in views if v.deep is not None and v.jpeg) - self.inside
+        GATE.pending = len(todo) + len(fresh)
+        APART.idle_waiting = False
+
+        def release(why, hold=False):
+            APART.finish(why)
+            GATE.reason = why
+            APART.idle_waiting = hold
+
+        def halted():
+            return bool(stop() or GATE.interrupted())
+
+        if not todo and not fresh:
+            release("no new wall pictures waiting")
+            if still and not GATE.blocked(APART.running()):
+                st.redraw()                         # the floor, without what stands on it
+            return False
+        why = GATE.blocked(APART.running())
+        if why or stop():
+            release(why or "the work was held back")
+            return False
+        if time.monotonic() < self.retry_at:
+            release("waiting to try again after a failure", True)
+            return False
+
+        model = True
+        if todo:
+            ready = getattr(NET, "ready", None)
+            model = ready() if ready is not None else True
+            if model:
+                v = todo[-1]
+                got = NET.near(st._picture(v))
+                if got is not None:
+                    st.set_depth(v, got)
+                    GATE.pending = max(0, GATE.pending - 1)
+                    if halted():
+                        release(GATE.interrupted() or "the work was held back")
+                        return False
+                    return True
+                if halted():
+                    release(GATE.interrupted() or "the work was held back")
+                    return False
+                self.retry_at = time.monotonic() + AGAIN_S
+                if not fresh:
+                    release("the picture could not be worked out; trying again in a minute", True)
+                    return False
+            elif not fresh:
+                release("the model for depth is not here yet", True)
+                return False
+
+        if still and not todo:
+            st.redraw()
+        if not looked:
+            release("waiting for someone to open the map before drawing the walls", True)
+            return False
+        if time.monotonic() - self.at < 4:
+            GATE.reason = "waiting a moment to draw the walls"
+            return False
+
+        now_views = list(st.views)
+        mark = self._mark(st, now_views)
+        self.busy, begun = sum(1 for v in now_views if v.deep is not None), time.monotonic()
+        try:
+            got = apart(st, halted)
+        finally:
+            self.busy = 0
+        self.at = time.monotonic()
+        if got is None:
+            if halted():
+                release(GATE.interrupted() or "the work was held back")
+            else:
+                print("[relief] the walls could not be drawn after %.0f s, trying again in a minute" % (self.at - begun), flush=True)
+                self.retry_at = time.monotonic() + AGAIN_S
+                release("the walls could not be drawn; trying again in a minute", True)
+            return False
+        print("[relief] the walls of %d photos took %.0f s" % (len(now_views), self.at - begun), flush=True)
+        if got:
+            st.set_seen(got["tones"], got["wrong"])
+        self._put("whole", got)
+        self._put("fresh", None)
+        self.inside, self.shown = set(v.n for v in now_views if v.deep is not None), set()
+        self.made, self.mark = (st.version, len(self.inside), self._drawn(st)), mark
+        try:
+            self._save(st, now_views, got)
+        except (OSError, IOError) as e:
+            print("[relief] could not save the surfaces: %s" % e)
+        left_todo = sum(1 for v in list(st.views) if v.deep is None and v.jpeg)
+        left_fresh = set(v.n for v in list(st.views) if v.deep is not None and v.jpeg) - self.inside
+        GATE.pending = left_todo + len(left_fresh)
+        if not GATE.pending:
+            release("no new wall pictures waiting")
+        elif not model or time.monotonic() < self.retry_at:
+            release("some wall pictures are still waiting", True)
+        return True
+
+    def _step(self, st, stop, still=True):
         looked = time.monotonic() - self.asked < 20
         views = list(st.views)
         todo = [v for v in views if v.deep is None and v.jpeg]
