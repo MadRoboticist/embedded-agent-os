@@ -14,6 +14,7 @@ Python 3.6 compatible, no other packages needed. Test: test_stick_line.py
 import base64
 import hashlib
 import json
+import motion_priority
 import socket
 import struct
 from urllib.parse import urlparse
@@ -87,6 +88,12 @@ def serve(handler, do):
                 handler.wfile.write(frame(got[1][:125], 10))
             if got[0] != 1:
                 continue
+            motion_priority.note_use()       # the driving controls are open: training stands back
+            try:
+                import robot_service
+                robot_service.note_stick_line()
+            except Exception:
+                pass
             handler.wfile.write(frame(json.dumps(_one(got[1], do, held)).encode("utf-8")))
     except (OSError, ValueError):       # OSError: also a line that is silent for too long
         pass

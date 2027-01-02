@@ -208,6 +208,83 @@ def get_overlays():
         return list(OVERLAYS)
 
 
+
+# The page asks for /api/robot/status every second and gives up after 4 s. Building it can wait on the SSD,
+# the recorder or the map, so a thread keeps a copy and the request only returns that copy.
+_ROBOT_STATUS = {"at": 0.0, "out": None, "parts": {}, "said": 0.0}
+_ROBOT_STATUS_LOCK = threading.Lock()
+_ROBOT_STATUS_THREAD = [None]
+
+
+def build_robot_status():
+    """The robot status the page shows. May wait on disks or locks: only the keeper thread calls this."""
+    parts = {}
+    t0 = time.monotonic()
+    svc = robot_service.SERVICE
+    out = svc.status() if svc else {"ok": False, "link": "disabled"}
+    parts["robot"] = time.monotonic() - t0
+    t1 = time.monotonic()
+    if svc and brake_ear.EAR:
+        out["brake"] = brake_ear.EAR.state()
+    parts["brake"] = time.monotonic() - t1
+    t1 = time.monotonic()
+    if svc:
+        out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
+    parts["controllers"] = time.monotonic() - t1
+    t1 = time.monotonic()
+    try:
+        out["map_msg"] = map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP)
+    except Exception:
+        out["map_msg"] = None
+    parts["map"] = time.monotonic() - t1
+    try:
+        # how far looking for a way to a tapped spot is, while it looks: {"fraction", "percent", "places", "seconds", "budget_s", ...}
+        d = drive_to.DRIVE
+        out["plan"] = d.show().get("plan") if d is not None and d.state == "looking" else None
+    except Exception as e:
+        out["plan"] = None
+    return out, parts
+
+
+def _keep_robot_status():
+    while not SHUTTING_DOWN.is_set():
+        began = time.monotonic()
+        try:
+            out, parts = build_robot_status()
+            with _ROBOT_STATUS_LOCK:
+                _ROBOT_STATUS["out"] = out
+                _ROBOT_STATUS["at"] = time.monotonic()
+                _ROBOT_STATUS["parts"] = parts
+            took = time.monotonic() - began
+            if took > 1.0:
+                slow = ", ".join("%s %.1f s" % (k, v) for k, v in sorted(parts.items(), key=lambda kv: -kv[1]) if v >= 0.05)
+                performance.event("status took %.1f s to gather" % took, waited=slow or "unknown")
+        except Exception as e:
+            print("[status] %s" % e)
+        SHUTTING_DOWN.wait(0.25)
+
+
+def start_robot_status_keeper():
+    if _ROBOT_STATUS_THREAD[0] is None:
+        t = threading.Thread(target=_keep_robot_status, name="robot-status", daemon=True)
+        _ROBOT_STATUS_THREAD[0] = t
+        t.start()
+
+
+def robot_status_snapshot():
+    """The latest saved status, without waiting for the SSD, the recorder or the map."""
+    start_robot_status_keeper()
+    with _ROBOT_STATUS_LOCK:
+        out = _ROBOT_STATUS["out"]
+        at = _ROBOT_STATUS["at"]
+    if out is None:
+        return {"ok": True, "link": "starting", "fresh": False, "stat": None}
+    age = time.monotonic() - at
+    if age > 1.0 and time.monotonic() - _ROBOT_STATUS["said"] > 5.0:
+        _ROBOT_STATUS["said"] = time.monotonic()
+        performance.event("status copy is %.1f s old" % age, waited="the status keeper is still gathering")
+    return dict(out)
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -546,22 +623,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": log is not None, "rows": log.rows() if log else [], "error": log.error if log else "Speech is not running.", "words": voice_log.WORDS, "not_his": voice_log.NOT_HIS})
             return
         if path == "/api/robot/status":
-            svc = robot_service.SERVICE
-            out = svc.status() if svc else {"ok": False, "link": "disabled"}
-            if svc and brake_ear.EAR:
-                out["brake"] = brake_ear.EAR.state()
-            if svc:
-                out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
-            try:
-                out["map_msg"] = map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP)
-            except Exception as e:          # the HUD's own messages must not be lost over this
-                out["map_msg"] = None
-            try:
-                # how far looking for a way to a tapped spot is, while it looks: {"fraction", "percent", "places", "seconds", "budget_s", ...}
-                d = drive_to.DRIVE
-                out["plan"] = d.show().get("plan") if d is not None and d.state == "looking" else None
-            except Exception as e:
-                out["plan"] = None
+            began = time.monotonic()
+            out = robot_status_snapshot()
+            took = time.monotonic() - began
+            if took > 1.0:
+                performance.event("status reply took %.1f s" % took, waited="serving the saved status")
             self._json(out)
             return
         if path == "/api/scene_graph":
@@ -1573,8 +1639,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         res = trt_detector.detect_jpeg(jpg)
         if not res.get("ok"):
-            self._json({"ok": False, "available": True, "detections": [], "overlays": get_overlays(),
-                        "error": res.get("error") or "detection failed"})
+            self._json({"ok": False, "available": True, "ready": res.get("ready", True), "detections": [], "overlays": get_overlays(),
+                        "error": ("My object detector isn't ready yet. Try again in a moment." if res.get("ready") is False and res.get("why") == trt_detector.NOT_READY
+                                  else res.get("error") or "detection failed")})
             return
         dets = res.get("detections") or []
         try:
@@ -2824,6 +2891,9 @@ def _until_he_sees(svc, cmd, spoken):
         return "My object detector doesn't know what %s looks like, so I didn't move.%s" % (cmd["see"], hint)
     if not trt_detector.available():
         return "I can't look for things while I move, because my object detector isn't installed. I didn't move."
+    if not trt_detector.running():
+        trt_detector.begin()
+        return "My object detector isn't ready yet, so I can't look for %s. I didn't move. Ask me again in a moment." % ("you" if who else thing)
     if seek.SEEK is None:
         return "I can't look for things now."
     why = (svc.arm_by_voice() if spoken else None) or svc.why_blocked()
@@ -2855,8 +2925,6 @@ def _seek_look():
 def _seek_told(text):
     """How it ended goes into the conversation, and the detector rests again while he may go on moving."""
     trt_detector.need(0)
-    if motion_priority.moving():
-        trt_detector.pause_daemon()
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
     voice.say(text)
 
@@ -3381,7 +3449,7 @@ def _boxes_seen():
     snap = SCENE_GRAPH.snapshot()
     if snap["age_s"] is None or snap["age_s"] > 2.0:
         return []
-    return [t for t in snap["tracks"] if not t["missed"] and t["conf"] >= 0.45]
+    return [t for t in snap["tracks"] if not t["missed"] and t["conf"] >= awareness.MAP_SURE]
 
 
 def _map_picture(provider, system, text, jpeg, what="look"):
@@ -3678,6 +3746,8 @@ def _sees(text):
         out.append("With my %s camera I recognize %s." % (name, _count_words(labels)))
     elif got.get("ok"):
         out.append("I get a picture from my %s camera, but I recognize nothing in it for sure." % name)
+    elif got.get("ready") is False:
+        out.append("I get a picture from my %s camera, but my object detector isn't ready yet, so I can't name what is in it. Ask me again in a moment." % name)
     else:
         out.append("I get a picture from my %s camera, but I can't name what is in it right now." % name)
     if known:
@@ -4234,6 +4304,7 @@ def main():
     except Exception as e:
         print("[cloud] %s" % e)
     start_perception_loop()
+    trt_detector.keep_resident()        # starts the detector once, in the background at low priority, when nobody drives him
     start_idle_watcher()
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
@@ -4243,9 +4314,11 @@ def main():
     performance.start([lambda: dict({"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
                                      "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())},
                                     timers.performance_more(),
-                                    **({"scheduler": scheduler.status()} if scheduler.enabled() else {}))])
+                                    **({"scheduler": scheduler.status()} if scheduler.enabled() else {}),
+                                     detector=trt_detector.resident_status())])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     not_yet.hand_over()
+    start_robot_status_keeper()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
     for sig in (signal.SIGINT, signal.SIGTERM):

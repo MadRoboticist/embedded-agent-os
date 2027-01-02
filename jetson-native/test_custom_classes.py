@@ -276,13 +276,21 @@ check("unmatched box left intact", out[1]["label"] == "cup" and not out[1].get("
 # detect_jpeg integration with fake binary
 FAKE = os.path.join(TMP, "fake-tx1-detect")
 with open(FAKE, "w") as f:
-    f.write("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'ok': True, 'width': 640, 'height': 480,"
-            " 'elapsed_ms': 20.0, 'detections': " + repr(DETS) + "}))\n")
+    f.write("#!/usr/bin/env python3\nimport json, sys\nanswer = json.dumps({'ok': True, 'width': 640, 'height': 480,"
+            " 'elapsed_ms': 20.0, 'detections': " + repr(DETS) + "})\n"
+            "if '--daemon' in sys.argv:\n"
+            "    print(json.dumps({'ready': True})); sys.stdout.flush()\n"
+            "    for line in iter(sys.stdin.readline, ''):\n"
+            "        if line.startswith('QUIT'): break\n"
+            "        print(answer); sys.stdout.flush()\n"
+            "else:\n"
+            "    print(answer)\n")
 os.chmod(FAKE, os.stat(FAKE).st_mode | stat.S_IEXEC)
 ENGINE = os.path.join(TMP, "yolov5n.engine")
 open(ENGINE, "wb").write(b"fake")
 os.environ["AGENT_TRT_BIN"] = FAKE
 os.environ["AGENT_TRT_ENGINE"] = ENGINE
+trt_detector.start_daemon()
 res = trt_detector.detect_jpeg(FRAME)
 check("detect_jpeg applies custom classes", res.get("ok") and res["detections"][0]["label"] == "stepper motor"
       and res["detections"][0].get("custom_class"), res)

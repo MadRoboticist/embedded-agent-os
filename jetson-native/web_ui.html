@@ -1727,12 +1727,22 @@ function renderTrtPill(s) {
   if (t && t.available) {
     var dmode = t.daemon && t.daemon.mode ? t.daemon.mode : '';
     var sg = s && s.scene_graph ? s.scene_graph : null;
-    if (dmode === 'daemon' && sg) {
-      pill.innerText = 'TRT: daemon · ' + (sg.track_count || 0) + ' trk · ' + (sg.free_space || 'clear');
+    var mem = t.daemon && t.daemon.memory ? t.daemon.memory : null;
+    var memText = mem && mem.avg_mb != null ? ' · ' + Math.round(mem.avg_mb) + ' MB avg' : '';
+    if (t.daemon && t.daemon.starting) {
+      pill.innerText = 'TRT: starting';
+    } else if (t.daemon && t.daemon.running === false && dmode !== 'unavailable') {
+      pill.innerText = 'TRT: not running' + (t.daemon.let_go_for_low_memory ? ' (low memory)' : '');
+    } else if (dmode === 'daemon' && sg) {
+      pill.innerText = 'TRT: running · ' + (sg.track_count || 0) + ' trk · ' + (sg.free_space || 'clear') + memText;
     } else if (dmode === 'paused') {
-      pill.innerText = 'TRT: paused (training)';
+      pill.innerText = 'TRT: paused, kept in memory' + memText;
     } else {
       pill.innerText = 'TRT: on-demand';
+    }
+    if (mem && mem.avg_mb != null) {
+      pill.title = 'Detector memory: average ' + mem.avg_mb + ' MB, max ' + mem.max_mb + ' MB, now ' + mem.now_mb + ' MB' +
+        (mem.gpu_mb != null ? ' (GPU ' + mem.gpu_mb + ' MB)' : '') + ', ' + mem.samples + ' samples';
     }
     pill.style.color = '#4ade80';
     pill.style.opacity = '0.85';

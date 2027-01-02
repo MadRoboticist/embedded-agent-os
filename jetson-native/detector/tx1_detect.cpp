@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-static const char* kVersion = "tx1-detect 1.1 (TensorRT 8.2 bindings API, YOLOv5n COCO, --daemon)";
+static const char* kVersion = "tx1-detect 1.2 (TensorRT 8.2 bindings API, YOLOv5n COCO, --daemon, input size from the engine)";
 static const int kInputW = 640;
 static const int kInputH = 640;
 
@@ -247,7 +247,7 @@ class TrtSession {
 public:
     TrtSession()
         : runtime_(NULL), engine_(NULL), context_(NULL), stream_(NULL),
-          inputIndex_(-1), outIndex_(-1),
+          inputIndex_(-1), netW_(kInputW), netH_(kInputH), outIndex_(-1),
           inType_(nvinfer1::DataType::kFLOAT), outType_(nvinfer1::DataType::kFLOAT),
           outVol_(0) {
         outDims_.nbDims = 0;
@@ -325,15 +325,17 @@ public:
             release();
             return false;
         }
-        int netH = inDims.d[2] > 0 ? inDims.d[2] : kInputH;
-        int netW = inDims.d[3] > 0 ? inDims.d[3] : kInputW;
-        if (netH != kInputH || netW != kInputW) {
+        int netH = inDims.d[2] > 0 ? inDims.d[2] : netH_;
+        int netW = inDims.d[3] > 0 ? inDims.d[3] : netW_;
+        if (netH < 32 || netW < 32 || netH > 1280 || netW > 1280 || netH % 32 != 0 || netW % 32 != 0) {
             std::ostringstream os;
-            os << "engine input is " << netW << "x" << netH << ", expected 640x640";
+            os << "engine input is " << netW << "x" << netH << ", which this detector can't use";
             error = os.str();
             release();
             return false;
         }
+        netW_ = netW;
+        netH_ = netH;
 
         int64_t bestScore = -1;
         outIndex_ = -1;
@@ -385,7 +387,7 @@ public:
                 return false;
             }
         }
-        inputBuf_.resize(static_cast<size_t>(3 * kInputW * kInputH));
+        inputBuf_.resize(static_cast<size_t>(3 * netW_ * netH_));
         rawOut_.resize(static_cast<size_t>(outVol_) * dtypeSize(outType_));
         outputBuf_.resize(static_cast<size_t>(outVol_));
         return true;
@@ -407,25 +409,25 @@ public:
         const int origH = img.rows;
 
         // Letterbox to 640x640, pad 114, BGR->RGB, /255, CHW float32.
-        float r = std::min(static_cast<float>(kInputW) / origW, static_cast<float>(kInputH) / origH);
+        float r = std::min(static_cast<float>(netW_) / origW, static_cast<float>(netH_) / origH);
         int nw = static_cast<int>(std::lround(origW * r));
         int nh = static_cast<int>(std::lround(origH * r));
-        nw = std::max(1, std::min(kInputW, nw));
-        nh = std::max(1, std::min(kInputH, nh));
+        nw = std::max(1, std::min(netW_, nw));
+        nh = std::max(1, std::min(netH_, nh));
         cv::Mat resized;
         cv::resize(img, resized, cv::Size(nw, nh), 0, 0, cv::INTER_LINEAR);
-        int dw = (kInputW - nw) / 2;
-        int dh = (kInputH - nh) / 2;
-        cv::Mat canvas(kInputH, kInputW, CV_8UC3, cv::Scalar(114, 114, 114));
+        int dw = (netW_ - nw) / 2;
+        int dh = (netH_ - nh) / 2;
+        cv::Mat canvas(netH_, netW_, CV_8UC3, cv::Scalar(114, 114, 114));
         resized.copyTo(canvas(cv::Rect(dw, dh, nw, nh)));
         cv::Mat rgb;
         cv::cvtColor(canvas, rgb, cv::COLOR_BGR2RGB);
 
-        const int plane = kInputW * kInputH;
-        for (int y = 0; y < kInputH; ++y) {
+        const int plane = netW_ * netH_;
+        for (int y = 0; y < netH_; ++y) {
             const cv::Vec3b* row = rgb.ptr<cv::Vec3b>(y);
-            for (int x = 0; x < kInputW; ++x) {
-                int idx = y * kInputW + x;
+            for (int x = 0; x < netW_; ++x) {
+                int idx = y * netW_ + x;
                 inputBuf_[idx] = row[x][0] / 255.0f;
                 inputBuf_[plane + idx] = row[x][1] / 255.0f;
                 inputBuf_[2 * plane + idx] = row[x][2] / 255.0f;
@@ -526,7 +528,7 @@ public:
                 if (!(score >= conf)) continue;
                 float cx = v[0], cy = v[1], w = v[2], h = v[3];
                 if (cx <= 1.5f && cy <= 1.5f && w <= 1.5f && h <= 1.5f && (w > 0.0f || h > 0.0f)) {
-                    cx *= kInputW; w *= kInputW; cy *= kInputH; h *= kInputH;
+                    cx *= netW_; w *= netW_; cy *= netH_; h *= netH_;
                 }
                 d.x1 = cx - w / 2.0f; d.y1 = cy - h / 2.0f;
                 d.x2 = cx + w / 2.0f; d.y2 = cy + h / 2.0f;
@@ -591,6 +593,8 @@ private:
     cudaStream_t stream_;
     std::vector<void*> buffers_;
     int inputIndex_;
+    int netW_;
+    int netH_;
     int outIndex_;
     nvinfer1::Dims outDims_;
     nvinfer1::DataType inType_;

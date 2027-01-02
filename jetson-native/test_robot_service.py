@@ -1005,6 +1005,8 @@ class Free(object):
     arm_by_voice = why_blocked = staticmethod(lambda: None)
 seek.SEEK, was = Asked(), agent_server.trt_detector.available
 agent_server.trt_detector.available = lambda: True
+was_running = agent_server.trt_detector.running
+agent_server.trt_detector.running = lambda: True
 say = lambda t: agent_server.robot_chat_reply(Free(), t, spoken=True)[0]
 check("until he sees it", say("turn right until you see a motorcycle") == "going" and seek.SEEK.got == ("right", "a motorcycle", ["motorcycle"], "creep"), seek.SEEK.got)
 check("until he sees the person who asks", say("drive forward slowly until you see me") == "going" and seek.SEEK.got == ("forward", "you", ["person"], "creep"), seek.SEEK.got)
@@ -1014,6 +1016,7 @@ agent_server.trt_detector.available = lambda: False
 check("no detector: he says so and stays", "isn't installed" in say("turn left until you see a dog") and seek.SEEK.got is None)
 check("\"look for a job\" is no order to move", say("look for a job") is None)
 agent_server.trt_detector.available, seek.SEEK = was, None
+agent_server.trt_detector.running = was_running
 class Eye(object):
     n = 1
     def fresh_frame(self):
@@ -1022,9 +1025,12 @@ keep = agent_server.VISION, agent_server.vision_detector.small_jpeg, agent_serve
 agent_server.VISION, agent_server.vision_detector.small_jpeg = Eye(), lambda *a: b"x"
 agent_server.trt_detector.detect_jpeg = lambda j, **k: {"ok": not agent_server.trt_detector.daemon_paused(), "detections": [{"label": "dog", "conf": .9, "box": [1, 1, 9, 9]}]}
 agent_server.trt_detector.ram_ok_for_trt = lambda *a: True
+was_running2 = agent_server.trt_detector.running
+agent_server.trt_detector.running = lambda: True
 agent_server.trt_detector.pause_daemon()
 check("the detector is woken for it, and each picture counts once", agent_server._seek_look()[0]["label"] == "dog" and agent_server._seek_look() is None)
 agent_server.VISION, agent_server.vision_detector.small_jpeg, agent_server.trt_detector.detect_jpeg, agent_server.trt_detector.ram_ok_for_trt = keep
+agent_server.trt_detector.running = was_running2
 class Round(object):
     why, n = None, 0
     def start(self, what="around"):

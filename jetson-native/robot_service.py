@@ -141,6 +141,7 @@ class RobotService(object):
         self._stat = None
         self._stat_at = 0.0
         self.taps = []                  # each(when, STAT, motion sensor lines) is called every round, see brake_ear.py and brake_sound.py
+        self._person_drove_at = None
         self.told = collections.deque(maxlen=3000)      # (when, (x, y, dial) at the wheels or None): what they were told, without gaps
         self._motion = None        # (x, y, end time)
         # Where his arms are, in degrees as in simulator.py. Nothing on him measures that: it is worked out from what the motors were told,
@@ -921,6 +922,7 @@ class RobotService(object):
                 return {"ok": False, "error": p}
             self._interrupt()
             self._moved_by = by
+            self._person_drove_at = time.monotonic()
             self._motion = (int(round(forward * self.max_speed)), int(round(turn * self.max_speed)), now + seconds)
         self._wake.set()
         return {"ok": True, "seconds": seconds}
@@ -1066,6 +1068,16 @@ class RobotService(object):
     def _pushed(now):
         return max(abs(now["x"]), abs(now["y"])) > 10 or max(abs(now["left"]), abs(now["right"])) > 0.16
 
+    def person_at_the_controls(self):
+        """A person drives him, or drove him in the last few seconds, or the page's driving controls are open."""
+        if self.driven_by_person():
+            self._person_drove_at = time.monotonic()
+            return True
+        at = self._person_drove_at
+        if at is not None and time.monotonic() - at < 20.0:
+            return True
+        return stick_line_open()
+
     def driven_by_person(self):
         """Whether a person drives him now, from the page, the joystick or the Xbox. Training stands back for all of them."""
         return bool(self.driven_by_page() or self.others_moving())
@@ -1153,6 +1165,11 @@ def start():
     if SERVICE is None:
         SERVICE = RobotService().start()
         motion_priority.start(SERVICE.agent_moving, SERVICE.driven_by_person)
+        try:
+            import trt_detector
+            trt_detector.DRIVING[0] = SERVICE.person_at_the_controls
+        except Exception:
+            pass
     return SERVICE
 
 
@@ -1161,3 +1178,16 @@ def stop(reset_base=False):
     motion_priority.stop()
     if SERVICE is not None:
         SERVICE.stop(reset_base=reset_base)
+
+
+_STICK_LINE_AT = [None]
+
+
+def note_stick_line():
+    """The page's driving controls are open: it says so every 5 s."""
+    _STICK_LINE_AT[0] = time.monotonic()
+
+
+def stick_line_open():
+    at = _STICK_LINE_AT[0]
+    return at is not None and time.monotonic() - at < 12.0
