@@ -10,7 +10,9 @@ the way for what was not on the map. Metres and radians as in simulator.py: x ri
 """
 import heapq
 import math
+import os
 import re
+import threading
 import time
 
 try:
@@ -24,9 +26,13 @@ HARD = 800             # after so many places he finds out from which ones the g
 EAGER = 1.3            # how much more what is left counts than what is behind him: a little longer a way, found much sooner
 LEAST = 0.02           # and of that at least so much from what he stands close to already
 MAX_S = 10.0           # then he gives up looking
+LONG_S = 90.0          # a look for a way asked from the page, which goes on beside everything else, may take this long (ROBOT_PLAN_S, 10 to 120)
+YIELD_S = 0.004        # a look for a way beside everything else lets the other threads run this long every YIELD_EVERY_S
+YIELD_EVERY_S = 0.02
+CHECK_S = 0.05         # how often it looks whether it was cancelled
 NEAR, FAR = 0.12, 0.45     # how far from a thing his front should end up
 SLACK = 2.0            # how far outside of everything known a way may lead
-SQUARE = 0.5           # side of the squares by which small things are looked up
+SQUARE = 0.3            # side of the squares by which small things are looked up: smaller squares, fewer small things checked, the same answers
 
 
 def corners(x, y, heading, front, back, half):
@@ -180,17 +186,146 @@ class Space(object):
 
 
 LOOKED = {}                     # of the last route(): how far he got, for when he gives up looking
+JOB = threading.local()         # .job: the Job of the look for a way that is going on in this thread's route(), if it has one
 
 
-def route(shape, things, start, target=None, place=None, limit=MAX_S):
+def _job():
+    return getattr(JOB, "job", None)
+
+
+def long_budget():
+    """How long a look for a way from the page may take, seconds."""
+    try:
+        v = float(os.environ.get("ROBOT_PLAN_S", LONG_S))
+    except ValueError:
+        v = LONG_S
+    return max(MAX_S, min(120.0, v))
+
+
+class Stopped(Exception):
+    """The look for a way was cancelled."""
+
+
+class Job(object):
+    """One look for a way: how far it is, and whether it was cancelled.
+
+    fraction: 0 to 1, how far it is, estimated from the closest it has come to the goal against the distance at the start. While it measures
+    the distances to the goal (from the goal outwards), the closest place measured so far to where he stands counts the same way. Never goes down.
+    beside: it runs beside everything else, so it lets the other threads run now and then."""
+
+    def __init__(self, beside=False, clock=time.time):
+        import threading
+        self.cancel = threading.Event()
+        self.beside, self.clock = beside, clock
+        self.began = clock()
+        self.fraction, self.places, self.phase = 0.0, 0, "starting"
+        self.start_far, self.best = None, None
+        self.ended = None
+        self._checked = self._yielded = clock()
+        self._measure_far = None
+
+    def stop(self):
+        self.cancel.set()
+
+    def show(self):
+        return {"fraction": round(self.fraction, 3), "percent": int(round(100 * self.fraction)), "places": self.places,
+                "seconds": round((self.ended or self.clock()) - self.began, 1), "phase": self.phase,
+                "best_m": None if self.best is None else round(self.best, 2), "start_m": None if self.start_far is None else round(self.start_far, 2)}
+
+    def check(self, force=False):
+        """Now and then: cancelled? Then Stopped. Lets the other threads run when it works beside them."""
+        now = self.clock()
+        if not force and now - self._checked < CHECK_S:
+            return
+        self._checked = now
+        if self.cancel.is_set():
+            self.phase = "cancelled"
+            raise Stopped()
+        if self.beside and now - self._yielded >= YIELD_EVERY_S:
+            self._yielded = now
+            time.sleep(YIELD_S)
+            if self.cancel.is_set():
+                self.phase = "cancelled"
+                raise Stopped()
+
+    def begin(self, start_far):
+        if self.start_far is None:
+            self.start_far = start_far
+        self.phase = "measuring"
+
+    def measured(self, far_to_start):
+        """While measuring: the closest to where he stands that the distances have reached."""
+        if self._measure_far is None or far_to_start < self._measure_far:
+            self._measure_far = far_to_start
+            self._part(far_to_start)
+
+    def looked(self, far_to_goal, places):
+        self.places = places
+        if self.best is None or far_to_goal < self.best:
+            self.best = far_to_goal
+        self.phase = "looking"
+        self._part(far_to_goal)
+
+    def _part(self, far):
+        if self.start_far and self.start_far > 0.05:
+            self.fraction = max(self.fraction, min(0.99, max(0.0, 1.0 - far / self.start_far)))
+
+    def finish(self, found):
+        self.ended = self.clock()
+        if found:
+            self.fraction = 1.0
+        self.phase = "found" if found else "none"
+
+
+def _tid():
+    """The kernel's id of this thread."""
+    import threading
+    get = getattr(threading, "get_native_id", None)
+    if get is not None:
+        return get()
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "gettid"):
+        return libc.gettid()
+    nr = {"aarch64": 178, "x86_64": 186}.get(os.uname()[4])
+    return libc.syscall(nr) if nr else None
+
+
+def lower_priority(nice=10):
+    """This thread comes after the others, so that driving and safety loops get the CPU first. Linux only; returns whether it worked."""
+    try:
+        tid = _tid()
+        if not tid:
+            return False
+        os.setpriority(os.PRIO_PROCESS, tid, nice)
+        return os.getpriority(os.PRIO_PROCESS, tid) == nice
+    except Exception:
+        return False
+
+
+def route(shape, things, start, target=None, place=None, limit=MAX_S, job=None):
     """The way from start (x, y, heading) to a thing of the list, facing it, or to a place (x, y).
     {"points": [(x, y, back)], "face": heading or None}, or {"why": ...}. back: he drives there backwards."""
     begun = time.time()
     LOOKED.clear()
     LOOKED.update(expanded=0, best=None, start=None, shifts=0)
+    was, JOB.job = _job(), job
+    try:
+        return _route(shape, things, start, target, place, limit, job, begun)
+    except Stopped:
+        LOOKED["cancelled"] = True
+        return {"why": "Stopped looking for a way.", "cancelled": True}
+    finally:
+        JOB.job = was
+
+
+def _route(shape, things, start, target, place, limit, job, begun):
     space = Space(shape, things, start)
     goal = (target["x"], target["y"]) if target else place
     LOOKED["start"] = math.hypot(goal[0] - start[0], goal[1] - start[1])
+    if job is not None:
+        job.begin(LOOKED["start"])
+        job.check(True)
     xs = [start[0], goal[0]] + [t["x"] + s * max(t["w"], t["l"]) / 2 for t in things for s in (-1, 1)]
     ys = [start[1], goal[1]] + [t["y"] + s * max(t["w"], t["l"]) / 2 for t in things for s in (-1, 1)]
     low, high = (min(xs) - SLACK, min(ys) - SLACK), (max(xs) + SLACK, max(ys) + SLACK)
@@ -218,6 +353,8 @@ def route(shape, things, start, target=None, place=None, limit=MAX_S):
         return away(x, y, target) >= shape[0] + NEAR and space.turns(x, y, h, face(x, y))
 
     if place and not any(space.fits(place[0], place[1], k * math.pi / 8) for k in range(16)):
+        if job is not None:
+            job.finish(False)
         return {"why": "I don't fit there."}
     # The grid lies along the longest wall or thing, because gaps do too. A door can be hardly wider than
     # he is and fall between two rows of it, so it is shifted a little when no way is found.
@@ -227,20 +364,41 @@ def route(shape, things, start, target=None, place=None, limit=MAX_S):
         turn = lines([(t["x"], t["y"]) for t in things if t.get("dot")], turn)
     grid = _Grid(space, start, turn, (low, high), rest, there, goal)
     for shift in (0.0, CELL / 3, CELL * 2 / 3, CELL / 6, CELL / 2, CELL * 5 / 6):
+        if job is not None:
+            job.check(True)
         if place and grid.shut_in(shift, place):
             continue
-        points = grid.search(shift, begun + limit, target)
+        points = _search(grid, shift, begun + limit, target)
         if points == "late":
+            if job is not None:
+                job.finish(False)
             return {"why": _late()}
         if points:
             points = _shorter(space, points, start[2])
+            if job is not None:
+                job.finish(True)
             return {"points": points[1:], "face": face(points[-1][0], points[-1][1]) if target else None}
+    if job is not None:
+        job.finish(False)
     return {"why": "I see no way to get there."}
+
+
+def _search(grid, shift, until, target):
+    """The search of the chosen kind, see planner_kinds.py. ROBOT_PLANNER, default astar: the search below, unchanged."""
+    k = os.environ.get("ROBOT_PLANNER", "astar").strip().lower()
+    if k in ("", "astar"):
+        return grid.search(shift, until, target)
+    import planner_kinds
+    f = planner_kinds.KINDS.get(k)
+    return grid.search(shift, until, target) if f is None else f(grid, shift, until, target)
 
 
 def _late():
     """Why he stopped looking: how close he got, and how many places he looked at."""
     began, best, n = LOOKED.get("start"), LOOKED.get("best"), LOOKED.get("expanded", 0)
+    job = _job()
+    if best is None and job is not None and job._measure_far is not None:
+        best = job._measure_far          # time ran out while measuring the distances to the goal: how close that came to where he stands
     text = "That is too complicated for me, I found no way in time."
     if began and best is not None and began > 0.05:
         pct = max(0, min(100, int(round(100.0 * (1.0 - best / began)))))
@@ -344,6 +502,8 @@ class _Grid(object):
         me, end = self._cell(self.start[0], self.start[1]), None
         around = [(p, q, CELL * math.hypot(p, q)) for p, q in self.steps]
         count = 0
+        job = _job()
+        sx, sy = self.start[0], self.start[1]
         while queue:
             d, i, j = heapq.heappop(queue)
             if d > best[(i, j)]:
@@ -353,6 +513,10 @@ class _Grid(object):
                 return True
             self._left[(i, j)] = d
             count += 1
+            if job is not None:
+                x, y, _ = self.where((i, j, 0))
+                job.measured(math.hypot(x - sx, y - sy))
+                job.check()
             if count % 200 == 0 and time.time() > until:
                 return None
             if end is None and abs(i - me[0]) <= 1 and abs(j - me[1]) <= 1:
@@ -464,6 +628,7 @@ class _Grid(object):
         first = (0,)
         cost, came, done = {first: 0.0}, {}, set()
         queue, live = [(0.0, 0.0, first)], None
+        job = _job()
         while queue:
             _, g, n = heapq.heappop(queue)
             if n in done:
@@ -474,6 +639,9 @@ class _Grid(object):
             if LOOKED.get("best") is None or far < LOOKED["best"]:
                 LOOKED["best"] = far
             LOOKED["expanded"] = LOOKED.get("expanded", 0) + 1
+            if job is not None:
+                job.looked(LOOKED["best"], LOOKED["expanded"])
+                job.check()
             if self.there(x, y, h):
                 return self._corners(n, came)
             if len(done) % 100 == 0 and time.time() > until:

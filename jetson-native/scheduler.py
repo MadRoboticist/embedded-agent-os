@@ -1,6 +1,6 @@
 """Adaptive LQR-style task scheduler for Twisty (TX1, Python 3.6 compatible).
 
-Defaults OFF (AGENT_ADAPTIVE_SCHEDULER=0). When disabled or on any error, every
+Defaults OFF (AGENT_ADAPTIVE_SCHEDULER=0). A saved choice from Settings (scheduler.json) wins over that initial value. When disabled or on any error, every
 hook returns None so callers fall back to their existing fixed yield/throttle
 behavior.
 
@@ -26,12 +26,14 @@ never throttled by this scheduler.
 
 Python 3.6 compatible, standard library only. Test: test_scheduler.py
 """
+import json
 import math
 import os
 import threading
 import time
 
 ENV_VAR = "AGENT_ADAPTIVE_SCHEDULER"
+SETTINGS = os.path.join(os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT") or "~/ssd-weights"), "scheduler.json")
 STEP_S = 0.5
 
 MODES = ("idle", "driving", "planning", "listening")
@@ -144,13 +146,42 @@ class AdaptiveScheduler(object):
         self._errors = 0
         self._stop = threading.Event()
         self._thread = None
+        self._failed = False
+        self._generation = 0
+        self._spent = {"fixed": 0.0, "adaptive": 0.0}
+        self._since = clock()
+        self._wake = threading.Event()
+
+    def mode(self):
+        """What is in use now: "adaptive", or "fixed" when off or after an error."""
+        return "adaptive" if self._enabled and not self._failed else "fixed"
+
+    def _account(self):
+        now = self._clock()
+        self._spent[self.mode()] += max(0.0, now - self._since)
+        self._since = now
+
+    def spent(self):
+        with self._lock:
+            self._account()
+            return dict((k, round(v, 1)) for k, v in self._spent.items())
 
     def is_enabled(self):
         return bool(self._enabled)
 
     def set_enabled(self, flag):
         with self._lock:
-            self._enabled = bool(flag)
+            flag = bool(flag)
+            self._account()
+            if flag != self._enabled:
+                self._generation += 1
+                self._failed = False
+                if flag:
+                    # Start fresh rather than with what was left from the last time it was on.
+                    self._knobs = dict(U_FF["idle"])
+                    self._mode = "idle"
+                    self._wake.set()
+            self._enabled = flag
             if not self._enabled:
                 self._ram_emergency = False
 
@@ -251,6 +282,8 @@ class AdaptiveScheduler(object):
             return None
         try:
             with self._lock:
+                if not self._enabled or self._failed:
+                    return None
                 if name not in self._knobs:
                     return None
                 lo, hi = KNOB_BOUNDS[name]
@@ -276,16 +309,39 @@ class AdaptiveScheduler(object):
                 "errors": int(self._errors),
             }
 
-    def _run(self):
-        while not self._stop.wait(STEP_S):
-            if not self._enabled or self._sampler is None:
-                continue
-            try:
-                state, mode, free_ram_mb = self._sampler()
+    def tick(self):
+        """Sample and compute once. On an error everything uses the fixed behavior until a later try succeeds."""
+        if not self._enabled or self._sampler is None:
+            return
+        generation = self._generation
+        try:
+            state, mode, free_ram_mb = self._sampler()
+            with self._lock:
+                if not self._enabled or generation != self._generation:
+                    return
                 self.step(state, mode=mode, free_ram_mb=free_ram_mb)
-            except Exception as e:
+                if self._failed:
+                    self._account()
+                    self._failed = False
+        except Exception as e:
+            with self._lock:
                 self._errors += 1
+                if generation == self._generation:
+                    first = not self._failed
+                    self._account()
+                    self._failed = True
+                else:
+                    first = False
+            if first:
                 print("[scheduler] fallback due to error: %r" % e)
+
+    def _run(self):
+        while not self._stop.is_set():
+            self._wake.wait(STEP_S)
+            self._wake.clear()
+            if self._stop.is_set():
+                break
+            self.tick()
 
     def start(self):
         with self._lock:
@@ -300,6 +356,7 @@ class AdaptiveScheduler(object):
 
     def stop(self, wait_s=1.0):
         self._stop.set()
+        self._wake.set()
         t = self._thread
         if t is not None and t.is_alive():
             t.join(wait_s)
@@ -331,7 +388,9 @@ def status():
     return SCHEDULER.status()
 
 
-def start(sampler, low_ram_cb=None):
+def start(sampler, low_ram_cb=None, restore=False):
+    if restore:
+        load_setting()
     SCHEDULER._sampler = sampler
     SCHEDULER._low_ram_cb = low_ram_cb
     return SCHEDULER.start()
@@ -339,3 +398,89 @@ def start(sampler, low_ram_cb=None):
 
 def stop(wait_s=1.0):
     SCHEDULER.stop(wait_s=wait_s)
+
+
+# ------------------------------------------------------------------ saved setting
+
+_SETTING_LOCK = threading.RLock()
+_SOURCE = ["environment" if ENV_VAR in os.environ else "default"]
+SWITCH = [None]             # keeps the performance samples of before and after a switch apart
+
+
+def mode():
+    try:
+        return SCHEDULER.mode()
+    except Exception:
+        return "fixed"
+
+
+def setting():
+    try:
+        return {"ok": True, "adaptive": bool(SCHEDULER.is_enabled()), "mode": mode(),
+                "source": _SOURCE[0], "seconds": SCHEDULER.spent()}
+    except Exception as e:
+        return {"ok": False, "adaptive": False, "mode": "fixed", "error": str(e),
+                "seconds": {"fixed": 0.0, "adaptive": 0.0}}
+
+
+def load_setting():
+    """A saved choice wins; until there is one, AGENT_ADAPTIVE_SCHEDULER gives the initial value."""
+    with _SETTING_LOCK:
+        value = env_enabled()
+        source = "environment" if ENV_VAR in os.environ else "default"
+        try:
+            with open(SETTINGS, encoding="utf-8") as f:
+                cfg = json.load(f)
+            if not isinstance(cfg, dict) or not isinstance(cfg.get("adaptive"), bool):
+                raise ValueError("no adaptive on/off value")
+            value, source = cfg["adaptive"], "saved"
+        except FileNotFoundError:
+            pass
+        except (OSError, IOError, ValueError) as e:
+            print("[scheduler] %s can't be read, using fixed behavior: %s" % (SETTINGS, e))
+            value, source = False, "error"
+        SCHEDULER.set_enabled(value)
+        _SOURCE[0] = source
+    return setting()
+
+
+def configure(data):
+    """From the page: {"adaptive": true|false}. Saved first, then in use at once."""
+    if not isinstance(data, dict) or not isinstance(data.get("adaptive"), bool):
+        return dict(setting(), ok=False, error="adaptive must be true or false")
+    with _SETTING_LOCK:
+        value = data["adaptive"]
+        try:
+            folder = os.path.dirname(SETTINGS)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(SETTINGS + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"adaptive": value}, f)
+            os.replace(SETTINGS + ".tmp", SETTINGS)
+        except (OSError, IOError) as e:
+            return dict(setting(), ok=False, error="Could not save the setting: %s" % e)
+        _SOURCE[0] = "saved"
+        if value != SCHEDULER.is_enabled():
+            def apply():
+                SCHEDULER.set_enabled(value)
+            if SWITCH[0] is not None:
+                SWITCH[0](apply)
+            else:
+                apply()
+        return setting()
+
+
+def control(fixed_detect=2.0):
+    """What each task gets now. Fixed duties have no matching number: the fixed order decides those."""
+    try:
+        s = SCHEDULER
+        with s._lock:
+            if s.mode() == "adaptive":
+                return {"policy": "adaptive", "outputs": dict(s._knobs),
+                        "weights": [round(v, 2) for v in s._q], "activity": s._mode}
+            fallback = bool(s._enabled and s._failed)
+    except Exception:
+        fallback = True
+    return {"policy": "fixed defaults", "fallback": fallback, "weights": None, "activity": None,
+            "outputs": {"detect_hz": round(float(fixed_detect), 2), "faces_hz": 1.0,
+                        "weld_duty": None, "stitch_duty": None, "goals_duty": None, "draw_duty": None}}

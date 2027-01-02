@@ -94,6 +94,44 @@ args = sys.argv[1:]
 if "--help" in args:
     print("fake")
     sys.exit(0)
+if "--daemon" in args:
+    # stays running, like the real one: one JSON request per line, one answer per line
+    print(json.dumps({"ready": True}))
+    sys.stdout.flush()
+    for line in iter(sys.stdin.readline, ""):
+        if line.startswith("QUIT"):
+            break
+        try:
+            args = ["--image", json.loads(line)["image"]]
+        except Exception:
+            args = []
+        mode = open(os.environ["FAKE_MODE"]).read().strip()
+        img = args[args.index("--image") + 1] if "--image" in args else ""
+        with open(os.environ["FAKE_LOG"], "a") as f:
+            f.write("%s %s %s\n" % (time.time(), mode, os.path.exists(img)))
+        if mode == "sleep":
+            time.sleep(5)
+        if mode == "badjson":
+            print("{not json")
+        elif mode == "crash":
+            sys.stderr.write("boom\n")
+            print(json.dumps({"ok": False, "error": "boom", "detections": []}))
+        elif mode == "error":
+            print(json.dumps({"ok": False, "error": "engine broke", "detections": []}))
+        elif mode == "empty":
+            print(json.dumps({"ok": True, "width": 640, "height": 480, "elapsed_ms": 12.0, "detections": []}))
+        else:
+            dd = [
+                {"label": "cup", "class_id": 41, "conf": 0.873, "box": [12.3, 34.5, 18.2, 22.1]},
+                {"label": "laptop", "class_id": 63, "conf": 0.91, "box": [45.0, 20.0, 40.0, 35.0]},
+                {"label": "cell phone", "class_id": 67, "conf": 0.66, "box": [70.0, 60.0, 8.0, 12.0]},
+                {"label": "tv", "class_id": 62, "conf": 0.55, "box": [-5.0, 10.0, 120.0, 30.0]},
+            ]
+            if mode == "cup_only":
+                dd = dd[:1]
+            print(json.dumps({"ok": True, "width": 640, "height": 480, "elapsed_ms": 25.4, "detections": dd}))
+        sys.stdout.flush()
+    sys.exit(0)
 mode = open(os.environ["FAKE_MODE"]).read().strip()
 img = args[args.index("--image") + 1] if "--image" in args else ""
 with open(os.environ["FAKE_LOG"], "a") as f:
@@ -167,6 +205,9 @@ os.environ["AGENT_TRT_ENGINE"] = ENGINE
 # ---------------- wrapper
 set_mode("ok")
 before = len(calls())
+trt_detector.stop_daemon()
+trt_detector.reset_daemon_support()
+trt_detector.start_daemon()          # started in the background on the robot; here it is started first
 res = trt_detector.detect_jpeg(JPG)
 check("valid JSON parsed", res.get("ok") is True and len(res["detections"]) == 4, res)
 check("detections sorted by confidence", [d["label"] for d in res["detections"]][:2] == ["laptop", "cup"], res["detections"])
@@ -183,11 +224,14 @@ check("empty detections ok", res.get("ok") is True and res["detections"] == [], 
 
 set_mode("badjson")
 res = trt_detector.detect_jpeg(JPG)
-check("malformed JSON -> ok False", res.get("ok") is False and res["detections"] == [] and "malformed" in res.get("error", ""), res)
+check("malformed JSON -> ok False", res.get("ok") is False and res["detections"] == [] and "no answer" in res.get("error", ""), res)
+trt_detector.start_daemon()          # a detector that answered nonsense is let go; it is started again in the background
 
 set_mode("crash")
 res = trt_detector.detect_jpeg(JPG)
 check("non-zero exit -> ok False", res.get("ok") is False and res["detections"] == [], res)
+if not trt_detector.running():
+    trt_detector.start_daemon()
 
 set_mode("error")
 res = trt_detector.detect_jpeg(JPG)
@@ -196,7 +240,8 @@ check("detector error JSON surfaced", res.get("ok") is False and res.get("error"
 set_mode("sleep")
 t0 = time.time()
 res = trt_detector.detect_jpeg(JPG, timeout=0.6)
-check("timeout -> ok False", res.get("ok") is False and "timed out" in res.get("error", "") and time.time() - t0 < 4, res)
+check("timeout -> ok False", res.get("ok") is False and "no answer within" in res.get("error", "") and time.time() - t0 < 4, res)
+trt_detector.start_daemon()
 
 set_mode("ok")
 disable()
@@ -242,7 +287,7 @@ for t in threads:
 for t in threads:
     t.join()
 trt_detector.subprocess.Popen = orig_popen
-check("thread lock serializes detector runs", max_active[0] == 1, max_active[0])
+check("threads asking together start no detector process of their own", max_active[0] == 0, max_active[0])
 
 # ---------------- matching
 D = [
@@ -538,64 +583,46 @@ T.reset_daemon_support()
 keep = T.find_binary, T.find_engine, T.mem_available_mb
 T.find_binary, T.find_engine, T.mem_available_mb = lambda: os.path.join(FAKE, "tx1-detect"), lambda: os.path.join(FAKE, "e.engine"), lambda *a: 900.0
 os.environ["FAKE_START"] = "7"
-T.pause_daemon()
-_mp._HELD.set()
-end = threading.Event()
-
-
-def _others():
-    while not end.is_set():             # motion priority and perception, again and again
-        T.pause_daemon()
-        T.apply_trt_policy(True)
-        time.sleep(0.05)
-
-
-o = threading.Thread(target=_others)
-o.daemon = True
-got = []
-w = threading.Thread(target=lambda: got.append(T.look_moving(b"jpeg")))
-w.start()
+T.resume_daemon()
+starts = lambda: len(open(os.path.join(FAKE, "starts")).read()) if os.path.exists(os.path.join(FAKE, "starts")) else 0
+t0 = time.time()
+got = T.look_moving(b"jpeg")
+check("not up yet: looking while moving answers at once that it is still starting, and doesn't wait", got == (None, T.NOT_READY) and time.time() - t0 < 1.0, (got, time.time() - t0))
+t0 = time.time()
+res = T.detect_jpeg(b"jpeg")
+check("not up yet: a picture answers at once with ready false", res.get("ready") is False and not res.get("ok") and time.time() - t0 < 1.0, (res, time.time() - t0))
 time.sleep(0.5)
-o.start()
-w.join(30)
-check("a start of 7 seconds is waited for", got and got[0][0] and got[0][0][0]["label"] == "motorcycle", got)
+check("asking doesn't start a second detector while the background one starts", starts() <= 1, starts())
+deadline = time.time() + 20
+while not T.running() and time.time() < deadline:
+    time.sleep(0.1)
+check("the background start brings it up", T.running(), T.daemon_status())
+got = T.look_moving(b"jpeg")
+check("once up, looking while moving gets the detections", got[0] and got[0][0]["label"] == "motorcycle", got)
+check("and it was started once", starts() == 1, starts())
+T.need(0)
+T.pause_daemon()
+check("pausing keeps it in memory", T.daemon_paused() and T.running())
+T.resume_daemon()
+T.need(0)
 T.mem_available_mb = lambda *a: 100.0
-check("nobody pauses it meanwhile, and its own memory doesn't count against it", T.look_moving(b"jpeg")[0] and len(open(os.path.join(FAKE, "starts")).read()) == 1)
-T.need(0)
-time.sleep(0.3)
-check("afterwards it can be paused again", T.daemon_paused() and not T.running())
-end.set()
-o.join()
-check("too little memory: he says so", T.look_moving(b"jpeg") == (None, "it needs 450 MB of free memory to start, and only 100 are free"), T.look_moving(b"jpeg"))
+T.stop_daemon()
+got = T.look_moving(b"jpeg")
+check("too little memory to start: he says so, at once", got[0] is None and "450 MB of free memory" in got[1], got)
 T.mem_available_mb = lambda *a: 900.0
-T.START_S = 0.5
-check("a start that takes too long: he says so", "didn't start" in T.look_moving(b"jpeg")[1])
-T.need(0)
-T.stop_daemon()
+T._START_FAILED_AT[0] = 0.0
 os.environ.update(FAKE_START="0", FAKE_FIRST="2")
-T.START_S, T.FIRST_S = 40.0, 8.0
-T.reset_daemon_support()
+T.start_daemon()
 got = T.look_moving(b"jpeg", 1.0)
-check("a slow first answer: he waits, and it stays running", got[0] and T.running() and not T.too_old(), got)
-os.environ["FAKE_HANGS"] = "1"
-T.stop_daemon()
-T.FIRST_S, before = 1.0, len(open(os.path.join(FAKE, "starts")).read())
+check("a slow answer from a running detector: he says it gave no answer, and it is let go only because it stopped answering", got[0] is None and "within 1 seconds" in got[1], got)
 os.environ["FAKE_FIRST"] = "0"
-got = T.look_moving(b"jpeg", 1.0)
-check("no answer at all: he says what the detector said, and doesn't start a second one for it", got[0] is None and "within 1 seconds" in got[1] and "out of GPU memory" in got[1]
-      and len(open(os.path.join(FAKE, "starts")).read()) == before + 1, got)
-os.environ.pop("FAKE_HANGS")
-T.FIRST_S = 8.0
-T.look_moving(b"jpeg")
-T.need(0)
+T.stop_daemon()
 T.IDLE_S = 0.4
-T.stop_daemon()
-T.look_moving(b"jpeg")
-T.need(0)
+T.start_daemon()
 time.sleep(1.5)
-check("nobody asks any more: it ends and frees its memory, and isn't paused", not T.running() and not T.daemon_paused())
-check("and starts again when it is asked", T.look_moving(b"jpeg")[0] and T.running())
+check("nobody asks for a while: it stays in memory", T.running())
 T.stop_daemon()
+
 T.IDLE_S = 90.0
 src = open(os.path.join(os.path.dirname(os.path.abspath(T.__file__)), "detector", "tx1_detect.cpp")).read()
 check("the real one has the word in it that he looks for", '"--daemon"' in src)

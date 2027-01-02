@@ -518,7 +518,7 @@ had = 0
 lora_trainer.run_training = training(.1)
 forget()
 res = rec._train(lora_trainer.new_job(dr.INDEX, dr.KIND), drives[:6])
-check("clearly worse: not used, and its moments are not called learned", "got worse" in res["text"] and not res["kept"] and len(weight_index.load_examples(dr.INDEX)) == had and not undone, (res, undone))
+check("clearly worse: not used, but its moments stay among his lessons for later rounds", "got worse" in res["text"] and not res["kept"] and len(weight_index.load_examples(dr.INDEX)) > had and not undone, (res, undone))
 check("a test showed that he knows more than guessing", experts._of(dr.INDEX).get("proven") and not experts.still_learning(dr.INDEX))
 experts._change(dr.INDEX, proven=None)
 HOW["old"] = lambda tests: odds_of(tests, .25)

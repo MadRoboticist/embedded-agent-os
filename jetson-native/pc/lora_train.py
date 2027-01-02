@@ -466,6 +466,164 @@ def see(pack, folder, device):
         raise ValueError("too few of the pictures arrived")
 
 
+
+
+def train_drive_head(device, spec, folder):
+    """Train the continuous (10 x 5) driving & arm MLP head on pooled picture embeddings + 16-dim context.
+    Writes drive_head.npz into folder (no pickle, identical schema to jetson-native/drive_head.py)."""
+    if not spec or not spec.get("samples"):
+        return None
+    emb_dim = int(spec.get("emb_dim") or 0)
+    where = lambda n: os.path.join(folder, "pictures", "%d.emb" % n)
+
+    def load_split(rows):
+        embs, ctxs, targets, kinds = [], [], [], []
+        for s in rows:
+            mats = []
+            for n in s.get("pictures") or ():
+                p = where(n)
+                if not os.path.isfile(p):
+                    continue
+                arr = np.fromfile(p, "<f4")
+                if arr.size == 0 or (emb_dim and arr.size % emb_dim != 0):
+                    continue
+                d = emb_dim or arr.size
+                mat = arr.reshape(-1, d)
+                if np.isfinite(mat).all():
+                    mats.append(mat.mean(axis=0))
+            if not mats:
+                continue
+            embs.append(np.mean(mats, axis=0).astype(np.float32))
+            ctxs.append(np.asarray(s["ctx"], dtype=np.float32))
+            targets.append(np.asarray(s["target"], dtype=np.float32))
+            kinds.append(str(s.get("kind") or "drive"))
+        if not embs:
+            return None
+        return np.stack(embs), np.stack(ctxs), np.stack(targets), kinds
+
+    tr = load_split(spec["samples"])
+    if tr is None or len(tr[0]) < 4:
+        return {"ok": False, "error": "too few drive head samples with embeddings"}
+    wa = load_split(spec.get("watch") or [])
+    tr_e, tr_c, tr_t, tr_k = tr
+    emb_dim = int(tr_e.shape[1])
+    ctx_dim = int(tr_c.shape[1])
+    steps, channels = int(tr_t.shape[1]), int(tr_t.shape[2])
+    in_dim, out_dim = emb_dim + ctx_dim, steps * channels
+
+    x_raw = np.concatenate([tr_e, tr_c], axis=1)
+    x_mean = x_raw.mean(axis=0).astype(np.float32)
+    x_std = np.maximum(x_raw.std(axis=0), 1e-3).astype(np.float32)
+    x_tr = torch.tensor((x_raw - x_mean) / x_std, dtype=torch.float32, device=device)
+    y_tr = torch.tensor(tr_t, dtype=torch.float32, device=device)
+
+    def make_weights(kinds):
+        n = len(kinds)
+        cw = np.zeros((n, 1, channels), dtype=np.float32)
+        cw[:, :, 0] = 1.0
+        cw[:, :, 1] = 1.0
+        counts = {}
+        for i, k in enumerate(kinds):
+            counts[k] = counts.get(k, 0) + 1
+            if k in ("drive", "drive_arm"):
+                cw[i, 0, 2] = 0.5
+            if k in ("arm", "drive_arm"):
+                cw[i, 0, 3] = 1.0
+                cw[i, 0, 4] = 1.0
+            else:
+                cw[i, 0, 3] = 0.5
+                cw[i, 0, 4] = 0.5
+        mean_c = float(n) / float(max(1, len(counts)))
+        sw = np.array([min(4.0, mean_c / float(counts[k])) for k in kinds], dtype=np.float32)
+        sw = (sw / max(float(sw.mean()), 1e-6)).reshape(n, 1, 1)
+        return torch.tensor(sw * cw, dtype=torch.float32, device=device)
+
+    w_tr = make_weights(tr_k)
+    if wa is not None:
+        wa_raw = np.concatenate([wa[0], wa[1]], axis=1)
+        x_wa = torch.tensor((wa_raw - x_mean) / x_std, dtype=torch.float32, device=device)
+        y_wa = torch.tensor(wa[2], dtype=torch.float32, device=device)
+        w_wa = make_weights(wa[3])
+    else:
+        x_wa = y_wa = w_wa = None
+
+    torch.manual_seed(7)
+    fc1 = torch.nn.Linear(in_dim, 128).to(device)
+    fc2 = torch.nn.Linear(128, 64).to(device)
+    fc3 = torch.nn.Linear(64, out_dim).to(device)
+    params = list(fc1.parameters()) + list(fc2.parameters()) + list(fc3.parameters())
+    opt = torch.optim.AdamW(params, lr=3e-3, weight_decay=1e-4)
+
+    def forward(x_in):
+        h = F.relu(fc1(x_in))
+        h = F.relu(fc2(h))
+        raw = fc3(h).view(-1, steps, channels)
+        s0 = torch.tanh(raw[:, :, 0:2])
+        s2 = torch.sigmoid(raw[:, :, 2:3])
+        s3 = torch.tanh(raw[:, :, 3:5])
+        return torch.cat([s0, s2, s3], dim=2)
+
+    def head_loss(pred, target, weight):
+        main = (weight * F.smooth_l1_loss(pred, target, beta=0.10, reduction="none")).mean()
+        dp = pred[:, 1:, :] - pred[:, :-1, :]
+        dt = target[:, 1:, :] - target[:, :-1, :]
+        smooth = (weight * F.smooth_l1_loss(dp, dt, beta=0.10, reduction="none")).mean()
+        jerk = ((pred[:, 2:, :] - 2.0 * pred[:, 1:-1, :] + pred[:, :-2, :]) ** 2).mean() if steps >= 3 else 0.0
+        return main + 0.25 * smooth + 0.02 * jerk
+
+    best_loss, best_state, loss_start, loss_end = float("inf"), None, None, None
+    for ep in range(1, 161):
+        opt.zero_grad()
+        x_in = x_tr
+        if emb_dim > 0 and x_tr.shape[0] >= 4:
+            drop = torch.rand(x_tr.shape[0], device=device) < 0.10
+            if drop.any():
+                x_in = x_tr.clone()
+                x_in[drop, :emb_dim] = 0.0
+        pred = forward(x_in)
+        loss = head_loss(pred, y_tr, w_tr)
+        loss.backward()
+        opt.step()
+        lv = float(loss.detach().cpu())
+        if loss_start is None:
+            loss_start = lv
+        loss_end = lv
+        if ep == 1 or ep == 160 or ep % 10 == 0:
+            with torch.no_grad():
+                score = float(head_loss(forward(x_wa), y_wa, w_wa).cpu()) if x_wa is not None else lv
+            if score < best_loss:
+                best_loss = score
+                best_state = [p.detach().cpu().numpy().copy() for p in params]
+
+    chosen = best_state or [p.detach().cpu().numpy().copy() for p in params]
+    # PyTorch Linear weights are (out, in); numpy drive_head expects (in, out)
+    payload = {
+        "x_mean": x_mean,
+        "x_std": x_std,
+        "w1": chosen[0].T.astype(np.float32),
+        "b1": chosen[1].astype(np.float32),
+        "w2": chosen[2].T.astype(np.float32),
+        "b2": chosen[3].astype(np.float32),
+        "w3": chosen[4].T.astype(np.float32),
+        "b3": chosen[5].astype(np.float32),
+        "meta": np.array(json.dumps({
+            "version": 1,
+            "emb_dim": emb_dim,
+            "ctx_dim": ctx_dim,
+            "steps": steps,
+            "channels": channels,
+            "trained_at": time.time(),
+            "source": "pc-" + str(device),
+            "lessons": int(tr_e.shape[0]),
+        }, sort_keys=True)),
+    }
+    out_path = os.path.join(folder, "drive_head.npz")
+    with open(out_path + ".tmp", "wb") as f:
+        np.savez(f, **payload)
+    os.replace(out_path + ".tmp", out_path)
+    return {"ok": True, "loss_start": round(loss_start, 5), "loss_end": round(loss_end, 5), "watch_loss": round(best_loss, 5), "lessons": int(tr_e.shape[0])}
+
+
 def train(pack, path, folder):
     """On the graphics card if there is one that computes right, else on the processor."""
     names = dict((rows, pack[rows]) for rows in ("samples", "watch"))
@@ -479,7 +637,10 @@ def train(pack, path, folder):
             see(pack, folder, "cuda")
             torch.cuda.empty_cache()
             if agrees(pack, path):
-                return train_on("cuda", pack, path, folder)
+                res = train_on("cuda", pack, path, folder)
+                if res.get("ok") and pack.get("drive_head"):
+                    res["drive_head"] = train_drive_head("cuda", pack["drive_head"], folder)
+                return res
             why = "its numbers differ from those of the processor"
         except (Wrong, Strange, RuntimeError) as e:          # out of memory, for example because of a game
             why = str(e).splitlines()[0][:200]
@@ -487,11 +648,16 @@ def train(pack, path, folder):
         pack.update(names)
         see(pack, folder, "cpu")
         res = train_on("cpu", pack, path, folder)
+        if res.get("ok") and pack.get("drive_head"):
+            res["drive_head"] = train_drive_head("cpu", pack["drive_head"], folder)
         res["device"] = "cpu, because the graphics card could not be used: " + why
         return res
     tell(phase="preparing", done=0.0)
     see(pack, folder, "cpu")
-    return train_on("cpu", pack, path, folder)
+    res = train_on("cpu", pack, path, folder)
+    if res.get("ok") and pack.get("drive_head"):
+        res["drive_head"] = train_drive_head("cpu", pack["drive_head"], folder)
+    return res
 
 
 def one_pass(learn, rnd):

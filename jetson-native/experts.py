@@ -102,6 +102,28 @@ def tested(index_id, grade):
         _change(index_id, proven=int(time.time()) if grade["knows"] else 0)
 
 
+# What a test says when it could not judge the new weights at all. Never kept on top of the old ones.
+NOT_JUDGED = ("no usable answers", "too few", "can't tell which", "did not take them", "stopped", "too narrow")
+
+
+def against_test(index_id, bad):
+    """The same rule as in his own training (lora_trainer.run_training): while a skill is still learning, new weights are kept
+    even if their test spoke against them. Not the router, and never weights that are broken, gave no usable answers, or whose test
+    was stopped or could not judge them. Returns "" or why the test spoke against them."""
+    import judge
+    if not bad or index_id == "router" or bad == "stopped" or isinstance(bad, judge.Broken):
+        return ""
+    if any(w in str(bad) for w in NOT_JUDGED) or not still_learning(index_id):
+        return ""
+    return str(bad)
+
+
+def kept_learning(index_id, against):
+    """The "learning" of a result that was kept although its test spoke against it, for said_learning()."""
+    done, want = hours(index_id)
+    return {"why": against, "hours": done, "of": want}
+
+
 def set_hours(data):
     index_id = (weight_index.get_index(data.get("id")) or {}).get("id") if data.get("id") != "router" else "router"
     try:

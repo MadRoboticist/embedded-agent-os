@@ -299,37 +299,77 @@ def _binary_supports_daemon(binary):
 
 
 def _leave_when_idle(proc):
-    """Keeps the daemon warm when IDLE_S <= 0; exits on idle only if IDLE_S > 0, or on low RAM when paused."""
+    """Watches the running detector: its memory, and whether free memory has been critically low long enough to let it go."""
     while proc.poll() is None:
-        idle_s = float(IDLE_S or 0.0)
-        time.sleep(min(5.0, idle_s) if idle_s > 0.0 else 5.0)
-        with _LOCK:
-            if _DAEMON_PROC[0] is not proc:
-                return
-            if idle_s > 0.0 and time.monotonic() - _LAST_USE[0] > idle_s and not needed():
-                _stop_daemon_locked()
-                return
-            if _DAEMON_PAUSED[0] and not needed() and not ram_ok_for_trt():
-                _stop_daemon_locked()
-                return
+        time.sleep(2.0)
+        if _DAEMON_PROC[0] is not proc:
+            return
+        try:
+            sample_memory(proc)
+            check_low_ram(proc)
+        except Exception as e:
+            print("[detector] watch: %r" % e)
+
+
+def _low_priority_prefix():
+    """nice 19, and the idle I/O class (best effort, lowest, where idle isn't allowed): loading it reads CUDA and the engine from the disk."""
+    pre = []
+    nice = _which("nice")
+    if nice:
+        pre += [nice, "-n", "19"]
+    return pre                      # the I/O priority is set on the process right after it starts, see lower_priority()
+
+
+def _which(name):
+    for d in ("/usr/bin", "/bin", "/usr/local/bin"):
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def lower_priority(pid):
+    """For a detector that is already running: nice 19 and idle I/O, as far as the system lets him."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, int(pid), 19)
+    except (OSError, AttributeError, ValueError):
+        pass
+    ionice = _which("ionice")
+    if ionice:
+        for cls in ("3", "2"):
+            try:
+                args = [ionice, "-c", cls] + (["-n", "7"] if cls == "2" else []) + ["-p", str(int(pid))]
+                if subprocess.call(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3) == 0:
+                    break
+            except Exception:
+                pass
+
+
+_STARTING = [False]             # a background start is under way
+_START_FAILED_AT = [0.0]
+START_RETRY_S = 60.0            # after a start that failed, before he tries again
 
 
 def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start_timeout=15.0):
-    if not daemon_enabled() or _DAEMON_PAUSED[0] or not _DAEMON_SUPPORTED[0]:
+    """Only the background start calls this. It waits for the detector to be ready, holding the lock meanwhile."""
+    if not daemon_enabled() or not _DAEMON_SUPPORTED[0]:
         return None
     if not _binary_supports_daemon(binary):
         return None
     proc = _DAEMON_PROC[0]
     if proc is not None and proc.poll() is None and _DAEMON_BINARY[0] == binary and _DAEMON_ENGINE[0] == engine:
         return proc
+    if person_driving():
+        return None                     # loading it takes about 10 s and most of the free memory, while he is driven
     _stop_daemon_locked()
-    cmd = [binary, "--engine", engine, "--daemon",
+    cmd = _low_priority_prefix() + [binary, "--engine", engine, "--daemon",
            "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
            "--max-det", str(int(max_det))]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         return None
+    lower_priority(proc.pid)
     _empty_stderr(proc)
     began = time.monotonic()
     line, timed_out = _read_line_timeout(proc, start_timeout)
@@ -358,6 +398,9 @@ def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start
         _DAEMON_BINARY[0] = binary
         _DAEMON_ENGINE[0] = engine
         _LAST_USE[0] = time.monotonic()
+        _READY_AT[0] = time.monotonic()
+        _START_FAILED_AT[0] = 0.0
+        lower_priority(proc.pid)
         t = threading.Thread(target=_leave_when_idle, args=(proc,), name="detector-idle")
         t.daemon = True
         t.start()
@@ -370,15 +413,84 @@ def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start
     return None
 
 
-def start_daemon(timeout=15.0):
-    """Explicitly start the persistent tx1-detect daemon if available."""
+def start_daemon(timeout=None):
+    """Start the persistent tx1-detect daemon and wait for it. Only the background start and tests call this: it waits."""
     binary = find_binary()
     engine = find_engine()
-    if not binary or not engine or not ram_ok_for_trt():
+    if not binary or not engine or not ram_ok_for_trt() or person_driving():
         return False
     with _LOCK:
-        _DAEMON_PAUSED[0] = False
-        return _ensure_daemon_locked(binary, engine, start_timeout=timeout) is not None
+        return _ensure_daemon_locked(binary, engine, start_timeout=timeout or START_S) is not None
+
+
+def may_start(now=None):
+    """Whether the background may start the detector now: installed, not running or starting, not while a person drives,
+    enough free memory, and not right after a start that failed."""
+    if running() or _STARTING[0] or not available() or not daemon_enabled():
+        return False
+    if person_driving() or rest.asleep():
+        return False
+    if not ram_ok_for_trt():
+        return False
+    now = time.monotonic() if now is None else now
+    if _START_FAILED_AT[0] and now - _START_FAILED_AT[0] < START_RETRY_S:
+        return False
+    if _KILLED_LOW[0] and not ram_recovered():
+        return False
+    return True
+
+
+def _background_start():
+    try:
+        _STARTING[0] = True
+        began = time.monotonic()
+        ok = start_daemon()
+        if not ok and not person_driving():
+            _START_FAILED_AT[0] = time.monotonic()
+        if ok:
+            _KILLED_LOW[0] = False
+            print("[detector] started in the background at low priority, ready after %.1f s" % (time.monotonic() - began))
+    except Exception as e:
+        print("[detector] background start: %r" % e)
+        _START_FAILED_AT[0] = time.monotonic()
+    finally:
+        _STARTING[0] = False
+
+
+def begin():
+    """Start it in the background, if it may run and doesn't yet. Nobody waits for it."""
+    if not may_start():
+        return False
+    _STARTING[0] = True
+    t = threading.Thread(target=_background_start, name="detector-start")
+    t.daemon = True
+    t.start()
+    return True
+
+
+_KEEPER = [None]
+KEEP_EVERY_S = 3.0
+
+
+def _keep():
+    while True:
+        try:
+            if not running():
+                begin()
+        except Exception as e:
+            print("[detector] keeper: %r" % e)
+        time.sleep(KEEP_EVERY_S)
+
+
+def keep_resident():
+    """Once, at start: a thread that starts the detector in the background when it may, and starts it again later if it was let go."""
+    if _KEEPER[0] is not None and _KEEPER[0].is_alive():
+        return _KEEPER[0]
+    t = threading.Thread(target=_keep, name="detector-keeper")
+    t.daemon = True
+    _KEEPER[0] = t
+    t.start()
+    return t
 
 
 def stop_daemon():
@@ -388,13 +500,14 @@ def stop_daemon():
 
 
 def pause_daemon():
-    """Hard pause and stop the daemon (frees GPU/CUDA RAM, e.g. for low memory or sleep). Not while needed()."""
-    with _LOCK:
-        if needed():                    # asked again here: starting it may have held the lock for long
-            return
-        _DAEMON_PAUSED[0] = True
-        _RATE_HZ[0] = 0.0
-        _stop_daemon_locked()
+    """Pause the detector without stopping it: it gets no pictures, and keeps its memory, so it never has to load again.
+    Only critically low free memory lets it go, see check_low_ram(). Not while needed()."""
+    if needed():
+        return
+    _DAEMON_PAUSED[0] = True
+    _RATE_HZ[0] = 0.0
+    if not _TRT_PAUSE_REASON[0]:
+        _TRT_PAUSE_REASON[0] = "paused"
 
 
 def soft_pause_daemon(reason="throttled"):
@@ -408,15 +521,9 @@ def soft_pause_daemon(reason="throttled"):
 
 
 def stop_for_low_ram(reason="low_memory"):
-    """Explicit shutdown path when free RAM is below the safety floor."""
-    with _LOCK:
-        if needed():
-            return False
-        _DAEMON_PAUSED[0] = True
-        _RATE_HZ[0] = 0.0
-        _TRT_PAUSE_REASON[0] = str(reason or "low_memory")
-        _stop_daemon_locked()
-        return True
+    """Asked when free memory is low (the scheduler, below 320 MB). It only lets the detector go when free memory is
+    critically low (below AGENT_DETECTOR_KILL_FREE_MB, 250) and has been for AGENT_DETECTOR_KILL_S seconds (8), and nobody uses it."""
+    return check_low_ram(reason=reason)
 
 
 def set_rate(hz):
@@ -441,6 +548,16 @@ def get_rate():
     return _RATE_HZ[0]
 
 
+def clear_scheduler_rate():
+    """Back to fixed scheduling: forget the rate the adaptive scheduler chose. Never waits for the detector."""
+    if _DAEMON_PAUSED[0] and _TRT_PAUSE_REASON[0] != "throttled":
+        return
+    _RATE_HZ[0] = None
+    if _DAEMON_PAUSED[0]:
+        _DAEMON_PAUSED[0] = False
+        _TRT_PAUSE_REASON[0] = ""
+
+
 _NEEDED_UNTIL = [0.0]
 START_S = 40.0                  # the first start after a while: CUDA and the engine come from the disk
 
@@ -460,15 +577,6 @@ def needed():
 def running():
     proc = _DAEMON_PROC[0]
     return proc is not None and proc.poll() is None
-
-
-def begin():
-    """Start it in the background, if it may run and doesn't yet. Nobody waits for it."""
-    if running() or _DAEMON_PAUSED[0] or _LOCK.locked() or not available():
-        return
-    t = threading.Thread(target=start_daemon, name="detector-start")
-    t.daemon = True
-    t.start()
 
 
 def too_old():
@@ -505,18 +613,37 @@ def rebuild():
     return "my object detector is an old build, and building it again didn't work: %s" % last
 
 
+NOT_READY = "The detector is still starting"
+
+
+def not_ready(why=None):
+    why = why or NOT_READY
+    return {"ok": False, "ready": False, "why": why, "error": why, "detections": [], "available": True, "daemon": running()}
+
+
+def ready():
+    return running()
+
+
 def look_moving(jpeg, timeout=5.0):
-    """(detections, "") or (None, why not), for a robot that waits for the answer before he moves on."""
-    if not running():                   # when it runs it already has its memory
+    """(detections, "") or (None, why not), for a robot that waits for the answer before he moves on.
+    Never waits for the detector to start: if it isn't up yet, it says so at once."""
+    if not running():
+        begin()
+        if not available():
+            return None, "it isn't installed"
         free = mem_available_mb()
-        if not ram_ok_for_trt(free):
-            return None, "it needs %d MB of free memory to start, and only %d are free" % (trt_min_free_mb(), free)
-    need(START_S + FIRST_S + 10)
-    resume_daemon()
-    res = detect_jpeg(jpeg, timeout=timeout, start_timeout=START_S)
+        if not ram_ok_for_trt(free) and not person_driving():
+            return None, "The detector is still starting: it needs %d MB of free memory to start, and only %d are free" % (trt_min_free_mb(), free)
+        return None, NOT_READY
+    need(timeout + 10)
+    resume_daemon()                     # paused for motion, but here motion needs it
+    res = detect_jpeg(jpeg, timeout=timeout, force=True)
+    need(10)
+    if res.get("ready") is False:
+        return None, str(res.get("why") or NOT_READY)
     if not res.get("ok"):
         print("[detector] %s" % res.get("error"))
-    need(10)
     return (res["detections"], "") if res.get("ok") else (None, str(res.get("error") or "it gave no answer"))
 
 
@@ -543,8 +670,33 @@ def reset_daemon_support():
         _DAEMON_HELP_CACHE.clear()
 
 
+_DAEMON_STATUS = [None]
+DRIVING = [lambda: False]          # robot_service: a person is driving him, or the driving controls are open
+
+
+def person_driving():
+    try:
+        return bool(DRIVING[0]())
+    except Exception:
+        return False
+
+
 def daemon_status():
-    with _LOCK:
+    """Never waits for the detector lock: starting the detector holds it for many seconds."""
+    if not _LOCK.acquire(False):
+        got = _DAEMON_STATUS[0]
+        if got is not None:
+            return dict(got)
+        return {"running": False, "supported": False, "enabled": daemon_enabled(), "paused": bool(_DAEMON_PAUSED[0]),
+                "mode": "starting", "frames": int(_DAEMON_FRAMES[0]), "last_ms": _DAEMON_LAST_MS[0],
+                "rate_hz": _RATE_HZ[0], "warm": False}
+    try:
+        return _daemon_status_locked()
+    finally:
+        _LOCK.release()
+
+
+def _daemon_status_locked():
         proc = _DAEMON_PROC[0]
         running = bool(proc is not None and proc.poll() is None)
         avail = bool(find_binary() and find_engine())
@@ -558,7 +710,7 @@ def daemon_status():
             mode = "daemon_idle"
         else:
             mode = "oneshot"
-        return {
+        got = {
             "running": running,
             "supported": bool(_DAEMON_SUPPORTED[0]),
             "enabled": daemon_enabled(),
@@ -569,6 +721,9 @@ def daemon_status():
             "rate_hz": _RATE_HZ[0],
             "warm": bool(running and _DAEMON_PAUSED[0]),
         }
+        got.update(resident_status())
+        _DAEMON_STATUS[0] = got
+        return got
 
 
 def _detect_via_daemon_locked(proc, tmp_path, conf, iou, max_det, timeout):
@@ -605,9 +760,9 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
         return _fail("no camera frame")
     binary = find_binary()
     engine = find_engine()
-    if not binary:
+    if not binary or not os.path.isfile(binary):
         return _fail("tx1-detect is not built yet (%s)" % SETUP_HINT, available=False)
-    if not engine:
+    if not engine or not os.path.isfile(engine):
         return _fail("yolov5n.engine is not built yet (%s)" % SETUP_HINT, available=False)
     if not force and not needed():
         rate = _RATE_HZ[0]
@@ -619,100 +774,61 @@ def detect_jpeg(jpeg_bytes, conf=0.25, iou=0.45, max_det=20, timeout=15.0, apply
             if time.monotonic() - _LAST_DETECT_TS[0] < (1.0 / rate):
                 return {"ok": False, "throttled": True, "error": "rate limited",
                         "detections": [], "available": True, "daemon": running()}
-    with _LOCK:
-        tmp_path = None
-        proc = None
-        t0 = time.time()
-        try:
-            fd, tmp_path = tempfile.mkstemp(prefix="tx1_detect_", suffix=".jpg")
-            with os.fdopen(fd, "wb") as f:
-                f.write(jpeg_bytes)
-            data = None
-            used_daemon = False
-            if daemon_enabled() and not _DAEMON_PAUSED[0] and _DAEMON_SUPPORTED[0]:
-                before = _DAEMON_PROC[0]
-                dproc = _ensure_daemon_locked(binary, engine, conf=conf, iou=iou, max_det=max_det,
-                                              start_timeout=start_timeout or min(15.0, float(timeout)))
-                if dproc is not None:
-                    wait = max(float(timeout), FIRST_S) if start_timeout and dproc is not before else float(timeout)
-                    data = _detect_via_daemon_locked(dproc, tmp_path, conf, iou, max_det, wait)
-                    if data is not None:
-                        used_daemon = True
-                    elif start_timeout:         # starting another one for this picture alone would take even longer
-                        dproc.reader.join(0.5)
-                        said = dproc.said.decode("utf-8", "replace").strip().splitlines()
-                        return _fail("it gave no answer within %d seconds%s" % (wait, ". It said: " + said[-1][:160] if said else ""))
-                elif start_timeout and _DAEMON_SUPPORTED[0] and _binary_supports_daemon(binary):
-                    return _fail("it didn't start within %d seconds, or ended while starting" % start_timeout)
-            if data is None:
-                cmd = [binary, "--engine", engine, "--image", tmp_path,
-                       "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
-                       "--max-det", str(int(max_det))]
-                try:
-                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                except OSError as e:
-                    return _fail("could not start tx1-detect: %s" % e)
-                try:
-                    out, err = proc.communicate(timeout=max(float(timeout), start_timeout or 0))      # it has to start first
-                except TypeError:
-                    # Python < 3.3 has no timeout argument; not expected on the TX1.
-                    out, err = proc.communicate()
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                    try:
-                        proc.communicate()
-                    except Exception:
-                        pass
-                    return _fail("tx1-detect timed out after %.0fs" % float(timeout))
-                text = (out or b"").decode("utf-8", "replace").strip()
-                line = ""
-                for ln in reversed(text.splitlines()):
-                    if ln.strip().startswith("{"):
-                        line = ln.strip()
-                        break
-                if not line:
-                    tail = (err or b"").decode("utf-8", "replace").strip().splitlines()
-                    return _fail("tx1-detect returned no JSON (exit %s)%s" % (
-                        proc.returncode, (": " + tail[-1][:160]) if tail else ""))
-                try:
-                    data = json.loads(line)
-                except ValueError:
-                    return _fail("tx1-detect returned malformed JSON")
-                if not isinstance(data, dict):
-                    return _fail("tx1-detect returned malformed JSON")
-                if proc.returncode != 0 or not data.get("ok"):
-                    return _fail(str(data.get("error") or ("tx1-detect exited %s" % proc.returncode)))
-            elif not data.get("ok"):
-                return _fail(str(data.get("error") or "tx1-detect daemon error"))
-            dets = []
-            for d in data.get("detections") or []:
-                c = _clean_detection(d)
-                if c is not None:
-                    dets.append(c)
-            if apply_custom and dets:
-                dets = _apply_custom_classes(jpeg_bytes, dets)
-            dets.sort(key=lambda d: d["conf"], reverse=True)
-            elapsed = data.get("elapsed_ms")
+    # The detector lock is only taken for talking to the running detector, never while it starts.
+    tmp_path = None
+    proc = None
+    t0 = time.time()
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix="tx1_detect_", suffix=".jpg")
+        with os.fdopen(fd, "wb") as f:
+            f.write(jpeg_bytes)
+        data = None
+        used_daemon = False
+        if daemon_enabled() and _DAEMON_SUPPORTED[0] and _binary_supports_daemon(binary):
+            dproc = _DAEMON_PROC[0]
+            if dproc is None or dproc.poll() is not None:
+                begin()             # in the background; this call doesn't wait for it
+                return not_ready()
+            if not _LOCK.acquire(False):
+                return not_ready("The detector is busy with another picture")
             try:
-                elapsed = float(elapsed)
-            except (TypeError, ValueError):
-                elapsed = round((time.time() - t0) * 1000.0, 1)
-            _DAEMON_FRAMES[0] += 1
-            _DAEMON_LAST_MS[0] = round(elapsed, 1)
-            _LAST_DETECT_TS[0] = time.monotonic()
-            return {"ok": True, "detections": dets, "elapsed_ms": elapsed,
-                    "width": data.get("width"), "height": data.get("height"),
-                    "available": True, "daemon": used_daemon}
-        finally:
-            _LAST_USE[0] = time.monotonic()
-            if tmp_path:
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
+                data = _detect_via_daemon_locked(dproc, tmp_path, conf, iou, max_det, float(timeout))
+            finally:
+                _LOCK.release()
+            if data is None:
+                return _fail("it gave no answer within %d seconds" % float(timeout))
+            used_daemon = True
+        if data is None:
+            # an old build that can only start anew for each picture: never while somebody waits on him
+            return not_ready("My object detector is an old build that has to start for each picture")
+        elif not data.get("ok"):
+            return _fail(str(data.get("error") or "tx1-detect daemon error"))
+        dets = []
+        for d in data.get("detections") or []:
+            c = _clean_detection(d)
+            if c is not None:
+                dets.append(c)
+        if apply_custom and dets:
+            dets = _apply_custom_classes(jpeg_bytes, dets)
+        dets.sort(key=lambda d: d["conf"], reverse=True)
+        elapsed = data.get("elapsed_ms")
+        try:
+            elapsed = float(elapsed)
+        except (TypeError, ValueError):
+            elapsed = round((time.time() - t0) * 1000.0, 1)
+        _DAEMON_FRAMES[0] += 1
+        _DAEMON_LAST_MS[0] = round(elapsed, 1)
+        _LAST_DETECT_TS[0] = time.monotonic()
+        return {"ok": True, "detections": dets, "elapsed_ms": elapsed,
+                "width": data.get("width"), "height": data.get("height"),
+                "available": True, "daemon": used_daemon}
+    finally:
+        _LAST_USE[0] = time.monotonic()
+        if tmp_path:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 CUSTOM_COLOR = "#f59e0b"
@@ -1106,14 +1222,13 @@ def trt_should_pause(training, now=None, mem_mb=None):
 
 
 def apply_trt_policy(training, now=None, mem_mb=None, start=False):
-    """Throttle or stop/resume the TRT daemon according to the active/idle policy.
-    Low RAM and sleep perform a real shutdown; motion and idle training warm-pause (rate=0) so the daemon never cold-starts."""
+    """Pause or resume the detector according to the active/idle policy. Pausing never stops it: it keeps its memory.
+    Only check_low_ram() lets it go, when free memory is critically low for several seconds and nobody uses it."""
     pause, reason = trt_should_pause(training, now=now, mem_mb=mem_mb)
     if pause:
-        if reason in ("low_memory", "asleep") or (mem_mb is not None and not ram_ok_for_trt(mem_mb)):
-            stop_for_low_ram(reason)
-        else:
-            soft_pause_daemon(reason)
+        soft_pause_daemon(reason)
+        if reason == "low_memory" or (mem_mb is not None and not ram_ok_for_trt(mem_mb)):
+            check_low_ram(reason="low_memory")
     else:
         was_paused = bool(_DAEMON_PAUSED[0])
         resume_daemon()
@@ -1129,8 +1244,12 @@ def apply_trt_policy(training, now=None, mem_mb=None, start=False):
 
 
 def trt_pause_reason():
-    with _LOCK:
+    if not _LOCK.acquire(False):
+        return _TRT_PAUSE_REASON[0] or ""
+    try:
         paused = bool(_DAEMON_PAUSED[0])
+    finally:
+        _LOCK.release()
     if not paused:
         return ""
     return _TRT_PAUSE_REASON[0] or "paused"
@@ -1152,3 +1271,162 @@ def policy_status(now=None):
 def available_ram_mb():
     """Free RAM in MB (MemAvailable, fallback MemFree + Buffers + Cached)."""
     return mem_available_mb()
+
+
+# ------------------------------------------------------------------ kept in memory: low memory, and how much it uses
+
+_READY_AT = [0.0]
+_KILLED_LOW = [False]
+_LOW_SINCE = [0.0]
+_LAST_USED_AT = [0.0]
+_MEM = {"samples": 0, "sum": 0.0, "max": None, "last": None, "logged": 0.0}
+
+
+def kill_free_mb():
+    return max(0.0, _env_num("AGENT_DETECTOR_KILL_FREE_MB", 250))
+
+
+def kill_after_s():
+    return max(0.0, _env_num("AGENT_DETECTOR_KILL_S", 8))
+
+
+def ram_recovered():
+    """After it was let go for low memory, it starts again only once free memory is comfortably back."""
+    free = mem_available_mb()
+    return free is None or free >= max(trt_min_free_mb(), kill_free_mb() + 200.0)
+
+
+def in_use():
+    """Somebody is using the detector: looking while moving, or a picture within the last few seconds."""
+    return needed() or (time.monotonic() - _LAST_DETECT_TS[0] < 5.0 and _LAST_DETECT_TS[0] > 0)
+
+
+def check_low_ram(proc=None, reason="low_memory", now=None):
+    """Let the detector go only if free memory has been below the critical level for several seconds, and nobody uses it.
+    Returns whether it was stopped."""
+    now = time.monotonic() if now is None else now
+    free = mem_available_mb()
+    if free is None or free >= kill_free_mb():
+        _LOW_SINCE[0] = 0.0
+        return False
+    if not _LOW_SINCE[0]:
+        _LOW_SINCE[0] = now
+        return False
+    if now - _LOW_SINCE[0] < kill_after_s():
+        return False
+    if not running() or in_use():
+        return False
+    if not _LOCK.acquire(False):
+        return False
+    try:
+        if not running() or in_use():
+            return False
+        _stop_daemon_locked()
+    finally:
+        _LOCK.release()
+    _KILLED_LOW[0] = True
+    _LOW_SINCE[0] = 0.0
+    print("[detector] let go: only %d MB free for %.0f s, and nothing was using it" % (free, kill_after_s()))
+    return True
+
+
+def _proc_status_kb(pid, key):
+    try:
+        with open("/proc/%d/status" % int(pid)) as f:
+            for line in f:
+                if line.startswith(key + ":"):
+                    return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _nvmap_mb(pid):
+    """GPU memory the kernel gave this process, from the nvmap debug listing. None if it can't be read."""
+    for path in ("/sys/kernel/debug/nvmap/iovmm/clients", "/sys/kernel/debug/nvmap/iovmm/allocations"):
+        try:
+            with open(path) as f:
+                text = f.read()
+        except (OSError, IOError):
+            continue
+        total, found = 0.0, False
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[-2] == str(int(pid)):
+                size = parts[-1]
+                try:
+                    mult = 1.0 / 1024.0 if size.upper().endswith("K") else 1.0 if size.upper().endswith("M") else 1.0 / (1024.0 * 1024.0)
+                    total += float(size.rstrip("KkMm")) * mult
+                    found = True
+                except ValueError:
+                    pass
+        if found:
+            return round(total, 1), path
+    return None, None
+
+
+def memory_now(pid):
+    """What the detector holds: its own RAM (RssAnon + RssShmem + swap, as performance.log counts it), and GPU memory if nvmap tells."""
+    vals = {}
+    for key in ("RssAnon", "RssShmem", "VmSwap", "VmRSS"):
+        vals[key] = _proc_status_kb(pid, key)
+    if vals["RssAnon"] is None and vals["VmRSS"] is None:
+        return None
+    own = sum(v for k, v in vals.items() if k != "VmRSS" and v is not None) / 1024.0
+    if not own and vals["VmRSS"] is not None:
+        own = vals["VmRSS"] / 1024.0
+    gpu, src = _nvmap_mb(pid)
+    out = {"ram_mb": round(own, 1), "rss_mb": None if vals["VmRSS"] is None else round(vals["VmRSS"] / 1024.0, 1),
+           "swap_mb": None if vals["VmSwap"] is None else round(vals["VmSwap"] / 1024.0, 1),
+           "gpu_mb": gpu, "gpu_from": src}
+    # On the TX1 GPU memory is system memory. If nvmap lists it and it isn't already in the process RAM, add it.
+    out["total_mb"] = round(own + gpu, 1) if gpu is not None and gpu > 0 and (vals["RssShmem"] or 0) == 0 else round(own, 1)
+    return out
+
+
+def sample_memory(proc=None):
+    proc = proc or _DAEMON_PROC[0]
+    if proc is None or proc.poll() is not None:
+        return None
+    if time.monotonic() - _READY_AT[0] < 5.0:
+        return None                     # still settling right after it came up
+    got = memory_now(proc.pid)
+    if not got:
+        return None
+    m = _MEM
+    m["samples"] += 1
+    m["sum"] += got["total_mb"]
+    m["max"] = got["total_mb"] if m["max"] is None else max(m["max"], got["total_mb"])
+    m["last"] = got
+    if time.monotonic() - m["logged"] > 300.0:
+        m["logged"] = time.monotonic()
+        print("[detector] memory: %.0f MB now, average %.0f MB, max %.0f MB over %d samples%s" % (
+            got["total_mb"], m["sum"] / m["samples"], m["max"], m["samples"],
+            "" if got["gpu_mb"] is None else " (RAM %.0f MB, GPU %.0f MB)" % (got["ram_mb"], got["gpu_mb"])))
+    return got
+
+
+def memory_status():
+    m = _MEM
+    last = m["last"] or {}
+    return {
+        "samples": m["samples"],
+        "avg_mb": round(m["sum"] / m["samples"], 1) if m["samples"] else None,
+        "max_mb": m["max"],
+        "now_mb": last.get("total_mb"),
+        "ram_mb": last.get("ram_mb"),
+        "gpu_mb": last.get("gpu_mb"),
+        "gpu_from": last.get("gpu_from"),
+        "swap_mb": last.get("swap_mb"),
+    }
+
+
+def resident_status():
+    return {
+        "ready": running(),
+        "starting": bool(_STARTING[0]),
+        "let_go_for_low_memory": bool(_KILLED_LOW[0]),
+        "kill_below_free_mb": kill_free_mb(),
+        "kill_after_s": kill_after_s(),
+        "memory": memory_status(),
+    }

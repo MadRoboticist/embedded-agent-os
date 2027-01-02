@@ -12,7 +12,13 @@
 # The detector is on-demand only: tx1-detect runs as a short-lived process for
 # one frame and exits, so nothing stays resident in RAM/GPU.
 #
-# Usage: bash jetson-native/setup_detector.sh [--rebuild]
+# Usage: bash jetson-native/setup_detector.sh [--rebuild] [--full] [--input 320|640]
+#   The engine is built "lean" by default: FP16, a 64 MB workspace, and without the
+#   cuDNN, cuBLAS and cuBLASLt tactic sources (TensorRT 7.2 and later), so the detector
+#   doesn't load those libraries. --full builds it as before. If the lean build fails,
+#   it falls back to the old build. --input 320 builds a smaller input (needs the
+#   tx1-detect built from this version, which reads the input size from the engine).
+#   An engine that already exists is kept unless --rebuild is given.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -23,13 +29,24 @@ MODEL="$DET_DIR/yolov5n_op13.onnx"
 ENGINE="$DET_DIR/yolov5n.engine"
 CPP="$HERE/detector/tx1_detect.cpp"
 REBUILD=0
-for a in "$@"; do
-    case "$a" in
+LEAN=1
+INPUT="${AGENT_DETECTOR_INPUT:-640}"
+while [ $# -gt 0 ]; do
+    case "$1" in
         --rebuild) REBUILD=1 ;;
-        -h|--help) echo "Usage: bash jetson-native/setup_detector.sh [--rebuild]"; exit 0 ;;
-        *) echo "Unknown option: $a"; exit 2 ;;
+        --full) LEAN=0 ;;
+        --lean) LEAN=1 ;;
+        --input) shift; INPUT="${1:-640}" ;;
+        --input=*) INPUT="${1#--input=}" ;;
+        -h|--help) echo "Usage: bash jetson-native/setup_detector.sh [--rebuild] [--full] [--input 320|640]"; exit 0 ;;
+        *) echo "Unknown option: $1"; exit 2 ;;
     esac
+    shift
 done
+case "$INPUT" in
+    320|640) ;;
+    *) echo "--input must be 320 or 640"; exit 2 ;;
+esac
 
 export LD_LIBRARY_PATH="/usr/local/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
 export PATH="/usr/local/cuda/bin:$PATH"
@@ -128,34 +145,50 @@ else
     echo "This can take several minutes on a TX1. trtexec output follows live."
     free -h
     build() {
-        local precision="$1"
-        echo "--- trtexec ${precision:-FP32} ---"
+        local precision="$1" lean="$2"
+        local extra=""
+        local workspace=256
+        if [ "$lean" = "1" ]; then
+            extra="--tacticSources=-CUDNN,-CUBLAS,-CUBLAS_LT"
+            workspace=64
+        fi
+        echo "--- trtexec ${precision:-FP32} $extra input ${INPUT}x${INPUT} workspace $workspace ---"
         set +e
+        # shellcheck disable=SC2086
         "$TRTEXEC" \
             --onnx="$MODEL" \
             --saveEngine="$ENGINE.tmp" \
-            --shapes=images:1x3x640x640 \
-            --workspace=256 \
+            --shapes=images:1x3x${INPUT}x${INPUT} \
+            --workspace=$workspace \
+            $extra \
             $precision 2>&1
         local rc=$?
         set -e
         if [ "$rc" -eq 0 ] && [ -s "$ENGINE.tmp" ]; then
             mv "$ENGINE.tmp" "$ENGINE"
-            echo "Engine built (${precision:-FP32}): $ENGINE"
+            echo "lean=$lean input=$INPUT precision=${precision:-FP32} workspace=$workspace tacticSources=${extra:-default}" > "$ENGINE.info"
+            echo "Engine built (${precision:-FP32}, $([ "$lean" = "1" ] && echo lean || echo full)): $ENGINE"
             return 0
         fi
-        echo "trtexec ${precision:-FP32} failed (exit $rc)."
+        echo "trtexec ${precision:-FP32} $extra failed (exit $rc)."
         rm -f "$ENGINE.tmp"
         return 1
     }
-    if build "--fp16"; then
+    if [ "$LEAN" = "1" ] && ! "$TRTEXEC" --help 2>&1 | grep -q -- "--tacticSources"; then
+        echo "This trtexec has no --tacticSources (needs TensorRT 7.2 or later). Building the full engine instead."
+        LEAN=0
+    fi
+    if [ "$LEAN" = "1" ] && build "--fp16" 1; then
         :
-    elif build ""; then
+    elif build "--fp16" 0; then
+        [ "$LEAN" = "1" ] && echo "Lean build failed; the full FP16 engine was built instead."
+    elif build "" 0; then
         echo "FP16 build failed; FP32 engine built instead."
     else
         echo "Engine build failed in both FP16 and FP32."
         exit 1
     fi
+    echo "Measure the detector's memory on the robot: it is not measured here."
     ls -lh "$ENGINE"
 fi
 

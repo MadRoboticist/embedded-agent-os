@@ -517,7 +517,8 @@ else:
         C.act({"do": "train", "id": SEE})
         res = done(SEE)
         check("it trains on pictures, and he tests it", res and res["index"] == SEE and res["state"] == "kept", (res, mine(SEE), open(os.path.join(FOLDER, "trainer.log")).read()[-500:]))
-        check("he made only the rows of the test pictures himself", len(set(HIS)) == sum(1 for t in tests if C._views(t)), (len(HIS), len(tests)))
+        check("he made only the rows of up to three test pictures himself, to compare", 0 < len(set(HIS)) <= 3 and len(set(HIS)) < sum(1 for t in tests if C._views(t)), (len(HIS), len(tests)))
+        check("the other test pictures came back from the PC as rows", all(lora_trainer.whole_picture(e) for t in tests for e, _f in C._views(t)), [C._views(t) for t in tests])
         here = [os.path.join(TMP, "seen", "a%d.emb.bin" % i) for i in range(48)]
         check("and has those of all others from the PC", all(lora_trainer.whole_picture(f) for f in here) and all(np.allclose(np.fromfile(f, "<f4"), eyes.look(f[:-8] + ".jpg").ravel(), atol=1e-4) for f in here))
         p = PACKS[-1]
@@ -528,7 +529,24 @@ else:
         C._write(dict(C._read(), runs=[{"id": "0" * 12, "index": SEE, "state": "packing", "began": 0}]))
         q = dict(was(SEE, "0" * 12, learn), layers=3, lr=3e-3, passes=4)
         files = C._read("pc_pictures_%s.json" % ("0" * 12))["files"]
-        check("the same pictures are not sent as photos again", not any(x["photo"] for x in q["pictures"]))
+        check("pictures that already have rows are sent as photos, and the PC makes the rows", all(x["photo"] for x in q["pictures"] if not x["both"]) and sum(x["both"] for x in q["pictures"]) <= 3, q["pictures"])
+        # No PC that turns photos into rows: he sends his rows, and makes those of the test himself, as before
+        keep_sees = C._pc_sees
+        C._pc_sees = lambda: False
+        del HIS[:]
+        C._write(dict(C._read(), runs=[{"id": "1" * 12, "index": SEE, "state": "packing", "began": 0}]))
+        old_q = was(SEE, "1" * 12, learn)
+        C._write(dict(C._read(), runs=[]))
+        check("with no such PC, pictures that have rows are sent as rows", not any(x["photo"] for x in old_q["pictures"]), old_q["pictures"])
+        C._pc_sees = keep_sees
+        # The rows of the test are made before his test at home, if the PC did not send them back
+        gone = [e for t in tests for e, _f in C._views(t)]
+        for e in gone:
+            if os.path.exists(e):
+                os.remove(e)
+        del HIS[:]
+        C.fill_pictures(tests)
+        check("rows of the test that are missing are made before his test", gone and all(lora_trainer.whole_picture(e) for e in gone) and len(HIS) == len(gone), (len(HIS), len(gone)))
         C._write(dict(C._read(), runs=[]))
         for n, (e, _f) in enumerate(files):
             shutil.copy(e, os.path.join(TMP, "w", "work", "q", "pictures", "%d.emb" % n))

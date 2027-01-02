@@ -47,6 +47,7 @@ import planner
 import robot_service
 import sensor_topics
 import simulator
+import smooth
 import solid
 import stitch
 
@@ -199,6 +200,8 @@ class DriveTo(object):
         self._chart, self._chart_at = [], 0.0   # what his map says that stands somewhere, see _charted()
         self.outcome = ""           # of the last drive: "done", "failed": he found no way, "stopped": by somebody
         self._planning = threading.Lock()   # one look for a way at a time, see plan()
+        self.job = None             # the planner.Job of the look for a way from the page that is going on, see later()
+        self._cancel_early = False  # cancelled before that look began looking
         self._look_no = 0              # which look for a way is the newest: an older one that ends later is thrown away
         self.failed = False         # the last look for a way, asked from the page, found none: the page shows why on the map
 
@@ -298,7 +301,9 @@ class DriveTo(object):
         half = max(t["w"], t["l"]) / 2
         return half < 0.15 and abs(r) < side + half and -back - half < f < front + half
 
-    def _find(self, goal, wait=True):
+    def _find(self, goal, wait=True, job=None, budget=None):
+        """job: a planner.Job, for a look from the page that goes on beside everything else. budget: seconds for both tries together, else
+        the usual 1.5 s with room to spare and then 10 s."""
         things, pose = self._obstacles(wait)
         target = None
         if goal.get("id") is not None:
@@ -310,8 +315,18 @@ class DriveTo(object):
                 target = dict((k, t[k]) for k in ("x", "y", "w", "l", "turn"))
         place = None if target else (goal["x"], goal["y"])
         # With some room to spare, or the next look would find him too close to what he passes. Without where there is none, like in a door
-        roomy = planner.route([v + SPARE_M for v in simulator.shape()], things, pose, target, place, 1.5)
-        return roomy if "why" not in roomy else planner.route(simulator.shape(), things, pose, target, place)
+        if budget is None:
+            roomy = planner.route([v + SPARE_M for v in simulator.shape()], things, pose, target, place, 1.5, job)
+            return roomy if "why" not in roomy else planner.route(simulator.shape(), things, pose, target, place, planner.MAX_S, job)
+        # A longer look: with room to spare for up to a third of it, then without for the rest of the budget
+        began = time.time()
+        roomy = planner.route([v + SPARE_M for v in simulator.shape()], things, pose, target, place, max(1.5, budget / 3.0), job)
+        if "why" not in roomy or roomy.get("cancelled"):
+            return roomy
+        left = budget - (time.time() - began)
+        if left < 1.0:
+            return roomy
+        return planner.route(simulator.shape(), things, pose, target, place, left, job)
 
     def _why_not(self, goal=None):
         """Why he can't drive there, or None. goal: where to, else the one that he has."""
@@ -352,18 +367,40 @@ class DriveTo(object):
                 name = next(("the " + t["name"] for t in self.world().m["things"] if t["id"] == thing), name)
         if why:
             got = {"why": why}
-        else:
+        job = None
+        if not why:
             try:
-                motion_priority.note_motion()
+                if look is None:
+                    motion_priority.note_motion()       # asked by voice: he is about to be told to go
                 with self._planning:
                     self.free = free
-                    got = self._find(goal)
+                    if look is None:
+                        got = self._find(goal)
+                    else:
+                        # From the page, beside everything else: longer, at a lower priority, and it can be cancelled. It is no motion, so
+                        # training and the other background work are not held back while it looks.
+                        job = planner.Job(beside=True)
+                        with self._lock:
+                            self.job = job
+                            if self._cancel_early or look != self._look_no:
+                                job.stop()
+                        planner.lower_priority(10)
+                        try:
+                            got = self._find(goal, job=job, budget=planner.long_budget())
+                        finally:
+                            pass                    # the thread ends with this look, so it keeps its lower priority
             except Exception as e:      # he always says why there is no way, also when looking went wrong
                 traceback.print_exc()
                 got = {"why": "Something went wrong while I looked for a way (%s)." % (e.__class__.__name__,)}
         with self._lock:
+            if job is not None and self.job is job:
+                self.job = None
             if look is not None and look != self._look_no:
                 return {"ok": False, "error": "Stopped."}
+            if job is not None and got.get("cancelled"):
+                self.state, self.way, self.goal, self.note, self.free, self.failed = "", None, None, "Stopped looking for a way.", False, False
+                self._log("stopped looking for a way to %s" % name, "")
+                return {"ok": False, "error": "Stopped looking for a way."}
             if "why" in got:
                 self.state, self.way, self.goal, self.note, self.free = "", None, None, got["why"], False
                 self.failed = look is not None
@@ -380,9 +417,12 @@ class DriveTo(object):
             look = self._look_no
             if self.state == "going":
                 return "He is on his way. Press Stop first."
+            if self.job is not None:
+                self.job.stop()            # another spot tapped: the look before stops soon, and this one begins
             name = "the spot you tapped" if thing is None else next(("the " + t["name"] for t in self.world().m["things"] if t["id"] == thing), "it") if self.world() is not None else "it"
             self.state, self.way, self.goal, self.free, self.failed = "looking", None, None, False, False
             self.note = "Looking for a way to %s..." % name
+            self._cancel_early = False
         t = threading.Thread(target=self._later, args=(look, x, y, thing), name="look-for-way")
         t.daemon = True
         t.start()
@@ -436,6 +476,11 @@ class DriveTo(object):
         with self._lock:
             if self.state == "looking":
                 self._look_no += 1         # a look for a way that is still going ends in nothing
+                if self.job is not None:
+                    self.job.stop()        # and it stops looking soon, see planner.Job
+                else:
+                    self._cancel_early = True
+                note = "Stopped looking for a way." if note == "Stopped." else note
             self.failed = False
             token, self._token = self._token, None
             if token:
@@ -457,7 +502,22 @@ class DriveTo(object):
                     pose, here = w._pose(), self._here()
                 points = [pose] + [stitch.add(pose, stitch.sub(here, (p[0], p[1], 0.0))) if self.free else p for p in way["points"]]
                 points = [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in points]
-            return {"state": self.state, "note": self.note, "way": points, "name": self.name, "rate": round(self.rate, 1), "failed": self.failed}
+            out = {"state": self.state, "note": self.note, "way": points, "name": self.name, "rate": round(self.rate, 1), "failed": self.failed}
+            job = self.job
+            if self.state == "looking":
+                p = job.show() if job is not None else {"fraction": 0.0, "percent": 0, "places": 0, "seconds": 0.0, "phase": "starting"}
+                p["budget_s"] = planner.long_budget()
+                p["cancelling"] = bool(job is not None and job.cancel.is_set())
+                out["plan"] = p
+            return out
+
+    def cancel_plan(self):
+        """Stop looking for a way, from the page. Returns whether there was a look to stop."""
+        with self._lock:
+            if self.state != "looking":
+                return False
+        self.stop()
+        return True
 
     # ------------------------------------------------------------- driving
 
@@ -537,6 +597,7 @@ class DriveTo(object):
 
     def _run(self, token):
         note, w, watch, over = "Stopped.", self.world(), None, threading.Event()
+        score = smooth.Score()
         try:
             watch = Watch(w.taps() if w.taps is not None else [], self._clock)
             w.moves = lambda: watch.rolls() is True
@@ -544,7 +605,7 @@ class DriveTo(object):
             self.topics.topic("look").clear()
             for f, name in ((watch.run, "drive-watch"), (lambda: self._look(token, over), "drive-look"), (lambda: self._map_too(over), "drive-map")):
                 threading.Thread(target=f, name=name, daemon=True).start()
-            note = self._drive(token, watch)
+            note = self._drive(token, watch, score)
         except Exception as e:
             print("[drive_to] %r" % e)
             note = "Something went wrong, so he stopped: %s" % str(e)[:100]
@@ -557,6 +618,9 @@ class DriveTo(object):
                 mine = self._token == token
             if mine:
                 print("[drive_to] he steered %.1f times a second" % self.rate)
+                words = score.words()
+                if words:
+                    print("[drive_to] " + words)
                 self.stop(note)
 
     def _look(self, token, over):
@@ -608,7 +672,8 @@ class DriveTo(object):
         cam = self.world().floor_cam
         return max(0.0, cam.age() - SHUT_S) if cam is not None and cam.on() else 0.0
 
-    def _drive(self, token, watch):
+    def _drive(self, token, watch, score=None):
+        score = smooth.Score() if score is None else score
         svc, w = self.service(), self.world()
         ways, near_enough, since = 1, 0, self._here()
         going, turning, gear = pid.Speed(), pid.Speed(), creep.gears()
@@ -618,6 +683,7 @@ class DriveTo(object):
         moved_at, rolled_at, turned, held, late = began, None, w.steering.turn, None, None
         pushed, blind, looked_after, told_at, kind, line = None, 0.0, 0.0, began, None, began
         self.gave, seen_way, shut = (0.0, 0.0, 0), w.steering.way, None
+        gentle = smooth.Smoother()                          # smoother driving, see smooth.py
         calm, idle, broken, why = 0.0, None, 0, ""          # until when he doesn't push, since when, how many pushes were cut short, and by what
 
         def let_go(because, wait=CALM_S):
@@ -627,8 +693,10 @@ class DriveTo(object):
                 broken = broken + 1 if now - pushed < LONG_S else 1
                 print("[drive_to] he lets go after %.1f s: %s" % (now - pushed, because))
             calm, idle, why, pushed = max(calm, now + wait), idle or now, because, None
-            if not svc.steer(token, 0.0, 0.0):
+            if not svc.steer(token, 0.0, 0.0):       # a stop is never smoothed or delayed
                 return self._ended(svc, token)
+            gentle.reset()
+            score.stopped()
             going.rest(), turning.rest()
             self.gave = (0.0, 0.0, 0)
             if broken >= BREAKS:
@@ -725,6 +793,7 @@ class DriveTo(object):
                 continue
             with self._lock:
                 want = planner.follow(way, pose, top, turn)
+                points = list(way["points"]) if way else []     # after follow: without the points he has reached
             if want is None:
                 if self.goal.get("id") is None and near_enough < 2 and left > 0.12:
                     near_enough += 1                # he was pulled to one side, or the way ended beside the spot
@@ -734,7 +803,7 @@ class DriveTo(object):
                             self.way = got
                         continue
                 return "Done: he is at %s." % self.name
-            forward, side = want
+            forward, side = gentle.want(now, want[0], want[1], points, pose)
             if forward > 0 and self._shut():
                 over = let_go("he had no new picture of the floor in front of him")
                 if over:
@@ -790,6 +859,8 @@ class DriveTo(object):
             if pushed is not None and now - pushed > LONG_S:
                 broken = 0
 
+            if not stands:
+                forward, side = gentle.ease(forward, side, ((here_age, PLACE_S), (seen_age, OLD_S)))
             doing = (forward > 0) - (forward < 0), 0 if forward else (side > 0) - (side < 0)
             if doing != kind:
                 kind = doing
@@ -806,6 +877,9 @@ class DriveTo(object):
             if forward and rolled_at is None:
                 across = max(-ASIDE, min(ASIDE, across))
             self.gave = pid.gear(ahead, across, simulator.pace, POWER)
+            soft = gentle.gave_stick(now, self.gave[0], self.gave[1])
+            self.gave = (soft[0], soft[1], self.gave[2])
+            score.add(now, soft[0], soft[1])
             pushed = pushed if pushed is not None else now
             if ahead:
                 watch.sign = 1 if ahead > 0 else -1
@@ -887,7 +961,7 @@ def stop():
 
 
 def request(data, later=False):
-    """{"do": "plan", "x", "y" or "id"} | {"do": "go"} | {"do": "stop"}. Returns None or what is wrong.
+    """{"do": "plan", "x", "y" or "id"} | {"do": "go"} | {"do": "stop"} | {"do": "cancel"}: stop looking for a way. Returns None or what is wrong.
     later: for the page, looking for a way goes on beside everything else, see DriveTo.later()."""
     if DRIVE is None:
         return "It is not running."
@@ -909,5 +983,8 @@ def request(data, later=False):
         return DRIVE.go().get("error")
     if do == "stop":
         DRIVE.stop()
+        return None
+    if do == "cancel":
+        DRIVE.cancel_plan()
         return None
     return "Unknown action."

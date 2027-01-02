@@ -252,13 +252,17 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-music #voiceLine,
   body.phone-tab-music .right > :not(#musicPane) { display: none !important; }
   body.phone-tab-music #musicPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  body.phone-tab-routines #voiceLine,
+  body.phone-tab-routines .right > :not(#routinesPane) { display: none !important; }
+  body.phone-tab-routines #routinesPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   /* Map tab: the map is in the same place as the camera on the other tabs, so the tabs never move. */
   body.phone-tab-sim #voiceLine,
   body.phone-tab-sim .right > :not(#sim) { display: none !important; }
   body.phone-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .phonetab { padding-left: 1px; padding-right: 1px; font-size: 13px; }
 }
-@media (max-width: 420px) { .phonetab { font-size: 12px; } #phoneTabs .phonetab::before { width: 6px; height: 6px; margin-right: 3px; } }
+@media (max-width: 420px) { .phonetab { font-size: 11px; } /* seven tabs: the status dots give way so the names fit on a narrow phone */ #phoneTabs .phonetab::before { display: none; } }
+@media (max-width: 340px) { .phonetab { font-size: 10px; letter-spacing: -0.2px; } }
 /* Desktop tabs at the top of the right column. The left column keeps the picture and the controls. The Training Monitor (with Cancel) lives in the Training tab. */
 .desktabs { display: none; }
 @media (min-width: 720px) {
@@ -270,6 +274,8 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.desk-tab-settings .right > :not(#settings):not(.desktabs) { display: none !important; }
   body.desk-tab-music #musicPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-music .right > :not(#musicPane):not(.desktabs) { display: none !important; }
+  body.desk-tab-routines #routinesPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  body.desk-tab-routines .right > :not(#routinesPane):not(.desktabs) { display: none !important; }
   body.desk-tab-people #peoplePane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-people .right > :not(#peoplePane):not(.desktabs) { display: none !important; }
   body.desk-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
@@ -313,7 +319,7 @@ body.full #fullBtn { margin-left: auto; }
 button.step { flex: 0 0 auto; min-width: 40px; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
-#settings, #sim, #peoplePane, #musicPane { display: none; }
+#settings, #sim, #peoplePane, #musicPane, #routinesPane { display: none; }
 .song { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-top: 1px solid #202833; }
 .song:first-child { border-top: 0; }
 .song .what { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
@@ -343,6 +349,9 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #placeFoot { position: sticky; bottom: 0; padding: 8px 0; background: #12161b; }
 @media (max-width: 760px) { #placePic { max-height: 20vh; } }
 #placeNote.err { color: #ff9b9b; }
+#camAge { display: none; position: absolute; right: 6px; top: 6px; padding: 1px 7px; border-radius: 6px; font-size: 12px; line-height: 1.4; color: #e6edf3; background: rgba(13,16,20,.7); pointer-events: none; z-index: 3; }
+#camAge.on { display: block; }
+#camAge.late { color: #ffb4a8; }
 #viewFloor { display: none; background: #0d1014; line-height: 0; }
 #viewFloor img { width: 100%; height: 100%; object-fit: contain; }
 #viewFloor span { position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; font-size: 12px; line-height: 1.3; color: #e6edf3; background: rgba(13,16,20,.75); }
@@ -404,6 +413,11 @@ body.driving #brakeLamp { left: 126px; }
 #mapDrive .small.err { color: #ff9b9b; }
 #mapDriveArms button { height: 44px; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #mapDriveSay { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
+#hudPlan { flex: 1 0 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
+#hudPlan .planBar { flex: 0 1 260px; }
+#hudPlan button { min-width: 72px; padding: 6px 10px; }
+.planBar { display: inline-block; position: relative; flex: 0 0 120px; height: 10px; min-width: 60px; background: rgba(255,255,255,.18); border-radius: 5px; overflow: hidden; }
+.planFill { display: block; height: 100%; width: 0; background: #4fc3f7; border-radius: 5px; transition: width .4s linear; }
 #mapDriveGet { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 8px; }
 #mapDriveGet button:disabled { display: none; }
 #stickRange { padding: 4px 2px; font-size: 13px; width: 116px; margin: 2px 0; }
@@ -429,6 +443,7 @@ body.driving #brakeLamp { left: 126px; }
   body.driving #mapDriveSpeed > div { display: inline-block; }
   body.driving #mapDriveArms { right: 8px; width: 180px; top: 6px; grid-template-columns: 1fr 1fr; }
   body.driving #mapDriveSay { left: 200px; right: 248px; bottom: 44px; }
+  body.driving #hudPlan { left: 200px; right: 248px; bottom: 70px; }
   body.driving #view.map #mapDriveSay { left: calc(212px + 18%); }
   body.driving #mapDriveGet { left: 8px; width: 180px; top: 46px; }
 }
@@ -537,6 +552,20 @@ body.help-open .wrap { display: none; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
 #speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
+#perfTable { width:100%; border-collapse:collapse; font-size:12px; margin:8px 0; table-layout:fixed; }
+#perfTable th, #perfTable td { padding:6px 3px; text-align:left; vertical-align:top; border-bottom:1px solid #26303b; overflow-wrap:anywhere; }
+#perfTable th:first-child { width:38%; }
+#perfPanel canvas { display:block; width:100%; height:125px; background:#0d1014; border-radius:6px; }
+#perfPanel canvas.perfStacked { height:155px; }
+.perfChart { margin-top:12px; min-width:0; }
+.perfChart h4 { margin:0 0 3px; font-size:13px; font-weight:600; }
+.perfLegend { display:flex; flex-wrap:wrap; gap:2px 10px; margin:3px 0 5px; font-size:12px; color:#c9d3dd; }
+.perfLegend label { display:inline-flex; align-items:center; gap:4px; }
+.perfLegend input { width:auto; margin:0; }
+.perfSwatch { display:inline-block; width:12px; height:3px; border-radius:2px; }
+.perfKey { margin-top:10px; }
+.perfShade { display:inline-block; width:12px; height:12px; background:rgba(74,222,128,.3); vertical-align:middle; }
+#perfMore { margin-top:12px; }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div id="sleepBar"><span id="sleepText"></span><button class="mini good" id="wakeBtn" onclick="sleepSet(false)">Wake up</button></div>
@@ -569,6 +598,7 @@ body.help-open .wrap { display: none; }
   <div class="video" id="view">
     <div class="video-stage" id="camStage" onclick="viewTap()">
       <img id="cam" src="/video_feed" alt="camera">
+      <span id="camAge" title="How old the picture on the page is: from the camera taking it until it was shown here"></span>
       <svg id="overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
     </div>
     <div id="simView">
@@ -577,7 +607,7 @@ body.help-open .wrap { display: none; }
       <span id="viewExpectWhy"></span>
       <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">Cameras</button></div>
       <div id="simEyes"></div>
-      <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="if (mapWayFailed) { mapWayClosed = mapWayFailed; mapWayFailed = ''; document.getElementById('mapWay').style.display = 'none'; } else mapPost({action: 'go', do: 'stop'})">Stop</button></div>
+      <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><span class="planBar" id="mapPlanBar" style="display:none"><span class="planFill"></span></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="if (mapWayFailed) { mapWayClosed = mapWayFailed; mapWayFailed = ''; document.getElementById('mapWay').style.display = 'none'; } else mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
     <div id="viewFloor"><img id="camFloor" alt="Floor camera"><span>Floor camera</span></div>
     <select id="viewExpect" onchange="viewBesideSet(this.value)" style="display:none;" aria-label="What is shown beside this camera" title="What is shown beside this camera: what it should see by his map, the floor camera, or the map"></select>
@@ -600,6 +630,7 @@ body.help-open .wrap { display: none; }
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
       </div>
       <div class="small" id="mapDriveSay"><div id="mapDriveMsg"></div><div id="robotReal" style="display:none"></div></div>
+      <div id="hudPlan" style="display:none"><span class="planBar" id="hudPlanBar"><span class="planFill"></span></span><span class="small" id="hudPlanText"></span><button class="mini bad" id="hudPlanCancel" onclick="planCancel()">Cancel</button></div>
     </div>
     <button class="mini" id="marksOff" style="display:none;" onclick="clearOverlay()">Clear marks</button>
     <span id="simBadge">Simulator</span>
@@ -615,6 +646,7 @@ body.help-open .wrap { display: none; }
     <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="viewGrow(false); setPhoneTab('training')">Training</button>
     <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="viewGrow(false); setPhoneTab('people')">People</button>
     <button type="button" class="phonetab" id="tabMusic" role="tab" onclick="viewGrow(false); setPhoneTab('music')">Music</button>
+    <button type="button" class="phonetab" id="tabRoutines" role="tab" onclick="viewGrow(false); setPhoneTab('routines')">Routines</button>
     <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="viewGrow(false); setPhoneTab('settings')">Settings</button>
   </div>
 </div>
@@ -625,6 +657,7 @@ body.help-open .wrap { display: none; }
     <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
     <button type="button" class="desktab" id="deskTabPeople" role="tab" onclick="setDesktopTab('people')">People</button>
     <button type="button" class="desktab" id="deskTabMusic" role="tab" onclick="setDesktopTab('music')">Music</button>
+    <button type="button" class="desktab" id="deskTabRoutines" role="tab" onclick="setDesktopTab('routines')">Routines</button>
     <button type="button" class="desktab" id="deskTabSettings" role="tab" onclick="setDesktopTab('settings')">Settings</button>
   </div>
   <div id="trainMonitor">
@@ -866,6 +899,29 @@ body.help-open .wrap { display: none; }
       <div id="musSongs"></div>
     </div>
   </div>
+  <div id="routinesPane">
+    <div class="setcard">
+      <div class="row" style="margin:0; align-items:center; flex-wrap:wrap;"><strong style="flex:1;">Routines <button type="button" class="q" aria-label="What is this?" data-h="Commands he gives himself at set times: every so often, daily at a time, or once. A routine that is late runs once, and the runs it missed are skipped. Routines never move him unless you allow it below, and Stop and the E-stop always win.">?</button></strong><button class="mini good" onclick="rtEdit(null)">Add a routine</button></div>
+      <div class="small" id="rtNote"></div>
+      <div id="rtList"></div>
+      <div class="setrow" style="margin-top:8px;"><label for="rtMotion">Allow routines to move him</label><input type="checkbox" id="rtMotion" onchange="rtPost({do: 'allow_motion', on: this.checked})"></div>
+    </div>
+    <div class="setcard" id="rtForm" style="display:none;">
+      <strong id="rtFormTitle">New routine</strong>
+      <div class="setrow"><label for="rtName">Name</label><input id="rtName" maxlength="60" autocomplete="off"></div>
+      <div class="setrow" id="rtActionRow"><label for="rtAction">Does</label><select id="rtAction" onchange="rtFormShow()"></select></div>
+      <div class="setrow" id="rtTextRow"><label for="rtText" id="rtTextLabel">Words</label><input id="rtText" maxlength="200" autocomplete="off"></div>
+      <div class="setrow" id="rtKindRow"><label for="rtKind">When</label><select id="rtKind" onchange="rtFormShow()"><option value="every">Every so often</option><option value="daily">Daily at a time</option><option value="once">Once</option></select></div>
+      <div class="setrow" id="rtEveryRow"><label for="rtEvery">Every</label><input id="rtEvery" type="number" min="5" step="1" style="width:80px;"><select id="rtUnit" style="flex:0 0 auto;"><option value="1">seconds</option><option value="60">minutes</option><option value="3600">hours</option></select></div>
+      <div class="setrow" id="rtAtRow"><label for="rtAt">At</label><input id="rtAt" type="time"></div>
+      <div class="setrow" id="rtWhenRow"><label for="rtWhen">At</label><input id="rtWhen" type="datetime-local"></div>
+      <div class="setrow" id="rtAwakeRow"><label for="rtAwake">Only while he is awake</label><input type="checkbox" id="rtAwake"></div>
+      <div class="setrow" id="rtIdleRow"><label for="rtIdle">Only while he is idle</label><input type="checkbox" id="rtIdle"></div>
+      <div class="setrow" id="rtStillRow"><label for="rtStill">Only while nobody drives him</label><input type="checkbox" id="rtStill"></div>
+      <div class="setrow" id="rtBetweenRow"><label for="rtBetweenOn">Only between</label><input type="checkbox" id="rtBetweenOn" onchange="rtFormShow()"><input id="rtFrom" type="time" aria-label="From"><input id="rtTo" type="time" aria-label="To"></div>
+      <div class="row" style="flex-wrap:wrap;"><button class="mini good" onclick="rtSave()">Save</button><button class="mini" onclick="rtEditClose()">Cancel</button><span class="small err" id="rtFormErr"></span></div>
+    </div>
+  </div>
   <div id="settings">
 <div class="setcard" id="powerCard"><div class="row" style="margin:0; flex-wrap:wrap;"><button class="mini" id="sleepBtn" onclick="sleepSet(true)" title="Cameras off. He only trains and listens for the wake-up phrase.">Sleep</button><button class="mini" id="restartBtn" onclick="reboot(true)" title="Restarts his software and the base controller. The TX1 stays on.">Restart robot</button><button class="mini" id="rebootBtn" onclick="reboot()">Restart TX1</button><button class="mini exit" id="powerBtn" onclick="powerOff()">Shut down TX1</button><button type="button" class="q" aria-label="What is this?" data-h="Sleep: cameras off, he only trains and listens for the wake-up phrase. Restart robot: his software and the base controller, the TX1 stays on. Shut the TX1 down before you switch its power off.">?</button></div></div>
 <details class="fold" id="updatePanel"><summary><strong>Software</strong><span class="sum" id="updSum"></span></summary><div class="in">
@@ -1053,6 +1109,20 @@ body.help-open .wrap { display: none; }
 <div class="row" style="margin:0;"><a class="mini" href="/api/log" download style="color:#58a6ff;">Download his log</a></div>
 <div class="small" id="aliveNote" style="overflow-wrap:anywhere; margin-top:4px;"></div>
 </div></details>
+<div class="setcard" id="schedulerCard">
+<div class="setrow"><label for="schedulerOn"><strong>Adaptive scheduling</strong></label><input type="checkbox" id="schedulerOn" role="switch" disabled></div>
+<div class="small">Shares the TX1 between driving, sensors and background work by how late each is running. Off uses the fixed order.</div>
+<div class="small" id="schedulerNote" aria-live="polite"></div>
+</div>
+<details class="fold" id="perfPanel"><summary><strong>Performance</strong><span class="sum" id="perfSum"></span></summary><div class="in">
+<div class="small">Each pair shows the middle value / 95th percentile. The 95th percentile is the value that 19 out of 20 samples stay at or below. Lower times are better.</div>
+<table id="perfTable"><thead><tr><th>Measurement</th><th>Fixed order (off)</th><th>Adaptive (on)</th></tr></thead><tbody id="perfRows"></tbody></table>
+<div class="small">Samples are taken every 5 seconds; up to the last 120 for each mode since restart. Lateness is the longest gap between regular wheel or microphone updates. Step and walls add up the longest time of each part.</div>
+<div class="small" id="perfStatus" aria-live="polite">Waiting for the first sample…</div>
+<div class="small perfKey"><span class="perfShade"></span> Shaded green: adaptive scheduling on. Unshaded: fixed order. Last 10 minutes.</div>
+<div id="perfCharts"></div>
+<details id="perfMore"><summary class="small">More about what the controller adjusts</summary><div id="perfMoreCharts"></div></details>
+</div></details>
 <details class="fold" id="memPanel" ontoggle="if (this.open) memLoad()"><summary><strong>Memory and drives</strong><span class="sum"></span></summary><div class="in">
 <div id="driveRows"></div>
 <button class="mini" id="memLook" onclick="memLoad()">Look</button>
@@ -1208,6 +1278,7 @@ function viewFloorRun(on) {
 function camPair() {
   var me = viewFloorAt, after = 0, cam = document.getElementById('cam'), below = document.getElementById('camFloor');
   camFarAt++; cam.src = CAM_BLANK;           // the stream for one picture ends
+  camStreamAt++; if (camStreamStop) { camStreamStop.abort(); camStreamStop = null; } camAgeShow(null);
   function on() { return me === viewFloorAt && viewFloorOn && !agentStopped; }
   function put(img, url) { var old = img.src; img.src = url; if (old.indexOf('blob:') === 0) setTimeout(function() { URL.revokeObjectURL(old); }, 500); }
   (function next() {
@@ -1341,9 +1412,77 @@ function viewShow() {
 }
 var CAM_BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=';
 function camShow() {
+  camStreamAt++; if (camStreamStop) { camStreamStop.abort(); camStreamStop = null; } camAgeShow(null);
   if (viewStream === 'none') { camFarAt++; document.getElementById('cam').src = CAM_BLANK; }       // nobody sees it: the TX1 needn't send it
   else if (!viewFloorOn) camSource('/video_feed?' + (camSecond || 'main') + '=' + Date.now());
 }
+// The picture as a stream that the page reads itself, so it knows how old each picture is. Where the browser can't read a
+// stream as it comes, the picture stays an ordinary video stream in the <img>, as before.
+var camStreamAt = 0, camStreamStop = null;
+function camAgeShow(age) {
+  var el = document.getElementById('camAge');
+  if (!el) return;
+  if (age === null) { el.className = ''; return; }
+  el.innerText = 'picture ' + (age < 10 ? age.toFixed(1) : Math.round(age)) + ' s old';
+  el.className = 'on' + (age > 1 ? ' late' : '');
+}
+function camStreamCan() { return !!(window.fetch && window.ReadableStream && window.TextDecoder && window.AbortController); }
+function camStream(url) {
+  var cam = document.getElementById('cam'), me = ++camStreamAt;
+  if (camStreamStop) { camStreamStop.abort(); camStreamStop = null; }
+  var quit = new AbortController();
+  camStreamStop = quit;
+  function on() { return me === camStreamAt && !agentStopped; }
+  function fallback() { if (on()) { camStreamStop = null; camAgeShow(null); cam.src = url; } }
+  var dec = new TextDecoder('utf-8'), buf = new Uint8Array(0), got = false;
+  function find(b, str, from) {
+    var n = str.length;
+    outer: for (var i = from || 0; i + n <= b.length; i++) {
+      for (var j = 0; j < n; j++) if (b[i + j] !== str.charCodeAt(j)) continue outer;
+      return i;
+    }
+    return -1;
+  }
+  function join(a, b) { var c = new Uint8Array(a.length + b.length); c.set(a, 0); c.set(b, a.length); return c; }
+  function parts() {
+    for (;;) {
+      var start = find(buf, '--frame');
+      if (start < 0) { if (buf.length > 16) buf = buf.slice(buf.length - 16); return; }
+      var headEnd = find(buf, '\r\n\r\n', start);
+      if (headEnd < 0) { buf = buf.slice(start); return; }
+      var head = dec.decode(buf.subarray(start, headEnd)), m = /Content-Length:\s*(\d+)/i.exec(head);
+      if (!m) { buf = buf.slice(headEnd + 4); continue; }
+      var len = parseInt(m[1], 10), from = headEnd + 4;
+      if (buf.length < from + len) { buf = buf.slice(start); return; }
+      var jpg = buf.slice(from, from + len);
+      buf = buf.slice(from + len);
+      var a = /X-Frame-Age:\s*([\d.]+)/i.exec(head), came = performance.now();
+      var old = cam.src;
+      cam.src = URL.createObjectURL(new Blob([jpg], {type: 'image/jpeg'}));
+      if (old.indexOf('blob:') === 0) setTimeout(function(u) { return function() { URL.revokeObjectURL(u); }; }(old), 1000);
+      got = true;
+      if (a) { (function(age, t) { cam.onload = function() { if (on()) camAgeShow(age + (performance.now() - t) / 1000); }; })(parseFloat(a[1]), came); }
+    }
+  }
+  fetch(url, {cache: 'no-store', signal: quit.signal}).then(function(r) {
+    if (!r.ok || !r.body || !r.body.getReader) throw 0;
+    var reader = r.body.getReader();
+    (function next() {
+      reader.read().then(function(x) {
+        if (!on()) { try { reader.cancel(); } catch (e) {} return; }
+        if (x.done) { if (!got) fallback(); else setTimeout(function() { if (on()) camShow(); }, 500); return; }
+        buf = join(buf, x.value);
+        parts();
+        next();
+      }).catch(function() { if (on() && !quit.signal.aborted) setTimeout(function() { if (on()) camShow(); }, 1000); });
+    })();
+  }).catch(function() { if (on() && !quit.signal.aborted) fallback(); });
+  setTimeout(function() { if (on() && !got && camStreamStop === quit) { quit.abort(); fallback(); } }, 6000);
+}
+// A tab in the background gives its video connection back.
+document.addEventListener('visibilitychange', function() {
+  if (document.hidden && camStreamStop) { camStreamAt++; camStreamStop.abort(); camStreamStop = null; camAgeShow(null); }
+});
 var marksN = 0;
 function marksShow() { document.getElementById('marksOff').style.display = marksN && marksCam === camSecond ? '' : 'none'; }
 var marksCam = '';                                   // whose picture the marks were drawn for: '' the main one, 'third' the front one beside it
@@ -1616,12 +1755,22 @@ function renderTrtPill(s) {
   if (t && t.available) {
     var dmode = t.daemon && t.daemon.mode ? t.daemon.mode : '';
     var sg = s && s.scene_graph ? s.scene_graph : null;
-    if (dmode === 'daemon' && sg) {
-      pill.innerText = 'TRT: daemon · ' + (sg.track_count || 0) + ' trk · ' + (sg.free_space || 'clear');
+    var mem = t.daemon && t.daemon.memory ? t.daemon.memory : null;
+    var memText = mem && mem.avg_mb != null ? ' · ' + Math.round(mem.avg_mb) + ' MB avg' : '';
+    if (t.daemon && t.daemon.starting) {
+      pill.innerText = 'TRT: starting';
+    } else if (t.daemon && t.daemon.running === false && dmode !== 'unavailable') {
+      pill.innerText = 'TRT: not running' + (t.daemon.let_go_for_low_memory ? ' (low memory)' : '');
+    } else if (dmode === 'daemon' && sg) {
+      pill.innerText = 'TRT: running · ' + (sg.track_count || 0) + ' trk · ' + (sg.free_space || 'clear') + memText;
     } else if (dmode === 'paused') {
-      pill.innerText = 'TRT: paused (training)';
+      pill.innerText = 'TRT: paused, kept in memory' + memText;
     } else {
       pill.innerText = 'TRT: on-demand';
+    }
+    if (mem && mem.avg_mb != null) {
+      pill.title = 'Detector memory: average ' + mem.avg_mb + ' MB, max ' + mem.max_mb + ' MB, now ' + mem.now_mb + ' MB' +
+        (mem.gpu_mb != null ? ' (GPU ' + mem.gpu_mb + ' MB)' : '') + ', ' + mem.samples + ' samples';
     }
     pill.style.color = '#4ade80';
     pill.style.opacity = '0.85';
@@ -2004,6 +2153,7 @@ function pageCheck(v) {
 }
 function refresh() {
   if (agentStopped) return;
+  if (window.perfPoll) window.perfPoll();
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     pageCheck(s.page);
     if (s.active_conversation_id != null) unsentShow();     // else it is update.py that answers
@@ -5097,18 +5247,18 @@ var phoneTabCurrent = 'chat';
 function storedPhoneTab() {
   try {
     var v = localStorage.getItem(PHONE_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'routines' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setPhoneTab(tab, save) {
-  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'routines' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   if (typeof robotHolds === 'object') robotStopHold();        // a stick that is not on the screen can't be held
   phoneTabCurrent = tab;
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-music ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-music ', ' ').replace(' phone-tab-routines ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
   b.className = (cls + 'phone-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'tabChat', training: 'tabTraining', people: 'tabPeople', music: 'tabMusic', sim: 'tabSim', settings: 'tabSettings'};
+  var ids = {chat: 'tabChat', training: 'tabTraining', people: 'tabPeople', music: 'tabMusic', routines: 'tabRoutines', sim: 'tabSim', settings: 'tabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -5159,16 +5309,16 @@ var DESK_TAB_KEY = 'tx1DesktopTab';
 function storedDesktopTab() {
   try {
     var v = localStorage.getItem(DESK_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'routines' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setDesktopTab(tab, save) {
-  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'routines' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-people ', ' ').replace(' desk-tab-music ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-people ', ' ').replace(' desk-tab-music ', ' ').replace(' desk-tab-routines ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
   b.className = (cls + 'desk-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', people: 'deskTabPeople', music: 'deskTabMusic', sim: 'deskTabSim', settings: 'deskTabSettings'};
+  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', people: 'deskTabPeople', music: 'deskTabMusic', routines: 'deskTabRoutines', sim: 'deskTabSim', settings: 'deskTabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -5340,7 +5490,7 @@ function renderRobot(s) {
     document.getElementById('robotSug').checked = rec.suggest;
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive for a few seconds to see it'
-      : '3 s ago, to get here: he ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : ''));
+      : '3 s ago, to get here: he ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.dial !== undefined ? ' \u00b7 dial ' + sg.dial : '') + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'head' ? ', by continuous head' : sg.how === 'reflex' ? ', by reflex' : ''));
     document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }
@@ -5362,6 +5512,7 @@ function renderRobot(s) {
   line.style.display = pull === null || pull === undefined ? 'none' : '';
   if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
   var mapMsg = s.map_msg && !s.step && !s.drive_blocked ? s.map_msg : null;      // how a mapping task goes or ended: otherwise only on the Map tab
+  if (s.plan) planShow(s.plan); else planShow(null);
   robotMsg(mapMsg ? mapMsg.text : (s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : s.note)) + (s.training_hold ? ' | training on hold' : ''), !!(mapMsg && mapMsg.err));
   padShow(s.controllers);
   robotRealShow(s, st);
@@ -6742,6 +6893,23 @@ function simLaserCubes(st, dots) {
   return m.v;
 }
 var mapWayClosed = '', mapWayFailed = '';
+function planCancel() {
+  postJSON('/api/awareness', {action: 'go', do: 'cancel'}).then(function() { robotPoll(); }).catch(function() {});
+}
+function planShow(plan) {
+  var hud = document.getElementById('hudPlan'), bar = document.getElementById('mapPlanBar');
+  var on = !!plan;
+  hud.style.display = on ? '' : 'none';
+  bar.style.display = on ? '' : 'none';
+  if (!on) return;
+  var pct = Math.max(0, Math.min(100, plan.percent || 0));
+  var fills = document.querySelectorAll('.planFill');
+  for (var i = 0; i < fills.length; i++) fills[i].style.width = pct + '%';
+  var text = pct + '%, ' + (plan.places || 0) + ' places, ' + Math.round(plan.seconds || 0) + ' s of up to ' + Math.round(plan.budget_s || 0) + ' s';
+  document.getElementById('hudPlanText').innerText = plan.cancelling ? 'Stopping...' : 'Looking for a way: ' + text;
+  document.getElementById('hudPlanCancel').disabled = !!plan.cancelling;
+  bar.title = text;
+}
 function mapTravel(go) {
   var failed = !!(go && !go.state && go.failed && go.note && go.note !== mapWayClosed);      // no way: the reason stays on the map until he closes it or taps again
   var on = (go && go.state) || failed;
@@ -6751,11 +6919,12 @@ function mapTravel(go) {
   document.getElementById('mapWay').style.display = on ? '' : 'none';
   if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note + (go.rate ? ' He corrected his steering ' + go.rate + ' times a second on the way.' : '');
   document.getElementById('mapAround').disabled = document.getElementById('mapCreep').disabled = !!on && go.state === 'going';
-  if (!on) return;
+  if (!on) { planShow(null); return; }
   mapWent = '';
   document.getElementById('mapWayNote').innerText = go.note;
   document.getElementById('mapWayGo').style.display = go.state === 'ready' ? '' : 'none';
   document.getElementById('mapWayStop').innerText = failed ? 'Close' : go.state === 'ready' || go.state === 'looking' ? 'Cancel' : 'Stop';
+  if (go.state === 'looking') { if (go.plan) planShow(go.plan); } else planShow(null);
   mapWayFailed = failed ? go.note : '';
 }
 function mapTitle(m) { return m.name || 'No name yet'; }
@@ -7012,7 +7181,7 @@ if (camFar) (function() {
 })();
 function camSource(url) {
   var cam = document.getElementById('cam');
-  if (!camFar) { cam.src = url; return; }
+  if (!camFar) { if (camStreamCan()) camStream(url); else cam.src = url; return; }
   var me = ++camFarAt;
   camFetch(cam, camSecond === 'third' ? 'up' : camSecond ? 'back' : 'front', function() { return me === camFarAt; });
 }
@@ -8039,5 +8208,390 @@ refresh();
 refreshTimer = setInterval(refresh, 1500);
 viewReady = true;
 viewShow();
+</script>
+<script>
+// ---- Routines: commands he gives himself at set times ----
+var rtState = null, rtEditId = null, rtSig = '';
+function rtSeen() {
+  var b = ' ' + document.body.className + ' ';
+  return !document.hidden && (b.indexOf(' phone-tab-routines ') >= 0 || b.indexOf(' desk-tab-routines ') >= 0);
+}
+function rtTime(t) {
+  if (!t) return 'never';
+  var d = new Date(t * 1000), now = new Date();
+  var hm = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + (d.getSeconds() && (t % 60) ? ':' + ('0' + d.getSeconds()).slice(-2) : '');
+  return d.toDateString() === now.toDateString() ? hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+}
+function rtShow(s) {
+  rtState = s;
+  var sig = JSON.stringify(s) + '|' + rtEditId;
+  if (sig === rtSig) return;
+  rtSig = sig;
+  var list = document.getElementById('rtList'), html = '';
+  (s.routines || []).forEach(function(r) {
+    var res = r.last_result || '';
+    html += '<div class="song"><div class="what"><strong>' + esc(r.name) + '</strong>' + (r.builtin ? ' <span class="small" style="display:inline;">(built in)</span>' : '') +
+      '<span class="small">' + esc(r.when_words) + (r.condition_words && r.condition_words.length ? ', ' + esc(r.condition_words.join(', ')) : '') +
+      (r.builtin ? '' : ' &middot; ' + esc(r.action_label) + (r.text ? ': ' + esc(r.text) : '')) + '</span>' +
+      '<span class="small">Last run: ' + rtTime(r.last_run) + ' &middot; Next: ' + (r.enabled ? rtTime(r.next_run) : 'off') + '</span>' +
+      (res ? '<span class="small"' + (r.last_ok === false ? ' style="color:#ff8a80;"' : '') + '>' + esc(res) + '</span>' : '') +
+      '<div class="row" style="margin:4px 0 0; flex-wrap:wrap;"><button class="mini" onclick="rtPost({do: \'run\', id: \'' + r.id + '\'})">Run now</button>' +
+      '<button class="mini" onclick="rtEdit(\'' + r.id + '\')">Edit</button>' +
+      (r.builtin ? '' : '<button class="mini bad" onclick="rtDelete(\'' + r.id + '\')">Delete</button>') + '</div></div>' +
+      '<label class="small" style="flex:0 0 auto;"><input type="checkbox" aria-label="On"' + (r.enabled ? ' checked' : '') + ' onchange="rtPost({do: this.checked ? \'enable\' : \'disable\', id: \'' + r.id + '\'})"> on</label></div>';
+  });
+  list.innerHTML = html || '<div class="small">No routines yet.</div>';
+  document.getElementById('rtMotion').checked = !!s.allow_motion;
+  var sel = document.getElementById('rtAction');
+  if (!sel.options.length) (s.actions || []).forEach(function(a) { var o = document.createElement('option'); o.value = a.id; o.textContent = a.label; sel.appendChild(o); }); rtFormShow();
+}
+function rtLoad() {
+  fetch('/api/routines').then(function(r) { return r.json(); }).then(rtShow).catch(function() {});
+}
+function rtPost(data) {
+  return fetch('/api/routines', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)})
+    .then(function(r) { return r.json(); }).then(function(s) {
+      var note = document.getElementById('rtNote');
+      if (s.ok) { note.innerText = ''; rtSig = ''; rtShow(s); }
+      else note.innerText = s.error || 'That did not work.';
+      return s;
+    }).catch(function() { document.getElementById('rtNote').innerText = 'No answer from him.'; });
+}
+function rtDelete(id) {
+  if (confirm('Delete this routine?')) rtPost({do: 'delete', id: id});
+}
+function rtFormShow() {
+  var kind = document.getElementById('rtKind').value, a = document.getElementById('rtAction').value;
+  var builtin = rtEditId === 'keep-awake';
+  document.getElementById('rtEveryRow').style.display = kind === 'every' ? '' : 'none';
+  document.getElementById('rtAtRow').style.display = kind === 'daily' ? '' : 'none';
+  document.getElementById('rtWhenRow').style.display = kind === 'once' ? '' : 'none';
+  var needsText = a === 'say' || a === 'command';
+  document.getElementById('rtTextRow').style.display = !builtin && needsText ? '' : 'none';
+  document.getElementById('rtTextLabel').innerText = a === 'command' ? 'Command' : 'Words';
+  ['rtActionRow', 'rtKindRow', 'rtAwakeRow', 'rtIdleRow', 'rtStillRow', 'rtBetweenRow'].forEach(function(id) {
+    document.getElementById(id).style.display = builtin ? 'none' : '';
+  });
+  var on = document.getElementById('rtBetweenOn').checked;
+  document.getElementById('rtFrom').style.display = document.getElementById('rtTo').style.display = on && !builtin ? '' : 'none';
+}
+function rtEdit(id) {
+  rtEditId = id;
+  var r = null;
+  if (id && rtState) (rtState.routines || []).forEach(function(x) { if (x.id === id) r = x; });
+  document.getElementById('rtFormTitle').innerText = r ? 'Edit: ' + r.name : 'New routine';
+  document.getElementById('rtName').value = r ? r.name : '';
+  document.getElementById('rtAction').value = r && !r.builtin ? r.action : 'say';
+  document.getElementById('rtText').value = r ? (r.text || '') : '';
+  document.getElementById('rtKind').value = r ? r.kind : 'every';
+  var s = r && r.every_s ? r.every_s : 60, unit = s % 3600 === 0 ? 3600 : s % 60 === 0 ? 60 : 1;
+  document.getElementById('rtUnit').value = String(unit);
+  document.getElementById('rtEvery').value = s / unit;
+  document.getElementById('rtAt').value = r && r.at ? r.at : '08:00';
+  document.getElementById('rtWhen').value = '';
+  if (r && r.when) { var d = new Date(r.when * 1000); document.getElementById('rtWhen').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+  var c = r ? (r.conditions || {}) : {};
+  document.getElementById('rtAwake').checked = !!c.awake;
+  document.getElementById('rtIdle').checked = !!c.idle;
+  document.getElementById('rtStill').checked = !!c.not_driving;
+  document.getElementById('rtBetweenOn').checked = !!c.between;
+  document.getElementById('rtFrom').value = c.between ? c.between[0] : '08:00';
+  document.getElementById('rtTo').value = c.between ? c.between[1] : '22:00';
+  document.getElementById('rtFormErr').innerText = '';
+  document.getElementById('rtForm').style.display = '';
+  rtFormShow();
+}
+function rtEditClose() {
+  rtEditId = null;
+  document.getElementById('rtForm').style.display = 'none';
+}
+function rtSave() {
+  var kind = document.getElementById('rtKind').value;
+  var data = {do: rtEditId ? 'edit' : 'add', id: rtEditId || undefined, kind: kind,
+    every_s: (parseFloat(document.getElementById('rtEvery').value) || 0) * parseInt(document.getElementById('rtUnit').value, 10),
+    at: document.getElementById('rtAt').value, when: (document.getElementById('rtWhen').value || '').replace('T', ' ')};
+  if (rtEditId !== 'keep-awake') {
+    data.name = document.getElementById('rtName').value;
+    data.action = document.getElementById('rtAction').value;
+    data.text = document.getElementById('rtText').value;
+    data.conditions = {awake: document.getElementById('rtAwake').checked, idle: document.getElementById('rtIdle').checked,
+      not_driving: document.getElementById('rtStill').checked,
+      between: document.getElementById('rtBetweenOn').checked ? [document.getElementById('rtFrom').value, document.getElementById('rtTo').value] : null};
+  }
+  rtPost(data).then(function(s) {
+    if (s && s.ok) rtEditClose();
+    else if (s) document.getElementById('rtFormErr').innerText = s.error || 'That did not work.';
+  });
+}
+setInterval(function() { if (rtSeen()) rtLoad(); }, 2000);
+setTimeout(rtLoad, 1500);
+</script>
+<script>
+// ---- Performance: adaptive scheduling and the last ten minutes, kept small for the TX1.
+(function() {
+  function $(id) { return document.getElementById(id); }
+  var toggle = $('schedulerOn'), panel = $('perfPanel');
+  if (!toggle || !panel) return;
+  var P = {session: null, seq: 0, rows: [], summary: null, now: 0, busy: false, settingsBusy: false,
+           saving: false, known: false, revision: 0, drawn: false};
+  var colors = ['#58a6ff','#f0a35e','#c084fc','#f472b6','#facc15','#2dd4bf','#fb7185','#a3e635','#94a3b8'];
+  var cpuNames = ['Driving and control','Sensors and map','Planner and goals','Object detector','Language model','Training','Recorder','Web page and remote link','Other'];
+  var stateNames = ['Age of sensor view','Time between wheel commands','Driving steps per second','Time between microphone readings','CPU load','GPU load','Memory used'];
+  function S(name, index, get, on, color) { return {name:name, index:index, get:get, on:on !== false, color:color}; }
+  function field(i) { return function(r) { return r[i]; }; }
+  function arr(i,j,scale) { return function(r) { var a=r[i], v=a ? a[j] : null; return v == null ? null : v*(scale || 1); }; }
+  function many(names, i, scale, selected) {
+    return names.map(function(n,j) { return S(n,j,arr(i,j,scale), selected ? selected.indexOf(j)>=0 : true); });
+  }
+  var charts = [
+    {id:'timing', title:'Lateness and step time (ms)', unit:'ms', series:[
+      S('Lateness',0,field(4)), S('Step time',1,field(5)), S('Wheel update gaps',2,field(7),false)]},
+    {id:'resources', title:'CPU load and free memory', unit:'%', min:100, max:100, right:true, series:[
+      S('CPU load',0,field(8)), S('Free memory',1,field(9))]},
+    {id:'cpu', title:'CPU use by task', note:'Twisty and his helper programs, as a share of all processor cores.', stacked:true, unit:'%', min:100, series:
+      cpuNames.map(function(n,j){return S(n,j,arr(10,j));})},
+    {id:'gpu', title:'GPU use (%)', note:'Total GPU use, averaged from samples taken four times a second. The TX1 does not report GPU use separately for each program.', unit:'%', min:100, max:100, series:[
+      S('Average GPU use',0,field(11)), S('Peak GPU use',1,field(12),false)]},
+    {id:'rates', title:'Controller: how often vision tasks run (times per second)', note:'Dashed lines are fixed defaults. While off, object detection also pauses when he moves, and face recognition slows down during training.', unit:'/s', min:2, control:true, series:[
+      S('Object detection',0,arr(13,0)), S('Face recognition',1,arr(13,1))]},
+    {id:'duty', title:'Controller: share of time allowed to background tasks (%)', note:'While off, fixed defaults apply: these tasks follow the fixed order and have no set percentage, so there is no line.', unit:'%', min:100, max:100, control:true, series:
+      many(['Comparing photos','Building the floor map','Learning from pictures','Drawing walls'],13,100).map(function(s,j){s.get=arr(13,j+2,100);return s;})},
+    {id:'delays', title:'Controller measurements: delays (ms)', note:'Longest wheel and microphone gaps in each sample, and the age of the latest sensor view.', unit:'ms', series:[
+      S(stateNames[0],0,arr(14,0)), S(stateNames[1],1,arr(14,1)), S(stateNames[3],3,arr(14,3))]},
+    {id:'errors', title:'Controller: how far each measurement is past its target', note:'Zero means within the target. The values use the same scale the controller uses; click a name to show or hide its line.', unit:'', min:1, series:
+      many(stateNames,15,1,[0,1,3])},
+    {id:'weights', more:true, title:'Controller: importance of each measurement', note:'The controller raises these when a measurement stays past its target. While off, fixed defaults apply and these weights are not used.', unit:'', min:1, control:true, series:
+      many(stateNames,16,1,[0,1,3])},
+    {id:'driving', more:true, title:'Controller measurements: driving steps per second', unit:'/s', min:10, series:[
+      S('Driving steps per second',0,arr(14,2))]}
+  ];
+
+  charts.forEach(function(c) {
+    var box=document.createElement('div'); box.className='perfChart';
+    var h=document.createElement('h4'); h.textContent=c.title; box.appendChild(h);
+    if(c.note){var n=document.createElement('div'); n.className='small'; n.textContent=c.note; box.appendChild(n);}
+    var legend=document.createElement('div'); legend.className='perfLegend'; box.appendChild(legend);
+    var cv=document.createElement('canvas'); cv.id='perf-'+c.id; cv.setAttribute('role','img'); cv.setAttribute('aria-label',c.title);
+    if(c.stacked) cv.className='perfStacked';
+    box.appendChild(cv); c.canvas=cv;
+    c.series.forEach(function(s,j) {
+      s.color=colors[j % colors.length];
+      var label=document.createElement(c.stacked ? 'span' : 'label');
+      if(!c.stacked){
+        var input=document.createElement('input'); input.type='checkbox'; input.checked=s.on;
+        input.addEventListener('change',function(){s.on=input.checked; draw();});
+        label.appendChild(input);
+      }
+      var sw=document.createElement('span'); sw.className='perfSwatch'; sw.style.background=s.color; label.appendChild(sw);
+      var text=document.createElement('span'); text.textContent=s.name; label.appendChild(text); s.text=text;
+      legend.appendChild(label);
+    });
+    $(c.more ? 'perfMoreCharts' : 'perfCharts').appendChild(box);
+  });
+
+  function visible(el){return !!el && !document.hidden && el.offsetParent !== null;}
+  function open(){return panel.open && visible(panel);}
+  function duration(sec){
+    sec=Math.max(0,Math.round(sec || 0));
+    var h=Math.floor(sec/3600), m=Math.floor((sec%3600)/60), s=sec%60;
+    return h ? h+' h '+m+' min' : m ? m+' min '+s+' s' : s+' s';
+  }
+  function setting(s){
+    if(!s) return;
+    if(s.ok === false && s.error) $('schedulerNote').textContent=s.error;
+    else if(s.adaptive && s.mode==='fixed') $('schedulerNote').textContent='Adaptive scheduling had an error, so he is using the fixed order until it works again.';
+    else if(s.source==='environment') $('schedulerNote').textContent='Started from AGENT_ADAPTIVE_SCHEDULER. Changing this switch saves your choice.';
+    else $('schedulerNote').textContent='Changes take effect at once and are remembered after a restart.';
+    if(typeof s.adaptive==='boolean'){
+      toggle.checked=s.adaptive; toggle.disabled=P.saving; P.known=true;
+      $('perfSum').textContent=s.mode==='adaptive' ? 'adaptive' : 'fixed order';
+    }
+    P.setting=s;
+    table();
+  }
+  function number(v){return v == null ? '—' : String(Math.round(v));}
+  function pair(v,unit){return v ? number(v[0])+' / '+number(v[1])+' '+unit : '—';}
+  function table(){
+    var body=$('perfRows');
+    var rows=[
+      ['Lateness','late','ms'],['Step time','step','ms'],['Walls time','walls','ms'],
+      ['Wheel update gaps','wheels','ms'],['CPU load','cpu','%'],['Samples','samples',''],['Time since restart','seconds','']
+    ];
+    var sum=P.summary || {}, t=(P.setting && P.setting.seconds) || {};
+    var out='';
+    rows.forEach(function(r){
+      out+='<tr><td>'+r[0]+'</td>';
+      ['fixed','adaptive'].forEach(function(m){
+        var d=sum[m] || {}, v;
+        if(r[1]==='samples') v=String(d.samples || 0);
+        else if(r[1]==='seconds') v=duration(t[m]);
+        else v=pair(d[r[1]],r[2]);
+        out+='<td>'+v+'</td>';
+      });
+      out+='</tr>';
+    });
+    if(body.innerHTML!==out) body.innerHTML=out;
+  }
+  function json(r){return r.json().then(function(d){if(!r.ok) throw new Error((d && d.error) || 'Could not reach him'); return d;});}
+  function loadSettings(){
+    if(P.settingsBusy || P.saving || document.hidden) return;
+    P.settingsBusy=true;
+    var rev=P.revision;
+    fetch('/api/scheduler').then(json).then(function(d){
+      if(rev===P.revision && !P.saving) setting(d);
+    }).catch(function(){}).then(function(){P.settingsBusy=false;});
+  }
+  function load(force){
+    if(!open() || P.busy) return;
+    P.busy=true;
+    var rev=P.revision;
+    var url='/api/performance';
+    if(P.session) url+='?after='+encodeURIComponent(P.seq)+'&session='+encodeURIComponent(P.session);
+    fetch(url).then(json).then(function(d){
+      if(!d.ok) throw new Error(d.error || 'No performance data');
+      if(d.reset){P.rows=[]; P.summary=null;}
+      P.session=d.session; P.seq=d.seq; P.now=d.now;
+      var incoming=d.samples || [];
+      if(incoming.length) P.rows=P.rows.concat(incoming);
+      P.rows=P.rows.filter(function(r){return r[2]>=P.now-600;}).slice(-240);
+      if(d.summary) P.summary=d.summary;
+      if(rev===P.revision && !P.saving) setting(d.setting);
+      $('perfStatus').textContent=P.rows.length ? '' : 'Waiting for the first sample…';
+      if(open() && (incoming.length || d.reset || force || !P.drawn)) draw();
+    }).catch(function(e){$('perfStatus').textContent='Could not load performance: '+e.message;})
+      .then(function(){P.busy=false;});
+  }
+  window.perfPoll=function(){
+    if(document.hidden || (typeof agentStopped!=='undefined' && agentStopped)) return;
+    if(open()) load(false);
+    else if(visible($('schedulerCard')) && !P.known) loadSettings();
+  };
+  toggle.addEventListener('change',function(){
+    if(P.saving) return;
+    var wanted=toggle.checked;
+    P.saving=true; P.revision++; toggle.disabled=true;
+    $('schedulerNote').textContent='Saving…';
+    fetch('/api/scheduler',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({adaptive:wanted})})
+      .then(json).then(function(d){
+        P.saving=false;
+        if(typeof d.adaptive==='boolean') setting(d);
+        else {toggle.checked=!wanted; $('schedulerNote').textContent=d.error || 'Could not save the setting.';}
+        if(!d.ok) $('schedulerNote').textContent=d.error || 'Could not save the setting.';
+        load(true);
+      }).catch(function(e){
+        P.saving=false; toggle.checked=!wanted;
+        $('schedulerNote').textContent='Could not save the setting: '+e.message;
+        loadSettings();
+      }).then(function(){P.saving=false; toggle.disabled=!P.known;});
+  });
+
+  function fmt(v){
+    if(Math.abs(v)>=1000) return (v/1000).toFixed(v>=10000?0:1)+'k';
+    return Math.abs(v)>=10 || v===0 ? String(Math.round(v)) : String(Math.round(v*10)/10);
+  }
+  function drawOne(c){
+    var cv=c.canvas, w=cv.clientWidth;
+    if(!w) return;
+    var h=cv.clientHeight || 125, dpr=Math.min(window.devicePixelRatio || 1,2);
+    var pw=Math.round(w*dpr), ph=Math.round(h*dpr);
+    if(cv.width!==pw || cv.height!==ph){cv.width=pw; cv.height=ph;}
+    var g=cv.getContext('2d'); if(!g) return;
+    g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);
+    var left=36, right=w-(c.right?52:8), top=9, bottom=h-20;
+    var end=P.now, begin=end-600, rows=P.rows;
+    function x(t){return left+(right-left)*(Math.max(begin,Math.min(end,t))-begin)/600;}
+    var max=c.min || 0, memMax=0;
+    rows.forEach(function(r){
+      var total=0;
+      c.series.forEach(function(s,j){
+        if(!s.on) return;
+        var v=s.get(r); if(v==null || !isFinite(v)) return;
+        if(c.right && j===1) memMax=Math.max(memMax,v);
+        else if(c.stacked) total+=v;
+        else max=Math.max(max,v);
+      });
+      if(c.stacked) max=Math.max(max,total);
+    });
+    if(c.max) max=c.max;
+    if(max<=0) max=1;
+    memMax=memMax>0 ? Math.ceil(memMax/500)*500 : 1000;
+    function y(v){return bottom-(bottom-top)*Math.max(0,Math.min(1,v/max));}
+    g.fillStyle='rgba(74,222,128,.16)';
+    rows.forEach(function(r){if(r[3]){var a=x(r[1]), b=x(r[2]); if(b>a) g.fillRect(a,top,b-a,bottom-top);}});
+    g.font='10px sans-serif'; g.lineWidth=1; g.setLineDash([]);
+    for(var k=0;k<=2;k++){
+      var yy=bottom-(bottom-top)*k/2;
+      g.strokeStyle='#26303b'; g.beginPath(); g.moveTo(left,yy); g.lineTo(right,yy); g.stroke();
+      g.fillStyle='#8b98a5'; g.textAlign='right'; g.fillText(fmt(max*k/2),left-4,yy+3);
+      if(c.right){g.fillStyle=colors[1]; g.textAlign='left'; g.fillText(fmt(memMax*k/2)+' MB',right+4,yy+3);}
+    }
+    g.fillStyle='#8b98a5';
+    g.textAlign='left'; g.fillText('10 min ago',left,h-5);
+    g.textAlign='center'; g.fillText('5 min ago',(left+right)/2,h-5);
+    g.textAlign='right'; g.fillText('Now',right,h-5);
+    g.save(); g.beginPath(); g.rect(left,top,Math.max(0,right-left),bottom-top); g.strokeStyle='#000'; g.clip();
+    if(c.stacked){
+      var lower=rows.map(function(){return 0;});
+      c.series.forEach(function(s){
+        var upper=rows.map(function(r,i){return lower[i]+Math.max(0,s.get(r)||0);});
+        if(rows.length){
+          g.fillStyle=s.color; g.globalAlpha=.78; g.beginPath();
+          g.moveTo(x(rows[0][1]),y(upper[0]));
+          rows.forEach(function(r,i){g.lineTo(x(r[2]),y(upper[i]));});
+          for(var i=rows.length-1;i>=0;i--) g.lineTo(x(rows[i][2]),y(lower[i]));
+          g.lineTo(x(rows[0][1]),y(lower[0])); g.closePath(); g.fill();
+        }
+        lower=upper;
+      });
+      g.globalAlpha=1;
+    }else{
+      c.series.forEach(function(s,j){
+        if(!s.on) return;
+        g.strokeStyle=s.color; g.fillStyle=s.color; g.lineWidth=1.7;
+        var yy=c.right && j===1 ? function(v){return bottom-(bottom-top)*Math.max(0,Math.min(1,v/memMax));} : y;
+        rows.forEach(function(r,i){
+          var v=s.get(r); if(v==null || !isFinite(v)) return;
+          var prev=i>0 ? rows[i-1] : null;
+          var pv=prev ? s.get(prev) : null;
+          var connected=prev && pv!=null && isFinite(pv) && r[1]-prev[2]<16;
+          g.setLineDash(c.control && !r[3] ? [4,3] : []);
+          g.beginPath();
+          if(c.control){
+            g.moveTo(x(r[1]),yy(v)); g.lineTo(x(r[2]),yy(v));
+          }else if(connected){
+            g.moveTo(x(prev[2]),yy(pv)); g.lineTo(x(r[2]),yy(v));
+          }else{
+            g.arc(x(r[2]),yy(v),1.6,0,Math.PI*2); g.fill(); return;
+          }
+          g.stroke();
+        });
+      });
+    }
+    g.restore(); g.setLineDash([]);
+    var last=rows.length ? rows[rows.length-1] : null;
+    c.series.forEach(function(s,j){
+      var v=last ? s.get(last) : null, text=s.name;
+      if(last){
+        if(c.control && !last[3] && v==null) text+=': fixed default';
+        else if(v!=null){
+          var unit=c.right ? (j===1?' MB':'%') : c.unit==='%'?'%':c.unit==='/s'?'/s':c.unit?' '+c.unit:'';
+          text+=': '+(Math.round(v*10)/10)+unit;
+        }
+      }
+      if(s.text.textContent!==text) s.text.textContent=text;
+    });
+  }
+  function draw(){
+    if(!open()) return;
+    charts.forEach(function(c){if(!c.more || $('perfMore').open) drawOne(c);});
+    P.drawn=true;
+  }
+  panel.addEventListener('toggle',function(){if(open()){P.drawn=false;load(true);}});
+  $('perfMore').addEventListener('toggle',function(){if(open())draw();});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden){P.drawn=false;window.perfPoll();}});
+  window.addEventListener('resize',function(){if(open())draw();});
+  table();
+  window.perfPoll();
+})();
 </script>
 </body></html>

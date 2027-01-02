@@ -54,6 +54,7 @@ T.resume_daemon()
 
 try:
     check("default IDLE_S disables idle kill", T.IDLE_S == 0.0, T.IDLE_S)
+    T.start_daemon()                    # on the robot the background start does this; a picture never starts it
     res = T.detect_jpeg(b"fakejpeg")
     check("initial detect starts daemon once", res.get("ok") and res.get("daemon") and T.running(), res)
     starts_1 = len(open(STARTS).read())
@@ -96,7 +97,16 @@ try:
     # Low RAM triggers REAL shutdown path
     T.note_user_activity()
     pol_low = T.apply_trt_policy(True, mem_mb=200.0)
-    check("low RAM really shuts down daemon", pol_low["paused"] and pol_low["reason"] == "low_memory" and not T.running(), (pol_low, T.daemon_status()))
+    check("low RAM pauses it but keeps it in memory", pol_low["paused"] and T.running(), (pol_low, T.daemon_status()))
+    T.mem_available_mb = lambda *a: 200.0
+    T.need(0)
+    T._LAST_DETECT_TS[0] = 0.0
+    first = T.check_low_ram()
+    check("critically low RAM doesn't let it go at once", not first and T.running())
+    time.sleep(T.kill_after_s() + 0.2)
+    T.check_low_ram()
+    check("critically low RAM for several seconds, and nobody using it: it is let go", not T.running(), T.daemon_status())
+    T.mem_available_mb = lambda *a: 1200.0
 finally:
     T.stop_daemon()
     T.set_rate(None)
