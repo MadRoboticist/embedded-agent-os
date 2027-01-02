@@ -556,6 +556,12 @@ class Handler(BaseHTTPRequestHandler):
                 out["map_msg"] = map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP)
             except Exception as e:          # the HUD's own messages must not be lost over this
                 out["map_msg"] = None
+            try:
+                # how far looking for a way to a tapped spot is, while it looks: {"fraction", "percent", "places", "seconds", "budget_s", ...}
+                d = drive_to.DRIVE
+                out["plan"] = d.show().get("plan") if d is not None and d.state == "looking" else None
+            except Exception as e:
+                out["plan"] = None
             self._json(out)
             return
         if path == "/api/scene_graph":
