@@ -448,6 +448,45 @@ def _pictures(p):
     return bool(p.get("image_embs") or p.get("image_emb") or p.get("image_path"))
 
 
+def _pc_sees():
+    """Whether a PC that turns photos into rows may train for him, and none was found to see pictures differently. Then he sends
+    photos and makes no rows himself while packing: the PC does, and sends them back. Else he makes them himself, as before."""
+    return not _read().get("own_eyes") and any(p.get("allowed") and p.get("version") == version() for p in _pcs())
+
+
+def _photo_there(photo):
+    return bool(photo) and os.path.isfile(photo) and os.path.getsize(photo) <= MOST_PHOTO
+
+
+def fill_pictures(pairs, job=None):
+    """Makes the rows of pictures that are still missing, for his test at home. What a PC sent back is already there."""
+    import web_trainer
+    if not (lora_trainer.img_embed_binary() and lora_trainer.mmproj_path()):
+        return pairs
+    out = []
+    for p in pairs:
+        views = _views(p)
+        if p.get("image_path") and not p.get("image_emb") and not p.get("image_embs"):
+            got = lora_trainer.embed_pictures([p], job)
+            if lora_trainer.stop_requested(job):
+                break
+            if got:
+                out.append(got[0])
+            continue
+        ok = True
+        for emb, photo in views:
+            if lora_trainer.whole_picture(emb):
+                continue
+            if lora_trainer.stop_requested(job):
+                ok = False
+                break
+            if not _photo_there(photo) or not web_trainer.encode_image_embedding(photo, out_path=emb, job=job).get("ok") or not lora_trainer.whole_picture(emb):
+                ok = False
+        if ok or lora_trainer.stop_requested(job):
+            out.append(p)
+    return out
+
+
 def _order(p):
     return hashlib.md5(json.dumps([p.get("prompt"), p.get("reply")]).encode("utf-8")).hexdigest()
 
@@ -652,12 +691,30 @@ def pack(index_id, run_id, learn, job=None, tests=()):
         samples += [dict(s, **more) for s in _sample(index_id, p, most, files, job)]
     if len(samples) < 8:
         raise Problem("Too few of its lessons fit into his memory.")
-    pictures = [{"photo": not lora_trainer.whole_picture(e), "both": False} for e in files]
+    sees = _pc_sees()
+    pictures = [{"photo": (sees and _photo_there(f)) or not lora_trainer.whole_picture(e), "both": False} for e, (_n, f) in files.items()]
     if any(p["photo"] for p in pictures):
-        have = [(e, f) for p in tests for e, f in _views(p) if f and os.path.isfile(f) and lora_trainer.whole_picture(e) and e not in files][:3]
-        for e, f in have:
+        # Up to three pictures of the test, both as photos and as his own rows, so that the PC can show that it sees as he does.
+        # If he has none of their rows yet, he makes those few himself.
+        cand = [(e, f) for p in tests for e, f in _views(p) if _photo_there(f) and e not in files]
+        have = [x for x in cand if lora_trainer.whole_picture(x[0])]
+        if len(have) < 3 and sees:
+            import web_trainer
+            for e, f in cand:
+                if len(have) >= 3 or (e, f) in have:
+                    continue
+                if web_trainer.encode_image_embedding(f, out_path=e, job=job).get("ok") and lora_trainer.whole_picture(e):
+                    have.append((e, f))
+                if lora_trainer.stop_requested(job):
+                    break
+        for e, f in have[:3]:
             files.setdefault(e, (len(files), f))
         pictures += [{"photo": True, "both": True}] * (len(files) - len(pictures))
+        if sees:                    # the other pictures of the test: the PC makes their rows and sends them back for his test
+            for e, f in cand:
+                if e not in files:
+                    files[e] = (len(files), f)
+                    pictures.append({"photo": True, "both": False})
     _write({"files": [[e, f] for e, (_n, f) in files.items()]}, "pc_pictures_%s.json" % run_id)
     by = sorted(samples, key=lambda s: hashlib.md5(json.dumps(s["tokens"]).encode("ascii")).hexdigest())
     n = min(32, len(by) // 8)
@@ -773,7 +830,7 @@ def _ship(run, job=None):
         if rec is None:
             raise Problem("His recorder of drives is not running.")
         _tried(DRIVING, rec.pc_count())
-        got = rec.pc_lessons(job)
+        got = rec.pc_lessons(job, embed=not _pc_sees())
         if lora_trainer.stop_requested(job):
             raise Paused()
         if not got.get("ok"):
@@ -784,17 +841,19 @@ def _ship(run, job=None):
         learn, tests, _n = split(run["index"])
         if job is None and any(_pictures(p) for p in learn + tests):
             return _ask_for_job(run)
-        if job is not None:
+        if job is not None and not _pc_sees():
             tests = lora_trainer.embed_pictures(tests, job)
             if lora_trainer.stop_requested(job):
                 raise Paused()
             tests = [p for p in tests if all(lora_trainer.whole_picture(e) for e, _ in _views(p))]
+        elif job is not None:       # the PC makes their rows. One without a photo and without rows can't be tested
+            tests = [p for p in tests if all(lora_trainer.whole_picture(e) or _photo_there(f) for e, f in _views(p))]
         seen = tests
     if len(learn) + len(tests) < LEAST:
         raise Problem("It has too few lessons.")
     packed = pack(run["index"], run["id"], learn, job, seen)
     _write(packed, "pc_job_%s.json" % run["id"])
-    ready = [p for p in learn if all(lora_trainer.whole_picture(e) for e, _ in _views(p))]
+    ready = [p for p in learn if all(lora_trainer.whole_picture(e) or (_pc_sees() and _photo_there(f)) for e, f in _views(p))]
     _write(dict({"id": run["id"], "tests": tests, "learned": ready[:24] if run["index"] == "router" else ready[-TESTS:]}, **more), "pc_tests_%s.json" % run["id"])
     _tried(run["index"], len(learn) + (0 if run["index"] == DRIVING else len(tests)))
     n = len(packed["samples"]) + len(packed["watch"])
@@ -910,6 +969,11 @@ def test(job):
         return
     drives = index_id == DRIVING and drive_recorder.RECORDER
     tests, asked = saved["tests"], fixed() if index_id == "router" else []
+    if not drives:                  # rows of the test that the PC did not send back, he makes now
+        tests = fill_pictures(tests, job)
+        saved = dict(saved, learned=fill_pictures(saved["learned"], job))
+        if lora_trainer.stop_requested(job):
+            return
     pairs = tests + [p for p in asked if not agent_router.certain(p["prompt"])] + saved["learned"]
     lora_trainer.wait_for_motion(job)
     lora_trainer.rebuild_if_changed(job)
