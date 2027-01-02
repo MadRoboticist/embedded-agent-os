@@ -352,6 +352,8 @@ button.step { flex: 0 0 auto; min-width: 40px; }
 #camAge { display: none; position: absolute; right: 6px; top: 6px; padding: 1px 7px; border-radius: 6px; font-size: 12px; line-height: 1.4; color: #e6edf3; background: rgba(13,16,20,.7); pointer-events: none; z-index: 3; }
 #camAge.on { display: block; }
 #camAge.late { color: #ffb4a8; }
+#frontCamNote { display: none; position: absolute; left: 6px; top: 6px; max-width: 80%; padding: 1px 7px; border-radius: 6px; font-size: 12px; line-height: 1.4; color: #ffe0a3; background: rgba(13,16,20,.75); pointer-events: none; z-index: 3; }
+#frontCamNote.on { display: block; }
 #viewFloor { display: none; background: #0d1014; line-height: 0; }
 #viewFloor img { width: 100%; height: 100%; object-fit: contain; }
 #viewFloor span { position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; font-size: 12px; line-height: 1.3; color: #e6edf3; background: rgba(13,16,20,.75); }
@@ -599,6 +601,7 @@ body.help-open .wrap { display: none; }
     <div class="video-stage" id="camStage" onclick="viewTap()">
       <img id="cam" src="/video_feed" alt="camera">
       <span id="camAge" title="How old the picture on the page is: from the camera taking it until it was shown here"></span>
+      <span id="frontCamNote" title="The front camera (RealSense): dropouts, resets and whether it is on USB 2"></span>
       <svg id="overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
     </div>
     <div id="simView">
@@ -5459,10 +5462,18 @@ setInterval(robotStale, 1000);
 function wheelWake() {
   robotPost('wake').then(function(res) { if (res.ok) robotMsg(res.message); robotPoll(); wheelLogLoad(); }).catch(robotOffline);
 }
+function frontCamShow(f) {
+  var el = document.getElementById('frontCamNote');
+  if (!el) return;
+  var text = f && f.message ? f.message + (f.dropouts ? ' · dropped out ' + f.dropouts + (f.dropouts === 1 ? ' time' : ' times') : '') : '';
+  el.innerText = text;
+  el.className = text ? 'on' : '';
+}
 function renderRobot(s) {
   robotNews = Date.now();
   if (robotOld) { robotOld = false; robotErrUntil = 0; }
   var st = s.stat || {};
+  frontCamShow(s.front_camera);
   var pill = document.getElementById('robotPill');
   var off = s.link === 'disabled';
   document.getElementById('mapDriveBtn').style.display = off ? 'none' : '';

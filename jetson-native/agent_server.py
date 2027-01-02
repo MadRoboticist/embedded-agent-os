@@ -98,6 +98,7 @@ import relief
 import rest
 import around
 import depth
+import rs_reset
 import drive_to
 import map_msgs
 import timers
@@ -243,6 +244,11 @@ def build_robot_status():
         out["plan"] = d.show().get("plan") if d is not None and d.state == "looking" else None
     except Exception as e:
         out["plan"] = None
+    try:
+        # the front camera (RealSense): {"message", "state", "usb", "dropouts", ...}, see rs_reset.py
+        out["front_camera"] = rs_reset.status()
+    except Exception:
+        out["front_camera"] = None
     return out, parts
 
 

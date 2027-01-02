@@ -38,6 +38,7 @@ import near
 import rest
 import bag
 import simulator
+import rs_reset
 
 PATH = os.path.join(simulator.ROOT, "depth.json")
 MODELS = {"0ad1": "D400", "0ad2": "D410", "0ad3": "D415", "0ad4": "D430", "0b07": "D435", "0b3a": "D435i", "0b5b": "D405", "0b5c": "D455"}      # with Z16, a table of that kind and the same controls
@@ -494,15 +495,17 @@ class Depth(object):
             self.note = "It is connected, but this TX1 finds no depth picture in it."
             return
         s = self.make(device, usb2)
+        born = rs_reset.opened("depth")
         try:
             if getattr(s, "color", None):
                 self.color[which] = s.color
             self.size = "%dx%d, %d a second%s%s%s" % (s.w, s.h, s.rate, ", on slow USB 2" if usb2 else "", "" if s.known else ", with the usual lens", "" if s.projector else ", without its dot projector")
             print("[depth] %s: %s" % (self.name, self.size))
             last = checked = self._clock()
-            while not self._quit.is_set() and not rest.asleep():
+            while not self._quit.is_set() and not rest.asleep() and not rs_reset.wants_reopen(born):
                 raw = s.read(self._clock() - last >= EVERY_S)
                 now = self._clock()
+                rs_reset.saw("depth")                 # a picture came, even one that isn't used
                 if raw is not None:
                     last = now
                     at = getattr(s, "at", now)
@@ -514,6 +517,7 @@ class Depth(object):
                     if not again or again[0] != which or self.sits(which) is None:
                         return
         finally:
+            rs_reset.closed("depth")
             s.close()
 
     def take_in(self, raw, lens, mount, at=None):
@@ -661,4 +665,5 @@ def start(sits):
     DEPTH.apart = apart.Apart()
     if np is not None and fcntl is not None:
         DEPTH.start()
+        rs_reset.start()
     return DEPTH

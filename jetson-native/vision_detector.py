@@ -19,6 +19,7 @@ import threading
 
 import motion_priority
 import rest
+import rs_reset
 
 WEIGHTS_ROOT = os.path.expanduser(os.environ.get("AGENT_WEIGHTS_ROOT", "~/ssd-weights"))
 ENGINE_PATH = os.environ.get("DETECTOR_ENGINE", os.path.join(WEIGHTS_ROOT, "vision", "detector.engine"))
@@ -1036,6 +1037,7 @@ class SecondCamera(object):
         self._quit, self._wake, self._let_go = threading.Event(), threading.Event(), threading.Event()
         self._busy, self._refused = threading.Lock(), {}
         self._thread = None
+        self._born = None
         self.set = dict(self.START)
         try:
             got = json.loads(_sys_text(self.PATH) or "{}")
@@ -1117,7 +1119,7 @@ class SecondCamera(object):
         try:
             while not self._quit.is_set():
                 want = self._wanted()
-                if cap is not None and want != self.camera:
+                if cap is not None and (want != self.camera or self._born is not None and rs_reset.wants_reopen(self._born)):
                     cap.release()
                     cap = None
                     self._nothing()
@@ -1131,6 +1133,7 @@ class SecondCamera(object):
                             self._refused[want] = time.monotonic() + SECOND_RETRY_S
                         else:
                             cap, self.camera = got, want
+                            self._born = rs_reset.opened("color") if self._is_front(want) else None
                     if cap is None:
                         self._wake.wait(2.0)
                         self._wake.clear()
@@ -1154,6 +1157,8 @@ class SecondCamera(object):
                         self._nothing()
                     continue
                 bad = 0
+                if self._born is not None:
+                    rs_reset.saw("color")
                 if self.set["flip"]:
                     frame = frame[::-1, ::-1].copy()
                 with self.lock:
@@ -1169,7 +1174,14 @@ class SecondCamera(object):
             self._nothing()
             self._let_go.set()
 
+    def _is_front(self, camera):
+        """Whether this is the RealSense that looks ahead: its color picture is the front camera's."""
+        return self.NAME == "third-camera" and any(c["id"] == camera and c.get("model") for c in usb_cameras())
+
     def _nothing(self):
+        if getattr(self, "_born", None) is not None:
+            rs_reset.closed("color")
+            self._born = None
         self.camera = None
         with self.lock:
             self.latest_frame = None

@@ -15,6 +15,7 @@ import threading
 import time
 
 import depth
+import rs_reset
 import lidar
 import simulator
 
@@ -207,6 +208,8 @@ class Sensors(object):
                         used[d["camera"]] = which
                     if d["camera"] and depth.DEPTH is not None and depth.DEPTH.id == d["camera"]:
                         d["depth"] = depth.DEPTH.state()
+                        if rs_reset.status() is not None:
+                            d["depth"]["front_camera"] = rs_reset.status()
                     got = lens(d["camera"], self._name(d["camera"]))
                     if got:
                         d["lens"] = {"fov": got[0], "from": got[1]}
