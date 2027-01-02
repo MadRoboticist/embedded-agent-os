@@ -389,6 +389,11 @@ def work(job_id):
             res = {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200])}
         blob = b""
         if res.get("ok"):
+            head_path = os.path.join(at, "drive_head.npz")
+            if os.path.isfile(head_path):
+                with open(head_path, "rb") as f:
+                    head_blob = f.read()
+                patient(lambda: say("drive_head", head_blob, 60, id=job_id))
             with open(os.path.join(at, "weights.gguf"), "rb") as f:
                 blob = f.read()
         patient(lambda: say("result", blob, 180, id=job_id, result=res))
