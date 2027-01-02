@@ -85,6 +85,7 @@ MOVER_S = 45.0                  # they are forgotten after this
 SIGHT_S = 3.0                   # between looks for what he knows, while he stands
 COUNT_S, VOTE_S = 0.15, 1.5     # his moves are counted again after so long within a step; the scanner votes for the page this often
 ONCE_S = 600.0                  # what only the detector saw, and hardly, is forgotten after this
+MAP_SURE = 0.5                  # only things the detector is this sure of are named on his map: many weaker COCO names were wrong, and named things count as obstacles
 SAME = {"sofa": "couch", "settee": "couch", "loveseat": "couch", "television": "tv", "tv monitor": "tv", "tvmonitor": "tv", "monitor": "tv",
         "dining table": "table", "diningtable": "table", "coffee table": "table", "desk": "table", "potted plant": "plant", "pottedplant": "plant",
         "cardboard box": "box", "bookshelf": "shelf", "bookcase": "shelf", "man": "person", "woman": "person", "human": "person", "office chair": "chair"}
@@ -1639,7 +1640,7 @@ class Awareness(object):
             return False
         v.named = True
         things = [{"name": b["label"], "box": [b["box"][0], b["box"][1], b["box"][0] + b["box"][2], b["box"][1] + b["box"][3]], "on_floor": True, "sure": b.get("conf", 0.5) * 0.5}
-                  for b in got if b.get("box") and b["label"] not in MOVERS and b.get("conf", 0) >= 0.45]
+                  for b in got if b.get("box") and b["label"] not in MOVERS and b.get("conf", 0) >= MAP_SURE]
         with self._lock:
             self._see_view(v, things, "detector")
         self._stitched = self._stitched or self._clock()

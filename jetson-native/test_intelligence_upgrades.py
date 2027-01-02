@@ -329,6 +329,7 @@ os.environ["AGENT_TRT_BIN"] = DAEMON_BIN
 os.environ["AGENT_TRT_ENGINE"] = ENG
 trt_detector.reset_daemon_support()
 trt_detector.stop_daemon()
+trt_detector.start_daemon()
 try:
     r1 = trt_detector.detect_jpeg(make_jpeg())
     r2 = trt_detector.detect_jpeg(make_jpeg())
@@ -338,8 +339,8 @@ try:
           (r1, r2, starts))
     check("daemon_status mode == daemon", trt_detector.daemon_status()["mode"] == "daemon", trt_detector.daemon_status())
     trt_detector.pause_daemon()
-    check("pause_daemon stops process and sets mode == paused",
-          trt_detector.daemon_status()["mode"] == "paused" and not trt_detector.daemon_status()["running"],
+    check("pause_daemon pauses it, keeps it in memory, and sets mode == paused",
+          trt_detector.daemon_status()["mode"] == "paused" and trt_detector.daemon_status()["running"],
           trt_detector.daemon_status())
     trt_detector.resume_daemon()
     trt_detector.stop_daemon()

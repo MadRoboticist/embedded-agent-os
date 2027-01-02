@@ -1643,8 +1643,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         res = trt_detector.detect_jpeg(jpg)
         if not res.get("ok"):
-            self._json({"ok": False, "available": True, "detections": [], "overlays": get_overlays(),
-                        "error": res.get("error") or "detection failed"})
+            self._json({"ok": False, "available": True, "ready": res.get("ready", True), "detections": [], "overlays": get_overlays(),
+                        "error": ("My object detector isn't ready yet. Try again in a moment." if res.get("ready") is False and res.get("why") == trt_detector.NOT_READY
+                                  else res.get("error") or "detection failed")})
             return
         dets = res.get("detections") or []
         try:
@@ -2894,6 +2895,9 @@ def _until_he_sees(svc, cmd, spoken):
         return "My object detector doesn't know what %s looks like, so I didn't move.%s" % (cmd["see"], hint)
     if not trt_detector.available():
         return "I can't look for things while I move, because my object detector isn't installed. I didn't move."
+    if not trt_detector.running():
+        trt_detector.begin()
+        return "My object detector isn't ready yet, so I can't look for %s. I didn't move. Ask me again in a moment." % ("you" if who else thing)
     if seek.SEEK is None:
         return "I can't look for things now."
     why = (svc.arm_by_voice() if spoken else None) or svc.why_blocked()
@@ -2925,8 +2929,6 @@ def _seek_look():
 def _seek_told(text):
     """How it ended goes into the conversation, and the detector rests again while he may go on moving."""
     trt_detector.need(0)
-    if motion_priority.moving():
-        trt_detector.pause_daemon()
     conversation_store.append_assistant(None, text, {"source": "robot base", "index": "robot_control"})
     voice.say(text)
 
@@ -3451,7 +3453,7 @@ def _boxes_seen():
     snap = SCENE_GRAPH.snapshot()
     if snap["age_s"] is None or snap["age_s"] > 2.0:
         return []
-    return [t for t in snap["tracks"] if not t["missed"] and t["conf"] >= 0.45]
+    return [t for t in snap["tracks"] if not t["missed"] and t["conf"] >= awareness.MAP_SURE]
 
 
 def _map_picture(provider, system, text, jpeg, what="look"):
@@ -3748,6 +3750,8 @@ def _sees(text):
         out.append("With my %s camera I recognize %s." % (name, _count_words(labels)))
     elif got.get("ok"):
         out.append("I get a picture from my %s camera, but I recognize nothing in it for sure." % name)
+    elif got.get("ready") is False:
+        out.append("I get a picture from my %s camera, but my object detector isn't ready yet, so I can't name what is in it. Ask me again in a moment." % name)
     else:
         out.append("I get a picture from my %s camera, but I can't name what is in it right now." % name)
     if known:
@@ -4304,6 +4308,7 @@ def main():
     except Exception as e:
         print("[cloud] %s" % e)
     start_perception_loop()
+    trt_detector.keep_resident()        # starts the detector once, in the background at low priority, when nobody drives him
     start_idle_watcher()
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
@@ -4311,7 +4316,8 @@ def main():
     scheduler.start(_sample_scheduler_state, low_ram_cb=trt_detector.stop_for_low_ram)
     performance.start([lambda: dict({"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
                                      "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())},
-                                    **({"scheduler": scheduler.status()} if scheduler.enabled() else {}))])
+                                    **({"scheduler": scheduler.status()} if scheduler.enabled() else {}),
+                                     detector=trt_detector.resident_status())])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     not_yet.hand_over()
     start_robot_status_keeper()

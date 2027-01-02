@@ -540,6 +540,10 @@ def _handle_local_chat_core(text, index_override=None, detections=None, history=
         }
         if not trt_info.get("ok"):
             res["trt_detector"]["error"] = trt_info.get("error")
+    if trt_info is not None and trt_info.get("ready") is False and trt_detector.wants_overlay(clean):
+        note = "My object detector isn't ready yet, so I can't mark things in the picture. Ask me again in a moment."
+        res["reply"] = note
+        res["trt_not_ready"] = True
     if trt_overlays:
         res["overlays"] = trt_overlays
         res["trt_overlay"] = True
