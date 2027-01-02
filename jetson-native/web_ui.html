@@ -252,13 +252,17 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.phone-tab-music #voiceLine,
   body.phone-tab-music .right > :not(#musicPane) { display: none !important; }
   body.phone-tab-music #musicPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  body.phone-tab-routines #voiceLine,
+  body.phone-tab-routines .right > :not(#routinesPane) { display: none !important; }
+  body.phone-tab-routines #routinesPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   /* Map tab: the map is in the same place as the camera on the other tabs, so the tabs never move. */
   body.phone-tab-sim #voiceLine,
   body.phone-tab-sim .right > :not(#sim) { display: none !important; }
   body.phone-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .phonetab { padding-left: 1px; padding-right: 1px; font-size: 13px; }
 }
-@media (max-width: 420px) { .phonetab { font-size: 12px; } #phoneTabs .phonetab::before { width: 6px; height: 6px; margin-right: 3px; } }
+@media (max-width: 420px) { .phonetab { font-size: 11px; } /* seven tabs: the status dots give way so the names fit on a narrow phone */ #phoneTabs .phonetab::before { display: none; } }
+@media (max-width: 340px) { .phonetab { font-size: 10px; letter-spacing: -0.2px; } }
 /* Desktop tabs at the top of the right column. The left column keeps the picture and the controls. The Training Monitor (with Cancel) lives in the Training tab. */
 .desktabs { display: none; }
 @media (min-width: 720px) {
@@ -270,6 +274,8 @@ button.rqdelete { background: transparent; border-color: #8a3b48; color: #f0a0a0
   body.desk-tab-settings .right > :not(#settings):not(.desktabs) { display: none !important; }
   body.desk-tab-music #musicPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-music .right > :not(#musicPane):not(.desktabs) { display: none !important; }
+  body.desk-tab-routines #routinesPane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  body.desk-tab-routines .right > :not(#routinesPane):not(.desktabs) { display: none !important; }
   body.desk-tab-people #peoplePane { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   body.desk-tab-people .right > :not(#peoplePane):not(.desktabs) { display: none !important; }
   body.desk-tab-sim #sim { display: block; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
@@ -313,7 +319,7 @@ body.full #fullBtn { margin-left: auto; }
 button.step { flex: 0 0 auto; min-width: 40px; }
 .robotSlide { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; }
 .robotSlide label { flex: 0 0 120px; }
-#settings, #sim, #peoplePane, #musicPane { display: none; }
+#settings, #sim, #peoplePane, #musicPane, #routinesPane { display: none; }
 .song { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-top: 1px solid #202833; }
 .song:first-child { border-top: 0; }
 .song .what { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
@@ -619,6 +625,7 @@ body.help-open .wrap { display: none; }
     <button type="button" class="phonetab" id="tabTraining" role="tab" onclick="viewGrow(false); setPhoneTab('training')">Training</button>
     <button type="button" class="phonetab" id="tabPeople" role="tab" onclick="viewGrow(false); setPhoneTab('people')">People</button>
     <button type="button" class="phonetab" id="tabMusic" role="tab" onclick="viewGrow(false); setPhoneTab('music')">Music</button>
+    <button type="button" class="phonetab" id="tabRoutines" role="tab" onclick="viewGrow(false); setPhoneTab('routines')">Routines</button>
     <button type="button" class="phonetab" id="tabSettings" role="tab" onclick="viewGrow(false); setPhoneTab('settings')">Settings</button>
   </div>
 </div>
@@ -629,6 +636,7 @@ body.help-open .wrap { display: none; }
     <button type="button" class="desktab" id="deskTabTraining" role="tab" onclick="setDesktopTab('training')">Training</button>
     <button type="button" class="desktab" id="deskTabPeople" role="tab" onclick="setDesktopTab('people')">People</button>
     <button type="button" class="desktab" id="deskTabMusic" role="tab" onclick="setDesktopTab('music')">Music</button>
+    <button type="button" class="desktab" id="deskTabRoutines" role="tab" onclick="setDesktopTab('routines')">Routines</button>
     <button type="button" class="desktab" id="deskTabSettings" role="tab" onclick="setDesktopTab('settings')">Settings</button>
   </div>
   <div id="trainMonitor">
@@ -868,6 +876,29 @@ body.help-open .wrap { display: none; }
       <div class="small" id="musUp"></div>
       <input id="musFind" placeholder="Search" autocomplete="off" style="display:none; margin-top:8px;" oninput="musSig = ''; musShow(musState)">
       <div id="musSongs"></div>
+    </div>
+  </div>
+  <div id="routinesPane">
+    <div class="setcard">
+      <div class="row" style="margin:0; align-items:center; flex-wrap:wrap;"><strong style="flex:1;">Routines <button type="button" class="q" aria-label="What is this?" data-h="Commands he gives himself at set times: every so often, daily at a time, or once. A routine that is late runs once, and the runs it missed are skipped. Routines never move him unless you allow it below, and Stop and the E-stop always win.">?</button></strong><button class="mini good" onclick="rtEdit(null)">Add a routine</button></div>
+      <div class="small" id="rtNote"></div>
+      <div id="rtList"></div>
+      <div class="setrow" style="margin-top:8px;"><label for="rtMotion">Allow routines to move him</label><input type="checkbox" id="rtMotion" onchange="rtPost({do: 'allow_motion', on: this.checked})"></div>
+    </div>
+    <div class="setcard" id="rtForm" style="display:none;">
+      <strong id="rtFormTitle">New routine</strong>
+      <div class="setrow"><label for="rtName">Name</label><input id="rtName" maxlength="60" autocomplete="off"></div>
+      <div class="setrow" id="rtActionRow"><label for="rtAction">Does</label><select id="rtAction" onchange="rtFormShow()"></select></div>
+      <div class="setrow" id="rtTextRow"><label for="rtText" id="rtTextLabel">Words</label><input id="rtText" maxlength="200" autocomplete="off"></div>
+      <div class="setrow" id="rtKindRow"><label for="rtKind">When</label><select id="rtKind" onchange="rtFormShow()"><option value="every">Every so often</option><option value="daily">Daily at a time</option><option value="once">Once</option></select></div>
+      <div class="setrow" id="rtEveryRow"><label for="rtEvery">Every</label><input id="rtEvery" type="number" min="5" step="1" style="width:80px;"><select id="rtUnit" style="flex:0 0 auto;"><option value="1">seconds</option><option value="60">minutes</option><option value="3600">hours</option></select></div>
+      <div class="setrow" id="rtAtRow"><label for="rtAt">At</label><input id="rtAt" type="time"></div>
+      <div class="setrow" id="rtWhenRow"><label for="rtWhen">At</label><input id="rtWhen" type="datetime-local"></div>
+      <div class="setrow" id="rtAwakeRow"><label for="rtAwake">Only while he is awake</label><input type="checkbox" id="rtAwake"></div>
+      <div class="setrow" id="rtIdleRow"><label for="rtIdle">Only while he is idle</label><input type="checkbox" id="rtIdle"></div>
+      <div class="setrow" id="rtStillRow"><label for="rtStill">Only while nobody drives him</label><input type="checkbox" id="rtStill"></div>
+      <div class="setrow" id="rtBetweenRow"><label for="rtBetweenOn">Only between</label><input type="checkbox" id="rtBetweenOn" onchange="rtFormShow()"><input id="rtFrom" type="time" aria-label="From"><input id="rtTo" type="time" aria-label="To"></div>
+      <div class="row" style="flex-wrap:wrap;"><button class="mini good" onclick="rtSave()">Save</button><button class="mini" onclick="rtEditClose()">Cancel</button><span class="small err" id="rtFormErr"></span></div>
     </div>
   </div>
   <div id="settings">
@@ -5170,18 +5201,18 @@ var phoneTabCurrent = 'chat';
 function storedPhoneTab() {
   try {
     var v = localStorage.getItem(PHONE_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'routines' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setPhoneTab(tab, save) {
-  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'routines' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   if (typeof robotHolds === 'object') robotStopHold();        // a stick that is not on the screen can't be held
   phoneTabCurrent = tab;
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-music ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' phone-tab-chat ', ' ').replace(' phone-tab-training ', ' ').replace(' phone-tab-people ', ' ').replace(' phone-tab-music ', ' ').replace(' phone-tab-routines ', ' ').replace(' phone-tab-sim ', ' ').replace(' phone-tab-settings ', ' ');
   b.className = (cls + 'phone-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'tabChat', training: 'tabTraining', people: 'tabPeople', music: 'tabMusic', sim: 'tabSim', settings: 'tabSettings'};
+  var ids = {chat: 'tabChat', training: 'tabTraining', people: 'tabPeople', music: 'tabMusic', routines: 'tabRoutines', sim: 'tabSim', settings: 'tabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -5232,16 +5263,16 @@ var DESK_TAB_KEY = 'tx1DesktopTab';
 function storedDesktopTab() {
   try {
     var v = localStorage.getItem(DESK_TAB_KEY);
-    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'sim' || v === 'settings') return v;
+    if (v === 'chat' || v === 'training' || v === 'people' || v === 'music' || v === 'routines' || v === 'sim' || v === 'settings') return v;
   } catch (e) {}
   return 'chat';
 }
 function setDesktopTab(tab, save) {
-  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
+  if (tab !== 'training' && tab !== 'people' && tab !== 'music' && tab !== 'routines' && tab !== 'sim' && tab !== 'settings') tab = 'chat';
   var b = document.body;
-  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-people ', ' ').replace(' desk-tab-music ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
+  var cls = (' ' + b.className + ' ').replace(' desk-tab-chat ', ' ').replace(' desk-tab-training ', ' ').replace(' desk-tab-people ', ' ').replace(' desk-tab-music ', ' ').replace(' desk-tab-routines ', ' ').replace(' desk-tab-sim ', ' ').replace(' desk-tab-settings ', ' ');
   b.className = (cls + 'desk-tab-' + tab + ' ').replace(/^\s+|\s+$/g, '');
-  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', people: 'deskTabPeople', music: 'deskTabMusic', sim: 'deskTabSim', settings: 'deskTabSettings'};
+  var ids = {chat: 'deskTabChat', training: 'deskTabTraining', people: 'deskTabPeople', music: 'deskTabMusic', routines: 'deskTabRoutines', sim: 'deskTabSim', settings: 'deskTabSettings'};
   for (var k in ids) {
     if (!ids.hasOwnProperty(k)) continue;
     var el = document.getElementById(ids[k]);
@@ -8112,5 +8143,122 @@ refresh();
 refreshTimer = setInterval(refresh, 1500);
 viewReady = true;
 viewShow();
+</script>
+<script>
+// ---- Routines: commands he gives himself at set times ----
+var rtState = null, rtEditId = null, rtSig = '';
+function rtSeen() {
+  var b = ' ' + document.body.className + ' ';
+  return !document.hidden && (b.indexOf(' phone-tab-routines ') >= 0 || b.indexOf(' desk-tab-routines ') >= 0);
+}
+function rtTime(t) {
+  if (!t) return 'never';
+  var d = new Date(t * 1000), now = new Date();
+  var hm = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + (d.getSeconds() && (t % 60) ? ':' + ('0' + d.getSeconds()).slice(-2) : '');
+  return d.toDateString() === now.toDateString() ? hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+}
+function rtShow(s) {
+  rtState = s;
+  var sig = JSON.stringify(s) + '|' + rtEditId;
+  if (sig === rtSig) return;
+  rtSig = sig;
+  var list = document.getElementById('rtList'), html = '';
+  (s.routines || []).forEach(function(r) {
+    var res = r.last_result || '';
+    html += '<div class="song"><div class="what"><strong>' + esc(r.name) + '</strong>' + (r.builtin ? ' <span class="small" style="display:inline;">(built in)</span>' : '') +
+      '<span class="small">' + esc(r.when_words) + (r.condition_words && r.condition_words.length ? ', ' + esc(r.condition_words.join(', ')) : '') +
+      (r.builtin ? '' : ' &middot; ' + esc(r.action_label) + (r.text ? ': ' + esc(r.text) : '')) + '</span>' +
+      '<span class="small">Last run: ' + rtTime(r.last_run) + ' &middot; Next: ' + (r.enabled ? rtTime(r.next_run) : 'off') + '</span>' +
+      (res ? '<span class="small"' + (r.last_ok === false ? ' style="color:#ff8a80;"' : '') + '>' + esc(res) + '</span>' : '') +
+      '<div class="row" style="margin:4px 0 0; flex-wrap:wrap;"><button class="mini" onclick="rtPost({do: \'run\', id: \'' + r.id + '\'})">Run now</button>' +
+      '<button class="mini" onclick="rtEdit(\'' + r.id + '\')">Edit</button>' +
+      (r.builtin ? '' : '<button class="mini bad" onclick="rtDelete(\'' + r.id + '\')">Delete</button>') + '</div></div>' +
+      '<label class="small" style="flex:0 0 auto;"><input type="checkbox" aria-label="On"' + (r.enabled ? ' checked' : '') + ' onchange="rtPost({do: this.checked ? \'enable\' : \'disable\', id: \'' + r.id + '\'})"> on</label></div>';
+  });
+  list.innerHTML = html || '<div class="small">No routines yet.</div>';
+  document.getElementById('rtMotion').checked = !!s.allow_motion;
+  var sel = document.getElementById('rtAction');
+  if (!sel.options.length) (s.actions || []).forEach(function(a) { var o = document.createElement('option'); o.value = a.id; o.textContent = a.label; sel.appendChild(o); }); rtFormShow();
+}
+function rtLoad() {
+  fetch('/api/routines').then(function(r) { return r.json(); }).then(rtShow).catch(function() {});
+}
+function rtPost(data) {
+  return fetch('/api/routines', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)})
+    .then(function(r) { return r.json(); }).then(function(s) {
+      var note = document.getElementById('rtNote');
+      if (s.ok) { note.innerText = ''; rtSig = ''; rtShow(s); }
+      else note.innerText = s.error || 'That did not work.';
+      return s;
+    }).catch(function() { document.getElementById('rtNote').innerText = 'No answer from him.'; });
+}
+function rtDelete(id) {
+  if (confirm('Delete this routine?')) rtPost({do: 'delete', id: id});
+}
+function rtFormShow() {
+  var kind = document.getElementById('rtKind').value, a = document.getElementById('rtAction').value;
+  var builtin = rtEditId === 'keep-awake';
+  document.getElementById('rtEveryRow').style.display = kind === 'every' ? '' : 'none';
+  document.getElementById('rtAtRow').style.display = kind === 'daily' ? '' : 'none';
+  document.getElementById('rtWhenRow').style.display = kind === 'once' ? '' : 'none';
+  var needsText = a === 'say' || a === 'command';
+  document.getElementById('rtTextRow').style.display = !builtin && needsText ? '' : 'none';
+  document.getElementById('rtTextLabel').innerText = a === 'command' ? 'Command' : 'Words';
+  ['rtActionRow', 'rtKindRow', 'rtAwakeRow', 'rtIdleRow', 'rtStillRow', 'rtBetweenRow'].forEach(function(id) {
+    document.getElementById(id).style.display = builtin ? 'none' : '';
+  });
+  var on = document.getElementById('rtBetweenOn').checked;
+  document.getElementById('rtFrom').style.display = document.getElementById('rtTo').style.display = on && !builtin ? '' : 'none';
+}
+function rtEdit(id) {
+  rtEditId = id;
+  var r = null;
+  if (id && rtState) (rtState.routines || []).forEach(function(x) { if (x.id === id) r = x; });
+  document.getElementById('rtFormTitle').innerText = r ? 'Edit: ' + r.name : 'New routine';
+  document.getElementById('rtName').value = r ? r.name : '';
+  document.getElementById('rtAction').value = r && !r.builtin ? r.action : 'say';
+  document.getElementById('rtText').value = r ? (r.text || '') : '';
+  document.getElementById('rtKind').value = r ? r.kind : 'every';
+  var s = r && r.every_s ? r.every_s : 60, unit = s % 3600 === 0 ? 3600 : s % 60 === 0 ? 60 : 1;
+  document.getElementById('rtUnit').value = String(unit);
+  document.getElementById('rtEvery').value = s / unit;
+  document.getElementById('rtAt').value = r && r.at ? r.at : '08:00';
+  document.getElementById('rtWhen').value = '';
+  if (r && r.when) { var d = new Date(r.when * 1000); document.getElementById('rtWhen').value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+  var c = r ? (r.conditions || {}) : {};
+  document.getElementById('rtAwake').checked = !!c.awake;
+  document.getElementById('rtIdle').checked = !!c.idle;
+  document.getElementById('rtStill').checked = !!c.not_driving;
+  document.getElementById('rtBetweenOn').checked = !!c.between;
+  document.getElementById('rtFrom').value = c.between ? c.between[0] : '08:00';
+  document.getElementById('rtTo').value = c.between ? c.between[1] : '22:00';
+  document.getElementById('rtFormErr').innerText = '';
+  document.getElementById('rtForm').style.display = '';
+  rtFormShow();
+}
+function rtEditClose() {
+  rtEditId = null;
+  document.getElementById('rtForm').style.display = 'none';
+}
+function rtSave() {
+  var kind = document.getElementById('rtKind').value;
+  var data = {do: rtEditId ? 'edit' : 'add', id: rtEditId || undefined, kind: kind,
+    every_s: (parseFloat(document.getElementById('rtEvery').value) || 0) * parseInt(document.getElementById('rtUnit').value, 10),
+    at: document.getElementById('rtAt').value, when: (document.getElementById('rtWhen').value || '').replace('T', ' ')};
+  if (rtEditId !== 'keep-awake') {
+    data.name = document.getElementById('rtName').value;
+    data.action = document.getElementById('rtAction').value;
+    data.text = document.getElementById('rtText').value;
+    data.conditions = {awake: document.getElementById('rtAwake').checked, idle: document.getElementById('rtIdle').checked,
+      not_driving: document.getElementById('rtStill').checked,
+      between: document.getElementById('rtBetweenOn').checked ? [document.getElementById('rtFrom').value, document.getElementById('rtTo').value] : null};
+  }
+  rtPost(data).then(function(s) {
+    if (s && s.ok) rtEditClose();
+    else if (s) document.getElementById('rtFormErr').innerText = s.error || 'That did not work.';
+  });
+}
+setInterval(function() { if (rtSeen()) rtLoad(); }, 2000);
+setTimeout(rtLoad, 1500);
 </script>
 </body></html>
