@@ -461,6 +461,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lookups":
             self._json(lookups.state())
             return
+        if path == "/api/scheduler":
+            self._json(scheduler.setting())
+            return
+        if path == "/api/performance":
+            q = parse_qs(self.path.partition("?")[2])
+            after = (q.get("after") or [""])[0]
+            if after and (len(after) > 12 or not after.isdigit()):
+                self._json({"ok": False, "error": "after must be a sample number"}, 400)
+                return
+            self._json(performance.view(int(after) if after else None, (q.get("session") or [None])[0]))
+            return
         if path == "/api/follow":
             self._json(people_track.FOLLOW.state() if people_track.FOLLOW else {"ok": True, "on": False, "last": ""})
             return
@@ -801,6 +812,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/follow":
             self._json(self._follow(data))
+            return
+        if path == "/api/scheduler":
+            if "application/json" not in (self.headers.get("Content-Type") or "").lower():
+                self._json({"ok": False, "error": "JSON only"}, 415)
+            else:
+                self._json(_scheduler_configure(data))
             return
         if path == "/api/lookups":
             ok = "application/json" in (self.headers.get("Content-Type") or "")
@@ -4093,11 +4110,49 @@ def _sample_scheduler_state():
     return state, mode, mem["free"]
 
 
+_ADAPTIVE_DETECT = [False]
+_ADAPTIVE_DETECT_LOCK = threading.Lock()
+
+
+def _detector_scheduler_hz():
+    """Use the adaptive rate, and give the detector back its fixed rate when adaptive scheduling ends."""
+    with _ADAPTIVE_DETECT_LOCK:
+        hz = scheduler.knob("detect_hz")
+        if hz is not None:
+            _ADAPTIVE_DETECT[0] = True
+            trt_detector.set_rate(hz)
+        elif _ADAPTIVE_DETECT[0]:
+            _ADAPTIVE_DETECT[0] = False
+            trt_detector.clear_scheduler_rate()
+        return hz
+
+
+def _performance_observe():
+    aw, drive, svc = awareness.MAP, drive_to.DRIVE, robot_service.SERVICE
+    look_age = None
+    if aw is not None and hasattr(aw, "topics"):
+        look_age = aw.topics.age("around")
+    if drive is not None and hasattr(drive, "topics"):
+        da = drive.topics.age("look")
+        if da is not None:
+            look_age = da if look_age is None else max(look_age, da)
+    driving = bool((drive is not None and drive.state == "going") or (svc is not None and svc.agent_moving()))
+    planning = bool((drive is not None and drive.state == "looking") or motion_priority.held())
+    listening = bool(motion_priority.TALKS[0]())
+    mode = "driving" if driving else "planning" if planning else "listening" if listening else "idle"
+    return {"look_age": look_age, "drive_steps_s": float(drive.rate) if (drive is not None and driving) else 0.0}, mode
+
+
+def _scheduler_configure(data):
+    out = scheduler.configure(data)
+    _detector_scheduler_hz()
+    return out
+
+
 def perception_hz():
     base = max(0.2, min(10.0, _env_float("AGENT_PERCEPTION_HZ", 2.0)))
-    sched_hz = scheduler.knob("detect_hz")
+    sched_hz = _detector_scheduler_hz()
     if sched_hz is not None:
-        trt_detector.set_rate(sched_hz)
         return max(0.2, min(10.0, float(sched_hz))) if sched_hz > 0.0 else 0.5
     rate = trt_detector.get_rate()
     if rate is not None and rate > 0.0:
@@ -4109,9 +4164,8 @@ def perception_tick(grab_frame=None, detect_fn=None):
     """One System 1 perception step: run TRT detector (if not training) + update SceneGraph."""
     if SHUTTING_DOWN.is_set() or PERCEPTION_STOP.is_set() or lora_trainer.shutdown_requested():
         return "shutdown"
-    sched_hz = scheduler.knob("detect_hz")
+    sched_hz = _detector_scheduler_hz()
     if sched_hz is not None:
-        trt_detector.set_rate(sched_hz)
         if sched_hz <= 0.0:
             return "throttled"
     elif motion_priority.moving():
@@ -4309,7 +4363,9 @@ def main():
     alive.start([lambda: "Wi-Fi %s, address %s" % tuple(w or "none" for w in wifi.WIFI.where()),
                  lambda: "Robolink %s" % ("direct way open" if robolink.TUNNEL and robolink.TUNNEL.url else "no direct way (%s)" % (robolink.TUNNEL.note or robolink.TUNNEL.why if robolink.TUNNEL else "off")),
                  lambda: simulator.called("front") + (" ok" if VISION.camera_ok else ": %s" % (VISION.camera_error or "no picture"))])
-    scheduler.start(_sample_scheduler_state, low_ram_cb=trt_detector.stop_for_low_ram)
+    scheduler.start(_sample_scheduler_state, low_ram_cb=trt_detector.stop_for_low_ram, restore=True)
+    performance.OBSERVE[0] = _performance_observe
+    performance.FIXED_DETECT[0] = lambda: max(0.2, min(10.0, _env_float("AGENT_PERCEPTION_HZ", 2.0)))
     timers.start(say=lambda text: _tell_in_chat(text, "his routines"), photo=_grab_camera_jpeg)
     performance.start([lambda: dict({"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
                                      "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())},

@@ -548,6 +548,16 @@ def get_rate():
     return _RATE_HZ[0]
 
 
+def clear_scheduler_rate():
+    """Back to fixed scheduling: forget the rate the adaptive scheduler chose. Never waits for the detector."""
+    if _DAEMON_PAUSED[0] and _TRT_PAUSE_REASON[0] != "throttled":
+        return
+    _RATE_HZ[0] = None
+    if _DAEMON_PAUSED[0]:
+        _DAEMON_PAUSED[0] = False
+        _TRT_PAUSE_REASON[0] = ""
+
+
 _NEEDED_UNTIL = [0.0]
 START_S = 40.0                  # the first start after a while: CUDA and the engine come from the disk
 

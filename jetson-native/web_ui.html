@@ -552,6 +552,20 @@ body.help-open .wrap { display: none; }
 #speechLevel { display: inline-block; width: 60px; height: 8px; margin: 0 6px; background: #263043; border-radius: 4px; overflow: hidden; vertical-align: middle; }
 #speechLevel span { display: block; height: 100%; width: 0; background: #4ade80; }
 .robotSlide input { flex: 1 1 auto; width: 100%; height: 32px; padding: 0; min-width: 0; }
+#perfTable { width:100%; border-collapse:collapse; font-size:12px; margin:8px 0; table-layout:fixed; }
+#perfTable th, #perfTable td { padding:6px 3px; text-align:left; vertical-align:top; border-bottom:1px solid #26303b; overflow-wrap:anywhere; }
+#perfTable th:first-child { width:38%; }
+#perfPanel canvas { display:block; width:100%; height:125px; background:#0d1014; border-radius:6px; }
+#perfPanel canvas.perfStacked { height:155px; }
+.perfChart { margin-top:12px; min-width:0; }
+.perfChart h4 { margin:0 0 3px; font-size:13px; font-weight:600; }
+.perfLegend { display:flex; flex-wrap:wrap; gap:2px 10px; margin:3px 0 5px; font-size:12px; color:#c9d3dd; }
+.perfLegend label { display:inline-flex; align-items:center; gap:4px; }
+.perfLegend input { width:auto; margin:0; }
+.perfSwatch { display:inline-block; width:12px; height:3px; border-radius:2px; }
+.perfKey { margin-top:10px; }
+.perfShade { display:inline-block; width:12px; height:12px; background:rgba(74,222,128,.3); vertical-align:middle; }
+#perfMore { margin-top:12px; }
 </style></head>
 <body class="phone-tab-chat desk-tab-chat"><div id="exitBanner">Agent stopped — safe to close this tab.</div>
 <div id="sleepBar"><span id="sleepText"></span><button class="mini good" id="wakeBtn" onclick="sleepSet(false)">Wake up</button></div>
@@ -1094,6 +1108,20 @@ body.help-open .wrap { display: none; }
 <details class="fold" id="setWrong"><summary><strong>When something goes wrong</strong><span class="sum"></span></summary><div class="in">
 <div class="row" style="margin:0;"><a class="mini" href="/api/log" download style="color:#58a6ff;">Download his log</a></div>
 <div class="small" id="aliveNote" style="overflow-wrap:anywhere; margin-top:4px;"></div>
+</div></details>
+<div class="setcard" id="schedulerCard">
+<div class="setrow"><label for="schedulerOn"><strong>Adaptive scheduling</strong></label><input type="checkbox" id="schedulerOn" role="switch" disabled></div>
+<div class="small">Shares the TX1 between driving, sensors and background work by how late each is running. Off uses the fixed order.</div>
+<div class="small" id="schedulerNote" aria-live="polite"></div>
+</div>
+<details class="fold" id="perfPanel"><summary><strong>Performance</strong><span class="sum" id="perfSum"></span></summary><div class="in">
+<div class="small">Each pair shows the middle value / 95th percentile. The 95th percentile is the value that 19 out of 20 samples stay at or below. Lower times are better.</div>
+<table id="perfTable"><thead><tr><th>Measurement</th><th>Fixed order (off)</th><th>Adaptive (on)</th></tr></thead><tbody id="perfRows"></tbody></table>
+<div class="small">Samples are taken every 5 seconds; up to the last 120 for each mode since restart. Lateness is the longest gap between regular wheel or microphone updates. Step and walls add up the longest time of each part.</div>
+<div class="small" id="perfStatus" aria-live="polite">Waiting for the first sample…</div>
+<div class="small perfKey"><span class="perfShade"></span> Shaded green: adaptive scheduling on. Unshaded: fixed order. Last 10 minutes.</div>
+<div id="perfCharts"></div>
+<details id="perfMore"><summary class="small">More about what the controller adjusts</summary><div id="perfMoreCharts"></div></details>
 </div></details>
 <details class="fold" id="memPanel" ontoggle="if (this.open) memLoad()"><summary><strong>Memory and drives</strong><span class="sum"></span></summary><div class="in">
 <div id="driveRows"></div>
@@ -2125,6 +2153,7 @@ function pageCheck(v) {
 }
 function refresh() {
   if (agentStopped) return;
+  if (window.perfPoll) window.perfPoll();
   fetch('/api/status').then(function(r){ return r.json(); }).then(function(s) {
     pageCheck(s.page);
     if (s.active_conversation_id != null) unsentShow();     // else it is update.py that answers
@@ -8296,5 +8325,273 @@ function rtSave() {
 }
 setInterval(function() { if (rtSeen()) rtLoad(); }, 2000);
 setTimeout(rtLoad, 1500);
+</script>
+<script>
+// ---- Performance: adaptive scheduling and the last ten minutes, kept small for the TX1.
+(function() {
+  function $(id) { return document.getElementById(id); }
+  var toggle = $('schedulerOn'), panel = $('perfPanel');
+  if (!toggle || !panel) return;
+  var P = {session: null, seq: 0, rows: [], summary: null, now: 0, busy: false, settingsBusy: false,
+           saving: false, known: false, revision: 0, drawn: false};
+  var colors = ['#58a6ff','#f0a35e','#c084fc','#f472b6','#facc15','#2dd4bf','#fb7185','#a3e635','#94a3b8'];
+  var cpuNames = ['Driving and control','Sensors and map','Planner and goals','Object detector','Language model','Training','Recorder','Web page and remote link','Other'];
+  var stateNames = ['Age of sensor view','Time between wheel commands','Driving steps per second','Time between microphone readings','CPU load','GPU load','Memory used'];
+  function S(name, index, get, on, color) { return {name:name, index:index, get:get, on:on !== false, color:color}; }
+  function field(i) { return function(r) { return r[i]; }; }
+  function arr(i,j,scale) { return function(r) { var a=r[i], v=a ? a[j] : null; return v == null ? null : v*(scale || 1); }; }
+  function many(names, i, scale, selected) {
+    return names.map(function(n,j) { return S(n,j,arr(i,j,scale), selected ? selected.indexOf(j)>=0 : true); });
+  }
+  var charts = [
+    {id:'timing', title:'Lateness and step time (ms)', unit:'ms', series:[
+      S('Lateness',0,field(4)), S('Step time',1,field(5)), S('Wheel update gaps',2,field(7),false)]},
+    {id:'resources', title:'CPU load and free memory', unit:'%', min:100, max:100, right:true, series:[
+      S('CPU load',0,field(8)), S('Free memory',1,field(9))]},
+    {id:'cpu', title:'CPU use by task', note:'Twisty and his helper programs, as a share of all processor cores.', stacked:true, unit:'%', min:100, series:
+      cpuNames.map(function(n,j){return S(n,j,arr(10,j));})},
+    {id:'gpu', title:'GPU use (%)', note:'Total GPU use, averaged from samples taken four times a second. The TX1 does not report GPU use separately for each program.', unit:'%', min:100, max:100, series:[
+      S('Average GPU use',0,field(11)), S('Peak GPU use',1,field(12),false)]},
+    {id:'rates', title:'Controller: how often vision tasks run (times per second)', note:'Dashed lines are fixed defaults. While off, object detection also pauses when he moves, and face recognition slows down during training.', unit:'/s', min:2, control:true, series:[
+      S('Object detection',0,arr(13,0)), S('Face recognition',1,arr(13,1))]},
+    {id:'duty', title:'Controller: share of time allowed to background tasks (%)', note:'While off, fixed defaults apply: these tasks follow the fixed order and have no set percentage, so there is no line.', unit:'%', min:100, max:100, control:true, series:
+      many(['Comparing photos','Building the floor map','Learning from pictures','Drawing walls'],13,100).map(function(s,j){s.get=arr(13,j+2,100);return s;})},
+    {id:'delays', title:'Controller measurements: delays (ms)', note:'Longest wheel and microphone gaps in each sample, and the age of the latest sensor view.', unit:'ms', series:[
+      S(stateNames[0],0,arr(14,0)), S(stateNames[1],1,arr(14,1)), S(stateNames[3],3,arr(14,3))]},
+    {id:'errors', title:'Controller: how far each measurement is past its target', note:'Zero means within the target. The values use the same scale the controller uses; click a name to show or hide its line.', unit:'', min:1, series:
+      many(stateNames,15,1,[0,1,3])},
+    {id:'weights', more:true, title:'Controller: importance of each measurement', note:'The controller raises these when a measurement stays past its target. While off, fixed defaults apply and these weights are not used.', unit:'', min:1, control:true, series:
+      many(stateNames,16,1,[0,1,3])},
+    {id:'driving', more:true, title:'Controller measurements: driving steps per second', unit:'/s', min:10, series:[
+      S('Driving steps per second',0,arr(14,2))]}
+  ];
+
+  charts.forEach(function(c) {
+    var box=document.createElement('div'); box.className='perfChart';
+    var h=document.createElement('h4'); h.textContent=c.title; box.appendChild(h);
+    if(c.note){var n=document.createElement('div'); n.className='small'; n.textContent=c.note; box.appendChild(n);}
+    var legend=document.createElement('div'); legend.className='perfLegend'; box.appendChild(legend);
+    var cv=document.createElement('canvas'); cv.id='perf-'+c.id; cv.setAttribute('role','img'); cv.setAttribute('aria-label',c.title);
+    if(c.stacked) cv.className='perfStacked';
+    box.appendChild(cv); c.canvas=cv;
+    c.series.forEach(function(s,j) {
+      s.color=colors[j % colors.length];
+      var label=document.createElement(c.stacked ? 'span' : 'label');
+      if(!c.stacked){
+        var input=document.createElement('input'); input.type='checkbox'; input.checked=s.on;
+        input.addEventListener('change',function(){s.on=input.checked; draw();});
+        label.appendChild(input);
+      }
+      var sw=document.createElement('span'); sw.className='perfSwatch'; sw.style.background=s.color; label.appendChild(sw);
+      var text=document.createElement('span'); text.textContent=s.name; label.appendChild(text); s.text=text;
+      legend.appendChild(label);
+    });
+    $(c.more ? 'perfMoreCharts' : 'perfCharts').appendChild(box);
+  });
+
+  function visible(el){return !!el && !document.hidden && el.offsetParent !== null;}
+  function open(){return panel.open && visible(panel);}
+  function duration(sec){
+    sec=Math.max(0,Math.round(sec || 0));
+    var h=Math.floor(sec/3600), m=Math.floor((sec%3600)/60), s=sec%60;
+    return h ? h+' h '+m+' min' : m ? m+' min '+s+' s' : s+' s';
+  }
+  function setting(s){
+    if(!s) return;
+    if(s.ok === false && s.error) $('schedulerNote').textContent=s.error;
+    else if(s.adaptive && s.mode==='fixed') $('schedulerNote').textContent='Adaptive scheduling had an error, so he is using the fixed order until it works again.';
+    else if(s.source==='environment') $('schedulerNote').textContent='Started from AGENT_ADAPTIVE_SCHEDULER. Changing this switch saves your choice.';
+    else $('schedulerNote').textContent='Changes take effect at once and are remembered after a restart.';
+    if(typeof s.adaptive==='boolean'){
+      toggle.checked=s.adaptive; toggle.disabled=P.saving; P.known=true;
+      $('perfSum').textContent=s.mode==='adaptive' ? 'adaptive' : 'fixed order';
+    }
+    P.setting=s;
+    table();
+  }
+  function number(v){return v == null ? '—' : String(Math.round(v));}
+  function pair(v,unit){return v ? number(v[0])+' / '+number(v[1])+' '+unit : '—';}
+  function table(){
+    var body=$('perfRows');
+    var rows=[
+      ['Lateness','late','ms'],['Step time','step','ms'],['Walls time','walls','ms'],
+      ['Wheel update gaps','wheels','ms'],['CPU load','cpu','%'],['Samples','samples',''],['Time since restart','seconds','']
+    ];
+    var sum=P.summary || {}, t=(P.setting && P.setting.seconds) || {};
+    var out='';
+    rows.forEach(function(r){
+      out+='<tr><td>'+r[0]+'</td>';
+      ['fixed','adaptive'].forEach(function(m){
+        var d=sum[m] || {}, v;
+        if(r[1]==='samples') v=String(d.samples || 0);
+        else if(r[1]==='seconds') v=duration(t[m]);
+        else v=pair(d[r[1]],r[2]);
+        out+='<td>'+v+'</td>';
+      });
+      out+='</tr>';
+    });
+    if(body.innerHTML!==out) body.innerHTML=out;
+  }
+  function json(r){return r.json().then(function(d){if(!r.ok) throw new Error((d && d.error) || 'Could not reach him'); return d;});}
+  function loadSettings(){
+    if(P.settingsBusy || P.saving || document.hidden) return;
+    P.settingsBusy=true;
+    var rev=P.revision;
+    fetch('/api/scheduler').then(json).then(function(d){
+      if(rev===P.revision && !P.saving) setting(d);
+    }).catch(function(){}).then(function(){P.settingsBusy=false;});
+  }
+  function load(force){
+    if(!open() || P.busy) return;
+    P.busy=true;
+    var rev=P.revision;
+    var url='/api/performance';
+    if(P.session) url+='?after='+encodeURIComponent(P.seq)+'&session='+encodeURIComponent(P.session);
+    fetch(url).then(json).then(function(d){
+      if(!d.ok) throw new Error(d.error || 'No performance data');
+      if(d.reset){P.rows=[]; P.summary=null;}
+      P.session=d.session; P.seq=d.seq; P.now=d.now;
+      var incoming=d.samples || [];
+      if(incoming.length) P.rows=P.rows.concat(incoming);
+      P.rows=P.rows.filter(function(r){return r[2]>=P.now-600;}).slice(-240);
+      if(d.summary) P.summary=d.summary;
+      if(rev===P.revision && !P.saving) setting(d.setting);
+      $('perfStatus').textContent=P.rows.length ? '' : 'Waiting for the first sample…';
+      if(open() && (incoming.length || d.reset || force || !P.drawn)) draw();
+    }).catch(function(e){$('perfStatus').textContent='Could not load performance: '+e.message;})
+      .then(function(){P.busy=false;});
+  }
+  window.perfPoll=function(){
+    if(document.hidden || (typeof agentStopped!=='undefined' && agentStopped)) return;
+    if(open()) load(false);
+    else if(visible($('schedulerCard')) && !P.known) loadSettings();
+  };
+  toggle.addEventListener('change',function(){
+    if(P.saving) return;
+    var wanted=toggle.checked;
+    P.saving=true; P.revision++; toggle.disabled=true;
+    $('schedulerNote').textContent='Saving…';
+    fetch('/api/scheduler',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({adaptive:wanted})})
+      .then(json).then(function(d){
+        P.saving=false;
+        if(typeof d.adaptive==='boolean') setting(d);
+        else {toggle.checked=!wanted; $('schedulerNote').textContent=d.error || 'Could not save the setting.';}
+        if(!d.ok) $('schedulerNote').textContent=d.error || 'Could not save the setting.';
+        load(true);
+      }).catch(function(e){
+        P.saving=false; toggle.checked=!wanted;
+        $('schedulerNote').textContent='Could not save the setting: '+e.message;
+        loadSettings();
+      }).then(function(){P.saving=false; toggle.disabled=!P.known;});
+  });
+
+  function fmt(v){
+    if(Math.abs(v)>=1000) return (v/1000).toFixed(v>=10000?0:1)+'k';
+    return Math.abs(v)>=10 || v===0 ? String(Math.round(v)) : String(Math.round(v*10)/10);
+  }
+  function drawOne(c){
+    var cv=c.canvas, w=cv.clientWidth;
+    if(!w) return;
+    var h=cv.clientHeight || 125, dpr=Math.min(window.devicePixelRatio || 1,2);
+    var pw=Math.round(w*dpr), ph=Math.round(h*dpr);
+    if(cv.width!==pw || cv.height!==ph){cv.width=pw; cv.height=ph;}
+    var g=cv.getContext('2d'); if(!g) return;
+    g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);
+    var left=36, right=w-(c.right?52:8), top=9, bottom=h-20;
+    var end=P.now, begin=end-600, rows=P.rows;
+    function x(t){return left+(right-left)*(Math.max(begin,Math.min(end,t))-begin)/600;}
+    var max=c.min || 0, memMax=0;
+    rows.forEach(function(r){
+      var total=0;
+      c.series.forEach(function(s,j){
+        if(!s.on) return;
+        var v=s.get(r); if(v==null || !isFinite(v)) return;
+        if(c.right && j===1) memMax=Math.max(memMax,v);
+        else if(c.stacked) total+=v;
+        else max=Math.max(max,v);
+      });
+      if(c.stacked) max=Math.max(max,total);
+    });
+    if(c.max) max=c.max;
+    if(max<=0) max=1;
+    memMax=memMax>0 ? Math.ceil(memMax/500)*500 : 1000;
+    function y(v){return bottom-(bottom-top)*Math.max(0,Math.min(1,v/max));}
+    g.fillStyle='rgba(74,222,128,.16)';
+    rows.forEach(function(r){if(r[3]){var a=x(r[1]), b=x(r[2]); if(b>a) g.fillRect(a,top,b-a,bottom-top);}});
+    g.font='10px sans-serif'; g.lineWidth=1; g.setLineDash([]);
+    for(var k=0;k<=2;k++){
+      var yy=bottom-(bottom-top)*k/2;
+      g.strokeStyle='#26303b'; g.beginPath(); g.moveTo(left,yy); g.lineTo(right,yy); g.stroke();
+      g.fillStyle='#8b98a5'; g.textAlign='right'; g.fillText(fmt(max*k/2),left-4,yy+3);
+      if(c.right){g.fillStyle=colors[1]; g.textAlign='left'; g.fillText(fmt(memMax*k/2)+' MB',right+4,yy+3);}
+    }
+    g.fillStyle='#8b98a5';
+    g.textAlign='left'; g.fillText('10 min ago',left,h-5);
+    g.textAlign='center'; g.fillText('5 min ago',(left+right)/2,h-5);
+    g.textAlign='right'; g.fillText('Now',right,h-5);
+    g.save(); g.beginPath(); g.rect(left,top,Math.max(0,right-left),bottom-top); g.strokeStyle='#000'; g.clip();
+    if(c.stacked){
+      var lower=rows.map(function(){return 0;});
+      c.series.forEach(function(s){
+        var upper=rows.map(function(r,i){return lower[i]+Math.max(0,s.get(r)||0);});
+        if(rows.length){
+          g.fillStyle=s.color; g.globalAlpha=.78; g.beginPath();
+          g.moveTo(x(rows[0][1]),y(upper[0]));
+          rows.forEach(function(r,i){g.lineTo(x(r[2]),y(upper[i]));});
+          for(var i=rows.length-1;i>=0;i--) g.lineTo(x(rows[i][2]),y(lower[i]));
+          g.lineTo(x(rows[0][1]),y(lower[0])); g.closePath(); g.fill();
+        }
+        lower=upper;
+      });
+      g.globalAlpha=1;
+    }else{
+      c.series.forEach(function(s,j){
+        if(!s.on) return;
+        g.strokeStyle=s.color; g.fillStyle=s.color; g.lineWidth=1.7;
+        var yy=c.right && j===1 ? function(v){return bottom-(bottom-top)*Math.max(0,Math.min(1,v/memMax));} : y;
+        rows.forEach(function(r,i){
+          var v=s.get(r); if(v==null || !isFinite(v)) return;
+          var prev=i>0 ? rows[i-1] : null;
+          var pv=prev ? s.get(prev) : null;
+          var connected=prev && pv!=null && isFinite(pv) && r[1]-prev[2]<16;
+          g.setLineDash(c.control && !r[3] ? [4,3] : []);
+          g.beginPath();
+          if(c.control){
+            g.moveTo(x(r[1]),yy(v)); g.lineTo(x(r[2]),yy(v));
+          }else if(connected){
+            g.moveTo(x(prev[2]),yy(pv)); g.lineTo(x(r[2]),yy(v));
+          }else{
+            g.arc(x(r[2]),yy(v),1.6,0,Math.PI*2); g.fill(); return;
+          }
+          g.stroke();
+        });
+      });
+    }
+    g.restore(); g.setLineDash([]);
+    var last=rows.length ? rows[rows.length-1] : null;
+    c.series.forEach(function(s,j){
+      var v=last ? s.get(last) : null, text=s.name;
+      if(last){
+        if(c.control && !last[3] && v==null) text+=': fixed default';
+        else if(v!=null){
+          var unit=c.right ? (j===1?' MB':'%') : c.unit==='%'?'%':c.unit==='/s'?'/s':c.unit?' '+c.unit:'';
+          text+=': '+(Math.round(v*10)/10)+unit;
+        }
+      }
+      if(s.text.textContent!==text) s.text.textContent=text;
+    });
+  }
+  function draw(){
+    if(!open()) return;
+    charts.forEach(function(c){if(!c.more || $('perfMore').open) drawOne(c);});
+    P.drawn=true;
+  }
+  panel.addEventListener('toggle',function(){if(open()){P.drawn=false;load(true);}});
+  $('perfMore').addEventListener('toggle',function(){if(open())draw();});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden){P.drawn=false;window.perfPoll();}});
+  window.addEventListener('resize',function(){if(open())draw();});
+  table();
+  window.perfPoll();
+})();
 </script>
 </body></html>
