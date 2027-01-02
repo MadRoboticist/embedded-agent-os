@@ -38,6 +38,7 @@ import drive_recorder
 import gyro
 import motion_priority
 import performance
+import sensor_topics
 import bag
 import robot_base
 import robot_language
@@ -131,7 +132,7 @@ class RobotService(object):
         self._told = 0              # status lines in a row with the wheels told to move
         self._replies = set()       # what the wheelbase has answered, and whether it was told to move
         self._button = ""               # what the joystick's power button sent last
-        self._lock = threading.RLock()
+        self._lock = sensor_topics.TimedLock(threading.RLock(), "robot_service._lock")
         self._wake = threading.Event()
         self._quit = threading.Event()
         self._thread = None

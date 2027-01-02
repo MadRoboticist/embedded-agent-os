@@ -5470,8 +5470,19 @@ function frontCamShow(f) {
   el.className = text ? 'on' : '';
 }
 function renderRobot(s) {
-  robotNews = Date.now();
+  var statusAge = (typeof s.status_age === 'number' && s.status_age > 0) ? s.status_age : 0;
+  robotNews = Date.now() - Math.round(statusAge * 1000);
+  if (statusAge >= 5) {
+    robotOld = true;
+    var pStale = document.getElementById('robotPill');
+    if (pStale) { pStale.innerText = 'status ' + Math.round(statusAge) + ' s old'; pStale.className = 'pill warn'; }
+    robotMsg('Status is ' + Math.round(statusAge) + ' s old, so this is not how he is now. The TX1 is busy gathering it.', true);
+    return;
+  }
   if (robotOld) { robotOld = false; robotErrUntil = 0; }
+  if (statusAge >= 2) {
+    robotMsg('Status is ' + Math.round(statusAge) + ' s old — the TX1 is busy.', true);
+  }
   var st = s.stat || {};
   frontCamShow(s.front_camera);
   var pill = document.getElementById('robotPill');

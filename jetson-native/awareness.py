@@ -208,8 +208,8 @@ class Awareness(object):
         self.by = ""                    # what his last move was measured with: "camera" (and the wheels) or "wheels" alone
         self.ask = ask                  # ask(provider, system, text, jpeg) -> dict
         self._clock = clock
-        self._lock = threading.RLock()
-        self._telling = threading.RLock()        # held while what is around him is half told, see tick(). Never to be taken by somebody who has the other one
+        self._lock = sensor_topics.TimedLock(threading.RLock(), "awareness._lock")
+        self._telling = sensor_topics.TimedLock(threading.RLock(), "awareness._telling")        # held while what is around him is half told, see tick(). Never to be taken by somebody who has the other one
         self.topics = sensor_topics.TopicBus(clock=time.monotonic)
         self._stop = threading.Event()
         self.busy, self.note = False, ""

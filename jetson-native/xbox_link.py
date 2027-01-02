@@ -100,8 +100,11 @@ def open_port(port):
     return ser
 
 
+CACHE_REFRESH_S = 3.0
+
+
 class XboxLink(object):
-    def __init__(self, port=find_port, opener=open_port):
+    def __init__(self, port=find_port, opener=open_port, cache=None):
         self._port, self._open = port, opener
         self._busy = threading.Lock()       # held while the port is open
         self._stop = threading.Event()
@@ -109,6 +112,54 @@ class XboxLink(object):
         self.note = ""
         self.read = None                    # (port, answer) of the last talk
         self._old = None
+        self._use_cache = (port is find_port) if cache is None else bool(cache)
+        self._cache_lock = threading.Lock()
+        self._cached_port = None
+        self._cached_names = {}
+        self._cached_old = False
+        self._cache_wake = threading.Event()
+        self._cache_quit = threading.Event()
+        self._cache_thread = None
+
+    def start(self):
+        """Start the background thread that caches USB port, controller names, and firmware check."""
+        if not self._use_cache:
+            return self
+        with self._cache_lock:
+            if self._cache_thread is not None and self._cache_thread.is_alive():
+                return self
+            t = threading.Thread(target=self._cache_loop, name="xbox-link", daemon=True)
+            self._cache_thread = t
+            t.start()
+        return self
+
+    def stop_cache(self):
+        self._cache_quit.set()
+        self._cache_wake.set()
+
+    def _refresh_cache(self):
+        try:
+            port = self._port()
+        except Exception:
+            port = None
+        try:
+            known = names()
+        except Exception:
+            known = {}
+        try:
+            old = self.old()
+        except Exception:
+            old = False
+        with self._cache_lock:
+            self._cached_port = port
+            self._cached_names = known
+            self._cached_old = old
+
+    def _cache_loop(self):
+        while not self._cache_quit.is_set():
+            self._refresh_cache()
+            self._cache_wake.wait(CACHE_REFRESH_S)
+            self._cache_wake.clear()
 
     def _talk(self, ser, text, seconds=6.0):
         """Send it until it is answered: opening the port may have restarted the ESP32."""
@@ -215,9 +266,17 @@ class XboxLink(object):
     def change(self, data):
         do, address = data.get("do"), str(data.get("id") or "")
         if do == "name":
-            return rename(address, data.get("name"))
+            res = rename(address, data.get("name"))
+            if res.get("ok") and self._use_cache:
+                with self._cache_lock:
+                    self._cached_names = names()
+                self._cache_wake.set()
+            return res
         if do in ("look", "mate", "stop"):
-            return getattr(self, do)()
+            res = getattr(self, do)()
+            if self._use_cache:
+                self._cache_wake.set()
+            return res
         return {"ok": False, "error": "Unknown action."}
 
     def old(self):
@@ -242,16 +301,24 @@ class XboxLink(object):
         return "Nothing is heard from the ESP32, so its firmware version is unknown."
 
     def status(self, stat, pad):
-        """What the page shows. stat, pad: what the Mega says, or None."""
-        port = self._port()
+        """What the page shows. stat, pad: what the Mega says, or None. Never blocks on USB/disk when caching is on."""
+        if self._use_cache:
+            self.start()
+            with self._cache_lock:
+                port = self._cached_port
+                known = dict(self._cached_names)
+                old_fw = self._cached_old
+        else:
+            port = self._port()
+            known = names()
+            old_fw = self.old()
         if self.read and self.read[0] != port:
             self.read = None                # unplugged since
         here = self.read[1] if self.read else None
         heard = bool(pad and pad["heard"])
         told = here or (pad if heard else None) or {"saved": [], "on": ""}
-        known = names()
         return {"plugged": bool(port), "looked": bool(self.read), "known": bool(here or heard),
-                "old": not here["one"] if here else self.old(),
+                "old": not here["one"] if here else old_fw,
                 "old_mega": bool(stat) and int(stat.get("fw") or 0) < 10, "xbox": bool(stat and stat.get("xbox")),
                 "mating": self.mating, "note": self.note, "battery": pad["battery"] if heard else 0,
                 "on": pad["on"] if heard else told["on"],

@@ -212,43 +212,84 @@ def get_overlays():
 
 # The page asks for /api/robot/status every second and gives up after 4 s. Building it can wait on the SSD,
 # the recorder or the map, so a thread keeps a copy and the request only returns that copy.
+# Each part is gathered with a time limit; if one stalls, the keeper reuses its last good value instead of freezing.
 _ROBOT_STATUS = {"at": 0.0, "out": None, "parts": {}, "said": 0.0}
 _ROBOT_STATUS_LOCK = threading.Lock()
 _ROBOT_STATUS_THREAD = [None]
+STATUS_PART_TIMEOUT_S = 0.5
+_STATUS_PARTS = {}
+_STATUS_PARTS_LOCK = threading.Lock()
+
+
+def _gather_part(name, fn, default, timeout_s=None):
+    """Run one status part with a bounded timeout; reuse its last good value if slow or still in flight."""
+    limit = STATUS_PART_TIMEOUT_S if timeout_s is None else float(timeout_s)
+    t0 = time.monotonic()
+    with _STATUS_PARTS_LOCK:
+        st = _STATUS_PARTS.get(name)
+        if st is None:
+            st = {"has": False, "val": default, "busy": False, "done": threading.Event(), "said": 0.0}
+            _STATUS_PARTS[name] = st
+        already_busy = st["busy"]
+        if not already_busy:
+            st["busy"] = True
+            st["done"] = threading.Event()
+        done_ev = st["done"]
+
+    if not already_busy:
+        def _work():
+            try:
+                res = fn()
+                with _STATUS_PARTS_LOCK:
+                    st["val"] = res
+                    st["has"] = True
+            except Exception:
+                pass
+            finally:
+                with _STATUS_PARTS_LOCK:
+                    st["busy"] = False
+                    done_ev.set()
+        threading.Thread(target=_work, name="status-" + name, daemon=True).start()
+
+    finished = done_ev.wait(limit)
+    elapsed = time.monotonic() - t0
+    with _STATUS_PARTS_LOCK:
+        val = st["val"] if st["has"] else default
+        if not finished:
+            now = time.monotonic()
+            if now - st["said"] > 5.0:
+                st["said"] = now
+                performance.event("status part %s timed out after %.1f s" % (name, limit), waited="reused last value")
+    return val, elapsed
 
 
 def build_robot_status():
-    """The robot status the page shows. May wait on disks or locks: only the keeper thread calls this."""
+    """The robot status the page shows. Each part has a time limit so one slow part cannot freeze the keeper."""
     parts = {}
-    t0 = time.monotonic()
     svc = robot_service.SERVICE
-    out = svc.status() if svc else {"ok": False, "link": "disabled"}
-    parts["robot"] = time.monotonic() - t0
-    t1 = time.monotonic()
-    if svc and brake_ear.EAR:
-        out["brake"] = brake_ear.EAR.state()
-    parts["brake"] = time.monotonic() - t1
-    t1 = time.monotonic()
     if svc:
-        out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
-    parts["controllers"] = time.monotonic() - t1
-    t1 = time.monotonic()
-    try:
-        out["map_msg"] = map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP)
-    except Exception:
-        out["map_msg"] = None
-    parts["map"] = time.monotonic() - t1
-    try:
-        # how far looking for a way to a tapped spot is, while it looks: {"fraction", "percent", "places", "seconds", "budget_s", ...}
+        got, parts["robot"] = _gather_part("robot", svc.status, {"ok": True, "link": "starting", "fresh": False, "stat": None})
+        out = dict(got)
+    else:
+        out = {"ok": False, "link": "disabled"}
+        parts["robot"] = 0.0
+    if svc and brake_ear.EAR:
+        out["brake"], parts["brake"] = _gather_part("brake", brake_ear.EAR.state, None)
+    else:
+        parts["brake"] = 0.0
+    if svc:
+        stat_val, pad_val = out.get("stat"), out.pop("pad", None)
+        out["controllers"], parts["controllers"] = _gather_part(
+            "controllers", lambda: xbox_link.LINK.status(stat_val, pad_val), None)
+    else:
+        parts["controllers"] = 0.0
+    out["map_msg"], parts["map"] = _gather_part(
+        "map", lambda: map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP), None)
+    def _plan_part():
         d = drive_to.DRIVE
-        out["plan"] = d.show().get("plan") if d is not None and d.state == "looking" else None
-    except Exception as e:
-        out["plan"] = None
-    try:
-        # the front camera (RealSense): {"message", "state", "usb", "dropouts", ...}, see rs_reset.py
-        out["front_camera"] = rs_reset.status()
-    except Exception:
-        out["front_camera"] = None
+        return d.show().get("plan") if d is not None and d.state == "looking" else None
+    out["plan"], parts["plan"] = _gather_part("plan", _plan_part, None)
+    out["front_camera"], parts["front_camera"] = _gather_part("front_camera", rs_reset.status, None)
     return out, parts
 
 
@@ -271,6 +312,7 @@ def _keep_robot_status():
 
 
 def start_robot_status_keeper():
+    xbox_link.LINK.start()
     if _ROBOT_STATUS_THREAD[0] is None:
         t = threading.Thread(target=_keep_robot_status, name="robot-status", daemon=True)
         _ROBOT_STATUS_THREAD[0] = t
@@ -284,12 +326,14 @@ def robot_status_snapshot():
         out = _ROBOT_STATUS["out"]
         at = _ROBOT_STATUS["at"]
     if out is None:
-        return {"ok": True, "link": "starting", "fresh": False, "stat": None}
-    age = time.monotonic() - at
+        return {"ok": True, "link": "starting", "fresh": False, "stat": None, "status_age": 0.0}
+    age = max(0.0, time.monotonic() - at)
     if age > 1.0 and time.monotonic() - _ROBOT_STATUS["said"] > 5.0:
         _ROBOT_STATUS["said"] = time.monotonic()
         performance.event("status copy is %.1f s old" % age, waited="the status keeper is still gathering")
-    return dict(out)
+    snap = dict(out)
+    snap["status_age"] = round(age, 1)
+    return snap
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -4375,7 +4419,7 @@ def main():
     timers.start(say=lambda text: _tell_in_chat(text, "his routines"), photo=_grab_camera_jpeg)
     performance.start([lambda: dict({"photos": len(awareness.MAP.stitch.views) if awareness.MAP and awareness.MAP.stitch else 0,
                                      "training": bool(lora_trainer.training_busy()), "driving": bool(robot_service.SERVICE and robot_service.SERVICE.agent_moving())},
-                                    timers.performance_more(),
+                                    **(timers.performance_more() or {}),
                                     **({"scheduler": scheduler.status()} if scheduler.enabled() else {}),
                                      detector=trt_detector.resident_status())])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)

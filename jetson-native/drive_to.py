@@ -188,7 +188,7 @@ def sharper(spots, well):
 class DriveTo(object):
     def __init__(self, service, world, clock=time.monotonic):
         self.service, self.world, self._clock = service, world, clock       # () -> RobotService, () -> Awareness
-        self._lock = threading.RLock()
+        self._lock = sensor_topics.TimedLock(threading.RLock(), "drive_to._lock")
         self.goal, self.way, self.name, self.note, self.state = None, None, "", "", ""         # state: "" | "ready" | "going"
         self.free = False           # whether goal and way are places by his own count of his moves, not on his map, see _free()
         self._thread, self._token = None, None
@@ -248,8 +248,13 @@ class DriveTo(object):
         last tick, or be another laser), and what is close to him may have been cleared or added outside tick(). A snapshot can't
         promise the collision and footprint checks the obstacles they would have seen before."""
         w = self.world()
-        with w.whole():
-            return w.near.spots(), [p for p in w.near.things(w.laser()) if p[2] is None], self._here(), tuple(w.odo)
+        with w._telling:
+            spots = w.near.spots()
+            beam = [p for p in w.near.things(w.laser()) if p[2] is None]
+            with w._lock:
+                here = tuple(w.odo) if self.free else w._pose()
+                odo = tuple(w.odo)
+        return spots, beam, here, odo
 
     def _now_with(self, chart, now, reach=None):
         """(things for planner.py, pose): what is close to him, and what his map says (chart). reach: only so far from him."""

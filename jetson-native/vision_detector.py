@@ -1148,6 +1148,8 @@ class SecondCamera(object):
                         self._nothing()
                         continue
                 if garbled(frame):          # the main view restarts a camera for this; here a pause does
+                    if self._born is not None:
+                        rs_reset.saw("color")
                     bad += 1
                     if bad >= 3:
                         bad = 0

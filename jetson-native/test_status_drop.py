@@ -54,4 +54,39 @@ check("and says something", isinstance(st, dict) and isinstance(reason, str), (s
 import robot_service
 robot_service.note_stick_line()
 check("open driving controls count as a person driving", robot_service.stick_line_open())
+# XboxLink background cache: slow port scan must never block status()
+import xbox_link
+def _slow_port():
+    time.sleep(1.5)
+    return None
+xl_cached = xbox_link.XboxLink(port=_slow_port, cache=True)
+t0 = time.monotonic()
+xs = xl_cached.status(None, None)
+dt_x = time.monotonic() - t0
+xl_cached.stop_cache()
+check("xbox_link cached status does not wait on slow USB scan", dt_x < 0.1 and isinstance(xs, dict), dt_x)
+
+# Per-part status timeout: one stuck part reuses its last value instead of freezing the keeper
+orig_timeout = agent_server.STATUS_PART_TIMEOUT_S
+agent_server.STATUS_PART_TIMEOUT_S = 0.15
+try:
+    v1, e1 = agent_server._gather_part("test_slow_part", lambda: {"v": 42}, {"v": 0}, timeout_s=0.15)
+    check("fast status part returns fresh value", v1 == {"v": 42} and e1 < 0.15, (v1, e1))
+    gate = threading.Event()
+    def _hang():
+        gate.wait(2.0)
+        return {"v": 99}
+    v2, e2 = agent_server._gather_part("test_slow_part", _hang, {"v": 0}, timeout_s=0.15)
+    gate.set()
+    check("slow status part times out quickly and reuses last value", v2 == {"v": 42} and e2 < 0.35, (v2, e2))
+finally:
+    agent_server.STATUS_PART_TIMEOUT_S = orig_timeout
+
+# status_age is exposed and web_ui.html checks it instead of treating stale copies as fresh
+snap_now = agent_server.robot_status_snapshot()
+check("robot_status_snapshot exposes status_age", isinstance(snap_now.get("status_age"), float), snap_now)
+with open(agent_server.os.path.join(agent_server.os.path.dirname(agent_server.__file__), "web_ui.html"), encoding="utf-8") as _f:
+    _ui = _f.read()
+check("web_ui.html handles status_age so stale status is not treated as fresh", "s.status_age" in _ui and "Status is " in _ui)
+
 print("RESULT %d passed, 0 failed" % passed)

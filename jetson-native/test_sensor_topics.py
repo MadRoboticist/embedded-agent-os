@@ -125,5 +125,93 @@ aw.topics.publish("around", {"at": stale_at, "spots": (), "beam": (), "pose": (0
 around_snap = aw.topics.latest("around")
 check("stale around snapshot detected against OLD_S", around_snap.stale(drive_to.OLD_S), around_snap.age())
 
+# 5. TimedLock telemetry (>50 ms hold/wait logs topic and call site)
+lock_events = []
+tl = sensor_topics.TimedLock(threading.RLock(), "test_topic", threshold_ms=50.0, report=lambda what, waited="": lock_events.append((what, waited)))
+with tl:
+    time.sleep(0.07)
+check("TimedLock logs holds over 50 ms with topic and call site",
+      any("test_topic" in w and "hold" in w and "test_sensor_topics.py" in s for w, s in lock_events), lock_events)
+
+wait_events = []
+tl2 = sensor_topics.TimedLock(threading.Lock(), "wait_topic", threshold_ms=50.0, report=lambda what, waited="": wait_events.append((what, waited)))
+held_ev = threading.Event()
+rel_ev = threading.Event()
+def _hold_tl2():
+    with tl2:
+        held_ev.set()
+        rel_ev.wait(1.0)
+th_w = threading.Thread(target=_hold_tl2, daemon=True)
+th_w.start()
+held_ev.wait(1.0)
+def _release_soon():
+    time.sleep(0.07)
+    rel_ev.set()
+threading.Thread(target=_release_soon, daemon=True).start()
+with tl2:
+    pass
+th_w.join(1.0)
+check("TimedLock logs waits over 50 ms with topic and call site",
+      any("wait_topic" in w and "wait" in w and "test_sensor_topics.py" in s for w, s in wait_events), wait_events)
+
+# 6. Bounded wait timeout and non-blocking async subscriber
+t_wait0 = time.monotonic()
+w_res = bus.wait("never_published", last_seq=0, timeout=0.05)
+t_wait_dt = time.monotonic() - t_wait0
+check("TopicBus.wait respects finite timeout", w_res is None and 0.03 <= t_wait_dt < 0.3, t_wait_dt)
+
+async_got = []
+async_done = threading.Event()
+def _slow_sub(snap):
+    time.sleep(0.15)
+    async_got.append(snap.seq)
+    async_done.set()
+bus.subscribe("async_test", _slow_sub, async_cb=True)
+t_pub0 = time.monotonic()
+bus.publish("async_test", {"v": 1})
+t_pub_dt = time.monotonic() - t_pub0
+check("async subscriber never blocks publisher", t_pub_dt < 0.05, t_pub_dt)
+check("async subscriber still receives latest snapshot", async_done.wait(1.0) and async_got == [1], async_got)
+
+# 7. Simulated driving load: lock-hold bound and HTTP/status responsiveness (<200 ms)
+aw_sim = awareness.Awareness(
+    laser=lambda: [(0.2 + 0.01 * (i % 30), 1.2 + 0.02 * (i % 20)) for i in range(180)],
+    places=lambda: [([(0.1 * (i % 8 - 4), 1.4, 0.25, 0.02) for i in range(40)], simulator.mount())],
+)
+aw_sim.tick()
+dt_sim = drive_to.DriveTo(lambda: None, lambda: aw_sim)
+dt_sim.free = True
+stop_sim = threading.Event()
+http_ms = []
+def _sim_tick():
+    while not stop_sim.is_set():
+        aw_sim.tick()
+        time.sleep(0.02)
+def _sim_drive_look():
+    while not stop_sim.is_set():
+        now = dt_sim._close_now()
+        dt_sim._now_with([], now, 4.0)
+        time.sleep(0.02)
+def _sim_http():
+    while not stop_sim.is_set():
+        t0 = time.monotonic()
+        _ = aw_sim.topics.latest("pose")
+        _ = aw_sim.topics.latest("around")
+        with aw_sim._lock:
+            _ = aw_sim._pose()
+        http_ms.append((time.monotonic() - t0) * 1000.0)
+        time.sleep(0.01)
+sim_threads = [threading.Thread(target=f, daemon=True) for f in (_sim_tick, _sim_drive_look, _sim_http)]
+for t in sim_threads:
+    t.start()
+time.sleep(1.0)
+stop_sim.set()
+for t in sim_threads:
+    t.join(2.0)
+aw_lock_max = max([s["max_hold_ms"] for s in aw_sim._lock.stats().values()] or [0.0])
+http_max = max(http_ms) if http_ms else 999.0
+check("simulated driving: awareness._lock max hold stays under 50 ms", aw_lock_max < 50.0, aw_lock_max)
+check("simulated driving: status/HTTP pose reads stay under 200 ms", http_max < 200.0 and len(http_ms) > 20, (http_max, len(http_ms)))
+
 print("RESULT %d passed, %d failed" % (good, bad))
 sys.exit(1 if bad else 0)
