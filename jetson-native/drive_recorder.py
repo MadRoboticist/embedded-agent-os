@@ -105,6 +105,7 @@ def _env_int(name, default, lo):
 
 
 MAX_MB = _env_int("ROBOT_RECORD_MAX_MB", 12000, 50)
+TOO_NARROW = "too narrow to judge: his test drives show fewer than 3 different pieces of driving"
 KEPT_FOR_TESTS = "Not trained on: kept to test him, as one drive in four is."
 RETRY_S, RETRIES, MEMORY_WAIT_S = 600, 3, 20       # when there was no memory for the picture encoder
 MAX_LESSONS = _env_int("ROBOT_LESSONS", 24, 4)
@@ -463,6 +464,88 @@ def ask(jpegs, adapter=True, prompt=GETS_THERE):
     with agent_router.LLM_LOCK:
         return agent_router.llama_chat([{"role": "system", "content": (weight_index.get_index(INDEX) or {}).get("system_prompt") or SYSTEM}, {"role": "user", "content": content + [{"type": "text", "text": prompt}]}],
                                        lora=weight_index.lora_request_for(INDEX if adapter else None)[0], max_tokens=24, temperature=0.0)
+
+
+def spread(lessons, limit, keys):
+    """Up to limit of the lessons, taking turns between the groups of the first key, and inside each between the groups of the
+    next, and so on: every move, session and lighting gets its share, so that no one kind of moment drowns out the rest."""
+    lessons = list(lessons)
+    if len(lessons) <= limit or not keys:
+        return lessons[:limit]
+    groups = {}
+    for item in lessons:
+        groups.setdefault(keys[0](item), []).append(item)
+    order = sorted(groups.values(), key=len)
+    out, n = [], len(order)
+    for i, items in enumerate(order):
+        take = min(len(items), max(1, (limit - len(out)) // (n - i)))
+        part = spread(items, take, keys[1:]) if len(keys) > 1 else [items[j * len(items) // take] for j in range(take)]
+        out += part
+    if len(out) < limit:                        # groups that were rounded down still have some
+        rest = [x for x in lessons if not any(x is o for o in out)]
+        out += rest[:limit - len(out)]
+    return out[:limit]
+
+
+def _session_of(item):
+    frames = item[0] if isinstance(item, tuple) else None
+    if frames is None:
+        p = item
+        frames = p.get("image_embs") or []
+    where = DriveRecorder._which(frames)
+    return where[0] if where else ""
+
+
+def _move_of(item):
+    reply = item[1] if isinstance(item, tuple) else item.get("reply") or ""
+    return kind(reply) or reply
+
+
+def _light_of(item):
+    """The lighting of a moment, if it was recorded with it. "" if not."""
+    if isinstance(item, tuple):
+        return str(item[3]) if len(item) > 3 and item[3] is not None else ""
+    return str(item.get("light") or "")
+
+
+def spread_lessons(lessons, limit):
+    """Balanced over moves, then sessions (places), then lighting if it is known."""
+    return spread(lessons, limit, [_move_of, _session_of, _light_of])
+
+
+def _evenness(counts):
+    """Normalized entropy: 1 when every class has the same share, 0 when there is only one."""
+    n, k = sum(counts), len(counts)
+    if k <= 1 or n <= 0:
+        return 0.0 if k <= 1 else 1.0
+    h = -sum(c / float(n) * math.log(c / float(n)) for c in counts if c)
+    return round(h / math.log(k), 2)
+
+
+def _cover(items, moves_known):
+    moves, sessions = {}, {}
+    for x in items:
+        m = _move_of(x)
+        if m:
+            moves[m] = moves.get(m, 0) + 1
+        d = _session_of(x)
+        sessions[d] = sessions.get(d, 0) + 1
+    return {"n": len(items), "moves": dict(sorted(moves.items())), "of_moves": [len(moves), len(moves_known)], "move_evenness": _evenness(list(moves.values())),
+            "sessions": len(sessions), "session_evenness": _evenness(list(sessions.values()))}
+
+
+def coverage(train, tests, known=()):
+    """How well a round's training set and test set cover the moves and the sessions."""
+    moves_known = set(m for m in (_move_of(x) for x in list(known) + list(train) + list(tests)) if m)
+    return {"train": _cover(train, moves_known), "test": _cover(tests, moves_known)}
+
+
+def said_coverage(c):
+    if not c:
+        return ""
+    t, s = c["train"], c["test"]
+    return " Coverage: %d of %d moves, evenness %.2f, %d sessions; test set %d of %d moves, evenness %.2f." % (
+        t["of_moves"][0], t["of_moves"][1], t["move_evenness"], t["sessions"], s["of_moves"][0], s["of_moves"][1], s["move_evenness"])
 
 
 def pick_lessons(lessons, limit):
@@ -1576,9 +1659,9 @@ class DriveRecorder(object):
         if not new:
             return {"ok": False, "error": "could not encode any camera frame: %s" % list(bad.values())[0]}
         # So that earlier drives are not forgotten: some of all he has learned, other ones each time, of every move
-        old = [(p, p["reply"]) for p in lora_trainer.training_pairs(INDEX, limit=100000)]
+        old = list(lora_trainer.training_pairs(INDEX, limit=100000))
         lora_trainer.dice(job).shuffle(old)
-        old = [p for p, _ in pick_lessons(old, MAX_LESSONS)]
+        old = spread_lessons(old, MAX_LESSONS)          # of every move, session and lighting, not the newest
         exam, verdict = self._exam(job, tests, old + new) if tests else None, {}
         began = time.time()
         res = lora_trainer.run_training(INDEX, pairs=old + new, job=job, reason="driving lessons",
@@ -1591,7 +1674,7 @@ class DriveRecorder(object):
         kept = bool(res.get("ok"))
         unclear = not kept and bool(res.get("undecided"))
         why = "" if kept else str(res.get("error")).replace("new LoRA rejected: ", "")
-        for p in new if kept or unclear else []:         # they are true either way, and take part next time
+        for p in new:                                    # they are true whatever the test said, and take part next time
             weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving",
                                              "ideal_reply": p["reply"], "image_embs": p["image_embs"]})
         import experts
@@ -1604,6 +1687,8 @@ class DriveRecorder(object):
         res["text"] = "%s: %s." % ("Trained and in use" if kept else "Trained, but not in use, because %s. The old weights stay, and these moments stay among his lessons" % why if unclear else
                                    "Trained, but not kept, because %s. " % why + ("What he learned before stays in use" if any(map(self._learned, sessions)) else "The drives are back under New drives"), did)
         res["text"] += experts.said_learning(res)
+        res["coverage"] = coverage(old + new, tests, lora_trainer.training_pairs(INDEX, limit=100000))
+        res["text"] += said_coverage(res["coverage"])
         if verdict:
             if kept:
                 verdict["odds"] = verdict["got"]
@@ -1707,6 +1792,8 @@ class DriveRecorder(object):
             verdict.update(v)
             lora_trainer.update_job(job, exam={"before": round(v["old"]["sure"], 3), "after": round(v["new"]["sure"], 3), "blind": round(v["new"]["blind"], 3), "of": v["new"]["of"]})
             why = judge.refuse(v)
+            if why and judge.blocks(exam[0]["tests"]) < 3:
+                why = TOO_NARROW            # too few different moves to call it worse
             verdict["got"], verdict["odds"] = got, exam[1] if why else got
             return why
         return check
@@ -1774,7 +1861,7 @@ class DriveRecorder(object):
         if exam is None:
             return {"ok": False, "error": "the test drives can't tell which weights are better"}
         random.shuffle(lessons)
-        some = [p for p, _ in pick_lessons([(p, p["reply"]) for p in lessons], CONTEST_LESSONS)]
+        some = spread_lessons(lessons, CONTEST_LESSONS)
         res = lora_trainer.run_training(INDEX, pairs=some, job=job, reason="driving from nothing", check=self._check(job, exam, verdict), fresh=True)
         if not res.get("ok") and not res.get("rejected"):
             return res
@@ -1933,15 +2020,19 @@ class DriveRecorder(object):
         if exam is None:
             return "his test drives can't tell which weights are better", {}, None
         why = self._check(job, exam, verdict)(path)
+        import judge
+        if why and why != "stopped" and judge.blocks(exam[0]["tests"]) < 3:
+            why = TOO_NARROW
         return None if lora_trainer.stop_requested(job) else (why, verdict, exam)
 
-    def pc_done(self, saved, why, verdict, exam):
+    def pc_done(self, saved, why, verdict, exam, learning=None):
         """Marks the drives and keeps their lessons, as after his own training. Returns what to say of the test."""
         import judge
         kept, unclear = not why, isinstance(why, judge.Undecided)
-        if kept or unclear:             # the lessons are true either way. The PC sent what it made of their pictures
-            for p in saved["new"]:
-                if all(lora_trainer.whole_picture(e) for e in p["image_embs"]):
+        import experts
+        known = set((tuple(r.get("image_embs") or ()), r.get("ideal_reply")) for r in weight_index.load_examples(INDEX, excluded=True))
+        for p in saved["new"]:           # the lessons are true whatever the test said, so they stay among his lessons for later rounds
+            if all(lora_trainer.whole_picture(e) for e in p["image_embs"]) and (tuple(p["image_embs"]), p["reply"]) not in known:
                     weight_index.log_example(INDEX, {"type": "drive_example", "prompt": p["prompt"], "source": "driving", "ideal_reply": p["reply"], "image_embs": p["image_embs"]})
         said = ""
         if verdict:
@@ -1957,11 +2048,12 @@ class DriveRecorder(object):
                 self._mark(p, "QUEUED", False)
                 if not test and (kept or unclear):
                     self._mark(p, "TRAINED", True)
-                self._result(p, KEPT_FOR_TESTS if test else ("Trained on a PC, and in use. " if kept else "Trained on a PC, but not in use, because %s. " % why) + said)
+                self._result(p, KEPT_FOR_TESTS if test else ("Trained on a PC, and in use. " if kept else "Trained on a PC, but not in use, because %s. " % why) + said + experts.said_learning({"learning": learning}))
             self._drop_jobs()
             self._recount()
         self._save(test=said)
-        return said
+        self.last_coverage = coverage(saved.get("new") or [], [(tuple(f), reply, question) for f, reply, question in saved.get("tests") or []], self._contest_lessons())
+        return said + said_coverage(self.last_coverage)
 
 
 RECORDER = None

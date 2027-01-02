@@ -691,6 +691,39 @@ def build_samples(index_id, pairs, base_url=None, max_tokens=256):
     return samples
 
 
+REPLAY_SHARE = 0.5              # earlier lessons added to a round of new ones: at least this share of the batch, spread over all of them
+
+
+def _spread_pairs(pool, n):
+    """n of the pool, taking turns between their sources and topics, evenly spaced inside each."""
+    if n <= 0 or not pool:
+        return []
+    if len(pool) <= n:
+        return list(pool)
+    groups = {}
+    for p in pool:
+        groups.setdefault((p.get("source") or p.get("kind") or "", p.get("topic") or ""), []).append(p)
+    order = sorted(groups.values(), key=len)
+    out = []
+    for i, items in enumerate(order):
+        take = min(len(items), max(1, (n - len(out)) // (len(order) - i)))
+        out += [items[j * len(items) // take] for j in range(take)]
+    return out[:n]
+
+
+def with_earlier(index_id, pairs):
+    """New lessons plus earlier ones of the same skill that are not among them, spread over all earlier lessons."""
+    new_list = list(pairs or [])
+    try:
+        archive = training_pairs(index_id, limit=100000)
+    except Exception:
+        return new_list
+    seen = set(_pair_key(p) + (p.get("image_emb") or p.get("image_path") or "",) for p in new_list)
+    older = [p for p in archive if _pair_key(p) + (p.get("image_emb") or p.get("image_path") or "",) not in seen]
+    want = max(_env_int("AGENT_TRAIN_REPLAY_MAX", 4), int(len(new_list) * REPLAY_SHARE / (1 - REPLAY_SHARE)))
+    return new_list + _spread_pairs(older, want)
+
+
 def mix_replay_pairs(index_id, new_pairs, replay_max=None):
     """Mix a small diverse sample of older saved examples into a training batch
     so incremental/web training does not catastrophically forget prior knowledge.
@@ -780,7 +813,9 @@ def select_fix_model_batch(pairs, new_count=None, focus_pairs=None, max_batch=No
     older = [p for p in pairs if _pair_key(p) not in new_keys]
     batch = list(newest)
     room = max_batch - len(batch)
-    replay_n = min(_env_int("AGENT_TRAIN_REPLAY", 4), room, len(older))
+    replay_n = min(max(_env_int("AGENT_TRAIN_REPLAY", 4), len(newest)), max_batch + len(newest), len(older))
+    if replay_n > room:
+        max_batch = len(batch) + replay_n
     if replay_n > 0:
         if len(older) <= replay_n:
             replay = list(older)
@@ -1870,7 +1905,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     if not model:
         return {"ok": False, "error": "base model GGUF not found under %s/models" % INDEX_ROOT}
     if pairs is None:
-        pairs = training_pairs(index_id)
+        pairs = training_pairs(index_id, limit=100000)      # all of them, not only the newest 64
     if not pairs:
         return {"ok": False, "error": "no training pairs for index %s" % index_id}
     hp = clamp_hparams(hparams)
@@ -1893,6 +1928,8 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
                       "newest_first": True, "passes": None}
     elif "web_learn" in (reason or "").lower():
         pairs = mix_replay_pairs(index_id, pairs)
+    if not trial and not newest_batch and index_id not in ("router", "driving"):
+        pairs = with_earlier(index_id, pairs)       # new lessons plus a balanced share of all earlier ones, so nothing is forgotten
     import experts
     learning = not trial and experts.still_learning(index_id) and index_id != "router"       # a router that chooses worse is never kept
     aside = []
@@ -2140,7 +2177,7 @@ def run_training(index_id, pairs=None, hparams=None, job=None, reason="", check=
     against = ""
     if not bad and check:
         bad = check(out_tmp)
-        if bad and learning and bad != "stopped" and not isinstance(bad, judge.Broken):       # too early to throw anything out: he builds on it
+        if bad and learning and bad != "stopped" and not isinstance(bad, judge.Broken) and "too narrow" not in str(bad):       # too early to throw anything out: he builds on it
             against, bad = str(bad), ""
     if stop_requested(job):
         return _canceled_result(index_id)

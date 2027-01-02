@@ -637,7 +637,9 @@ def _sample(index_id, p, most, files, job):
 def pack(index_id, run_id, learn, job=None, tests=()):
     """What the PC gets to train on."""
     most, samples, files = lora_trainer.train_max_tokens(index_id), [], {}
-    for n, p in enumerate(learn[:MOST] if index_id == "router" else learn[-MOST:]):
+    if len(learn) > MOST:           # too many to send: a balanced share of all of them, not only the newest
+        learn = drive_recorder.spread_lessons(learn, MOST) if index_id == DRIVING else lora_trainer._spread_pairs(learn, MOST)
+    for n, p in enumerate(learn):
         if _run(run_id).get("state") != "packing":
             raise Problem("Stopped")
         while _in_the_way() and _run(run_id) and not (job and lora_trainer.stop_requested(job)):
@@ -754,6 +756,38 @@ def pause(run_id, on):
 
 def weights_file(run_id):
     return _path("pc_new_%s.gguf" % run_id)
+
+
+REFUSED_KEPT = 3                # refused weights of each skill that are kept, so that they can be put in use later
+
+
+def refused_dir(index_id):
+    return _path(os.path.join("pc_refused", re.sub(r"[^A-Za-z0-9_.-]", "_", str(index_id))))
+
+
+def _keep_refused(index_id, run_id, path):
+    """Keeps a copy of weights from a PC that were not used, the last REFUSED_KEPT of each skill."""
+    try:
+        if not os.path.isfile(path):
+            return
+        folder = refused_dir(index_id)
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, "%d_%s.gguf" % (int(time.time()), run_id))
+        shutil.copyfile(path, dest)
+        old = sorted(f for f in os.listdir(folder) if f.endswith(".gguf"))
+        for f in old[:-REFUSED_KEPT]:
+            os.remove(os.path.join(folder, f))
+    except (OSError, IOError) as e:
+        print("[pc] refused weights not kept: %s" % e)
+
+
+def refused_weights(index_id):
+    """The kept refused weights of a skill, oldest first."""
+    folder = refused_dir(index_id)
+    try:
+        return [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if f.endswith(".gguf")]
+    except OSError:
+        return []
 
 
 def _tried(index_id, lessons):
@@ -938,7 +972,11 @@ def test(job):
     else:
         why, err = judge(tests, saved["learned"], old, new)
         better = "" if why else "On %d lessons that were not sent his error fell from %.2f to %.2f." % (len(tests), err[0], err[1])
-    why = why or lora_trainer.divergence_reason(got.get("loss_start"), got.get("loss_end")) or ""
+    diverged = lora_trainer.divergence_reason(got.get("loss_start"), got.get("loss_end")) or ""
+    # While a skill is still learning (in its hours, or never better than guessing) its test does not throw weights out, as in his own training.
+    # Not when the numbers diverged, and not the router.
+    against = "" if diverged else experts.against_test(index_id, why)
+    why = "" if against else why or diverged
     lora_trainer.wait_for_motion(job)
     if lora_trainer.stop_requested(job) or _run(run["id"]).get("state") != "testing":
         return
@@ -954,15 +992,22 @@ def test(job):
                 lora_trainer.set_aside_lora(index_id)
                 lora_trainer.restart_llama_server()
     experts.learned(index_id, summary, why, "pc", harm=False)        # it says nothing about his own training
-    if drives:
-        better = drives.pc_done(saved, why, driven[1], driven[2])
     if why:
+        against = ""                     # his model did not take them
+    if drives:
+        better = drives.pc_done(saved, why, driven[1], driven[2], learning=experts.kept_learning(index_id, against) if against else None)
+    learning = None
+    if why:
+        _keep_refused(index_id, run["id"], new_file)
         said, state = ("Not used, because %s. His old weights stay. %s" % (why, better if drives else "")).strip(), "refused"
     else:
         lora_trainer.record_training_result(index_id, got.get("loss_end"))
-        if experts._of(index_id).get("hours") is None:      # else his own training would be kept on top of these whatever the test says
+        if not against and experts._of(index_id).get("hours") is None:      # else his own training would be kept on top of these whatever the test says
             experts._change(index_id, hours=0.0)
         state, said = "kept", "In use. " + better
+        if against:
+            learning = experts.kept_learning(index_id, against)
+            said = said.rstrip() + experts.said_learning({"learning": learning})
         if index_id == "router":        # it has to speak for these weights, because router_proven() goes by it
             experts._change("router", grade=grade)
             agent_router.mark_router_examples_trained()
@@ -971,7 +1016,16 @@ def test(job):
                 said = "Kept, but the word rules go on choosing until he is surer. " + better
     if "because" in str(got.get("device")):         # a game needed the card, for example
         said += " It was trained on the processor%s." % str(got["device"])[len("cpu"):].rstrip(".")
-    lora_trainer._finish_train_result(job, {"ok": True, "index": index_id, "kept": not why, "text": said}, "Weights from your PC: " + said, "")
+    # The time the PC trained counts toward the skill's hours, as the time his own trainer computed does. Only what is in use counts.
+    seconds = lora_trainer._finite(got.get("seconds"))
+    if seconds is not None and seconds > 0:
+        studied = study_log.ran(index_id, [p for p in (saved.get("learned") or []) if isinstance(p, dict)] or [{"prompt": "pc"}], seconds, method={"why": "pc", "pc": run.get("pc_name") or ""})
+        if not why:
+            study_log.kept(studied)
+    result = {"ok": True, "index": index_id, "kept": not why, "text": said}
+    if learning:
+        result["learning"] = learning
+    lora_trainer._finish_train_result(job, result, "Weights from your PC: " + said, "")
     _set(run["id"], state=state, said=said)
 
 
