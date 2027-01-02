@@ -47,6 +47,7 @@ import planner
 import robot_service
 import sensor_topics
 import simulator
+import smooth
 import solid
 import stitch
 
@@ -596,6 +597,7 @@ class DriveTo(object):
 
     def _run(self, token):
         note, w, watch, over = "Stopped.", self.world(), None, threading.Event()
+        score = smooth.Score()
         try:
             watch = Watch(w.taps() if w.taps is not None else [], self._clock)
             w.moves = lambda: watch.rolls() is True
@@ -603,7 +605,7 @@ class DriveTo(object):
             self.topics.topic("look").clear()
             for f, name in ((watch.run, "drive-watch"), (lambda: self._look(token, over), "drive-look"), (lambda: self._map_too(over), "drive-map")):
                 threading.Thread(target=f, name=name, daemon=True).start()
-            note = self._drive(token, watch)
+            note = self._drive(token, watch, score)
         except Exception as e:
             print("[drive_to] %r" % e)
             note = "Something went wrong, so he stopped: %s" % str(e)[:100]
@@ -616,6 +618,9 @@ class DriveTo(object):
                 mine = self._token == token
             if mine:
                 print("[drive_to] he steered %.1f times a second" % self.rate)
+                words = score.words()
+                if words:
+                    print("[drive_to] " + words)
                 self.stop(note)
 
     def _look(self, token, over):
@@ -667,7 +672,8 @@ class DriveTo(object):
         cam = self.world().floor_cam
         return max(0.0, cam.age() - SHUT_S) if cam is not None and cam.on() else 0.0
 
-    def _drive(self, token, watch):
+    def _drive(self, token, watch, score=None):
+        score = smooth.Score() if score is None else score
         svc, w = self.service(), self.world()
         ways, near_enough, since = 1, 0, self._here()
         going, turning, gear = pid.Speed(), pid.Speed(), creep.gears()
@@ -677,6 +683,7 @@ class DriveTo(object):
         moved_at, rolled_at, turned, held, late = began, None, w.steering.turn, None, None
         pushed, blind, looked_after, told_at, kind, line = None, 0.0, 0.0, began, None, began
         self.gave, seen_way, shut = (0.0, 0.0, 0), w.steering.way, None
+        gentle = smooth.Smoother()                          # smoother driving, see smooth.py
         calm, idle, broken, why = 0.0, None, 0, ""          # until when he doesn't push, since when, how many pushes were cut short, and by what
 
         def let_go(because, wait=CALM_S):
@@ -686,8 +693,10 @@ class DriveTo(object):
                 broken = broken + 1 if now - pushed < LONG_S else 1
                 print("[drive_to] he lets go after %.1f s: %s" % (now - pushed, because))
             calm, idle, why, pushed = max(calm, now + wait), idle or now, because, None
-            if not svc.steer(token, 0.0, 0.0):
+            if not svc.steer(token, 0.0, 0.0):       # a stop is never smoothed or delayed
                 return self._ended(svc, token)
+            gentle.reset()
+            score.stopped()
             going.rest(), turning.rest()
             self.gave = (0.0, 0.0, 0)
             if broken >= BREAKS:
@@ -784,6 +793,7 @@ class DriveTo(object):
                 continue
             with self._lock:
                 want = planner.follow(way, pose, top, turn)
+                points = list(way["points"]) if way else []     # after follow: without the points he has reached
             if want is None:
                 if self.goal.get("id") is None and near_enough < 2 and left > 0.12:
                     near_enough += 1                # he was pulled to one side, or the way ended beside the spot
@@ -793,7 +803,7 @@ class DriveTo(object):
                             self.way = got
                         continue
                 return "Done: he is at %s." % self.name
-            forward, side = want
+            forward, side = gentle.want(now, want[0], want[1], points, pose)
             if forward > 0 and self._shut():
                 over = let_go("he had no new picture of the floor in front of him")
                 if over:
@@ -849,6 +859,8 @@ class DriveTo(object):
             if pushed is not None and now - pushed > LONG_S:
                 broken = 0
 
+            if not stands:
+                forward, side = gentle.ease(forward, side, ((here_age, PLACE_S), (seen_age, OLD_S)))
             doing = (forward > 0) - (forward < 0), 0 if forward else (side > 0) - (side < 0)
             if doing != kind:
                 kind = doing
@@ -865,6 +877,9 @@ class DriveTo(object):
             if forward and rolled_at is None:
                 across = max(-ASIDE, min(ASIDE, across))
             self.gave = pid.gear(ahead, across, simulator.pace, POWER)
+            soft = gentle.gave_stick(now, self.gave[0], self.gave[1])
+            self.gave = (soft[0], soft[1], self.gave[2])
+            score.add(now, soft[0], soft[1])
             pushed = pushed if pushed is not None else now
             if ahead:
                 watch.sign = 1 if ahead > 0 else -1
