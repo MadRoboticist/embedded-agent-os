@@ -84,6 +84,7 @@ WAYS = ("drive forward", "drive forward bearing right", "turn right", "drive bac
 STRAIGHT, TURNING = 12, 55      # degrees off straight: less is straight, more is turning on the spot
 TEST_EVERY, TESTS = 4, 24       # one drive in four is for testing, and the moments asked about
 PERIOD_S = 0.2
+CONTROL_PERIOD_S = 0.05     # ~20 Hz analog stick, dial and arm recording (controls.jsonl)
 SOME = 15                       # rows that tell whether the pictures come often enough
 TAIL_S = 2.0             # keep recording this long after the last movement, to capture stops
 MAX_SESSION_S = 600.0
@@ -499,6 +500,11 @@ class DriveRecorder(object):
         self._thread = None
         self._path = None
         self._log = None
+        self._controls_log = None
+        self._recent_controls = collections.deque(maxlen=80)
+        self._last_frame_at = 0.0
+        self.head = None
+        self.embed_live = None      # optional ([jpg, ...]) -> pooled embedding for live suggestions
         self._began = self._active_at = 0.0
         self._count = self._moving = 0
         self._want = False          # drives are marked QUEUED but have no job yet
@@ -544,6 +550,7 @@ class DriveRecorder(object):
         self._give_back()
         self._mended()
         self._tidy()
+        self._load_head()
         self._want = bool(self.queued())
         self._thread = threading.Thread(target=self._run, name="drive-recorder")
         self._thread.daemon = True
@@ -713,10 +720,11 @@ class DriveRecorder(object):
                 self._mark(p, "TRAINED", False)
                 self._result(p, "")
             goals.forget()
+            self._set_aside_head()
             self.goals, self.goals_said, self._goals_at = None, None, 0.0
             self.suggestion = None
             self._suggesting.clear()
-            self._save(test=None, contest=0, contest_wait=0, more_rest={}, reflexes_lead=None, reset=int(time.time()))
+            self._save(test=None, head=None, contest=0, contest_wait=0, more_rest={}, reflexes_lead=None, reset=int(time.time()))
             self._recount()
             return {"ok": True}
 
@@ -762,9 +770,26 @@ class DriveRecorder(object):
         if os.path.exists(path):            # or those moments would be left out as already learned
             os.replace(path, "%s.%s.off" % (path, time.strftime("%Y%m%d-%H%M%S")))
 
+    def _load_head(self):
+        try:
+            import drive_head
+            self.head = drive_head.DriveHead.load(drive_head.model_path(ROOT))
+        except Exception:
+            self.head = None
+
+    def _set_aside_head(self):
+        try:
+            import drive_head
+            hp = drive_head.model_path(ROOT)
+            if os.path.isfile(hp):
+                os.replace(hp, "%s.%s.off" % (hp, time.strftime("%Y%m%d-%H%M%S")))
+        except Exception:
+            pass
+        self.head = None
+
     def status(self):
         return dict(self._summary, on=self.on, recording=self._path is not None, note=self.note, still=self.still, blind=self.blind,
-                    suggest=self._suggesting.is_set(), suggestion=self.suggestion, test=self._settings.get("test"), goals=self._goals_words(), learned=self._has_learned())
+                    suggest=self._suggesting.is_set(), suggestion=self.suggestion, test=self._settings.get("test"), head=self._settings.get("head") or "", goals=self._goals_words(), learned=self._has_learned())
 
     _known = -99.0, False
 
@@ -772,7 +797,7 @@ class DriveRecorder(object):
         """The page asks for the status every second, and this reads the whole list of topics from the SSD."""
         now = time.monotonic()
         if now - self._known[0] > 5.0:
-            self._known = now, bool(lora_trainer.current_lora(INDEX))
+            self._known = now, bool(lora_trainer.current_lora(INDEX) or (self.head is not None and self.head.ok))
         return self._known[1]
 
     def _goals_words(self):
@@ -788,26 +813,59 @@ class DriveRecorder(object):
         while not self._quit.is_set():
             t0 = time.monotonic()
             try:
-                self._tick(t0)
-                if self._path is None and t0 >= self._goals_at and not self._goals_busy:
-                    self._goals_at, self._goals_busy = t0 + 600.0, True
-                    threading.Thread(target=self._learn_goals, name="goals", daemon=True).start()
-                if self._path is None and t0 - self._checked > 2.0:
-                    self._checked = t0
-                    for job in self._jobs("canceled"):
-                        self._canceled(job)             # canceled before it ran
-                    if t0 >= self._settle_at:
-                        self._settle_at = t0 + SETTLE_S
-                        self._settle()
-                    if self._want and t0 >= self._later:
-                        self._want = not self._submit()
+                self._tick_control(t0)
+                if t0 - self._last_frame_at >= PERIOD_S - 0.005:
+                    self._last_frame_at = t0
+                    self._tick(t0)
+                    if self._path is None and t0 >= self._goals_at and not self._goals_busy:
+                        self._goals_at, self._goals_busy = t0 + 600.0, True
+                        threading.Thread(target=self._learn_goals, name="goals", daemon=True).start()
+                    if self._path is None and t0 - self._checked > 2.0:
+                        self._checked = t0
+                        for job in self._jobs("canceled"):
+                            self._canceled(job)             # canceled before it ran
+                        if t0 >= self._settle_at:
+                            self._settle_at = t0 + SETTLE_S
+                            self._settle()
+                        if self._want and t0 >= self._later:
+                            self._want = not self._submit()
             except Exception as e:
                 self.note = "Recording problem: %s" % str(e)[:120]
                 print("[record] %s" % e)
                 self._close()
                 self._quit.wait(2.0)
-            self._quit.wait(max(0.01, PERIOD_S - (time.monotonic() - t0)))
+            self._quit.wait(max(0.005, CONTROL_PERIOD_S - (time.monotonic() - t0)))
         self._close()
+
+    def _tick_control(self, now):
+        """Record analog stick, speed dial and arm commands at ~20 Hz into controls.jsonl."""
+        c = self._control() if self.on else None
+        if c is None:
+            if self._path is None:
+                self._recent_controls.clear()
+            return
+        x = c.get("x") or 0
+        feel = self.steering
+        pull = round(feel.pull(x), 3) if feel is not None else 0.0
+        sample = {
+            "at": now,
+            "x": x,
+            "y": c.get("y") or 0,
+            "dial": c.get("dial") or 0,
+            "left": c.get("left") or 0.0,
+            "right": c.get("right") or 0.0,
+        }
+        if pull:
+            sample["pull"] = pull
+        if self._path is not None and self._controls_log is not None:
+            self._write_control(sample)
+        else:
+            self._recent_controls.append(sample)
+
+    def _write_control(self, sample):
+        out = dict((k, v) for k, v in sample.items() if k != "at")
+        out["t"] = round(sample["at"] - self._began, 3)
+        self._controls_log.write(json.dumps(out, sort_keys=True) + "\n")
 
     def _tick(self, now):
         c = self._control() if self.on else None
@@ -842,6 +900,8 @@ class DriveRecorder(object):
             self._recent.append((row, self._grab()))
             self._write(*self._recent[-1])
         self._log.flush()
+        if self._controls_log is not None:
+            self._controls_log.flush()
         self._moving += moving
         self._make_room()
         if self._count % 5 == 0:
@@ -945,7 +1005,11 @@ class DriveRecorder(object):
             path = os.path.join(SESSIONS, "%s-%d" % (name, n))
         os.makedirs(path)
         self._log = open(os.path.join(path, "log.jsonl"), "w")
+        self._controls_log = open(os.path.join(path, "controls.jsonl"), "w")
         self._path, self._began, self._count, self._moving = path, now, 0, 0
+        for s in list(self._recent_controls):
+            if s["at"] >= now:
+                self._write_control(s)
         self._slow = False
         self.note = ""
         return True
@@ -955,6 +1019,10 @@ class DriveRecorder(object):
             return
         path, self._path = self._path, None
         self._log.close()
+        if self._controls_log is not None:
+            self._controls_log.close()
+            self._controls_log = None
+        self._recent_controls.clear()
         with open(os.path.join(path, "clock.json"), "w") as f:
             json.dump({"began": self._began, "boot": bag.boot()}, f)
         if self._stills is not None:        # the pictures of the floor that were recorded don't say it later either
@@ -1791,7 +1859,7 @@ class DriveRecorder(object):
     # ------------------------------------------------------------- suggestions
 
     def set_suggest(self, on):
-        if on and not lora_trainer.current_lora(INDEX) and not (self.goals is not None and self.goals.ok):
+        if on and not (self.head is not None and self.head.ok) and not lora_trainer.current_lora(INDEX) and not (self.goals is not None and self.goals.ok):
             return {"ok": False, "error": "He hasn't learned from any drives yet. Queue some on the Training tab first."}
         self.suggestion = None
         (self._suggesting.set if on else self._suggesting.clear)()
@@ -1877,8 +1945,17 @@ class DriveRecorder(object):
             if pair[1]:
                 seen[k] = pair
         began, thinks = time.monotonic(), self._settings.get("reflexes_lead") is False and lora_trainer.current_lora(INDEX)
-        aim = None
-        if self.goals is not None and self.goals.ok and not thinks:
+        aim, extra = None, {}
+        if self.head is not None and self.head.ok:
+            import drive_head
+            show = [k for k in (("front", "floor") if there[1] > -0.05 else ("front", "floor", "back")) if k in seen]
+            ctx = drive_head.context_vector(rows[i], show, there, goals.AHEAD_S[0])
+            emb = self.embed_live([seen[k][1] for k in show]) if callable(self.embed_live) else None
+            pred = self.head.predict_one(emb, ctx)
+            info = drive_head.summarize_prediction(pred)
+            aim, his, how = info["aim"], info["his"], "head"
+            extra = {"dial": info["dial"], "arms": info["arms"], "trajectory": info["trajectory"]}
+        elif self.goals is not None and self.goals.ok and not thinks:
             import reactions
             d = goals.grids([goals.moment(rows[i], there, goals.AHEAD_S[0], dict((k, reactions.look(list(p))) for k, p in seen.items()))])
             aim = [float(v) for v in self.goals.stick(d)[0]]
@@ -1890,7 +1967,9 @@ class DriveRecorder(object):
             return None
         took = time.monotonic() - began
         self._quit.wait(1.0)
-        return {"his": his or "no idea", "yours": kind(yours), "aim": aim and [round(v, 2) for v in aim], "seconds": round(took, 2 if took < 1 else 1), "how": how}
+        out = {"his": his or "no idea", "yours": kind(yours), "aim": aim and [round(v, 2) for v in aim], "seconds": round(took, 2 if took < 1 else 1), "how": how}
+        out.update(extra)
+        return out
 
     # ------------------------------------------------------------- training on the PCs of his owner (pc_train.py)
 
@@ -1907,9 +1986,21 @@ class DriveRecorder(object):
         """How many lessons a PC would get now."""
         return len(self._contest_lessons()) + len(self._for_pc([p for p in self.queued() if not os.path.exists(os.path.join(p, "TEST"))]))
 
+    def pc_head_lessons(self, learn_drives):
+        """Continuous (10 x 5) control lessons for the drive head from learn_drives plus earlier learned drives."""
+        import drive_head
+        all_learn = list(learn_drives) + [p for p in self._paths() if self._learned(p) and p not in learn_drives and not os.path.exists(os.path.join(p, "TEST"))]
+        out = []
+        for p in all_learn:
+            for item in drive_head.session_control_lessons(p):
+                item["image_embs"] = [self._emb(f) for f in item["frames"]]
+                item["photos"] = list(item["frames"])
+                out.append(item)
+        return out
+
     def pc_lessons(self, job):
-        """{"learn", "new" (the part of it that is not among his lessons yet), "tests", "drives"}, or what went wrong. Only the pictures of the tests are
-        made ready here."""
+        """{"learn", "new" (the part of it that is not among his lessons yet), "tests", "drives", "head_learn", "test_drives"}, or what went wrong.
+        Only the pictures of the tests are made ready here."""
         self._ensure_index()
         drives = self.queued()
         self._measure(job, drives)
@@ -1922,7 +2013,36 @@ class DriveRecorder(object):
         ready = [t for t in self._judged(tests, old + new) if all(os.path.isfile(e) for e in t["image_embs"])]
         if judge.blocks(ready) < 3:
             return {"ok": False, "error": "his test drives don't show enough different moves yet, and one drive in four is for testing"}
-        return {"ok": True, "learn": old + new, "new": new, "tests": tests, "drives": [os.path.basename(p) for p in drives]}
+        test_drives = [os.path.basename(p) for p in self._paths() if os.path.exists(os.path.join(p, "TEST"))]
+        return {"ok": True, "learn": old + new, "new": new, "tests": tests, "drives": [os.path.basename(p) for p in drives],
+                "head_learn": self.pc_head_lessons(learn), "test_drives": test_drives}
+
+    def pc_test_head(self, job, saved, head_path):
+        """Test a continuous drive head (.npz) from a PC on held-out TEST drives. Never discards lessons.
+        Returns (why, metrics, summary_text)."""
+        import drive_head
+        candidate = drive_head.DriveHead.load(head_path) if head_path else None
+        if candidate is None:
+            return "the drive head weights are missing or invalid", {}, ""
+        test_names = saved.get("test_drives") or [os.path.basename(p) for p in self._paths() if os.path.exists(os.path.join(p, "TEST"))]
+        test_samples = []
+        for name in test_names:
+            p = os.path.join(SESSIONS, name)
+            if not os.path.isdir(p):
+                continue
+            for item in drive_head.session_control_lessons(p):
+                emb = drive_head.pool_embedding([self._emb(f) for f in item["frames"]], candidate.emb_dim or None)
+                if emb is not None:
+                    test_samples.append({"emb": emb, "ctx": item["ctx"], "target": item["target"], "kind": item["kind"]})
+        why, metrics, summary = drive_head.judge_head(candidate, self.head, test_samples)
+        if not why:
+            dest = drive_head.model_path(ROOT)
+            candidate.meta["metrics"] = metrics
+            candidate.meta["summary"] = summary
+            candidate.save(dest)
+            self.head = candidate
+            self._save(head=summary)
+        return why, metrics, summary
 
     def pc_test(self, job, saved, path):
         """Weights from a PC against those he has, on the test drives. ("" or why they are not used, the verdict, the exam), or None if he was stopped."""

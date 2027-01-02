@@ -5340,7 +5340,7 @@ function renderRobot(s) {
     document.getElementById('robotSug').checked = rec.suggest;
     var sg = rec.suggestion || {};
     document.getElementById('robotSugInfo').innerText = !rec.suggest ? '' : sg.error || (!sg.his ? 'Drive for a few seconds to see it'
-      : '3 s ago, to get here: he ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'reflex' ? ', by reflex' : ''));
+      : '3 s ago, to get here: he ' + sg.his + ' \u00b7 you: ' + sg.yours + ' \u00b7 ' + sg.right + ' of ' + sg.total + ' the same or next to it' + (sg.dial !== undefined ? ' \u00b7 dial ' + sg.dial : '') + (sg.aim ? ' \u00b7 orange ring: where he would push the stick' : '') + ' \u00b7 took ' + sg.seconds + ' s' + (sg.how === 'head' ? ', by continuous head' : sg.how === 'reflex' ? ', by reflex' : ''));
     document.getElementById('robotRecInfo').innerText = rec.still ? 'The view isn\u2019t changing. If the wheels don\u2019t turn, open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : rec.blind ? 'Not recording: the camera gives no picture' : rec.recording ? '\u25cf recording'
       : rec.note || (rec.drives + (rec.drives === 1 ? ' drive, ' : ' drives, ') + rec.mb + ' MB' + (rec.new ? ', ' + rec.new + ' to review' : '') + (rec.queued ? ', ' + rec.queued + ' queued' : ''));
   }
