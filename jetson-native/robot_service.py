@@ -133,6 +133,7 @@ class RobotService(object):
         self._replies = set()       # what the wheelbase has answered, and whether it was told to move
         self._button = ""               # what the joystick's power button sent last
         self._lock = sensor_topics.TimedLock(threading.RLock(), "robot_service._lock")
+        self._log_later = []
         self._wake = threading.Event()
         self._quit = threading.Event()
         self._thread = None
@@ -319,6 +320,7 @@ class RobotService(object):
             if waking:
                 args["wake"] = True
         done = time.monotonic()
+        self._write_logs()                  # what _log kept while the lock was held
         if base.ser is not None and not mute:
             bag.put("cmd", done, dict(args, x=x, y=y))
         if base.ser is None or not mute and not base.send_drive(x, y, **args):
@@ -486,9 +488,30 @@ class RobotService(object):
             self._button = wake_words(wake)
             self._log("joystick line after a silence: %s" % self._button)
 
-    @staticmethod
-    def _log(line):
+    def _log(self, line):
+        """A line for the log. Called with _lock held, often: the disk is written after the lock is let go (see _step),
+        so the wheels and the stick don't wait for the SSD."""
         line = "%s wheelbase %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), line)
+        self._log_later.append(line)
+        raw = getattr(self._lock, "_lock", self._lock)
+        try:
+            held = raw._is_owned()
+        except AttributeError:
+            held = False
+        if not held:
+            self._write_logs()
+
+    def _write_logs(self):
+        """Writes the lines _log kept. Never with _lock held."""
+        while self._log_later:
+            try:
+                line = self._log_later.pop(0)
+            except IndexError:
+                return
+            self._write_log(line)
+
+    @staticmethod
+    def _write_log(line):
         print("[robot] " + line)
         path = os.path.join(weight_index.INDEX_ROOT, "wheelbase.log")
         try:

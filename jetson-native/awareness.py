@@ -211,6 +211,7 @@ class Awareness(object):
         self._lock = sensor_topics.TimedLock(threading.RLock(), "awareness._lock")
         self._telling = sensor_topics.TimedLock(threading.RLock(), "awareness._telling")        # held while what is around him is half told, see tick(). Never to be taken by somebody who has the other one
         self.topics = sensor_topics.TopicBus(clock=time.monotonic)
+        self._views_local = threading.local()   # the moment of this thread's last _views_now()
         self._stop = threading.Event()
         self.busy, self.note = False, ""
         self.teach = None               # teach(provider, jpeg, words): what a picture shows, for the local model
@@ -298,19 +299,33 @@ class Awareness(object):
         """His moves since the last time, and so his place: with the lock, and quick. Whether the cameras are still at work on theirs."""
         now = self._clock()
         asked = time.monotonic()
+        # What the wheels and the sensors say is asked before the lock: those calls can wait for robot_service._lock or the
+        # sensors, and nobody else should wait for _lock meanwhile. Only this thread counts his moves (tick and _between).
+        early = None
+        if not self._holds_lock():
+            w0 = self.wheels() if self.wheels else None
+            t0 = self.told(self._told_to) if self.told else None
+            waiting0 = bool(self.m["watch"] and self.waits and self.waits())
+            early = (w0, t0, waiting0, self.seen() if self.seen and not waiting0 else None)
         with self._lock:
             begun = time.monotonic()
             self._settle_walls()
             gap = 0.0 if self._ticked is None else min(0.5, max(0.0, now - self._ticked))
             self._ticked = now
-            w = self.wheels() if self.wheels else None
+            if early is None:
+                w = self.wheels() if self.wheels else None
+            else:
+                w = early[0]
             parts = [(gap, w)]
             if self.told:
-                self._told_to, parts = self.told(self._told_to)
+                self._told_to, parts = early[1] if early is not None else self.told(self._told_to)
                 parts = parts or [(0.0, w)]
                 gap = sum(p[0] for p in parts)
-            waiting = bool(self.m["watch"] and self.waits and self.waits())
-            got = self.seen() if self.seen and not waiting else None
+            if early is None:
+                waiting = bool(self.m["watch"] and self.waits and self.waits())
+                got = self.seen() if self.seen and not waiting else None
+            else:
+                waiting, got = early[2], early[3]
             least = 6 if self.motion.creep is None else 0
             told = any(c and max(abs(c[0]), abs(c[1])) > least for _, c in parts)
             if told:
@@ -617,9 +632,22 @@ class Awareness(object):
         """Whether a camera looks behind him now."""
         return any(s[3] for s in self._views_now())
 
+    def _holds_lock(self):
+        """Whether this thread already has _lock (an RLock)."""
+        raw = getattr(self._lock, "_lock", self._lock)
+        try:
+            return raw._is_owned()
+        except AttributeError:
+            return False
+
     def _views_now(self):
         """[(picture, where he stood, parts of him in it, back)] of the cameras now."""
+        # The pictures are fetched before the lock: that asks the cameras and fusion, which can take a while on a busy TX1,
+        # and nobody else should wait for _lock meanwhile. (If this thread already has the lock, as before.)
+        shots = None if self._holds_lock() else (self.shots() if self.shots else [])
         with self._lock:
+            if shots is None:
+                shots = self.shots() if self.shots else []
             now = self._pose()
             base = stitch.add(now, stitch.sub(self.motion.open, (0.0, 0.0, 0.0)))        # his place when the cameras last told something
             laser = self.rider.view() if self.rider is not None else None
@@ -630,13 +658,15 @@ class Awareness(object):
             deep = self._deep
             deep = (deep[0], stitch.add(now, stitch.sub(self.odo, deep[1])), deep[2], deep[4], deep[5]) if deep and self._clock() - deep[3] < 1.0 else None
             self._moment = now, self.odo, list(self.odo_off), self.motion.paths(), laser, deep     # what belongs to these pictures
-            return [(s[0], stitch.add(base, s[1])) + tuple(s[2:]) for s in (self.shots() if self.shots else [])]
+            self._views_local.moment = self._moment
+            return [(s[0], stitch.add(base, s[1])) + tuple(s[2:]) for s in shots]
 
     def snap(self):
         """The photos of this moment, to be put on the map later: he turns on meanwhile. Goes into survey as "snap". None without a picture."""
+        got = self._views_now()
         with self._lock:
-            got = self._views_now()
-            now, odo, off, paths, laser, deep = self._moment
+            # the moment that belongs to these pictures, as this thread's own _views_now() left it
+            now, odo, off, paths, laser, deep = getattr(self._views_local, "moment", None) or self._moment
         have = [self._which(s) for s in got]
         held = deep[3]() if deep and deep[3] is not None else None
         held = (lambda q=held: q) if held is not None else None
@@ -885,9 +915,10 @@ class Awareness(object):
         if job is not None and job.get("snap"):
             (shots, moment), measured, still = self._unsnap(job["snap"]), [], True
         else:
+            shots = self._views_now()           # fetches the pictures before it takes the lock
             with self._lock:                    # all of one map: it may be laid aside while he works on them, see _use()
-                shots, key = self._views_now(), st.key
-                moment = self._moment
+                key = st.key
+                moment = getattr(self._views_local, "moment", None) or self._moment
             if not self._walled() and self._line_up(moment, now, still, job, key):
                 return
         try:
