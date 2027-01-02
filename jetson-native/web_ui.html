@@ -404,6 +404,11 @@ body.driving #brakeLamp { left: 126px; }
 #mapDrive .small.err { color: #ff9b9b; }
 #mapDriveArms button { height: 44px; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #mapDriveSay { flex: 1 0 100%; min-height: 16px; text-align: center; pointer-events: none !important; }
+#hudPlan { flex: 1 0 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
+#hudPlan .planBar { flex: 0 1 260px; }
+#hudPlan button { min-width: 72px; padding: 6px 10px; }
+.planBar { display: inline-block; position: relative; flex: 0 0 120px; height: 10px; min-width: 60px; background: rgba(255,255,255,.18); border-radius: 5px; overflow: hidden; }
+.planFill { display: block; height: 100%; width: 0; background: #4fc3f7; border-radius: 5px; transition: width .4s linear; }
 #mapDriveGet { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 8px; }
 #mapDriveGet button:disabled { display: none; }
 #stickRange { padding: 4px 2px; font-size: 13px; width: 116px; margin: 2px 0; }
@@ -429,6 +434,7 @@ body.driving #brakeLamp { left: 126px; }
   body.driving #mapDriveSpeed > div { display: inline-block; }
   body.driving #mapDriveArms { right: 8px; width: 180px; top: 6px; grid-template-columns: 1fr 1fr; }
   body.driving #mapDriveSay { left: 200px; right: 248px; bottom: 44px; }
+  body.driving #hudPlan { left: 200px; right: 248px; bottom: 70px; }
   body.driving #view.map #mapDriveSay { left: calc(212px + 18%); }
   body.driving #mapDriveGet { left: 8px; width: 180px; top: 46px; }
 }
@@ -577,7 +583,7 @@ body.help-open .wrap { display: none; }
       <span id="viewExpectWhy"></span>
       <div id="simViews"><button class="mini" data-v="follow">Follow</button><button class="mini" data-v="top">Above</button><button class="mini" data-v="eyes" title="What his cameras should see by the map. Tap a small picture for another one">Cameras</button></div>
       <div id="simEyes"></div>
-      <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="if (mapWayFailed) { mapWayClosed = mapWayFailed; mapWayFailed = ''; document.getElementById('mapWay').style.display = 'none'; } else mapPost({action: 'go', do: 'stop'})">Stop</button></div>
+      <div id="mapWay" style="display:none;"><span id="mapWayNote"></span><span class="planBar" id="mapPlanBar" style="display:none"><span class="planFill"></span></span><button class="good" id="mapWayGo" onclick="mapPost({action: 'go', do: 'go'})">Go</button><button class="bad" id="mapWayStop" onclick="if (mapWayFailed) { mapWayClosed = mapWayFailed; mapWayFailed = ''; document.getElementById('mapWay').style.display = 'none'; } else mapPost({action: 'go', do: 'stop'})">Stop</button></div>
     </div>
     <div id="viewFloor"><img id="camFloor" alt="Floor camera"><span>Floor camera</span></div>
     <select id="viewExpect" onchange="viewBesideSet(this.value)" style="display:none;" aria-label="What is shown beside this camera" title="What is shown beside this camera: what it should see by his map, the floor camera, or the map"></select>
@@ -600,6 +606,7 @@ body.help-open .wrap { display: none; }
       <button class="mini bad" id="robotClearBtn" onclick="robotClear()" style="display:none">Clear E-stop</button>
       </div>
       <div class="small" id="mapDriveSay"><div id="mapDriveMsg"></div><div id="robotReal" style="display:none"></div></div>
+      <div id="hudPlan" style="display:none"><span class="planBar" id="hudPlanBar"><span class="planFill"></span></span><span class="small" id="hudPlanText"></span><button class="mini bad" id="hudPlanCancel" onclick="planCancel()">Cancel</button></div>
     </div>
     <button class="mini" id="marksOff" style="display:none;" onclick="clearOverlay()">Clear marks</button>
     <span id="simBadge">Simulator</span>
@@ -5362,6 +5369,7 @@ function renderRobot(s) {
   line.style.display = pull === null || pull === undefined ? 'none' : '';
   if (pull !== null && pull !== undefined) line.innerText = Math.abs(pull) < 0.02 ? 'He runs straight.' : 'He pulls to the ' + (pull > 0 ? 'right' : 'left') + ', ' + Math.round(Math.abs(pull) * 100) + '% of the stick' + (Math.abs(pull) >= 0.15 ? '. That is a lot: is something dragging or caught?' : '') + (Math.abs(pull) >= 0.15 ? '' : '.') + ' He makes up for it when he drives himself.';
   var mapMsg = s.map_msg && !s.step && !s.drive_blocked ? s.map_msg : null;      // how a mapping task goes or ended: otherwise only on the Map tab
+  if (s.plan) planShow(s.plan); else planShow(null);
   robotMsg(mapMsg ? mapMsg.text : (s.step ? 'Now: ' + s.step + (s.steps_left ? ' (' + s.steps_left + ' more)' : '') : s.drive_blocked || (rec && rec.still ? 'He is told to drive, but the camera sees no change. If his wheels don\u2019t turn, raise the speed, or open Settings, He doesn\u2019t respond, and press Wake wheelbase.' : s.note)) + (s.training_hold ? ' | training on hold' : ''), !!(mapMsg && mapMsg.err));
   padShow(s.controllers);
   robotRealShow(s, st);
@@ -6742,6 +6750,23 @@ function simLaserCubes(st, dots) {
   return m.v;
 }
 var mapWayClosed = '', mapWayFailed = '';
+function planCancel() {
+  postJSON('/api/awareness', {action: 'go', do: 'cancel'}).then(function() { robotPoll(); }).catch(function() {});
+}
+function planShow(plan) {
+  var hud = document.getElementById('hudPlan'), bar = document.getElementById('mapPlanBar');
+  var on = !!plan;
+  hud.style.display = on ? '' : 'none';
+  bar.style.display = on ? '' : 'none';
+  if (!on) return;
+  var pct = Math.max(0, Math.min(100, plan.percent || 0));
+  var fills = document.querySelectorAll('.planFill');
+  for (var i = 0; i < fills.length; i++) fills[i].style.width = pct + '%';
+  var text = pct + '%, ' + (plan.places || 0) + ' places, ' + Math.round(plan.seconds || 0) + ' s of up to ' + Math.round(plan.budget_s || 0) + ' s';
+  document.getElementById('hudPlanText').innerText = plan.cancelling ? 'Stopping...' : 'Looking for a way: ' + text;
+  document.getElementById('hudPlanCancel').disabled = !!plan.cancelling;
+  bar.title = text;
+}
 function mapTravel(go) {
   var failed = !!(go && !go.state && go.failed && go.note && go.note !== mapWayClosed);      // no way: the reason stays on the map until he closes it or taps again
   var on = (go && go.state) || failed;
@@ -6751,11 +6776,12 @@ function mapTravel(go) {
   document.getElementById('mapWay').style.display = on ? '' : 'none';
   if (go && !go.state && go.note && go.note !== mapWent) document.getElementById('mapNote').innerText = go.note + (go.rate ? ' He corrected his steering ' + go.rate + ' times a second on the way.' : '');
   document.getElementById('mapAround').disabled = document.getElementById('mapCreep').disabled = !!on && go.state === 'going';
-  if (!on) return;
+  if (!on) { planShow(null); return; }
   mapWent = '';
   document.getElementById('mapWayNote').innerText = go.note;
   document.getElementById('mapWayGo').style.display = go.state === 'ready' ? '' : 'none';
   document.getElementById('mapWayStop').innerText = failed ? 'Close' : go.state === 'ready' || go.state === 'looking' ? 'Cancel' : 'Stop';
+  if (go.state === 'looking') { if (go.plan) planShow(go.plan); } else planShow(null);
   mapWayFailed = failed ? go.note : '';
 }
 function mapTitle(m) { return m.name || 'No name yet'; }
