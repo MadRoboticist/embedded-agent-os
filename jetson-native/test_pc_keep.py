@@ -156,7 +156,7 @@ ANSWER = {"why": "he got worse at the tests"}
 rec.pc_test = lambda job, saved, path: (ANSWER["why"], {}, None)
 DONE = []
 real_done = rec.pc_done
-rec.pc_done = lambda saved, why, verdict, exam, learning=None: DONE.append((why, learning)) or ""
+rec.pc_done = lambda saved, why, verdict, exam: DONE.append((why, saved.get("learning") or None)) or ""
 import drive_recorder
 real_lessons = rec.pc_lessons
 
@@ -182,7 +182,7 @@ experts._change("driving", proven=None)
 check("driving is still learning", experts.still_learning("driving"))
 h = experts.hours("driving")[0]
 res = direct("driving", b"GGUF" + b"d" * 3000)
-check("PC driving that is worse while still learning: kept", res.get("state") == "kept" and DONE and DONE[-1][0] == "" and DONE[-1][1] and "worse" in DONE[-1][1]["why"], (res, DONE))
+check("PC driving that is worse while still learning: kept", res.get("state") == "kept" and DONE and DONE[-1][0] == "" and DONE[-1][1] and "worse" in DONE[-1][1], (res, DONE))
 check("the drives are told it is kept", DONE and DONE[-1][1] is not None)
 check("PC driving time counts toward the driving hours", abs(experts.hours("driving")[0] - h - 1.0) < 0.01, (h, experts.hours("driving")))
 ANSWER["why"] = judge.Broken("the new weights give no usable answers")

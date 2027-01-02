@@ -758,38 +758,6 @@ def weights_file(run_id):
     return _path("pc_new_%s.gguf" % run_id)
 
 
-REFUSED_KEPT = 3                # refused weights of each skill that are kept, so that they can be put in use later
-
-
-def refused_dir(index_id):
-    return _path(os.path.join("pc_refused", re.sub(r"[^A-Za-z0-9_.-]", "_", str(index_id))))
-
-
-def _keep_refused(index_id, run_id, path):
-    """Keeps a copy of weights from a PC that were not used, the last REFUSED_KEPT of each skill."""
-    try:
-        if not os.path.isfile(path):
-            return
-        folder = refused_dir(index_id)
-        os.makedirs(folder, exist_ok=True)
-        dest = os.path.join(folder, "%d_%s.gguf" % (int(time.time()), run_id))
-        shutil.copyfile(path, dest)
-        old = sorted(f for f in os.listdir(folder) if f.endswith(".gguf"))
-        for f in old[:-REFUSED_KEPT]:
-            os.remove(os.path.join(folder, f))
-    except (OSError, IOError) as e:
-        print("[pc] refused weights not kept: %s" % e)
-
-
-def refused_weights(index_id):
-    """The kept refused weights of a skill, oldest first."""
-    folder = refused_dir(index_id)
-    try:
-        return [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if f.endswith(".gguf")]
-    except OSError:
-        return []
-
-
 def _tried(index_id, lessons):
     with _LOCK:
         data = _read()
@@ -854,6 +822,38 @@ def _pack(run, job):
         lora_trainer._finish_train_result(job, {"ok": False, "error": said}, "", "Lessons for your PC")
         return
     lora_trainer._finish_train_result(job, {"ok": True, "index": run["index"]}, "His lessons are ready for your PC.", "")
+
+
+REFUSED_KEPT = 3                # refused weights of each skill that are kept, so that they can be put in use later
+
+
+def refused_dir(index_id):
+    return _path(os.path.join("pc_refused", re.sub(r"[^A-Za-z0-9_.-]", "_", str(index_id))))
+
+
+def _keep_refused(index_id, run_id, path):
+    """Keeps a copy of weights from a PC that were not used, the last REFUSED_KEPT of each skill."""
+    try:
+        if not os.path.isfile(path):
+            return
+        folder = refused_dir(index_id)
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, "%d_%s.gguf" % (int(time.time()), run_id))
+        shutil.copyfile(path, dest)
+        old = sorted(f for f in os.listdir(folder) if f.endswith(".gguf"))
+        for f in old[:-REFUSED_KEPT]:
+            os.remove(os.path.join(folder, f))
+    except (OSError, IOError) as e:
+        print("[pc] refused weights not kept: %s" % e)
+
+
+def refused_weights(index_id):
+    """The kept refused weights of a skill, oldest first."""
+    folder = refused_dir(index_id)
+    try:
+        return [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if f.endswith(".gguf")]
+    except OSError:
+        return []
 
 
 # ---------------------------------------------------------------- the test at home
@@ -981,6 +981,8 @@ def test(job):
     if lora_trainer.stop_requested(job) or _run(run["id"]).get("state") != "testing":
         return
     summary = {"loss_start": got.get("loss_start"), "loss_end": got.get("loss_end"), "steps": got.get("passes")}
+    learning = None
+    saved["learning"] = against          # pc_done() says it when the test spoke against weights that are kept anyway
     if not why:
         dest, backup = lora_trainer.install_lora(index_id, new_file)
         loaded = lora_trainer.ensure_lora_loaded(dest)
@@ -992,11 +994,8 @@ def test(job):
                 lora_trainer.set_aside_lora(index_id)
                 lora_trainer.restart_llama_server()
     experts.learned(index_id, summary, why, "pc", harm=False)        # it says nothing about his own training
-    if why:
-        against = ""                     # his model did not take them
     if drives:
-        better = drives.pc_done(saved, why, driven[1], driven[2], learning=experts.kept_learning(index_id, against) if against else None)
-    learning = None
+        better = drives.pc_done(saved, why, driven[1], driven[2])
     if why:
         _keep_refused(index_id, run["id"], new_file)
         said, state = ("Not used, because %s. His old weights stay. %s" % (why, better if drives else "")).strip(), "refused"

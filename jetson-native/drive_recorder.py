@@ -2025,7 +2025,7 @@ class DriveRecorder(object):
             why = TOO_NARROW
         return None if lora_trainer.stop_requested(job) else (why, verdict, exam)
 
-    def pc_done(self, saved, why, verdict, exam, learning=None):
+    def pc_done(self, saved, why, verdict, exam):
         """Marks the drives and keeps their lessons, as after his own training. Returns what to say of the test."""
         import judge
         kept, unclear = not why, isinstance(why, judge.Undecided)
@@ -2048,7 +2048,7 @@ class DriveRecorder(object):
                 self._mark(p, "QUEUED", False)
                 if not test and (kept or unclear):
                     self._mark(p, "TRAINED", True)
-                self._result(p, KEPT_FOR_TESTS if test else ("Trained on a PC, and in use. " if kept else "Trained on a PC, but not in use, because %s. " % why) + said + experts.said_learning({"learning": learning}))
+                self._result(p, KEPT_FOR_TESTS if test else ("Trained on a PC, and in use. " if kept else "Trained on a PC, but not in use, because %s. " % why) + said + experts.said_learning({"learning": experts.kept_learning(INDEX, saved["learning"]) if saved.get("learning") and not why else None}))
             self._drop_jobs()
             self._recount()
         self._save(test=said)
