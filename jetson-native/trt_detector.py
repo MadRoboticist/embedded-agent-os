@@ -322,6 +322,8 @@ def _ensure_daemon_locked(binary, engine, conf=0.25, iou=0.45, max_det=20, start
     proc = _DAEMON_PROC[0]
     if proc is not None and proc.poll() is None and _DAEMON_BINARY[0] == binary and _DAEMON_ENGINE[0] == engine:
         return proc
+    if person_driving():
+        return None                     # loading it takes about 10 s and most of the free memory, while he is driven
     _stop_daemon_locked()
     cmd = [binary, "--engine", engine, "--daemon",
            "--conf", "%.3f" % float(conf), "--iou", "%.3f" % float(iou),
@@ -543,8 +545,33 @@ def reset_daemon_support():
         _DAEMON_HELP_CACHE.clear()
 
 
+_DAEMON_STATUS = [None]
+DRIVING = [lambda: False]          # robot_service: a person is driving him, or the driving controls are open
+
+
+def person_driving():
+    try:
+        return bool(DRIVING[0]())
+    except Exception:
+        return False
+
+
 def daemon_status():
-    with _LOCK:
+    """Never waits for the detector lock: starting the detector holds it for many seconds."""
+    if not _LOCK.acquire(False):
+        got = _DAEMON_STATUS[0]
+        if got is not None:
+            return dict(got)
+        return {"running": False, "supported": False, "enabled": daemon_enabled(), "paused": bool(_DAEMON_PAUSED[0]),
+                "mode": "starting", "frames": int(_DAEMON_FRAMES[0]), "last_ms": _DAEMON_LAST_MS[0],
+                "rate_hz": _RATE_HZ[0], "warm": False}
+    try:
+        return _daemon_status_locked()
+    finally:
+        _LOCK.release()
+
+
+def _daemon_status_locked():
         proc = _DAEMON_PROC[0]
         running = bool(proc is not None and proc.poll() is None)
         avail = bool(find_binary() and find_engine())
@@ -558,7 +585,7 @@ def daemon_status():
             mode = "daemon_idle"
         else:
             mode = "oneshot"
-        return {
+        got = {
             "running": running,
             "supported": bool(_DAEMON_SUPPORTED[0]),
             "enabled": daemon_enabled(),
@@ -569,6 +596,8 @@ def daemon_status():
             "rate_hz": _RATE_HZ[0],
             "warm": bool(running and _DAEMON_PAUSED[0]),
         }
+        _DAEMON_STATUS[0] = got
+        return got
 
 
 def _detect_via_daemon_locked(proc, tmp_path, conf, iou, max_det, timeout):
@@ -1129,8 +1158,12 @@ def apply_trt_policy(training, now=None, mem_mb=None, start=False):
 
 
 def trt_pause_reason():
-    with _LOCK:
+    if not _LOCK.acquire(False):
+        return _TRT_PAUSE_REASON[0] or ""
+    try:
         paused = bool(_DAEMON_PAUSED[0])
+    finally:
+        _LOCK.release()
     if not paused:
         return ""
     return _TRT_PAUSE_REASON[0] or "paused"

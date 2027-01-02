@@ -206,6 +206,77 @@ def get_overlays():
         return list(OVERLAYS)
 
 
+
+# The page asks for /api/robot/status every second and gives up after 4 s. Building it can wait on the SSD,
+# the recorder or the map, so a thread keeps a copy and the request only returns that copy.
+_ROBOT_STATUS = {"at": 0.0, "out": None, "parts": {}, "said": 0.0}
+_ROBOT_STATUS_LOCK = threading.Lock()
+_ROBOT_STATUS_THREAD = [None]
+
+
+def build_robot_status():
+    """The robot status the page shows. May wait on disks or locks: only the keeper thread calls this."""
+    parts = {}
+    t0 = time.monotonic()
+    svc = robot_service.SERVICE
+    out = svc.status() if svc else {"ok": False, "link": "disabled"}
+    parts["robot"] = time.monotonic() - t0
+    t1 = time.monotonic()
+    if svc and brake_ear.EAR:
+        out["brake"] = brake_ear.EAR.state()
+    parts["brake"] = time.monotonic() - t1
+    t1 = time.monotonic()
+    if svc:
+        out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
+    parts["controllers"] = time.monotonic() - t1
+    t1 = time.monotonic()
+    try:
+        out["map_msg"] = map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP)
+    except Exception:
+        out["map_msg"] = None
+    parts["map"] = time.monotonic() - t1
+    return out, parts
+
+
+def _keep_robot_status():
+    while not SHUTTING_DOWN.is_set():
+        began = time.monotonic()
+        try:
+            out, parts = build_robot_status()
+            with _ROBOT_STATUS_LOCK:
+                _ROBOT_STATUS["out"] = out
+                _ROBOT_STATUS["at"] = time.monotonic()
+                _ROBOT_STATUS["parts"] = parts
+            took = time.monotonic() - began
+            if took > 1.0:
+                slow = ", ".join("%s %.1f s" % (k, v) for k, v in sorted(parts.items(), key=lambda kv: -kv[1]) if v >= 0.05)
+                performance.event("status took %.1f s to gather" % took, waited=slow or "unknown")
+        except Exception as e:
+            print("[status] %s" % e)
+        SHUTTING_DOWN.wait(0.25)
+
+
+def start_robot_status_keeper():
+    if _ROBOT_STATUS_THREAD[0] is None:
+        t = threading.Thread(target=_keep_robot_status, name="robot-status", daemon=True)
+        _ROBOT_STATUS_THREAD[0] = t
+        t.start()
+
+
+def robot_status_snapshot():
+    """The latest saved status, without waiting for the SSD, the recorder or the map."""
+    start_robot_status_keeper()
+    with _ROBOT_STATUS_LOCK:
+        out = _ROBOT_STATUS["out"]
+        at = _ROBOT_STATUS["at"]
+    if out is None:
+        return {"ok": True, "link": "starting", "fresh": False, "stat": None}
+    age = time.monotonic() - at
+    if age > 1.0 and time.monotonic() - _ROBOT_STATUS["said"] > 5.0:
+        _ROBOT_STATUS["said"] = time.monotonic()
+        performance.event("status copy is %.1f s old" % age, waited="the status keeper is still gathering")
+    return dict(out)
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -541,16 +612,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": log is not None, "rows": log.rows() if log else [], "error": log.error if log else "Speech is not running.", "words": voice_log.WORDS, "not_his": voice_log.NOT_HIS})
             return
         if path == "/api/robot/status":
-            svc = robot_service.SERVICE
-            out = svc.status() if svc else {"ok": False, "link": "disabled"}
-            if svc and brake_ear.EAR:
-                out["brake"] = brake_ear.EAR.state()
-            if svc:
-                out["controllers"] = xbox_link.LINK.status(out["stat"], out.pop("pad"))
-            try:
-                out["map_msg"] = map_msgs.gather(drive_to.DRIVE, around.AROUND, awareness.MAP)
-            except Exception as e:          # the HUD's own messages must not be lost over this
-                out["map_msg"] = None
+            began = time.monotonic()
+            out = robot_status_snapshot()
+            took = time.monotonic() - began
+            if took > 1.0:
+                performance.event("status reply took %.1f s" % took, waited="serving the saved status")
             self._json(out)
             return
         if path == "/api/scene_graph":
@@ -4248,6 +4314,7 @@ def main():
                                     **({"scheduler": scheduler.status()} if scheduler.enabled() else {}))])
     sim_mode.start(PORT, lambda: [{"id": m["id"], "name": m["name"] or "A map without a name"} for m in awareness.MAP.all_maps()], awareness.MAP.for_simulator)
     not_yet.hand_over()
+    start_robot_status_keeper()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     SERVER = server
     for sig in (signal.SIGINT, signal.SIGTERM):

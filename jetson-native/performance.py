@@ -352,3 +352,13 @@ def start(more=()):
 def stop():
     if LOG is not None:
         LOG.stop()
+
+
+def event(what, waited=""):
+    """One extra line in performance.log, for a stall the minute line would hide."""
+    text = json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "event": what, "waited": waited}) + "\n"
+    try:
+        with open(PATH, "a") as f:
+            f.write(text)
+    except OSError as e:
+        print("[performance] %s" % e)
